@@ -343,18 +343,20 @@ def _patch_cpu_lora_merge():
     if getattr(original, "_unsloth_lora_merge_patched", False):
         return
 
-    tried = False
+    tried, lock = False, threading.Lock()
 
     @functools.wraps(original)
     def unload(self, *args, **kwargs):
         nonlocal tried
-        if tried:
+        if tried:  # another patch, as the one for GGUF models, may wrap this one
             return original(self, *args, **kwargs)
-        tried = True  # another patch, as the one for GGUF models, may wrap this one
-        try:
-            _import_without_triton("models.lora_merge").patch_peft_lora_merge()
-        except Exception as error:
-            print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+        with lock:  # a merge in another thread waits for the rounding too
+            if not tried:
+                try:
+                    _import_without_triton("models.lora_merge").patch_peft_lora_merge()
+                except Exception as error:
+                    print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+                tried = True
         return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
 
     unload._unsloth_lora_merge_patched = True

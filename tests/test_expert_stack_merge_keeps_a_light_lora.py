@@ -121,8 +121,15 @@ def test_a_refused_final_merge_leaves_the_stack(kind):
     assert experts.down_proj is before and not wrapper.merged_adapters
 
 
+_NO_ROOM = [
+    (torch.OutOfMemoryError, "no room"),
+    (RuntimeError, "DefaultCPUAllocator: can't allocate memory: you tried to allocate 8 bytes."),
+]
+
+
+@pytest.mark.parametrize("error", _NO_ROOM, ids = ["gpu", "cpu"])
 @pytest.mark.parametrize("step", ["sample", "add", "round"])
-def test_without_room_for_float32_the_merge_runs_in_16_bit(monkeypatch, step):
+def test_without_room_for_float32_the_merge_runs_in_16_bit(monkeypatch, step, error):
     from unsloth.models import lora_rounding
 
     model, wrapper, base, delta = _lora("bfloat16", 1e-2)
@@ -130,13 +137,13 @@ def test_without_room_for_float32_the_merge_runs_in_16_bit(monkeypatch, step):
 
     def no_room(*args, **kwargs):
         float32.append(weakref.ref(args[0]))
-        raise torch.OutOfMemoryError("no room")
+        raise error[0](error[1])
 
     def get_delta_weight(*args, **kwargs):
         if experts.down_proj.dtype != torch.float32:
             assert all(ref() is None for ref in float32)  # freed before the smaller merge
         elif step == "add":
-            raise torch.OutOfMemoryError("no room")
+            raise error[0](error[1])
         return add(*args, **kwargs)
 
     monkeypatch.setattr(wrapper, "get_delta_weight", get_delta_weight)
@@ -144,6 +151,26 @@ def test_without_room_for_float32_the_merge_runs_in_16_bit(monkeypatch, step):
         name = "sample_rows" if step == "sample" else "round_16bit"
         monkeypatch.setattr(lora_rounding, name, no_room)
     model.merge_and_unload()
+    assert experts.down_proj.dtype == torch.bfloat16
+    assert torch.allclose(experts.down_proj.float(), base + delta, rtol = 2**-7, atol = 1e-4)
+
+
+@pytest.mark.parametrize("error", _NO_ROOM, ids = ["gpu", "cpu"])
+def test_without_room_to_unpack_in_float32_a_gguf_stack_merges_in_16_bit(monkeypatch, error):
+    model, wrapper, base, delta = _lora("gguf", 1e-2)
+    experts, tried = wrapper.get_base_layer(), []
+    kind = type(experts.down_proj)
+    dequantize = kind.dequantize
+
+    def no_room(self, *args, **kwargs):
+        tried.append(kwargs.get("dtype", args[0] if args else None))
+        if tried[-1] == torch.float32:
+            raise error[0](error[1])
+        return dequantize(self, *args, **kwargs)
+
+    monkeypatch.setattr(kind, "dequantize", no_room)
+    model.merge_and_unload()
+    assert tried == [torch.float32, None]
     assert experts.down_proj.dtype == torch.bfloat16
     assert torch.allclose(experts.down_proj.float(), base + delta, rtol = 2**-7, atol = 1e-4)
 

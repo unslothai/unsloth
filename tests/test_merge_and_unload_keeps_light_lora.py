@@ -188,6 +188,7 @@ def test_safe_merge_refuses_a_broken_lora_and_leaves_the_layer(monkeypatch, kind
 
 _CPU_PROBE = r"""
 import json
+import threading
 import torch
 from unsloth import _cpu_init
 import peft
@@ -195,15 +196,32 @@ import peft
 if GGUF:  # its patches wrap the same PEFT methods
     _cpu_init._import_without_triton("models.gguf_packed").patch_peft_for_gguf_packed_linears()
 torch.manual_seed(4)
-net = torch.nn.Sequential(torch.nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16))
-base = net[0].weight.detach().float().clone()
-net = peft.get_peft_model(net, peft.LoraConfig(r = 8, target_modules = ["0"], init_lora_weights = False))
-layer = net.base_model.model[0]
-with torch.no_grad():
-    layer.lora_B["default"].weight *= 5e-4 * base.norm() / layer.get_delta_weight("default").float().norm()
-delta = (layer.lora_B["default"].weight.float() @ layer.lora_A["default"].weight.float()).detach()
-change = net.merge_and_unload()[0].weight.detach().float() - base
-print("PROBE " + json.dumps(float((change * delta).sum() / delta.square().sum())))
+start, shares = threading.Barrier(3), []
+
+
+def model():
+    net = torch.nn.Sequential(torch.nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16))
+    base = net[0].weight.detach().float().clone()
+    net = peft.get_peft_model(net, peft.LoraConfig(r = 8, target_modules = ["0"], init_lora_weights = False))
+    layer = net.base_model.model[0]
+    with torch.no_grad():
+        layer.lora_B["default"].weight *= 5e-4 * base.norm() / layer.get_delta_weight("default").float().norm()
+    delta = (layer.lora_B["default"].weight.float() @ layer.lora_A["default"].weight.float()).detach()
+    return net, base, delta
+
+
+def merge(net, base, delta):
+    start.wait()
+    change = net.merge_and_unload()[0].weight.detach().float() - base
+    shares.append(float((change * delta).sum() / delta.square().sum()))
+
+
+threads = [threading.Thread(target = merge, args = model()) for _ in range(3)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print("PROBE " + json.dumps(shares))
 """
 
 
@@ -229,4 +247,7 @@ def test_the_cpu_backend_keeps_a_light_lora(gguf):
     )
     lines = [line for line in out.stdout.splitlines() if line.startswith("PROBE ")]
     assert lines, out.stdout[-2000:] + out.stderr[-4000:]
-    assert 0.95 < json.loads(lines[0][6:]) < 1.05, out.stdout[-3000:] + out.stderr[-3000:]
+    shares = json.loads(lines[0][6:])
+    assert len(shares) == 3 and all(0.95 < share < 1.05 for share in shares), (
+        out.stdout[-3000:] + out.stderr[-3000:]
+    )
