@@ -95,10 +95,10 @@ test("the project overview hosts its modal and the conversation uses the single-
   const page = read("../src/features/chat/chat-page.tsx");
   const landing = page.slice(page.indexOf("function ProjectLanding"));
   assert.match(page, /function useBrowserChatHost\(active: boolean, overlay = false\): void \{/);
-  assert.match(landing, /const overviewActive = active && pendingNewThreadId === null;/);
+  assert.match(landing, /const overviewActive = mainHost && active && pendingNewThreadId === null;/);
   assert.match(landing, /useBrowserChatHost\(overviewActive, true\);/);
   assert.match(landing, /pendingNewThreadId \? \(\s*<SingleContent threadId=\{pendingNewThreadId\} \/>/);
-  assert.match(page, /useBrowserChatHost\(chatActive\);/);
+  assert.match(page, /useBrowserChatHost\(mainHost\);/);
   assert.match(page, /const hasConversationLayout = view\.mode === "single" \|\| projectChatShownId !== null;/);
   assert.match(
     page,
@@ -154,7 +154,7 @@ test("a project's browser overlay stages Request edits in the project composer",
   const landing = page.slice(page.indexOf("function ProjectLanding"));
   assert.match(landing, /useBrowserChatHost\(overviewActive, true\);/);
   assert.match(landing, /useStagedFixPrompt\(\s*useChatArtifactsStore\(\(state\) => state\.pendingFixPrompt\),\s*overviewActive,\s*\);/);
-  assert.match(page, /useStagedFixPrompt\(pendingFixPrompt, chatActive\);/);
+  assert.match(page, /useStagedFixPrompt\(pendingFixPrompt, mainHost\);/);
 });
 
 test("leaving Chat and coming back keeps a new chat's pages open", () => {

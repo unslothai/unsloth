@@ -470,6 +470,13 @@ function focusableIn(container: HTMLElement): HTMLElement[] {
   );
 }
 
+function SplitBrowserHost() {
+  const active = useChatActive();
+  useBrowserChatHost(active);
+  useStagedFixPrompt(useChatArtifactsStore((s) => s.pendingFixPrompt), active);
+  return null;
+}
+
 function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): void {
   const aui = useAui();
   useEffect(() => {
@@ -482,9 +489,9 @@ function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): v
         ? `${current}\n\n${pendingFixPrompt}`
         : pendingFixPrompt,
     );
-    // Focus only after the overlay has returned focus to its opener.
+    const scope = browserComposerScope();
     window.setTimeout(() => {
-      document
+      scope
         .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
         ?.focus();
     }, 0);
@@ -503,7 +510,8 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     if (!active || isMobile) return;
     setBrowserPanelAvailable(true);
     setInAppLinkHandler(openUrlInBrowser);
-    const focusComposer = () => document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+    const scope = browserComposerScope();
+    const focusComposer = () => scope.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
@@ -539,6 +547,10 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
       useBrowserStore.setState({ requestEdits: null, sendAnnotations: null, attachToChat: null });
     };
   }, [active, overlay, isMobile, aui]);
+}
+
+function browserComposerScope() {
+  return document.querySelector<HTMLElement>("[data-split-chat-pane][data-focused]") ?? document;
 }
 
 // Compare keeps the base view mounted but hidden; the overlay owns the browser then, so it runs once.
@@ -685,6 +697,7 @@ function sendDocumentAnnotations(
   files: File[] = [],
   place?: ProjectPlace,
 ): Promise<boolean> {
+  const scope = browserComposerScope();
   const composer = aui.composer();
   const drafted = () => {
     const state = composer.getState();
@@ -709,14 +722,14 @@ function sendDocumentAnnotations(
     .then(() => composer.addAttachment(withProjectPlace(createAnnotationsFile(annotations), place)))
     .then(() => {
       const form = [
-        ...document.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
+        ...scope.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
       ].find(
         (element) =>
           element.offsetParent !== null &&
           !element.closest('[aria-hidden="true"], [inert]'),
       );
       if (hasDraft || !form) {
-        document
+        scope
           .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
           ?.focus();
         return true;
@@ -813,8 +826,9 @@ const SingleContent = memo(function SingleContent({
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
   const closeBrowser = useBrowserStore((state) => state.closePanel);
   useEffect(() => preloadWhenIdle(BrowserPanel.preload), []);
-  useBrowserChatHost(chatActive);
-  useStagedFixPrompt(pendingFixPrompt, chatActive);
+  const mainHost = useChatSplitStore((s) => chatActive && s.returnTo === undefined);
+  useBrowserChatHost(mainHost);
+  useStagedFixPrompt(pendingFixPrompt, mainHost);
   const openResearchRunId = useResearchRunStore((state) => state.openRunId);
   const closeResearchPanel = useResearchRunStore((state) => state.closePanel);
   useEffect(() => {
@@ -2345,7 +2359,8 @@ function ProjectLanding({
   const [pendingNewThreadId, setPendingNewThreadId] = useState<string | null>(
     null,
   );
-  const overviewActive = active && pendingNewThreadId === null;
+  const mainHost = useChatSplitStore((s) => s.returnTo === undefined);
+  const overviewActive = mainHost && active && pendingNewThreadId === null;
   useBrowserChatHost(overviewActive, true);
   useStagedFixPrompt(
     useChatArtifactsStore((state) => state.pendingFixPrompt),
@@ -4213,7 +4228,24 @@ export function ChatPage({
       nativeAttachmentTargetKey,
     );
   }
+  const { isMobile, pinned } = useSidebar();
+  const chatSplit = useChatSplitStore((state) => state.split);
+  const mainId = baseView?.mode === "single"
+    ? baseView.threadId ?? newChatShownId ?? activeThreadId
+    : projectChatShownId;
+  const sameChat = chatSplit !== null && chatSplit.threadId === mainId;
+  const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
+    !baseBackgrounded && !sameChat;
+  const splitThreadId = splitShown ? chatSplit.threadId : undefined;
+  const splitResearchRun = useResearchRunStore((s) =>
+    splitThreadId && s.openRunId && s.sessions[s.openRunId]?.run.threadId === splitThreadId
+      ? s.openRunId
+      : null,
+  );
+  const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
+  const splitFocused = useChatRuntimeStore((s) => splitShown && s.activeThreadId === chatSplit?.threadId);
   const shownChatKey =
+    splitFocused && splitThreadId ? chatKeyOfThread(splitThreadId) :
     view.mode === "single"
       ? `single:${view.threadId ?? newChatShownId ?? activeThreadId ?? view.newThreadNonce ?? "new"}`
       : view.mode === "project"
@@ -5049,7 +5081,6 @@ export function ChatPage({
     { enabled: active, claims: chatUncovered },
   );
 
-  const { isMobile, pinned } = useSidebar();
   const researchShown = isMobile
     ? openResearchRunId === latestResearchRunId
     : researchTabShown;
@@ -5645,21 +5676,6 @@ export function ChatPage({
       ? hubRepoIdFor(inferenceCheckpoint)
       : null;
 
-  const chatSplit = useChatSplitStore((state) => state.split);
-  const mainId = baseView?.mode === "single"
-    ? baseView.threadId ?? newChatShownId ?? activeThreadId
-    : projectChatShownId;
-  const sameChat = chatSplit !== null && chatSplit.threadId === mainId;
-  const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
-    !baseBackgrounded && !sameChat;
-  const splitThreadId = splitShown ? chatSplit.threadId : undefined;
-  const splitResearchRun = useResearchRunStore((s) =>
-    splitThreadId && s.openRunId && s.sessions[s.openRunId]?.run.threadId === splitThreadId
-      ? s.openRunId
-      : null,
-  );
-  const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
-  const splitFocused = useChatRuntimeStore((s) => splitShown && s.activeThreadId === chatSplit?.threadId);
   const pendingFocus = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => pendingFocus.current?.(), [splitShown, chatSplit?.threadId]);
   const requestPane = (right: boolean) => {
@@ -5682,7 +5698,16 @@ export function ChatPage({
     };
     apply();
   };
-  const focusMainPane = () => requestPane(false);
+  const focusMainPane = (event: { target: EventTarget }) => {
+    if (event.target instanceof Element && event.target.closest(".aui-thread-root")) requestPane(false);
+  };
+  const blockInactiveAction = (event: React.SyntheticEvent) => {
+    if (!(event.target instanceof Element) || !event.target.closest(".aui-thread-root")) return;
+    if (event.target.closest(COMPOSER_INPUT_SELECTOR)) return;
+    if (event.type === "keydown" && (event as ReactKeyboardEvent).key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   const focusSplitPane = () => requestPane(true);
   useLayoutEffect(() => {
     if (!splitFocused || (search.thread && search.thread !== activeThreadId)) {
@@ -5922,6 +5947,8 @@ export function ChatPage({
             inert={baseBackgrounded || undefined}
             onFocusCapture={splitShown ? focusMainPane : undefined}
             onPointerDownCapture={splitShown ? focusMainPane : undefined}
+            onClickCapture={splitFocused ? blockInactiveAction : undefined}
+            onKeyDownCapture={splitFocused ? blockInactiveAction : undefined}
           >
             <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
             {activityDocked ? (
@@ -6070,9 +6097,13 @@ export function ChatPage({
             inert={!splitShown || undefined}
             onFocusCapture={splitShown ? focusSplitPane : undefined}
             onPointerDownCapture={splitShown ? focusSplitPane : undefined}
+            onClickCapture={!splitFocused ? blockInactiveAction : undefined}
+            onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}
           >
             <ChatActiveContext.Provider value={splitFocused}>
-              <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus} />
+              <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus}>
+                <SplitBrowserHost />
+              </SplitChatPane>
               {splitResearchRun && (
                 <ResearchActivitySheet
                   runId={splitResearchRun}

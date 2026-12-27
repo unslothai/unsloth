@@ -64,6 +64,7 @@ type PaneProps = {
   split: ChatSplit;
   focused: boolean;
   status: SplitPaneStatus;
+  children: ReactElement;
 };
 
 export function SplitChatPane(props: PaneProps): ReactElement {
@@ -77,6 +78,7 @@ export function SplitChatPane(props: PaneProps): ReactElement {
       listThreads={false}
       splitPane={true}
     >
+      {props.children}
       <SplitContent {...props} />
     </ChatRuntimeProvider>
   );

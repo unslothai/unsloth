@@ -32,6 +32,7 @@ import {
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useRef } from "react";
+import { useChatActive } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import {
   ARTIFACT_CARD_HOVER_CLASS,
@@ -175,17 +176,18 @@ export function ArtifactCard({
         })
       : openArtifactInBrowser(artifact, view);
   // Once per mount, and only when the page is complete.
+  const chatActive = useChatActive();
   const autoOpenAttemptedRef = useRef(false);
 
   useEffect(() => {
-    if (isReact) return;
+    if (!chatActive || isReact) return;
     if (!autoOpen || isStreaming || autoOpenAttemptedRef.current) return;
     if (artifact.code.trim().length === 0) return;
     autoOpenAttemptedRef.current = true;
     if (hasAutoOpenedArtifact(artifact.id)) return;
     rememberAutoOpenedArtifact(artifact.id);
     openArtifactInBrowser(artifact, "preview");
-  }, [artifact, autoOpen, isReact, isStreaming]);
+  }, [artifact, autoOpen, chatActive, isReact, isStreaming]);
 
   const pageTitle =
     reactTitle ?? htmlDocumentTitle(artifact.code) ?? displayFallbackTitle(artifact.title);

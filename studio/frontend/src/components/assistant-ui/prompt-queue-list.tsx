@@ -75,9 +75,10 @@ function HeaderButton({ className, ...props }: ComponentProps<typeof Button>) {
   );
 }
 
-function focusComposerAfterKey(event: { detail: number }) {
+function focusComposerAfterKey(event: { detail: number; currentTarget: HTMLElement }) {
   if (event.detail === 0) {
-    document.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+    const root = event.currentTarget.closest(".aui-thread-root") ?? document;
+    root.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR)?.focus();
   }
 }
 

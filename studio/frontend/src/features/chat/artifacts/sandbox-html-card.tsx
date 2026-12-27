@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useChatActive } from "../runtime-provider";
 import { authFetch } from "@/features/auth";
 import { embedSandboxImages } from "@/components/assistant-ui/sandbox-html-images";
 import { loadSandboxFile, noteLaterVersion } from "@/components/assistant-ui/link-context-menu";
@@ -184,9 +185,10 @@ function SandboxHtmlCard({
     );
 
   // Once per page: the registry outlives this mount.
+  const chatActive = useChatActive();
   const autoOpenAttemptedRef = useRef(false);
   useEffect(() => {
-    if (autoOpen === "never" || autoOpen === "wait" || autoOpenAttemptedRef.current) return;
+    if (!chatActive || autoOpen === "never" || autoOpen === "wait" || autoOpenAttemptedRef.current) return;
     autoOpenAttemptedRef.current = true;
     // A declined page takes its claim too, so turning the preference on later opens nothing old.
     if (!sandboxHtmlAutoOpens.claim(autoOpenClaim) || autoOpen === "declined") return;
@@ -199,7 +201,7 @@ function SandboxHtmlCard({
         maxBytes: AUTO_OPEN_MAX_BYTES,
       })
       .then((result) => settle(result.ok ? null : result.reason, true));
-  }, [autoOpen, autoOpenClaim, file, sessionId, settle]);
+  }, [chatActive, autoOpen, autoOpenClaim, file, sessionId, settle]);
 
   return (
     <div className="w-full max-w-xl" aria-busy={busy}>

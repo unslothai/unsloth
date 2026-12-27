@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import {
@@ -157,4 +158,17 @@ test("split project picks and research panels stay with the visible thread", () 
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /openRun\.threadId !== splitThreadId/);
   assert.match(page, /s\.sessions\[s\.openRunId\]\?\.run\.threadId === splitThreadId[\s\S]*?<ResearchActivitySheet\s+runId=\{splitResearchRun\}/);
+});
+
+test("a tool answer cannot submit the other thread's visible form", () => {
+  const source = readSrc("components/assistant-ui/tool-ui-ask-user.tsx");
+  const fn = source.slice(source.indexOf("function visibleComposerForm"), source.indexOf("const AskUserToolUIImpl"));
+  const form = () => ({ offsetParent: {}, closest: () => null });
+  const main = form();
+  const split = form();
+  const lookup = new Function("document", stripTypeScriptTypes(fn) + "; return visibleComposerForm;")({
+    querySelectorAll: () => [main, split],
+  });
+  assert.equal(lookup({ closest: () => ({ querySelectorAll: () => [split] }) }), split);
+  assert.equal(lookup({ closest: () => ({ querySelectorAll: () => [] }) }), undefined);
 });
