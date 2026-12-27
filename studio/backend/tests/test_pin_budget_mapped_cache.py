@@ -11,8 +11,8 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from utils import host_memory  # noqa: E402
-from core.inference import diffusion_memory as dm  # noqa: E402
+from utils import host_memory
+from core.inference import diffusion_memory as dm
 
 GIB = 1024**3
 MIB = 1024**2
@@ -39,7 +39,7 @@ def cg(tmp_path, monkeypatch):
     monkeypatch.setattr(llama_cpp, "_CGROUP_ROOT", str(root))
     monkeypatch.setattr(llama_cpp, "_PROC_SELF_CGROUP", str(proc))
     monkeypatch.delenv(dm.PIN_CREDIT_MAPPED_ENV, raising = False)
-    # the commit limit of a Windows machine must not cap the readings below
+    # no Windows commit limit below
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: 1 << 30)
 
     import psutil
@@ -75,7 +75,7 @@ def test_same_live_set_reads_the_same_budget_on_either_lru_list(cg):
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 0, active_file = 20 * GIB, **common)
     on_active = dm._pin_budget_mib()
     assert on_inactive == on_active == 30 * 1024 - _reserve(70)
-    # The general reader keeps its stricter active-list rule.
+    # The general reader is stricter.
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
 
@@ -90,7 +90,7 @@ def test_kill_switch_restores_the_uncredited_budget(cg, monkeypatch):
         file_mapped = 20 * GIB,
     )
     monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
-    assert dm._pin_budget_mib() == 0  # 10 GiB headroom is under the 10.5 GiB reserve
+    assert dm._pin_budget_mib() == 0  # 10 GiB is under the 10.5 GiB reserve
     monkeypatch.delenv(dm.PIN_CREDIT_MAPPED_ENV)
     assert dm._pin_budget_mib() == 30 * 1024 - _reserve(70)
 
@@ -126,7 +126,7 @@ def test_dirty_and_writeback_pages_stay_uncredited(cg):
 
 
 def test_shmem_is_never_credited(cg):
-    """Mapped tmpfs pages count in file_mapped but sit on the anon LRU."""
+    """Mapped tmpfs pages count in file_mapped but are on the anon LRU."""
     _scope(
         cg,
         limit = 32 * GIB,
@@ -151,7 +151,7 @@ def test_host_memavailable_still_bounds_the_credit(cg):
     )
     cg.host["available"] = 15 * GIB
     assert dm._pin_budget_mib() == 15 * 1024 - _reserve(70)
-    cg.host["available"] = 6 * GIB  # Tighter than the cgroup reading, so no credit.
+    cg.host["available"] = 6 * GIB  # Below the cgroup: no credit.
     assert dm._pin_budget_mib() == 0
 
 
@@ -232,7 +232,7 @@ def test_integrated_gpu_still_never_pins(cg, monkeypatch):
 
 
 def _a_loaded_model(cg):
-    """An edit was refused in a 42.5 GB container with "8.2 GB is free now" beside 16 GB of read, mapped weights."""
+    """Refused in 42.5 GB: "8.2 GB is free now" beside 16 GB of mapped weights."""
     return _scope(
         cg,
         limit = 45_656_047_616,
@@ -274,7 +274,7 @@ def test_an_edit_stores_its_pictures_in_that_memory(cg, monkeypatch):
 
 
 def _mapped_linear(tmp_path, monkeypatch, name, mib):
-    """A Linear whose weight is a view of a file; ``_file_mapped_ranges`` is stated so that every OS runs this."""
+    """A Linear over a view of a file; ``_file_mapped_ranges`` is stated for every OS."""
     import torch
 
     from ._sparse_file import extend_sparse
@@ -306,7 +306,7 @@ def test_weights_read_in_every_step_are_not_free(cg, tmp_path, monkeypatch):
     assert keep == 64
     assert dm._allocatable_host_memory_mib(keep) == 8_396 + 16_000 - 64
     assert diffusion_vae_oom._host_free_mib(keep) == 8_396 + 16_000 - 64
-    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # never under the plain reading
+    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # never below the plain one
     monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [keep])
     monkeypatch.setattr(sys, "platform", "linux")
     assert worker._host_headroom(True)[0] >> 20 == 8_396 + 16_000 - 64
@@ -335,7 +335,7 @@ def test_whole_module_offload_reads_the_file_before_the_steps(tmp_path, monkeypa
 def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
     cg, tmp_path, monkeypatch, reserve_mib, room
 ):
-    """The backup is new memory, and a write turns the mapped page into process memory: 48 MiB each."""
+    """The backup is new memory, and a write makes the mapped page process memory: 48 MiB each."""
     from core.inference import diffusion_lora_quant_merge as merge
 
     _a_loaded_model(cg)
