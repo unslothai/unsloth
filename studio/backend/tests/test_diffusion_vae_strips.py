@@ -232,7 +232,6 @@ def test_auto_policy_by_card_and_free_vram(monkeypatch):
 
 @pytest.fixture
 def planned_decode(monkeypatch, torch_kernels):
-    """A FLUX.2 decoder on a card off the strip list: decode(free MiB) gives "strips" or "one pass"."""
     from core.inference import diffusion_vae_tiling as vt
 
     monkeypatch.delenv(S.STRIPS_ENV, raising = False)
@@ -262,7 +261,6 @@ def planned_decode(monkeypatch, torch_kernels):
     return types.SimpleNamespace(vae = vae, decode = decode, lines = lines)
 
 
-# 0.09 MiB per latent, 75% of the free memory: 16 x 16 latents need 31 MiB
 def test_a_tight_plan_always_decodes_in_strips(planned_decode):
     planned_decode.vae.__dict__["_unsloth_vae_plan_tight"] = True
     assert [planned_decode.decode(f) for f in (10.0, 5000.0, 10.0)] == ["strips"] * 3

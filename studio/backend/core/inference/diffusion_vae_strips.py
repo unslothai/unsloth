@@ -135,14 +135,12 @@ PLANNED_TIGHT_ATTR = "_unsloth_vae_plan_tight"
 
 
 def set_planned_tight(vae: Any, tight: bool) -> None:
-    """Whether the load's plan streams part of the denoiser, so the decode gets the little room that is left."""
     if vae is not None and hasattr(vae, "__dict__"):
         vae.__dict__[PLANNED_TIGHT_ATTR] = bool(tight)
 
 
 def _strips_reason(vae: Any, z: Any) -> Optional[str]:
-    """Why z decodes in strips, or None. Strips round differently: by free memory alone, a seed's picture could
-    change between starts."""
+    """Strips round differently: free memory alone would change a seed's picture between starts."""
     if always_on(z.device):
         return "no slower on this card"
     if vae.__dict__.get(PLANNED_TIGHT_ATTR):
