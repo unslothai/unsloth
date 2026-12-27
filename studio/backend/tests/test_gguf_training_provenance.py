@@ -5,6 +5,8 @@
 
 import importlib.util
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from core.training.provenance import (
 from hub.utils import dataset_cache, hf_cache_state
 
 REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+_real_cache_roots = hf_cache_state.hf_cache_roots
 
 
 @pytest.fixture(autouse = True)
@@ -228,9 +231,13 @@ def test_the_worker_cannot_name_another_snapshot_for_the_gguf(tmp_path):
     assert "model_event_invalid" in updates[RESOURCE_PROVENANCE_KEY]["reasons"]
 
 
-def _legacy_gguf_run(tmp_path: Path, reasons = None) -> dict:
+def _legacy_gguf_run(
+    tmp_path: Path,
+    reasons = None,
+    *names: str,
+) -> dict:
     """How a GGUF run was stored before GGUF attestation, as the issue reports it."""
-    config, _model = _gguf_run(tmp_path)
+    config, _model = _gguf_run(tmp_path, *names)
     return {
         **config,
         RESOURCE_PROVENANCE_KEY: {
@@ -262,7 +269,12 @@ def test_a_stored_gguf_run_stays_blocked_once_its_gguf_is_gone(tmp_path):
 
 @pytest.mark.parametrize(
     "reasons",
-    [["model_metadata_ambiguous"], ["model_snapshot_unattested", "model_gguf_unattested"]],
+    [
+        ["model_metadata_ambiguous"],
+        ["model_snapshot_unattested", "model_gguf_unattested"],
+        ["provenance_attestation_failed", "model_event_invalid"],
+        ["model_event_invalid"],
+    ],
 )
 def test_other_model_failures_of_a_stored_gguf_run_stay_blocked(tmp_path, reasons):
     stored = _legacy_gguf_run(tmp_path, reasons)
@@ -307,6 +319,101 @@ def test_resume_trains_the_stored_gguf_not_the_folder_default(tmp_path, legacy):
 
     picked = resolve_training_gguf(REPO, request.gguf_variant, str(snapshot))
     assert Path(picked).samefile(stored["gguf_file"])
+
+
+def _other_drive(tmp_path_factory, tmp_path: Path) -> Path:
+    """On Windows a folder on a drive other than the temp one, when the machine has it."""
+    if os.name == "nt":
+        for letter in "DCE":
+            if tmp_path.drive.upper() == f"{letter}:":
+                continue
+            try:
+                folder = Path(tempfile.mkdtemp(prefix = "unsloth-cache-", dir = f"{letter}:\\"))
+            except OSError:
+                continue
+            return folder
+    return tmp_path_factory.mktemp("other-drive")
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_split_dynamic_quant_in_a_custom_cache_on_another_drive_resumes(
+    tmp_path, tmp_path_factory, monkeypatch, linked
+):
+    from core.training.training import _apply_cache_pins
+    from models.training import TrainingStartRequest
+
+    drive = _other_drive(tmp_path_factory, tmp_path)
+    try:
+        hub = drive / "AI-Interface" / "hub"
+        shards = [f"UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-0000{i}-of-00002.gguf" for i in (1, 2)]
+        stored = _legacy_gguf_run(hub, None, shards[0], *shards)
+        if linked:
+            _symlink_to_blobs(Path(stored["gguf_file"]).parents[1])
+        monkeypatch.setattr(hf_cache_state, "hf_cache_roots", _real_cache_roots)
+        monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [hub])
+        if os.name == "nt":
+            stored["gguf_file"] = stored["gguf_file"][0].lower() + stored["gguf_file"][1:]
+
+        assert resource_provenance_resume_blocker(stored) is None
+        request = TrainingStartRequest(
+            model_name = REPO,
+            training_type = "LoRA/QLoRA",
+            format_type = "alpaca",
+            hf_dataset = "org/dataset",
+        )
+        repo_id, *_, mode, overrides = _load_training_route()._prepare_resume_resource_provenance(
+            request, {"model_name": REPO, "config_json": stored}
+        )
+        assert request.gguf_variant == shards[0]
+        resumed = {
+            **stored,
+            **overrides,
+            "actual_model_repo_id": repo_id,
+            "model_snapshot_path": request.model_snapshot_path,
+            "resume_from_checkpoint": str(tmp_path / "outputs" / "checkpoint-4"),
+            "resume_model_load_mode": mode,
+            "require_exact_model_resource": True,
+            "require_exact_dataset_resource": True,
+        }
+        _apply_cache_pins(resumed)
+        assert Path(resumed["model_snapshot_path"]).samefile(Path(stored["gguf_file"]).parents[1])
+        assert _attest(resumed)[RESOURCE_PROVENANCE_KEY]["status"] == "complete"
+    finally:
+        shutil.rmtree(drive, ignore_errors = True)
+
+
+@pytest.mark.parametrize("still_there", [True, False])
+def test_a_local_folder_run_resumes_on_its_own_quant(tmp_path, still_there):
+    from models.training import TrainingStartRequest
+    from utils.models.gguf_training import resolve_training_gguf
+
+    folder = tmp_path / "local"
+    folder.mkdir()
+    trained = folder / "Tiny-Q4_K_M.gguf"
+    (folder / "Tiny-Q8_0.gguf").write_bytes(b"GGUF" * 8)
+    if still_there:
+        trained.write_bytes(b"GGUF")
+    request = TrainingStartRequest(
+        model_name = str(folder),
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "",
+        local_datasets = ["train.jsonl"],
+    )
+    stored = {
+        "model_name": str(folder),
+        "model_format": "gguf",
+        "gguf_file": str(trained.resolve()),
+        "local_datasets": ["train.jsonl"],
+        "hf_dataset": "",
+    }
+
+    _load_training_route()._prepare_resume_resource_provenance(
+        request, {"model_name": str(folder), "config_json": stored}
+    )
+
+    picked = resolve_training_gguf(str(folder), request.gguf_variant, str(folder))
+    assert Path(picked).name == ("Tiny-Q4_K_M.gguf" if still_there else "Tiny-Q8_0.gguf")
 
 
 def test_the_worker_config_keeps_the_gguf_snapshot_pin_on_resume(tmp_path):

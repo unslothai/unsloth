@@ -2282,6 +2282,43 @@ def test_resume_resource_provenance_restores_model_structure():
 
 
 @pytest.mark.parametrize(
+    "plan, client, expected",
+    [
+        ({"mode": "ddp", "spec": "dp=2"}, {}, ("ddp", None, False)),
+        ({"mode": "custom", "spec": "dp=2,tp=2"}, {}, ("custom", "dp=2,tp=2", False)),
+        (
+            {"mode": "fsdp2", "env": {"UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING": "1"}},
+            {},
+            ("fsdp2", None, True),
+        ),
+        ({"mode": "ddp"}, {"parallel_mode": "single"}, ("single", None, False)),
+        ({"mode": "layer_split", "launcher": "single_process"}, {}, (None, None, False)),
+        (None, {}, (None, None, False)),
+    ],
+)
+def test_resume_keeps_the_multi_gpu_layout_of_the_source_run(plan, client, expected):
+    route = _load_route_module("training")
+    request = _request(resume_from_checkpoint = "/outputs/run", **client)
+    config = {
+        "model_name": request.model_name,
+        "training_type": request.training_type,
+        "hf_dataset": request.hf_dataset,
+    }
+    if plan is not None:
+        config["parallel"] = {"requested_mode": "auto", "launcher": "multi_process", **plan}
+
+    route._prepare_resume_resource_provenance(
+        request, {"model_name": request.model_name, "config_json": config}
+    )
+
+    assert (
+        request.parallel_mode,
+        request.parallel_spec,
+        request.fsdp2_row_sharded_embedding,
+    ) == expected
+
+
+@pytest.mark.parametrize(
     "stored, client, expected",
     [
         ({"lora_base_precision": "nvfp4", "load_in_4bit": False}, {}, ("nvfp4", None)),

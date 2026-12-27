@@ -87,10 +87,16 @@ _DATASET_METADATA_FILENAMES = frozenset(
 
 
 def initialize_resource_provenance(config: dict[str, Any]) -> None:
-    config[RESOURCE_PROVENANCE_KEY] = {
-        "version": RESOURCE_PROVENANCE_VERSION,
-        "status": "pending",
-    }
+    marker = {"version": RESOURCE_PROVENANCE_VERSION, "status": "pending"}
+    if config.get("resume_from_checkpoint"):
+        # These pins were just checked, so a resume that dies while loading can be resumed again.
+        exact = config.get("require_exact_resume_resources")
+        if exact or config.get("require_exact_model_resource"):
+            marker["model_status"] = _ATTESTED
+            marker["model_load_mode"] = config.get("resume_model_load_mode")
+        if exact or config.get("require_exact_dataset_resource"):
+            marker["dataset_status"] = _ATTESTED
+    config[RESOURCE_PROVENANCE_KEY] = marker
 
 
 class ExactResumeResourcesUnavailable(ValueError):
@@ -1015,8 +1021,11 @@ def with_gguf_run_attestation(config: dict[str, Any]) -> dict[str, Any]:
     ):
         return config
     reasons = _normalized_reasons(marker.get("reasons"))
-    model_reasons = {reason for reason in reasons if reason.startswith("model_")}
-    if not model_reasons or not model_reasons <= _LEGACY_GGUF_MODEL_REASONS:
+    # Anything but a dataset reason counts, so a failed attestation stays refused.
+    model_reasons = {reason for reason in reasons if not reason.startswith("dataset_")}
+    if "model_snapshot_unattested" not in model_reasons or (
+        not model_reasons <= _LEGACY_GGUF_MODEL_REASONS
+    ):
         return config
 
     from utils.paths import is_local_path
