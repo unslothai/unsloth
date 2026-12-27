@@ -79,6 +79,8 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -3176,7 +3178,7 @@ def test_the_layer_and_tile_switches_not_on_windows(tmp_path, linux, monkeypatch
 LENDS = {**ROOM, "LLAMA_KV_LEND": "20480"}
 
 
-def _switches_12_rtx_50(
+def _switches_rtx_50(
     tmp_path,
     args = (*_from_ram("1536"), *MTP),
     *,
@@ -3194,9 +3196,9 @@ def _switches_12_rtx_50(
 def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linux, free, drafts):
     args = [*_from_ram("1536", "/models/" + Q4_GGUF), *MTP[:-1], drafts]
     kw = {"gpu_free_mib": (free,)}
-    assert _switches_12_rtx_50(tmp_path, args, **kw) == [CHAIN, EXPERTS_AT, LAYER]
+    assert _switches_rtx_50(tmp_path, args, **kw) == [CHAIN, EXPERTS_AT, LAYER]
     # a llama.cpp that has only the first two
-    assert _switches_12_rtx_50(tmp_path, args, reads = (), **kw) == [CHAIN, EXPERTS_AT]
+    assert _switches_rtx_50(tmp_path, args, reads = (), **kw) == [CHAIN, EXPERTS_AT]
 
 
 @pytest.mark.parametrize(
@@ -3222,7 +3224,42 @@ def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linu
     ],
 )
 def test_a_12_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
-    assert _switches_12_rtx_50(tmp_path, **case) == []
+    assert _switches_rtx_50(tmp_path, **case) == []
+
+
+IQ3_RTX_50 = {
+    "args": [*_from_ram("1024", IQ3_GGUF), *DFLASH],
+    "gpu_free_mib": (15900,),
+    "env": {POOL: "256", GRAPHS: "384"},
+}
+
+
+def test_qwen4_iq3_xxs_on_a_16_gb_rtx_50_gets_two_prompt_switches(tmp_path, linux):
+    assert _switches_rtx_50(tmp_path, **IQ3_RTX_50) == [CHAIN, EXPERTS_AT]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("2048", IQ3_GGUF), *DFLASH]},
+        {"args": [*_from_ram("1024"), *MTP], "env": ROOM_16},
+        {"args": [*_from_ram("1024"), *DFLASH]},
+        {"args": ["-m", IQ3_GGUF, *CACHE, "--ubatch-size", "1024", *DFLASH]},  # mapped experts
+        {"env": {POOL: "192", GRAPHS: "384"}},
+        {"env": {POOL: "256", GRAPHS: "224"}},
+        {"env": {POOL: "256"}},
+        {"env": {POOL: "256", GRAPHS: "384", "LLAMA_KV_LEND": "20480"}},
+        {"gpu_free_mib": (15360,)},
+        {"gpu_free_mib": (17409,)},
+        {"gpu_free_mib": (15900, 15900), "n_gpus": 2},
+        {"cuda_sm": 86},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+    ],
+)
+def test_a_16_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
+    assert _switches_rtx_50(tmp_path, **{**IQ3_RTX_50, **case}) == []
 
 
 def test_a_12_gb_rtx_50_prompt_switches_one_by_one(tmp_path, linux, monkeypatch):
@@ -3233,9 +3270,9 @@ def test_a_12_gb_rtx_50_prompt_switches_one_by_one(tmp_path, linux, monkeypatch)
     ):
         with monkeypatch.context() as m:
             m.setenv(off, "off")
-            assert _switches_12_rtx_50(tmp_path) == left, off
+            assert _switches_rtx_50(tmp_path) == left, off
     monkeypatch.setattr(sys, "platform", "win32")
-    assert _switches_12_rtx_50(tmp_path) == []
+    assert _switches_rtx_50(tmp_path) == []
 
 
 def test_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
