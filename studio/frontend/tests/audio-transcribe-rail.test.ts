@@ -70,7 +70,7 @@ test("runs send the source by id and the language the rail shows; a 404 upload m
 });
 
 test("timestamps seek once the audio loaded, nothing autoplays, the playing row is followed", () => {
-  assert.match(view, /const player = ready \? control : null;/);
+  assert.match(view, /const player = audio\.status === "ready" \? control : null;/);
   assert.match(
     view,
     /aria-label=\{`Play from \$\{stamp\}`\}\s*onClick=\{\(\) => player\.current\?\.seek\(segment\.start, true\)\}/,

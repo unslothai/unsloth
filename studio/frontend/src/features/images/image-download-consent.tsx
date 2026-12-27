@@ -10,7 +10,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 
 type ConsentRequest = ImageDownloadRequest & { signal?: AbortSignal };
 
-/** Images owns an async load transaction. Superseding it or leaving the page cancels its prompt. */
+/** Superseding the load or leaving the page cancels its prompt. */
 export function useImageDownloadConsent() {
   const [consentDialog, setDialog] = useState<ReactNode>(null);
   const cancel = useRef<(() => void) | null>(null);

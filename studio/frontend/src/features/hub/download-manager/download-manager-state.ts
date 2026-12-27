@@ -151,8 +151,7 @@ function sanitizePersistedJob(
       ? { checkpoint: value.checkpoint }
       : {}),
     ...inventoryKindOfPersisted(value, variant),
-    // A held reading must survive reload or the stale bytes read as measured ("0 B left").
-    // A legacy record already carrying counters is read as held.
+    // Persist held readings, else stale bytes look live.
     ...(typeof value.measuredTransfer === "boolean"
       ? { measuredTransfer: value.measuredTransfer }
       : legacy && nonNegativeNumber(value.downloadedBytes) > 0

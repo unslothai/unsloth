@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama.cpp built with CUDA and Vulkan also runs on the cards only Vulkan reaches (#15444): an
-AMD card beside NVIDIA ones belongs in the GGUF inventory, a Vulkan view of an NVIDIA card does
-not."""
+"""A CUDA+Vulkan llama.cpp also runs on Vulkan-only cards (#15444)."""
 
 import ctypes
 import subprocess
@@ -60,7 +58,7 @@ def _vulkan_row(index, name, total_mib, free_mib, pci_id):
     }
 
 
-# The reporter's llama.cpp --list-devices: Vulkan0 and Vulkan2 are the CUDA cards again.
+# llama.cpp --list-devices rows: Vulkan0 and Vulkan2 are the CUDA cards again.
 REPORTED_ROWS = [
     _vulkan_row(0, "NVIDIA GeForce RTX 3060", 8438, 7932, "0000:a1:00.0"),
     _vulkan_row(1, "AMD Radeon Pro V620 (RADV NAVI21)", 30704, 30687, "0000:04:00.0"),
@@ -116,9 +114,8 @@ def test_amd_card_beside_cuda_cards_joins_the_inference_inventory(mixed_build):
     assert amd["index"] == 1
     assert amd["memory_total_gb"] == round(30704 / GIB_MIB, 2)
     assert amd["vram_free_gb"] == round(30687 / GIB_MIB, 2)
-    # 7.71 + 7.71 + 29.98: the budget the model registry compares a GGUF against.
+    # 7.71 + 7.71 + 29.98
     assert round(sum(d["memory_total_gb"] for d in info["devices"]), 2) == 45.4
-    # The CUDA rows are untouched and the input is not mutated.
     assert info["devices"][:2] == CUDA_INFO["devices"]
     assert len(CUDA_INFO["devices"]) == 2
 
@@ -265,12 +262,10 @@ def _system_info(monkeypatch):
 def test_system_endpoint_reports_the_amd_card_for_gguf(monkeypatch, mixed_build):
     gpu, inference_gpu = _system_info(monkeypatch)
 
-    # Training still sees the CUDA cards only; GGUF inference sees all three.
     assert [d["name"] for d in gpu["devices"]] == [d["name"] for d in CUDA_INFO["devices"]]
     assert inference_gpu["backend"] == "cuda+vulkan"
     assert len(inference_gpu["devices"]) == 3
     assert inference_gpu["devices"][2]["name"] == "AMD Radeon Pro V620 (RADV NAVI21)"
-    # CUDA pins keep working through the training inventory.
     assert inference_gpu["gguf_gpu_ids_supported"] == gpu["gguf_gpu_ids_supported"]
 
 

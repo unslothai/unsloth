@@ -17,7 +17,6 @@ import type {
 } from "../execution-types";
 import {
   DATASET_PAGE_SIZE,
-  delay,
   mapJobStatus,
   normalizeAnalysis,
   normalizeDatasetRows,
@@ -89,7 +88,25 @@ function normalizeCompletedProgress(input: {
   return { progress, columnProgress };
 }
 
-export async function trackRecipeExecution({
+// One tracker per job, even if its recipe is reopened.
+const trackedJobs = new Map<string, Promise<TrackRecipeExecutionResult>>();
+
+export function trackRecipeExecution(
+  params: TrackRecipeExecutionParams,
+): Promise<TrackRecipeExecutionResult> {
+  const { jobId } = params;
+  const running = trackedJobs.get(jobId);
+  if (running) {
+    return running;
+  }
+  const tracked = followRecipeJob(params).finally(() => {
+    trackedJobs.delete(jobId);
+  });
+  trackedJobs.set(jobId, tracked);
+  return tracked;
+}
+
+async function followRecipeJob({
   label,
   kind,
   rows,
@@ -253,7 +270,12 @@ export async function trackRecipeExecution({
           if (dataset.length > 0 || datasetTotal > 0) {
             latestExecution = {
               ...latestExecution,
-              dataset,
+              // The same rows keep their reference, or the open table is rebuilt at every poll.
+              dataset:
+                JSON.stringify(dataset) ===
+                JSON.stringify(latestExecution.dataset)
+                  ? latestExecution.dataset
+                  : dataset,
               datasetTotal,
               datasetPage,
               datasetPageSize,
@@ -287,19 +309,15 @@ export async function trackRecipeExecution({
   }
 
   if (lastStatus === "completed") {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const finalStatus = await getRecipeJobStatus(jobId);
-        latestExecution = applyExecutionStatusSnapshot(
-          latestExecution,
-          finalStatus,
-        );
-      } catch {
-        break;
-      }
-      if (attempt < 2) {
-        await delay(250);
-      }
+    // One read is final: usage precedes job.completed on one queue, applied under the lock this read takes.
+    try {
+      const finalStatus = await getRecipeJobStatus(jobId);
+      latestExecution = applyExecutionStatusSnapshot(
+        latestExecution,
+        finalStatus,
+      );
+    } catch {
+      // The event and the results below are enough.
     }
 
     const completedPayload = completedEventPayload as Record<

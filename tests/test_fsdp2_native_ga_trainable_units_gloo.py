@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 gradient accumulation, sharded LoRA layout with trainable embeddings / lm_head, on a
-gloo CPU world of 2.
-
-UNSLOTH_FSDP2_GA_SYNC=auto picks "skip" for a sharded LoRA model. A unit whose own parameters are mostly
-trainable (the root holding trainable embed_tokens / lm_head, plain or as modules_to_save copies) must
-still reduce-scatter every micro-batch: skipping it keeps its whole fp32 gradient (2 * vocab * hidden * 4
-bytes) on every rank between micro-batches instead of the 1 / world shard. LoRA-only block units keep
-skipping, and the gradients match the plain "skip" path."""
-
 import multiprocessing
 import os
 
@@ -32,8 +23,7 @@ MICRO = 3
 
 
 def _model():
-    """Tiny Llama whose frozen body outweighs the embed + head tables, as in a real model (Llama-8B: the
-    tables are 1.05B of 8B), so the model as a whole is not mostly trainable and auto picks "skip"."""
+    """The frozen body outweighs the tables, so auto picks "skip" for the model."""
     import transformers
 
     config = transformers.AutoConfig.from_pretrained(REPO_ID)
@@ -60,7 +50,7 @@ def _peft(variant):
     model = get_peft_model(
         _model(), LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", **extra)
     )
-    if variant == "trainable":  # trainable embeddings, as with embedding_learning_rate
+    if variant == "trainable":
         for module in (model.get_input_embeddings(), model.get_output_embeddings()):
             module.weight.requires_grad_(True)
     g = torch.Generator().manual_seed(1)
@@ -110,7 +100,6 @@ def _run(native, variant, mode):
 
 
 def _nested_units(native):
-    """A mostly trainable unit below the root is found too, a frozen one and the frozen root are not."""
     from torch import nn
     from torch.distributed.fsdp import fully_shard
 
@@ -176,9 +165,7 @@ def test_auto_reduces_mostly_trainable_units_every_micro_batch(tmp_path):
         )
         assert auto["fits"] is False and auto["table_bytes"] > 0
         assert res[("mostly_trainable", variant)] is False
-        # Explicit skip keeps every whole gradient, the trainable tables included.
         assert all(b >= skip["table_bytes"] for b in skip["held"][:-1]), skip["held"]
-        # auto: the tables reduce-scatter every micro-batch; only the LoRA units' gradients are held.
         lora_bytes = skip["held"][0] - skip["table_bytes"]
         assert all(0 < b <= lora_bytes for b in auto["held"][:-1]), (auto["held"], lora_bytes)
         assert each["held"][:-1] == [0] * (MICRO - 1), each["held"]

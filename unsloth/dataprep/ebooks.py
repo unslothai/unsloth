@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads EPUB books (and MOBI with Calibre installed) on CPU; pass a Hugging Face fast tokenizer,
-not model weights; reserve chunk_size room for the special tokens a trainer adds later."""
-
 from bisect import bisect_right
 from html.parser import HTMLParser
 from pathlib import Path
@@ -73,7 +70,6 @@ _VOID = {
     "track",
     "wbr",
 }
-# Ruby annotations (<rt>, <rtc>) and their fallback parentheses (<rp>) are not prose.
 _MAX_PAGE_LABEL = 32
 _PAGE_LABEL_TAGS = {
     "a",
@@ -112,7 +108,7 @@ _INVISIBLE = "\u00ad\u200b\u2060\ufeff"
 
 
 def _drop_invisible(text):
-    # str.replace, not str.translate: translate costs ~0.5 s per 7 MB of non-ASCII text.
+    # str.replace, not str.translate, which is slow on long non-ASCII text.
     for char in _INVISIBLE:
         if char in text:
             text = text.replace(char, "")
@@ -163,7 +159,7 @@ class _BookTextParser(HTMLParser):
             elif tag in {"td", "th"}:
                 self.parts.append(" ")
             elif tag == "math" and (alttext := attrs.get("alttext", "").strip()):
-                # Flattening a fraction joins its numerator and denominator. Emit the alternative once.
+                # Flattening a fraction would join its numerator and denominator, so emit alttext.
                 self.handle_data(alttext)
                 hidden = True
         if tag not in _VOID:
@@ -203,7 +199,7 @@ class _BookTextParser(HTMLParser):
             "".join(self.parts[start:]),
         )
         if len("".join(text.split())) > _MAX_PAGE_LABEL:
-            return  # Not a page label.
+            return
         del self.parts[start:]
         if text.strip():
             text = text[: len(text) - len(text.lstrip())] + text[len(text.rstrip()) :]
@@ -358,7 +354,7 @@ def _read_mobi(path, chapter_markers):
         return _read_epub(output, chapter_markers)
 
 
-# Add formats here. Readers return (clean_text, {"title": str, "author": str, "genre": str}).
+# Readers return (clean_text, {"title": str, "author": str, "genre": str}).
 _READERS = {".epub": _read_epub, ".mobi": _read_mobi}
 
 
@@ -446,38 +442,7 @@ def load_ebook_dataset(
     include_metadata = False,
     chapter_markers = False,
 ):
-    """Return a Hugging Face Dataset with a ``text`` column from a book or library.
-
-    ``tokenizer`` must be a Hugging Face fast tokenizer (``use_fast=True``).
-    ``chunk_size`` and ``overlap`` count its tokens, excluding trainer-added
-    special tokens. Chunks prefer sentence/paragraph boundaries in the latter
-    half of a window; overlap uses source-token offsets and may expand to keep
-    Unicode characters intact. No model is loaded and nothing is downloaded.
-
-    Directories are searched recursively in sorted path order. Each book is
-    chunked separately and any unreadable book raises an error naming its path.
-    ``file_types=None`` selects all formats in the internal ``_READERS`` mapping.
-    EPUB uses the package's primary reading order, skipping navigation and
-    non-linear content. MOBI requires Calibre's ``ebook-convert`` on PATH.
-    DRM-protected text is unsupported. Images, CSS and scripts are discarded;
-    paragraphs and chapter breaks remain. ``chapter_markers=True`` inserts
-    ``<|chapter_start|>`` and ``<|chapter_end|>`` around each content document.
-
-    ``include_metadata=True`` adds ``source`` (absolute original filename),
-    ``chunk_id`` (zero-based within each book), ``title``, ``author`` and
-    ``genre``. Missing metadata is an empty string; multiple values use ``; ``.
-
-    Example::
-
-        from unsloth import load_ebook_dataset
-        dataset = load_ebook_dataset(
-            "./my_library/", tokenizer=tokenizer,
-            chunk_size=4096, overlap=256, include_metadata=True,
-        )
-
-    Reserve room for EOS/BOS or chat-template tokens in ``chunk_size`` when
-    passing the text dataset to a trainer.
-    """
+    """Returns text chunks; leave chunk_size room for trainer-added tokens. MOBI needs Calibre's ebook-convert."""
     if not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or chunk_size <= 0:
         raise ValueError("chunk_size must be a positive integer")
     if not isinstance(overlap, int) or isinstance(overlap, bool) or not 0 <= overlap < chunk_size:

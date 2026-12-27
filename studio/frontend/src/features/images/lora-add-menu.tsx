@@ -27,7 +27,7 @@ import { customLoraId, loraAddGroups } from "./lib/lora-add-options";
 const EMPTY_ROW = "__empty-row__";
 const CUSTOM_ROW = "__custom-row__";
 
-/** `onAdd`'s `focusRow` asks the caller to focus the new row's id field; the popover then leaves focus alone. */
+/** `focusRow` asks the caller to focus the new id field; the popover then leaves focus alone. */
 export function LoraAddMenu({
   catalog,
   takenIds,
@@ -94,7 +94,7 @@ export function LoraAddMenu({
           keepFocusOnRow.current = false;
         }}
       >
-        {/* Own filtering: the list is small and grouped, and the custom-id row must not be filtered away. */}
+        {/* Own filtering: the custom-id row must not be filtered away. */}
         <Command
           shouldFilter={false}
           className="min-h-0 rounded-none bg-transparent p-0"
@@ -105,9 +105,9 @@ export function LoraAddMenu({
             aria-label="Search LoRAs"
             placeholder="Search LoRAs or paste owner/name"
           />
-          {/* Only the catalog scrolls and shrinks, so the footer stays visible in a short window; the flex column runs through cmdk's sizer div. */}
+          {/* Only the catalog scrolls; flex runs through cmdk's sizer div. */}
           <CommandList className="flex max-h-none min-h-0 flex-col overflow-hidden [&>[cmdk-list-sizer]]:flex [&>[cmdk-list-sizer]]:min-h-0 [&>[cmdk-list-sizer]]:flex-col">
-            {/* Not CommandEmpty: the Hugging Face row below is always an item, so cmdk never counts zero. */}
+            {/* Not CommandEmpty: the Hugging Face row keeps cmdk's count above zero. */}
             {groups.length === 0 && !custom && (
               <p className="px-3 py-4 text-center text-sm text-muted-foreground">
                 No LoRA matches.

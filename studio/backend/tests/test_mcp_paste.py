@@ -136,6 +136,7 @@ def test_a_config_the_model_wrote_is_never_filled_from_this_computer(tmp_path, m
         )
 
     assert "sk-private" in parse().servers[1].url
+    assert [server.from_env for server in parse().servers] == [False, True]
     suggested = parse(suggested = True)
     assert [server.name for server in suggested.servers] == ["ok"]
     assert "sk-private" not in suggested.model_dump_json()

@@ -52,6 +52,12 @@ MODELS = {
         "a483e9e6",
         ["Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"],
     ),
+    # The same model with its MTP head in the file: Studio's own suggestion.
+    "qwen36_35b_a3b_mtp_q4kxl": (
+        "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+        "5bc3e238",
+        ["Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"],
+    ),
     "inkling2_mini_q4kxl": (
         "unsloth/Inkling-2-Mini-GGUF",
         "8078d149",

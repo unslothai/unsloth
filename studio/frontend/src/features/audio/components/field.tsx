@@ -6,7 +6,6 @@ import type { MouseEvent, ReactNode } from "react";
 
 const CONTROL = "button, input, select, textarea, a[href], [role='switch']";
 
-/** `htmlFor` still names the control; a click on the title text is cancelled, one on a nested control is not. */
 export function FieldLabel({
   htmlFor,
   className,
@@ -20,7 +19,7 @@ export function FieldLabel({
     if (!(event.target as Element).closest(CONTROL)) event.preventDefault();
   };
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: the handler only cancels the label's own activation.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: only cancels the label
     <label
       htmlFor={htmlFor}
       onClick={onClick}

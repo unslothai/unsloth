@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 float16 starts the loss scale divided by the data parallel size, so it takes the steps
-one GPU takes (gloo CPU world of 2)."""
-
 import multiprocessing
 import os
 
@@ -24,7 +21,7 @@ from test_fsdp2_native_trainer_ckpt_gloo import _free_port  # noqa: E402
 
 SCALE = 2.0**16
 TOKENS = 8
-FP16_GRAD = 40000.0  # one GPU's scaled per-token output gradient: below the float16 max (65504)
+FP16_GRAD = 40000.0  # one GPU's scaled per-token output gradient: below float16 max (65504)
 
 
 def _data(world):
@@ -36,7 +33,7 @@ def _data(world):
 
 
 def _loss(out, coef, n_global, world):
-    # transformers Trainer with num_items_in_batch: sum / global token count, times the world size.
+    # transformers Trainer: sum / global token count, times the world size.
     return (out.float() * coef).sum() / n_global * world
 
 

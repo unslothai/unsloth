@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An automatic text-encoder pick whose hosted pre-cast encoder cannot be fetched (HunyuanVideo-1.5: a private repo
-answers 401) says the dense bf16 encoder loads, in the log and the resolved status, instead of "selected"."""
-
 from __future__ import annotations
 
 import threading

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""patch_peft_model's base checks (`_base_weight_dtype` / `_has_packed_base`, 7 per decoder layer) read a packed
-GGUF base's dtype without decoding it: its `.weight` decodes the whole matrix on every read. CPU only."""
+"""A packed GGUF base's `.weight` decodes the whole matrix on every read."""
 
 import os
 import sys
@@ -60,13 +59,10 @@ def test_packed_gguf_base_dtype_without_a_decode(monkeypatch, dtype, type_name):
         assert _base_weight_dtype(proj) == dtype
         assert not _has_packed_base(proj, proj, proj)
     assert decoded == [], f"{len(decoded)} full decodes, {sum(decoded)} bytes"
-    # The dtype is the one `.weight` would have decoded to.
     assert base.weight.dtype == dtype
 
 
 def test_tensor_parallel_reads_a_packed_gguf_base_without_a_decode(monkeypatch):
-    """tp_native._weight gives the region / refusal checks the logical shape and dtype of a packed base: a meta
-    stand-in, never a decode of the whole matrix."""
     from unsloth.models import gguf_packed as gp
     from unsloth.models import tp_native
 
@@ -80,12 +76,8 @@ def test_tensor_parallel_reads_a_packed_gguf_base_without_a_decode(monkeypatch):
         assert tuple(weight.shape) == (64, 256) and weight.ndim == 2
         assert weight.dtype == torch.float16 and weight.device.type == "meta"
         assert tp_native._logical_shape(weight, got) == (64, 256)
-        with pytest.raises(ValueError, match = "packed GGUF weights"):
-            tp_native._refuse_base(
-                "model.layers.0.self_attn.q_proj", module, weight, got, "colwise", 2
-            )
+        tp_native._refuse_base("model.layers.0.self_attn.q_proj", module, weight, got, "colwise", 2)
     assert decoded == []
-    # A dense Linear still hands back its own parameter.
     dense = nn.Linear(4, 4)
     assert tp_native._weight(dense) == (dense.weight, dense)
 

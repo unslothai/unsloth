@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Detection now surfaces 'high' as the plain thinking tier, so the UI offers None / High / Max."""
-
 from __future__ import annotations
 
 import sys
@@ -66,7 +64,6 @@ def _render(template: str, **kwargs) -> str:
 
 
 def test_deepseek_v4_surfaces_high_as_plain_tier():
-    """Sole 'max' escalation expands to ['high', 'max'] so None/High/Max show."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     flags = detect_reasoning_flags(DEEPSEEK_V4_TEMPLATE, "unsloth/DeepSeek-V4-Flash")
@@ -76,7 +73,6 @@ def test_deepseek_v4_surfaces_high_as_plain_tier():
 
 
 def test_deepseek_v4_snapshot_path_keeps_high():
-    """A copy loaded from its HF snapshot dir is still DeepSeek-V4."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     path = "/scan/models--unsloth--DeepSeek-V4-Flash-GGUF/snapshots/0123abcd"
@@ -85,7 +81,6 @@ def test_deepseek_v4_snapshot_path_keeps_high():
 
 
 def test_glm_style_two_level_template_unchanged():
-    """A template that already names a sub-'max' tier is left as-is."""
     from core.inference.llama_cpp import detect_reasoning_flags
 
     flags = detect_reasoning_flags(GLM_STYLE_TEMPLATE, "unsloth/GLM-5.2")
@@ -94,23 +89,18 @@ def test_glm_style_two_level_template_unchanged():
 
 
 def test_synthetic_high_scoped_to_deepseek_v4():
-    """The same ['max']-only template under a non-deepseek id keeps ['max']."""
     from core.inference.llama_cpp import detect_reasoning_flags
-
     flags = detect_reasoning_flags(NON_DEEPSEEK_MAX_ONLY_TEMPLATE, "vendor/OtherHybrid-GGUF")
     assert flags["reasoning_effort_levels"] == ["max"]
 
 
 def test_guard_does_not_fire_for_sub_max_singleton():
-    """The expansion targets only ['max']; a lone 'high' stays a singleton."""
     from core.inference.llama_cpp import detect_reasoning_flags
-
     flags = detect_reasoning_flags(HIGH_ONLY_TEMPLATE, "custom/high-only")
     assert flags["reasoning_effort_levels"] == ["high"]
 
 
 def _kwargs_for(flags: dict, enable_thinking, reasoning_effort):
-    """Drive the real backend method with a shim carrying the detected flags."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     shim = object.__new__(LlamaCppBackend)
@@ -128,7 +118,6 @@ def _flags():
 
 
 def test_none_state_renders_non_thinking():
-    """UI 'None' -> enable_thinking=false -> closed </think>, no preamble."""
     kwargs = _kwargs_for(_flags(), enable_thinking = False, reasoning_effort = None)
     assert kwargs == {"enable_thinking": False}
     out = _render(DEEPSEEK_V4_TEMPLATE, messages = [{"role": "user", "content": "hi"}], **kwargs)
@@ -137,7 +126,6 @@ def test_none_state_renders_non_thinking():
 
 
 def test_high_state_renders_plain_thinking():
-    """UI 'High' -> et=true, effort=high -> open <think>, no max preamble."""
     kwargs = _kwargs_for(_flags(), enable_thinking = True, reasoning_effort = "high")
     assert kwargs == {"enable_thinking": True, "reasoning_effort": "high"}
     out = _render(DEEPSEEK_V4_TEMPLATE, messages = [{"role": "user", "content": "hi"}], **kwargs)
@@ -146,7 +134,6 @@ def test_high_state_renders_plain_thinking():
 
 
 def test_max_state_injects_max_preamble():
-    """UI 'Max' -> et=true, effort=max -> open <think> plus the max preamble."""
     kwargs = _kwargs_for(_flags(), enable_thinking = True, reasoning_effort = "max")
     assert kwargs == {"enable_thinking": True, "reasoning_effort": "max"}
     out = _render(DEEPSEEK_V4_TEMPLATE, messages = [{"role": "user", "content": "hi"}], **kwargs)
@@ -155,8 +142,7 @@ def test_max_state_injects_max_preamble():
 
 
 def test_high_effort_alone_enables_thinking():
-    """API caller sending only reasoning_effort='high' (no enable_thinking) still
-    gets thinking on, so the newly exposed High mode renders correctly."""
+    """An API caller may send only reasoning_effort, without enable_thinking."""
     kwargs = _kwargs_for(_flags(), enable_thinking = None, reasoning_effort = "high")
     assert kwargs == {"enable_thinking": True, "reasoning_effort": "high"}
     out = _render(DEEPSEEK_V4_TEMPLATE, messages = [{"role": "user", "content": "hi"}], **kwargs)

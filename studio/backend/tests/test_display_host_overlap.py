@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The wildcard-bind display host resolves in a thread that overlaps the app import, with the same answer."""
-
 import ast
 import socket
 import threading
@@ -34,7 +32,6 @@ def test_resolution_starts_before_the_app_import_and_is_joined_before_the_banner
     assert started < src.index("from main import app") < joined
     assert joined < src.index("_install_uvicorn_startup_log_rewrite(host)")
     assert joined < src.index("_emit_startup_output(")
-    # No second, serial resolution left behind.
     assert "_display_host_for_bind(" not in src
 
 
@@ -51,7 +48,6 @@ class _UDP:
 
 @pytest.fixture
 def slow_public_ip(monkeypatch):
-    """GCE metadata fails, the public service answers only once released."""
     release = threading.Event()
     seen = []
 
@@ -82,7 +78,7 @@ def slow_public_ip(monkeypatch):
 def test_wildcard_resolution_runs_in_the_background_with_the_same_answer(slow_public_ip):
     release, seen = slow_public_ip
     result = run._start_display_host_resolution("0.0.0.0")
-    # start returned while the thread sits blocked in the public lookup: the caller imports meanwhile.
+    # start returned while the public lookup is blocked, so the caller can import meanwhile.
     deadline = time.monotonic() + 10
     while "https://ifconfig.me" not in seen and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -143,8 +139,7 @@ def test_non_wildcard_binds_never_resolve_or_start_a_thread(monkeypatch, host):
 
 
 def test_worker_connects_with_the_trust_store_and_connector_main_installs(monkeypatch):
-    """main.py injects the OS trust store and the RFC 8305 connector before its first connection; the
-    worker connects before main.py runs, so both must already be active when it starts."""
+    """The worker connects before main.py runs, so TLS and connector must already be active."""
     import utils.happy_eyeballs as happy_eyeballs
     import utils.native_tls as native_tls
 

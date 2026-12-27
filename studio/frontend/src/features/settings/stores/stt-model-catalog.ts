@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node runner can test it directly.
+// No app imports: node tests.
 
 import {
   AUDIO_CPP_DICTATION_MODELS,
@@ -15,7 +15,7 @@ import {
 } from "../../audio/audio-cpp-catalog.ts";
 import { formatBytes } from "../../hub/lib/format.ts";
 
-/** Mirrored by the backend sidecars; picker order, recommended first. */
+/** Mirrored by the backend sidecars; recommended first. */
 export const STT_MODELS = [
   "qwen3-asr-0.6b",
   "qwen3-asr-1.7b",
@@ -32,35 +32,26 @@ export const RECOMMENDED_STT_MODELS: ReadonlySet<SttModel> = new Set([
   "qwen3-asr-1.7b",
 ]);
 
-/** Served by llama.cpp mtmd (GGUF plus audio mmproj); whisper.cpp is Whisper-only. */
 export const MTMD_STT_MODELS: ReadonlySet<SttModel> = new Set([
   "qwen3-asr-0.6b",
   "qwen3-asr-1.7b",
 ]);
-/** Each key maps to one package folder of the shared GGUF repo. */
 export const AUDIO_CPP_STT_MODELS: ReadonlySet<SttModel> = new Set(
   AUDIO_CPP_STT_KEYS,
 );
 const KEYED_FOLDERS = new Set(
   AUDIO_CPP_DICTATION_MODELS.map((model) => model.id.toLowerCase()),
 );
-/** The Transcribe page's audio.cpp ASR folders no key above names; dictation
- * lists them by folder id, in catalog order (the largest come last). */
 export const AUDIO_CPP_STT_FOLDER_IDS: readonly string[] =
   AUDIO_CPP_MODELS.filter(
     (model) =>
       audioCppWorkflowsFor(model).includes("transcribe") &&
       !KEYED_FOLDERS.has(model.id.toLowerCase()),
   ).map((model) => model.id);
-/** What the Voice picker lists: the curated models, then every other ASR model
- * Transcribe offers. */
 export const STT_PICKER_MODELS: readonly SttModel[] = [
   ...STT_MODELS,
   ...AUDIO_CPP_STT_FOLDER_IDS,
 ];
-/** Models that transcribe only these primary languages; every other model is
- * multilingual. Moonshine is English-only, Nemotron covers its spec's locales,
- * Canary covers en/de/es/fr, and Hviske is Danish. */
 export const STT_MODEL_LANGUAGES: ReadonlyMap<SttModel, readonly string[]> =
   new Map(
     [
@@ -71,7 +62,6 @@ export const STT_MODEL_LANGUAGES: ReadonlyMap<SttModel, readonly string[]> =
       return languages ? [[model, languages] as const] : [];
     }),
   );
-/** Models that only transcribe English. */
 export const ENGLISH_ONLY_STT_MODELS: ReadonlySet<SttModel> = new Set(
   [...STT_MODEL_LANGUAGES]
     .filter(([, languages]) => languages.length === 1 && languages[0] === "en")
@@ -112,8 +102,7 @@ export function sttPickerModels(
 export const DEFAULT_STT_MODEL: DefaultSttModel = "qwen3-asr-0.6b";
 const LEGACY_DEFAULT_STT_MODEL = "small";
 
-/** v0 defaulted to Whisper Small, so a stored "small" is usually untouched; move it to the
- * recommended model. Re-picking Small persists at v1 and sticks. */
+/** A stored v0 "small" is usually the default. */
 export function migrateVoiceSettings(
   persisted: unknown,
   fromVersion: number,
@@ -125,7 +114,6 @@ export function migrateVoiceSettings(
   return saved;
 }
 
-// Separate name and size so lists can right-align the size.
 export const STT_MODEL_NAMES: Record<DefaultSttModel, string> = {
   tiny: "Whisper Tiny",
   base: "Whisper Base",
@@ -164,7 +152,6 @@ export function sttModelName(model: SttModel): string {
   );
 }
 
-/** package folder quant; "" uses the resident or default, while saved keys encode their own. */
 export function sttModelVariant(
   model: SttModel,
   variant: string,
@@ -172,13 +159,11 @@ export function sttModelVariant(
   return variant && isAudioCppFolderId(model) ? variant : null;
 }
 
-/** folds a quant into the audio runtime model id as `row:variant`. */
 export function withSttVariant(model: SttModel, variant: string): string {
   const quant = sttModelVariant(model, variant);
   return quant ? `${model}:${quant}` : model;
 }
 
-/** picks the pinned, loaded, cached, or default quant; resolves loose cache keys like `Q8_0`. */
 export function sttShownVariant(
   pinned: string | null,
   loaded: string | null,
@@ -204,9 +189,7 @@ export function sttShownVariant(
   );
 }
 
-/** Whether a listing leaves the pinned quant possibly on disk. Only the row with that exact key can
- *  say no: a cache-only (offline) listing keys cached files by what tells them apart ("ctc/F16" for
- *  "v3-ctc/F16"), so a key it leaves out may still be cached; the backend matches it on load. */
+/** Only an exact quant match marks it missing; offline listings key files differently. */
 export function sttListedQuantDownloaded(
   listing: { variants: readonly { quant: string; downloaded?: boolean }[] },
   pinned: string,

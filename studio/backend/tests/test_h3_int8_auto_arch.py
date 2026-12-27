@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: Auto races INT8 attention on every arch (sm89 again), with an exact start wherever it engages (the
-first denoise steps on 16-bit attention, test_h3_int8_exact_start.py); explicit On and the env switch are as before. ``h3_int8_load_gate`` is the load's decision, driven here directly; one AST check pins that the H3 video
-load uses it."""
+"""H3 video Auto races INT8 attention on every arch."""
 
 from __future__ import annotations
 
@@ -16,14 +14,11 @@ from core.inference import diffusion_int8_attention as I8
 from core.inference import video_minimax_h3_attn as A
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-CONFIG_REASON = (
-    "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser without adapters"
-)
+CONFIG_REASON = "Auto engages it on MiniMax-H3 video only over Studio's hosted INT8 denoiser"
 SPEED_REASON = "speed_mode=off keeps the output bit-identical, so the kernel is not installed"
 
 
 def _gate(**kw):
-    """The evidenced Auto config on an A100 unless overridden."""
     args = dict(
         mode = "auto",
         attention_backend = None,
@@ -31,7 +26,6 @@ def _gate(**kw):
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = False,
         capability = (8, 0),
     )
     args.update(kw)
@@ -43,7 +37,6 @@ def _mode(
     env,
     request = None,
 ):
-    """The load's resolved mode for an env switch value and a per-load request, as video.py resolves it."""
     if env is None:
         monkeypatch.delenv(I8.INT8_ATTENTION_ENV, raising = False)
     else:
@@ -60,7 +53,7 @@ def test_sm89_auto_races_with_an_exact_start():
 
 @pytest.mark.parametrize("capability", [(8, 0), (8, 6), (9, 0), (10, 0), (12, 0), (7, 5), None])
 def test_auto_races_on_every_arch(capability):
-    # None is ROCm / an unknown card; the exact start comes with Auto on every one
+    # None is ROCm or an unknown card.
     gate = _gate(capability = capability)
     assert (gate.forced, gate.auto, gate.reason) == (False, True, None)
     assert gate.exact_steps == A.H3_INT8_EXACT_START_STEPS
@@ -107,9 +100,7 @@ def test_explicit_attention_pick_keeps_it_before_the_arch():
     assert gate.reason == "attention_backend='flash' was picked explicitly; Auto keeps it"
 
 
-@pytest.mark.parametrize(
-    "kw", [dict(hosted_int8 = False), dict(comfy_checkpoint = True), dict(adapters = True)]
-)
+@pytest.mark.parametrize("kw", [dict(hosted_int8 = False), dict(comfy_checkpoint = True)])
 @pytest.mark.parametrize("capability", [(8, 9), (8, 0), None])
 def test_off_config_auto_keeps_the_config_reason_on_any_arch(kw, capability):
     gate = _gate(capability = capability, **kw)
@@ -129,8 +120,9 @@ def test_h3_video_load_uses_the_gate():
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "h3_int8_load_gate"
     ]
     assert len(calls) == 1
+    # a side-branch LoRA does not turn Auto off (test_h3_int8_exact_start.py: the kernel gets the LoRA's q, k and v)
+    assert "lora" not in ast.unparse(calls[0])
     kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
-    # the capability of the card the load runs on
     assert (
         kw["capability"]
         == "cuda_capability(str(getattr(umem_target, 'torch_device', None) or device))"

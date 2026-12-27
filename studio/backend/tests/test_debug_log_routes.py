@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Settings > Logs endpoints. These are polled once a second while the
-tab is open, so "the file is not there yet" has to be a 200 with a status, not
-an error the UI flashes on every tick."""
-
 from __future__ import annotations
 
 import os
@@ -144,7 +140,6 @@ def test_credentials_in_the_log_never_reach_the_response(client):
 
 
 def test_an_api_key_session_cannot_read_the_logs():
-    """Log lines and local paths are for UI operators; an API key session must not read them."""
     app = FastAPI()
     app.include_router(settings_route.router, prefix = "/api/settings")
     app.dependency_overrides[settings_route.get_current_subject] = lambda: "admin"
@@ -156,8 +151,7 @@ def test_an_api_key_session_cannot_read_the_logs():
 
 
 def test_the_endpoints_stay_out_of_the_access_log():
-    """Load-bearing: these polled paths read the access log file itself, so each unsuppressed poll
-    appends a line the next poll reads back."""
+    """These polled paths read the access log, so each unsuppressed poll feeds the next."""
     from loggers.handlers import _is_quiet_success
 
     assert _is_quiet_success("GET", "/api/settings/debug/logs", 200, False) is True
@@ -165,7 +159,6 @@ def test_the_endpoints_stay_out_of_the_access_log():
 
 
 def test_a_stale_session_is_flagged_when_file_logging_is_off(client, monkeypatch):
-    """Leftover logs from a previous run must be flagged stale when file logging is off, not live."""
     _seed_server_log("a previous session\n")
     monkeypatch.setenv("UNSLOTH_STUDIO_NO_FILE_LOG", "1")
     body = client.get("/api/settings/debug/logs").json()
@@ -180,7 +173,6 @@ def test_file_logging_disabled_is_false_on_an_ordinary_read(client):
 
 
 def test_a_burst_larger_than_one_response_says_more_is_pending(client):
-    """The remainder is delivered, and the caller is told to come back for it."""
     from utils import debug_log_reader
 
     path = _seed_server_log()
@@ -212,7 +204,7 @@ def _source_id(client, family: str) -> str:
 
 
 def test_a_runner_log_is_not_called_stale_when_only_the_server_tee_is_off(client, monkeypatch):
-    """UNSLOTH_STUDIO_NO_FILE_LOG=1 only skips run.py's tee; runner logs still append and are not stale."""
+    """UNSLOTH_STUDIO_NO_FILE_LOG=1 skips only run.py's tee, so runner logs stay live."""
     _seed_llama_log()
     monkeypatch.setenv("UNSLOTH_STUDIO_NO_FILE_LOG", "1")
     source_id = _source_id(client, "llama-server")

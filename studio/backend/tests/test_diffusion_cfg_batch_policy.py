@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG batching policy: every denoiser class Studio loads is classified once (batched by the router, batched by its
-own pipeline, or not batchable), an offloaded load batches with no timing trial whenever memory allows, and the
-newly batched classes match two plain calls in their pipeline's call shape. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -71,8 +67,6 @@ class _Calls(torch.nn.Module):
 
 
 class Krea2Transformer2DModel(_Calls):
-    """A masked-text call (Krea2 / Lumina2 shape): 4-D latents, per-sample text with ``encoder_attention_mask``."""
-
     def forward(
         self,
         hidden_states,
@@ -94,7 +88,7 @@ class Krea2Transformer2DModel(_Calls):
 
 
 class Flux3Transformer2DModel(_Calls):
-    """FLUX.3 modular call: ``img_ids`` / ``txt_ids`` without a batch dim, no text mask (padding is attended)."""
+    """img_ids and txt_ids have no batch dim; no text mask, so padding is attended."""
 
     def forward(
         self,
@@ -116,8 +110,6 @@ class Flux3Transformer2DModel(_Calls):
 
 
 class HunyuanImageTransformer2DModel(_Calls):
-    """HunyuanImagePipeline guider call: two text encoders, each with a mask."""
-
     def forward(
         self,
         hidden_states,
@@ -213,11 +205,11 @@ def test_a_newly_batched_class_matches_two_calls_from_step_two(monkeypatch, cls,
     router = cb.router_for(pipe)
     assert model.calls == [1, 1] + [2] * 5, router.describe()
     assert router.stats["hits"] == 5 and router.stats["misses"] == 0
-    assert router.describe()["plain_pair_s"] is None  # no timing trial ran
+    assert router.describe()["plain_pair_s"] is None
 
 
 def test_flux3_branches_in_different_text_windows_stay_two_calls(monkeypatch):
-    """No transformer mask: padding the shorter window would change its attention, so that shape stays plain."""
+    """Without a transformer mask, padding would change attention, so this shape stays plain."""
     monkeypatch.delenv(cb.CFG_BATCH_ENV, raising = False)
     ref, _ = _loop(Flux3Transformer2DModel(), "flux3", neg_len = 4)
     model = _offloaded(Flux3Transformer2DModel())
@@ -314,7 +306,7 @@ def test_the_memory_gate_still_keeps_a_render_plain_without_a_trial(monkeypatch)
     assert set(model.calls) == {1} and "no room" in cb.router_for(pipe).describe()["shape_off"]
 
 
-# Real diffusers classes (tiny random configs): batched vs two calls in fp32 on CPU, forced (CPU resident is plain).
+# Tiny real diffusers configs in fp32, forced: CPU resident renders stay plain.
 _REAL = {
     "Lumina2Transformer2DModel": dict(
         sample_size = 8,
@@ -409,8 +401,7 @@ def test_real_diffusers_class_batched_matches_two_calls(monkeypatch, name):
 
 
 def test_a_streamed_offload_hook_removal_does_not_end_batching(monkeypatch):
-    """diffusers' use_stream group offload removes its lazy-prefetch hook after the first forward and writes the bound
-    class forward over ``module.forward``: the router takes its slot back and the render still batches."""
+    """Stream group offload rewrites module.forward after its first call; the router retakes the slot."""
     monkeypatch.delenv(cb.CFG_BATCH_ENV, raising = False)
     model = _offloaded(HunyuanImageTransformer2DModel())
     pipe = _Pipe(model)
@@ -419,7 +410,7 @@ def test_a_streamed_offload_hook_removal_does_not_end_batching(monkeypatch):
     real = router.orig_forward
     state = {"n": 0}
 
-    def lazy_hook(*a, **k):  # the root hook: runs once, then restores the class forward
+    def lazy_hook(*a, **k):
         state["n"] += 1
         out = real(*a, **k)
         if state["n"] == 1:

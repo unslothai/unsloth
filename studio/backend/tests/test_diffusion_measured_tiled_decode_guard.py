@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The generate guard prices a calibrated placement's tiled VAE decode from the family's measured row.
-
-On a T4 (fp16), FLUX.3 Klein loads int8 with the 6 GiB transformer resident and the text encoder streamed, from the
-measured activation row. A reference edit at the default 1248x832 then lost the default-resolution exemption (it is
-conditioned) and the tiled estimate charged the one 1024 px VAE tile at the flat 8192 MiB per megapixel: 6.5 GiB + 2 GiB
-overhead against 5.7 GiB usable, so Studio refused an edit that runs in 8.6 GiB allocated on the 15 GiB card.
-"""
-
 from __future__ import annotations
 
 import types
@@ -19,10 +11,10 @@ import core.inference.diffusion_memory as dm
 from core.inference.diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
 from core.inference.diffusion_memory import DeviceMemory, calibrated_image_activation
 
-# Real T4 reading at the refused edit (Tesla T4, Klein int8 resident, encoder streamed): 7.70 GB free of 14.56 GiB.
+# Real T4 reading at the refused edit: 7.70 GB free of 14.56 GiB.
 T4_TOTAL = 14_910
 T4_FREE = 7_885
-# One reference, resized to 1 MP and weighted like the FLUX.3 family (condition_pixel_weight 0.11).
+# One reference at 1 MP, weighted by FLUX.3's condition_pixel_weight 0.11.
 ONE_REF = int(FLUX3_REFERENCE_AREA * 0.11)
 
 
@@ -51,7 +43,7 @@ def _verdict(
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
 def test_t4_flux3_reference_edit_runs_when_priced_from_the_measured_decode(family):
     flat = _verdict(None, family = family)
-    assert flat.action == dm.ACTIVATION_REFUSE  # the T4 refusal this fixes
+    assert flat.action == dm.ACTIVATION_REFUSE
     act = calibrated_image_activation(family, max_speed = False, compute_bytes = 2)
     fixed = _verdict(act, family = family)
     assert fixed.action != dm.ACTIVATION_REFUSE, fixed.message
@@ -89,7 +81,7 @@ def test_the_measured_row_never_prices_higher_than_the_flat_estimate(w, h, side,
 
 
 def test_qwen_tiles_are_priced_against_the_512_px_tile_they_were_measured_with():
-    # Qwen-Image-2.1's tiled decode row was measured with 512 px tiles: a 512 px tile is that row, not a quarter of it.
+    # Qwen-Image-2.1's row was measured with 512 px tiles, so a 512 px tile is that whole row.
     act = calibrated_image_activation("qwen-image-2.1", max_speed = False)
     priced = dm.estimate_tiled_image_runtime_mib(
         width = 1152,
@@ -149,7 +141,6 @@ def test_placement_measured_activation_reads_the_load_reserve():
 
 
 def test_generate_passes_the_placement_row_to_the_guard():
-    """Measured reserve first; without one (no phase seed), fall back to the plan's own row."""
     import inspect
 
     import core.inference.diffusion as diffusion
@@ -158,7 +149,7 @@ def test_generate_passes_the_placement_row_to_the_guard():
     assert "guard_measured = placement_measured_activation(state.pipe)" in src
     assert "_calibrated_activation( fam, guard_target, fp32_scaled = True )" in src
     assert "measured_activation = guard_measured," in src
-    for fn in (dm.raise_on_image_activation_shortfall, dm.image_activation_shortfall_message):
+    for fn in (dm.raise_on_image_activation_shortfall, dm.image_activation_verdict):
         assert "measured_activation" in inspect.signature(fn).parameters
 
 
@@ -166,7 +157,7 @@ def test_generate_passes_the_placement_row_to_the_guard():
     "hint",
     [
         "qwen-image-2.1",
-        # The guard's family is the load's variant hint: family name, single file, repo id and base, space-joined.
+        # The guard's family is the load's variant hint, a space-joined string.
         "qwen-image-2.1 Qwen/Qwen-Image-2.1",
         "qwen-image-2.1 qwen-image-2.1-Q4_K_M.gguf unsloth/Qwen-Image-2.1-GGUF Qwen/Qwen-Image-2.1",
     ],
@@ -184,5 +175,4 @@ def test_qwen_tiles_are_priced_from_their_own_512_px_measurement(hint):
     flat = dm.estimate_tiled_image_runtime_mib(
         width = 1024, height = 1536, family = hint, tile_side = 512, vae_sliced = True
     )
-    # One 512 px tile is the very tile the row measured: never priced under it (nor over the flat estimate).
     assert priced >= min(flat, act.tiled_decode_mib)

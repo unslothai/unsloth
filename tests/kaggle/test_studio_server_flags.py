@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Check the applied values, since llama-server starts even when a flag it dislikes is dropped."""
+"""llama-server still starts when it drops a flag, so check the applied values."""
 
 from __future__ import annotations
 
@@ -31,14 +31,13 @@ def _body() -> str:
 def test_the_load_requests_all_three_flags():
     body = _body()
     assert '"cache_type_kv": "q8_0"' in body
-    # Sized to visible cards: --studio-concurrent pins this half to one card.
+    # --studio-concurrent pins this half to one card.
     assert '"tensor_split": [1.0] * max(1, len(cards))' in body
     assert "cards = gpu_inventory()" in body
     assert '"max_seq_length": self.args.studio_ctx' in body
 
 
 def test_a_one_card_run_says_the_two_card_split_was_not_exercised():
-    """A one-card run records that the two-card split was not exercised, rather than keeping the name."""
     body = _body()
     assert 'detail["tensor_split_over_two_cards"] = len(cards) >= 2' in body
     assert "was NOT exercised" in body
@@ -60,7 +59,6 @@ def test_a_one_card_run_says_the_two_card_split_was_not_exercised():
 
 
 def test_the_check_reads_the_applied_values_not_the_request():
-    """A check on the request only checks a dict this file built, so read the applied status."""
     body = _body()
     assert '"/api/inference/status"' in body
     assert 'applied.get("cache_type_kv")' in body
@@ -68,7 +66,6 @@ def test_the_check_reads_the_applied_values_not_the_request():
 
 
 def test_no_branch_in_the_check_is_wired_to_a_constant():
-    """A branch whose test is a constant is never taken or always taken, so no rule here may be one."""
     tree = ast.parse(_body())
     constants = [
         ast.unparse(node.test)
@@ -79,7 +76,6 @@ def test_no_branch_in_the_check_is_wired_to_a_constant():
 
 
 def test_the_cache_rules_append_a_failure_on_both_paths():
-    """Missing values and silent downgrades must each append a failure via their own branch."""
     tree = ast.parse(_body())
     messages = [
         ast.unparse(node)
@@ -92,13 +88,12 @@ def test_the_cache_rules_append_a_failure_on_both_paths():
 
 
 def test_the_context_pin_is_checked_against_the_requested_value():
-    """Unpinned, llama-server admits prompts on n_ctx alone and differs silently from 2048."""
+    """Unpinned llama-server admits prompts on n_ctx alone and differs silently from 2048."""
     body = _body()
     assert "int(ctx) > self.args.studio_ctx" in body
 
 
 def test_gpu_residency_is_confirmed_after_the_split():
-    """A tensor_split on CPU still reports healthy; the threshold comparison must exist."""
     tree = ast.parse(_body())
     compares = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Compare)]
     assert any(
@@ -108,8 +103,6 @@ def test_gpu_residency_is_confirmed_after_the_split():
 
 
 def test_it_is_skipped_rather_than_passed_when_the_model_is_not_on_the_gpu():
-    """Structural: the skip branch must record FALSE. Recording True would turn
-    "we could not test this" into "this passed"."""
     tree = ast.parse(SRC)
     records = [
         node
@@ -129,13 +122,11 @@ def test_it_is_skipped_rather_than_passed_when_the_model_is_not_on_the_gpu():
 
 
 def test_it_runs_between_gpu_inference_and_training():
-    """Server flags reload the model, so they must sit between GPU inference and training."""
     infer_at = SRC.index("gpu_ok = self.assert_gpu_inference()")
     flags_at = SRC.index("self.assert_server_flags()")
     train_at = SRC.index("trained = self.assert_training()")
     assert infer_at < flags_at < train_at
 
-    # Guarded by gpu_ok, not a constant, or the call never runs.
     tree = ast.parse(SRC)
     calls = [
         node
@@ -157,7 +148,6 @@ def test_the_context_default_is_the_one_the_brief_asks_for():
 
 
 def _payload_module():
-    """Imports the real payload by path: AST rules see that a branch exists, not that it answers right."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_studio_payload_flags", PAYLOAD)
@@ -182,14 +172,12 @@ TWO_ROWS = "Tesla T4, 15360 MiB, 7.5\nTesla T4, 15360 MiB, 7.5\n"
 
 
 def test_a_pinned_payload_does_not_see_both_cards(monkeypatch):
-    """A payload pinned to card 0 must see one GPU, or tensor_split reaches a device that is not there."""
     module = _payload_module()
     _with_smi(module, monkeypatch, TWO_ROWS, "0")
     assert len(module.gpu_inventory()) == 1
 
 
 def test_an_unpinned_payload_still_sees_every_card(monkeypatch):
-    """Unpinned legs must still see every GPU, or multi-GPU coverage reads as single-card."""
     module = _payload_module()
     _with_smi(module, monkeypatch, TWO_ROWS, None)
     assert len(module.gpu_inventory()) == 2
@@ -198,27 +186,19 @@ def test_an_unpinned_payload_still_sees_every_card(monkeypatch):
 
 
 def test_an_empty_setting_means_no_cards_rather_than_all_of_them(monkeypatch):
-    """CUDA_VISIBLE_DEVICES="" is a deliberate "no GPU" and is not the same as
-    unset. Reading it as unset would report a full inventory on a session that
-    has no card at all, which preflight exists to catch."""
+    """CUDA_VISIBLE_DEVICES="" means no GPU, unlike unset."""
     module = _payload_module()
     _with_smi(module, monkeypatch, TWO_ROWS, "")
     assert module.gpu_inventory() == []
 
 
 def test_a_uuid_selection_still_counts_the_cards(monkeypatch):
-    """CUDA_VISIBLE_DEVICES may name GPU-<uuid> rather than an index. The
-    description cannot be recovered from an nvidia-smi row, but the COUNT is
-    what tensor_split is sized from, so it must stay right."""
     module = _payload_module()
     _with_smi(module, monkeypatch, TWO_ROWS, "GPU-abcdef12")
     assert len(module.gpu_inventory()) == 1
 
 
 def test_the_split_is_sized_from_the_visible_cards_and_not_from_nvidia_smi():
-    """The link between the fix and the flag. `tensor_split` is built from
-    `gpu_inventory()`, so a rule that only tested the helper would leave the
-    request free to be sized from anything."""
     body = _body()
     assert "cards = gpu_inventory()" in body
     assert "[1.0] * max(1, len(cards))" in body

@@ -6,8 +6,7 @@ import { splitEnglish } from "./src/i18n/en/split.ts";
 import { en } from "./src/i18n/locales/en.ts";
 import type { MessageTree } from "./src/i18n/types.ts";
 
-// src/i18n/en/startup.ts and surfaces.ts compute their strings from locales/en.ts, which would
-// put the whole catalog on the startup path. The build swaps each for its literal strings.
+// Inlined literals keep en.ts off the startup path.
 
 export function startupModule(startup: MessageTree): string {
   return `export const enStartup = ${JSON.stringify(startup)};\n`;

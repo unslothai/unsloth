@@ -67,7 +67,7 @@ export function ToolConfirmationControls({
   );
   const grantChatFullAccess = useChatRuntimeStore((s) => s.grantChatFullAccess);
   const chatFullAccess = useChatRuntimeStore((s) =>
-    fullAccessAllowed && confirmation && !confirmation.imageDisclosure &&
+    fullAccessAllowed && confirmation && !confirmation.imageDisclosure && !confirmation.quoted &&
     hasChatFullAccess(s.chatFullAccessGrants, confirmation.threadId, confirmation.runId),
   );
   const allowToolAlways = useChatRuntimeStore((s) => s.allowToolAlways);
@@ -76,6 +76,7 @@ export function ToolConfirmationControls({
   );
   const autoAllowKey = confirmation?.autoAllowKey ?? "";
   const disclosure = confirmation?.imageDisclosure;
+  const quoted = !!confirmation?.quoted;
   // The server decides when a computer call asks, so only an app can be always allowed.
   const computer = toolName === COMPUTER_USE_TOOL;
   const computerAsk = computer ? confirmation?.computerUse : undefined;
@@ -83,6 +84,7 @@ export function ToolConfirmationControls({
   const autoAllowed = useChatRuntimeStore(
     (s) =>
       !disclosure &&
+      !quoted &&
       !computer &&
       s.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) === (confirmation?.mcpConnection ?? ""),
   );
@@ -122,8 +124,8 @@ export function ToolConfirmationControls({
           fullAccess,
         );
         if (ok && getAuthSessionEpoch() === epoch) {
-          if (fullAccess && confirmation.runId &&
-            useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion) {
+          const sameChoice = useChatRuntimeStore.getState().chatPermissionChoiceVersion === choiceVersion;
+          if (fullAccess && confirmation.runId && sameChoice) {
             // Autosave may adopt the first turn while the POST is in flight.
             const current = useChatRuntimeStore.getState().toolConfirmations[toolCallId];
             const target = current?.approvalId === confirmation.approvalId ? current : confirmation;
@@ -134,7 +136,7 @@ export function ToolConfirmationControls({
             });
           }
           // Only after the backend accepted, or a failed press auto-approves.
-          if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
+          if (alsoAlways && autoAllowKey && sameChoice) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
           if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
           setDecided(true);
@@ -176,6 +178,7 @@ export function ToolConfirmationControls({
   const selectionActive = useChatNavigationStore((s) => s.selectionActive);
   const keyboardReady =
     !disclosure &&
+    !quoted &&
     chatActive &&
     !fullAccessOpen &&
     soleRequest &&
@@ -211,8 +214,8 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && (!computer || !!alwaysApp);
-  const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
+  const offerAlways = !disclosure && !quoted && (!computer || !!alwaysApp);
+  const offerFullAccess = !disclosure && !quoted && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
   if (!showControls) return null;
@@ -260,6 +263,11 @@ export function ToolConfirmationControls({
           {computerReasons.length > 0
             ? t("computerUse.approval.because", { reasons: computerReasons.join("; ") })
             : t("computerUse.approval.note")}
+        </p>
+      ) : null}
+      {quoted ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="quoted-call">
+          {t("toolApproval.quoted")}
         </p>
       ) : null}
       {sandboxPaths ? (

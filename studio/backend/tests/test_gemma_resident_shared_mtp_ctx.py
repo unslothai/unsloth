@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default on (UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX=0 turns it off): reprices resident Gemma-4 shared-KV MTP plans at
-_gemma_shared_mtp_n_ubatch = max(1, slots) across resident Q8_0/F16 KV, text-only, and multi-slot plans."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,12 +22,11 @@ for _p in (str(HERE), str(BACKEND)):
 import _launch_plan_harness as h  # noqa: E402
 
 SWITCH = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
+CHOSEN = "UNSLOTH_GEMMA_CHOSEN_MTP_CTX"
 MODEL = "gemma4_26b_a4b_q4kxl"
 
 
 def _capture(root: Path) -> tuple[dict, dict]:
-    # Profiles spanning resident Q8_0 KV (display-attached 24 GB / 23 GB L4), 2-slot resident,
-    # text-only resident, clean 24 GB F16 vision, spilled 16 GB (must NOT grow -c), and ROCm 24 GB.
     # "_stock" sets the kill switch; "_opt" is the default.
     off = {SWITCH: "0"}
     x4 = h.PROFILES["x4_used512"]
@@ -72,6 +68,18 @@ def _capture(root: Path) -> tuple[dict, dict]:
         "rocm24_q8_stock": ("rocm-linux", MODEL, 24, 64, {"vram_used_mib": 1024, "env": off}),
         "rocm24_q8_opt": ("rocm-linux", MODEL, 24, 64, {"vram_used_mib": 1024}),
     }
+    off = {CHOSEN: "0"}
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win"):
+        for name, own in {
+            "auto": {},
+            "mtp": {"spec": "mtp"},
+            "text": {"spec": "mtp", "disable_vision": True},
+            "ub": {"n_ubatch": 2048},
+            "ub_text": {"n_ubatch": 2048, "disable_vision": True},
+        }.items():
+            own = {"n_parallel": 4, **own}
+            cases[f"{group}_{name}"] = (group, MODEL, 24, 64, own)
+            cases[f"{group}_{name}_off"] = (group, MODEL, 24, 64, {**own, "env": off})
     cells = {
         cid: dict(
             id = cid,
@@ -168,12 +176,25 @@ def test_multi_slot_and_text_only_and_f16_resident_plans(plans):
     assert f16_opt["c"] >= f16_stock["c"]
 
 
+@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win", "rocm-linux", "rocm-win"])
+def test_chosen_mtp_and_a_chosen_micro_batch_get_the_context_of_the_launched_drafter(plans, group):
+    at = lambda name: _info(plans[f"{group}_{name}"])
+    # MTP chosen by hand is the launch that Auto starts with these slots.
+    assert at("mtp") == at("auto") == at("auto_off")
+    assert at("mtp")["c"] - at("mtp_off")["c"] >= 19456
+    # Without a projector the context would come out of the prompt cache.
+    assert at("text") == at("text_off")
+    # The target keeps the chosen micro-batch; only the price of the drafter follows its launch.
+    assert at("ub")["ub"] == "2048" and at("ub")["dnub"] == at("ub_off")["dnub"] == "4"
+    assert at("ub")["c"] - at("ub_off")["c"] >= 32000
+    assert at("ub_text") == at("ub_text_off")
+
+
 def test_spilled_moe_cache_and_overrides_stand_down(plans):
     # Spilled 16 GB keeps its exact -c so freed draft VRAM stays in --moe-cache-mib auto.
     assert _info(plans["spill16_stock"]) == _info(plans["spill16_opt"])
     assert _info(plans["spill16_opt"])["moe"] == "auto"
 
-    # Disabling UNSLOTH_GEMMA_SHARED_MTP_UBATCH or passing explicit --spec-draft-n-ubatch stands down.
     assert _info(plans["q8_shared_ub_off"]) == _info(plans["q8_shared_ub_off_stock"])
     user_argv = plans["v24_user_ub"]["argv"]
     assert h.flag(user_argv, "--spec-draft-n-ubatch") == "256"

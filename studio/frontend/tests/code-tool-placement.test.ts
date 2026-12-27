@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Where the Tools pill runs code.
-//
-// Before Unsloth's tool loop reached the general external providers, only
-// openai_codex carried studio_tools, so `codeToolsEnabled` on an OpenAI,
-// Anthropic or Gemini connection fell through to the hosted branch and sent
-// `code_execution` -- the model's code ran in the PROVIDER's sandbox. Now that
-// those providers take the Unsloth branch, the same stored pill would send
-// ["python", "terminal"] and run the model's code on the USER's machine. The
-// toggle is persisted (unsloth_chat_code_tools_enabled), so nobody re-consents:
-// the trust boundary moves during an update, with nothing in the composer or
-// the stream saying so.
-//
-// The rule this file pins: a connection that has its own sandbox keeps it.
-// Unsloth's local python/terminal are for connections that have none.
+// A connection with its own sandbox keeps it; code must not silently move to the user's machine.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -34,7 +21,7 @@ const {
 
 const SOURCE = readSrc("features/chat/api/chat-adapter.ts");
 const COMPOSER_SOURCE = readSrc("features/chat/shared-composer.tsx");
-const CHAT_PAGE_SOURCE = readSrc("features/chat/chat-page.tsx");
+const CAPABILITIES_SOURCE = readSrc("features/chat/lib/external-model-capabilities.ts");
 
 test("a provider with its own sandbox keeps running the code there", () => {
   assert.deepEqual(
@@ -68,7 +55,7 @@ test("unsupported models on managed custom Responses never fall back to local co
     hostedCodeExecutionForThisTurn: hosted, providerHostsCodeExecution: providerHosted }),
   { local: [], hosted: [] });
   assert.match(COMPOSER_SOURCE, /providerHostsCodeExecution\(\s*selectedExternalProvider\?\.providerType,\s*selectedExternalProvider\?\.baseUrl,\s*selectedExternalProvider\?\.apiType,/);
-  assert.match(CHAT_PAGE_SOURCE, /providerHostsCodeExecution\(\s*provider\?\.providerType,\s*provider\?\.baseUrl,\s*provider\?\.apiType,/);
+  assert.match(CAPABILITIES_SOURCE, /providerHostsCodeExecution\(\s*providerType,\s*baseUrl,\s*apiType,/);
 });
 
 test("a provider with no sandbox uses Unsloth's own tools", () => {
@@ -83,7 +70,6 @@ test("a provider with no sandbox uses Unsloth's own tools", () => {
 });
 
 test("edit_file is local-only, never a stand-in for a hosted sandbox", () => {
-  // edit_file must not creep into the hosted branch just because the Tools pill turns it on.
   for (const hosted of [true, false]) {
     const names = selectCodeToolNames({
       codeToolsEnabled: true,
@@ -153,10 +139,6 @@ test("response details record Code from the placement, local or hosted", () => {
     /\(supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.length > 0\)/,
   );
 });
-
-// ── Whether the pill is offered at all ─────────────────────────────
-
-// The Unsloth-tools flag offered it even where nothing runs, sending enable_tools: false.
 
 test("a model with its provider's sandbox can run code", () => {
   assert.equal(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth start` must not kill an auto-started server whose model is still downloading."""
-
 from __future__ import annotations
 
 from urllib.parse import urlencode
@@ -21,12 +19,11 @@ ADAPTER_BYTES = 20 * 1024**2
 KEY_LINE = f"{start_cli._START_API_KEY_PREFIX}sk-unsloth-test\n"
 EXPECTED_BYTES = 500 * 1024**3
 STEP_S = 120.0
-# A loop that keeps resetting its deadline never returns; ~7 days of fake clock at STEP_S.
+# A loop that keeps resetting its deadline never returns, so cap the iterations.
 MAX_ITERATIONS = 5000
 
 
 def health_poll_line(n):
-    """What `LoggingMiddleware` logs for the `/api/health` GET this loop just made."""
     return (
         f"2026-09-08 03:{n // 60:02d}:{n % 60:02d} [info     ] request_completed"
         "              method=GET path=/api/health process_time_ms=0.4 status_code=200\n"
@@ -34,8 +31,6 @@ def health_poll_line(n):
 
 
 def failed_health_poll_record(n):
-    """A health probe that raises: the JSON record, then the traceback `with_readable_traceback`
-    echoes on the lines after it, each carrying `loggers.config._TRACEBACK_ECHO_PREFIX`."""
     return (
         f'{{"event": "request_failed", "path": "/api/health", "status_code": 500, "n": {n}}}\n'
         "| Traceback (most recent call last):\n"
@@ -46,16 +41,13 @@ def failed_health_poll_record(n):
 
 
 def load_watchdog_heartbeat(n):
-    """`start_watchdog`'s on_heartbeat -> `{"type": "status"}` -> the orchestrator's
-    `Subprocess status` INFO line. Timer driven, so it keeps coming while a load is wedged."""
+    """Timer-driven, so this heartbeat keeps coming while a load is wedged."""
     return (
         f"2026-09-08 03:{n // 60:02d}:{n % 60:02d} [info     ] Subprocess status: still loading\n"
     )
 
 
 class FakeClock:
-    """monotonic() only moves when the readiness loop sleeps, so runs are deterministic."""
-
     def __init__(self, step):
         self.now = 1000.0
         self.start = 1000.0
@@ -96,7 +88,6 @@ class Harness:
         model = MODEL,
     ):
         self.clock = FakeClock(STEP_S)
-        self.log_path = None
         self.chatter = chatter
         self.fail_every = fail_every
         self.fail_first = fail_first
@@ -210,7 +201,16 @@ class Harness:
         path,
         lines = 20,
     ):
-        self.log_path = path
+        self.iterations += 1
+        assert self.iterations <= MAX_ITERATIONS, (
+            f"readiness loop still running after {self.iterations} passes "
+            f"({self.clock.elapsed:.0f}s of fake clock); its deadline never expires"
+        )
+        if self.chatter:
+            with open(path, "ab") as handle:
+                handle.write(self.chatter(self.iterations).encode())
+        if self.ready_at is not None and self.iterations >= self.ready_at:
+            self.tail = f"{KEY_LINE}Model loaded: {self.model}\n"
         return self.tail
 
     def studio_healthy(
@@ -218,18 +218,7 @@ class Harness:
         base,
         timeout = 3.0,
     ):
-        self.iterations += 1
-        assert self.iterations <= MAX_ITERATIONS, (
-            f"readiness loop still running after {self.iterations} passes "
-            f"({self.clock.elapsed:.0f}s of fake clock); its deadline never expires"
-        )
-        if self.chatter and self.log_path is not None:
-            with open(self.log_path, "ab") as handle:
-                handle.write(self.chatter(self.iterations).encode())
-        if self.ready_at is not None and self.iterations >= self.ready_at:
-            self.tail = f"{KEY_LINE}Model loaded: {self.model}\n"
-            return True
-        return False
+        return "Model loaded:" in self.tail
 
     def start(self):
         return start_cli._start_studio_server(BASE, self.model, start_cli.LoadOptions())[1]
@@ -320,8 +309,7 @@ def test_a_transient_progress_error_does_not_blind_the_loop(monkeypatch):
 
 
 def test_an_unmeasured_reading_is_not_progress(monkeypatch, capsys):
-    # An unfinished scan answers 200 with zero bytes; believing it makes the next reading
-    # look like fresh growth and renews the deadline forever.
+    # Believing an unfinished scan's zero makes the next reading look like fresh growth.
     harness = Harness(
         monkeypatch,
         downloaded_bytes = 12 * 1024**3,
@@ -339,7 +327,6 @@ def test_an_unmeasured_reading_is_not_progress(monkeypatch, capsys):
 
 
 def test_polling_keeps_probing_after_a_long_burst_of_errors(monkeypatch):
-    # A run of failures may back the reader off but must never retire it.
     harness = Harness(
         monkeypatch,
         chunk_bytes = 1024**3,
@@ -357,7 +344,6 @@ def test_polling_keeps_probing_after_a_long_burst_of_errors(monkeypatch):
 
 
 def test_a_growing_unmeasured_reading_still_counts(monkeypatch):
-    # `cache_measured: false` with a growing count is a lower bound, not an unknown.
     harness = Harness(
         monkeypatch,
         chunk_bytes = 1024**3,
@@ -388,7 +374,7 @@ def test_a_partial_scan_rebound_is_not_progress(monkeypatch, capsys):
 
 
 def test_a_vanished_cache_mount_is_not_progress(monkeypatch, capsys):
-    # A vanished mount is a MEASURED zero; following it down makes each remount read as growth.
+    # Following a vanished mount's zero down makes each remount read as growth.
     harness = Harness(
         monkeypatch,
         downloaded_bytes = 12 * 1024**3,
