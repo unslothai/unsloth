@@ -1806,6 +1806,40 @@ def _settle_stable(prev: DeviceMemory, nxt: DeviceMemory) -> bool:
     )
 
 
+_SETTLE_OTHERS_DELAY_S = 0.25
+
+
+def other_programs_mib(device: Any = None) -> int:
+    """A refusal adds these back: WDDM pages other programs out, so the work runs, only slower."""
+    try:
+        from utils.hardware import other_programs_bytes
+        return max(0, other_programs_bytes(device)) // (1024 * 1024)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return 0
+
+
+def with_other_programs(memory: DeviceMemory) -> DeviceMemory:
+    others = 0 if memory.free_mib is None else other_programs_mib()
+    if not others:
+        return memory
+    free = int(memory.free_mib) + others
+    return replace(
+        memory, free_mib = free if memory.total_mib is None else min(free, memory.total_mib)
+    )
+
+
+def _only_other_programs_hold(memory: DeviceMemory) -> bool:
+    """WDDM: free plus what other programs hold is the idle card, so nothing of ours is still coming back."""
+    if memory.free_mib is None or memory.total_mib is None:
+        return False
+    others = other_programs_mib()
+    return others > 0 and memory.free_mib + others >= _settle_idle_mib(memory.total_mib)
+
+
+def _settle_idle_mib(total_mib: int) -> int:
+    return total_mib - max(2048, int(total_mib * 0.10))
+
+
 def settled_snapshot_device_memory(
     target: Any,
     attempts: int = 3,
@@ -1839,17 +1873,23 @@ def settled_snapshot_device_memory(
     delay_s = _settle_delay(delay_s)
     for attempt in range(max(0, attempts - 1)):
         if best.free_mib is not None and best.total_mib is not None:
-            if best.free_mib >= best.total_mib - max(2048, int(best.total_mib * 0.10)):
+            if best.free_mib >= _settle_idle_mib(best.total_mib):
                 break
         if attempt == 0 and can_stop is not None and can_stop(best):
             break
+        # Another program may stay for ever: one short read shows whether it is leaving.
+        others = attempt == 0 and _only_other_programs_hold(best)
         try:
             import time
-            time.sleep(delay_s)
+            time.sleep(min(delay_s, _SETTLE_OTHERS_DELAY_S) if others else delay_s)
         except Exception:
             break
         nxt = snapshot_device_memory(target)
-        stable = _settle_stable(prev, nxt)
+        stable = _settle_stable(prev, nxt) or (
+            others
+            and nxt.free_mib is not None
+            and abs(nxt.free_mib - prev.free_mib) <= _settle_stable_tolerance_mib(prev.total_mib)
+        )
         prev = nxt
         if nxt.free_mib is not None and (best.free_mib is None or nxt.free_mib > best.free_mib):
             best = nxt
@@ -13890,8 +13930,8 @@ def raise_on_image_activation_shortfall(
     logger: Any = None,
 ) -> ImageActivationVerdict:
     """Raises ValueError so the route answers 400 with the reason; RuntimeError becomes an opaque 500."""
-    verdict = image_activation_verdict(
-        device_memory = device_memory,
+    price = functools.partial(
+        image_activation_verdict,
         width = width,
         height = height,
         batch_size = batch_size,
@@ -13911,6 +13951,9 @@ def raise_on_image_activation_shortfall(
         conditioned_denoise_mib = conditioned_denoise_mib,
         advice = advice,
     )
+    verdict = price(device_memory = device_memory)
+    if verdict.action == ACTIVATION_REFUSE:
+        verdict = price(device_memory = with_other_programs(device_memory))
     if verdict.action == ACTIVATION_REFUSE:
         if logger is not None:
             logger.error("diffusion.memory: refusing oversized generation: %s", verdict.message)
