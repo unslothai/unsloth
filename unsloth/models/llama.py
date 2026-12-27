@@ -3709,8 +3709,7 @@ def _layered_request_matches_adapter(
 
 
 def _peft_classifier_modules():
-    """The names PeftModelForSequenceClassification adds to modules_to_save. PEFT 0.22 also adds
-    pre_classifier: with only the first two, an unchanged repeat get_peft_model compared as different."""
+    """The names PeftModelForSequenceClassification adds to modules_to_save."""
     try:
         from peft.peft_model import CLASSIFIER_MODULE_NAMES
     except ImportError:  # PEFT < 0.22 keeps the list inside __init__
