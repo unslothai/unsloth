@@ -17214,9 +17214,13 @@ class VideoBackend:
                     layers = video_lora.rescale_side_branch_(
                         denoiser, files, family = state.family.name
                     )
-                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                    switched = video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
                         denoiser, off = not any(w for _path, w in files)
-                    ):
+                    )
+                    from . import video_lora_diffs
+
+                    # A recorded step can hold a cached copy of a bias.
+                    if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
                         from .diffusion_cuda_graph import reset_all
                         reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
