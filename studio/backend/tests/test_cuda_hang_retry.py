@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 import time
 from unittest.mock import patch
 
@@ -106,10 +107,14 @@ def test_a_hung_launch_restarts_without_graphs_until_the_user_loads_again(studio
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     lost = RuntimeError("Lost connection to llama-server")
     assert inference_route._friendly_error(lost) == backend._CUDA_HANG_AGAIN
+    # So does the next message, and nothing reads the dead server as a load in progress.
+    assert inference_route._no_model_loaded_detail("No model") == backend._CUDA_HANG_AGAIN
+    assert not backend.is_active
     # The user loads the same model again: a new server, graphs on.
     assert backend.load_model(intent)
     assert len(envs) == 3 and OFF not in envs[-1]
     assert inference_route._friendly_error(lost) == inference_route._LOST_CONNECTION_MSG
+    assert inference_route._no_model_loaded_detail("No model").startswith("No model")
     # A later crash of another kind keeps graphs on.
     backend._process.crash(backend, (-11, ["segmentation fault"]))
     assert backend._respawn_if_dead()
@@ -122,8 +127,9 @@ def test_a_hung_launch_restarts_without_graphs_until_the_user_loads_again(studio
         (-11, []),
         (-6, OTHER_ERROR),
         (-9, ["llama: the launch timed out and was terminated, he said"]),
+        (0xC0000409, [x.replace("CUDA error", "ROCm error") for x in WINDOWS[1]]),
     ],
-    ids = ["segfault", "other_cuda_error", "text_only"],
+    ids = ["segfault", "other_cuda_error", "text_only", "radeon"],
 )
 def test_a_normal_crash_restarts_as_today(studio, end):
     backend, envs, _ = studio
@@ -142,6 +148,38 @@ def test_the_switch_and_a_value_of_the_user_are_kept(studio, monkeypatch, name, 
     backend._process.crash(backend, LINUX)
     assert backend._respawn_if_dead()
     assert envs[-1].get(OFF) == envs[-2].get(OFF) == (value if name == OFF else None)
+
+
+def test_a_user_load_during_the_stop_stays_loaded(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CUDA_HANG_RETRY", raising = False)
+    b = LlamaCppBackend()
+    b._last_load_intent = GgufLoadIntent(model_identifier = "test", speculative_type = "auto")
+    b._cuda_graphs_off = (BINARY, None)
+    dead, new = _Server([BINARY]), _Server([BINARY])
+    b._process, b._process_env = dead, (dead, {OFF: "1"})
+    b._mtp_runtime_fallback_active = b._healthy = True
+    dead.crash(b, LINUX)
+
+    def user_load():
+        with b._serial_load_lock:
+            b._process, b._process_env, b._healthy = new, (new, {}), True
+            b._cuda_graphs_off = b.cuda_hang_stopped = None
+
+    user = threading.Thread(target = user_load)
+
+    class _Drain:
+        def join(self, timeout = None):
+            if user.ident is None:
+                user.start()
+            user.join(0.3)
+
+    b._stdout_thread = _Drain()
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed"))
+    end = time.monotonic() + 10
+    while b._mtp_runtime_fallback_in_progress and time.monotonic() < end:
+        time.sleep(0.02)
+    user.join(5)
+    assert b._process is new and b.is_loaded and b.cuda_hang_stopped is None
 
 
 def test_only_the_card_that_hung(studio):

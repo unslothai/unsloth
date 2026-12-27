@@ -42741,7 +42741,7 @@ class LlamaCppBackend:
         return os.path.normcase(str(_llama_lib_dir(str(args[0])))), card
 
     def _stop_after_cuda_hang(self, proc) -> bool:
-        """True if this child hung although the restart had turned graphs off: it is not restarted again."""
+        """True if this child hung with graphs off after the restart: it is not restarted. Needs both load locks."""
         launched = getattr(self, "_process_env", None)
         if not launched or launched[0] is not proc or "GGML_CUDA_DISABLE_GRAPHS" not in launched[1]:
             return False
@@ -42750,7 +42750,9 @@ class LlamaCppBackend:
         if self.cuda_hang_stopped is None:
             logger.error(self._CUDA_HANG_AGAIN)
         self.cuda_hang_stopped = self._CUDA_HANG_AGAIN
-        self._healthy = False  # else the same load by the user is adopted as already loaded
+        # As after a failed restart: a dead child kept here reads as a load in progress.
+        self._kill_process()
+        self._healthy = False
         return True
 
     def _cuda_graphs_off_for(self, binary, gpu_ids: Optional[Sequence[int]]) -> bool:
@@ -67724,8 +67726,11 @@ class LlamaCppBackend:
                         self._mtp_runtime_fallback_in_progress = False
                     self._respawn_if_dead()
                     return
-                if not sidecar_oom and self._stop_after_cuda_hang(proc):
-                    return
+                if not sidecar_oom:
+                    with self._serial_load_lock, self._lock:
+                        # A load by the user can have replaced this child.
+                        if self._process is proc and self._stop_after_cuda_hang(proc):
+                            return
                 graphs_dir = None if sidecar_oom else self._hip_graph_crash_dir_of(proc)
                 cuda_hang = None if sidecar_oom else self._cuda_hang_of(proc)
                 ckpt_key = (

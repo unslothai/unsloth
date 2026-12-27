@@ -422,12 +422,12 @@ _VLLM_CONTEXT_LIMIT_RE = _re.compile(
 )
 
 
-def _lost_connection_message() -> str:
+def _cuda_hang_stopped() -> Optional[str]:
     try:
         stopped = getattr(get_llama_cpp_backend(), "cuda_hang_stopped", None)
     except Exception:
-        stopped = None
-    return stopped if isinstance(stopped, str) else _LOST_CONNECTION_MSG
+        return None
+    return stopped if isinstance(stopped, str) else None
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -452,7 +452,7 @@ def _friendly_error(exc: Exception) -> str:
     if isinstance(exc, httpx.TimeoutException):
         return "Timed out communicating with the model server. Try again shortly."
     if isinstance(exc, httpx.RequestError):
-        return _lost_connection_message()
+        return _cuda_hang_stopped() or _LOST_CONNECTION_MSG
     msg = str(exc)
     m = _OVERSIZE_TOKENS_RE.search(msg)
     if m:
@@ -468,7 +468,7 @@ def _friendly_error(exc: Exception) -> str:
             "Shorten the prompt or request fewer output tokens."
         )
     if "Lost connection to llama-server" in msg:
-        return _lost_connection_message()
+        return _cuda_hang_stopped() or _LOST_CONNECTION_MSG
     template_msg = _template_raise_message(msg, _loaded_chat_template())
     if template_msg:
         return f"An internal error occurred: {template_msg}"
@@ -12512,6 +12512,9 @@ def _automatic_model_load_may_run() -> bool:
 
 def _no_model_loaded_detail(base: str) -> str:
     from utils.openai_auto_switch_settings import get_openai_auto_switch_enabled
+
+    if stopped := _cuda_hang_stopped():
+        return stopped
     if get_openai_auto_switch_enabled():
         return base
     return base + (
