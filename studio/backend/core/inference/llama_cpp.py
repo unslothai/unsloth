@@ -1493,6 +1493,8 @@ _LLAMA_LOG_FULL_BYTES = 64 * 1024 * 1024
 # llama.cpp's prefix (stamp optional, colours allowed); a mid-line "x W " is record text.
 _ANSI = r"(?:\x1b\[[0-9;]*m)*"
 _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANSI}([A-Z]) ")
+_MMPROJ_VISIT_ON = "LLAMA_MMPROJ_VISIT: encodes on "
+_MMPROJ_VISIT_CPU = "mtmd_visit_encode: encoding on the CPU"
 # The startup head is never trimmed: its load lines are read for the server's whole life.
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
@@ -3283,28 +3285,45 @@ def _record_key(backend, thread_id: Optional[str], messages: list[dict]) -> tupl
     return *_sticky_key(""), _message_digest({"content": opening}), server
 
 
+def _probe_settings(template_kwargs: Optional[dict], tools: Optional[list]) -> str:
+    asked = {**({"tools": tools} if tools else {}), **(template_kwargs or {})}
+    # Some templates print the day.
+    return json.dumps([time.strftime("%Y-%m-%d"), asked], default = str)
+
+
+def _server_chat_template(backend) -> Optional[str]:
+    own = _user_chat_template(getattr(backend, "extra_args", None), {})
+    if own is None:
+        return _rendered_chat_template(backend)
+    # Unreadable, or the name of one built into llama-server.
+    return own if "{" in own else None
+
+
 def _earlier_record(
     backend,
     thread_id,
     messages,
-    thinking: tuple,
+    template_kwargs: Optional[dict],
+    tools: Optional[list],
     branch = list,
 ):
-    """Without ``branch`` for a message without tools: it calls none, but goes on from a run that did."""
+    """``template_kwargs`` as sent. Without ``branch`` for a message without tools: it calls none, but goes on from a run that did."""
     from core.inference.turn_record import TurnRecord
+
+    settings = _probe_settings(template_kwargs, tools)
     return TurnRecord(
         branch,
         _record_key(backend, thread_id, messages),
         lambda thought, then: _next_message_extends(
-            _rendered_chat_template(backend), thought, then, thinking
+            _server_chat_template(backend), thought, then, settings
         ),
-        thinking,
+        settings,
     )
 
 
 @functools.lru_cache(maxsize = 32)
-def _next_message_extends(template: Optional[str], thought: bool, then: tuple, now: tuple) -> bool:
-    """Whether the prompt of a run is the start of the next message's prompt; if not, the server reads all of it."""
+def _next_message_extends(template: Optional[str], thought: bool, then: str, now: str) -> bool:
+    """Whether the prompt of a run, sent with ``then``, begins that of the next message; if not, the server reads all of it."""
     from core.inference.chat_template_helpers import render_template_probe
 
     call = {"name": "probe", "arguments": {"arg": "value"}}
@@ -3321,21 +3340,22 @@ def _next_message_extends(template: Optional[str], thought: bool, then: tuple, n
     ]
     after = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
 
-    def render(messages: list[dict], thinking: tuple) -> str:
-        names = "enable_thinking", "preserve_thinking", "reasoning_effort"
-        asked = {name: value for name, value in zip(names, thinking) if value is not None}
-        return render_template_probe(
-            template,
-            messages = messages,
-            bos_token = "",
-            eos_token = "",
-            add_generation_prompt = False,
-            **asked,
-        )
+    def render(messages: list[dict], settings: str) -> str:
+        day, asked = json.loads(settings)
+        day = time.strptime(day, "%Y-%m-%d")
+        printed = lambda form: time.strftime(form, day)
+        # llama-server gives these two to every template; a request may set them.
+        dates = {"date_string": printed("%d %b %Y"), "datetime": printed("%b %d %Y")}
+        fixed = {"bos_token": "", "eos_token": "", "strftime_now": printed}
+        fixed |= {"messages": messages, "add_generation_prompt": False}
+        return render_template_probe(template, **{**dates, **asked, **fixed})
 
     try:
         return render([*run, *after], now).startswith(render(run, then))
-    except Exception:  # noqa: BLE001 -- unknown: the run is compacted as it would be without this
+    except Exception as error:  # noqa: BLE001 -- unknown: the run is compacted as it would be without this
+        logger.info(
+            "The chat template refused a probe, long runs are compacted: %s", str(error)[:200]
+        )
         return False
 
 
@@ -3652,9 +3672,33 @@ def _finalize_reasoning_only_cumulative(
 
 # #22104: client replays drop model-only messages, busting the prompt cache; replay turns as last sent.
 _LIVE_TOOL_TURNS_LOCK = threading.Lock()
-_LIVE_TOOL_TURNS: "collections.OrderedDict[str, dict[int, dict]]" = collections.OrderedDict()
+_LIVE_TOOL_TURNS: "collections.OrderedDict[tuple[str, str], dict[int, dict]]" = (
+    collections.OrderedDict()
+)
 _LIVE_TOOL_TURN_THREADS = 32
 _LIVE_TOOL_TURNS_PER_THREAD = 64
+
+
+def forget_chats(account_id: str, thread_ids: Optional[Iterable[str]] = None) -> None:
+    """Drops what memory keeps of deleted and ended chats, or of all chats of the account."""
+    from core.inference import cloud_compaction, cut_thought, turn_record
+
+    ids = None if thread_ids is None else set(thread_ids)
+
+    def gone(key: tuple) -> bool:
+        return key[0] == account_id and (ids is None or key[1] in ids)
+
+    for lock, kept in (
+        (_STICKY_RECALL_LOCK, _STICKY_RECALL),
+        (_LIVE_TOOL_TURNS_LOCK, _LIVE_TOOL_TURNS),
+        (turn_record._SENT_LOCK, turn_record._SENT),
+        (cloud_compaction._memory_lock, cloud_compaction._memory_summaries),
+        (cut_thought._lock, cut_thought._pending),
+        (cut_thought._lock, cut_thought._taken),
+    ):
+        with lock:
+            for key in list(filter(gone, kept)):
+                del kept[key]
 
 
 def _exact_tool_replay_enabled() -> bool:
@@ -3695,7 +3739,7 @@ def _open_live_tool_turn(
         "sent": None,
     }
     with _LIVE_TOOL_TURNS_LOCK:
-        turns = _LIVE_TOOL_TURNS.pop(thread_id, None) or {}
+        turns = _LIVE_TOOL_TURNS.pop(_sticky_key(thread_id), None) or {}
         # Same prefix length: a retry or an edit of this turn replaces it.
         turns.pop(len(incoming), None)
         # Earlier turns keep only their tail: a whole prompt per turn grows quadratically.
@@ -3710,7 +3754,7 @@ def _open_live_tool_turn(
         turns[len(incoming)] = turn
         while len(turns) > _LIVE_TOOL_TURNS_PER_THREAD:
             turns.pop(next(iter(turns)))
-        _LIVE_TOOL_TURNS[thread_id] = turns
+        _LIVE_TOOL_TURNS[_sticky_key(thread_id)] = turns
         while len(_LIVE_TOOL_TURNS) > _LIVE_TOOL_TURN_THREADS:
             _LIVE_TOOL_TURNS.popitem(last = False)
     return turn
@@ -3759,7 +3803,7 @@ def _splice_live_tool_turns(
     from core.inference.turn_record import rows_after_cut
 
     with _LIVE_TOOL_TURNS_LOCK:
-        turns = list((_LIVE_TOOL_TURNS.get(thread_id) or {}).values())
+        turns = list((_LIVE_TOOL_TURNS.get(_sticky_key(thread_id)) or {}).values())
     plans = []
     for turn in turns:
         prefix = turn["prefix"]
@@ -3857,7 +3901,8 @@ def _template_shows_thoughts(
         messages = [user, *turn, {"role": "user", "content": "q2"}]
         try:
             return marker in render_template_probe(template, messages = messages, **asked)
-        except Exception:
+        except Exception as error:
+            logger.info("The chat template refused a probe for thoughts: %s", str(error)[:200])
             return None
 
     return shows([thought]), shows(run)
@@ -16099,6 +16144,7 @@ _LLAMA_COMMON_LIB_GLOBS = (
     "llama-server",
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
+_MTMD_LIB_GLOBS = ("libmtmd.so*", "mtmd.dll")
 _GEMMA4_ARCHS = frozenset({"gemma4"})
 # Qwen4 joins on ROCm only: on an RTX 3090 a longer context read prompts slower.
 _MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS | _GEMMA4_ARCHS
@@ -17413,6 +17459,17 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _qwen4_16gb_radeon_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL beside the limits of its _PromptFreeFloor: without them 182 MiB of the card stayed free."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == "544"
+        and env.get(_CUDA_GRAPH_RESERVE_ENV) == "384"
+        and _argv_loads_pinned(cmd, env)
+    )
+
+
 # PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
 # Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
@@ -17684,6 +17741,13 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _native_linux_or_windows() -> bool:
     return sys.platform == "win32" or (sys.platform.startswith("linux") and not _is_wsl())
+
+
+def _projector_on_cpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    has_projector = _extra_args_set_any_flag(cmd, ("--mmproj", "-mm")) or bool(
+        env.get("LLAMA_ARG_MMPROJ")
+    )
+    return has_projector and _resolved_mmproj_offload(cmd, env) is False
 
 
 def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -18542,6 +18606,30 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
         )
     ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            backends = frozenset({"rocm"}),
+            requires = requires,
+            when = _qwen4_16gb_radeon_prompts,
+            host = _x86_64_linux,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            sets = sets,
+            markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
+            hip_archs = frozenset({"gfx1201"}),
+        )
+        for name, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"),)),
+            (
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_PROMPT_IDS_ONCE"),
+                (),
+            ),
+        )
+    ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
         "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
@@ -19241,6 +19329,14 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
+    ),
+    _PinOptIn(
+        "LLAMA_MMPROJ_VISIT",
+        "UNSLOTH_MMPROJ_VISIT",
+        _MTMD_LIB_GLOBS,
+        None,
+        backends = frozenset({"cuda", "rocm"}),
+        when = _projector_on_cpu,
     ),
 )
 
@@ -21735,6 +21831,7 @@ class LlamaCppBackend:
 
         # Projector recovery at startup: cpu_offload keeps vision; other reasons mean a deliberate text-only retry.
         self._mmproj_fallback_reason: Optional[str] = None
+        self._mmproj_visit_process = None
         # An inconclusive probe reports every capability absent; tracked so a reload can retry.
         self._capability_probe_inconclusive: bool = False
         self._spec_drafter_kind: Optional[str] = None
@@ -22398,7 +22495,12 @@ class LlamaCppBackend:
 
     @property
     def mmproj_fallback_reason(self) -> Optional[str]:
-        return self._mmproj_fallback_reason
+        reason = self._mmproj_fallback_reason
+        # The projector is in RAM, but this server said that it encodes on the GPU: pictures are not slow.
+        visits = getattr(self, "_mmproj_visit_process", None)
+        if reason == "cpu_offload" and visits is not None and visits is self._process:
+            return None
+        return reason
 
     def _binary_changed_since_launch(self) -> bool:
         """True if llama-server changed since launch; False if either is unreadable, so a mid-install isn't "finished"."""
@@ -23159,6 +23261,19 @@ class LlamaCppBackend:
             return result
         finally:
             lock.release()
+
+    def _sent_template_kwargs(
+        self,
+        enable_thinking: Optional[bool],
+        reasoning_effort: Optional[str],
+        preserve_thinking: Optional[bool],
+        extras: Optional[dict],
+    ) -> Optional[dict]:
+        """What a chat request sends as ``chat_template_kwargs``."""
+        return _with_template_extras(
+            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, preserve_thinking),
+            extras,
+        )
 
     def _request_reasoning_kwargs(
         self,
@@ -37891,6 +38006,10 @@ class LlamaCppBackend:
                     level = _LOG_LEVEL_TOKEN_RE.match(line)
                     if level is not None:
                         levelled = True
+                        if startup_len is None and _MMPROJ_VISIT_ON in line:
+                            self._mmproj_visit_process = proc
+                        elif level.group(1) == "W" and _MMPROJ_VISIT_CPU in line:
+                            self._mmproj_visit_process = None
                         to_info = level.group(1) in "WE" or (ready and level.group(1) == "I")
                         # E lines only: unprefixed lines can be a request dump with user text.
                         if level.group(1) == "E":
@@ -43540,6 +43659,11 @@ class LlamaCppBackend:
             return links.get(ids[0]) if len(ids) == 1 else None
 
         _env = dict(env)
+        # Auto names no card for the child, so count the detected ones.
+        if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
+            rows = tuple(
+                r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
+            )
         margin = fit_target_margin_in(user_args or (), os.environ)
         if (
             margin is not None
@@ -69078,9 +69202,8 @@ class LlamaCppBackend:
             payload["timings_per_token"] = True
         if logit_bias:
             payload["logit_bias"] = logit_bias
-        _reasoning_kw = _with_template_extras(
-            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, preserve_thinking),
-            chat_template_kwargs,
+        _reasoning_kw = self._sent_template_kwargs(
+            enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs
         )
         if _reasoning_kw is not None:
             payload["chat_template_kwargs"] = _reasoning_kw
@@ -69136,7 +69259,8 @@ class LlamaCppBackend:
                     self,
                     thread_id,
                     openai_messages,
-                    (enable_thinking, preserve_thinking, reasoning_effort),
+                    _reasoning_kw,
+                    None,
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -69164,6 +69288,7 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                _record.leave_run()
                 if truncation and truncation.pop("thoughts_off", False):
                     preserve_thinking = False
                     _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
@@ -70100,12 +70225,17 @@ class LlamaCppBackend:
         ]
         from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
 
-        _thinking = enable_thinking, preserve_thinking, reasoning_effort
+        _asks = self._sent_template_kwargs(
+            enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs
+        )
+        _offered = [] if tool_choice == "none" else tools
         _earlier = EarlierRecalls(
             thread_id,
             conversation,
             _model_key,
-            _earlier_record(self, thread_id, conversation, _thinking).request_of_run(conversation),
+            _earlier_record(self, thread_id, conversation, _asks, _offered).request_of_run(
+                conversation
+            ),
         )
         conversation = list(_earlier.messages)
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
@@ -70175,7 +70305,8 @@ class LlamaCppBackend:
             self,
             thread_id,
             conversation,
-            _thinking,
+            _asks,
+            _offered,
             lambda: [*_live_branch, *_new_to_branch(conversation)],
         )
 
@@ -70294,11 +70425,8 @@ class LlamaCppBackend:
                 None,
                 tools,
                 strict = True,
-                chat_template_kwargs = _with_template_extras(
-                    self._request_reasoning_kwargs(
-                        enable_thinking, reasoning_effort, preserve_thinking
-                    ),
-                    chat_template_kwargs,
+                chat_template_kwargs = self._sent_template_kwargs(
+                    enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs
                 ),
             )
 
@@ -70715,8 +70843,16 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import sweep_cache as _sweep_cache
 
         _markup_cache = _sweep_cache()
+        _finished = frozenset()
 
         def _sendable(messages, markup_cache):
+            nonlocal _finished
+            if tool_controller.finished_tools != _finished:
+                _finished = tool_controller.finished_tools
+                _turn_record.sent_as = _probe_settings(
+                    _asks,
+                    [t for t in _offered if _finished.isdisjoint(_gguf_active_tool_names([t]))],
+                )
             cut, after = _turn_record.sending(messages, _asked)
             if _live_turn is not None:
                 _live_turn.update(sent = list(messages), cut = cut, after_cut = after)
@@ -70986,11 +71122,8 @@ class LlamaCppBackend:
             return safe_tools, requested_choice, forced_name
 
         def _round_reasoning_kw():
-            return _with_template_extras(
-                self._request_reasoning_kwargs(
-                    enable_thinking, reasoning_effort, preserve_thinking
-                ),
-                chat_template_kwargs,
+            return self._sent_template_kwargs(
+                enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs
             )
 
         def _fit_count_tokens(fitted, safe_tools, reasoning_kw):
@@ -74752,9 +74885,8 @@ class LlamaCppBackend:
         _final_tools = _last_sent_tools
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 
-        _reasoning_kw = _with_template_extras(
-            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, preserve_thinking),
-            chat_template_kwargs,
+        _reasoning_kw = self._sent_template_kwargs(
+            enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs
         )
         _final_max_tokens = (
             max_tokens
