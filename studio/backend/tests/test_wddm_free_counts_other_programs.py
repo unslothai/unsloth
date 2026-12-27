@@ -23,6 +23,7 @@ MIB = 1024 * 1024
 UUID = "5d3a0c1e-0000-1111-2222-333344445555"
 TOTAL = 16_303
 ALONE = 15_037
+COVERED = 1_536  # of the plans' own 2 GiB reserve
 
 
 class _Nvml:
@@ -74,8 +75,8 @@ def _free():
 
 def test_another_program_on_the_card_is_counted(card):
     card.nvml.free = 7_500
-    assert _free() == 7_500
-    assert hw.trusted_mem_get_info()[0] == 7_500 * MIB
+    assert _free() == 7_500 + COVERED
+    assert hw.trusted_mem_get_info()[0] == (7_500 + COVERED) * MIB
 
 
 def test_wsl_counts_it_and_plain_linux_does_not_ask(card, monkeypatch):
@@ -84,13 +85,18 @@ def test_wsl_counts_it_and_plain_linux_does_not_ask(card, monkeypatch):
     monkeypatch.setattr(path_utils, "_is_wsl", lambda: False)
     assert (_free(), card.nvml.reads) == (ALONE, 0)
     monkeypatch.setattr(path_utils, "_is_wsl", lambda: True)
-    assert _free() == 7_500
+    assert _free() == 7_500 + COVERED
 
 
-@pytest.mark.parametrize("gap, counted", [(512, False), (513, True)])
-def test_a_desktop_alone_keeps_the_reading(card, gap, counted):
+@pytest.mark.parametrize("gap, left", [(600, ALONE), (1_536, ALONE), (1_636, ALONE - 100)])
+def test_a_browser_and_a_desktop_change_no_plan(card, gap, left):
     card.nvml.free = ALONE - gap
-    assert _free() == (ALONE - gap if counted else ALONE)
+    assert _free() == left
+
+
+def test_a_plan_keeps_the_covered_part_free():
+    """A plan made with the reading ends below the whole card's free memory."""
+    assert dm.discrete_reserve_mib(TOTAL) - COVERED >= 512
 
 
 def test_a_higher_whole_card_reading_never_raises_it(card):
@@ -166,7 +172,7 @@ def _settle(
 
 def test_a_program_that_stays_costs_one_short_read(card, monkeypatch):
     card.nvml.free = ALONE - 6_000
-    assert _settle(card, monkeypatch) == (ALONE - 6_000, [0.25])
+    assert _settle(card, monkeypatch) == (ALONE - 6_000 + COVERED, [0.25])
 
 
 def test_a_program_that_is_leaving_is_waited_for(card, monkeypatch):
@@ -180,7 +186,7 @@ def test_a_program_that_is_leaving_is_waited_for(card, monkeypatch):
 def test_our_own_memory_still_coming_back_keeps_the_full_wait(card, monkeypatch):
     card.cuda, card.nvml.free = 9_000, 3_000
     steps = [(9_000, 3_000), (ALONE, ALONE - 6_000)]
-    assert _settle(card, monkeypatch, steps) == (ALONE - 6_000, [1.0, 1.0])
+    assert _settle(card, monkeypatch, steps) == (ALONE - 6_000 + COVERED, [1.0, 1.0])
 
 
 def test_nobody_else_on_the_card_waits_for_nothing(card, monkeypatch):

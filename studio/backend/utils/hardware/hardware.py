@@ -3088,12 +3088,12 @@ def rocm_windows_free_is_untrusted() -> bool:
     )
 
 
-# A desktop alone keeps CUDA's own reading (llama_cpp._CUDA_FIT_OTHERS_MIN_GAP_MIB).
-_WDDM_OTHERS_MIN_GAP_BYTES = 512 * 1024 * 1024
+# Load plans already keep 2 GiB free for the unseen (diffusion_memory.discrete_reserve_mib): 512 MiB of it stay for growth.
+_WDDM_OTHERS_COVERED_BYTES = 1536 * 1024 * 1024
 
 
 def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes: int) -> int:
-    """WDDM CUDA only: free_bytes less what other processes hold on the card."""
+    """WDDM CUDA only: free_bytes less what other processes hold beyond the covered part."""
     if IS_ROCM or getattr(mod, "__name__", "torch.cuda") != "torch.cuda":
         return free_bytes
     try:
@@ -3106,9 +3106,9 @@ def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes:
     except Exception as e:
         logger.debug("whole-card free VRAM probe failed: %s", e)
         return free_bytes
-    if whole_card is None or free_bytes - whole_card <= _WDDM_OTHERS_MIN_GAP_BYTES:
+    if whole_card is None:
         return free_bytes
-    return whole_card
+    return min(free_bytes, whole_card + _WDDM_OTHERS_COVERED_BYTES)
 
 
 def other_programs_bytes(device: Any = None) -> int:
