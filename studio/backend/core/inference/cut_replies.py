@@ -243,7 +243,7 @@ class CutReplies:
         runs: Optional[int] = None,
     ) -> bool:
         """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart;
-        runs is how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call."""
+        runs: how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call."""
         self.drops_last = False
         if self._refused:
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0

@@ -12,7 +12,7 @@ def settle(torch) -> None:
     try:
         if torch.backends.mkl.is_available():
             torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
-    except Exception:  # noqa: BLE001 - a stand-in torch, or a build without the op
+    except Exception:  # a stand-in torch, or a build without it
         pass
 
 

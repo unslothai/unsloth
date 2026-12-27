@@ -21,21 +21,13 @@ export type ModelMemorySettings = {
 };
 
 type ApiModelMemorySettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   keep_resident: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   no_ram_reserve: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_keep_resident: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_no_ram_reserve: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlock_active: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   mlock_applicable?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   memlock_limit_bytes: number | null;
 };
 

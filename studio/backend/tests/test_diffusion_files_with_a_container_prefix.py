@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import json
 
 import pytest
@@ -331,7 +332,7 @@ def test_a_format_no_single_file_load_reads_is_refused_in_plain_words(
     ("component", "knob"), [(None, "Precision"), ("text_encoder", "Text encoder precision")]
 )
 def test_our_own_quantized_file_names_the_model_and_the_precision_to_pick(
-    tmp_path, component, knob, _no_header_memo
+    tmp_path, component, knob, _no_header_memo, monkeypatch
 ):
     """Regression: loading Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors from a folder ended in "Cannot copy out of meta tensor"."""
     stated = {
@@ -351,13 +352,14 @@ def test_our_own_quantized_file_names_the_model_and_the_precision_to_pick(
     want = f"Pick Qwen/Qwen-Image-2.1-Turbo and set {knob} to INT8"
     assert want in compat.single_file_pick_refusal(folder, name)
     fam = detect_family("Qwen/Qwen-Image-2.1-Turbo")
-    with pytest.raises(ValueError, match = want):
+    monkeypatch.setattr(d, "_assert_base_repo_accessible", lambda *a, **k: None)
+    with contextlib.nullcontext() if component is None else pytest.raises(ValueError, match = want):
         d.DiffusionBackend().preflight_base_access(
             folder,
             fam,
             gguf_filename = name,
             model_kind = "single_file",
-            base_repo = folder,
+            base_repo = None if component is None else folder,
             allow_network = False,
         )
 

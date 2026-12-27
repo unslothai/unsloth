@@ -25,12 +25,14 @@ H3_VISION_MIN_FRAMES = 5
 H3_SIGMA_TABLE_SIZE = 1000
 
 
-def h3_sampler(pdd: bool) -> str:
-    """The sampler for a render: Euler for PDD (turbo) banks, which are distilled for it, else res_multistep."""
+def h3_sampler(pdd: bool, turbo: bool = False) -> str:
+    """Euler for PDD banks and few-step LoRAs, which are distilled for it, else res_multistep."""
     if pdd:
         return H3_SAMPLER_EULER
     raw = (os.environ.get(H3_SAMPLER_ENV) or "").strip().lower()
-    return H3_SAMPLER_EULER if raw == H3_SAMPLER_EULER else H3_SAMPLER_RES_MULTISTEP
+    if raw in (H3_SAMPLER_EULER, H3_SAMPLER_RES_MULTISTEP):
+        return raw
+    return H3_SAMPLER_EULER if turbo else H3_SAMPLER_RES_MULTISTEP
 
 
 def h3_vision_per_block() -> bool:
@@ -650,7 +652,9 @@ def install_h3_reference_recipe(pipe: Any, *, pdd: bool = False) -> dict:
         ),
     }
     report: dict = dict(_swap_blocks(pipe, swaps))
-    sampler = h3_sampler(pdd)
+    from .video_minimax_h3_turbo import h3_turbo_recipe
+
+    sampler = h3_sampler(pdd, turbo = h3_turbo_recipe(pipe) is not None)
     report["sampler"] = sampler if install_h3_schedulers(pipe, sampler) else None
     report["output_truncated"] = install_h3_output_truncation(pipe)
     from .video_minimax_h3_adaln import install_h3_reference_temb

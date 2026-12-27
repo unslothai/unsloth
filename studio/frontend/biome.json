@@ -48,11 +48,43 @@
       }
     },
     {
+      "include": ["scripts/typecheck.mjs"],
+      "linter": {
+        "rules": {
+          "style": { "useNamingConvention": "off" },
+          "suspicious": { "noControlCharactersInRegex": "off" }
+        }
+      }
+    },
+    {
       "include": ["vite.config.ts", "eslint.config.js"],
       "linter": {
         "rules": {
           "correctness": { "noNodejsModules": "off" },
           "style": { "noDefaultExport": "off" }
+        }
+      }
+    },
+    {
+      "include": [
+        "src/asset-queries.d.ts",
+        "src/features/find-in-page/components/find-bar-loader.tsx",
+        "src/preview-runtime-manifest.d.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": { "noDefaultExport": "off" }
+        }
+      }
+    },
+    {
+      "include": [
+        "src/features/chat/utils/export-file-names.ts",
+        "src/lib/mac-stray-key-text.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": { "noControlCharactersInRegex": "off" }
         }
       }
     },
@@ -130,6 +162,103 @@
       },
       "organizeImports": {
         "enabled": false
+      }
+    },
+    {
+      "include": [
+        "src/features/chat/api/sandbox-capability.ts",
+        "src/features/chat/utils/last-local-model-load.ts",
+        "src/features/data-recipes/learning-recipes/index.ts",
+        "src/features/model-picker/api/llama-flags.ts",
+        "src/features/model-picker/api/model-overrides.ts",
+        "src/features/recipe-studio/api/index.ts",
+        "src/features/recipe-studio/components/inline/inline-llm.tsx",
+        "src/features/recipe-studio/components/inline/inline-model.tsx",
+        "src/features/recipe-studio/dialogs/tool-profile/helpers.ts",
+        "src/features/recipe-studio/execution-types.ts",
+        "src/features/recipe-studio/executions/run-settings.ts",
+        "src/features/recipe-studio/stores/helpers/reference-sync.ts",
+        "src/features/recipe-studio/types/index.ts",
+        "src/features/recipe-studio/utils/config-factories.ts",
+        "src/features/recipe-studio/utils/import/parsers/image-parser.ts",
+        "src/features/recipe-studio/utils/import/parsers/llm-parser.ts",
+        "src/features/recipe-studio/utils/import/parsers/model-parser.ts",
+        "src/features/recipe-studio/utils/import/parsers/sampler-parser.ts",
+        "src/features/recipe-studio/utils/payload/builders-image.ts",
+        "src/features/recipe-studio/utils/payload/builders-llm.ts",
+        "src/features/recipe-studio/utils/payload/builders-model.ts",
+        "src/features/recipe-studio/utils/payload/builders-processors.ts",
+        "src/features/recipe-studio/utils/payload/builders-sampler.ts",
+        "src/features/recipe-studio/utils/payload/builders-seed.ts",
+        "src/features/recipe-studio/utils/payload/builders-validator.ts",
+        "src/features/recipe-studio/utils/payload/empty.ts",
+        "src/features/recipe-studio/utils/payload/types.ts",
+        "src/features/recipe-studio/utils/processors.ts",
+        "src/features/settings/api/caches.ts",
+        "src/features/settings/api/chat-memory.ts",
+        "src/features/settings/api/cors-origins.ts",
+        "src/features/settings/api/developer-mode.ts",
+        "src/features/settings/api/download-transport.ts",
+        "src/features/settings/api/embedding-model.ts",
+        "src/features/settings/api/first-token-timeout.ts",
+        "src/features/settings/api/helper-precache.ts",
+        "src/features/settings/api/hub-settings.ts",
+        "src/features/settings/api/hugging-face-cache.ts",
+        "src/features/settings/api/lan-access-state.ts",
+        "src/features/settings/api/llama-cpp-path.ts",
+        "src/features/settings/api/managed-provider-urls.ts",
+        "src/features/settings/api/ml-warmup.ts",
+        "src/features/settings/api/model-memory.ts",
+        "src/features/settings/api/openai-auto-switch.ts",
+        "src/features/settings/api/projects-home.ts",
+        "src/features/settings/api/remote-access-state.ts",
+        "src/features/settings/api/sandbox-isolation.ts",
+        "src/features/settings/api/systemone.ts",
+        "src/features/settings/api/tool-result-limit.ts",
+        "src/features/settings/api/upload-limit.ts",
+        "src/features/settings/api/vram-budget.ts",
+        "src/features/settings/components/finetune-recipe.ts",
+        "src/features/transformers-upgrade/api/transformers-upgrade-api.ts",
+        "tests/auto-unload-api-only.test.ts",
+        "tests/hub-media-download-footprint.test.ts",
+        "tests/hub-media-download-plan-inflight.test.ts",
+        "tests/lan-access-state.test.ts",
+        "tests/media-auto-switch-setting.test.ts",
+        "tests/media-idle-unload-setting.test.ts",
+        "tests/model-selector-trigger-label.test.ts",
+        "tests/partial-offload.test.ts",
+        "tests/recipe-resident-selection.test.ts",
+        "tests/recipe-studio-text-format-validators.test.ts",
+        "tests/remote-access-state.test.ts",
+        "tests/server-tuning-upgrade-downgrade-compat.test.ts",
+        "tests/settings-cache-purge.test.ts",
+        "tests/training-run-display.test.ts",
+        "tests/training-upgrade-notice-cache.test.ts",
+        "tests/training-upgrade-notice-precision.test.ts",
+        "tests/transformers-upgrade-auto-install.test.ts",
+        "tests/transformers-upgrade-dialog-actions.test.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "useNamingConvention": {
+              "level": "error",
+              "options": {
+                "strictCase": false,
+                "conventions": [
+                  {
+                    "selector": { "kind": "objectLiteralProperty" },
+                    "formats": ["camelCase", "snake_case"]
+                  },
+                  {
+                    "selector": { "kind": "typeProperty" },
+                    "formats": ["camelCase", "snake_case"]
+                  }
+                ]
+              }
+            }
+          }
+        }
       }
     }
   ]

@@ -2651,6 +2651,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "cache_ram" in prof:
+        req_kw["cache_ram"] = prof["cache_ram"]
     if "n_ubatch" in prof:
         req_kw["n_ubatch"] = prof["n_ubatch"]
     if "n_parallel" in prof:
