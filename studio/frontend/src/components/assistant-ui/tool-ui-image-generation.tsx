@@ -8,6 +8,7 @@ import { openSessionImage, useSessionImages } from "@/components/assistant-ui/se
 import type { ViewerImage } from "@/components/image-viewer";
 import { authFetch } from "@/features/auth";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
@@ -387,6 +388,9 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     canExpand: boolean;
   } | null>(null);
   const captionRef = useRef<HTMLDivElement | null>(null);
+  const waitsForAnswer = useChatRuntimeStore((state) =>
+    Object.prototype.hasOwnProperty.call(state.toolConfirmations, toolCallId),
+  );
   const isPendingImage = !imagePart && !localImageName && isRunning;
 
   const promptOverflowMeasured = promptOverflow?.prompt === captionPrompt;
@@ -473,6 +477,16 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     stopOverlayActionPropagation(event);
     showPreview();
   };
+
+  if (isPendingImage && waitsForAnswer) {
+    // Nothing is drawn yet: a moving tile would say the opposite of the question below it.
+    return (
+      <div className="aui-tool-fallback-root flex w-full items-start gap-2 py-1 text-sm text-muted-foreground" data-slot="picture-asked-for">
+        <ImageGlyph className="mt-0.5 size-4 shrink-0" />
+        <span className="line-clamp-4 min-w-0 break-words">{prompt}</span>
+      </div>
+    );
+  }
 
   if (isPendingImage) {
     return (

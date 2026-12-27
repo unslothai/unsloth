@@ -6,6 +6,7 @@ import { type RefObject, useEffect, useRef } from "react";
 import { completeProgressiveMounts } from "@/components/assistant-ui/progressive-messages";
 import { type ViewerImage, openImageViewer, useImageViewerStore } from "@/components/image-viewer";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { temporaryChatDraft } from "@/features/chat/utils/temporary-chat-draft";
 
 const SESSION = ".aui-thread-root";
 
@@ -46,7 +47,7 @@ export function withOwnImages(session: readonly ViewerImage[], own: readonly Vie
 /** A side chat keeps its pictures in Images, as its tools do. */
 export function temporaryChatOf(session: Element | null): string | undefined {
   const { incognito, activeThreadId } = useChatRuntimeStore.getState();
-  return incognito && !session?.closest("[data-side-chat]") ? (activeThreadId ?? "") : undefined;
+  return incognito && !session?.closest("[data-side-chat]") ? (activeThreadId ?? temporaryChatDraft()) : undefined;
 }
 
 export function openSessionImage(from: Element, own: readonly ViewerImage[], index = 0): void {

@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
+from core.inference.chat_media_swap import ask_before_paid
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
@@ -2146,7 +2147,9 @@ async def _stream_with_studio_tools(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirmation = needs_confirmation or image_share is not None
+            # So does ordering a picture that a provider charges for.
+            paid = await asyncio.to_thread(ask_before_paid, name)
+            needs_confirmation = needs_confirmation or image_share is not None or paid is not None
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -2162,7 +2165,9 @@ async def _stream_with_studio_tools(
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
+            bind_permission_upgrade(
+                decision_slot, live_permissions, eligible = image_share is None and paid is None
+            )
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 
@@ -2174,6 +2179,9 @@ async def _stream_with_studio_tools(
                 start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if paid is not None:
+                paid.asked(decision_slot)
+                start_event["paid_picture"] = await asyncio.to_thread(paid.card)
             if needs_confirmation:
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:

@@ -113,6 +113,22 @@ export const de = {
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
+  clipStop: {
+    oneOrdered: "Gestoppt. Ein Clip war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Clips waren schon bestellt und werden trotzdem gespeichert.",
+    coming: "Schon bestellt. Er wird gespeichert, sobald er fertig ist.",
+  },
+  paidPicture: {
+    ask: "Bilder mit {model} erstellen? {provider} berechnet dir jedes Bild. Deine Antwort gilt für diese ganze Antwort (höchstens {count} Bilder).",
+    setting: "Vor kostenpflichtigen Bildern fragen",
+    settingDescription: "Ein Chat fragt, bevor er Bilder bei einem Anbieter bestellt, der dafür Geld verlangt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",
+    temporaryOrdered: "Gestoppt. Ein Bild war schon bestellt. Es bleibt nur erhalten, wenn du diesen Chat speicherst.",
+    failed: "Das gestoppte Bild konnte nicht erstellt werden: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description: "Mit den Pfeiltasten zwischen Bildern wechseln, mit Plus oder Minus zoomen.",
@@ -190,10 +206,9 @@ export const de = {
     alreadyShape: "Dieses Bild hat bereits das Format {shape}",
     alreadyClear: "Dieses Bild hat keinen Hintergrund, der entfernt werden kann",
     cutoutFailed: "Das Modell hat keinen sauberen Hintergrund zum Ausschneiden geliefert. Versuche es erneut oder wähle ein anderes Modell.",
-    extendFailed: "Das Modell hat den neuen Teil grau gelassen. Versuche es erneut oder wähle ein anderes Modell.",
     redrawn: "Das Modell hat das ganze Bild neu gezeichnet. Es wurde daher vollständig und in der Größe des Modells gespeichert.",
     unfinished: "Nicht fertig",
-    unfinishedHint: "Die Seite wurde vor dem letzten Schritt dieser Bearbeitung geschlossen",
+    unfinishedHint: "Der letzte Schritt dieser Bearbeitung wurde nicht ausgeführt",
     holdOriginal: "Gedrückt halten, um das Original zu sehen",
     runningEdit: "Wird bearbeitet",
     runningCutout: "Hintergrund wird entfernt",
@@ -213,6 +228,9 @@ export const de = {
     noResult: "Das Modell hat kein Bild geliefert. Versuche es erneut.",
     loadFailed: "{model} konnte nicht geladen werden. Öffne es einmal auf der Seite „Bilder“ und versuche es dann erneut.",
     cannotEdit: "{model} kann nur neue Bilder erstellen. Wähle ein anderes Modell, um dieses zu bearbeiten.",
+    notExtended: "Bild konnte nicht erweitert werden",
+    notExtendedHint: "Das Modell hat die neuen Ränder leer gelassen. Es wurde nichts geändert.",
+    notExtendedPaid: "Das Modell hat die neuen Ränder leer gelassen. Der Anbieter berechnet diese Bestellung trotzdem. Das Bild erscheint in ein paar Minuten in deiner Galerie, markiert als „{mark}“.",
   },
   browser: {
     lanGrant: {

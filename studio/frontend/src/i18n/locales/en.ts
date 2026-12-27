@@ -110,6 +110,22 @@ export const en = {
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
+  clipStop: {
+    oneOrdered: "Stopped. One clip was already ordered and will still be saved.",
+    manyOrdered: "Stopped. {count} clips were already ordered and will still be saved.",
+    coming: "Already ordered. It is saved when it is done.",
+  },
+  paidPicture: {
+    ask: "Create pictures with {model}? {provider} charges you for each one. Your answer counts for this whole reply (at most {count} pictures).",
+    setting: "Ask before paid pictures",
+    settingDescription: "A chat asks before it orders pictures from a provider that charges for them.",
+  },
+  imageStop: {
+    oneOrdered: "Stopped. One picture was already ordered and will still be saved.",
+    manyOrdered: "Stopped. {count} pictures were already ordered and will still be saved.",
+    temporaryOrdered: "Stopped. A picture was already ordered. It is kept only if you save this chat.",
+    failed: "The picture you stopped could not be made: {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Use the arrow keys to move between images and plus or minus to zoom.",
@@ -187,10 +203,9 @@ export const en = {
     alreadyShape: "This picture is already {shape}",
     alreadyClear: "This picture has no background to remove",
     cutoutFailed: "The model did not leave a clean background to cut. Try again or pick another model.",
-    extendFailed: "The model left the new part gray. Try again or pick another model.",
     redrawn: "The model redrew the whole picture, so all of it was saved, at the model's own size.",
     unfinished: "Not finished",
-    unfinishedHint: "The page was closed before the last step of this edit",
+    unfinishedHint: "The last step of this edit was not done",
     holdOriginal: "Hold to see the original",
     runningEdit: "Editing",
     runningCutout: "Removing the background",
@@ -210,6 +225,9 @@ export const en = {
     noResult: "The model did not return a picture. Try again.",
     loadFailed: "Could not load {model}. Open it once on the Images page, then try again.",
     cannotEdit: "{model} can only draw new pictures. Pick another model to edit this one.",
+    notExtended: "Could not extend the picture",
+    notExtendedHint: "The model left the new edges empty. Nothing was changed.",
+    notExtendedPaid: "The model left the new edges empty. The provider still charges for this order. Its picture appears in your gallery in a few minutes, marked “{mark}”.",
   },
   browser: {
     lanGrant: {

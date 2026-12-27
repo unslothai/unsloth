@@ -119,8 +119,10 @@ import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
+import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
 import {
   IMAGE_SENTINEL_TOOLS,
+  PICTURE_CHAT_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
@@ -356,6 +358,7 @@ import { connectAppTool } from "../utils/connect-app";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import { useCreateImageStore } from "../stores/create-image-store";
 import {
   connectedGeneratorForTurn,
@@ -5164,6 +5167,8 @@ export function createOpenAIStreamAdapter(
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
+      const startsChat = rawMessages.filter((message) => message.role === "user").length === 1;
+      const temporaryDraftField = startsChat && temporaryChatField.temporary_chat ? takeTemporaryChatDraft() : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -6804,6 +6809,7 @@ export function createOpenAIStreamAdapter(
         generationToolCallId?: string;
         toolApprovalId?: string;
         mcpConnection?: string;
+        paidPicture?: PaidPicture;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -7358,6 +7364,18 @@ export function createOpenAIStreamAdapter(
         const { toolConfirmations } = useChatRuntimeStore.getState();
         for (const { toolCallId, toolApprovalId } of toolCallParts) {
           if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
+        }
+        if (
+          isExternalModelId(createImageGenerator) &&
+          toolCallParts.some((part) => PICTURE_CHAT_TOOLS.has(part.toolName) && part.result === undefined)
+        ) {
+          const temporary = !!resolvedThreadId && isThreadIncognito(resolvedThreadId);
+          void import("@/features/images/connection-run")
+            .then(async ({ chatStillOrderedNotice, ORDERED_NOTICE }) => {
+              const notice = await chatStillOrderedNotice(temporary);
+              if (notice) toast.info(notice, ORDERED_NOTICE);
+            })
+            .catch(() => {});
         }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
@@ -7953,11 +7971,12 @@ export function createOpenAIStreamAdapter(
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
-                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, useCreateImageStore.getState().askBeforePaid);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
               requestPayload = { ...requestPayload, ...temporaryChatField };
+              requestPayload = { ...requestPayload, ...temporaryDraftField };
               // No tool nudge in character, even with --enable-tools: replies often say "I'll".
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
@@ -8694,6 +8713,7 @@ export function createOpenAIStreamAdapter(
                     toolEvent.arguments_text,
                     toolArgs,
                   );
+                  const paidPicture = paidPictureFrom(toolEvent.paid_picture);
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
                   const toolIdentity = {
@@ -8703,7 +8723,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, paidPicture } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8751,6 +8771,7 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
+                        paidPicture,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);

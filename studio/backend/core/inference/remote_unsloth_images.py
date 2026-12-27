@@ -197,8 +197,16 @@ class Picture:
 
 @dataclass(frozen = True)
 class Outcome:
-    pictures: list[Picture]
+    """``kept``: the ids there of the pictures that are saved here."""
+
+    kept: list[str]
     error: Optional[RemoteImageError] = None
+
+
+class NotSaved(Exception):
+    def __init__(self, kept: list[str], made: int):
+        super().__init__(f"{len(kept)} of {made} images were saved")
+        self.kept, self.made = kept, made
 
 
 _LOCAL_ONLY_FIELDS = frozenset(
@@ -387,12 +395,15 @@ class RemoteImageRun:
         name: str,
         model: str,
         body: dict[str, Any],
+        keep: Callable[[Picture], None],
         fit_size: bool = False,
     ):
+        """``keep`` saves one picture here. It runs in a thread, one at a time, while the next one is fetched."""
         self.name = name
         self.progress: dict[str, Any] = {}
         self._http, self._base_url, self._headers = http, base_url, headers
         self._model, self._body, self._fit_size = model, body, fit_size
+        self._keep = keep
         self._stop = asyncio.Event()
         self._stop_at = 0.0
         self._preview_until = 0.0
@@ -411,13 +422,12 @@ class RemoteImageRun:
             self._sending = asyncio.ensure_future(self._send())
             job_id = await asyncio.shield(self._sending)
             job = await self._follow(job_id)
-            if job["status"] == "done":
-                made = self._ids(job.get("image_ids"))
-                pictures = await self._pictures(made)
-                left = len(made) - len(pictures)
-                return Outcome(pictures, self._left_there(left, len(made)) if left else None)
-            pictures = await self._pictures(self._ids(job.get("image_ids")))
-            return Outcome(pictures, self._end_reason(job))
+            made = self._ids(job.get("image_ids"))
+            kept = await self._bring_home(made)
+            if job["status"] != "done":
+                return Outcome(kept, self._end_reason(job))
+            left = len(made) - len(kept)
+            return Outcome(kept, self._left_there(left, len(made)) if left else None)
         except asyncio.CancelledError:
             _detach(self._abandon())
             raise
@@ -435,9 +445,9 @@ class RemoteImageRun:
             f"{what} could not be copied. Look in the gallery on that computer: nothing was deleted.",
         )
 
-    def discard(self, pictures: Iterable[Picture]) -> None:
+    def discard(self, image_ids: Iterable[str]) -> None:
         """Deletes them there: call only once they are saved here."""
-        _detach(self._delete([picture.id for picture in pictures]))
+        _detach(self._delete(list(image_ids)))
 
     def _error(self, status_code: int, reason: str) -> RemoteImageError:
         return RemoteImageError(status_code, f"{self.name}: {reason}")
@@ -604,13 +614,30 @@ class RemoteImageRun:
             raise self._error(502, "The finished image could not be copied from it.")
         return Picture(image_id, *read)
 
-    async def _pictures(self, image_ids: Iterable[str]) -> list[Picture]:
-        kept = []
+    async def _bring_home(self, image_ids: list[str]) -> list[str]:
+        kept: list[str] = []
+        saving: Optional[asyncio.Task] = None
+
+        async def save(picture: Picture) -> None:
+            try:
+                await asyncio.to_thread(self._keep, picture)
+            except Exception as exc:
+                raise NotSaved(kept, len(image_ids)) from exc
+            kept.append(picture.id)
+
         for image_id in image_ids:
             try:
-                kept.append(await self._picture(image_id))
+                picture = await self._picture(image_id)
             except (RemoteImageError, httpx.HTTPError) as exc:
                 logger.info("remote_images.copy_failed: %s", type(exc).__name__)
+                continue
+            # A batch of 32 large pictures is 1.8 GB, so never more than these two are held.
+            if saving is not None:
+                await saving
+            saving = asyncio.create_task(save(picture))
+            del picture
+        if saving is not None:
+            await saving
         return kept
 
     async def _delete(self, image_ids: Iterable[str]) -> None:

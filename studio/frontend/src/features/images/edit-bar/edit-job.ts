@@ -26,6 +26,7 @@ import {
   parseJson,
 } from "../api";
 import { cancelConnectionImageGeneration } from "../connection-cancel";
+import { ORDERED_NOTICE, followOrder, stillOrderedNotice } from "../connection-run";
 import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-download";
 import type { Box } from "./edit-geometry";
 import { type UnfinishedEdit, forgetEdit, rememberEdit, unfinishedKey } from "./edit-unfinished";
@@ -91,8 +92,9 @@ export function deliver(key: string, image: GalleryImage): void {
 }
 
 class Stopped extends Error {}
-/** A second try with another seed can help. */
-export class NothingDrawn extends Error {}
+
+/** The model left the new sides as they were sent to it. Another seed mostly draws them. */
+export class NotDrawn extends Error {}
 
 const POLL_MS = 700;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -196,6 +198,10 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
   // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   let done = false;
+  const order = followOrder(generateDiffusionImage(body, { id, more: false }), (reason) =>
+    // Same id: it replaces the notice that promised the picture.
+    toast.error(translate("imageStop.failed", { reason }), { id: ORDERED_NOTICE.id }),
+  );
   void (async () => {
     let told = false;
     while (true) {
@@ -203,20 +209,28 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
       if (done) return;
       if (stop.asked && !told) {
         told = true;
-        await cancelConnectionImageGeneration(undefined, id).catch(() => undefined);
+        const { ordered = 0 } = (await cancelConnectionImageGeneration(undefined, id).catch(() => undefined)) ?? {};
+        if (!done && ordered > 0) {
+          order.leave();
+          toast.info(stillOrderedNotice(ordered), ORDERED_NOTICE);
+          return;
+        }
       }
       const progress = await getGenerateProgress().catch(() => null);
       if (!done && progress?.active) patch({ progress });
     }
   })();
   try {
-    return (await generateDiffusionImage(body, { id, more: false })).images[0];
+    return (await order.result).images[0];
   } catch (error) {
     throw stop.asked ? new Stopped() : error;
   } finally {
     done = true;
   }
 }
+
+/** Not the user's own second computer. */
+const charged = (model: EditModel): boolean => model.kind === "connected" && !model.source.remote;
 
 let stopRequest: { asked: boolean } | null = null;
 
@@ -235,6 +249,7 @@ export async function startEdit(ask: {
   canvas?: EditJob["canvas"];
   request: (model: ReadyEditModel) => DiffusionGenerateRequest;
   finish?: { run: (made: GalleryImage, goOn: () => void) => Promise<GalleryImage>; later: Pick<UnfinishedEdit, "name" | "from" | "step"> };
+  again?: () => void;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
   const epoch = getAuthSessionEpoch();
@@ -248,6 +263,7 @@ export async function startEdit(ask: {
     if (stop.asked) throw new Stopped();
   };
   let unfinished: string | null = null;
+  let paid = false;
   const key = ask.finish && unfinishedKey();
   stopRequest = stop;
   useEditJob.setState({
@@ -270,35 +286,52 @@ export async function startEdit(ask: {
             })
           : ask.model;
     goOn();
-    const body = key ? { ...ask.request(model), unfinished: key } : ask.request(model);
     if (key && ask.finish) rememberEdit({ key, at: Date.now(), ...ask.finish.later });
-    const paid = model.kind === "connected";
-    const draw = async (request: DiffusionGenerateRequest): Promise<GalleryImage> => {
-      const made = await (paid ? runThere(request, stop) : runHere(request, stop));
+    const drawOnce = async (): Promise<GalleryImage> => {
+      const body = key ? { ...ask.request(model), unfinished: key } : ask.request(model);
+      const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));
       stillOurs();
+      if (!ask.finish) return made;
       // A picture the user paid for is kept even when Stop comes during the last step.
-      unfinished = ask.finish && !paid ? made.id : null;
-      return ask.finish ? ask.finish.run(made, goOn) : made;
+      unfinished = model.kind === "connected" ? null : made.id;
+      try {
+        return await ask.finish.run(made, goOn);
+      } catch (error) {
+        if (error instanceof NotDrawn && !charged(model)) {
+          unfinished = null;
+          await deleteGalleryImage(made.id).catch(() => undefined);
+        }
+        throw error;
+      }
     };
-    const kept = await draw(body).catch(async (error) => {
-      if (!(error instanceof NothingDrawn) || paid) throw error;
+    const kept = await drawOnce().catch((error) => {
+      // Never a second order at a provider: only the user asks for that.
+      if (!(error instanceof NotDrawn)) throw error;
+      paid = charged(model);
+      if (paid) throw error;
       goOn();
-      if (unfinished) await deleteGalleryImage(unfinished).catch(() => undefined);
-      unfinished = null;
-      patch({ phase: "waiting", progress: null });
-      return draw({ ...body, seed: Math.floor(Math.random() * 2 ** 32) });
+      patch({ progress: null });
+      return drawOnce();
     });
     stillOurs();
     deliver(ask.key, kept);
     return true;
   } catch (error) {
     if (getAuthSessionEpoch() === epoch) {
-      if (!(error instanceof Stopped)) {
+      if (error instanceof NotDrawn) {
+        toast.error(translate("imageEdit.notExtended"), {
+          description: paid
+            ? translate("imageEdit.notExtendedPaid", { mark: translate("imageEdit.unfinished") })
+            : translate("imageEdit.notExtendedHint"),
+          duration: 20_000,
+          action: ask.again && host?.key === ask.key && { label: translate("library.empty.tryAgain"), onClick: ask.again },
+        });
+      } else if (!(error instanceof Stopped)) {
         toast.error(translate("imageEdit.failed"), {
           description: error instanceof Error ? error.message : undefined,
         });
       }
-      if (unfinished && (error instanceof Stopped || error instanceof NothingDrawn)) void deleteGalleryImage(unfinished).catch(() => undefined);
+      if (unfinished && error instanceof Stopped) void deleteGalleryImage(unfinished).catch(() => undefined);
     }
     return false;
   } finally {

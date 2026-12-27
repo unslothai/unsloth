@@ -50,6 +50,16 @@ last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_pictur
 made_in_this_reply: ContextVar[Optional[list]] = ContextVar("chat_made_in_this_reply", default = None)
 # One list per reply, shared with its tool threads: for each picture ordered from a connected model, whether it came.
 connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
+# A hosted_images.PaidQuestion while this reply still has to ask before it orders from a provider that charges.
+paid_question: ContextVar[Any] = ContextVar("chat_paid_question", default = None)
+
+
+def ask_before_paid(tool_name: str) -> Any:
+    """The question this call must put to the user first, or None."""
+    from core.inference.media_chat_tools import PICTURE_CHAT_TOOLS
+
+    question = paid_question.get() if tool_name in PICTURE_CHAT_TOOLS else None
+    return question if question is not None and question.is_open() else None
 
 
 class SwapUnavailable(RuntimeError):

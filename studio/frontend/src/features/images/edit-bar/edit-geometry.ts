@@ -374,31 +374,42 @@ export function erasePrompt(key: KeyColor): string {
   return `Fill the flat ${color} areas with the background that would be there, continuing the surrounding scene naturally. Whatever was there is gone: do not draw it again, and add nothing new. Leave no ${color}. Keep the rest of the picture exactly the same.`;
 }
 
-const isGray = (data: Uint8ClampedArray, i: number) =>
-  Math.abs(data[i] - 128) <= 12 && Math.abs(data[i + 1] - 128) <= 12 && Math.abs(data[i + 2] - 128) <= 12;
-
-/** The model handed the gray it should have filled back, next to a picture that is not gray itself. */
-export function leftGray(
-  own: Uint8ClampedArray,
-  made: Uint8ClampedArray,
-  cover: Uint8ClampedArray,
-  ring: Uint8ClampedArray,
-): boolean {
-  const seen = { fresh: 0, empty: 0, edge: 0, plain: 0 };
-  for (let i = 3; i < cover.length; i += 4) {
-    if (cover[i] === 255) {
-      seen.fresh += 1;
-      if (isGray(made, i - 3)) seen.empty += 1;
-    } else if (ring[i] > 0) {
-      seen.edge += 1;
-      if (isGray(own, i - 3)) seen.plain += 1;
-    }
-  }
-  return seen.empty > seen.fresh * 0.6 && seen.plain < seen.edge * 0.5;
-}
-
 export function cutoutPrompt(key: KeyColor): string {
   return `Replace the whole background with one flat, solid, pure ${key.name} color. Keep the main subject exactly as it is, with no shadow, outline or glow on the background.`;
+}
+
+export const FILL = 128;
+const FILL_NEAR = 12;
+const LEFT_OVER = 0.6;
+
+const fillShare = (data: Uint8ClampedArray, width: number, { left, top, width: w, height: h }: Box): number => {
+  let filled = 0;
+  for (let y = top; y < top + h; y++) {
+    for (let i = (y * width + left) * 4, end = i + w * 4; i < end; i += 4) {
+      if (Math.max(Math.abs(data[i] - FILL), Math.abs(data[i + 1] - FILL), Math.abs(data[i + 2] - FILL)) <= FILL_NEAR) filled += 1;
+    }
+  }
+  return w * h > 0 ? filled / (w * h) : 0;
+};
+
+/** The model handed a new side back in the fill colour. Not so where the picture itself is that gray at this side. */
+export function sideNotDrawn(
+  made: Uint8ClampedArray,
+  own: Uint8ClampedArray,
+  width: number,
+  height: number,
+  inner: Box,
+): boolean {
+  const right = inner.left + inner.width;
+  const bottom = inner.top + inner.height;
+  const [bw, bh] = [Math.max(1, Math.round(inner.width / 12)), Math.max(1, Math.round(inner.height / 12))];
+  const sides: [Box, Box][] = [
+    [{ left: 0, top: 0, width: inner.left, height }, { ...inner, width: bw }],
+    [{ left: right, top: 0, width: width - right, height }, { ...inner, left: right - bw, width: bw }],
+    [{ left: 0, top: 0, width, height: inner.top }, { ...inner, height: bh }],
+    [{ left: 0, top: bottom, width, height: height - bottom }, { ...inner, top: bottom - bh, height: bh }],
+  ];
+  return sides.some(([side, next]) => fillShare(made, width, side) > LEFT_OVER && fillShare(own, width, next) < LEFT_OVER / 2);
 }
 
 export function extendPrompt(): string {

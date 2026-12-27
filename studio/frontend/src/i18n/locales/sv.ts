@@ -110,6 +110,22 @@ export const sv = {
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },
+  clipStop: {
+    oneOrdered: "Stoppat. Ett klipp var redan beställt och sparas ändå.",
+    manyOrdered: "Stoppat. {count} klipp var redan beställda och sparas ändå.",
+    coming: "Redan beställt. Det sparas när det är klart.",
+  },
+  paidPicture: {
+    ask: "Skapa bilder med {model}? {provider} tar betalt för varje bild. Ditt val gäller hela det här svaret (högst {count} bilder).",
+    setting: "Fråga före betalbilder",
+    settingDescription: "En chatt frågar innan den beställer bilder från en leverantör som tar betalt.",
+  },
+  imageStop: {
+    oneOrdered: "Stoppat. En bild var redan beställd och sparas ändå.",
+    manyOrdered: "Stoppat. {count} bilder var redan beställda och sparas ändå.",
+    temporaryOrdered: "Stoppat. En bild var redan beställd. Den behålls bara om du sparar chatten.",
+    failed: "Bilden du stoppade kunde inte skapas: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description:
@@ -188,10 +204,9 @@ export const sv = {
     alreadyShape: "Bilden är redan {shape}",
     alreadyClear: "Bilden har ingen bakgrund att ta bort",
     cutoutFailed: "Modellen lämnade ingen ren bakgrund att klippa bort. Försök igen eller välj en annan modell.",
-    extendFailed: "Modellen lämnade den nya delen grå. Försök igen eller välj en annan modell.",
     redrawn: "Modellen ritade om hela bilden, så hela bilden sparades i modellens storlek.",
     unfinished: "Inte klar",
-    unfinishedHint: "Sidan stängdes före det sista steget i redigeringen",
+    unfinishedHint: "Det sista steget i den här redigeringen gjordes inte",
     holdOriginal: "Håll ned för att se originalet",
     runningEdit: "Redigerar",
     runningCutout: "Tar bort bakgrunden",
@@ -211,6 +226,9 @@ export const sv = {
     noResult: "Modellen returnerade ingen bild. Försök igen.",
     loadFailed: "Det gick inte att läsa in {model}. Öppna den en gång på sidan Bilder och försök sedan igen.",
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
+    notExtended: "Det gick inte att utöka bilden",
+    notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
+    notExtendedPaid: "Modellen lämnade de nya kanterna tomma. Leverantören debiterar ändå beställningen. Bilden visas i ditt galleri om några minuter, märkt ”{mark}”.",
   },
   browser: {
     lanGrant: {

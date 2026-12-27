@@ -112,6 +112,22 @@ export const zhTW = {
     openFailed: "無法開啟 {name}。",
     revealFailed: "無法在資料夾中顯示 {name}。",
   },
+  clipStop: {
+    oneOrdered: "已停止。有 1 個片段已經下單，完成後仍會儲存。",
+    manyOrdered: "已停止。有 {count} 個片段已經下單，完成後仍會儲存。",
+    coming: "已下單，完成後會儲存。",
+  },
+  paidPicture: {
+    ask: "用 {model} 產生圖片？{provider} 會按每張圖片向你收費。你的選擇適用於整則回覆（最多 {count} 張）。",
+    setting: "產生付費圖片前詢問",
+    settingDescription: "聊天在向收費的供應商訂購圖片之前會先詢問。",
+  },
+  imageStop: {
+    oneOrdered: "已停止。有 1 張圖片已經下單，完成後仍會儲存。",
+    manyOrdered: "已停止。有 {count} 張圖片已經下單，完成後仍會儲存。",
+    temporaryOrdered: "已停止。有一張圖片已經下單。只有儲存此聊天才會保留它。",
+    failed: "無法產生你停止的圖片：{reason}",
+  },
   imageViewer: {
     title: "圖片",
     description: "使用方向鍵在圖片之間切換，按加號或減號縮放。",
@@ -189,10 +205,9 @@ export const zhTW = {
     alreadyShape: "這張圖片已經是 {shape}",
     alreadyClear: "這張圖片沒有可移除的背景",
     cutoutFailed: "模型沒有留下可供去除的乾淨背景。請再試一次或選擇其他模型。",
-    extendFailed: "模型把新增部分留成了灰色。請再試一次或選擇其他模型。",
     redrawn: "模型重新繪製了整張圖片，因此已依模型的尺寸儲存整張圖片。",
     unfinished: "未完成",
-    unfinishedHint: "此次編輯的最後一步之前頁面已關閉",
+    unfinishedHint: "此次編輯的最後一步尚未完成",
     holdOriginal: "按住以查看原圖",
     runningEdit: "正在編輯",
     runningCutout: "正在移除背景",
@@ -212,6 +227,9 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    notExtended: "無法擴展圖片",
+    notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
+    notExtendedPaid: "模型沒有填滿新的邊緣。供應商仍會對此訂單收費。圖片會在幾分鐘後出現在圖庫中，並標記為「{mark}」。",
   },
   browser: {
     lanGrant: {

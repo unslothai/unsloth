@@ -262,6 +262,17 @@ def hold_locked(directory: Path, item_id: str, chat_id: str) -> None:
     _save(directory, data)
 
 
+def rename_hold(directory: Path, old: str, new: str) -> None:
+    if not any(hold["chat"] == old for hold in held(directory).values()):
+        return
+    with exclusive(directory):
+        data = _load_repaired(directory)
+        for entry in data["items"].values():
+            if entry.get(_HELD_KEY, {}).get("chat") == old:
+                entry[_HELD_KEY] = {**entry[_HELD_KEY], "chat": new}
+        _save(directory, data)
+
+
 def release(directory: Path, chat_id: str) -> None:
     ids = [i for i, hold in held(directory).items() if hold["chat"] == chat_id]
     if not ids:

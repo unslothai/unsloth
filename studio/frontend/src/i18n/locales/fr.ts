@@ -113,6 +113,22 @@ export const fr = {
     openFailed: "Impossible d’ouvrir {name}.",
     revealFailed: "Impossible d’afficher {name} dans son dossier.",
   },
+  clipStop: {
+    oneOrdered: "Arrêté. Un clip était déjà commandé et sera tout de même enregistré.",
+    manyOrdered: "Arrêté. {count} clips étaient déjà commandés et seront tout de même enregistrés.",
+    coming: "Déjà commandé. Il sera enregistré une fois terminé.",
+  },
+  paidPicture: {
+    ask: "Créer des images avec {model} ? {provider} vous facture chaque image. Votre choix vaut pour toute cette réponse ({count} images au maximum).",
+    setting: "Demander avant les images payantes",
+    settingDescription: "Un chat demande avant de commander des images à un fournisseur qui les facture.",
+  },
+  imageStop: {
+    oneOrdered: "Arrêté. Une image était déjà commandée et sera tout de même enregistrée.",
+    manyOrdered: "Arrêté. {count} images étaient déjà commandées et seront tout de même enregistrées.",
+    temporaryOrdered: "Arrêté. Une image était déjà commandée. Elle n'est conservée que si vous enregistrez ce chat.",
+    failed: "L'image arrêtée n'a pas pu être créée : {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Utilisez les flèches pour passer d'une image à l'autre et plus ou moins pour zoomer.",
@@ -190,10 +206,9 @@ export const fr = {
     alreadyShape: "Cette image est déjà au format {shape}",
     alreadyClear: "Cette image n'a pas de fond à supprimer",
     cutoutFailed: "Le modèle n'a pas laissé de fond net à découper. Réessayez ou choisissez un autre modèle.",
-    extendFailed: "Le modèle a laissé la nouvelle partie en gris. Réessayez ou choisissez un autre modèle.",
     redrawn: "Le modèle a redessiné toute l'image. Elle a donc été enregistrée en entier, à la taille du modèle.",
     unfinished: "Pas terminée",
-    unfinishedHint: "La page a été fermée avant la dernière étape de cette modification",
+    unfinishedHint: "La dernière étape de cette modification n’a pas été faite",
     holdOriginal: "Maintenez pour voir l'original",
     runningEdit: "Modification",
     runningCutout: "Suppression du fond",
@@ -213,6 +228,9 @@ export const fr = {
     noResult: "Le modèle n'a renvoyé aucune image. Réessayez.",
     loadFailed: "Impossible de charger {model}. Ouvrez-le une fois sur la page Images, puis réessayez.",
     cannotEdit: "{model} ne peut que créer de nouvelles images. Choisissez un autre modèle pour modifier celle-ci.",
+    notExtended: "Impossible d’étendre l’image",
+    notExtendedHint: "Le modèle a laissé les nouveaux bords vides. Rien n’a été modifié.",
+    notExtendedPaid: "Le modèle a laissé les nouveaux bords vides. Le fournisseur facture quand même cette commande. Son image apparaîtra dans votre galerie dans quelques minutes, avec la mention « {mark} ».",
   },
   browser: {
     lanGrant: {

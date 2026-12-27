@@ -113,6 +113,22 @@ export const ko = {
     openFailed: "{name}을(를) 열지 못했습니다.",
     revealFailed: "{name}을(를) 폴더에서 보여주지 못했습니다.",
   },
+  clipStop: {
+    oneOrdered: "중지했습니다. 클립 1개는 이미 주문되어 완성되면 저장됩니다.",
+    manyOrdered: "중지했습니다. 클립 {count}개는 이미 주문되어 완성되면 저장됩니다.",
+    coming: "이미 주문되었습니다. 완성되면 저장됩니다.",
+  },
+  paidPicture: {
+    ask: "{model}(으)로 이미지를 만들까요? {provider}에서 이미지마다 요금을 청구합니다. 선택은 이번 답변 전체에 적용됩니다(최대 {count}개).",
+    setting: "유료 이미지 전에 묻기",
+    settingDescription: "요금을 받는 제공업체에 이미지를 주문하기 전에 채팅에서 묻습니다.",
+  },
+  imageStop: {
+    oneOrdered: "중지했습니다. 이미지 1개는 이미 주문되어 도착하면 저장됩니다.",
+    manyOrdered: "중지했습니다. 이미지 {count}개는 이미 주문되어 도착하면 저장됩니다.",
+    temporaryOrdered: "중지했습니다. 이미지가 이미 주문되었습니다. 이 채팅을 저장해야만 이미지가 보관됩니다.",
+    failed: "중지한 이미지를 만들지 못했습니다: {reason}",
+  },
   imageViewer: {
     title: "이미지",
     description: "화살표 키로 이미지를 이동하고 더하기 또는 빼기로 확대/축소합니다.",
@@ -190,10 +206,9 @@ export const ko = {
     alreadyShape: "이 이미지는 이미 {shape}입니다",
     alreadyClear: "이 이미지에는 제거할 배경이 없습니다",
     cutoutFailed: "모델이 잘라낼 깨끗한 배경을 남기지 않았습니다. 다시 시도하거나 다른 모델을 선택하세요.",
-    extendFailed: "모델이 새로운 부분을 회색으로 남겨 두었습니다. 다시 시도하거나 다른 모델을 선택하세요.",
     redrawn: "모델이 이미지 전체를 다시 그려서, 전체를 모델의 크기로 저장했습니다.",
     unfinished: "완료되지 않음",
-    unfinishedHint: "이 편집의 마지막 단계 전에 페이지가 닫혔습니다",
+    unfinishedHint: "이 편집의 마지막 단계가 실행되지 않았습니다",
     holdOriginal: "길게 눌러 원본 보기",
     runningEdit: "편집 중",
     runningCutout: "배경 제거 중",
@@ -213,6 +228,9 @@ export const ko = {
     noResult: "모델이 이미지를 반환하지 않았습니다. 다시 시도하세요.",
     loadFailed: "{model} 모델을 불러올 수 없습니다. 이미지 페이지에서 한 번 연 후 다시 시도하세요.",
     cannotEdit: "{model} 모델은 새 이미지만 만들 수 있습니다. 이 이미지를 편집하려면 다른 모델을 선택하세요.",
+    notExtended: "이미지를 확장하지 못했습니다",
+    notExtendedHint: "모델이 새 가장자리를 비워 두었습니다. 변경된 내용이 없습니다.",
+    notExtendedPaid: "모델이 새 가장자리를 비워 두었습니다. 제공업체는 이 주문 요금을 그대로 청구합니다. 이미지는 몇 분 후 갤러리에 “{mark}” 표시와 함께 나타납니다.",
   },
   browser: {
     lanGrant: {

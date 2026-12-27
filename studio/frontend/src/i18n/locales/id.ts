@@ -112,6 +112,22 @@ export const id = {
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },
+  clipStop: {
+    oneOrdered: "Dihentikan. Satu klip sudah dipesan dan tetap akan disimpan.",
+    manyOrdered: "Dihentikan. {count} klip sudah dipesan dan tetap akan disimpan.",
+    coming: "Sudah dipesan. Klip disimpan setelah selesai.",
+  },
+  paidPicture: {
+    ask: "Buat gambar dengan {model}? {provider} menagih Anda untuk setiap gambar. Pilihan Anda berlaku untuk seluruh balasan ini (paling banyak {count} gambar).",
+    setting: "Tanya sebelum gambar berbayar",
+    settingDescription: "Chat bertanya sebelum memesan gambar dari penyedia yang mengenakan biaya.",
+  },
+  imageStop: {
+    oneOrdered: "Dihentikan. Satu gambar sudah dipesan dan tetap akan disimpan.",
+    manyOrdered: "Dihentikan. {count} gambar sudah dipesan dan tetap akan disimpan.",
+    temporaryOrdered: "Dihentikan. Sebuah gambar sudah dipesan. Gambar itu hanya disimpan jika Anda menyimpan chat ini.",
+    failed: "Gambar yang Anda hentikan tidak dapat dibuat: {reason}",
+  },
   imageViewer: {
     title: "Gambar",
     description:
@@ -190,10 +206,9 @@ export const id = {
     alreadyShape: "Gambar ini sudah {shape}",
     alreadyClear: "Gambar ini tidak memiliki latar untuk dihapus",
     cutoutFailed: "Model tidak menyisakan latar bersih untuk dipotong. Coba lagi atau pilih model lain.",
-    extendFailed: "Model membiarkan bagian baru tetap abu-abu. Coba lagi atau pilih model lain.",
     redrawn: "Model menggambar ulang seluruh gambar, jadi semuanya disimpan dengan ukuran dari model.",
     unfinished: "Belum selesai",
-    unfinishedHint: "Halaman ditutup sebelum langkah terakhir suntingan ini",
+    unfinishedHint: "Langkah terakhir pengeditan ini tidak dilakukan",
     holdOriginal: "Tahan untuk melihat aslinya",
     runningEdit: "Mengedit",
     runningCutout: "Menghapus latar",
@@ -213,6 +228,9 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    notExtended: "Gambar tidak dapat diperluas",
+    notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
+    notExtendedPaid: "Model membiarkan tepi baru kosong. Penyedia tetap menagih pesanan ini. Gambarnya muncul di galeri Anda dalam beberapa menit dengan tanda “{mark}”.",
   },
   browser: {
     lanGrant: {

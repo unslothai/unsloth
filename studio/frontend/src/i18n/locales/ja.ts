@@ -114,6 +114,22 @@ export const ja = {
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },
+  clipStop: {
+    oneOrdered: "停止しました。クリップ 1 本はすでに注文済みのため、届きしだい保存されます。",
+    manyOrdered: "停止しました。クリップ {count} 本はすでに注文済みのため、届きしだい保存されます。",
+    coming: "注文済みです。完成したら保存されます。",
+  },
+  paidPicture: {
+    ask: "{model} で画像を作成しますか？{provider} は画像ごとに料金を請求します。この選択は今回の返信全体に適用されます (最大 {count} 枚)。",
+    setting: "有料の画像の前に確認する",
+    settingDescription: "料金がかかるプロバイダーに画像を注文する前に、チャットで確認します。",
+  },
+  imageStop: {
+    oneOrdered: "停止しました。画像 1 枚はすでに注文済みのため、届きしだい保存されます。",
+    manyOrdered: "停止しました。画像 {count} 枚はすでに注文済みのため、届きしだい保存されます。",
+    temporaryOrdered: "停止しました。画像 1 枚はすでに注文済みです。このチャットを保存した場合のみ残ります。",
+    failed: "停止した画像を作成できませんでした: {reason}",
+  },
   imageViewer: {
     title: "画像",
     description: "矢印キーで画像を切り替え、プラスとマイナスでズームします。",
@@ -191,10 +207,9 @@ export const ja = {
     alreadyShape: "この画像はすでに {shape} です",
     alreadyClear: "この画像には削除する背景がありません",
     cutoutFailed: "切り抜けるきれいな背景をモデルが作れませんでした。もう一度試すか、別のモデルを選んでください。",
-    extendFailed: "モデルが新しい部分を灰色のまま残しました。もう一度試すか、別のモデルを選んでください。",
     redrawn: "モデルが画像全体を描き直したため、全体をモデルのサイズで保存しました。",
     unfinished: "未完了",
-    unfinishedHint: "この編集の最後の処理の前にページが閉じられました",
+    unfinishedHint: "この編集の最後の手順は実行されていません",
     holdOriginal: "押し続けると元の画像を表示",
     runningEdit: "編集中",
     runningCutout: "背景を削除中",
@@ -214,6 +229,9 @@ export const ja = {
     noResult: "モデルが画像を返しませんでした。もう一度お試しください。",
     loadFailed: "{model} を読み込めませんでした。画像ページで一度開いてから、もう一度お試しください。",
     cannotEdit: "{model} は新しい画像の作成のみに対応しています。この画像を編集するには別のモデルを選んでください。",
+    notExtended: "画像を拡張できませんでした",
+    notExtendedHint: "モデルが新しい端を空のまま残しました。何も変更されていません。",
+    notExtendedPaid: "モデルが新しい端を空のまま残しました。この注文の料金はプロバイダーから請求されます。画像は数分後に「{mark}」の印付きでギャラリーに表示されます。",
   },
   browser: {
     lanGrant: {

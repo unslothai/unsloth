@@ -112,6 +112,22 @@ export const cs = {
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
+  clipStop: {
+    oneOrdered: "Zastaveno. Jeden klip už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané klipy, které se přesto uloží: {count}.",
+    coming: "Už objednaný. Uloží se, jakmile bude hotový.",
+  },
+  paidPicture: {
+    ask: "Vytvořit obrázky pomocí {model}? {provider} vám účtuje každý z nich. Vaše volba platí pro celou tuto odpověď (nejvyšší počet obrázků: {count}).",
+    setting: "Ptát se před placenými obrázky",
+    settingDescription: "Chat se zeptá, než objedná obrázky u poskytovatele, který si je účtuje.",
+  },
+  imageStop: {
+    oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",
+    temporaryOrdered: "Zastaveno. Obrázek už byl objednaný. Zůstane zachován, jen když tento chat uložíte.",
+    failed: "Zastavený obrázek se nepodařilo vytvořit: {reason}",
+  },
   imageViewer: {
     title: "Obrázek",
     description:
@@ -190,10 +206,9 @@ export const cs = {
     alreadyShape: "Tento obrázek už má tvar {shape}",
     alreadyClear: "Tento obrázek nemá pozadí, které by šlo odstranit",
     cutoutFailed: "Model nenechal čisté pozadí k vyříznutí. Zkuste to znovu nebo vyberte jiný model.",
-    extendFailed: "Model nechal novou část šedou. Zkuste to znovu nebo vyberte jiný model.",
     redrawn: "Model překreslil celý obrázek, proto se uložil celý, ve velikosti modelu.",
     unfinished: "Nedokončeno",
-    unfinishedHint: "Stránka byla zavřena před posledním krokem této úpravy",
+    unfinishedHint: "Poslední krok této úpravy nebyl proveden",
     holdOriginal: "Podržením zobrazíte originál",
     runningEdit: "Upravuje se",
     runningCutout: "Odstraňuje se pozadí",
@@ -213,6 +228,9 @@ export const cs = {
     noResult: "Model nevrátil žádný obrázek. Zkuste to znovu.",
     loadFailed: "{model} se nepodařilo načíst. Otevřete ho jednou na stránce Obrázky a zkuste to znovu.",
     cannotEdit: "{model} umí jen vytvářet nové obrázky. K úpravě tohoto vyberte jiný model.",
+    notExtended: "Obrázek se nepodařilo rozšířit",
+    notExtendedHint: "Model nechal nové okraje prázdné. Nic se nezměnilo.",
+    notExtendedPaid: "Model nechal nové okraje prázdné. Poskytovatel tuto objednávku přesto účtuje. Obrázek se za několik minut objeví v galerii s označením „{mark}“.",
   },
   browser: {
     lanGrant: {

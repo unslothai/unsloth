@@ -3498,6 +3498,11 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    confirm_paid_images: Optional[bool] = Field(
+        None,
+        description = "[x-unsloth] False: image_generator may order pictures that a provider charges for without "
+        "asking the user. By default the first one of a reply asks, whatever the permission mode.",
+    )
     create_image_server: Optional[str] = Field(
         None,
         min_length = 1,
@@ -3512,6 +3517,11 @@ class ChatCompletionRequest(BaseModel):
             "[x-unsloth] The chat thread_id names is not saved: what its tools make for the "
             "Images, Video and Audio pages and the Library is not listed there until it is."
         ),
+    )
+    temporary_chat_draft: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "[x-unsloth] With the first message of a temporary chat: the key its pictures were edited under before.",
     )
     enabled_tools: Optional[list[str]] = Field(
         None,
@@ -6035,7 +6045,7 @@ class DiffusionGenerateRequest(BaseModel):
     temporary_chat: Optional[str] = Field(
         None,
         max_length = 128,
-        description = "Id of the unsaved chat the picture was opened in (empty before its first message). The "
+        description = "Id of the unsaved chat the picture was opened in (its draft key before the first message). The "
         "result is listed nowhere until that chat is saved.",
     )
     unfinished: Optional[str] = Field(
@@ -6826,6 +6836,13 @@ class DiffusionGenerateProgressResponse(BaseModel):
         None,
         description = "'connection' when the run is on a saved image connection, so a page that "
         "resumed it sends Stop to POST /images/generate/cancel?target=connection",
+    )
+    run: Optional[str] = Field(
+        None, description = "X-Unsloth-Run-Sequence of that connection run, so Stop can name it"
+    )
+    arriving: int = Field(
+        0,
+        description = "Images of stopped connection runs that were already ordered and are saved when they come",
     )
 
 
@@ -9062,6 +9079,10 @@ class HostedVideoRunning(BaseModel):
     created_at: int
     provider: str
     generator: str
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the provider could no longer stop it: it is still charged, so it is saved when it comes",
+    )
 
 
 class VideoQueueResponse(BaseModel):
@@ -9133,6 +9154,10 @@ class VideoGenerateProgressResponse(BaseModel):
         False,
         description = "The connection's provider made this clip, but it could not be fetched: "
         "POST /video/generate/fetch-again asks for it again without a new order",
+    )
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the connection's provider could no longer stop this clip: it is still saved when it comes",
     )
 
 

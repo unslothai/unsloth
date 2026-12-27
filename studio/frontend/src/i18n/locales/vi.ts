@@ -112,6 +112,22 @@ export const vi = {
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
+  clipStop: {
+    oneOrdered: "Đã dừng. Một clip đã được đặt và vẫn sẽ được lưu.",
+    manyOrdered: "Đã dừng. {count} clip đã được đặt và vẫn sẽ được lưu.",
+    coming: "Đã đặt. Clip được lưu khi hoàn tất.",
+  },
+  paidPicture: {
+    ask: "Tạo hình ảnh bằng {model}? {provider} tính phí bạn cho từng hình. Lựa chọn của bạn áp dụng cho toàn bộ câu trả lời này (tối đa {count} hình).",
+    setting: "Hỏi trước khi tạo hình ảnh trả phí",
+    settingDescription: "Cuộc trò chuyện hỏi trước khi đặt hình ảnh từ nhà cung cấp có tính phí.",
+  },
+  imageStop: {
+    oneOrdered: "Đã dừng. Một hình ảnh đã được đặt và vẫn sẽ được lưu.",
+    manyOrdered: "Đã dừng. {count} hình ảnh đã được đặt và vẫn sẽ được lưu.",
+    temporaryOrdered: "Đã dừng. Một hình ảnh đã được đặt. Hình ảnh chỉ được giữ lại nếu bạn lưu cuộc trò chuyện này.",
+    failed: "Không thể tạo hình ảnh bạn đã dừng: {reason}",
+  },
   imageViewer: {
     title: "Hình ảnh",
     description:
@@ -190,10 +206,9 @@ export const vi = {
     alreadyShape: "Hình ảnh này đã là {shape}",
     alreadyClear: "Hình ảnh này không có nền để xóa",
     cutoutFailed: "Mô hình không để lại nền sạch để cắt. Hãy thử lại hoặc chọn mô hình khác.",
-    extendFailed: "Mô hình để phần mới có màu xám. Hãy thử lại hoặc chọn mô hình khác.",
     redrawn: "Mô hình đã vẽ lại toàn bộ ảnh nên cả ảnh được lưu theo kích thước của mô hình.",
     unfinished: "Chưa xong",
-    unfinishedHint: "Trang đã đóng trước bước cuối của lần chỉnh sửa này",
+    unfinishedHint: "Bước cuối của lần chỉnh sửa này chưa được thực hiện",
     holdOriginal: "Giữ để xem bản gốc",
     runningEdit: "Đang chỉnh sửa",
     runningCutout: "Đang xóa nền",
@@ -213,6 +228,9 @@ export const vi = {
     noResult: "Mô hình không trả về hình ảnh. Hãy thử lại.",
     loadFailed: "Không thể tải {model}. Hãy mở mô hình một lần ở trang Hình ảnh rồi thử lại.",
     cannotEdit: "{model} chỉ có thể tạo hình ảnh mới. Hãy chọn mô hình khác để chỉnh sửa hình ảnh này.",
+    notExtended: "Không thể mở rộng hình ảnh",
+    notExtendedHint: "Mô hình để trống các cạnh mới. Không có gì thay đổi.",
+    notExtendedPaid: "Mô hình để trống các cạnh mới. Nhà cung cấp vẫn tính phí cho đơn đặt này. Hình ảnh sẽ xuất hiện trong thư viện của bạn sau vài phút với dấu “{mark}”.",
   },
   browser: {
     lanGrant: {

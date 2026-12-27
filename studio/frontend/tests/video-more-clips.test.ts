@@ -20,7 +20,7 @@ const progress = (extra: Partial<VideoGenerateProgress>) =>
 
 test("a waiting clip takes its place and wait from the queue", () => {
   const clip = newClip("a", null);
-  const waiting = { videoId: "a", prompt: "a fox", status: "waiting", position: 2, etaSeconds: 90, missed: 0, provider: null, canCancel: true };
+  const waiting = { videoId: "a", prompt: "a fox", status: "waiting", position: 2, etaSeconds: 90, missed: 0, provider: null };
   for (const [queued, reading] of [
     [job("a", "queued"), { kind: "keep", clip: waiting }],
     [job("a", "failed", "no memory"), { kind: "failed", error: "no memory" }],
@@ -45,13 +45,53 @@ test("a clip out of the queue is read by its own progress, never another clip's"
   });
 });
 
-test("a provider's clip is known as one, and whether it can be stopped comes from its own progress", () => {
+test("a provider's clip is known as one, and one stopped too late stays listed until it is saved", () => {
   const cloud = newClip("a", "a fox", { provider: "OpenRouter" });
-  assert.deepEqual([cloud.provider, cloud.canCancel], ["OpenRouter", false]);
-  const running = progressReading(cloud, progress({ active: true, video_id: "a", provider: "Gemini", can_cancel: true }));
-  assert.deepEqual(running.kind === "keep" && [running.clip.provider, running.clip.canCancel], ["Gemini", true]);
+  assert.equal(cloud.provider, "OpenRouter");
+  const rendering = progress({ active: true, phase: "rendering", video_id: "a", provider: "Gemini" });
+  const running = progressReading(cloud, rendering);
+  assert.deepEqual(running.kind === "keep" && [running.clip.provider, running.clip.late], ["Gemini", false]);
+  const late = progressReading(cloud, { ...rendering, stopped_late: true });
+  assert.equal(late.kind === "keep" && late.clip.late, true);
   const queued = queueReading(newClip("a", null), [{ ...job("a", "queued"), provider: "Gemini" }]);
   assert.equal(queued?.kind === "keep" && queued.clip.provider, "Gemini");
+});
+
+test("a clip stopped too late is told once, never followed as the next one and not cancelled again", async () => {
+  const asked: string[] = [];
+  const told: number[] = [];
+  const { useMoreClips } = loadWithStubs<typeof import("../src/features/video/use-more-clips.ts")>(
+    new URL("../src/features/video/use-more-clips.ts", import.meta.url),
+    {
+      react,
+      "./more-clips": moreClips,
+      "./video-queue": { ...videoQueue, VIDEO_QUEUE_POLL_MS: 1 },
+      "./api": {
+        cancelVideoGeneration: async (id: string) => void asked.push(id),
+        getVideoQueueState: async () => ({ jobs: [], running: [{ video_id: "paid", prompt: "a fox" }], failedUnseen: [] }),
+        getVideoQueue: async () => [],
+        getVideoGenerateProgress: async (id: string) =>
+          progress({ active: true, phase: "rendering", video_id: id, provider: "MiniMax", stopped_late: true }),
+      },
+    },
+  );
+  let hook!: ReturnType<typeof useMoreClips>;
+  const view = open(() => {
+    hook = useMoreClips({ onCompleted: () => undefined, onFailed: () => undefined, onLate: (count) => told.push(count) });
+    return null;
+  });
+  await view.settle();
+  await hook.keepLate("paid", "MiniMax");
+  await view.settle();
+  assert.deepEqual(hook.clips.map((c) => [c.videoId, c.prompt, c.late]), [["paid", "a fox", true]]);
+  hook.add("other", null, { status: "rendering", provider: "MiniMax" });
+  await new Promise((done) => setTimeout(done, 40));
+  await view.settle();
+  assert.equal(hook.takeNext(), null);
+  await hook.cancelAll();
+  view.close();
+  assert.deepEqual(asked, []);
+  assert.deepEqual(told, [1, 2]);
 });
 
 test("a clip found nowhere is dropped only after several polls", () => {
@@ -88,7 +128,7 @@ test("Cancel all takes the waiting clips first, so none starts, and is charged, 
   );
   let hook!: ReturnType<typeof useMoreClips>;
   const view = open(() => {
-    hook = useMoreClips({ onCompleted: () => undefined, onFailed: () => undefined });
+    hook = useMoreClips({ onCompleted: () => undefined, onFailed: () => undefined, onLate: () => undefined });
     return null;
   });
   await view.settle();
@@ -119,7 +159,7 @@ test("a paid clip that could not be fetched offers Try again, which follows the 
   const failures: unknown[][] = [];
   let hook!: ReturnType<typeof useMoreClips>;
   const view = open(() => {
-    hook = useMoreClips({ onCompleted: () => undefined, onFailed: (...given) => failures.push(given) });
+    hook = useMoreClips({ onCompleted: () => undefined, onFailed: (...given) => failures.push(given), onLate: () => undefined });
     return null;
   });
   await view.settle();

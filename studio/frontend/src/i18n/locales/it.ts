@@ -110,6 +110,22 @@ export const it = {
     openFailed: "Impossibile aprire {name}.",
     revealFailed: "Impossibile mostrare {name} nella sua cartella.",
   },
+  clipStop: {
+    oneOrdered: "Interrotto. Una clip era già stata ordinata e verrà comunque salvata.",
+    manyOrdered: "Interrotto. {count} clip erano già state ordinate e verranno comunque salvate.",
+    coming: "Già ordinata. Verrà salvata quando sarà pronta.",
+  },
+  paidPicture: {
+    ask: "Creare immagini con {model}? {provider} ti addebita ogni immagine. La tua scelta vale per tutta questa risposta (al massimo {count} immagini).",
+    setting: "Chiedi prima delle immagini a pagamento",
+    settingDescription: "Una chat chiede prima di ordinare immagini a un fornitore che le fa pagare.",
+  },
+  imageStop: {
+    oneOrdered: "Interrotto. Un'immagine era già stata ordinata e verrà comunque salvata.",
+    manyOrdered: "Interrotto. {count} immagini erano già state ordinate e verranno comunque salvate.",
+    temporaryOrdered: "Interrotto. Un'immagine era già stata ordinata. Viene conservata solo se salvi questa chat.",
+    failed: "Non è stato possibile creare l'immagine interrotta: {reason}",
+  },
   imageViewer: {
     title: "Immagine",
     description: "Usa le frecce per spostarti tra le immagini e più o meno per lo zoom.",
@@ -187,10 +203,9 @@ export const it = {
     alreadyShape: "Questa immagine è già {shape}",
     alreadyClear: "Questa immagine non ha uno sfondo da rimuovere",
     cutoutFailed: "Il modello non ha lasciato uno sfondo pulito da ritagliare. Riprova o scegli un altro modello.",
-    extendFailed: "Il modello ha lasciato grigia la parte nuova. Riprova o scegli un altro modello.",
     redrawn: "Il modello ha ridisegnato tutta l'immagine, quindi è stata salvata per intero, nelle dimensioni del modello.",
     unfinished: "Non finita",
-    unfinishedHint: "La pagina è stata chiusa prima dell'ultimo passaggio di questa modifica",
+    unfinishedHint: "L’ultimo passaggio di questa modifica non è stato eseguito",
     holdOriginal: "Tieni premuto per vedere l'originale",
     runningEdit: "Modifica in corso",
     runningCutout: "Rimozione dello sfondo",
@@ -210,6 +225,9 @@ export const it = {
     noResult: "Il modello non ha restituito un'immagine. Riprova.",
     loadFailed: "Impossibile caricare {model}. Aprilo una volta nella pagina Immagini, poi riprova.",
     cannotEdit: "{model} può solo creare nuove immagini. Scegli un altro modello per modificare questa.",
+    notExtended: "Impossibile estendere l’immagine",
+    notExtendedHint: "Il modello ha lasciato vuoti i nuovi bordi. Nulla è stato modificato.",
+    notExtendedPaid: "Il modello ha lasciato vuoti i nuovi bordi. Il fornitore addebita comunque questo ordine. L’immagine comparirà nella galleria tra qualche minuto, contrassegnata come “{mark}”.",
   },
   browser: {
     lanGrant: {

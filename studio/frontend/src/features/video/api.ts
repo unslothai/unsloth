@@ -126,8 +126,8 @@ export interface VideoGenerateProgress {
   error?: string | null;
   video_id?: string | null;
   provider?: string | null;
-  // False: the provider goes on making, and charging for, a clip it has taken.
-  can_cancel?: boolean | null;
+  // Stopped when the provider could not stop it any more: still charged, so it is saved when it comes.
+  stopped_late?: boolean;
   // Made and paid for, but not fetched.
   can_fetch_again?: boolean;
 }
@@ -287,6 +287,7 @@ export interface VideoCloudRunning {
   created_at: number;
   provider: string;
   generator: string;
+  stopped_late?: boolean;
 }
 
 export interface ConnectedVideoChoice {
@@ -314,7 +315,6 @@ export interface ConnectedVideoModel {
   supports_negative_prompt: boolean;
   supports_seed: boolean;
   has_audio: boolean;
-  can_cancel?: boolean;
   /** USD per second by "<resolution>|<on or off>", where the provider publishes it. */
   second_prices?: Record<string, number>;
 }

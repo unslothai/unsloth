@@ -112,6 +112,22 @@ export const pl = {
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
+  clipStop: {
+    oneOrdered: "Zatrzymano. Jeden klip był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione klipy, które mimo to zostaną zapisane: {count}.",
+    coming: "Już zamówiony. Zostanie zapisany, gdy będzie gotowy.",
+  },
+  paidPicture: {
+    ask: "Utworzyć obrazy za pomocą {model}? {provider} pobiera opłatę za każdy obraz. Twój wybór dotyczy całej tej odpowiedzi (maksymalna liczba obrazów: {count}).",
+    setting: "Pytaj przed płatnymi obrazami",
+    settingDescription: "Czat pyta, zanim zamówi obrazy u dostawcy, który pobiera za nie opłatę.",
+  },
+  imageStop: {
+    oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",
+    temporaryOrdered: "Zatrzymano. Obraz był już zamówiony. Zostanie zachowany tylko wtedy, gdy zapiszesz ten czat.",
+    failed: "Nie udało się utworzyć zatrzymanego obrazu: {reason}",
+  },
   imageViewer: {
     title: "Obraz",
     description:
@@ -190,10 +206,9 @@ export const pl = {
     alreadyShape: "Ten obraz ma już format {shape}",
     alreadyClear: "Ten obraz nie ma tła do usunięcia",
     cutoutFailed: "Model nie zostawił czystego tła do wycięcia. Spróbuj ponownie lub wybierz inny model.",
-    extendFailed: "Model zostawił nową część szarą. Spróbuj ponownie lub wybierz inny model.",
     redrawn: "Model narysował cały obraz od nowa, więc zapisano go w całości, w rozmiarze modelu.",
     unfinished: "Nieukończone",
-    unfinishedHint: "Strona została zamknięta przed ostatnim krokiem tej edycji",
+    unfinishedHint: "Ostatni krok tej edycji nie został wykonany",
     holdOriginal: "Przytrzymaj, aby zobaczyć oryginał",
     runningEdit: "Edytowanie",
     runningCutout: "Usuwanie tła",
@@ -213,6 +228,9 @@ export const pl = {
     noResult: "Model nie zwrócił obrazu. Spróbuj ponownie.",
     loadFailed: "Nie udało się wczytać {model}. Otwórz go raz na stronie Obrazy i spróbuj ponownie.",
     cannotEdit: "{model} potrafi tylko tworzyć nowe obrazy. Wybierz inny model, aby edytować ten.",
+    notExtended: "Nie udało się rozszerzyć obrazu",
+    notExtendedHint: "Model pozostawił nowe krawędzie puste. Nic nie zmieniono.",
+    notExtendedPaid: "Model pozostawił nowe krawędzie puste. Dostawca i tak naliczy opłatę za to zamówienie. Obraz pojawi się w galerii za kilka minut z oznaczeniem „{mark}”.",
   },
   browser: {
     lanGrant: {

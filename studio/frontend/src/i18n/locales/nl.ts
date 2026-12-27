@@ -112,6 +112,22 @@ export const nl = {
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
+  clipStop: {
+    oneOrdered: "Gestopt. Eén clip was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} clips waren al besteld en worden toch opgeslagen.",
+    coming: "Al besteld. De clip wordt opgeslagen zodra die klaar is.",
+  },
+  paidPicture: {
+    ask: "Afbeeldingen maken met {model}? {provider} brengt je elke afbeelding in rekening. Je keuze geldt voor dit hele antwoord (hoogstens {count} afbeeldingen).",
+    setting: "Vragen vóór betaalde afbeeldingen",
+    settingDescription: "Een chat vraagt het voordat die afbeeldingen bestelt bij een aanbieder die ervoor geld vraagt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestopt. Eén afbeelding was al besteld en wordt toch opgeslagen.",
+    manyOrdered: "Gestopt. {count} afbeeldingen waren al besteld en worden toch opgeslagen.",
+    temporaryOrdered: "Gestopt. Er was al een afbeelding besteld. Die blijft alleen bewaard als je deze chat opslaat.",
+    failed: "De gestopte afbeelding kon niet worden gemaakt: {reason}",
+  },
   imageViewer: {
     title: "Afbeelding",
     description:
@@ -190,10 +206,9 @@ export const nl = {
     alreadyShape: "Deze afbeelding is al {shape}",
     alreadyClear: "Deze afbeelding heeft geen achtergrond om te verwijderen",
     cutoutFailed: "Het model liet geen schone achtergrond over om weg te snijden. Probeer het opnieuw of kies een ander model.",
-    extendFailed: "Het model liet het nieuwe deel grijs. Probeer het opnieuw of kies een ander model.",
     redrawn: "Het model heeft de hele afbeelding opnieuw getekend. Daarom is alles opgeslagen, op het formaat van het model.",
     unfinished: "Niet af",
-    unfinishedHint: "De pagina werd gesloten vóór de laatste stap van deze bewerking",
+    unfinishedHint: "De laatste stap van deze bewerking is niet uitgevoerd",
     holdOriginal: "Houd ingedrukt om het origineel te zien",
     runningEdit: "Bewerken",
     runningCutout: "Achtergrond verwijderen",
@@ -213,6 +228,9 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    notExtended: "Afbeelding kon niet worden uitgebreid",
+    notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
+    notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",
   },
   browser: {
     lanGrant: {

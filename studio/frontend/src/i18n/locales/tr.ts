@@ -112,6 +112,22 @@ export const tr = {
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
+  clipStop: {
+    oneOrdered: "Durduruldu. Bir klip zaten sipariş edilmişti ve yine de kaydedilecek.",
+    manyOrdered: "Durduruldu. {count} klip zaten sipariş edilmişti ve yine de kaydedilecek.",
+    coming: "Zaten sipariş edildi. Hazır olunca kaydedilir.",
+  },
+  paidPicture: {
+    ask: "{model} ile görsel oluşturulsun mu? {provider} her görsel için sizden ücret alır. Seçiminiz bu yanıtın tamamı için geçerlidir (en fazla {count} görsel).",
+    setting: "Ücretli görsellerden önce sor",
+    settingDescription: "Sohbet, ücret alan bir sağlayıcıdan görsel sipariş etmeden önce sorar.",
+  },
+  imageStop: {
+    oneOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
+    manyOrdered: "Durduruldu. {count} görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
+    temporaryOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti. Yalnızca bu sohbeti kaydederseniz saklanır.",
+    failed: "Durdurduğunuz görsel oluşturulamadı: {reason}",
+  },
   imageViewer: {
     title: "Görsel",
     description:
@@ -190,10 +206,9 @@ export const tr = {
     alreadyShape: "Bu görsel zaten {shape}",
     alreadyClear: "Bu görselde kaldırılacak bir arka plan yok",
     cutoutFailed: "Model kesilecek temiz bir arka plan bırakmadı. Yeniden deneyin veya başka bir model seçin.",
-    extendFailed: "Model yeni bölümü gri bıraktı. Yeniden deneyin veya başka bir model seçin.",
     redrawn: "Model resmin tamamını yeniden çizdi, bu yüzden resmin tümü modelin boyutunda kaydedildi.",
     unfinished: "Tamamlanmadı",
-    unfinishedHint: "Sayfa, bu düzenlemenin son adımından önce kapatıldı",
+    unfinishedHint: "Bu düzenlemenin son adımı yapılmadı",
     holdOriginal: "Orijinali görmek için basılı tutun",
     runningEdit: "Düzenleniyor",
     runningCutout: "Arka plan kaldırılıyor",
@@ -213,6 +228,9 @@ export const tr = {
     noResult: "Model bir görsel döndürmedi. Yeniden deneyin.",
     loadFailed: "{model} yüklenemedi. Görseller sayfasında bir kez açıp yeniden deneyin.",
     cannotEdit: "{model} yalnızca yeni görseller oluşturabilir. Bunu düzenlemek için başka bir model seçin.",
+    notExtended: "Görsel genişletilemedi",
+    notExtendedHint: "Model yeni kenarları boş bıraktı. Hiçbir şey değiştirilmedi.",
+    notExtendedPaid: "Model yeni kenarları boş bıraktı. Sağlayıcı bu siparişi yine de ücretlendirir. Görsel birkaç dakika içinde galerinizde “{mark}” işaretiyle görünür.",
   },
   browser: {
     lanGrant: {

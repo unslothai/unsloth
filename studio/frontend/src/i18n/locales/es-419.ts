@@ -113,6 +113,22 @@ export const es419 = {
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
+  clipStop: {
+    oneOrdered: "Detenido. Un clip ya estaba pedido y se guardará de todos modos.",
+    manyOrdered: "Detenido. {count} clips ya estaban pedidos y se guardarán de todos modos.",
+    coming: "Ya pedido. Se guardará cuando esté listo.",
+  },
+  paidPicture: {
+    ask: "¿Crear imágenes con {model}? {provider} te cobra cada una. Tu decisión vale para toda esta respuesta (como máximo {count} imágenes).",
+    setting: "Preguntar antes de imágenes de pago",
+    settingDescription: "Un chat pregunta antes de pedir imágenes a un proveedor que las cobra.",
+  },
+  imageStop: {
+    oneOrdered: "Detenido. Una imagen ya estaba pedida y se guardará de todos modos.",
+    manyOrdered: "Detenido. {count} imágenes ya estaban pedidas y se guardarán de todos modos.",
+    temporaryOrdered: "Detenido. Una imagen ya estaba pedida. Solo se conserva si guardas este chat.",
+    failed: "No se pudo crear la imagen que detuviste: {reason}",
+  },
   imageViewer: {
     title: "Imagen",
     description:
@@ -191,10 +207,9 @@ export const es419 = {
     alreadyShape: "Esta imagen ya es {shape}",
     alreadyClear: "Esta imagen no tiene fondo que quitar",
     cutoutFailed: "El modelo no dejó un fondo limpio que recortar. Inténtalo de nuevo o elige otro modelo.",
-    extendFailed: "El modelo dejó gris la parte nueva. Inténtalo de nuevo o elige otro modelo.",
     redrawn: "El modelo volvió a dibujar toda la imagen, así que se guardó completa, con el tamaño del modelo.",
     unfinished: "Sin terminar",
-    unfinishedHint: "La página se cerró antes del último paso de esta edición",
+    unfinishedHint: "El último paso de esta edición no se hizo",
     holdOriginal: "Mantén presionado para ver el original",
     runningEdit: "Editando",
     runningCutout: "Quitando el fondo",
@@ -214,6 +229,9 @@ export const es419 = {
     noResult: "El modelo no devolvió ninguna imagen. Inténtalo de nuevo.",
     loadFailed: "No se pudo cargar {model}. Ábrelo una vez en la página Imágenes y vuelve a intentarlo.",
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
+    notExtended: "No se pudo ampliar la imagen",
+    notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
+    notExtendedPaid: "El modelo dejó vacíos los bordes nuevos. El proveedor cobra este pedido de todos modos. Su imagen aparecerá en tu galería en unos minutos, marcada como «{mark}».",
   },
   browser: {
     lanGrant: {

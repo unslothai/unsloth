@@ -113,6 +113,22 @@ export const ptBR = {
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },
+  clipStop: {
+    oneOrdered: "Interrompido. Um clipe já tinha sido pedido e ainda será salvo.",
+    manyOrdered: "Interrompido. {count} clipes já tinham sido pedidos e ainda serão salvos.",
+    coming: "Já pedido. Será salvo quando ficar pronto.",
+  },
+  paidPicture: {
+    ask: "Criar imagens com {model}? {provider} cobra de você por cada uma. Sua escolha vale para toda esta resposta (no máximo {count} imagens).",
+    setting: "Perguntar antes de imagens pagas",
+    settingDescription: "Um chat pergunta antes de pedir imagens a um provedor que cobra por elas.",
+  },
+  imageStop: {
+    oneOrdered: "Interrompido. Uma imagem já tinha sido pedida e ainda será salva.",
+    manyOrdered: "Interrompido. {count} imagens já tinham sido pedidas e ainda serão salvas.",
+    temporaryOrdered: "Interrompido. Uma imagem já tinha sido pedida. Ela só é mantida se você salvar este chat.",
+    failed: "Não foi possível criar a imagem interrompida: {reason}",
+  },
   imageViewer: {
     title: "Imagem",
     description: "Use as setas para navegar entre as imagens e mais ou menos para o zoom.",
@@ -190,10 +206,9 @@ export const ptBR = {
     alreadyShape: "Esta imagem já é {shape}",
     alreadyClear: "Esta imagem não tem fundo para remover",
     cutoutFailed: "O modelo não deixou um fundo limpo para recortar. Tente de novo ou escolha outro modelo.",
-    extendFailed: "O modelo deixou a parte nova cinza. Tente de novo ou escolha outro modelo.",
     redrawn: "O modelo redesenhou a imagem inteira, então ela foi salva por completo, no tamanho do modelo.",
     unfinished: "Não terminada",
-    unfinishedHint: "A página foi fechada antes da última etapa desta edição",
+    unfinishedHint: "A última etapa desta edição não foi feita",
     holdOriginal: "Segure para ver o original",
     runningEdit: "Editando",
     runningCutout: "Removendo o fundo",
@@ -213,6 +228,9 @@ export const ptBR = {
     noResult: "O modelo não retornou uma imagem. Tente de novo.",
     loadFailed: "Não foi possível carregar {model}. Abra-o uma vez na página Imagens e tente de novo.",
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
+    notExtended: "Não foi possível estender a imagem",
+    notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
+    notExtendedPaid: "O modelo deixou as novas bordas vazias. O provedor cobra este pedido mesmo assim. A imagem aparecerá na sua galeria em alguns minutos, marcada como “{mark}”.",
   },
   browser: {
     lanGrant: {

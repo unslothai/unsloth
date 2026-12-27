@@ -805,6 +805,25 @@ def test_a_finished_one_shot_tool_is_not_offered_again():
     assert "The tools you have are: web_search." in text
 
 
+def test_after_a_refused_change_no_picture_tool_is_offered_in_that_reply():
+    from core.inference.media_chat_tools import CANNOT_EDIT
+
+    names = ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    offered = lambda: [t["function"]["name"] for t in controller.active_tools()]  # noqa: E731
+    controller.begin_batch()
+    edit = controller.prepare_call(_call("edit_picture", {"picture": "newest", "prompt": "night"}))
+    controller.record_result(edit, "Generated a 64x64 image and saved it as a.png. Prompt used: x")
+    assert offered() == names
+    assert controller.record_result(edit, CANNOT_EDIT).result == CANNOT_EDIT
+    assert offered() == ["web_search"]
+    # The model asked for it before it read the refusal.
+    assert controller.prepare_call(_call("generate_image", {"prompt": "a bus"})).action == "execute"
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:2]])
+    alone.record_result(alone.prepare_call(_call("edit_picture", {"prompt": "x"})), CANNOT_EDIT)
+    assert alone.active_tools() == [] and not alone.has_active_tools()
+
+
 def test_forced_mismatch_keeps_the_required_tool_active():
     controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
     decision = controller.prepare_call(
