@@ -704,6 +704,7 @@ def resolve(
 ) -> tuple[tuple[str, str, float, Optional[str]], ...]:
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
+    from core.inference.lora_repo_files import made_for_another
 
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
@@ -740,6 +741,11 @@ def resolve(
                 )
         if _names_no_file(r.id):
             logger.info("video.lora_file: '%s' gave %s", r.id, _file_in_repo(r.path))
+            if made_for_another(r.id, _file_in_repo(r.path), task):
+                logger.warning(
+                    "video.lora_file: '%s' says it was made for the other model",
+                    _file_in_repo(r.path),
+                )
         out.append((name, r.path, r.weight, r.path_2))
     return tuple(out)
 

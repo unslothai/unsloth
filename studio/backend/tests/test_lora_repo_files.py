@@ -227,6 +227,26 @@ def test_the_load_says_which_file_it_took(tmp_path):
     assert video_lora.baked_lora_files(None) == {}
 
 
+@pytest.mark.parametrize("task, lines", [("fl2va", 1), ("ref2va", 0), (None, 0)])
+def test_the_log_says_that_a_kept_file_is_for_the_other_model(monkeypatch, tmp_path, task, lines):
+    path = tmp_path / "models--a--x" / "snapshots" / "abc" / "x_h3_ref2va.safetensors"
+    said = []
+    monkeypatch.setattr(video_lora.logger, "warning", lambda text, *args: said.append(text % args))
+    monkeypatch.setattr(video_lora, "_unbakeable_feature", lambda _path: None)
+    monkeypatch.setattr(video_lora, "_fetch_hub_adapter_config", lambda *_a: None)
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda *_a, **_k: [dl.ResolvedLora("a/x", "x", str(path), "safetensors", 1.0)],
+    )
+    video_lora.resolve([("a/x", 1.0)], family = "minimax-h3", hf_token = None, task = task)
+    assert (
+        said
+        == ["video.lora_file: 'x_h3_ref2va.safetensors' says it was made for the other model"]
+        * lines
+    )
+
+
 def test_the_task_of_a_load():
     assert vid._lora_task(H3, "pipeline", None, None) == "fl2va"
     assert vid._lora_task(H3, "pipeline", None, "ref2va") == "ref2va"

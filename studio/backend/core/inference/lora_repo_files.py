@@ -75,6 +75,10 @@ def _fits(repo_id: str, name: str, task: str) -> bool:
     )
 
 
+def made_for_another(repo_id: str, name: str, task: Optional[str]) -> bool:
+    return bool(task) and not _fits(repo_id, name, task)
+
+
 def _one_per_adapter(names: list[str]) -> list[str]:
     """Keep the makers' own file of each adapter saved more than once."""
     best: dict[str, tuple] = {}
