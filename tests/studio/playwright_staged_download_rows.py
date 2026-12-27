@@ -88,6 +88,8 @@ def main():
                         "http": {"available": True},
                         "xet": {"available": False},
                         "auto_resolves_to": "http",
+                        # With a speed limit, files download one after another and the rest is queued.
+                        "speed_limited": True,
                     },
                 )
             elif path == "/api/hub/transport-status":
