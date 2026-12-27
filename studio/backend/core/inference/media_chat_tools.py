@@ -59,6 +59,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
     from core.inference.generate_image_tool import (
         connected_image_schema,
         edit_picture_schema,
+        edit_workflow,
         generate_image_schema,
         offers_txt2img,
     )
@@ -88,7 +89,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         if name == "generate_image":
             if offers_txt2img(status):
                 tools.append(generate_image_schema(status))
-            if editing and "edit" in (status.get("workflows") or ()):
+            if editing and edit_workflow(status.get("workflows")):
                 tools.append(editing)
         elif status.get("h3_task") != "ref2va":
             # The Ref2VA partition needs a reference, which this text-only tool never sends.

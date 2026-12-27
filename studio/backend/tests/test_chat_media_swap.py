@@ -553,6 +553,7 @@ def test_tool_offered_when_swap_can_load_default(monkeypatch):
     "model, edits",
     [
         ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", True),
+        ("unsloth/FLUX.2-klein-4B-GGUF", True),
         ("unsloth/Z-Image-Turbo-GGUF", False),
         (None, True),
     ],
@@ -572,7 +573,9 @@ def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model,
     assert "edit_image" not in str(offered)
 
 
-@pytest.mark.parametrize("workflows", [["edit"], ["txt2img"], ["txt2img", "edit"]])
+@pytest.mark.parametrize(
+    "workflows", [["edit"], ["txt2img"], ["txt2img", "edit"], ["txt2img", "reference"]]
+)
 def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatch, workflows):
     monkeypatch.setattr(
         media_chat_tools, "media_chat_status", lambda task: {"workflows": workflows}
@@ -588,7 +591,50 @@ def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatc
     finally:
         swap.last_made_picture.reset(made)
     assert ("generate_image" in tools) is ("txt2img" in workflows)
-    assert ("edit_picture" in tools) is ("edit" in workflows)
+    assert ("edit_picture" in tools) is (workflows != ["txt2img"])
+    assert "cannot change a picture" not in str(tools) or workflows == ["txt2img"]
+
+
+def _photo(
+    width,
+    height,
+    orientation = None,
+):
+    import base64
+    import io
+
+    from PIL import Image
+
+    image, out, exif = Image.new("RGB", (width, height)), io.BytesIO(), Image.Exif()
+    if orientation:
+        exif[0x0112] = orientation
+    image.save(out, "JPEG", exif = exif)
+    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+@pytest.mark.parametrize(
+    "photo, size",
+    [
+        ((1200, 1600), (880, 1184)),
+        ((1600, 1200, 6), (880, 1184)),
+        ((640, 480), (640, 480)),
+        ((300, 200), (624, 416)),
+    ],
+)
+def test_a_reference_model_edits_the_photo_in_its_own_shape(photo, size):
+    status = {"workflows": ["txt2img", "reference", "inpaint"]}
+    chosen = swap.attached_pictures.set((_photo(*photo),))
+    try:
+        request = tool._build_request({"edit_image": "attached-1"}, "a green hat", status)
+        both = tool._build_request(
+            {"edit_image": "attached-1"}, "a green hat", {"workflows": ["reference", "edit"]}
+        )
+    finally:
+        swap.attached_pictures.reset(chosen)
+    assert request.workflow == "reference" and request.init_image
+    assert (request.width, request.height) == size
+    # "edit" takes the shape over by itself, but only when no size is sent.
+    assert both.workflow == "edit" and not {"width", "height"} & both.model_fields_set
 
 
 def test_a_model_that_cannot_edit_says_so_and_draws_nothing_new(monkeypatch):

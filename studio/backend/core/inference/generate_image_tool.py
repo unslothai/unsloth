@@ -416,7 +416,7 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
-    edits = "edit" in (status.get("workflows") or ())
+    edits = edit_workflow(status.get("workflows")) is not None
     if edits and not _newest_picture():
         properties["edit_image"] = _edit_image_property()
     from core.inference.chat_media_swap import request_image_model, swap_enabled
@@ -536,6 +536,31 @@ def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
 _MAX_EDIT_SOURCE_BYTES = 20 * 1024 * 1024
 
 
+def edit_workflow(workflows) -> Optional[str]:
+    """Keep in step with the picture viewer's editWorkflow: FLUX.2 klein edits through its reference picture."""
+    return next((kind for kind in ("edit", "reference") if kind in (workflows or ())), None)
+
+
+def _shape_of(source: str, status: dict) -> dict[str, int]:
+    """The picture's own shape at up to a megapixel, as in the viewer: only "edit" takes it over by itself."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from .image_orientation import exif_upright
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(source.rpartition(",")[2]))) as image:
+            width, height = exif_upright(image).size
+    except (OSError, ValueError):
+        return {}
+    pixels = (width * height) ** 0.5
+    scale = min(1024, max(512, pixels)) / pixels
+    width, height = _snap_size({"width": width * scale, "height": height * scale}, status)
+    return {"width": width, "height": height}
+
+
 def offers_txt2img(status: dict) -> bool:
     """False for an edit-only model, the same rule /v1/images/generations refuses on."""
     workflows = status.get("workflows")
@@ -581,8 +606,13 @@ def _build_request(
     if loras is not None:
         fields["loras"] = loras
     edit = _edit_fields(arguments, workdir)
-    if edit and "edit" not in (status.get("workflows") or ()):
-        raise _CannotEdit
+    if edit:
+        kind = edit_workflow(status.get("workflows"))
+        if kind is None:
+            raise _CannotEdit
+        edit["workflow"] = kind
+        if kind == "reference" and "width" not in fields:
+            fields.update(_shape_of(edit["init_image"], status))
     fields.update(edit)
     return DiffusionGenerateRequest(**fields)
 
