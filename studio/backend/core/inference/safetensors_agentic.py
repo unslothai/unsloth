@@ -38,6 +38,7 @@ from core.inference.tool_call_parser import (
     is_short_intent_without_action,
     no_answer_message,
     parse_tool_calls_from_text,
+    reads_as_answer,
     reprompt_to_act_message,
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
@@ -1601,6 +1602,18 @@ def run_safetensors_tool_loop(
 
         if cut_replies.drops_last:
             tool_calls = tool_calls[:-1]
+        tool_calls, in_words = tool_controller.take_answer_sign(tool_calls)
+        if in_words:
+            display = _strip_streaming_display(cumulative_display)
+            if len(display) > len(last_emitted):
+                yield {"type": "content", "text": display}
+            yield {"type": "status", "text": ""}
+            if reads_as_answer(content_text or ""):
+                return
+            if display.strip():
+                yield {"type": "content", "text": "\n\n"}
+                yield {"type": "status", "text": ""}
+            continue
         over_cap: list = []
         if tool_calls:
             seen_keys: set = set()

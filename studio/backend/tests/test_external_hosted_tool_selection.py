@@ -273,3 +273,25 @@ def test_memory_keeps_the_client_tool_catalog(monkeypatch, _memory_on, enable_to
 def test_memory_keeps_hosted_search_with_the_provider(monkeypatch, _memory_on):
     sent = _proxy(monkeypatch, enabled_tools = ["web_search"])
     assert sent["enabled_tools"] == ["web_search"]
+
+
+@pytest.mark.parametrize(
+    "provider, offered", [("ollama", True), ("unsloth_studio", True), ("openai", False)]
+)
+def test_only_self_hosted_models_are_offered_the_sign_for_a_question(
+    monkeypatch, provider, offered
+):
+    """Reading it costs a second request, which a hosted model bills."""
+    from core.inference import chat_media_swap, media_chat_tools
+
+    monkeypatch.setattr(
+        media_chat_tools, "media_chat_status", lambda task: {"workflows": ["txt2img", "edit"]}
+    )
+    shown = chat_media_swap.attached_pictures.set(("eA==",))
+    try:
+        transport = _loop_transport(monkeypatch, provider, ["generate_image"])
+    finally:
+        chat_media_swap.attached_pictures.reset(shown)
+    names = transport._selected_local_tool_names
+    assert {"generate_image", "edit_picture"} <= set(names)
+    assert ("answer_question" in names) is offered
