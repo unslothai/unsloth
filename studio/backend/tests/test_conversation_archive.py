@@ -5988,6 +5988,86 @@ def test_turns_by_meaning_take_no_more_room_than_the_words_would(conn, monkeypat
         assert "long story" not in text and "What does a bridge cost" in text
 
 
+def test_a_later_turn_does_not_take_the_place_of_the_best_match(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ())
+    near = {"teeth": (1.0, 0.0), "dentist": (0.6, 0.8), "drill": (0.1, 0.995), "gums": (0.4, 0.0)}
+
+    def encode(texts, **_kwargs):
+        out = []
+        for text in texts:
+            first, second = next((v for word, v in near.items() if word in text), (0.0, 0.0))
+            rest = max(0.0, 1.0 - first**2 - second**2) ** 0.5
+            out.append([first, second, *[0.0] * 29, rest])
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    fact = "My dentist wants 340 euros for the crown."
+    _archive(_turn(fact, "Noted. " + "He explained it. " * 15))
+    for index in range(20):
+        _archive(_turn(f"Leaflet {index} about gums.", "Read it all."))
+    _talk(30)
+    _archive(_turn("The drill man hums.", "He told a story. " * 15))
+
+    found = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?", top_k = 4)
+    assert fact in found[0]
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkeypatch, left):
+    import random
+
+    rnd = random.Random(2)
+    embeddings = _meaning(monkeypatch, ())
+    monkeypatch.setattr(
+        embeddings,
+        "encode",
+        lambda texts, **_kwargs: [
+            [
+                random.Random(len(t) % 7 * 100 + n).gauss(0, 1)
+                + random.Random(t + str(n)).gauss(0, 1) / 2
+                for n in range(32)
+            ]
+            for t in texts
+        ],
+    )
+    words = [
+        f"{a}{b}" for a in ("ka", "lo", "mi", "nu", "pe") for b in ("rat", "sol", "tin", "vek")
+    ]
+    weights = [1 / (n + 2) for n in range(len(words))]
+
+    def say(count):
+        return " ".join(rnd.choices(words, weights, k = count))
+
+    chat = [_turn(say(4), say(rnd.choice([3, 8, 20, 60]))) for _ in range(80)]
+    messages = [message for turn in chat for message in turn]
+    _archive(messages)
+    live = messages[:80] if left else messages
+    keep = conversation_archive._no_longer_than
+    lost = []
+
+    def checked(plain, best, hits, size):
+        kept = keep(plain, best, hits, size)
+        lost.append(size([best]) <= size(plain) and best not in kept)
+        return kept
+
+    monkeypatch.setattr(conversation_archive, "_no_longer_than", checked)
+    shown = 0
+    for _ in range(12):
+        asked = say(rnd.choice([2, 3, 5]))
+        for top_k in (4, 2):
+            sizes = []
+            for rule in (lambda *_a: True, lambda *_a: False):
+                monkeypatch.setattr(conversation_archive, "_asks_by_words", rule)
+                found = conversation_archive.recall(
+                    THREAD, asked, top_k = top_k, branch_messages = live
+                )
+                sizes.append(found)
+            plain, meant = sizes
+            assert len(meant[0]) <= len(plain[0])
+            shown += meant[0] != plain[0]
+    assert shown and lost and not any(lost)
+
+
 def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(conn, monkeypatch):
     embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
     _talk(30)

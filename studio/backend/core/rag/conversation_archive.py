@@ -87,7 +87,7 @@ def _writes(fn):
 
 
 class _RecallSession:
-    __slots__ = ("generation", "lexical", "matching", "transcripts", "by_words")
+    __slots__ = ("generation", "lexical", "matching", "transcripts", "by_words", "focused")
 
     def __init__(self):
         self.generation = _write_generation
@@ -95,6 +95,7 @@ class _RecallSession:
         self.matching: dict = {}
         self.transcripts: dict = {}
         self.by_words: dict = {}
+        self.focused: dict = {}
 
     def current(self) -> "_RecallSession":
         if self.generation != _write_generation:
@@ -2823,6 +2824,19 @@ def _focused_lexical(conn, scope: str, query: str, model, fetch: int) -> list:
     # Only the kill switch takes the plain path; a single-identifier query needs two-ended fetch.
     if not expressions or expressions[0] is None:
         return _lexical_pass(conn, scope, query, model, fetch, None)
+    # Fetch to the filter bound, not fetch, or ineligible chunks can fill the rank pass.
+    depth = max(fetch, _BRANCH_FILTER_MAX_CANDIDATES)
+    session = _active_session()
+    if session is None:
+        return _ranked_lexical(conn, scope, query, model, depth, expressions)
+    key = (scope, query, depth)
+    hits = session.focused.get(key)
+    if hits is None:
+        hits = session.focused[key] = _ranked_lexical(conn, scope, query, model, depth, expressions)
+    return [dataclasses.replace(hit) for hit in hits]
+
+
+def _ranked_lexical(conn, scope: str, query: str, model, depth: int, expressions: list) -> list:
     # Fetch both ends: SQLite returns ties in rowid order, so LIMIT hides the newest.
     _newest_half = _BRANCH_FILTER_MAX_CANDIDATES // 2
     strict = _ends_first_within_ties(
@@ -2844,9 +2858,7 @@ def _focused_lexical(conn, scope: str, query: str, model, fetch: int) -> list:
     )
     if len(expressions) < 2:
         return strict
-    # Fetch to the filter bound, not fetch, or ineligible chunks can fill the rank pass.
-    _loose_k = max(fetch, _BRANCH_FILTER_MAX_CANDIDATES)
-    _loose_newest = _loose_k // 2
+    _loose_newest = depth // 2
     loose = _ends_first_within_ties(
         conn,
         _both_ends(
@@ -2855,7 +2867,7 @@ def _focused_lexical(conn, scope: str, query: str, model, fetch: int) -> list:
                 scope,
                 query,
                 model,
-                _loose_k - _loose_newest,
+                depth - _loose_newest,
                 expressions[-1],
                 oldest_first = True,
             ),
@@ -2956,10 +2968,8 @@ def _candidates(
     hits: dict = {}
     for hit in ranked + more:
         held = hits.setdefault(hit.chunk_id, hit)
-        if held.dense_score is None:
+        if held.dense_score is None and not by_words:
             held.dense_score = hit.dense_score
-        if held.lexical_score is None:
-            held.lexical_score = hit.lexical_score
     return list(hits.values())[:fetch]
 
 
@@ -2998,16 +3008,13 @@ def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch,
     return found
 
 
-def _no_longer_than(plain: list, hits: list, rows: dict) -> list:
+def _no_longer_than(plain: list, best, hits: list, size) -> list:
     """What of ``hits`` fits where words alone would show ``plain``: the best match first, then in order."""
-
-    def size(some: list) -> int:
-        return len(tool.format_conversation_recall(rows, some)[0])
-
     room = size(plain)
-    found = list({hit.chunk_id: hit for hit in [*hits, *plain]}.values())
+    ids = {hit.chunk_id for hit in hits}
+    found = [*hits, *(hit for hit in plain if hit.chunk_id not in ids)]
     kept: list = []
-    for hit in [max(hits, key = lambda hit: hit.dense_score or 0.0), *found]:
+    for hit in [best, *found]:
         if hit not in kept and len(kept) <= len(plain) and size([*kept, hit]) <= room:
             kept.append(hit)
     return [hit for hit in found if hit in kept]
@@ -3542,7 +3549,6 @@ def _recall(
         model = config.effective_embedding_model()
         # Prefer the request's branch; stored rows (whole DAG) are a fallback better than none.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
-        fetch = limit * _BRANCH_FILTER_OVERFETCH
 
         def on_branch(document_id: str) -> bool:
             return not transcript or _document_on_live_branch(
@@ -3556,51 +3562,66 @@ def _recall(
         if by_words is None:
             by_words = known[asked] = _asks_by_words(conn, scope, query, on_branch)
         rows: dict = {}
-        hits: list = []
-        while True:
-            fetched = _candidates(conn, scope, query, model, fetch, thread_id, by_words)
-            if not fetched:
-                return None
-            exhausted = len(fetched) < fetch
-            candidates = _above_floor(fetched, min_dense_score)
-            if not candidates:
-                if exhausted or fetch >= _BRANCH_FILTER_MAX_CANDIDATES:
-                    logger.info(
-                        "conversation_archive.recall_below_floor thread_id=%s floor=%.2f",
-                        thread_id,
-                        min_dense_score,
+
+        def search(by_words: bool) -> list:
+            fetch = limit * _BRANCH_FILTER_OVERFETCH
+            while True:
+                fetched = _candidates(conn, scope, query, model, fetch, thread_id, by_words)
+                if not fetched:
+                    return []
+                exhausted = len(fetched) < fetch
+                candidates = _above_floor(fetched, min_dense_score)
+                if not candidates:
+                    if exhausted or fetch >= _BRANCH_FILTER_MAX_CANDIDATES:
+                        logger.info(
+                            "conversation_archive.recall_below_floor thread_id=%s floor=%.2f",
+                            thread_id,
+                            min_dense_score,
+                        )
+                        return []
+                    fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
+                    continue
+                rows.update(
+                    store.chunks_by_id(
+                        conn, [hit.chunk_id for hit in candidates if hit.chunk_id not in rows]
                     )
-                    return None
+                )
+                if not transcript:
+                    return candidates[:limit]
+                hits = [
+                    hit
+                    for hit in candidates
+                    if hit.chunk_id in rows and on_branch(rows[hit.chunk_id]["document_id"])
+                ]
+                if len(hits) != len(candidates):
+                    logger.info(
+                        "conversation_archive.branch_filtered thread_id=%s kept=%d of %d",
+                        thread_id,
+                        len(hits),
+                        len(candidates),
+                    )
+                # An abandoned branch can outrank the live one, so widen the fetch.
+                if len(hits) >= limit or exhausted or fetch >= _BRANCH_FILTER_MAX_CANDIDATES:
+                    return hits[:limit]
                 fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
-                continue
-            rows = store.chunks_by_id(conn, [hit.chunk_id for hit in candidates])
-            if not transcript:
-                found, hits = candidates, candidates[:limit]
-                break
-            hits = [
-                hit
-                for hit in candidates
-                if hit.chunk_id in rows
-                and _document_on_live_branch(
-                    conn, rows[hit.chunk_id]["document_id"], transcript, live_documents, index
-                )
-            ]
-            if len(hits) != len(candidates):
-                logger.info(
-                    "conversation_archive.branch_filtered thread_id=%s kept=%d of %d",
-                    thread_id,
-                    len(hits),
-                    len(candidates),
-                )
-            # An abandoned branch can outrank the live one, so widen the fetch.
-            if len(hits) >= limit or exhausted or fetch >= _BRANCH_FILTER_MAX_CANDIDATES:
-                found, hits = hits, hits[:limit]
-                break
-            fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
-        if not hits:
-            return None
-        if merge_rows is None and not by_words:
-            plain = sorted(found, key = lambda hit: hit.lexical_score is None)[:limit]
+
+        def shown(hits: list) -> tuple[str, list[dict]]:
+            if config.CONVERSATION_RECALL_ORDER != "chronological":
+                return tool._format(rows, hits)
+            # Sort AFTER the top-k slice, or the slice takes the oldest turns.
+            return tool.format_conversation_recall(
+                rows,
+                sorted(hits, key = lambda hit: _conversation_order(rows.get(hit.chunk_id))),
+                trim_overlap = forced and merge_rows is None,
+            )
+
+        hits = search(by_words)
+        plain = None if by_words or merge_rows is not None else search(True)
+        if plain is not None:
+            hits = hits if hits and plain else plain
+        if plain:
+            # Before the later turns come in: they are scored by likeness to this match.
+            best = max(hits, key = lambda hit: hit.dense_score or 0.0)
             after = limit > 2 and _what_came_after(
                 conn,
                 scope,
@@ -3613,25 +3634,26 @@ def _recall(
             if after:
                 for hit in hits:
                     after.pop(hit.chunk_id, None)
-                hits = hits[: limit + 1 - len(after)] + [hit for hit, _ in after.values()]
+                first = hits[: limit + 1 - len(after)]
+                if best not in first:
+                    first[-1] = best
+                hits = first + [hit for hit, _ in after.values()]
                 rows.update((chunk_id, row) for chunk_id, (_, row) in after.items())
-            hits = _no_longer_than(plain, hits, rows)
+            hits = _no_longer_than(
+                plain, best, hits, lambda some: len(without_image_names(shown(some)[0]))
+            )
+        if not hits:
+            return None
+        text, sources = shown(hits)
         if config.CONVERSATION_RECALL_ORDER == "chronological":
             # Keep rank: rounded scores tie, so the merge refill would take the oldest.
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}
-            # Sort AFTER the top-k slice, or the slice takes the oldest turns.
-            hits.sort(key = lambda hit: _conversation_order(rows.get(hit.chunk_id)))
             if merge_rows is not None:
                 merge_rows.update(
                     (h.chunk_id, rows[h.chunk_id]) for h in hits if h.chunk_id in rows
                 )
-            text, sources = tool.format_conversation_recall(
-                rows, hits, trim_overlap = forced and merge_rows is None
-            )
             for source in sources:
                 source["rank"] = rank_of.get(source.get("chunkId"))
-        else:
-            text, sources = tool._format(rows, hits)
         return (text, sources) if sources else None
     except Exception:
         logger.warning("conversation_archive.recall_failed thread_id=%s", thread_id, exc_info = True)
