@@ -17357,6 +17357,8 @@ def _dflash_beside_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool
         in (_DFLASH_DRAFT_N_MAX_SPILLED, _DFLASH_COPY_DRAFTS_N_MAX)
         and "--spec-draft-adaptive" not in cmd
         and not str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        # llama.cpp aborts unless n_ubatch > n_max + 1; _raise_rs_keep_tail_batch ran with the lower count.
+        and _launched_batch_sizes(cmd, env, None, causal = False)[1] >= _DFLASH_COPY_DRAFTS_N_MAX + 2
         and _moe_cache_on(cmd, env)
     )
 

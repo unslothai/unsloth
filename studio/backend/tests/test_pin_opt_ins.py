@@ -4826,6 +4826,18 @@ def test_every_other_launch_keeps_its_draft_count(tmp_path, linux, args, change)
     assert _run(_copy_drafts_build(tmp_path), args, **{**RTX3090, **change}) == ([], {})
 
 
+@pytest.mark.parametrize("size, on", [("5", False), ("8", False), ("9", True)])
+@pytest.mark.parametrize("flag", ["--ubatch-size", "-ub", "--batch-size"])
+def test_a_micro_batch_too_small_for_seven_drafts_keeps_three(tmp_path, linux, flag, size, on):
+    args = [*DFLASH3, flag, size]
+    done, env = _run(_copy_drafts_build(tmp_path), args, **RTX3090)
+    assert (done == [COPY_DRAFTS]) is on
+    ubatch = lc._launched_batch_sizes(args, env, None, causal = False)[1]
+    assert ubatch >= lc._rs_keep_tail_batch_floor(
+        ["llama-server", *lc._dflash_copy_drafts_argv(args, env)]
+    )
+
+
 def test_windows_keeps_three_drafts(tmp_path, linux, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert _run(_copy_drafts_build(tmp_path), DFLASH3, **RTX3090) == ([], {})
