@@ -176,6 +176,20 @@ test("opening the second pane never replaces the base wrapper", () => {
   );
 });
 
+test("only the owning pane watches the project panel's pending attachment", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const body = thread.slice(thread.indexOf("function useFileLoadKey"), thread.indexOf("export const Thread:"));
+  const store = runtime("A");
+  changeSplit(store, chat("B"));
+  focusPane(store, true);
+  const key = new Function(
+    "useChatSplitStore", "useBrowserStore", "chatKeyOfThread",
+    stripTypeScriptTypes(body) + ";return useFileLoadKey;",
+  )((select: Function) => select(useChatSplitStore.getState()),
+    (select: Function) => select({ chat: "single:B" }), (id: string) => "single:" + id);
+  assert.deepEqual([key("A"), key("B")], ["single:A", "single:B"]);
+});
+
 test("a pane waiting for focus cannot send with the outgoing settings", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);

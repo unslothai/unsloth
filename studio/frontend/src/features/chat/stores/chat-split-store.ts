@@ -13,7 +13,7 @@ export type ChatSplit = {
 
 type Runtime = {
   activeThreadId: string | null;
-  setActiveThreadId: (id: string | null) => void;
+  setActiveThreadId: (id: string | null, options: { preserveDraftMemory: boolean }) => void;
   runningByThreadId: Record<string, boolean>;
 };
 
@@ -52,7 +52,7 @@ export function focusPane(runtime: Runtime, right: boolean) {
   const next = right ? state.split.threadId : main;
   if (runtime.activeThreadId !== next) {
     useChatSplitStore.setState({ returnTo: right ? main : undefined });
-    runtime.setActiveThreadId(next);
+    runtime.setActiveThreadId(next, { preserveDraftMemory: true });
   } else if (!right && state.returnTo !== undefined) {
     useChatSplitStore.setState({ returnTo: undefined });
   }

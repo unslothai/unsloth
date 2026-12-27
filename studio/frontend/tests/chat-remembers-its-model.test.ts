@@ -480,7 +480,7 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(auto, /const picks = picksAtOpenRef\.current;/);
   assert.match(
     page,
-    /const noticeOpenKey =\s*active && view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? null\)\s*: null;/,
+    /const noticeThreadId = splitFocused\s*\? splitThreadId\s*: view\.mode === "single" \? view\.threadId \?\? newChatThreadId \?\? undefined : undefined;\s*const noticeOpenKey = active \? noticeThreadId \?\? null : null;/,
   );
   assert.match(
     page,
@@ -595,7 +595,7 @@ test("the notice is wired to the picker's own handler, not a private path", () =
   assert.match(wrapper, /handleCheckpointChange\(/);
   assert.match(wrapper, /chatModelSwitchMeta\(target, loraModels\)/);
   assert.match(page, /selectableModelIds=\{selectableModelIds\}/);
-  assert.match(page, /view\.mode === "single" && \(\s*<ChatModelNotice/);
+  assert.match(page, /\(view\.mode === "single" \|\| splitFocused\) && \(\s*<ChatModelNotice/);
 });
 
 test("only models that can actually be selected are offered", () => {
@@ -693,7 +693,7 @@ test("the original-model control sits in the chat header", () => {
   assert.doesNotMatch(header, /<ModelSelector\b/);
   assert.match(
     header,
-    /\{view\.mode === "single" && \(\s*<ChatModelNotice\s+active=\{active\}/,
+    /\{\(view\.mode === "single" \|\| splitFocused\) && \(\s*<ChatModelNotice\s+active=\{active\}/,
   );
   // Hiding after the hook runs keeps the saved model and subscription off-route.
   assert.match(
@@ -748,7 +748,7 @@ test("a chat started as New Chat gets the notice once its row exists", () => {
   const notice = slice(page, "<ChatModelNotice", "/>");
   assert.match(
     notice,
-    /threadId=\{view\.threadId \?\? newChatThreadId \?\? undefined\}/,
+    /threadId=\{noticeThreadId\}/,
   );
 });
 

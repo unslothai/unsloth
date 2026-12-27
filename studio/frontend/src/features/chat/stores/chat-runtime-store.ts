@@ -3728,7 +3728,7 @@ type ChatRuntimeStore = {
   ) => void;
   setActiveThreadId: (
     threadId: string | null,
-    options?: { draftMaterialized?: boolean; fromDraft?: boolean },
+    options?: { draftMaterialized?: boolean; fromDraft?: boolean; preserveDraftMemory?: boolean },
   ) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
@@ -6594,7 +6594,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           ? clearDraftChatSettings(state)
           : {}),
         chatFullAccessPendingRunId: null,
-        ...(activeThreadId || state.activeThreadId
+        ...(!options?.preserveDraftMemory && (activeThreadId || state.activeThreadId)
           ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }
           : {}),
         activeThreadEpoch: state.activeThreadEpoch + 1,

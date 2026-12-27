@@ -539,7 +539,7 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
-import { useBrowserStore } from "@/features/browser";
+import { chatKeyOfThread, useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
@@ -2574,8 +2574,8 @@ function useShownThreadId(): string | null {
 }
 
 function useFileLoadKey(threadId: string | null) {
-  const split = useChatSplitStore((s) => s.split?.threadId === threadId);
-  return useBrowserStore((s) => split ? `split:${threadId}` : s.chat);
+  const split = useChatSplitStore((s) => s.split !== null);
+  return useBrowserStore((s) => split && threadId ? chatKeyOfThread(threadId) : s.chat);
 }
 
 export const Thread: FC<{

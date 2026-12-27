@@ -60,6 +60,20 @@ test("an unsent chat keeps its choice until it is created", async () => {
   assert.deepEqual(store().draftMemoryOff, []);
 });
 
+test("focusing a saved chat beside a draft does not reset the draft's memory choice", async () => {
+  const { changeSplit, focusPane } = await import("../src/features/chat/stores/chat-split-store.ts");
+  store().setActiveThreadId(null);
+  await memorySwitch().turnMemoryOffForChat({});
+  changeSplit(store(), { threadId: "saved", projectId: null, title: null });
+  focusPane(store(), true);
+  assert.equal(store().activeThreadId, "saved");
+  changeSplit(store(), null);
+  assert.equal(store().activeThreadId, null);
+  assert.deepEqual(store().draftMemoryOff, [""]);
+  store().setActiveThreadId("elsewhere");
+  assert.deepEqual(store().draftMemoryOff, []);
+});
+
 test("a comparison switches the thread it has and the one still to come", async () => {
   const memory = memorySwitch(true, ["one"]);
   await memory.turnMemoryOffForChat({ pairId: "p" });

@@ -4631,10 +4631,10 @@ export function ChatPage({
 
   // Counts every user pick, staged and no-op too, so earlier automatic switches can't land after it.
   const localPicksInFlightRef = useRef(0);
-  const noticeOpenKey =
-    active && view.mode === "single"
-      ? (view.threadId ?? newChatThreadId ?? null)
-      : null;
+  const noticeThreadId = splitFocused
+    ? splitThreadId
+    : view.mode === "single" ? view.threadId ?? newChatThreadId ?? undefined : undefined;
+  const noticeOpenKey = active ? noticeThreadId ?? null : null;
   const chatOwnsModel =
     active && (view.mode === "compare" || Boolean(noticeOpenKey ?? projectChatShownId));
   useLayoutEffect(() => {
@@ -5796,10 +5796,10 @@ export function ChatPage({
                 onToggle={toggleCastPanel}
               />
             ) : null}
-            {view.mode === "single" && (
+            {(view.mode === "single" || splitFocused) && (
               <ChatModelNotice
                 active={active}
-                threadId={view.threadId ?? newChatThreadId ?? undefined}
+                threadId={noticeThreadId}
                 checkpoint={inferenceCheckpoint}
                 activeGgufVariant={activeGgufVariant}
                 selectableModelIds={selectableModelIds}
