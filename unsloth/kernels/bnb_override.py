@@ -175,11 +175,19 @@ def _wanted():
     return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
-def _eligible(self, x, weight, quant_state):
+def _eligible(
+    self,
+    x,
+    weight,
+    quant_state,
+    lora_add = False,
+):
+    # Radeon runs these kernels only for the LoRA sum: blocks, DoRA and plain layers keep bitsandbytes there.
     if (
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
+        or (_ROCM and not lora_add)
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -267,7 +275,7 @@ def _forward(self, x):
         and _bnb_fused_takes(self, x, quant_state)
     ):
         return _FALLBACK["forward"](self, x)
-    if _ROCM or not self.compute_type_is_set or not _eligible(self, x, weight, quant_state):
+    if not self.compute_type_is_set or not _eligible(self, x, weight, quant_state):
         return _FALLBACK["forward"](self, x)
     dtype = quant_state.dtype
     if dtype is torch.float32 and x.numel() < 8 * x.shape[-1]:
@@ -304,7 +312,7 @@ def _nf4_lora_add(self, x):
         not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
-        or not _eligible(self, x, weight, quant_state)
+        or not _eligible(self, x, weight, quant_state, True)
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED

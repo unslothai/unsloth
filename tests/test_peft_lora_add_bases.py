@@ -57,7 +57,7 @@ def test_4bit(tensors, monkeypatch, storage):
         return w
 
     monkeypatch.setattr(BNB._U, "fast_dequantize", dequantize)
-    monkeypatch.setattr(BNB, "_eligible", lambda module, x, weight, qs: weight.dtype is torch.uint8)
+    monkeypatch.setattr(BNB, "_eligible", lambda module, x, weight, *_: weight.dtype is torch.uint8)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     with torch.no_grad():
@@ -162,15 +162,99 @@ def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward,
     assert Linear4bit.forward is before and not hasattr(Linear4bit, "_unsloth_lora_add")
 
 
-def test_radeon_takes_the_term_but_keeps_bitsandbytes_forward(tensors, monkeypatch):
-    w, x, delta, exact, dy = tensors
-    packed = torch.zeros(N * K // 2, 1, dtype = torch.uint8)
-    packed.quant_state = types.SimpleNamespace(dtype = BF16)
-    layer = types.SimpleNamespace(weight = packed, compute_type_is_set = True, bias = None)
+@pytest.mark.parametrize("chip", [None, "gfx1151", "gfx1201"])
+def test_on_radeon_only_the_lora_sum_takes_the_kernels(monkeypatch, chip):
+    from unsloth.kernels import dora
+    from unsloth.models import _block_compile as B
+
+    bnb = pytest.importorskip("bitsandbytes")
+    device = types.SimpleNamespace(type = "cuda", index = 0)
+    qs = types.SimpleNamespace(
+        quant_type = "nf4", shape = (N, K), dtype = BF16, blocksize = 64, nested = False, state2 = None
+    )
+    weight = types.SimpleNamespace(
+        dtype = torch.uint8, device = device, quant_state = qs, numel = lambda: N * K // 2
+    )
+    layer = types.SimpleNamespace(
+        weight = weight, bias = None, compute_dtype = BF16, compute_type_is_set = True
+    )
+    x = types.SimpleNamespace(
+        device = device, dtype = BF16, shape = (M, K), numel = lambda: M * K, to = lambda dtype: x
+    )
+    rocm = chip is not None
+    monkeypatch.setattr(BNB, "_ROCM", rocm)
+    monkeypatch.setattr(BNB, "is_rocm_torch", lambda _: rocm)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda index = 0: types.SimpleNamespace(gcnArchName = chip)
+    )
+    monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+    monkeypatch.setattr(BNB, "_LINEAR", "auto")
+    monkeypatch.setattr(BNB._U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setitem(BNB._FALLBACK, "forward", lambda module, x: "bitsandbytes")
+    monkeypatch.setattr(BNB, "_linear", lambda *args: types.SimpleNamespace(to = lambda _: "ours"))
+    theirs = "bitsandbytes" if rocm else "ours"
+    assert BNB._nf4_lora_add(layer, x) is not None
+    assert BNB._forward(layer, x) == theirs
+
+    for name in ("_TRACE", "_TRACE_BF16", "_CACHEABLE"):
+        monkeypatch.setattr(BNB, name, True)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    monkeypatch.setattr(dora, "_NF4", (BNB, BNB._U))
+    monkeypatch.setattr(dora, "_TRACED_DEQUANT", True)
+    monkeypatch.setattr(B, "_IN_BLOCK", [B._FULL])
+    monkeypatch.setattr(bnb.nn.Linear4bit, "forward", lambda self, x: "bitsandbytes")
+    B._nf4_in_blocks()
+    assert BNB._nf4_lora_add(layer, x) is not None
+    assert (dora._traced_nf4(layer, x) is None) is rocm
+    assert bnb.nn.Linear4bit.forward(layer, x) == theirs
+
+
+@pytest.mark.parametrize("gfx12", [False, True])
+def test_every_layer_of_a_radeon_model_adds_the_term_first(monkeypatch, tmp_path, gfx12):
+    peft = pytest.importorskip("peft")
+    from unsloth_zoo import compiler, rocm_gemm_ktail
+
+    class Packed(torch.nn.Linear):
+        compute_type_is_set = True
+        _unsloth_lora_add = BNB._nf4_lora_add
+
+        def forward(self, x):
+            raise AssertionError("rounded before the LoRA")
+
+    g = torch.Generator().manual_seed(0)
+    layers, dense = [], {}
+    for _ in range(3):
+        layer = Packed(K, K, bias = False)
+        qs = types.SimpleNamespace(dtype = BF16)
+        dense[id(qs)] = (torch.randn(K, K, generator = g) * 0.09).to(BF16)
+        packed = torch.zeros(K * K // 2, 1, dtype = torch.uint8)
+        layer.weight = torch.nn.Parameter(packed, requires_grad = False)
+        layer.weight.quant_state = qs
+        layers.append(layer)
+    padded, tokens_mm = [], rocm_gemm_ktail.tokens_mm
     monkeypatch.setattr(BNB, "_ROCM", True)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
-    monkeypatch.setattr(BNB, "_eligible", lambda *args: True)
-    monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: w)
-    monkeypatch.setitem(BNB._FALLBACK, "forward", lambda module, x: "bitsandbytes")
-    _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
-    assert BNB._forward(layer, x) == "bitsandbytes"
+    monkeypatch.setattr(BNB, "_eligible", lambda module, x, weight, qs, lora_add = False: lora_add)
+    monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: dense[id(qs)])
+    monkeypatch.setattr(rocm_gemm_ktail, "KTAIL_FORCE", gfx12)
+    monkeypatch.setattr(
+        rocm_gemm_ktail, "tokens_mm", lambda *args: padded.append(1) or tokens_mm(*args)
+    )
+    monkeypatch.chdir(tmp_path)
+    saved = [(cls, cls.__dict__.get("forward")) for cls, _, _ in compiler.get_lora_layer_modules()]
+    compiler.patch_lora_forwards({})
+    try:
+        model = peft.get_peft_model(
+            torch.nn.Sequential(*layers),
+            peft.LoraConfig(r = 8, target_modules = ["0", "1", "2"], init_lora_weights = False),
+        ).train()
+        x = torch.randn(1, 130, K, generator = g).to(BF16)
+        with torch.autocast("cpu", dtype = BF16):
+            model(x).float().square().mean().backward()
+        grads = [p.grad for p in model.parameters() if p.requires_grad]
+        assert len(grads) == 6 and all(grad.abs().sum() > 0 for grad in grads)
+        assert len(padded) == (6 if gfx12 else 0)  # the weight gradients of A and B
+    finally:
+        for cls, forward in saved:
+            if forward is not None:
+                cls.forward = forward
