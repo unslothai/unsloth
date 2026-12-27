@@ -1089,20 +1089,20 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
         raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
 
 
-def _one_prefix(path: str, family: Optional[str]) -> Optional[dict]:
+def _one_prefix(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
     """A FLUX.2 file with ``diffusion_model.`` and ``transformer.`` layers: diffusers converts all or none."""
     from .diffusion_lora_changes import FLUX2_FAMILIES
 
     if family not in FLUX2_FAMILIES:
         return None
-    keys = _source_keys(path)
+    keys = _source_keys(path if layers is None else layers)
     if not all(any(k.startswith(p) for k in keys) for p in ("transformer.", "diffusion_model.")):
         return None
     from diffusers.loaders.lora_conversion_utils import (
         _convert_non_diffusers_flux2_lora_to_diffusers,
     )
 
-    state = _down_up_names(read_lora_file(path))
+    state = _down_up_names(read_lora_file(path)) if layers is None else layers
     state = normalize_lora(state, family, _rewrite_metadata(path))
     done = {k: state.pop(k) for k in list(state) if k.startswith("transformer.")}
     converted = _convert_non_diffusers_flux2_lora_to_diffusers(state)
@@ -1544,14 +1544,13 @@ def _load_layers(
     if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
         return
     if family not in NORMALIZED_FAMILIES:
-        if layers is not None:
+        state = _one_prefix(path, family, layers)
+        if state is None and layers is not None:
             state = normalize_lora(layers, family, _rewrite_metadata(path))
-        else:
-            state = _one_prefix(path, family)
-            if state is None:
-                state = _one_spelling(path, family)
-            if state is None:
-                state = _fill_missing_alphas(path)
+        if state is None:
+            state = _one_spelling(path, family)
+        if state is None:
+            state = _fill_missing_alphas(path)
         _load_lora_weights(pipe, path if state is None else state, name)
         _require_loaded(pipe, name)
         return

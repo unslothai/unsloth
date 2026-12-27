@@ -454,7 +454,6 @@ def set_weights(pipe: Any, weights: dict) -> bool:
         return False
     from . import diffusion_lora_changes as lora_changes
 
-    lora_changes.set_weights(pipe, weights)
     layers = state["layers"]
     device = state["device"]
     for entry in layers:
@@ -470,9 +469,11 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     _restore(layers, only)
     try:
         _apply(layers, weights, device, only)
+        lora_changes.set_weights(pipe, weights)
     except Exception:
         _restore(layers)
         state["weights"] = {}
+        lora_changes.set_weights(pipe, {})
         raise
     state["weights"] = dict(weights)
     return True

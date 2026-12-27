@@ -18,7 +18,7 @@ const TURBO_AS_LORA = /turbo[-_]lora[-_](?:avg[-_])?(?:rank|r)[-_]?\d/;
 export function namedLoraRecipe(name: string): StepRecipe | null {
   const id = name.trim().toLowerCase();
   const krea = /krea[-_ ]?2(?![0-9])/.test(id);
-  if (!krea && !/q(?:wen)?[-_ ]?image/.test(id)) return null;
+  if (!krea && !/(?:qwen|(?:^|[^a-z])q)[-_ ]?image/.test(id)) return null;
   const cut = id.indexOf(":");
   const parts = cut > 0 ? [id.slice(cut + 1), id.slice(0, cut)] : [id];
   const guidance = krea ? 0 : 1; // both mean one pass without a negative prompt

@@ -214,7 +214,8 @@ def every_copy(module: Any) -> Any:
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
 
     def write(param: Any, value: Any) -> None:
-        copies = [param.data, swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
+        # detach() and last: unlike .data it bumps the version that the MPS norm cache is keyed on.
+        copies = [swapped.get(id(param)), *(cpu.get(param) for cpu in held), param.detach()]
         for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
             copy.copy_(value)
 

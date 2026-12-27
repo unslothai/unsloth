@@ -306,6 +306,55 @@ def test_layers_merged_into_a_quantized_model_leave_the_changes_applied(tmp_path
     assert qm.set_weights(pipe, {"x": 0.0})
     assert all(torch.equal(p, plain[n]) for n, p in _params(pipe, family).items())
 
+    # A failed new strength reports the LoRA as off, so nothing of it may stay.
+    monkeypatch.setattr(qm, "_requant_", _out_of_memory)
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        qm.set_weights(pipe, {"x": 1.0})
+    assert torch.equal(layer.to_q.weight, weight)
+    assert all(torch.equal(p, plain[n]) for n, p in _params(pipe, family).items())
+
+
+def _out_of_memory(*_args, **_kwargs):
+    raise RuntimeError("CUDA out of memory")
+
+
+def test_a_new_strength_reaches_the_norms_cached_for_mac_kernels(tmp_path):
+    from core.inference.diffusion_mps_glue import _rmsnorm_weight
+
+    pipe = qwen21()
+    pipe.transformer.to(torch.bfloat16)
+    state, _changes, _deltas = _state(pipe, "qwen-image-2.1")
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", "qwen-image-2.1")
+    norm = pipe.transformer.transformer_blocks[0].attn.norm_q
+    x = torch.ones(1, norm.weight.shape[0])
+    for strength in (0.0, 1.0, 0.4, 0.0):
+        lf.set_adapter_weights(pipe, ["x"], [strength])
+        assert torch.equal(_rmsnorm_weight(norm, x)[1], norm.weight.float())
+
+
+def test_model_weights_read_from_the_file_can_be_changed(tmp_path, monkeypatch):
+    """Radeon on Linux: a write into the read-only file mapping would end the process."""
+    from core.inference import rocm_shared_mapping as rsm
+    from safetensors.torch import load_file, save_file
+
+    monkeypatch.setenv(rsm.SHARED_MAPPING_ENV, "1")
+    if not rsm.shared_mapping_wanted():
+        pytest.skip("Linux only")
+    pipe = krea2()
+    file = str(tmp_path / "model.safetensors")
+    save_file({k: v.contiguous() for k, v in pipe.transformer.state_dict().items()}, file)
+    pipe.transformer.load_state_dict(load_file(file), assign = True)
+    names = FAMILIES["krea-2"][2].values()
+    where = {n: p.data_ptr() for n, p in _params(pipe, "krea-2").items()}
+    loaded = types.SimpleNamespace(
+        transformer = pipe.transformer, components = {"transformer": pipe.transformer}
+    )
+    assert rsm.share_pipeline_mapped_weights(loaded)[0] > 0
+    assert where == {n: lc.shared._parameter(pipe.transformer, n).data_ptr() for n in names}
+    state, _changes, _deltas = _state(pipe, "krea-2")
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", "krea-2")
+    lf.set_adapter_weights(pipe, ["x"], [0.5])
+
 
 @each_family
 @pytest.mark.parametrize("bad", ["shape", "whole", "unknown"])
@@ -380,6 +429,19 @@ def test_a_flux2_file_with_two_prefixes_reaches_every_layer(tmp_path, family, na
     assert got.keys() == want.keys()
     for module in want:
         torch.testing.assert_close(got[module], want[module])
+
+
+def test_a_flux2_file_with_two_prefixes_and_norm_changes_loads_whole(tmp_path):
+    pipe = klein()
+    state, changes, deltas = _state(pipe, "flux.2-klein")
+    a, b = _pair(pipe.transformer.proj_out.in_features, pipe.transformer.proj_out.out_features, 9)
+    state |= {"transformer.proj_out.lora_down.weight": a, "transformer.proj_out.lora_up.weight": b}
+    plain = _copies(_params(pipe, "flux.2-klein"))
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", "flux.2-klein")
+    lf.set_adapter_weights(pipe, ["x"], [1.0])
+    assert sorted(_adapters(pipe)) == sorted([*deltas, "proj_out"])
+    for name, param in _params(pipe, "flux.2-klein").items():
+        torch.testing.assert_close(param, plain[name] + changes[name].float())
 
 
 def test_the_flux2_norm_names_are_the_checkpoint_converters():

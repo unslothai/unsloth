@@ -35,6 +35,7 @@ const NO_RECIPE = [
   "qwen_image_style_8_steps_3000",
   // other models have their own guidance rules
   "ByteDance/Hyper-SD:Hyper-FLUX.1-dev-8steps-lora.safetensors",
+  "me/flux-hq-image-8steps-lora",
   "alibaba-pai/Z-Image-Fun-Lora-Distill:Z-Image-Fun-Lora-Distill-8-Steps-2603.safetensors",
 ];
 
