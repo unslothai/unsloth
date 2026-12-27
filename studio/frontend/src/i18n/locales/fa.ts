@@ -4279,6 +4279,8 @@ export const fa = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "در انتظار حافظه: گفتگوهای در حال اجرای دیگر زمینهٔ مشترک را پر کرده‌اند. این گفتگو خودبه‌خود ادامه می‌یابد.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "پاسخ‌ها" },

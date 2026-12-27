@@ -4313,6 +4313,8 @@ export const cs = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Čeká se na paměť: ostatní běžící chaty zaplnily sdílený kontext. Tento chat bude pokračovat sám.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpovědi" },
