@@ -3565,6 +3565,9 @@ export function ImagesPage({
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
     if (via === "vary") return true;
+    if (via === "import" && image.model_kind === "connection" && !connection) {
+      toast.warning("The original connection is unavailable. Check where the image will run.");
+    }
     // An imported file names images kept on the computer that made it, so only the gallery's own can be read back.
     const slots = via === "restore" ? restorableSlots(image) : null;
     if (slots) {
@@ -3678,17 +3681,18 @@ export function ImagesPage({
         "import",
       );
       if (!restoredOk) return false;
-      if (settings.seed === null && settings.model_kind !== "connection") setSeed("");
+      if (settings.seed === null && !isCloudRun(settings)) setSeed("");
       // The backend refuses an inapplicable variation seed, so it must not stay armed.
       if (!variationApplies(merged, sdCaps))
         setSdChoice((c) => ({ ...c, variationSeed: "", variationStrength: 0 }));
       const loaded = status?.display_repo_id ?? status?.repo_id ?? null;
       const quant = typeof recipe.gguf_filename === "string" ? recipe.gguf_filename : null;
-      if (settings.model && settings.model !== loaded) {
+      const localModel = settings.model_kind !== "connection" && settings.model;
+      if (localModel && localModel !== loaded) {
         toast(`Made with ${settings.model}${quant ? ` (${quant})` : ""}`, {
           description: "Load that model, then load settings from this image again to reproduce it.",
         });
-      } else if (settings.model && status?.loaded) {
+      } else if (localModel && status?.loaded) {
         const differs = (["gguf_filename", "transformer_quant", "text_encoder_quant", "transformer_cache", "attention_backend"] as const).filter(
           (key) =>
             Object.hasOwn(recipe, key) &&

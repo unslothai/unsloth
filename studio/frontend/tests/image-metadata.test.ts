@@ -883,6 +883,6 @@ test("a Connection recipe keeps its marker; a ControlNet recipe is named as not 
   assert.equal(recipeSettings({ prompt: "p", model_kind: "connection" }, defaults).model_kind, "connection");
   assert.equal(recipeSettings({ prompt: "p", model_kind: "gguf" }, defaults).model_kind, undefined);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /settings\.seed === null && settings\.model_kind !== "connection"/);
+  assert.match(page, /settings\.seed === null && !isCloudRun\(settings\)/);
   assert.match(page, /notApplied\.unshift\(`ControlNet \$\{recipe\.controlnet\}`\)/);
 });
