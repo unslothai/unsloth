@@ -5047,9 +5047,14 @@ from ._large_file_maps import patch_private_file_maps
 patch_private_file_maps()
 
 # The lazy gate keeps this import fork-safe (no CUDA init); UNSLOTH_DISABLE_UMA_CLONE_LOAD=1 opts out.
-from ._uma_safetensors import patch_unified_memory_safetensors_load
+from ._uma_safetensors import (
+    free_with_cached_files,
+    patch_shared_memory_device_maps,
+    patch_unified_memory_safetensors_load,
+)
 
 patch_unified_memory_safetensors_load()
+patch_shared_memory_device_maps()
 
 
 def _all_missing_keys_are_position_ids(record_str):
@@ -15903,6 +15908,7 @@ patch_gradient_checkpointing_enable_kwargs()
 def usable_cuda_bytes(device):
     """Free card memory plus unused blocks in torch's caching allocator, capped by the process memory fraction."""
     free, total = torch.cuda.mem_get_info(device)
+    free = free_with_cached_files(free, total)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
     fraction = _memory_fraction(device)
@@ -15913,6 +15919,7 @@ def usable_cuda_bytes(device):
 
 def capped_cuda_free_bytes(device):
     free, total = torch.cuda.mem_get_info(device)
+    free = free_with_cached_files(free, total)
     fraction = _memory_fraction(device)
     if 0.0 < fraction < 1.0:
         free = max(
