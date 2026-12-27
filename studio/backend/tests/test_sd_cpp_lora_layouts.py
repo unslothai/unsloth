@@ -339,6 +339,12 @@ def test_the_scale_diffusers_stores_reaches_sdcpp(tmp_path, family, fields, scal
             k: {"mode_blocks.image.0.attn.to_q": 6} if k == "alpha_pattern" else v
             for k, v in fields.items()
         }
+    elif family == "flux.1":
+        key = "transformer.transformer_blocks.0.attn.to_out.0"
+        fields = {
+            k: {"transformer_blocks.0.attn.to_out.0": 6} if k == "alpha_pattern" else v
+            for k, v in fields.items()
+        }
     linked, tensors = _staged(tmp_path, _pair(key), family, _config(**fields))
     if scale is None:
         assert linked
@@ -408,7 +414,78 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     assert _staged(
         tmp_path, {**_pair(good), "transformer.crepa_projector.0.weight": np.ones(H)}, family
     )
-    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.1")[0]
+    assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "sdxl")[0]
+
+
+@pytest.mark.parametrize("family", ["flux.1", "flux.1-kontext"])
+def test_xlabs_names_reach_sdcpp(tmp_path, family):
+    """PyTorch's reader (_convert_xlabs_flux_lora_to_diffusers): lora1 is the picture's layer, lora2 the prompt's."""
+    want = {
+        "qkv_lora1": "img_attn.qkv",
+        "qkv_lora2": "txt_attn.qkv",
+        "proj_lora1": "img_attn.proj",
+        "proj_lora2": "txt_attn.proj",
+    }
+    rng, original, names = np.random.default_rng(0), {}, {}
+    for block in (0, 18):
+        for old, new in want.items():
+            rows = 3 * H if old.startswith("qkv") else H
+            for part, shape in (("down", (RANK, H)), ("up", (rows, RANK))):
+                key = f"double_blocks.{block}.processor.{old}.{part}.weight"
+                original[key] = rng.random(shape)
+                names[key] = f"transformer.double_blocks.{block}.{new}.lora_{part}.weight"
+    linked, tensors = _staged(tmp_path, original, family)
+    assert not linked and set(tensors) == set(names.values())
+    for key, name in names.items():
+        assert np.array_equal(tensors[name], original[key].astype(np.float32)), key
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "transformer.transformer_blocks.0.attn.to_q",
+        "transformer.single_transformer_blocks.0.attn.to_k",
+        "diffusion_model.double_blocks.0.img_attn.qkv",
+        "lora_unet_double_blocks_0_img_attn_qkv",
+        "lora_unet_single_blocks_0_linear1",
+        "lora_te3_encoder_block_0_layer_0_SelfAttention_k",
+        "text_encoder.text_model.encoder.layers.0.self_attn.q_proj",
+    ],
+)
+def test_a_flux1_file_the_engine_reads_keeps_its_names(key):
+    for part in ("lora_A.weight", "lora_down.weight", "alpha", "lokr_w1"):
+        assert dl.native_lora_key(f"{key}.{part}", "flux.1") == f"{key}.{part}"
+    dl._check_native_lora({f"{key}.lora_down.weight": {"shape": [RANK, H]}}, "flux.1", "a")
+
+
+def test_a_flux1_file_with_bare_or_peft_names_reaches_sdcpp():
+    for prefix in ("", "base_model.model."):
+        key = "double_blocks.0.img_attn.qkv.lora_A.weight"
+        assert dl.native_lora_key(prefix + key, "flux.1-kontext") == f"transformer.{key}"
+
+
+@pytest.mark.parametrize(
+    "keys, width, reason",
+    [
+        (["lora_unet_down_blocks_0_attentions_0_proj_in", "lora_te_text_model_encoder_layers_0_mlp_fc1"], H, "no LoRA weights"),
+        (["unet.input_blocks.4.1.transformer_blocks.0.attn1.to_q"], H, "no LoRA weights"),
+        (["diffusion_model.layers.0.attention.to_q"], H, "no LoRA weights"),
+        (["img_in", "double_blocks.0.img_mod.lin"], 128, "needs a depth or edge picture"),
+        (["base_model.model.img_in", "base_model.model.double_blocks.0.img_attn.proj"], 128, "another model"),
+        (["double_blocks.0.processor.proj_lora1", "single_blocks.1.processor.qkv_lora"], H, "single blocks as XLabs"),
+    ],
+)  # fmt: skip
+def test_a_flux1_file_that_cannot_work_is_refused(tmp_path, keys, width, reason):
+    """The engine applied none of these, or half of one, and drew the plain model's picture."""
+    down, up = (
+        ("down.weight", "up.weight")
+        if "processor" in keys[0]
+        else ("lora_A.weight", "lora_B.weight")
+    )
+    tensors = {f"{k}.{down}": np.ones((RANK, width)) for k in keys}
+    tensors |= {f"{k}.{up}": np.ones((H, RANK)) for k in keys}
+    with pytest.raises(dl.LoraSelectionError, match = reason):
+        _staged(tmp_path, tensors, "flux.1")
 
 
 @pytest.mark.parametrize(
@@ -660,7 +737,8 @@ def test_a_full_disk_is_reported_instead_of_using_the_uncorrected_file(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     src = tmp_path / "a.safetensors"
-    key = "transformer.mode_blocks.image.0.attn.to_q"
+    key = "mode_blocks.image" if family == "flux.3-klein" else "transformer_blocks"
+    key = f"transformer.{key}.0.attn.to_add_out"
     _write_safetensors(src, _pair(key), _config(lora_alpha = 8, r = RANK))
     monkeypatch.setattr(dl.os, "replace", full)
     with pytest.raises(dl.LoraSelectionError, match = "No space left on device"):
