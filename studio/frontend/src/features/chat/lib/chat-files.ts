@@ -14,6 +14,7 @@ import {
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
   editedSandboxReceiptPath,
+  folderSession,
   isSandboxToolResult,
 } from "../../../components/assistant-ui/sandbox-files.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
@@ -39,7 +40,7 @@ export type ChatFile = {
   id: string;
   name: string;
   kind: ChatFileKind;
-  /** null: in the chat folder, but no message names it (uploaded, or written by a tool that did not list it). */
+  /** null: in the chat folder, but no message names it. */
   messageId: string | null;
   location?: FileLocation;
   prompt: FilePrompt | null;
@@ -50,7 +51,6 @@ export type ChatFile = {
   edits?: string[];
 };
 
-/** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
 export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };
 
 export function filesNamedElsewhere(files: readonly ChatFile[], listed: readonly string[]): string[] {
@@ -59,7 +59,7 @@ export function filesNamedElsewhere(files: readonly ChatFile[], listed: readonly
   );
 }
 
-/** An unchanged copy a move made is listed once. Folders in `left` show only the files in `named`. */
+/** Folders in `left` show only the files in `named`. */
 export function withoutMovedCopies(
   current: ChatFolder,
   earlier: readonly ChatFolder[],
@@ -95,7 +95,6 @@ type MessageLike = {
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 const EXTENSION_QUERY = /^\.[\w-]+(?:\.[\w-]+)*$/;
-// Cheap gate before parsing: a fence opener or an indented code line.
 const MAY_HOLD_CODE_RE = /```|~~~|^(?: {4}|\t)/m;
 const SNIPPET_MARKDOWN_OPTIONS = {
   extensions: [gfm(), math({ singleDollarTextMath: true })],
@@ -104,7 +103,7 @@ const SNIPPET_MARKDOWN_OPTIONS = {
 
 type CodeBlock = { language: string | null; source: string };
 
-// Reopened chats re-import messages as new objects, so cache by text (LRU, bounded by entries and chars).
+// Reopened chats re-import messages as new objects, so cache by text.
 export const FENCE_CACHE_MAX_ENTRIES = 1024;
 export const FENCE_CACHE_MAX_CHARS = 2_000_000;
 const fenceCache = new Map<
@@ -113,7 +112,6 @@ const fenceCache = new Map<
 >();
 let fenceCacheChars = 0;
 
-/** Test hook. */
 export function fenceCacheStats(): { keys: string[]; chars: number } {
   return { keys: [...fenceCache.keys()], chars: fenceCacheChars };
 }
@@ -153,7 +151,6 @@ function cachedCodeFences(markdown: string): readonly CodeBlock[] {
   return blocks;
 }
 
-/** Nonempty snippets in the order their code blocks appear in the chat. */
 export function extractCodeFences(markdown: string): CodeBlock[] {
   if (!MAY_HOLD_CODE_RE.test(markdown)) {
     return [];
@@ -213,7 +210,7 @@ function extFromMime(mime: string): string {
   return sub === "jpeg" ? "jpg" : sub || "png";
 }
 
-// `next` resumes each name's suffix search: `used` only grows, so the result is unchanged and linear.
+// `next` resumes suffix search; `used` only grows, so results are unchanged.
 function uniqueName(
   name: string,
   used: Set<string>,
@@ -303,15 +300,16 @@ function editedFilePath(receipt: string, args: unknown): string | null {
   return parts.join("/");
 }
 
-/** All tools in an assistant turn run in the same workspace. An imported mixed turn is ambiguous. */
+/** An imported turn mixing sessions is ambiguous. */
 function sessionFromTurn(message: MessageLike): string | null | undefined {
   let session: string | undefined;
   for (const raw of message.content) {
     const part = raw as PartLike;
     if (part.type !== "tool-call" || !SANDBOX_FILE_TOOLS.has(part.toolName ?? "") ||
         !isSandboxToolResult(part.result)) continue;
-    if (session !== undefined && session !== part.result.sessionId) return null;
-    session = part.result.sessionId;
+    const ranIn = folderSession(part.result);
+    if (session !== undefined && session !== ranIn) return null;
+    session = ranIn;
   }
   return session;
 }
@@ -338,7 +336,7 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       });
       return;
     }
-    // Data URLs only: a remote URL's download link can navigate Studio away instead of saving.
+    // Data URLs only: a remote URL's download link can navigate Studio away.
     const dataImage =
       part.type === "image" && typeof part.image === "string"
         ? /^data:(image\/[^;,]+)[;,]/.exec(part.image)
@@ -385,9 +383,9 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
         const edit = { ...location, edited: true };
         const diff = receiptDiff(wrapped?.text ?? result);
         if (receipt.startsWith("./") && wrapped?.sessionId) {
-          found.push({ ...folderFile(wrapped.sessionId, path, message.id, edit), diff });
+          found.push({ ...folderFile(folderSession(wrapped), path, message.id, edit), diff });
         } else {
-          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit, diff });
+          found.push({ editPath: path, sessionId: wrapped ? folderSession(wrapped) : undefined, messageId: message.id, location: edit, diff });
         }
         return;
       }
@@ -399,7 +397,7 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
       toolName !== "code_execution" &&
       isSandboxToolResult(result)
     ) {
-      const { sessionId } = result;
+      const sessionId = folderSession(result);
       const { images, files } = result as unknown as {
         images: unknown[];
         files?: { name: string }[] | null;
@@ -440,7 +438,13 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
   return found;
 }
 
-function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly ChatFolder[]) {
+export type UnmarkedSession = readonly [string, string];
+
+function sessionsByFilePath(
+  messages: readonly MessageLike[],
+  folders: readonly ChatFolder[],
+  at: (session: string) => string,
+) {
   const paths = new Map<string, Set<string>>();
   function remember(path: string, session: string) {
     const sessions = paths.get(path);
@@ -453,20 +457,19 @@ function sessionsByFilePath(messages: readonly MessageLike[], folders: readonly 
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const file of collectMessageFiles(message)) {
-      if ("sandbox" in file && file.sandbox) remember(file.sandbox.name, file.sandbox.sessionId);
+      if ("sandbox" in file && file.sandbox) remember(file.sandbox.name, at(file.sandbox.sessionId));
     }
   }
   return paths;
 }
 
-/**
- * Name files at first sight, but show a repeated sandbox path under the latest
- * prompt that referenced it. Folder scans cannot establish which prompt wrote a file.
- */
+/** Folder scans cannot establish which prompt wrote a file. */
 export function collectChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[] = [],
+  unmarked?: UnmarkedSession,
 ): ChatFile[] {
+  const at = (session: string) => (session === unmarked?.[0] ? unmarked[1] : session);
   const files = new Map<string, ChatFile>();
   const used = new Set<string>();
   const next = new Map<string, number>();
@@ -489,7 +492,7 @@ export function collectChatFiles(
       ...rest,
       ...(edits ? { edits } : {}),
       id: previous?.id ?? file.id,
-      // If the file came from the folder, assign its display name in folder order as usual.
+      // Edited files stay unnamed here so folder order assigns their name.
       name: previous?.name || (
         file.location && "edited" in file.location ? "" : uniqueName(file.name, used, next)
       ),
@@ -512,13 +515,13 @@ export function collectChatFiles(
           : undefined;
         for (const file of found) {
           if ("editPath" in file) {
-            editPaths ??= sessionsByFilePath(messages, folders);
+            editPaths ??= sessionsByFilePath(messages, folders, at);
             const sessions = editPaths.get(file.editPath);
-            // Older receipts did not record a session. Never guess between two folders.
+            // Older receipts record no session; never guess between two folders.
             const recorded = file.sessionId ?? turnSession;
             const session = recorded === undefined && sessions?.size === 1
               ? sessions.values().next().value
-              : recorded;
+              : recorded && at(recorded);
             if (session && sessions?.has(session)) {
               add(
                 {
@@ -529,7 +532,8 @@ export function collectChatFiles(
               );
             }
           } else {
-            add(file, prompt);
+            const { sandbox } = file;
+            add(sandbox ? { ...file, sandbox: { ...sandbox, sessionId: at(sandbox.sessionId) } } : file, prompt);
           }
         }
       }
@@ -612,7 +616,7 @@ export function groupChatFiles(
     }
     group.files.push(file);
   }
-  // Files first: in a coding chat the snippets would bury what was actually made.
+  // Files first: snippets would bury what was actually made.
   for (const group of groups.values()) {
     group.files = [
       ...group.files.filter((file) => file.kind !== "code"),
@@ -667,7 +671,7 @@ const idleSchedule: Schedule = (run) => {
   else setTimeout(run, 50);
 };
 
-/** collectChatFiles in slices of at most `sliceMs` (one message can overrun), off the render path. Returns a cancel. */
+/** One message can overrun `sliceMs`. */
 export function scheduleChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[],
@@ -675,7 +679,8 @@ export function scheduleChatFiles(
   {
     sliceMs = 8,
     schedule = idleSchedule,
-  }: { sliceMs?: number; schedule?: Schedule } = {},
+    unmarked,
+  }: { sliceMs?: number; schedule?: Schedule; unmarked?: UnmarkedSession } = {},
 ): () => void {
   let cancelled = false;
   let next = 0;
@@ -688,7 +693,7 @@ export function scheduleChatFiles(
       next += 1;
     } while (next < messages.length && performance.now() < end);
     if (next < messages.length) schedule(step);
-    else done(collectChatFiles(messages, folders));
+    else done(collectChatFiles(messages, folders, unmarked));
   };
   schedule(step);
   return () => {

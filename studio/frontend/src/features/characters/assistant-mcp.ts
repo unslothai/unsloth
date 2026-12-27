@@ -3,7 +3,6 @@
 
 import { useCharactersStore } from "./store";
 
-/** Read live, so a change on the assistant's page also applies to its open chats. */
 export function assistantMcpServerIds(threadId: string | null | undefined): string[] | undefined {
   if (!threadId) return undefined;
   const state = useCharactersStore.getState();

@@ -59,7 +59,6 @@ export const MCP_TOOL_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKey>>
   cancel: "settings.mcp.toolDescriptions.cancel",
 };
 
-/** A tool this build doesn't know yet gets null, and shows its raw name. */
 export function mcpToolLabelKey(name: string): TranslationKey | null {
   return Object.hasOwn(MCP_TOOL_LABEL_KEYS, name)
     ? MCP_TOOL_LABEL_KEYS[name]
@@ -81,7 +80,7 @@ type McpToolGroupId =
   | "jobs"
   | "other";
 
-// Backend areas (each tool module's short name) folded into a few groups.
+// Backend tool module short names folded into a few groups.
 const MCP_TOOL_GROUPS: readonly {
   id: McpToolGroupId;
   labelKey: TranslationKey;
@@ -125,7 +124,7 @@ export type McpToolGroup<T> = {
   tools: T[];
 };
 
-/** Tools in group order, keeping server order inside a group. Areas this build doesn't know go last. */
+/** Areas this build doesn't know go last. */
 export function groupMcpTools<T extends { area: string }>(
   tools: readonly T[],
 ): McpToolGroup<T>[] {

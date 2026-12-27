@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HunyuanVideo-1.5 ComfyUI to diffusers names; torch-free; row-only reshapes keep quant codes and
-per-row scales exact"""
+"""HunyuanVideo-1.5 ComfyUI to diffusers names; torch-free, row-only reshapes keep quant codes and scales exact."""
 
 from __future__ import annotations
 
@@ -91,8 +90,6 @@ _DIFFUSERS_PREFIXES = (
 
 
 def hv15_comfy_key_map(key: str, shape: Any) -> list:
-    """``[(diffusers key, rows)]`` for one original-layout HunyuanVideo-1.5 key (see the module docstring). A key
-    already in the diffusers layout passes through unchanged."""
     if key.startswith(_DIFFUSERS_PREFIXES):
         return [(key, None)]
     rows = int(shape[0]) if shape else 0

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the mirrored MiniMax-H3 denoiser forward (text stream once per render, packed sequence in place)
-on a tiny random diffusers H3 transformer."""
-
 from __future__ import annotations
 
 import inspect

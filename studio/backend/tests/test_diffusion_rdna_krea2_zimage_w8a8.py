@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit int8 Krea-2 / Z-Image on gfx1151 runs W8A8 on the compiled RDNA tier (weight-only was slower than bf16).
-
-ROCm, the card's arch, the platform and the kernel / compile probes are monkeypatched: no GPU needed."""
-
 from __future__ import annotations
 
 import re
@@ -35,7 +31,6 @@ def _target(
 
 @pytest.fixture(params = ["win32", "linux"])
 def gfx1151(monkeypatch, request):
-    """gfx1151 whose RDNA W8A8 kernels are ready and whose compile probe passed (the compiled tier)."""
     from core.inference import diffusion_rocm_compile as rc
 
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: True)
@@ -57,8 +52,7 @@ def gfx1151(monkeypatch, request):
 def test_explicit_int8_runs_w8a8_on_gfx1151(gfx1151, family):
     assert tq.rdna_explicit_int8_reason(_target(), family) is not None
     assert tq.rdna_explicit_w8a8_reason(_target(), family)
-    # AUTO: Z-Image reads the same hosted file on gfx1151; Krea-2 takes W8A8 only through its cached-build row
-    # (test_diffusion_rdna_auto_w8a8_krea2_cached.py)
+    # Krea-2 AUTO takes W8A8 only through its cached-build row.
     if family == "z-image":
         assert tq.rdna_auto_w8a8_reason(_target(), family) is not None
     elif family not in tq.RDNA_AUTO_W8A8_CACHED_BUILD:
@@ -69,7 +63,7 @@ def test_explicit_int8_runs_w8a8_on_gfx1151(gfx1151, family):
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1201", ""])
 def test_unmeasured_rdna_archs_stay_weight_only(gfx1151, monkeypatch, family, arch):
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: arch)
-    # Krea-2 was measured on the R9700 too (test_diffusion_rocm_gfx1201_int8_picks.py)
+    # Krea-2 was measured on gfx1201 too.
     measured = family == "krea-2" and arch == "gfx1201"
     assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is measured
 
@@ -87,7 +81,7 @@ def test_kill_switch_and_non_rocm_stay_weight_only(gfx1151, monkeypatch, family)
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_eager_tier_keeps_weight_only(gfx1151, monkeypatch, family):
-    # Measured on the compiled tier only: a load with no compile (failed probe) keeps the weight-only build.
+    # Measured on the compiled tier only.
     monkeypatch.setattr(tq._sys, "platform", "win32")
     monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda target: True)
     assert tq.rdna_eager_w8a8_reason(_target(), family) is None
@@ -126,24 +120,21 @@ def test_other_families_are_unchanged():
             family in tq.RDNA_AUTO_W8A8_CACHED_BUILD
             or family in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
         )
-    # Z-Image's AUTO row is hosted-file only (gfx1151), never the quantise-at-load AUTO route
     assert "z-image" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
 
 
 def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
-    # The dense Krea-2 shards sit on the host; their fp32 ConvRot rotation there took 137 s of the load.
+    # Dense Krea-2 shards sit on the host, where fp32 ConvRot rotation is very slow.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.delenv(nq.NATIVE_QUANT_ON_DEVICE_ENV, raising = False)
     dev = tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True)
     assert dev is not None and dev.type == "cuda"
     assert tq.rdna_w8a8_host_quant_device(_target(), "Krea-2 ", True) is not None
-    # weight-only builds, other families and non-ROCm targets build where the weights lie, as before
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", False) is None
     assert tq.rdna_w8a8_host_quant_device(_target(), "z-image", True) is not None
     for family in ("flux.3-klein-base", "qwen-image", None):
         assert tq.rdna_w8a8_host_quant_device(_target(), family, True) is None
     assert tq.rdna_w8a8_host_quant_device(_target("cpu"), "krea-2", True) is None
-    # an unmeasured arch (W8A8 forced by UNSLOTH_NATIVE_INT8_ACT=1) builds where the weights lie
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1100")
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True) is None
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
@@ -155,7 +146,7 @@ def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
 
 
 def test_image_load_quantises_inside_the_card_scope():
-    # AST, not text: a formatter rewrapping the call (#24143) broke the text match.
+    # AST, not text: a formatter rewrap broke a text match (#24143).
     import ast
     from pathlib import Path
 
@@ -181,7 +172,7 @@ def test_image_load_quantises_inside_the_card_scope():
     assert len(picks) == 1, [p.lineno for p in picks]
     (rdna,) = calls(picks[0].value, "rdna_w8a8_host_quant_device")
     assert "native_kwargs.get('act_int8')" in [ast.unparse(a) for a in rdna.args], ast.unparse(rdna)
-    # Only the function that picks the device: other loaders in the module use the same scope.
+    # Only the device-picking function; other loaders use that scope.
     owner = min(
         (
             f
@@ -209,7 +200,7 @@ def test_image_load_quantises_inside_the_card_scope():
 
 @pytest.mark.parametrize("arch, pinned", [("gfx1151", True), ("gfx1100", False), (None, False)])
 def test_zimage_pins_reduction_configs_on_gfx1151(monkeypatch, arch, pinned):
-    # W8A8 Z-Image rendered one seed differently across fresh processes on gfx1151 Linux; the filter pins one config.
+    # W8A8 Z-Image output varied across processes on gfx1151 Linux.
     from core.inference import diffusion_compile_config as cc
 
     monkeypatch.setattr(cc, "_rocm_gfx_arch", lambda: arch)

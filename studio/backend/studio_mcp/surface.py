@@ -19,7 +19,6 @@ def render(text: Any, tools: Collection[str]) -> Any:
         lambda match: match.group(2) if match.group(1) in tools else (match.group(3) or ""),
         text,
     )
-    # A dropped segment may leave a doubled or trailing space before punctuation.
     return re.sub(r" {2,}", " ", re.sub(r" +([.,;:)])(?=\s|$)", r"\1", rendered)).strip()
 
 
@@ -84,7 +83,7 @@ def compact_schema(
     return out
 
 
-# A null is data in dataset rows, where an all-null column is still a column, and in an app's own schema.
+# Nulls are data in rows and constraints in app schemas.
 _VERBATIM = frozenset({"data_rows", "input_schema"})
 
 

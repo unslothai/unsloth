@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Check growth as a paired timing ratio; an absolute time budget flakes on shared runners."""
+"""An absolute time budget flakes on shared runners."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ def growth(
     budget_s: float = None,
     clock = None,
 ):
-    """Median of paired big/small ratios; if pairs_completed is below repeats the ratio is not a verdict."""
     import statistics as _statistics
     import time as _time
 
@@ -38,10 +37,8 @@ def growth(
         small_elapsed, _ = once(small_text)
         big_elapsed, result = once(big_text)
         pair_costs.append(read_clock() - pair_started)
-        # Backstop uses the best big time: contention only adds.
         big = big_elapsed if big is None else min(big, big_elapsed)
         ratios.append(big_elapsed / max(small_elapsed, 1e-4))
-        # Abort early: on a regression the big leg takes minutes per repeat.
         if abort_over_s is not None and big_elapsed > abort_over_s:
             break
 
@@ -60,7 +57,6 @@ def assert_linear(
     total_budget_s: float = 240.0,
     clock = None,
 ):
-    """Fail unless run(build(n)) grows ~factor, not ~factor**2; pass units = old size / factor."""
     import time as _time
 
     budget = 60.0
@@ -75,20 +71,16 @@ def assert_linear(
         budget_s = total_budget_s,
         clock = clock,
     )
-    # Backstop: an unmeasurable regression must still fail quickly.
     assert big < budget, f"{label} path took {big:.1f}s on {units * factor} units"
-    # The budget covers this sample too; an early stop is not a verdict.
     assert first_pairs == 3, (
         f"{label} path: the first sample stopped after {first_pairs} of 3 pairs, on the "
         f"{total_budget_s:.0f}s this call is allowed, so its ratio is not a reading of anything"
     )
     if ratio >= tolerance:
-        # Re-measure rather than loosen: contention biases pairs upward, while quadratic growth repeats.
-        # Affordable pairs come from the remaining budget, since CI runs these with --timeout=330.
+        # Re-measure, don't loosen: contention inflates pairs; quadratic growth repeats.
         remaining = total_budget_s - (read_clock() - started)
         pair_cost = big * (1.0 + 1.0 / max(ratio, 1.0))
         affordable = repeats_on_retry if pair_cost <= 0 else int(remaining // pair_cost)
-        # Fewer than three pairs cannot outvote anything, so the first sample stands.
         assert affordable >= 3, (
             f"{label} path is not linear: {factor}x the input cost {ratio:.1f}x the time over 3 "
             f"pairs (linear is ~{factor}, quadratic is ~{factor ** 2}), and at {big:.1f}s per big "
@@ -106,7 +98,7 @@ def assert_linear(
             budget_s = remaining,
             clock = clock,
         )
-        # The confirmation must pass on its own reading, not min of both samples.
+        # The confirmation must pass alone, not as a min of both.
         assert (
             big_again < budget
         ), f"{label} path took {big_again:.1f}s on {units * factor} units while re-measuring"

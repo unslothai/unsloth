@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling-2: direct I/O off when the physical experts fit RAM once."""
-
 from __future__ import annotations
 
 import sys
@@ -19,7 +17,7 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 import core.inference.llama_cpp as lc  # noqa: E402
 
 MIB = 1 << 20
-# Inkling-2-Mini-UD-Q4_K_XL: 15,066 MiB of routed experts in the GGUF.
+# Inkling-2-Mini-UD-Q4_K_XL routed experts.
 EXPERTS = 15066 * MIB
 ARGV = ["llama-server", "-m", "m.gguf", "--cache-ram", "2306", "--moe-cache-mib", "auto"]
 # 15066 + 2306 + 3072 headroom.
@@ -102,4 +100,4 @@ def test_override_sits_before_the_spawn_and_after_the_guard():
     assert guard < once < spawn
     gate = src[src.rindex("if (", 0, once) : once]
     assert 'self._architecture == "inkling2_loop"' in gate
-    assert "_moe_cache_on_mmap" in gate and "not extra_args" in gate
+    assert "_moe_cache_on_mmap" in gate and "not args_that_plan(extra_args)" in gate

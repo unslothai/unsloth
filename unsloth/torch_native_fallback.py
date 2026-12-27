@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""torch 2.13 and 2.14: fall back when Triton cannot build its C helper (pytorch#196977, fixed in torch 2.15).
+"""Studio loads this file by path in processes that never import unsloth: standard library only at import."""
 
-They send an outer-product ``torch.bmm`` on a GPU (every rotary embedding) to a Triton kernel with no fallback.
-Standard library only at import: Studio loads this file by path in processes that never import unsloth."""
-
+import glob
+import importlib.util
 import inspect
 import logging
 import os
@@ -30,23 +29,58 @@ def _is_out_of_memory(exc):
     return isinstance(exc, MemoryError) or (isinstance(oom, type) and isinstance(exc, oom))
 
 
+def _named_compiler():
+    cc = os.environ.get("CC")
+    if cc and os.path.basename(cc) == "unsloth-zig-cc":
+        if importlib.util.find_spec("ziglang") is None:
+            return None
+    return cc
+
+
 def _what_is_missing(exc):
     if _BLOCKED in str(exc):
         return str(exc).rstrip(".")
     if sys.platform.startswith("linux"):
-        cc = os.environ.get("CC")
+        cc = _named_compiler()
         if cc is not None and shutil.which(cc) is None:
             return f"CC={cc!r} is not a program that can run; unset CC or set it to gcc"
         cc = cc or shutil.which("gcc") or shutil.which("clang")
-        if cc is None:
-            return "no C compiler was found; install gcc"
-        include = sysconfig.get_paths().get("include") or ""
-        if not os.path.isfile(os.path.join(include, "Python.h")):
-            version = f"{sys.version_info[0]}.{sys.version_info[1]}"
-            return f"Python.h is missing; install python{version}-dev (Fedora: python3-devel)"
         if isinstance(exc, subprocess.CalledProcessError):
             return f"the C compiler {cc} failed; reinstall it"
     return f"{type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _what_to_install():
+    cc = _named_compiler()
+    if not sys.platform.startswith("linux") or (cc is not None and shutil.which(cc) is None):
+        return None
+    include = sysconfig.get_paths().get("include") or ""
+    header = os.path.isfile(os.path.join(include, "Python.h"))
+    compiler = cc or shutil.which("gcc") or shutil.which("clang")
+    if compiler and header:
+        return None
+    major, minor = sys.version_info[:2]
+    python = f"python{major}.{minor}-dev"
+    # A new Arch (WSL, Docker) has no package lists, and Arch supports no -Sy without u.
+    lists = glob.glob("/var/lib/pacman/sync/*.db")
+    commands = {
+        "apt-get": ("sudo apt update && sudo apt install", python),
+        # python3-devel is Python 3.9 on RHEL 9 and 3.6 on openSUSE Leap.
+        "dnf": ("sudo dnf install", f"python{major}.{minor}-devel"),
+        "zypper": ("sudo zypper install", f"python{major}{minor}-devel"),
+        "pacman": ("sudo pacman -S" if lists else "sudo pacman -Syu", "python"),
+    }
+    install, python = commands.get(next(filter(shutil.which, commands), None), ("install", python))
+    if os.geteuid() == 0:
+        install = install.replace("sudo ", "")
+    names = ([] if compiler else ["gcc"]) + ([] if header else [python])
+    missing = (
+        "Python.h is missing. Install it" if compiler else "no C compiler was found. Install one"
+    )
+    command = " ".join([install, *names])
+    if header and os.geteuid() != 0:
+        command += " (without administrator rights: pip install ziglang)"
+    return missing, command
 
 
 def _driver_ready():
@@ -71,12 +105,19 @@ def _driver_ready():
                 _DRIVER["ready"] = False
                 if _BLOCKED in str(exc):
                     os.environ[REFUSED_ENV] = "1"
-                _DRIVER["log"].warning(
-                    "Unsloth: Triton cannot %s its C helper, so PyTorch's standard kernels are used "
-                    "instead (same maths, slower): %s.",
-                    "load" if _BLOCKED in str(exc) else "build",
-                    _what_is_missing(exc),
-                )
+                to_install = None if _BLOCKED in str(exc) else _what_to_install()
+                if to_install:
+                    _DRIVER["log"].warning(
+                        "Unsloth: Training is up to 5 times slower: %s: %s, then start again.",
+                        *to_install,
+                    )
+                else:
+                    _DRIVER["log"].warning(
+                        "Unsloth: Triton cannot %s its C helper, so PyTorch's standard kernels are used "
+                        "instead (same maths, slower): %s.",
+                        "load" if _BLOCKED in str(exc) else "build",
+                        _what_is_missing(exc),
+                    )
         return _DRIVER["ready"]
 
 

@@ -10,6 +10,7 @@ import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from own_thread_clock import patch_own_clock
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -108,6 +109,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
 
     profile = _json(library / f"{desktop.PROFILE_ID}.json")
     assert profile["inferenceProvider"] == "gateway"
+    assert profile["deploymentMode"] == "3p"
     assert profile["inferenceGatewayBaseUrl"] == BASE
     assert profile["inferenceGatewayApiKey"] == "sk-unsloth-key"
     assert profile["inferenceModels"] == [
@@ -564,7 +566,7 @@ def test_windows_quit_never_escalates_to_force(monkeypatch):
     monkeypatch.setattr(desktop, "pids", lambda: [4242])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
     ticks = iter([0, 6, 11])
-    monkeypatch.setattr(desktop.time, "monotonic", lambda: next(ticks))
+    patch_own_clock(monkeypatch, desktop.time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
     assert not desktop.quit_app(10)
     assert commands == [["taskkill", "/PID", "4242"]]
@@ -880,6 +882,20 @@ def test_open_relaunches_with_the_current_model_and_keeps_the_key(client, librar
     assert _json(library / f"{desktop.PROFILE_ID}.json") == profile
     calls["running"] = [4242]
     assert http.get("/claude-desktop").json()["notice"] is None
+
+
+def test_open_repairs_a_profile_without_deployment_mode(client, library):
+    http, _ = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    profile = library / f"{desktop.PROFILE_ID}.json"
+    before = _json(profile)
+    before.pop("deploymentMode", None)
+    profile.write_text(json.dumps(before), encoding = "utf-8")
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 200, response.text
+    assert _json(profile) == {**before, "deploymentMode": "3p"}
 
 
 @pytest.mark.parametrize(

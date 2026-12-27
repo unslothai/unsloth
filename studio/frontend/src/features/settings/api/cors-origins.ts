@@ -16,16 +16,12 @@ export type CorsOriginsSettings = {
 type ApiCorsOriginsSettings = {
   restricted: boolean;
   origins: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_loopback: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   env_origins: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   env_allow_loopback: boolean;
   blocked: {
     origin: string;
     since: number;
-    // biome-ignore lint/style/useNamingConvention: API schema
     last_seen: number;
   }[];
 };
@@ -72,7 +68,6 @@ export type CorsOriginsChange = {
   allowLoopback?: boolean;
 };
 
-/** The server applies the change to its own current list, so overlapping changes cannot overwrite each other. */
 export async function changeCorsOrigins(
   change: CorsOriginsChange,
 ): Promise<CorsOriginsSettings> {
@@ -82,7 +77,6 @@ export async function changeCorsOrigins(
     body: JSON.stringify({
       add: change.add,
       remove: change.remove,
-      // biome-ignore lint/style/useNamingConvention: API schema
       allow_loopback: change.allowLoopback,
     }),
   });

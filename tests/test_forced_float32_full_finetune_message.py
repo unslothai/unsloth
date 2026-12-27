@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A FORCE_FLOAT32 family (Qwen3-MoE, Gemma 3, gpt-oss) asked for float16 on a GPU without bfloat16 loads in bfloat16
-and casts, and the trainer then runs float32 without autocast. The full-finetuning notice used to read the bf16 load
-dtype and print "Using bfloat16 full finetuning" on a T4. Source-level: from_pretrained cannot run without a GPU."""
-
 import ast
 from pathlib import Path
 

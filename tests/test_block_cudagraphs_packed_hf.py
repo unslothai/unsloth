@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows of Hugging Face blocks (Gemma 3 on flex, sliding window) take block CUDA graphs once bucketed,
-CPU only: static varlen layout, BlockMask check, graph gating, kill switches, and setup checks that never
-decide the graph policy."""
-
 import importlib.util
 import os
 import sys
@@ -179,8 +175,7 @@ def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
     # Flash-only kwargs leave a static sdpa / flex row: they would otherwise refuse its graphs.
     assert not set(flash) & set(out)
     assert bc._packed_graphable(out) if bc._PACKED_MODULE in sys.modules else True
-    # A hybrid layer (its linear attention reads the flash kwargs) and non-static rows keep every kwarg; the
-    # prepared inputs join once, as _run would add them.
+    # Hybrid layers and non-static rows keep every kwarg; the prepared inputs join once.
     hybrid = _Layer()
     hybrid.linear_attn = torch.nn.Identity()
     out = bc._hf_static_varlen(hybrid, hidden, {**kwargs, **flash})
@@ -196,7 +191,7 @@ def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
 
 @pytest.mark.parametrize("mode, joins", [("auto", False), ("on", True)])
 def test_rocm_joins_varlen_inputs_only_for_forced_graphs(monkeypatch, mode, joins):
-    # Auto mode records no graphs on ROCm, and the inputs joined before the trial raised the first step's peak memory.
+    # Auto mode records no graphs on ROCm, and joining inputs before the trial raised peak memory.
     monkeypatch.setattr(bc, "is_rocm_torch", lambda _torch: True)
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
     varlen = object()
@@ -281,7 +276,7 @@ def test_static_row_ok_off_on_rocm(monkeypatch):
     )
 
 
-# Setup checks (the trainer's packed-row self-check runs 44 tokens, no bucket) never decide block graphs.
+# Setup checks (the 44-token packed-row self-check) never decide block graphs.
 
 
 def _harness(monkeypatch, forced = False):
@@ -533,7 +528,7 @@ def test_packing_self_check_reads_gemma3n_blocks(monkeypatch):
         bc._WRAPPED_CLASSES.discard(layer)
 
 
-# Gemma 3 trains on flex: a static packed row's BlockMask is checked once, then its traced attention runs varlen.
+# A static packed row's BlockMask is checked once, then its traced attention runs varlen.
 
 
 def _doc_mask_mod(
@@ -577,7 +572,6 @@ def test_block_mask_check(monkeypatch, window, mod_window, cross, expected):
     cu = torch.tensor([0, 20, 50, 64, 128], dtype = torch.int32)
     mask = _block_mask(_doc_mask_mod(lengths, mod_window, cross), total)
     assert hpa._block_mask_is_block_causal(mask, cu, total, window) is expected
-    # Cached per BlockMask: the second call reads no mask.
     assert hpa._block_mask_is_block_causal(mask, cu, total, window) is expected
 
 
@@ -618,8 +612,7 @@ def test_static_flex_row_is_not_refused_for_flex(monkeypatch):
     )
 
 
-# A flex row's BlockMask and document count stay out of the compiled block when flash varlen serves it: once auto
-# mode turns CUDA graphs off, rows lose their pad document and must still reuse the graphs of the first step.
+# When flash varlen serves a flex row, its BlockMask and doc count stay out of the compiled block.
 
 
 class _FlexAttention(_Attention):
@@ -644,7 +637,6 @@ class _FlexAttention(_Attention):
 
 
 def _flex_blocks(monkeypatch, takes_varlen = True):
-    """A compiled flex decoder block on CPU (eager backend), its graphs counted; masks the flex path got."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     if "flex_attention" not in ALL_ATTENTION_FUNCTIONS:

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat's browser panel: pages come back through the SSRF-guarded fetcher and render in an
-isolated, opaque-origin shell that a page cannot navigate out from under the proxy."""
-
 import asyncio
 import codecs
 import json
@@ -827,8 +824,7 @@ def test_fetches_run_in_their_own_pool(monkeypatch):
 
 def test_a_closed_request_cancels_the_fetch(monkeypatch):
     seen = {}
-    # The route returns 499 before its pool task ends, so wait on the fetch itself; draining with
-    # no-ops left a loaded CI worker reading an empty dict (KeyError).
+    # Wait on the fetch itself: the route returns 499 before its pool task ends.
     finished = threading.Event()
 
     def slow_fetch(url, **kwargs):

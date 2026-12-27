@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Completions-only masking and the gpt-oss GGUF override both fail silently, so each is checked."""
-
 from __future__ import annotations
 
 import sys
@@ -17,7 +15,6 @@ from run_gptoss_t4 import masking_failures  # noqa: E402
 
 
 def test_a_run_that_masked_nothing_is_a_failure():
-    """Loss-based assertions pass when nothing is masked, so only this rule can catch it."""
     broken = masking_failures({"label_tokens": 512, "masked_tokens": 0}, expected = True)
     assert len(broken) == 1 and "NOTHING was masked" in broken[0]
 
@@ -38,19 +35,16 @@ def test_missing_evidence_is_a_failure_not_a_silence():
 
 
 def test_the_rule_is_inert_when_completions_only_was_not_requested():
-    """A leg that did not ask for masking must not go red for not having it."""
     assert masking_failures(None, expected = False) == []
     assert masking_failures({"label_tokens": 512, "masked_tokens": 0}, expected = False) == []
 
 
 def test_the_leg_asks_for_completions_and_for_mxfp4():
-    """Asserted through the registry, since a payload flag nobody passes is coverage that does
-    nothing; the default is on, so the leg must not pass --no-train-on-completions."""
     from kaggle_t4_ci.legs import LEGS
 
     leg = LEGS["gptoss"]
     assert "--no-train-on-completions" not in leg.args
-    # Export is off on this leg for cost; the payload keeps the capability.
+    # Export is off here for cost.
     assert "--export-gguf" not in leg.args
     assert "gguf_export.py" in leg.files, (
         "the payload still imports it lazily behind --export-gguf, so it stays "
@@ -60,7 +54,7 @@ def test_the_leg_asks_for_completions_and_for_mxfp4():
 
 
 def test_the_payload_requests_q8_and_accepts_only_mxfp4():
-    """Only mxfp4 is accepted: asking for it directly is rejected, so the q8_0 override is the one route."""
+    """Requesting mxfp4 directly is rejected, so the q8_0 override is the one route."""
     src = (PAYLOAD / "run_gptoss_t4.py").read_text(encoding = "utf-8")
     assert '"--gguf-quantization", default = "q8_0"' in src
     assert 'accept_quantizations = ("mxfp4",)' in src
@@ -70,13 +64,12 @@ def test_the_payload_requests_q8_and_accepts_only_mxfp4():
 
 
 def test_the_dataset_shape_and_the_text_field_cannot_both_be_set():
-    """For prompt-completion data, a text field TRL cannot find silently trains on everything."""
     src = (PAYLOAD / "run_gptoss_t4.py").read_text(encoding = "utf-8")
     assert '**({} if args.train_on_completions else {"dataset_text_field": "text"})' in src
 
 
 def test_the_gptoss_export_does_not_land_in_the_artifact_volume():
-    """The gpt-oss export needs 27.6GB of transient disk, more than the 21GB artifact volume holds."""
+    """The gpt-oss export needs more transient disk than the artifact volume holds."""
     src = (PAYLOAD / "run_gptoss_t4.py").read_text(encoding = "utf-8")
     assert 'tempfile.mkdtemp(prefix = "gptoss_gguf_")' in src
     assert (
@@ -85,7 +78,6 @@ def test_the_gptoss_export_does_not_land_in_the_artifact_volume():
 
 
 def test_the_off_gpu_walk_names_the_tensors_and_not_only_the_bytes():
-    """placement() must keep parameter names, so an off-GPU byte count can be traced to a tensor."""
     import torch  # noqa: PLC0415
 
     from run_gptoss_t4 import _placement_failures, placement  # noqa: PLC0415
@@ -118,8 +110,6 @@ def test_the_off_gpu_walk_names_the_tensors_and_not_only_the_bytes():
 
 
 def test_a_walk_that_recorded_no_names_still_fails_and_says_so():
-    """The refusal branch. An empty name list must not read as "no problem" --
-    the byte counts already said there is one."""
     from run_gptoss_t4 import _placement_failures  # noqa: PLC0415
 
     failures = _placement_failures(
@@ -134,7 +124,6 @@ def test_a_walk_that_recorded_no_names_still_fails_and_says_so():
 
 
 def _placement_record(**over):
-    """Healthy gpt-oss placement record, measured on unsloth-probe-gptoss-names2-ae1968."""
     record = {
         "parameters_by_device": {"cpu": 579133440, "cuda:0": 10461969984},
         "off_gpu_parameters": [
@@ -154,13 +143,12 @@ def _placement_record(**over):
 
 
 def test_the_deliberate_embedding_offload_is_not_a_failure():
-    """Embedding offload to RAM is a documented optimisation, not a spill, so it is not a failure."""
     from run_gptoss_t4 import _placement_failures  # noqa: PLC0415
     assert _placement_failures(_placement_record()) == []
 
 
 def test_the_excuse_is_the_hook_flag_and_not_the_device():
-    """The exemption keys on the hook flag, not the device: CPU without hooks is a real bug."""
+    """The exemption keys on the hook flag: CPU without hooks is a real bug."""
     from run_gptoss_t4 import _placement_failures  # noqa: PLC0415
 
     embed = dict(_placement_record()["input_embedding"], offload_hooks_installed = False)
@@ -169,7 +157,6 @@ def test_the_excuse_is_the_hook_flag_and_not_the_device():
 
 
 def test_a_second_tensor_off_the_card_is_still_a_failure():
-    """The excuse covers only the embedding; a second tensor off the card is still a failure."""
     from run_gptoss_t4 import _placement_failures  # noqa: PLC0415
 
     record = _placement_record(
@@ -188,7 +175,6 @@ def test_a_second_tensor_off_the_card_is_still_a_failure():
 
 
 def test_the_hook_flag_is_READ_off_the_module_rather_than_assumed():
-    """The hook flag must be read from the module: hardcoding it True passed every rule on mutation."""
     import torch  # noqa: PLC0415
 
     from run_gptoss_t4 import placement  # noqa: PLC0415
@@ -219,14 +205,12 @@ def test_the_hook_flag_is_READ_off_the_module_rather_than_assumed():
 
 
 def test_the_text_leg_exports_once_per_leg_and_not_once_per_cycle():
-    """Exports once per leg: a repeat cycle re-runs llama.cpp and asks no new question."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert 'if getattr(args, "export_gguf", False) and run_index > 0:' in src
     assert '"skipped": "exported on cycle 0' in src
 
 
 def test_skipping_every_cycle_is_still_a_failure():
-    """A requested GGUF export with no file must fail; the excuse never fires on cycle 0."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert "every cycle skipped the GGUF export" in src
     assert (

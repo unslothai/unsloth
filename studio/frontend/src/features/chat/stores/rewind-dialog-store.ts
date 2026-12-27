@@ -3,10 +3,6 @@
 
 import { create } from "zustand";
 
-/**
- * The open Rewind dialog, if any: threadKey is the assistant-ui thread id, so only the asking
- * Thread opens it. A null messageId opens the /rewind picker; a message id goes to the choices.
- */
 export interface RewindDialogRequest {
   threadKey: string;
   messageId: string | null;

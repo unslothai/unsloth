@@ -9,13 +9,13 @@ import { onMockedClock } from "./helpers/mock-timer-drain.ts";
 
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
+const { agentChat, answerQuestion } = await import("../src/features/browser/agent/agent-store.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
 
 const globals = globalThis as Record<string, unknown>;
 
 type Posted = { result: { ok: boolean; url?: string; text?: string; error?: string } };
 
-/** Runs one navigate with the page answering `status` through `onStatus`; returns the posted result. */
 async function navigate(id: string, url: string, onStatus: (tabId: string, call: number) => number) {
   const posted: Posted[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {
@@ -23,6 +23,9 @@ async function navigate(id: string, url: string, onStatus: (tabId: string, call:
     return new Response(null, { status: 200 });
   };
   let calls = 0;
+  const stopLoading = useBrowserStore.subscribe((state) => {
+    for (const tab of state.tabs) if (tab.loading && calls === 0) useBrowserStore.getState().updateTab(tab.id, { loading: false });
+  });
   globals.__frameAgent = async (tabId: string, op: Record<string, unknown>) => {
     if (op.op === "status") return { installed: true, result: { ok: true, requests: onStatus(tabId, ++calls), quietMs: 1000 } };
     return { installed: true, result: { ok: true, text: "Qwen models", links: [] } };
@@ -31,12 +34,13 @@ async function navigate(id: string, url: string, onStatus: (tabId: string, call:
     { id, sessionId: "s", op: "navigate", url, direction: "down", policy: { allowedDomains: [], blockedDomains: [] } },
     { runKey: "r", userText: `open ${url}` },
   );
+  stopLoading();
   assert.equal(posted.length, 1);
   return { result: posted[0].result, calls };
 }
 
 test("a router that rewrites the address while a new page fills in is read at its new address", async () => {
-  // The list's request is still open; the router moves the address on, then the list arrives.
+  // The list's request is open; the router moves the address, then the list arrives.
   const { result, calls } = await navigate("a1", "https://example.com/models", (tabId, call) => {
     if (call === 2) useBrowserStore.getState().updateTab(tabId, { displayUrl: "https://example.com/models?search=qwen" });
     return call < 3 ? 1 : 0;
@@ -59,7 +63,6 @@ test("a page that navigates away while it fills in is not read as the new page",
   assert.equal(result.text, undefined);
 });
 
-/** Runs one navigate whose page read calls `onRead`; returns the posted result and the read count. */
 async function navigateReading(id: string, url: string, onRead: (tabId: string, read: number) => void) {
   const posted: Posted[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {
@@ -134,10 +137,18 @@ test("Stop pressed while a field takes focus types nothing", async () => {
   const policy = { allowedDomains: [], blockedDomains: [] };
   const run = { runKey: "r", userText: "open example.com and send hi" };
   await runBrowserAction({ id: "a6", sessionId: "s", op: "navigate", url: "https://example.com/chat", direction: "down", policy }, run);
-  await runBrowserAction(
+  const typing = runBrowserAction(
     { id: "a7", sessionId: "s", op: "type", ref: "r5", text: "hi", submit: true, direction: "down", policy },
     { ...run, signal: stop.signal },
   );
+  let question = agentChat("new").question;
+  for (let i = 0; !question && i < 200; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    question = agentChat("new").question;
+  }
+  assert.equal(question?.ask, "submit");
+  answerQuestion(question?.id ?? "", true);
+  await typing;
   assert.ok(ops.includes("focus"));
   assert.ok(!ops.includes("type"), ops.join(", "));
   assert.equal(posted.at(-1)?.result.ok, false);

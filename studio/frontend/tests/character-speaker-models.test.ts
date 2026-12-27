@@ -18,6 +18,7 @@ const externalProviders = await import("../src/features/chat/external-providers.
 const audioUtils = await import("../src/lib/audio-utils.ts");
 const modelIdentity = await import("../src/features/hub/lib/model-identity.ts");
 const { buildExternalModelId } = externalProviders;
+const { providerSupportsBuiltinWebFetch } = await import("../src/features/chat/provider-capabilities.ts");
 
 type Status = Record<string, unknown>;
 const toastCalls: { kind: string; title: string }[] = [];
@@ -205,6 +206,15 @@ test("a speaker model that cannot be loaded falls back to the chat's model with 
   assert.equal(run.runtime, runtime);
   assert.equal(run.chatModel, undefined);
   assert.deepEqual(run.meta, { model: "Qwen3-0.6B-GGUF (Q4_K_M)", modelFallback: true });
+  const { failed } = speakerModel.useFailedSpeakerModels.getState();
+  assert.deepEqual([...failed], [`${GEMMA}:Q8_0`]);
+  onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  await speakerModelRun(turn, runtime, signal);
+  assert.equal(speakerModel.useFailedSpeakerModels.getState().failed.size, 0);
+  serveStatus({}, { ...primaryStatus, serving: [QWEN], serving_checkpoints: [QWEN], serving_quants: ["Q4_K_M"] });
+  onLoad = () => {
+    throw new Error("not on disk");
+  };
   assert.equal(toastCalls.length, before + 1);
   await speakerModelRun(turn, runtime, signal);
   assert.equal(toastCalls.length, before + 1);
@@ -332,6 +342,39 @@ test("a speaker's own model keeps what its status says about hearing and replayi
   assert.equal(row?.chatAudio, true);
 });
 
+test("a 1:1 chat's composer names the model that answers, not the chat's pick", () => {
+  const cloudA = buildExternalModelId("conn-1", "mistral-large");
+  const cloudB = buildExternalModelId("conn-2", "gpt");
+  const { ownAnsweringModel } = loadWithStubs<typeof import("../src/features/characters/answering-model.ts")>(
+    new URL("../src/features/characters/answering-model.ts", import.meta.url),
+    {
+      "@/features/chat/utils/chat-title": {
+        resolveExternalRouting: (id: string) => ({ kind: id === cloudA ? "external" : "unavailable" }),
+      },
+      "./prompt/round": {},
+      "./speaker-model": speakerModel,
+      "./store": {},
+    },
+  );
+  const chatOn = (checkpoint: string, loadedModels = loaded) => ({ params: { checkpoint }, activeGgufVariant: "Q4_K_M", loadedModels });
+  const answers = (model: { id: string; variant?: string } | null, chatCheckpoint: string, preferredModel?: string) =>
+    ownAnsweringModel({ model, assistant: { emoji: "", starters: [], preferredModel } }, chatOn(chatCheckpoint));
+
+  for (const chat of [QWEN, cloudB, ""]) assert.deepEqual(answers({ id: cloudA }, chat), { id: cloudA });
+  assert.equal(answers({ id: cloudA }, cloudA), null);
+  assert.equal(answers({ id: cloudB }, QWEN), null);
+  assert.equal(answers(null, cloudB), null);
+  for (const variant of ["Q8_0", "Q4_K_M"]) {
+    assert.deepEqual(answers({ id: GEMMA, variant }, cloudB), { id: GEMMA, variant });
+  }
+  assert.equal(answers(null, cloudB, "org/not-loaded"), null);
+
+  const unloadable = { model: { id: GEMMA, variant: "Q8_0" }, assistant: null };
+  const failed = new Set([`${GEMMA}:Q8_0`]);
+  assert.equal(ownAnsweringModel(unloadable, chatOn(QWEN, []), failed), null);
+  assert.deepEqual(ownAnsweringModel(unloadable, chatOn(QWEN), failed), unloadable.model);
+});
+
 test("a chat whose character has its own model leaves the attachment check to the send", async () => {
   const cast = {
     own: { id: "own", model: { id: "org/hears" }, assistant: null },
@@ -382,4 +425,80 @@ test("a chat whose character has its own model leaves the attachment check to th
     await assert.rejects(attach(thread), /Qwen cannot accept audio/, String(thread));
   }
   assert.equal(errors.length, 4);
+});
+
+test("a new assistant chat says whether the answering model needs Search to open links", async () => {
+  const providers = ["anthropic", "claude_agent", "ollama", "openrouter", "custom"].map((providerType) => ({ id: providerType, providerType }));
+  const [claude, ...others] = providers.map(({ id }) => buildExternalModelId(id, "m"));
+  const gone = buildExternalModelId("gone", "m");
+  const cast: Record<string, object> = {
+    plain: { model: null, assistant: {} },
+    ownClaude: { model: { id: claude }, assistant: {} },
+    ownOllama: { model: { id: others[1] }, assistant: {} },
+    ownGone: { model: { id: gone }, assistant: {} },
+    ownLocal: { model: { id: GEMMA }, assistant: {} },
+    hint: { model: null, assistant: { preferredModel: GEMMA } },
+  };
+  const characters = Object.fromEntries(
+    Object.entries(cast).map(([id, c]) => [id, { id, name: id, firstMes: "", alternateGreetings: [], chatCount: 0, ...c }]),
+  );
+  const store = { characters, personas: [], personasStatus: "ready", upsert() {}, setScene() {} };
+  const useCharactersStore = { getState: () => store };
+  const answeringModel = loadWithStubs<object>(new URL("../src/features/characters/answering-model.ts", import.meta.url), {
+    "@/features/chat/utils/chat-title": { resolveExternalRouting: (id: string) => ({ kind: id === gone ? "off" : "external" }) },
+    "./prompt/round": {},
+    "./speaker-model": speakerModel,
+    "./store": { useCharactersStore },
+  });
+  let checkpoint = "";
+  let modelId = "";
+  const sent: boolean[] = [];
+  const known: Record<string, unknown> = {
+    "@/features/chat/external-providers": externalProviders,
+    "@/features/chat/stores/chat-runtime-store": {
+      useChatRuntimeStore: { getState: () => ({ params: { checkpoint }, activeGgufVariant: null, loadedModels: [], newChatModel: { modelId, ggufVariant: null } }) },
+    },
+    "@/features/chat/provider-capabilities": { providerSupportsBuiltinWebFetch },
+    "@/features/chat/stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({ providers }) } },
+    "./answering-model": answeringModel,
+    "./api": {
+      createCharacterChat: async (input: { searchOpensLinks: boolean }) => (sent.push(input.searchOpensLinks), {}),
+    },
+    "./persona": { resolvePersona: () => ({ id: null, name: "" }) },
+    "./store": { useCharactersStore },
+  };
+  const { startCharacterChat } = loadWithStubs<typeof import("../src/features/characters/actions.ts")>(
+    new URL("../src/features/characters/actions.ts", import.meta.url),
+    new Proxy(known, { has: () => true, get: (_t, name: string) => known[name] ?? new Proxy({}, { get: () => () => ({}) }) }),
+  );
+  const needsSearch = async (newChatModel: string, openChatModel: string) => {
+    modelId = newChatModel;
+    checkpoint = openChatModel;
+    sent.length = 0;
+    for (const id of Object.keys(cast)) await startCharacterChat([id]);
+    return Object.fromEntries(Object.keys(cast).map((id, i) => [id, sent[i]]));
+  };
+  // The open chat can be a saved one on another model; "" while the default model is still loading.
+  for (const open of ["", QWEN, claude, ...others]) {
+    for (const selected of ["", QWEN, ...others]) {
+      assert.deepEqual(await needsSearch(selected, open), { plain: true, ownClaude: false, ownOllama: true, ownGone: true, ownLocal: true, hint: true });
+    }
+    assert.deepEqual(await needsSearch(claude, open), { plain: false, ownClaude: false, ownOllama: true, ownGone: false, ownLocal: true, hint: false });
+  }
+});
+
+test("a speaker's own model thinks as the chat chose, not as the chat's model allows", async () => {
+  const signal = new AbortController().signal;
+  const kimi = buildExternalModelId("kimi", "kimi-k2.6");
+  const ollama = buildExternalModelId("ollama", "m");
+  const chat = { ...(chatRuntime() as object), params: { checkpoint: kimi }, toolsEnabled: true, reasoningEnabled: false } as never;
+  serveStatus({ [GEMMA]: { ...gemmaStatus, supports_reasoning: true } }, primaryStatus);
+  for (const id of [GEMMA, ollama]) {
+    const { runtime } = await speakerModelRun(turnOf({ mira: { id } }, "mira"), chat, signal, true);
+    assert.deepEqual([runtime.params.checkpoint, runtime.toolsEnabled, runtime.reasoningEnabled], [id, true, true]);
+    assert.equal((await speakerModelRun(turnOf({ mira: { id } }, "mira"), chat, signal, false)).runtime.reasoningEnabled, false);
+  }
+  for (const own of [null, { id: kimi }]) {
+    assert.equal((await speakerModelRun(turnOf({ mira: own }, "mira"), chat, signal, true)).runtime.reasoningEnabled, false);
+  }
 });

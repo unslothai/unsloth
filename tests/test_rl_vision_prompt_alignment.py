@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vision GRPO / RLOO: token_type_ids (Gemma 3) and mm_token_type_ids (Qwen-VL in RLOO) must sit on the image tokens of
-every left padded prompt. TRL reads them from a second processor call, which padded right and doubled the BOS."""
-
 from __future__ import annotations
 
 import ast
@@ -47,7 +44,6 @@ class _Processor:
 
 
 def _call(source, target):
-    """Code of the first `target = self.processing_class(...)`, or None."""
     for node in ast.walk(ast.parse(textwrap.dedent(source))):
         if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target:
             code = ast.unparse(node.value)
@@ -57,7 +53,7 @@ def _call(source, target):
 
 
 def _second_call(source):
-    """The image branch's own call; below TRL 0.24 `prompt_inputs` is the prompt itself."""
+    """Below TRL 0.24 `prompt_inputs` is the prompt itself, not a second call."""
     code = _call(source, "prompt_inputs")
     return None if code and "add_special_tokens=False" in code else code
 
@@ -101,7 +97,7 @@ def test_token_types_follow_the_left_padded_prompts(name, bos_in_template):
         code, generate = _second_call(source), _call(source, "generate_inputs")
     if code is None:
         pytest.skip(reason = "TRL below 0.24 has no second processor call and already pads left")
-    # apply_chat_template tokenizes with a BOS unless the template already wrote one: one BOS in prompt_ids either way.
+    # One BOS in prompt_ids either way: apply_chat_template adds it unless the template did.
     bos = f"{BOS} " if bos_in_template else ""
     prompts = [f"{bos}5 {IMAGE} {IMAGE} 6", f"{bos}5 {IMAGE} {IMAGE} 6 7 7 7"]
     prompt_ids = torch.tensor(

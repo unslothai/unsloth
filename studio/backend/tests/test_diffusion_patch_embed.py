@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-VL patch embed as a matmul: the torch / cuDNN gate, exactness against Conv3d, install rules (CPU)."""
-
 from __future__ import annotations
 
 import ast
@@ -78,7 +76,7 @@ def test_gate_matches_torch_29_use_cudnn_window(version, cudnn, expected):
             91501,
             91002,
             True,
-        ),  # 2.9.0 reads the compile-time 9.10.2 whatever is loaded
+        ),  # 2.9.0 reads the compile-time cuDNN version
         ("2.9.0+cu128", 92801, 90800, True),
         ("2.9.0+cu128", 91002, 90700, False),
         ("2.9.1+cu128", 91501, 91002, False),  # 2.9.1 reads the runtime cuDNN
@@ -231,7 +229,7 @@ def test_cuda_builds_keep_their_gate(monkeypatch):
     _fake_build(monkeypatch, hip = None)
     monkeypatch.setattr(torch.backends.cudnn, "version", lambda: 91002)
     pipe = _Pipe(text_encoder = _Component(_embed(dtype = torch.bfloat16)))
-    assert pe.install_patch_embed_linear(pipe, _Target("cuda")) == 0  # torch 2.11: cuDNN used
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda")) == 0  # torch 2.11 uses cuDNN
     monkeypatch.setattr(torch, "__version__", "2.9.1+cu128")
     assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm_only = True) == 0
     assert pe.install_patch_embed_linear(pipe, _Target("cuda")) == 1
@@ -265,7 +263,7 @@ def test_rocm_matmul_matches_the_conv_in_every_dtype(monkeypatch, dtype):
         assert (got - stock).abs().max().item() < 1e-5
         assert (got.double() - oracle).abs().max().item() < 1e-5
     else:
-        # half / bf16 output: within one output rounding of the fp64 oracle, like the conv
+        # Half/bf16 output is within one output rounding of the fp64 oracle.
         tol = (2.0**-7 if dtype == torch.bfloat16 else 2.0**-10) * oracle.abs().max().item()
         assert (got.double() - oracle).abs().max().item() <= tol
         assert (stock.double() - oracle).abs().max().item() <= tol
@@ -281,7 +279,6 @@ def test_rocm_matmul_under_the_h3_float32_tower(monkeypatch):
         stock = torch.nn.Conv3d.forward(conv, x)
     assert calls == [1] and got.dtype == stock.dtype == torch.float32
     assert (got - stock).abs().max().item() < 1e-5
-    # a tensor that is not one patch per row keeps the stock conv
     conv(torch.randn(1, 3, 4, 32, 32).bfloat16())
     assert calls == [1]
 
@@ -303,7 +300,7 @@ def _engaged(monkeypatch, module, x):
 
 
 def test_rocm_install_reaches_a_leaf_offloaded_projection(monkeypatch):
-    # Diffusers group offload assigns ``forward`` on the instance; the matmul must still run under its hook.
+    # Diffusers group offload assigns `forward` on the instance; the matmul must run under its hook.
     pytest.importorskip("diffusers")
     from diffusers.hooks.group_offloading import apply_group_offloading
 
@@ -345,7 +342,7 @@ def test_install_skips_a_replaced_forward_that_is_not_the_conv(monkeypatch):
 
 
 def test_h3_modular_video_load_installs_it_before_placement():
-    # MiniMax-H3 returns from _load_h3_modular_pipeline, never reaching the conventional loader's call.
+    # MiniMax-H3 returns from _load_h3_modular_pipeline before the conventional loader's call.
     import inspect
 
     from core.inference.video import VideoBackend
@@ -410,7 +407,6 @@ def test_matmul_compiles_without_graph_breaks(monkeypatch, dynamic):
 
 
 def test_h3_image_place_text_encoder_installs_patch_embed_linear_on_rocm(monkeypatch):
-    """H3-Image places its Qwen3-VL encoder outside the pipe load, so _place_text_encoder installs it (ROCm only)."""
     import types
     from core.inference import diffusion_minimax_h3_image as h3i
 

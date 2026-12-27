@@ -15,7 +15,7 @@ const {
   setProviderModelCapabilities,
 } = await import("../src/features/chat/external-providers.ts");
 
-// The localStorage capability map outlives the backend, so the sync must prune unlisted providers.
+// The localStorage capability map outlives the backend, so sync must prune unlisted providers.
 
 test("a provider the registry stopped listing loses its capability", () => {
   setProviderModelCapabilities("llama_cpp", {
@@ -37,7 +37,6 @@ test("an empty registry clears everything rather than freezing it", () => {
     [PROVIDER_CAPABILITY_WILDCARD]: { studio_tools: true },
   });
 
-  // Clearing is the safe direction: an unknown capability reads as not capable.
   pruneProviderModelCapabilities([]);
 
   assert.equal(providerModelSupportsStudioTools("vllm", "m"), null);

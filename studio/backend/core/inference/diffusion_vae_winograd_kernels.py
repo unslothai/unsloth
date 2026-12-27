@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton transforms of the spatial Winograd F(4x4, 3x3) conv3d (diffusion_vae_winograd.py). Imported lazily.
-
-B^T = [[4, 0, -5, 0, 1, 0], [0, -4, -4, 1, 1, 0], [0, 4, -4, -1, 1, 0], [0, -2, -1, 2, 1, 0], [0, 2, -1, -2, 1, 0],
-[0, 4, 0, -5, 0, 1]]; G = [[1/4, 0, 0], [-1/6, -1/6, -1/6], [-1/6, 1/6, -1/6], [1/24, 1/12, 1/6], [1/24, -1/12, 1/6],
-[0, 0, 1]]; A^T = [[1, 1, 1, 1, 1, 0], [0, 1, -1, 2, -2, 0], [0, 1, 1, 4, 4, 0], [0, 1, -1, 8, -8, 1]]. Transform math is
-fp32; the GEMM operands are fp16 (no fp8). Every size is a runtime argument: one binary per dtype and block shape.
-"""
+"""Spatial Winograd F(4x4, 3x3) conv3d transforms: math in fp32, GEMM operands in fp16."""
 
 import triton
 import triton.language as tl
@@ -50,11 +44,7 @@ def _g6(a, b, c):
 def _wino_weight(
     w_ptr, s_ptr, v_ptr, K, C, swk, swc, swt, swi, swj, vs, BK: tl.constexpr, BC: tl.constexpr
 ):
-    """V[m, k, tap * C + c] = fp16((G g G^T)[m] * s[m, k]) for g = w[k, c, tap] (any weight strides: Studio keeps
-    some VAE weights channels-last).
-
-    Few out channels and many in channels per program: the 27 strided loads of one (k, c) run share cache lines, and
-    the stores run along c."""
+    """V[m, k, tap * C + c] = fp16((G g G^T)[m] * s[m, k]) for g = w[k, c, tap], any weight strides."""
     k = tl.program_id(0) * BK + tl.arange(0, BK)
     c = tl.program_id(1) * BC + tl.arange(0, BC)
     km = k < K

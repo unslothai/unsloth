@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each call's unique approval_id stops a stale or concurrent confirmation resolving the wrong call."""
-
 import threading
 import time
 
@@ -23,7 +21,6 @@ from state.tool_approvals import (
 
 @pytest.fixture(autouse = True)
 def _clear_pending():
-    """Each test starts and ends with an empty ``_pending`` map."""
     with tool_approvals._lock:
         tool_approvals._pending.clear()
     yield
@@ -32,8 +29,6 @@ def _clear_pending():
 
 
 class _Waiter:
-    """Run ``request_tool_decision`` in a thread and capture its result."""
-
     def __init__(
         self,
         session_id,
@@ -119,12 +114,10 @@ def test_approval_ids_are_unique():
 
 
 def test_resolve_before_wait_is_not_lost():
-    """Slots are registered before tool_start, so a decision that beats the wait is kept, not lost."""
     aid = new_approval_id()
     slot = begin_tool_decision("sess", aid)
     assert resolve_tool_decision(aid, "allow", session_id = "sess") is True
     assert wait_tool_decision(slot, aid) == "allow"
-    # A stubbed waiter gives no reason, matching the pre-reason behaviour.
     assert tool_approvals.decision_reason({"event": None}) is None
     assert tool_approvals.decision_reason(None) is None
     assert not _has_pending(aid)
@@ -142,7 +135,6 @@ def test_resolve_empty_approval_returns_false():
 def test_resolve_wrong_session_scope_returns_false():
     aid = new_approval_id()
     w = _Waiter("sess-a", aid).start()
-    # Correct approval_id but the wrong session must not resolve it.
     assert resolve_tool_decision(aid, "allow", session_id = "sess-b") is False
     assert _has_pending(aid)
     assert resolve_tool_decision(aid, "allow", session_id = "sess-a") is True
@@ -159,11 +151,9 @@ def test_duplicate_resolve_after_completion_returns_false():
 
 
 def test_first_decision_is_immutable():
-    """A duplicate confirmation must not overwrite the first, so an Allow can never become a Deny."""
     aid = new_approval_id()
     slot = begin_tool_decision("sess", aid)
     assert resolve_tool_decision(aid, "allow", session_id = "sess") is True
-    # Second decision, same id, before any waiter consumes/cleans the slot.
     assert resolve_tool_decision(aid, "deny", session_id = "sess") is False
     assert slot["decision"] == "allow"
     assert wait_tool_decision(slot, aid) == "allow"
@@ -189,7 +179,6 @@ def test_timeout_returns_deny():
 
 
 def test_two_pending_calls_same_session_are_independent():
-    """Key on approval_id, not session, so concurrent calls in one session stay distinct."""
     a1, a2 = new_approval_id(), new_approval_id()
     w1 = _Waiter("sess", a1).start()
     w2 = _Waiter("sess", a2).start()
@@ -223,7 +212,6 @@ def test_rejected_message_is_user_facing_text():
 
 
 def test_durable_approval_parks_past_timeout():
-    """A durable gate waits past its timeout for the session to return, not deny."""
     cancel = threading.Event()
     cancel.durable = True
     aid = new_approval_id()
@@ -235,7 +223,6 @@ def test_durable_approval_parks_past_timeout():
 
 
 def test_durable_cancel_still_denies():
-    """An explicit Stop (cancel_event set) denies even when the run is durable."""
     cancel = threading.Event()
     cancel.durable = True
     aid = new_approval_id()
@@ -246,7 +233,6 @@ def test_durable_cancel_still_denies():
 
 
 def test_an_unanswered_park_is_released_by_the_settles_cancel_not_a_ceiling():
-    """Only the settle-cancel can release this park, since the default park timeout has not elapsed."""
     cancel = threading.Event()
     cancel.durable = True
     aid = new_approval_id()
@@ -259,7 +245,6 @@ def test_an_unanswered_park_is_released_by_the_settles_cancel_not_a_ceiling():
 
 
 def test_durable_park_denies_at_park_timeout(monkeypatch):
-    """An unattended durable park times out to TOOL_REJECTED_MESSAGE, so the agent adapts and carries on."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     cancel = threading.Event()
     cancel.durable = True
@@ -299,9 +284,7 @@ def test_an_unset_park_ceiling_is_the_documented_default(monkeypatch):
 
 
 def test_a_zero_ceiling_denies_at_the_first_poll_not_before_it(monkeypatch):
-    """The loop waits before it checks, so 0 is "autonomous", not "instant": a decision landing
-    inside the first 500ms still wins. The comment on _PARK_TIMEOUT_DEFAULT_S says so; this pins it,
-    because a reader who takes "denies immediately" literally would call the opposite a bug."""
+    """With a 0 ceiling, a decision landing before the first 500ms poll still wins."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.0)
     cancel = threading.Event()
     cancel.durable = True
@@ -313,8 +296,6 @@ def test_a_zero_ceiling_denies_at_the_first_poll_not_before_it(monkeypatch):
 
 
 def test_a_returning_session_past_the_ceiling_cannot_resolve_its_own_approval(monkeypatch):
-    """What the user actually experiences at the ceiling: the call is already refused, and the
-    Approve they press on return has nothing left to resolve (the route turns this into a 404)."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     cancel = threading.Event()
     cancel.durable = True
@@ -325,13 +306,12 @@ def test_a_returning_session_past_the_ceiling_cannot_resolve_its_own_approval(mo
 
 
 def test_a_pending_approval_reports_pending_and_a_decided_one_does_not():
-    """Cards look alike when reopened, so the pending check on the approval id is the durable signal."""
     approval_id = tool_approvals.new_approval_id()
     slot = tool_approvals.begin_tool_decision("sess-a", approval_id)
     assert tool_approvals.tool_decision_is_pending(approval_id, "sess-a") is True
 
     assert tool_approvals.resolve_tool_decision(approval_id, "allow", session_id = "sess-a") is True
-    # Decided but not yet collected by the waiter: the window that would otherwise read as parked.
+    # Decided but not yet collected by the waiter must not read as pending.
     assert tool_approvals.tool_decision_is_pending(approval_id, "sess-a") is False
 
     assert tool_approvals.wait_tool_decision(slot, approval_id, timeout = 30) == "allow"
@@ -343,7 +323,7 @@ def test_the_pending_check_is_session_scoped_and_unguessable():
     tool_approvals.begin_tool_decision("sess-a", approval_id)
     assert tool_approvals.tool_decision_is_pending(approval_id, "sess-b") is False
     assert tool_approvals.tool_decision_is_pending(approval_id, "sess-a") is True
-    # No id, no answer: this must never be a way to ask "is anything pending".
+    # An empty or unknown id must never reveal whether anything is pending.
     assert tool_approvals.tool_decision_is_pending("", "sess-a") is False
     assert tool_approvals.tool_decision_is_pending(None, "sess-a") is False
     assert tool_approvals.tool_decision_is_pending("not-a-real-id", "sess-a") is False
@@ -360,7 +340,6 @@ def _clear_subscribers():
 
 
 def test_an_attended_park_does_not_expire_at_the_park_ceiling(monkeypatch):
-    """The park ceiling must not auto-deny an Approve/Deny card the user is still reading."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     cancel = threading.Event()
     cancel.durable = True
@@ -368,7 +347,7 @@ def test_an_attended_park_does_not_expire_at_the_park_ceiling(monkeypatch):
     aid = new_approval_id()
     w = _Waiter("sess", aid, cancel_event = cancel).start()
 
-    # A follower heartbeat, exactly as the SSE loop in routes/chat_generation_runs.py stamps it.
+    # Stamp a follower heartbeat as routes/chat_generation_runs.py does.
     for _ in range(6):
         run_subscribers.mark_subscriber_seen("run-attended", "tab-1")
         time.sleep(0.1)
@@ -379,7 +358,6 @@ def test_an_attended_park_does_not_expire_at_the_park_ceiling(monkeypatch):
 
 
 def test_a_park_expires_once_its_followers_go(monkeypatch):
-    """The ceiling still releases an abandoned approval: presence is what re-arms it, and it ages out."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     monkeypatch.setattr(run_subscribers, "_ATTENDED_FOR_S", 0.1)
     cancel = threading.Event()
@@ -393,7 +371,6 @@ def test_a_park_expires_once_its_followers_go(monkeypatch):
 
 
 def test_an_unattended_park_is_unchanged_without_a_run_id(monkeypatch):
-    """No run id means the plain park: producers that never registered one are unchanged."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     cancel = threading.Event()
     cancel.durable = True
@@ -403,7 +380,6 @@ def test_an_unattended_park_is_unchanged_without_a_run_id(monkeypatch):
 
 
 def test_attendance_cannot_hold_an_approval_past_the_absolute_ceiling(monkeypatch):
-    """Presence re-arms the park ceiling, never the hour a browser-owned run has always had."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 10.0)
     monkeypatch.setattr(tool_approvals, "_DECISION_TIMEOUT", 0.2)
     cancel = threading.Event()
@@ -431,8 +407,6 @@ def test_attendance_cannot_hold_an_approval_past_the_absolute_ceiling(monkeypatc
 
 
 def test_the_reason_separates_an_expiry_from_a_deny_from_a_cancel(monkeypatch):
-    """The three outcomes used to arrive as one bare "deny", so the loops had no way to tell a
-    returning user that nobody answered rather than that they refused."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
 
     cancel = threading.Event()
@@ -466,7 +440,7 @@ def test_the_expiry_message_does_not_claim_the_user_decided():
 
 
 def test_the_waiter_keeps_its_name_signature_and_bare_verdict(monkeypatch):
-    """The reason rides on the slot so fakes that return a bare verdict string keep working."""
+    """The reason rides on the slot so fakes returning a bare verdict string keep working."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     aid = new_approval_id()
     slot = begin_tool_decision("sess", aid)
@@ -517,7 +491,6 @@ def test_one_tab_closing_leaves_another_tabs_attendance_intact():
 
 
 def test_an_attended_park_survives_a_second_tab_closing(monkeypatch):
-    """A follower may take up to 15s to re-stamp, so a short park ceiling would expire an attended park."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     cancel = threading.Event()
     cancel.durable = True
@@ -572,7 +545,6 @@ def test_an_attended_park_renews_the_runs_lease(monkeypatch):
 
 
 def test_an_unattended_park_does_not_renew_the_lease(monkeypatch):
-    """The sweeper is the backstop for an abandoned run: holding its lease open would remove it."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     monkeypatch.setattr(tool_approvals, "_LEASE_RENEW_EVERY_S", 0.0)
     renewals = []
@@ -588,7 +560,6 @@ def test_an_unattended_park_does_not_renew_the_lease(monkeypatch):
 
 
 def test_lease_renewal_is_throttled_not_once_per_poll(monkeypatch):
-    """The poll is twice a second and this is a database write, so it is rate limited."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 5.0)
     monkeypatch.setattr(tool_approvals, "_LEASE_RENEW_EVERY_S", 30.0)
     renewals = []
@@ -609,7 +580,6 @@ def test_lease_renewal_is_throttled_not_once_per_poll(monkeypatch):
 
 
 def test_a_waiter_with_no_renew_hook_still_works(monkeypatch):
-    """Backwards compatible: a cancel_event from any other producer carries no renew_lease."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     cancel = threading.Event()
     cancel.durable = True
@@ -644,7 +614,6 @@ def test_a_departure_only_clears_its_own_accounts_stamp():
 
 
 def test_another_accounts_follower_cannot_hold_this_park_open(monkeypatch):
-    """Another account's follower on its own run must not hold this park or renew its lease."""
     monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.2)
     monkeypatch.setattr(tool_approvals, "_LEASE_RENEW_EVERY_S", 0.0)
     renewals = []

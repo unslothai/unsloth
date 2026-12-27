@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for setup.sh's AMD torch fast-path escape."""
-
 import importlib.util
 import subprocess
 import sys
@@ -49,14 +47,12 @@ def _host(
     probe_source = "kfd",
     installed_family = None,
 ):
-    """A ROCm host with a CPU wheel by default; each argument moves one thing."""
     for name in _ROUTING_ENV:
         monkeypatch.delenv(name, raising = False)
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(stack, "IS_LINUX", linux)
-    # Pinned like IS_LINUX: on a Windows or macOS runner the module reads sys.platform as
-    # win32/darwin and _ensure_rocm_torch takes that branch, so the stubbed host installs nothing.
+    # Pinned, or Windows and macOS runners take their own branch and install nothing.
     monkeypatch.setattr(stack, "IS_WINDOWS", False)
     monkeypatch.setattr(stack, "IS_MACOS", False)
     monkeypatch.setattr(stack, "NO_TORCH", no_torch)
@@ -66,7 +62,7 @@ def _host(
     monkeypatch.setattr(stack, "_has_rocm_gpu", lambda: rocm_gpu and not nvidia)
 
     def _detect(dedup = True, **_kw):
-        # Callers read the probe source global, so reset it to avoid test-order dependence.
+        # Reset the probe source global to avoid test-order dependence.
         stack._LAST_AMD_GFX_PROBE = probe_source if gfx else None
         return list(dict.fromkeys(gfx)) if dedup else list(gfx)
 
@@ -101,7 +97,6 @@ def test_a_non_rocm_wheel_on_a_rocm_host_forces_the_pass(monkeypatch, version):
 
 
 def test_an_explicit_rocm_pin_answers_without_a_hardware_probe(monkeypatch):
-    """The pin commits to ROCm wheels headless, as _ensure_rocm_torch already does."""
     _host(
         monkeypatch,
         torch = ("2.9.0+cpu", ""),
@@ -127,14 +122,13 @@ def test_a_real_device_selection_is_not_a_hidden_host(monkeypatch):
     ],
 )
 def test_a_rocm_wheel_keeps_the_fast_path(monkeypatch, torch):
-    # gfx1100: an arch every generic ROCm wheel carries.
+    # gfx1100 is carried by every generic ROCm wheel.
     _host(monkeypatch, torch = torch, gfx = ("gfx1100",))
     assert _needs_pass() is False
 
 
 @pytest.mark.parametrize("rocm_ver", [(6, 0), (6, 1), (6, 2), (6, 3)])
 def test_automatic_generic_torch_uses_the_bnb_compatibility_floor(monkeypatch, rocm_ver):
-    """Fresh automatic generic installs floor old host ROCm tags to rocm6.4."""
     _host(monkeypatch, torch = ("2.6.0+cpu", ""), gfx = ("gfx1100",), rocm_ver = rocm_ver)
     installs = _repair_installs(monkeypatch)
     assert installs == ["https://download.pytorch.org/whl/rocm6.4"]
@@ -252,9 +246,7 @@ def test_gfx906_legacy_torch_routing_is_not_floored_to_generic_bnb_rocm6_4(monke
 
 @pytest.mark.parametrize("gfx", ["gfx1150", "gfx1151"])
 def test_a_strix_host_on_a_wheel_without_its_kernels_forces_the_pass(monkeypatch, gfx):
-    """rocm6.4 does not carry gfx1150/gfx1151 (AMD dates support to 7.1), and
-    _ensure_rocm_torch already reroutes such a host on a fresh install. Keeping the fast path
-    is the preflight declining a repair the repair itself performs."""
+    """rocm6.4 lacks gfx1150/gfx1151 kernels; AMD dates support to 7.1."""
     _host(monkeypatch, torch = ("2.9.0+rocm6.4", "6.4"), gfx = (gfx,))
     assert _needs_pass() is True
     _host(monkeypatch, torch = ("2.11.0+rocm7.2", "7.2"), gfx = (gfx,), rocm_ver = (7, 2))
@@ -284,10 +276,7 @@ def test_an_unreadable_torch_keeps_the_fast_path(monkeypatch, kwargs):
 
 
 def test_a_mixed_arch_host_keeps_the_fast_path_only_while_it_is_ambiguous(monkeypatch):
-    """Being mixed is not being unreadable. Unpinned, probe and mask order can disagree with
-    nothing to resolve it, so the fast path stands. Pinned, _runtime_gfx_target composes both
-    layers and names a card whose generic wheel can still lack kernels for it."""
-    # Ambiguous: amd-smi enumerates in discovery order and a mask indexes HIP order.
+    # Ambiguous: amd-smi lists in discovery order, but a mask indexes HIP order.
     _host(
         monkeypatch,
         torch = ("2.9.0+cpu", ""),
@@ -351,7 +340,7 @@ def test_stacked_masks_that_all_select_are_not_a_hidden_host(monkeypatch):
 
 @pytest.mark.parametrize("cuda", ["", "-1"])
 def test_a_set_hip_mask_shadows_the_cuda_alias(monkeypatch, cuda):
-    """A set HIP mask shadows CUDA_VISIBLE_DEVICES, which is HIP's alias rather than a layer under it."""
+    """CUDA_VISIBLE_DEVICES is HIP's alias, not a layer under a set HIP mask."""
     _host(
         monkeypatch,
         torch = ("2.9.0+cpu", ""),
@@ -375,7 +364,7 @@ def test_an_nvidia_host_keeps_the_fast_path(monkeypatch):
 
 
 def test_an_nvidia_host_with_an_inferable_amd_arch_keeps_the_fast_path(monkeypatch):
-    """_infer_linux_amd_gfx_arch never checks NVIDIA, so the NVIDIA gate must keep the fast path off."""
+    """_infer_linux_amd_gfx_arch never checks NVIDIA."""
     _host(
         monkeypatch,
         torch = ("2.9.0+cpu", ""),
@@ -430,8 +419,7 @@ def _run_cli(
     env = None,
     safe_path = False,
 ):
-    # Pin UNSLOTH_NO_TORCH: otherwise a marker left in sys.prefix by other xdist workers makes
-    # the child exit 1 silently before the gate runs.
+    # Pinned: a marker left in sys.prefix by xdist workers makes the child exit 1 before the gate.
     child = {
         "PATH": "/usr/bin:/bin",
         "HOME": "/nonexistent",
@@ -450,7 +438,6 @@ def _run_cli(
 
 
 def _decision(result):
-    """Exit 1 covers several states, so the CLI prints which input decided it; this checks that line."""
     stdout = result.stdout.decode(errors = "replace")
     marked = [
         line.strip()
@@ -476,7 +463,7 @@ def test_the_cli_reports_keep_the_fast_path_as_a_non_zero_exit(env_name, safe_pa
     stderr = result.stderr.decode(errors = "replace")
     # An import failure also exits 1, so exit 1 alone does not prove the gate ran.
     assert not stderr, stderr
-    # A statement, not an assert message, so it runs on the passing path too.
+    # Not an assert message, so _decision also runs when passing.
     decision = _decision(result)
     assert result.returncode == 1, decision
     expected_field = {
@@ -491,7 +478,7 @@ def test_the_cli_reports_keep_the_fast_path_as_a_non_zero_exit(env_name, safe_pa
     [("2.9.0+cpu", None, 0), ("2.9.0+rocm6.4", "6.4.43483", 1)],
 )
 def test_the_cli_answers_end_to_end_over_a_stub_torch(tmp_path, version, hip, expected):
-    """Drives the CLI end to end over a stub torch, as exit 0 is the only outcome that moves setup.sh."""
+    """Exit 0 is the only outcome that moves setup.sh."""
     (tmp_path / "torch.py").write_text(
         "import types\n"
         f"__version__ = {version!r}\n"
@@ -524,9 +511,7 @@ def test_a_malformed_probe_call_never_falls_through_to_the_installer(argv):
     assert result.returncode == 2, result.stdout.decode(errors = "replace")
 
 
-# Repair parity: only rows both sides agree on; conservative divergences are covered above.
 def _repair_installs(monkeypatch):
-    """Torch index URLs _ensure_rocm_torch installs, under the same stubs."""
     installed = []
 
     def _record(_label, *args, **_kw):
@@ -536,9 +521,7 @@ def _repair_installs(monkeypatch):
     monkeypatch.setattr(stack, "pip_install", _record)
     monkeypatch.setattr(stack, "pip_install_try", lambda *a, **k: True)
     monkeypatch.setattr(stack, "_clear_confirmed_hsa_spoof", lambda _g: None)
-    monkeypatch.setattr(stack, "_bnb_rocm_prerelease_url", lambda: None)
     monkeypatch.setattr(stack, "_bitsandbytes_installed", lambda: False)
-    monkeypatch.setattr(stack, "_install_bnb_windows_rocm", lambda: True)
     stack._ensure_rocm_torch()
     return installed
 
@@ -620,7 +603,6 @@ def _rocm_torch(
     owns_sdk = None,
     **kw,
 ):
-    """Sets up a ROCm-build torch host; owns_sdk says whether torch requires the rocm[libraries] SDK."""
     _host(monkeypatch, torch = ("2.11.0+rocm7.13.0", "7.13"), **kw)
     _owns = family is not None if owns_sdk is None else owns_sdk
     monkeypatch.setattr(stack, "_torch_requires_rocm_sdk", lambda: _owns)
@@ -628,22 +610,16 @@ def _rocm_torch(
 
 
 def test_a_generic_wheel_without_kernels_for_this_gpu_forces_the_pass(monkeypatch):
-    """The reported host on an update. Torch is a ROCm build, which used to end the probe
-    for all of them, so the repair was reachable on a fresh install and never on update."""
     _rocm_torch(monkeypatch, family = None, gfx = ("gfx1103",))
     assert _needs_pass() is True
 
 
 def test_a_per_arch_wheel_built_for_another_gpu_forces_the_pass(monkeypatch):
-    """A per-arch install outlives the card it was made for: the gfx110X-all wheels carry
-    no gfx1200 kernels, and no update would ever notice."""
     _rocm_torch(monkeypatch, family = "gfx110x-all", gfx = ("gfx1200",))
     assert _needs_pass() is True
 
 
 def test_that_repair_is_reachable_with_no_readable_rocm_version(monkeypatch):
-    """Both per-arch repairs are version-independent, and a bundled-runtime host has no
-    system ROCm to read a version from -- the very host they exist for."""
     _rocm_torch(monkeypatch, family = "gfx110x-all", gfx = ("gfx1200",), rocm_ver = None)
     assert _needs_pass() is True
 
@@ -657,24 +633,17 @@ def test_that_repair_is_reachable_with_no_readable_rocm_version(monkeypatch):
     ],
 )
 def test_a_healthy_rocm_install_still_keeps_the_fast_path(monkeypatch, family, gfx):
-    """The cost of a wrong True is only a dependency pass, but an update that runs one every
-    time is the reason this probe exists."""
     _rocm_torch(monkeypatch, family = family, gfx = gfx)
     assert _needs_pass() is False
 
 
 def test_an_unknowable_family_keeps_the_fast_path(monkeypatch):
-    """_installed_rocm_wheel_family answers None for two runtimes with no `rocm` to
-    arbitrate. _ensure_rocm_torch cannot skip on a family it never read, so forcing the pass
-    would reinstall the multi-GB stack on every single update rather than once."""
+    """Forcing the pass on an unread family would reinstall multiple GB on every update."""
     _rocm_torch(monkeypatch, family = None, owns_sdk = True, gfx = ("gfx1152",))
     assert _needs_pass() is False
 
 
 def test_a_matching_family_below_its_torch_floor_forces_the_pass(monkeypatch):
-    """The family is the right SHAPE, not a working build: below 2.11 these leaves carry the
-    _grouped_mm bug, and _already_on_leaf keeps a matching family only above that floor.
-    Keeping the fast path here leaves the broken build in place on every update."""
     _rocm_torch(monkeypatch, family = "gfx1152", gfx = ("gfx1152",))
     monkeypatch.setattr(
         stack, "_probe_torch_runtime", lambda: (True, True, "2.10.0+rocm7.13.0", "7.13", "")
@@ -683,9 +652,6 @@ def test_a_matching_family_below_its_torch_floor_forces_the_pass(monkeypatch):
 
 
 def test_a_leaf_with_no_torch_floor_keeps_the_fast_path_below_211(monkeypatch):
-    """Only the leaves in _ROCM_GFX_TORCH211_LEAVES have that bug; the rest ship <2.11 builds
-    and are correct as they are, so the floor must not be applied to them. gfx110X-all joined
-    the allowlist with unslothai/unsloth#11814, so gfx90a is the leaf left without a floor."""
     _rocm_torch(monkeypatch, family = "gfx90a", gfx = ("gfx90a",))
     monkeypatch.setattr(
         stack, "_probe_torch_runtime", lambda: (True, True, "2.10.0+rocm7.13.0", "7.13", "")
@@ -694,9 +660,6 @@ def test_a_leaf_with_no_torch_floor_keeps_the_fast_path_below_211(monkeypatch):
 
 
 def test_a_named_arch_resolves_a_host_no_ordinal_can(monkeypatch):
-    """The decline message offers UNSLOTH_ROCM_GFX_ARCH as the way through, so it has to be
-    one: the user naming the arch outright is the reading no ordinal or UUID can contradict.
-    Without it the same host stays ambiguous and keeps the fast path."""
     _host(
         monkeypatch,
         torch = ("2.9.0+cpu", ""),
@@ -708,9 +671,6 @@ def test_a_named_arch_resolves_a_host_no_ordinal_can(monkeypatch):
 
 
 def test_a_rocm_pin_is_not_asked_a_hardware_question(monkeypatch):
-    """A pin commits to an index regardless of the visible GPU, which is why every hardware
-    gate above it is skipped. Asked under a pin, the family question answers for whatever card
-    the probing machine has -- how the end-to-end CLI case began failing on an AMD box."""
     _rocm_torch(
         monkeypatch,
         family = "gfx110x-all",
@@ -730,8 +690,6 @@ def test_a_rocm_pin_is_not_asked_a_hardware_question(monkeypatch):
 
 
 def test_a_stale_family_no_index_can_repair_keeps_the_fast_path(monkeypatch):
-    """The preflight must not promise a repair that _ensure_rocm_torch declines: gfx1010 has no AMD
-    leaf or generic kernels, so answering True buys a pass per update and never a working torch."""
     _rocm_torch(monkeypatch, family = "gfx110x-all", gfx = ("gfx1010",))
     assert _needs_pass() is False
     # Datacentre parts have no leaf but are served by the generic index.
@@ -741,9 +699,7 @@ def test_a_stale_family_no_index_can_repair_keeps_the_fast_path(monkeypatch):
 
 
 def test_a_mixed_host_gfx906_keeps_the_fast_path(monkeypatch):
-    """gfx906 answers the abstract routability question yes, but its one usable route is the
-    rocm6.3 tag, which opens only when it is the sole detected arch. _ensure_rocm_torch
-    declines the demotion there, so asking the abstract question buys a pass and no repair."""
+    """gfx906's rocm6.3 route opens only when it is the sole detected arch."""
     _rocm_torch(
         monkeypatch,
         family = "gfx110x-all",
@@ -756,9 +712,6 @@ def test_a_mixed_host_gfx906_keeps_the_fast_path(monkeypatch):
 
 
 def test_a_confirmed_spoof_forces_the_pass_even_on_a_matching_family(monkeypatch):
-    """_clear_confirmed_hsa_spoof runs only inside _ensure_rocm_torch, so a fast path taken
-    on the wheel question alone leaves HSA_OVERRIDE_GFX_VERSION set: ROCr keeps presenting an
-    ISA the installed wheels have no code for (#7331), however well the family matches."""
     _rocm_torch(
         monkeypatch,
         family = "gfx1152",
@@ -771,8 +724,6 @@ def test_a_confirmed_spoof_forces_the_pass_even_on_a_matching_family(monkeypatch
 
 
 def test_a_sole_gfx906_above_its_legacy_tag_forces_the_pass(monkeypatch):
-    """The gfx906 reroute is a compatibility reroute, not a missing-kernel one, so the wheel
-    question never saw it and the rocm6.3 downgrade was unreachable from `studio update`."""
     _rocm_torch(monkeypatch, family = None, gfx = ("gfx906",), rocm_ver = (6, 4))
     assert _needs_pass() is True
     _host(monkeypatch, torch = ("2.9.0+rocm6.3", "6.3"), gfx = ("gfx906",), rocm_ver = (6, 4))
@@ -780,8 +731,7 @@ def test_a_sole_gfx906_above_its_legacy_tag_forces_the_pass(monkeypatch):
 
 
 def test_a_repin_to_another_per_arch_leaf_forces_the_pass(monkeypatch):
-    """Both leaves are torch 2.11 with a three-part +rocm7.13.0 tag, so the pin arm's version
-    comparison sees no change and would keep the fast path over an edited pin."""
+    """Both leaves share a torch version tag, so version comparison sees no change."""
     _rocm_torch(
         monkeypatch,
         family = "gfx110x-all",
@@ -791,7 +741,6 @@ def test_a_repin_to_another_per_arch_leaf_forces_the_pass(monkeypatch):
 
 
 def test_a_pin_naming_the_installed_leaf_keeps_the_fast_path(monkeypatch):
-    """The same comparison the other way: nothing to apply, so nothing to pass for."""
     _rocm_torch(
         monkeypatch,
         family = "gfx120x-all",
@@ -801,8 +750,6 @@ def test_a_pin_naming_the_installed_leaf_keeps_the_fast_path(monkeypatch):
 
 
 def test_a_pin_at_a_non_floor_leaf_already_satisfied_keeps_the_fast_path(monkeypatch):
-    """The pin arm now answers the preflight, so a heuristic that calls a valid environment
-    stale costs a dependency pass on every update as well as the reinstall behind it."""
     _rocm_torch(
         monkeypatch,
         family = "gfx110x-all",

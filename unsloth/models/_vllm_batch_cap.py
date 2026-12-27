@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""GRPO / RLOO with fast_inference: compare one vLLM generate call's rows against the engine's ``max_num_seqs``.
-
-``from_pretrained(fast_inference = True)`` sizes ``max_num_seqs`` from free KV memory alone, before any trainer
-exists, so a generation batch above it waits for free slots: the rows admitted last start late and, with GRPO's
-long-tailed completion lengths, can set the step's makespan. The engine cannot grow its cap after it is built
-(its persistent batch buffers and CUDA graphs are sized from it), so this only tells the user how to pass a larger
-``max_num_seqs`` to ``from_pretrained``."""
+"""from_pretrained sizes max_num_seqs before any trainer exists; vLLM cannot grow it later, so this only warns."""
 
 import os
 
@@ -49,8 +43,7 @@ def _engine_max_num_seqs(trainer):
 
 
 def grpo_check_max_num_seqs(trainer):
-    """Warn once per trainer when a generate call has more rows than vLLM runs at once. Returns (rows, cap) or None.
-    UNSLOTH_GRPO_MAX_NUM_SEQS_WARN=0 silences it."""
+    """Warn when generate has more rows than vLLM runs at once; UNSLOTH_GRPO_MAX_NUM_SEQS_WARN=0 silences it."""
     if os.environ.get("UNSLOTH_GRPO_MAX_NUM_SEQS_WARN", "1").strip().lower() in (
         "0",
         "false",

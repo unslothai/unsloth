@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS VAE RMS norm without the fp32 activation copy: bit-identical to stock, installed only on an MPS target."""
-
 import importlib
 import types
 
@@ -143,7 +141,7 @@ def test_idempotent_uninstall_and_other_modules_untouched():
 
 @pytest.mark.parametrize("gamma_dtype", [torch.bfloat16, torch.float32])
 def test_broadcasting_or_promoting_affine_matches_stock(gamma_dtype):
-    # an image-layout norm fed a 5-D input broadcasts to a bigger tensor; an fp32 gamma promotes: both stay stock
+    # A broadcasting 5-D input or a promoting fp32 gamma must both stay stock.
     norm = _make(_classes()[0], 8, torch.bfloat16, images = True)
     norm.gamma.data = norm.gamma.data.to(gamma_dtype)
     x = _input((1, 8, 1, 3, 3), torch.bfloat16)
@@ -161,8 +159,6 @@ def test_skips_a_norm_another_layer_already_replaced():
 
 
 class _Fp32Tensors(TorchDispatchMode):
-    """Counts new fp32 tensors the size of the activation (the stock upcast copy and the fp32 quotient)."""
-
     def __init__(self, numel):
         super().__init__()
         self.numel, self.count = numel, 0

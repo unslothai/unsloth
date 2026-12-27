@@ -61,8 +61,7 @@ function rememberSentKey(key: string): void {
   }
 }
 
-// The plugin's webview shim reports "denied" on Windows although the desktop backend grants
-// (tauri-apps/plugins-workspace#3512), so the backend answers before a shim "denied" is trusted.
+// The plugin's webview shim can wrongly report "denied" on Windows (plugins-workspace#3512).
 async function backendGrantsPermission(): Promise<boolean> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");

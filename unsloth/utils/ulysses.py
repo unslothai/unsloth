@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses sequence parallelism: all-to-all from sequence shards to head shards around attention."""
-
 import os
 from dataclasses import replace
 from typing import NamedTuple
@@ -30,12 +28,12 @@ def _all_to_all(x, scatter_dim, gather_dim, group):
             f"Unsloth: Ulysses cannot split dim {scatter_dim} of size {x.shape[scatter_dim]} "
             f"across {world} ranks."
         )
-    # [..., N * c, ...] -> [N, ..., c, ...]: a view, not a copy, when the input is already rank major (one row).
+    # [..., N * c, ...] -> [N, ..., c, ...]: a view, not a copy, when the input is already rank major.
     send = x.unflatten(scatter_dim, (world, -1)).movedim(scatter_dim, 0).contiguous()
     recv = torch.empty_like(send)
     dist.all_to_all_single(recv, send, group = group)
     del send
-    # [N, ..., c, ...] -> [..., N * c, ...]; again a view when ranks and chunks are adjacent in memory.
+    # [N, ..., c, ...] -> [..., N * c, ...]; a view when ranks and chunks are adjacent in memory.
     return recv.movedim(0, gather_dim).flatten(gather_dim, gather_dim + 1).contiguous()
 
 
@@ -111,7 +109,7 @@ def seq_to_head(x, group):
 
 
 def head_to_seq(x, group):
-    """run_attention output [B, T, H/N, D] -> [B, T/N, H, D] (the local shard's run_attention layout)."""
+    """run_attention output [B, T, H/N, D] -> [B, T/N, H, D]."""
     return _AllToAll.apply(x, 1, 2, group)
 
 
@@ -175,9 +173,7 @@ class UlyssesPaddedPlan(NamedTuple):
 
 
 def ulysses_padded_head_plan(n_heads, n_kv_heads, cp_size):
-    """ulysses_head_plan, or when the heads do not split over cp (Phi-4's 40 / 10 at cp 4 or 8, any model at
-    cp 3 or 6), the plan over the fewest appended zero heads that split: zero query and key heads give uniform
-    weights over zero values, so their output is zero and is dropped before the output projection."""
+    """Appended zero query and key heads attend uniformly over zero values, so their output is zero and is dropped."""
     try:
         plan = ulysses_head_plan(n_heads, n_kv_heads, cp_size)
     except ValueError:
@@ -186,7 +182,7 @@ def ulysses_padded_head_plan(n_heads, n_kv_heads, cp_size):
     return UlyssesPaddedPlan(plan, n_kv_heads, n_heads // n_kv_heads)
 
 
-# Calls that ran on zero-padded heads (tests read it to prove the padded path engaged).
+# Calls that ran on zero-padded heads; tests read it to prove the padded path engaged.
 PADDED_HEAD_CALLS = [0]
 UNEVEN_HEAD_CALLS = [0]
 UNEVEN_HEADS = os.environ.get("UNSLOTH_CP_UNEVEN_HEADS", "1").strip().lower() not in (
@@ -198,8 +194,7 @@ UNEVEN_HEADS = os.environ.get("UNSLOTH_CP_UNEVEN_HEADS", "1").strip().lower() no
 
 
 def _pad_heads(Q, K, V, n_kv_heads, n_groups, padded):
-    """Q [B, kv * g, T, D] -> [B, kv_p * g_p, T, D] (query head j of group i stays at i * g_p + j); K / V get
-    zero heads appended."""
+    """Q [B, kv * g, T, D] -> [B, kv_p * g_p, T, D]: query head j of group i stays at i * g_p + j."""
     B, _, T, D = Q.shape
     extra_groups = padded.n_groups - n_groups
     extra_kv = padded.n_kv_heads - n_kv_heads
@@ -287,8 +282,7 @@ _FEW_DOCUMENTS = 16
 
 
 def _document_positions(packed_seq_lengths, total, device):
-    """[1, total] positions restarting at each document (and at a padded tail). Past a few documents: one range
-    minus each token's document start, so the launches do not grow with the number of documents."""
+    """[1, total] positions restarting at each document and at a padded tail."""
     lengths = torch.as_tensor(packed_seq_lengths).reshape(-1)
     host = [int(x) for x in lengths.tolist()]
     used = sum(host)
