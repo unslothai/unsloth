@@ -24151,7 +24151,7 @@ class DiffusionBackend:
         uninstall_cfg_batch(state.pipe)
         uninstall_zimage_cfg_split(state.pipe)
         # Before clear_gpu_cache(), or the graph pool stays reserved for the life of the process.
-        cuda_graph.uninstall_all(state.cuda_graphs)
+        cuda_graph.uninstall_all(state.cuda_graphs, flush = False)
         uninstall_static_step_skip(state.pipe)
         prompt_cache.release(state.pipe)
         if getattr(state.family, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
@@ -24188,7 +24188,8 @@ class DiffusionBackend:
 
         wait_for_sizing()
         try:
-            clear_gpu_cache()
+            with cuda_graph.flush_after_collect():
+                clear_gpu_cache()
         finally:
             # finally: a sticky CUDA fault must not keep the pinned chunks locked.
             release_pinned_host_memory()

@@ -23080,7 +23080,8 @@ class VideoBackend:
             uninstall_cfg_batch(getattr(state, "pipe", None))
             # Before clear_gpu_cache(), or the graph pool stays reserved.
             diffusion_cuda_graph.uninstall_all(
-                getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or ()
+                getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or (),
+                flush = False,
             )
             uninstall_static_step_skip(_skip_pipe(state))
             try:
@@ -23103,7 +23104,8 @@ class VideoBackend:
 
             wait_for_sizing()
             try:
-                clear_gpu_cache()
+                with diffusion_cuda_graph.flush_after_collect():
+                    clear_gpu_cache()
             finally:
                 # A sticky CUDA fault must not keep the pinned chunks locked.
                 release_pinned_host_memory()
