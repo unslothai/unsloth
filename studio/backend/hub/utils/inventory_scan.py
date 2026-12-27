@@ -1379,12 +1379,12 @@ def _manifest_partial(
     if resolved is None:
         return True
     if repo_type == "model" and variant is not None:
-        if download_manifest.verify_against_disk(manifest, resolved).ok:
+        if download_manifest.cached_variant_complete(manifest, resolved):
             return False
         for candidate in _manifest_snapshot_dirs(repo_type, repo_id, repo_cache_dir):
             if candidate == resolved:
                 continue
-            if download_manifest.verify_against_disk(manifest, candidate).ok:
+            if download_manifest.cached_variant_complete(manifest, candidate):
                 return False
         return True
     return not download_manifest.verify_against_disk(manifest, resolved).ok

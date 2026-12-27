@@ -75,14 +75,14 @@ def _prefer_duplicate(
 def cached_gguf_manifest_complete(repo_id: str, quant: str, snapshot: Path) -> bool:
     """Never apply a newer revision's manifest to an older copy."""
     from hub.services.models.catalog_classification import _gguf_path_task
-    from hub.utils.download_manifest import read_manifest, verify_against_disk
+    from hub.utils.download_manifest import read_manifest, cached_variant_complete
 
     if _gguf_path_task(snapshot, (repo_id,)) not in CHAT_GGUF_TASKS:
         return True
     manifest = read_manifest("model", repo_id, quant, hub_cache = snapshot.parent.parent.parent)
     if manifest is None or manifest.commit_hash not in (None, snapshot.name):
         return True
-    return verify_against_disk(manifest, snapshot).ok
+    return cached_variant_complete(manifest, snapshot)
 
 
 @dataclass(frozen = True)

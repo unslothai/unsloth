@@ -421,6 +421,53 @@ class TestVariantsListing:
         inventory_scan.invalidate_hf_cache_scans()
         return snap
 
+    def test_manifest_accepts_a_swapped_table_but_not_a_missing_backbone(self, repo):
+        from hub.services.models import gguf_variants as gv
+        from hub.utils import download_manifest as dm, inventory_scan
+
+        files = [dm.ExpectedFile(p, (repo / p).stat().st_size) for p in (IQ3_XXS, BF16_TABLE)]
+        assert dm.write_manifest(
+            "model",
+            REPO,
+            "IQ3_XXS",
+            files,
+            hub_cache = repo.parents[2],
+            default_engram_precision = "BF16",
+        )
+        (repo / BF16_TABLE).unlink()
+        row = asyncio.run(gv.get_gguf_variants_response(REPO)).variants[0]
+        assert row.downloaded and not row.partial
+        (repo / Q8_TABLE).write_bytes(b"bad")
+        assert inventory_scan.is_variant_partial(
+            REPO, "IQ3_XXS", repo, repo_cache_dir = repo.parents[1]
+        )
+        _write(repo / Q8_TABLE, _gguf([(PLE, [160, 1024], Q8_0)]))
+        (repo / IQ3_XXS).unlink()
+        assert inventory_scan.is_variant_partial(
+            REPO, "IQ3_XXS", repo, repo_cache_dir = repo.parents[1]
+        )
+
+    def test_table_only_update(self, repo, monkeypatch):
+        from hub.services.models import gguf_variants as gv, cache_inventory
+
+        paths = [IQ3_XXS, BF16_TABLE, Q8_TABLE]
+        sizes = {p: (repo / p).stat().st_size for p in paths}
+        plan = build_gguf_variant_plans(_siblings(sizes), REPO)["iq3_xxs"]
+        monkeypatch.setattr(cache_inventory, "cached_model_repo_infos", lambda *a: [object()])
+        identities = {p: {f"{i:064x}"} for i, p in enumerate(paths)}
+        monkeypatch.setattr(cache_inventory, "_repo_gguf_blob_map", lambda *a, **k: identities)
+
+        def updated():
+            local = gv._local_main_gguf_blobs_by_quant(REPO)
+            assert set(local) == {"iq3_xxs"}
+            return gv._variant_update_available_from_requirement(local["iq3_xxs"], plan, "IQ3_XXS")
+
+        assert not updated()
+        identities[BF16_TABLE] = {"a" * 64}
+        assert updated()
+        del identities[BF16_TABLE]
+        assert not updated()
+
     def test_partial_default_does_not_hide_complete_alternate(self, repo, monkeypatch):
         from hub.services.models import gguf_variants as gv
 
@@ -502,7 +549,13 @@ class TestLoadWithoutAListing:
 
     @pytest.mark.parametrize(
         "variant, manual",
-        [(None, None), ("IQ3_XXS", None), (None, "--ple"), ("IQ3_XXS", "--shard")],
+        [
+            (None, None),
+            ("IQ3_XXS", None),
+            (None, "--ple"),
+            ("IQ3_XXS", "--shard"),
+            (None, "LLAMA_ARG_SHARD"),
+        ],
     )
     def test_a_cached_quant_respects_manual_shards_before_defaulting(
         self, monkeypatch, cached_quant, variant, manual
@@ -531,6 +584,12 @@ class TestLoadWithoutAListing:
         monkeypatch.setattr(lc, "_engram_table_unfetchable_reason", lambda *a: None)
         probe = backend.probe_server_capabilities
         backend.probe_server_capabilities = lambda b: {**probe(b), "supports_ple": True}
+        if manual == "LLAMA_ARG_SHARD":
+            monkeypatch.setenv(manual, table)
+            launch = _launch(backend, gguf)
+            assert launch["env"][manual] == table
+            assert not seen and "--ple" not in launch["cmd"]
+            return
         args = (manual, table) if manual else None
         cmd = _launch(backend, gguf, hf_variant = variant, extra_args = args)["cmd"]
         if manual:

@@ -292,6 +292,29 @@ def _ple_table_type(path: str) -> Optional[str]:
         return None
 
 
+def has_cached_alternate(repo_id: str, snapshot: Path, missing: str) -> bool:
+    match = ENGRAM_TABLE_RE.match(missing)
+    if not match:
+        return False
+    prefix = missing[: match.start("precision")]
+    listing = remembered_listing(repo_id)
+    sizes = {t.filename: t.size_bytes for t in listing[0]} if listing else {}
+    for path in cached_engram_tables((snapshot / missing).parent.parent):
+        name = path.relative_to(snapshot).as_posix()
+        table = ENGRAM_TABLE_RE.match(name)
+        if not table or name[: table.start("precision")] != prefix:
+            continue
+        if name in sizes:
+            try:
+                if path.stat().st_size == sizes[name]:
+                    return True
+            except OSError:
+                pass
+        elif _ple_table_type(str(path)) == table.group("precision").upper():
+            return True
+    return False
+
+
 def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
     """Tables cached only as some quant's shard, for loads with no Hub listing."""
     tables: dict[str, int] = {}

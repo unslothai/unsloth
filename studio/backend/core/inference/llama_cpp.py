@@ -7003,7 +7003,9 @@ def _default_engram_precision(
     gguf_path: Optional[str],
     extra_args: Optional[Sequence[str]] = None,
 ) -> Optional[str]:
-    if _extra_args_set_any_flag(extra_args, {"--ple", "--shard"}):
+    if os.environ.get("LLAMA_ARG_SHARD") or _extra_args_set_any_flag(
+        extra_args, {"--ple", "--shard"}
+    ):
         return None
     repo = hf_repo or hf_cache_repo_id(gguf_path)
     quant = hf_variant

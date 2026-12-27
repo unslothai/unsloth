@@ -739,9 +739,11 @@ def _local_main_gguf_blobs_by_quant(
                 continue
             if _is_imatrix_filename(normalized):
                 continue
-            if engram_table_precision(normalized):
-                continue
-            if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
+            if (
+                engram_table_precision(normalized)
+                or _is_mmproj_filename(normalized)
+                or _is_mtp_drafter_path(normalized)
+            ):
                 companion_blobs.setdefault(normalized, set()).update(
                     str(blob) for blob in hashes if blob
                 )
@@ -784,6 +786,7 @@ def _variant_update_available_from_requirement(
         path = str(expected.path).replace("\\", "/")
         if not (
             is_main_gguf_variant_path(path, variant)
+            or (expected == requirement.engram_shard and path in local_by_posix)
             or _is_mmproj_filename(path)
             or _is_mtp_drafter_path(path)
         ):

@@ -907,6 +907,21 @@ def verify_against_disk(manifest: Manifest, snapshot_dir: Path) -> VerifyResult:
     )
 
 
+def cached_variant_complete(manifest: Manifest, snapshot: Path) -> bool:
+    """The inventory can use another table; transfer verification must stay exact."""
+    check = verify_against_disk(manifest, snapshot)
+    if check.ok or not getattr(manifest, "default_engram_precision", None):
+        return check.ok
+    if check.size_mismatched or len(check.missing) != 1:
+        return False
+    from core.inference.engram_tables import has_cached_alternate
+
+    missing = check.missing[0]
+    return expected_path_is_safe(missing) and has_cached_alternate(
+        manifest.repo_id, snapshot, missing
+    )
+
+
 def expected_files_from_snapshot_dir(snapshot_dir: Path) -> list[ExpectedFile]:
     """Last-resort manifest source when HF metadata was unreachable; use only after a clean snapshot_download."""
     out: list[ExpectedFile] = []
