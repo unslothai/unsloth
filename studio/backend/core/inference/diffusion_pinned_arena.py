@@ -250,7 +250,7 @@ def pinned_arena_for_group_offload(
         return
     try:
         from diffusers.hooks import group_offloading as go
-    except Exception:  # noqa: BLE001 -- no group offloading in this diffusers
+    except Exception:  # no group offloading in this diffusers
         yield None
         return
     group_cls = getattr(go, "ModuleGroup", None)
@@ -270,7 +270,7 @@ def pinned_arena_for_group_offload(
         raise_if_load_stopped()  # outside the try: a cancelled load must not take the stock pin instead
         try:
             pinned = arena.pin(tensor)
-        except Exception:  # noqa: BLE001 -- any surprise keeps the stock per-tensor pin
+        except Exception:  # any surprise keeps the stock per-tensor pin
             try:
                 return original.__func__(tensor, low_cpu_mem_usage)
             except RuntimeError as exc:
@@ -282,7 +282,7 @@ def pinned_arena_for_group_offload(
             return pinned  # stays on the card until its group is offloaded
         try:
             _repoint(tensor, pinned)
-        except Exception:  # noqa: BLE001 -- the stock path re-points at the first offload anyway
+        except Exception:  # the stock path re-points at the first offload anyway
             pass
         return pinned
 
