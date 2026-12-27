@@ -51926,12 +51926,6 @@ class LlamaCppBackend:
                             )
                         )
                         and not args_that_plan(extra_args)
-                        # On 16 GB, NemoChonk keeps its drafter with any argument; the better launch is unmeasured.
-                        and not (
-                            extra_args
-                            and getattr(self, "_architecture", None) == "nemochonk"
-                            and max(total_by_idx.values(), default = 0) <= 17 * 1024
-                        )
                         and self.n_moe_layers > 0
                         and (
                             (
