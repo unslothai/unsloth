@@ -13957,6 +13957,11 @@ _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
 _MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
+# Below that RAM: the fixed cache with the experts read from the mapped file, never copied into RAM or page-locked.
+_QWEN4_MAPPED_CACHE_ENV = "UNSLOTH_QWEN4_MAPPED_CACHE"
+# File name start -> least available RAM (MiB). Measured on an RTX 5060 Ti 16 GB: RAM must hold most of the CPU's experts.
+_QWEN4_MAPPED_CACHE_RAM_MIB = {"qwen4-35b-a3b-ud-iq3_xxs": 9000}
+_QWEN4_MAPPED_CACHE_CARD_MIB = (14 * 1024, 16 * 1024)
 # CUDA keeps auto while RAM misses at most this share of routed experts.
 _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
 
@@ -35470,6 +35475,31 @@ class LlamaCppBackend:
                 arch = None
         return arch == _QWEN35_MOE_ARCH
 
+    def _qwen4_mapped_cache_fits(
+        self,
+        binary: Optional[str],
+        model_path: Optional[str],
+        gpus: Sequence[tuple[int, int]],
+        avail_mib: Optional[int],
+        env: Mapping[str, str],
+    ) -> bool:
+        """Whether the fixed expert cache may run with the experts left in the mapped file."""
+        name = os.path.basename(model_path or "").lower()
+        need = next((m for q, m in _QWEN4_MAPPED_CACHE_RAM_MIB.items() if name.startswith(q)), None)
+        low, high = _QWEN4_MAPPED_CACHE_CARD_MIB
+        return (
+            need is not None
+            and avail_mib is not None
+            and avail_mib >= need
+            and len(gpus) == 1
+            and low <= gpus[0][1] <= high
+            and _moe_switch(_QWEN4_MAPPED_CACHE_ENV, env) != "off"
+            and not any(name in env for name in _MOE_CACHE_MAPPING_ENVS)
+            and _x86_64_linux()
+            and self._mtp_draft_gpu_backend(binary) == "cuda"
+            and self._is_qwen4_model(model_path)
+        )
+
     def _is_qwen4_model(self, model_path: Optional[str]) -> bool:
         arch = getattr(self, "_architecture", None)
         if arch is None:
@@ -46169,7 +46199,7 @@ class LlamaCppBackend:
                 _pin_ram_probes: list[tuple[dict, int]] = []
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
-                _moe_cache_on_mmap = False
+                _moe_cache_on_mmap = _moe_cache_uncopied = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _moe_cache_copy_cuda = False
@@ -56223,6 +56253,30 @@ class LlamaCppBackend:
                                     _moe_cache_fixed_mib,
                                     _MOE_CACHE_LOWRAM_FIXED_ENV,
                                 )
+                        elif (
+                            not _moe_cache_ram_ok
+                            and _lowram_fixed
+                            and not _rocm_try_mapped
+                            and _cache_mmap_left
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and _moe_map_for_cache
+                            and not _named_prompt_cache
+                            and self._qwen4_mapped_cache_fits(
+                                binary, model_path, gpus, self._host_ram_budget_mib(), _fit_env
+                            )
+                        ):
+                            _moe_cache_ram_ok = True
+                            _moe_cache_lazy_table = False
+                            _moe_cache_on_mmap = _moe_cache_uncopied = True
+                            _moe_cache_fixed_mib = _MOE_CACHE_LOWRAM_FIXED_MIB
+                            _pin_cache_ram_cap = True
+                            logger.info(
+                                "MoE cache: adding a fixed --moe-cache-mib %d with the experts read "
+                                "from the memory-mapped file, not copied into RAM (%s=0 launches "
+                                "without the cache).",
+                                _moe_cache_fixed_mib,
+                                _QWEN4_MAPPED_CACHE_ENV,
+                            )
                         elif not _moe_cache_ram_ok:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
@@ -56742,6 +56796,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_cache_copy_cuda = False
+                    _moe_cache_uncopied = False
                     _moe_cache_fixed_mib = None
                     _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
@@ -59207,7 +59262,8 @@ class LlamaCppBackend:
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
-                self._moe_cache_no_copy_env = None
+                # The device lookup would copy the experts or page-lock the whole mapping.
+                self._moe_cache_no_copy_env = _MOE_CACHE_DEVICE_ENV if _moe_cache_uncopied else None
                 self._load_commit_low_mib = None
                 if (
                     _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
