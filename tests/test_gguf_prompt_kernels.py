@@ -13,6 +13,7 @@ K, N = 64, 32
 
 @pytest.fixture(params = [True, False], ids = ["timed", "other"])
 def ops(request, monkeypatch):
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
     calls = []
 
@@ -77,3 +78,14 @@ def test_dense_weight_in_inference_mode(ops):
     weight = torch.randn(N, K)
     with torch.inference_mode():
         assert torch.equal(gp._cached_weight(weight, 12, (N, K), torch.float32, None, 5), weight)
+
+
+@pytest.mark.parametrize("traced", [False, True], ids = ["before torch 2.14", "torch 2.14"])
+def test_nvidia_takes_the_eager_kernels_where_they_cannot_be_traced(monkeypatch, traced):
+    ops = types.SimpleNamespace(name = "kernels" if traced else "reference")
+    eager = types.SimpleNamespace(name = "eager")
+    monkeypatch.setattr(gp, "_ON_ROCM", False)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: ops)
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: eager)
+    assert gp._inference_ops(torch.device("cuda", 0)) is (ops if traced else eager)
+    assert gp._inference_ops(torch.device("cpu")) is ops

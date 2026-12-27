@@ -277,7 +277,11 @@ def _timed_radeon(device):
 
 
 def _inference_ops(device):
-    return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
+    """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
+    ops = gguf_ops()
+    if ops.name == "reference" and (_timed_radeon(device) if _ON_ROCM else device.type == "cuda"):
+        return gguf_eager_ops()
+    return ops
 
 
 @functools.cache
