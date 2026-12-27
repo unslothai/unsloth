@@ -521,7 +521,7 @@ test("sound and video pause with the page, and only what was playing goes on", a
   await song.play();
   await idle.play();
   idle.pause();
-  page.inPage.paused = false; // By its own controls.
+  page.inPage.paused = false;
   const playing = () => [song, idle, late, page.inPage].map((item) => !item.paused);
   page.pause(true);
   await late.play();
