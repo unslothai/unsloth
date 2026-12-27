@@ -1069,6 +1069,7 @@ def cells(full = None):
         "inkling2_mini_q4kxl",
         "inkling2_mini_q4kxl_dspark",
         "muse_glimmer_q4kxl",
+        "qwen36_35b_a3b_q4kxl",
     ):
         add("cuda-win", model, 110, 4, 64, "spark_win")
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
