@@ -85,6 +85,12 @@ def test_the_scan_for_blocked_commands_reads_the_same(line, monkeypatch):
     assert not tools._find_blocked_commands(line.format("# reboot"))
 
 
+@pytest.mark.parametrize("unit", ["$(", "`ls` ", "((", "<<E ", "\"$(ls '", "bash -c '# x\n' "])
+def test_deep_or_endless_text_ends_the_scan_without_an_error(unit):
+    tools._find_blocked_commands(unit * 1500, posix = True)
+    _asks(unit * (4000 // len(unit)))
+
+
 @pytest.mark.parametrize("line", ["{}", "ls # it's\n{}", "echo a#b; {}", "cat <<E\nx # y\nE\n{}"])
 def test_paths_of_the_host_are_seen_behind_it(line):
     command = line.format("cat /home/someone/notes.txt")

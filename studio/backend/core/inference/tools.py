@@ -1045,6 +1045,7 @@ _QUOTED_REDIRECT_MARK = "\x02"
 _EXPANSION_CHARS = frozenset("$`")
 _QUOTED_EXPANSION_MARK = "\x04"
 _HASH_MARK = "\x05"
+_MAX_SUBST_DEPTH = 8
 # punctuation_chars glue runs like `|&` that match no separator entry; `{}` must stay a word.
 _OPERATOR_TOKEN_CHARS = frozenset(";&|()`\n")
 _COMMAND_POSITION_PUNCTUATION = ";&|()`\n"
@@ -1939,10 +1940,11 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
         was_substitution_close, closed_substitution = closed_substitution, False
         if only_what_runs:
             if ch == "\n" and heredocs and not in_single and not in_double:
-                line = "".join(out).rpartition("\n")[2]
-                body, i = _heredoc_expansions(
-                    text, i + 1, heredocs, bool(_HEREDOC_TO_A_SHELL_RE.search(line))
-                )
+                at = len(out)
+                while at and not out[at - 1].endswith("\n"):
+                    at -= 1
+                to_a_shell = bool(_HEREDOC_TO_A_SHELL_RE.search("".join(out[at:])))
+                body, i = _heredoc_expansions(text, i + 1, heredocs, to_a_shell)
                 out.append("\n" + body)
                 heredocs, in_comment, word, at_command_position = [], False, "", True
                 continue
@@ -2107,16 +2109,25 @@ def _scan_blocked_shell_words(
     posix: "bool | None" = None,
     *,
     as_run: bool = False,
+    _depth: int = 0,
 ) -> set[str]:
     blocked: set[str] = set()
 
     if as_run:
         command = _join_escaped_newlines(command, only_what_runs = True)
+        # Each `$(...)` is read on its own, without the quotes around it.
+        around, inside, end = [], [], 0
         for run in _command_substitutions(command):
-            blocked |= _scan_blocked_shell_words(run, posix = posix, as_run = True)
-            command = command.replace(run, "", 1)
+            start = command.find(run, end)
+            around.append(command[end:start])
+            inside.append(run)
+            end = start + len(run)
+        if inside and _depth < _MAX_SUBST_DEPTH:
+            blocked |= _scan_blocked_shell_words(
+                "\n".join(inside), posix = posix, as_run = True, _depth = _depth + 1
+            )
         # A `#` left is text, but not to shlex.
-        command = command.replace("#", _HASH_MARK)
+        command = "".join([*around, command[end:]]).replace("#", _HASH_MARK)
     command = _decode_ansi_c(command, keep_one_word = True)
 
     command = _join_escaped_newlines(command)
@@ -2132,10 +2143,15 @@ def _scan_blocked_shell_words(
         tokens = command.split()
         lexed_posix = False
         lex_raised = True
-        if as_run and "\n" in command:
+        if as_run:
             # The shell runs the lines before the one it cannot read.
+            tokens = []
             for line in command.split("\n"):
-                blocked |= _scan_blocked_shell_words(line.replace(_HASH_MARK, "#"), posix = posix)
+                try:
+                    tokens += _punctuation_lexer(line, _COMMAND_POSITION_PUNCTUATION)
+                except ValueError:
+                    tokens += line.split()
+                tokens.append("\n")
     else:
         lex_raised = False
     quoted_separators = (
@@ -2449,7 +2465,12 @@ def _scan_blocked_shell_words(
             prev_base = os.path.basename(prev).lower()
             if is_unix_c and prev_base in _SHELLS:
                 payload = tokens[i + 1].replace(_HASH_MARK, "#")
-                blocked |= _scan_blocked_shell_words(payload, posix = posix, as_run = as_run)
+                blocked |= _scan_blocked_shell_words(
+                    payload,
+                    posix = posix,
+                    as_run = as_run and _depth < _MAX_SUBST_DEPTH,
+                    _depth = _depth + 1,
+                )
             elif is_win_c and prev_base in _SHELLS_WIN:
                 # The cmd lexer keeps quote marks, so `"powershell` would match nothing.
                 payload = tokens[i + 1]
