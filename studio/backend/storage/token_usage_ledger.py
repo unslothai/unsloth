@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from functools import lru_cache
 
 from storage.studio_db import get_connection
-from utils.paths import workspace_root
+from utils.account_context import current_account_id
 
 USAGE_TABLE = "token_usage_events"
 
@@ -33,6 +34,15 @@ class _Counter:
         self.start = None
         self.total = 0
 
+    def usage(self, start_ms):
+        return self.total + sum(
+            r.total_tokens for r in self.pending.copy().values() if r.created_at >= start_ms
+        )
+
+
+def usage_key():
+    return (os.getenv("UNSLOTH_STUDIO_HOME") or os.getenv("STUDIO_HOME"), current_account_id())
+
 
 @lru_cache(maxsize = 256)
 def _counter(root):
@@ -40,14 +50,14 @@ def _counter(root):
 
 
 def reset_window():
-    counter = _counter(workspace_root())
+    counter = _counter(usage_key())
     with counter.lock:
         counter.start = None
 
 
 def queue_usage(receipt):
     # Never wait for a SQLite commit on the event loop.
-    _counter(workspace_root()).pending[receipt.id] = receipt
+    _counter(usage_key()).pending[receipt.id] = receipt
 
 
 def insert_session(conn, receipt):
@@ -59,7 +69,7 @@ def insert_session(conn, receipt):
 
 
 def commit_usage(conn, receipt, cursor):
-    counter = _counter(workspace_root())
+    counter = _counter(usage_key())
     with counter.lock:
         conn.commit()
         counter.pending.pop(receipt.id, None)
@@ -68,8 +78,18 @@ def commit_usage(conn, receipt, cursor):
     return cursor.rowcount == 1
 
 
+def cached_usage(start_ms: int) -> int | None:
+    counter = _counter(usage_key())
+    if not counter.lock.acquire(blocking = False):
+        return None
+    try:
+        return counter.usage(start_ms) if counter.start == start_ms else None
+    finally:
+        counter.lock.release()
+
+
 def window_usage(start_ms: int) -> int:
-    counter = _counter(workspace_root())
+    counter = _counter(usage_key())
     with counter.lock:
         if counter.start != start_ms:
             conn = get_connection()
@@ -84,6 +104,4 @@ def window_usage(start_ms: int) -> int:
                 counter.start = start_ms
             finally:
                 conn.close()
-        return counter.total + sum(
-            r.total_tokens for r in counter.pending.copy().values() if r.created_at >= start_ms
-        )
+        return counter.usage(start_ms)

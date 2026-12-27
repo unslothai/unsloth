@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -19,8 +18,8 @@ from storage.studio_db import (
     on_wal_keeper_closed,
     compare_and_set_app_setting,
 )
-from storage.token_usage_ledger import reset_window, window_usage
-from utils.account_context import current_account, current_account_id, run_as
+from storage.token_usage_ledger import cached_usage, reset_window, usage_key, window_usage
+from utils.account_context import current_account, run_as
 
 SETTINGS_KEY = "token_limit"
 OVERRIDE_KEY = "token_limit_override"
@@ -39,23 +38,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 _override_lock = threading.RLock()
 
 
-_switches: dict[tuple, bool] = {}
-on_wal_keeper_closed(_switches.clear)
-
-
-def _key():
-    return (os.getenv("UNSLOTH_STUDIO_HOME"), current_account_id())
+_settings: dict[tuple, dict] = {}
+on_wal_keeper_closed(_settings.clear)
 
 
 def enabled() -> bool:
-    return _switches.get(_key(), False)
+    settings = _settings.get(usage_key())
+    return bool(settings and settings["enabled"])
 
 
-async def active() -> bool:
-    value = _switches.get(_key())
-    if value is None:
-        return (await asyncio.to_thread(load_settings))["enabled"]
-    return value
+async def active() -> dict | None:
+    settings = _settings.get(usage_key()) or await asyncio.to_thread(load_settings)
+    return settings if settings["enabled"] else None
 
 
 def _clean_settings(raw: Any) -> dict[str, Any]:
@@ -77,7 +71,7 @@ def _clean_settings(raw: Any) -> dict[str, Any]:
 def load_settings() -> dict[str, Any]:
     with _override_lock:
         settings = _clean_settings(get_app_setting(SETTINGS_KEY))
-        _switches[_key()] = settings["enabled"]
+        _settings[usage_key()] = settings
         return settings
 
 
@@ -153,7 +147,7 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
         if merged["enabled"]:
             _require_usage_accounting()
         upsert_app_settings({SETTINGS_KEY: merged}, read_back = False)
-        _switches[_key()] = merged["enabled"]
+        _settings[usage_key()] = merged
         if not merged["enabled"]:
             reset_window()
     return status()
@@ -218,9 +212,15 @@ async def admit(request) -> bool:
     state = getattr(request, "state", None)
     if state is not None and getattr(state, "token_limit_admitted", False):
         return True
-    if not await active():
+    settings = await active()
+    if not settings:
         return False
-    spent = await asyncio.to_thread(enforce)
+    _require_usage_accounting()
+    start, _ = period_window(settings["period"], settings["timezone"])
+    used = cached_usage(start)
+    spent = None
+    if used is None or used >= settings["limit"]:
+        spent = await asyncio.to_thread(enforce)
     if spent:
         from core.inference.api_monitor import override_claim
         claim = override_claim()
@@ -268,10 +268,11 @@ class OverrideRefundMiddleware:
                 raised = True
                 raise
             finally:
-                await refund_if_unused(
-                    claim,
-                    failed = raised
-                    or status is None
-                    or status >= 400
-                    or bool(scope.get(_RESPONSE_FAILED_SCOPE_KEY)),
-                )
+                if claim.get("spent") and not claim.get("detached"):
+                    await refund_if_unused(
+                        claim,
+                        failed = raised
+                        or status is None
+                        or status >= 400
+                        or bool(scope.get(_RESPONSE_FAILED_SCOPE_KEY)),
+                    )

@@ -9,7 +9,6 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -467,9 +466,9 @@ def test_a_refund_runs_in_the_account_that_spent_the_override(monkeypatch):
     from utils.account_context import bind_account, reset_account
 
     monkeypatch.setattr(token_limit, "enforce", lambda: 1)
-    monkeypatch.setattr(token_limit, "active", AsyncMock(return_value = True))
     claim = {"spent": None, "generated": False}
     token = bind_account(AccountContext("acct-preview", "u"))
+    _reach_cap()
     with override_claim_scope(claim):
         asyncio.run(inference_route._enforce_token_limit(SimpleNamespace(state = SimpleNamespace())))
     reset_account(token)
@@ -506,7 +505,6 @@ def test_pending_usage_counts_before_and_after_writer_commit():
     from storage.api_usage_db import ApiUsageWriter
     from storage.token_usage_ledger import reset_window
 
-    _enable(limit = 10)
     release = threading.Event()
 
     def stalled(receipt):
@@ -516,7 +514,7 @@ def test_pending_usage_counts_before_and_after_writer_commit():
     writer = ApiUsageWriter(stalled)
     monitor = ApiMonitor(terminal_callback = writer.submit)
     try:
-        for via_api_key in (False, True):
+        for via_api_key in (True, False):
             entry = monitor.start(
                 endpoint = "/v1/chat/completions",
                 method = "POST",
@@ -528,6 +526,9 @@ def test_pending_usage_counts_before_and_after_writer_commit():
             monitor.set_usage(entry, prompt_tokens = 2, completion_tokens = 3)
             monitor.finish(entry)
             monitor.finish(entry)
+            if via_api_key:
+                _enable(limit = 10)
+                assert _used() == 5
         assert _refused() and _used() == 10
     finally:
         release.set()
@@ -544,6 +545,69 @@ def test_one_winner_for_concurrent_requests():
     token_limit.grant_override()
     with ThreadPoolExecutor(max_workers = 4) as pool:
         assert list(pool.map(lambda _: _refused(), range(8))).count(False) == 1
+
+
+def test_opt_in_while_an_api_request_is_running():
+    monitor = ApiMonitor(terminal_callback = record_api_usage)
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions",
+        method = "POST",
+        model = "m",
+        prompt = "hi",
+        subject = "owner",
+        via_api_key = True,
+    )
+    _enable(limit = 50)
+    monitor.set_usage(entry, prompt_tokens = 60, completion_tokens = 40)
+    monitor.finish(entry)
+    assert _used() == 100 and _refused()
+
+
+def test_override_follows_a_resumable_producer_after_disconnect(monkeypatch):
+    from starlette.responses import StreamingResponse
+    from state import resumable_streams
+
+    monkeypatch.setattr(resumable_streams, "_STREAMS", {})
+    _reach_cap()
+    token_limit.grant_override()
+    monitor = ApiMonitor()
+
+    async def exercise():
+        gate = asyncio.Event()
+        sid = "resumable-override"
+
+        async def body():
+            entry = monitor.start(
+                endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = ""
+            )
+            await gate.wait()
+            monitor.fail(entry, "provider unavailable")
+            yield b"data: [DONE]\n\n"
+
+        async def app(scope, receive, send):
+            await token_limit.admit(None)
+            assert resumable_streams.reserve(sid, ("owner", "owner"))
+            resumable_streams.wrap(sid, StreamingResponse(body()), scope)
+            await send({"type": "http.response.start", "status": 200})
+
+        await token_limit.OverrideRefundMiddleware(app)({"type": "http"}, None, _ignore)
+        assert _refused()
+        gate.set()
+        await resumable_streams._STREAMS[sid].task
+
+    asyncio.run(exercise())
+    assert not _refused()
+
+
+def test_warm_below_limit_admission_needs_no_database_or_worker(monkeypatch):
+    _enable(limit = 100)
+    _charge(50)
+
+    async def check():
+        monkeypatch.setattr(asyncio, "to_thread", lambda *a: pytest.fail("unexpected worker"))
+        assert await token_limit.admit(None)
+
+    asyncio.run(check())
 
 
 def test_accounts_have_separate_usage_and_switches():

@@ -98,8 +98,9 @@ def release(stream_id: Optional[str]) -> None:
         stream.finish()
 
 
-async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None:
+async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity, claim) -> None:
     stopped = stream.cancelled
+    failed = True
     try:
         if not stopped:
             async for chunk in body:
@@ -109,6 +110,7 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None
                 if stream.cancelled:
                     stopped = True
                     break
+        failed = stopped or stream.cancelled
     except Exception:
         logger.exception("Resumable chat stream failed")
     finally:
@@ -131,7 +133,12 @@ async def _pump(stream: _Stream, body: AsyncIterator, cleanup, activity) -> None
                 pass
         if activity is not None:
             activity.finish()
-        stream.finish()
+        try:
+            if claim:
+                from core.inference.token_limit import refund_if_unused
+                await refund_if_unused(claim, failed = failed)
+        finally:
+            stream.finish()
 
 
 async def _follow(stream: _Stream, offset: int) -> AsyncIterator[bytes]:
@@ -157,6 +164,7 @@ def wrap(
         release(stream_id)
         return response
     from core.inference import llama_keepwarm
+    from core.inference.api_monitor import override_claim
 
     stream = _STREAMS[stream_id]
     cleanup = getattr(response, "_unstarted_cleanup", None)
@@ -167,7 +175,14 @@ def wrap(
         activity.reserve()
         activity.start_admitted()
         llama_keepwarm.transfer_request_count(scope)
-    stream.task = asyncio.create_task(_pump(stream, response.body_iterator, cleanup, activity))
+    claim = override_claim()
+    if claim and claim.get("spent"):
+        claim["detached"] = True
+    else:
+        claim = None
+    stream.task = asyncio.create_task(
+        _pump(stream, response.body_iterator, cleanup, activity, claim)
+    )
     response.body_iterator = _follow(stream, 0)
     return response
 

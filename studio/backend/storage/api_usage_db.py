@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from storage.studio_db import get_connection, is_sqlite_busy_error
+from storage.token_usage_ledger import commit_usage, insert_session, queue_usage
 from utils.account_context import AccountContext, current_account, run_as
 
 
@@ -109,7 +110,6 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
     conn = get_connection(busy_timeout_seconds = _WRITE_BUSY_TIMEOUT_SECONDS)
     try:
         if not receipt.via_api_key:
-            from storage.token_usage_ledger import insert_session
             return insert_session(conn, receipt)
         cursor = conn.execute(
             """
@@ -130,11 +130,7 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 receipt.created_at,
             ),
         )
-        if receipt.metered:
-            from storage.token_usage_ledger import commit_usage
-            return commit_usage(conn, receipt, cursor)
-        conn.commit()
-        return cursor.rowcount == 1
+        return commit_usage(conn, receipt, cursor)
     finally:
         conn.close()
 
@@ -195,8 +191,7 @@ class ApiUsageWriter:
         with self._state_lock:
             if self._stopped:
                 return False
-            if receipt.metered and receipt.total_tokens:
-                from storage.token_usage_ledger import queue_usage
+            if (receipt.metered or receipt.via_api_key) and receipt.total_tokens:
                 queue_usage(receipt)
             self._queue.put_nowait(_QueuedReceipt(current_account(), receipt))
             return True
