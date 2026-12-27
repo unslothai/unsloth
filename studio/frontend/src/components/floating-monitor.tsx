@@ -109,7 +109,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
-import { Settings01Icon } from "@/lib/hugeicons-derived";
+import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
 
 function clampPercent(value: number): number {
@@ -1029,7 +1029,7 @@ function FloatingMonitorPanel({
                   title={t("floatingPanels.monitor.options")}
                   aria-label={t("floatingPanels.monitor.options")}
                 >
-                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
+                  <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-3.5" />
                 </button>
               </>
             )}
