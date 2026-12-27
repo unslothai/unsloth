@@ -197,6 +197,9 @@ __STORE_DEFAULTS__
   draftEpoch: 0,
 };
 
+const get = () => state;
+let parkedPaneDraft: unknown;
+
 function set(updater: any): void {
   const patch = typeof updater === "function" ? updater(state) : updater;
   Object.assign(state, patch);

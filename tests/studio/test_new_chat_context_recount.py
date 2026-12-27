@@ -206,6 +206,9 @@ __STORE_DEFAULTS__
   paramsByModel: {},
 };
 
+const get = () => state;
+let parkedPaneDraft: unknown;
+
 function set(updater: any): void {
   const patch = typeof updater === "function" ? updater(state) : updater;
   Object.assign(state, patch);
