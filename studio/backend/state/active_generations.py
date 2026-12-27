@@ -16,7 +16,7 @@ _LOCK = threading.Lock()
 # A generation registering late for a fenced account starts cancelled.
 _FENCED: set[str] = set()
 # (account, thread) -> what runs once the thread's last generation has left.
-_AT_END: dict[tuple[str, str], Callable[[list[str]], None]] = {}
+_AT_END: dict[tuple[str, Optional[str]], Callable[[list], None]] = {}
 
 
 class ActiveGeneration:
@@ -111,7 +111,7 @@ def _running(account_id: str) -> set[Optional[str]]:
     return {e["thread_id"] for e in _ACTIVE.values() if e["account_id"] == account_id}
 
 
-def when_idle(thread_ids: Collection[str], then: Callable[[list[str]], None]) -> None:
+def when_idle(thread_ids: Collection[Optional[str]], then: Callable[[list], None]) -> None:
     """Calls ``then`` with the idle threads now, and with each other one when its last generation ends."""
     account_id = current_account_id()
     with _LOCK:
