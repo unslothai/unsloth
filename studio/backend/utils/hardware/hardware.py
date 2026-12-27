@@ -5944,9 +5944,7 @@ def _rocm_linux_sysfs_vram_by_index(
     if not pci_by_index:
         return {}
     vram_by_pci = _rocm_linux_sysfs_vram_by_pci_gb()
-    return {
-        index: vram_by_pci[bdf] for index, bdf in pci_by_index.items() if bdf in vram_by_pci
-    }
+    return {index: vram_by_pci[bdf] for index, bdf in pci_by_index.items() if bdf in vram_by_pci}
 
 
 def _lone_intel_xpu_pci_id(root: str = "/sys/class/drm") -> Optional[str]:
