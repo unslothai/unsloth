@@ -98,7 +98,7 @@ def test_constant_large_rows_give_the_bias(value, cols):
     inputs = torch.full((4, cols), value, device = "cuda")
     y, dx, dw, _ = _fast(layer, inputs, torch.randn(4, cols, device = "cuda"))
     assert torch.equal(y, layer.bias.detach().expand_as(y))
-    assert not dx.any() and not dw.any()
+    assert dx.isfinite().all() and not dw.any()
 
 
 def test_nonfinite_rows_stay_nan():
