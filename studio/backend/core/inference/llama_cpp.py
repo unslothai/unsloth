@@ -18960,6 +18960,7 @@ _PIN_OPT_INS = (
         None,
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
+        host = lambda: sys.platform.startswith("linux"),  # native Windows: not measured yet
     ),
 )
 
