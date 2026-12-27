@@ -1099,6 +1099,8 @@ _OWN_PARTIAL_MIN_BYTES = 256 << 20
 # Server anon-RSS share (unevictable) past which a partial copy keeps the full pin reserve.
 _SERVER_ANON_HEAVY_SHARE = 0.25
 _SERVER_ANON_MIB: list = [None]
+# The server's mapped denoiser weights: it reads them in every step, so their pages are not free for a copy here.
+_SERVER_MAPPED_MIB: list = [0]
 # On the model: data_ptr -> bytes of each host tensor this process owns.
 _OWNED_ATTR = "_unsloth_ltx25_owned_host"
 
@@ -1355,12 +1357,13 @@ def _host_headroom(floor_only: bool) -> Optional[tuple[int, int]]:
     from core.inference.diffusion_memory import (
         _PIN_RESERVE_FRACTION,
         _PIN_RESERVE_MIN_BYTES,
-        _available_system_memory_mib,
+        _allocatable_host_memory_mib,
         _host_ram_capacity_mib,
         _windows_commit_headroom_mib,
     )
 
-    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    available = _allocatable_host_memory_mib(_SERVER_MAPPED_MIB[0])
+    total = _host_ram_capacity_mib()
     if available is None or total is None:
         return None
     if sys.platform == "win32":
@@ -2540,6 +2543,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
             config["_pin_host"] = bool(msg.get("pin_host"))
             anon = msg.get("server_anon_mib")
             _SERVER_ANON_MIB[0] = int(anon) if anon is not None else None
+            _SERVER_MAPPED_MIB[0] = int(msg.get("server_mapped_mib") or 0)
             config["_compact"] = bool(msg.get("compact"))
             rows = bool(msg.get("rows"))
             with _stop_checks():

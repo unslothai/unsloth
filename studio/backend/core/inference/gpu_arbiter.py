@@ -677,7 +677,7 @@ def acquire_for(
                 raise GpuBusyForAnotherAccountError(owner, busy)
         _sync_from_view()
         prev_owner, prev_pair = _owner, (_owner_account, _prior_account)
-        # Read first: evicting promotes a parked resident and pops its accounts.
+        # Read first: evicting pops a promoted resident's accounts.
         parked = owner in _accounts
         others = [name for name in _residents if name != owner]
         if others and coreside:
@@ -726,7 +726,7 @@ def acquire_for(
             _release_idle_decision_worker()
         if owner != DIFFUSION or register is not None or replacing:
             _release_mask_segmenter(f"GPU acquired for {owner}", handover = True)
-        # Records who loaded the model; a plain re-assert must not change it.
+        # A plain re-assert must not change who loaded the model.
         rejoins = prev_owner != owner and owner in _residents and parked
         claims = (prev_owner != owner and not rejoins) or (
             (register is not None or replacing) and not alongside

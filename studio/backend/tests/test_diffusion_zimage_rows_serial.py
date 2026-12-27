@@ -51,7 +51,7 @@ def _clean(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL", raising = False)
     monkeypatch.setattr(D.batch_idle_race, "racing", lambda: False)
-    # Stands in for a one-card NVIDIA load.
+    # A one-card NVIDIA load.
     monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True, raising = False)
 
 
@@ -99,7 +99,7 @@ def test_two_card_zimage_keeps_the_batched_call(monkeypatch):
 
 
 def test_an_encoder_parked_on_the_other_card_still_renders_rows_alone():
-    # measured on two RTX 3060: four pictures 37.4 s in one call, 27.3 s one per call on a single card
+    # 2 x RTX 3060, four pictures: 37.4 s in one call; one card, one per call: 27.3 s
     pipe = _Pipe()
     mg._PLACEMENTS[pipe] = {"moved": ["text_encoder"], mg._PARKED_KEY: True}
     try:
@@ -112,7 +112,7 @@ def test_an_encoder_parked_on_the_other_card_still_renders_rows_alone():
 
 
 def test_one_card_zimage_with_the_cfg_split_armed_renders_rows_alone(monkeypatch):
-    # "zimage_cfg_split: armed" is logged on one-card loads too.
+    # One-card loads log "zimage_cfg_split: armed" too.
     monkeypatch.setattr(D, "zimage_cfg_split_status", lambda p: {"armed": True}, raising = False)
     pipe = _Pipe()
     assert D._zimage_rows_spread(pipe) is False

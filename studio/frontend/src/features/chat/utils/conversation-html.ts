@@ -53,7 +53,7 @@ export function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-// Only details/summary raw tags are unescaped; other raw HTML shows as text.
+// Only details/summary are unescaped; other raw HTML shows as text.
 const ALLOWED_RAW_TAG_PATTERN = /&lt;(\/?)(details|summary)&gt;/g;
 const DATA_IMAGE_PATTERN =
   /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
@@ -304,7 +304,7 @@ export function hasDrawnFormulas(body: string): boolean {
   return body.includes('<span class="katex');
 }
 
-/** Standalone file: inline styles only, and a CSP so nothing in the chat can run or load. */
+/** Inline styles only, and a CSP so nothing in the chat can run or load. */
 export function buildConversationHtmlDocument(
   title: string,
   body: string,

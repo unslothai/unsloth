@@ -20,7 +20,7 @@ from test_trl_fake_train_cpu import (  # noqa: E402, F401
 )
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
-# Importing the harness is not enough: conftest undoes its spoof after the first file that loads it.
+# conftest undoes the harness's spoof after the first file that loads it.
 _spoof.apply()
 
 STEPS = 4
@@ -28,7 +28,7 @@ STEPS = 4
 
 @pytest.fixture(autouse = True)
 def _keep_the_trainer_class(monkeypatch):
-    # Training an Unsloth model replaces these for the whole process; later tests read their source.
+    # Unsloth training replaces these process-wide; later tests read their source.
     from transformers import Trainer
     for name in ("training_step", "get_batch_samples"):
         if hasattr(Trainer, name):
@@ -134,7 +134,7 @@ def test_after_samples_from_a_callback(off_in_the_config, tmp_path, monkeypatch)
 
     model, tok = _load()
     if off_in_the_config:
-        # Full finetuning: loading turned the layers on and recorded no choice, so the config decides.
+        # Full finetuning: loading recorded no choice, so the config decides.
         model.gradient_checkpointing_enable()
         del model._unsloth_gradient_checkpointing
     for name in ("get_batch_samples", "compute_loss"):

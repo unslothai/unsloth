@@ -488,8 +488,6 @@ WITH_CARD = [OPENER, *CARD, {"role": "assistant", "content": "A lemon."}]
 
 
 def _filled(passages, spoil):
-    from storage import studio_db
-
     thread = f"thread-{passages}-{spoil}"
     turns = [t for n in range(passages) for t in _said(f"Entry {n} speaks of item{n}.", "Yes.")]
     for n in range(spoil):
@@ -497,6 +495,12 @@ def _filled(passages, spoil):
             "role": "user",
             "content": f"On day {n} I spent many hours of the day outside.",
         }
+    return _saved(thread, turns)
+
+
+def _saved(thread, turns):
+    from storage import studio_db
+
     studio_db.upsert_chat_thread(
         {"id": thread, "title": "t", "modelType": "base", "modelId": "m", "createdAt": 1}
     )
@@ -523,6 +527,79 @@ def test_a_long_chat_asks_for_more_than_common_words(rag_home, rag_conn, stub_em
     assert archive.holds_an_answer(short, named.format(7), short_turns) is True
     assert archive.holds_an_answer(long, common, long_turns) is False
     assert archive.holds_an_answer(long, named.format(300), long_turns) is True
+
+
+SEVERAL = [
+    *_said("The ticket number of the login fault is 4471."),
+    *_said("Give me a recipe for pea soup.", "Boil the peas with an onion for an hour."),
+    *_said("Our budget for the garden party is 900 euros."),
+    *_said("Which films are good for a rainy evening?", "A slow comedy with a cup of tea."),
+    *_said("The caterer wants the guest list by Friday."),
+    *[
+        m
+        for n in range(30)
+        for m in _said(f"Tell me something about river {n}.", f"River {n} is long and rather cold.")
+    ],
+]
+
+
+@pytest.fixture
+def several(rag_home, rag_conn, stub_embeddings):
+    return rag_conn, _saved(THREAD, SEVERAL)[1]
+
+
+def test_a_question_about_several_facts_is_looked_up(several):
+    conn, turns = several
+    asked = (
+        "Write me a short summary: the ticket number of the login fault, the budget for the "
+        "garden party and the day by which the caterer wants the guest list."
+    )
+    words = [w for w in archive.store.words(asked) if w not in archive.store._ARCHIVE_STOPWORDS]
+    scope = archive.store.conversation_archive_scope(THREAD)
+    assert not archive._good_parts(conn, scope, words)[1], "no turn answers it alone"
+    assert archive.holds_an_answer(THREAD, asked, turns) is True
+    left = [m for m in turns if "ticket" not in m["content"]]
+    assert archive.holds_an_answer(THREAD, asked, left) is False
+
+
+SUMMARY = (
+    "Write me a short summary: the ticket number of the login fault, the budget for the "
+    "garden party and the day by which the caterer wants the guest list."
+)
+
+
+@pytest.mark.parametrize("asked", [SUMMARY, "What is the ticket number of the login fault?"])
+@pytest.mark.parametrize("copies", [1, 4])
+def test_a_question_asked_before_on_a_branch_that_was_left_is_looked_up(several, asked, copies):
+    turns = several[1]
+    for n in range(copies):
+        old = _said(asked, f"I cannot tell, try {n}.")
+        archive.archive_turns(THREAD, old, branch = [*turns, *old])
+        assert archive.holds_an_answer(THREAD, asked, turns) is True, n
+    # Without the turns that hold the facts the old copy is no reason for a look-up.
+    rest = [m for m in turns if "ticket" not in m["content"] and "budget" not in m["content"]]
+    assert archive.holds_an_answer(THREAD, asked, rest) is False
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "Compare the budget for the garden party with what a wedding in a castle costs these days, "
+        "and explain how taxes on wine and beer work in Portugal.",
+        "Tell me which is long and cold, a glacier or the moon, and what a guest should number "
+        "before he wants a film, a soup, some tea and a new list of things to do.",
+        "Write a poem about a sailor, a storm at night and the smell of tar in the harbour.",
+    ],
+)
+def test_words_that_only_happen_to_match_are_not_several_facts(several, asked):
+    assert archive.holds_an_answer(THREAD, asked, several[1]) is False
+
+
+def test_a_long_paste_that_names_two_facts_is_not_a_question_about_them(several):
+    asked = "the ticket number of the login fault and the budget for the garden party"
+    assert archive.holds_an_answer(THREAD, asked, several[1]) is True
+    paste = asked + " " + " ".join(f"word{n}" for n in range(300))
+    assert archive.holds_an_answer(THREAD, paste, several[1]) is False
 
 
 FIRST = {"role": "user", "content": "Name one yellow thing."}
@@ -820,3 +897,47 @@ def test_two_passages_are_tried_whatever_the_most_is(chat, monkeypatch):
     monkeypatch.setattr(archive.config, "CONVERSATION_ARCHIVE_TOP_K", 3)
 
     assert _step(recall_budget_tokens = two)["counts"].get("recalled_chunks") == 2
+
+
+def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    notes = [("- The user attached these files: “a.txt”, “b.txt”", ())]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    cost = _count(sent) - _count(without_notes(sent))
+    assert cost > 0
+    for room, lent, recalled in (
+        (two, 0, True),
+        (two - cost, cost, True),
+        (two - cost - 20, cost, False),
+        # A small reply limit lends less than the notes take.
+        (two - cost, cost // 4, False),
+    ):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = room, lent = lent)
+        assert result["recalled"] == recalled
+        # The block stays as it was: a change there makes the server read the prompt again.
+        lines = lambda rows: rows[0]["content"].partition("\n- ")[2]
+        assert lines(result["conversation"]) == lines(sent)
+
+
+def test_notes_that_already_borrow_do_not_cost_the_look_up(chat):
+    from core.inference.checkpoint import render_checkpoint, without_notes
+    from core.inference.context_window import prompt_budget, reply_lends
+
+    two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
+    names = ", ".join(f"“report_{i}.txt”" for i in range(two))
+    notes = [("- The user attached these files: " + names, ())]
+    sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
+    assert _count(sent) - _count(without_notes(sent)) > two
+    # The prompt is at its line or past it: the usual budget is zero.
+    for lent, recalled in ((two, True), (two - 20, False), (0, False), (-5, False)):
+        result = _step(kept = [*sent, *KEPT], recall_budget_tokens = 0, lent = lent)
+        assert result["recalled"] == recalled
+    target = prompt_budget(8000, 2000)
+    assert [reply_lends(8000, 2000, target + over) for over in (-50, 0, 60, 500)] == [
+        500,
+        500,
+        440,
+        0,
+    ]

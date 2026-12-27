@@ -424,7 +424,7 @@ export function useFloatingPanelLayout(
       0,
       session.maxTop,
     );
-    // Paint now: a rAF left the card a frame behind a fast pointer.
+    // Paint now: a rAF left the card a frame behind.
     paintDrag();
   }
 

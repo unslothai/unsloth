@@ -3,7 +3,7 @@
 
 import { useCallback, useState } from "react";
 
-/** Saved GPU pick: callers must check it against live GPUs; a vanished card would 400. */
+/** Caller checks GPU */
 export function usePersistedChoice(
   key: string,
   fallback: string,
@@ -25,7 +25,7 @@ export function usePersistedChoice(
           localStorage.setItem(key, next);
         }
       } catch {
-        // no storage
+        // ignore
       }
     },
     [key, fallback],

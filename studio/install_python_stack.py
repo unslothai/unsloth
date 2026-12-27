@@ -3,11 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-platform Python dependency installer for Unsloth Studio.
-
-Called by setup.sh (Linux/WSL) and setup.ps1 (Windows) after the venv is
-activated. Expects `pip` and `python` on PATH to point at the venv.
-"""
+"""Installs Unsloth Studio's Python dependencies. setup.sh and setup.ps1 call it with the venv's `pip` and `python` on PATH."""
 
 from __future__ import annotations
 
@@ -801,11 +797,9 @@ def _macos_release_major() -> "int | None":
         return None
 
 
-# The pinned MLX versions publish no sdist, no cp39 and nothing below macosx_14_0_arm64
-# (0.32.5; 0.33.0 starts at macOS 15 and cp311), so macOS 13 and Python 3.9 have nothing
-# to resolve to (`uv pip install --python-platform aarch64-apple-darwin mlx==0.32.5`). Asked before the install, like
-# _torchcodec_spec_is_installable: pip_install exits on failure, so trying would end an
-# install that today just comes up chat-only.
+# The pinned MLX versions have no sdist and no wheel for macOS 13 or Python 3.9 (`uv pip install
+# --python-platform aarch64-apple-darwin mlx==0.32.5`). Asked before the install: pip_install
+# exits on failure, which would end an install that today just comes up chat-only.
 _MLX_MIN_PYTHON = (3, 10)
 _MLX_MIN_MACOS_MAJOR = 14
 
@@ -4875,7 +4869,7 @@ def _ensure_rocm_torch() -> "bool | None":
                     f"   {(gfx_arch or '').split(':')[0].lower()}: AMD's multi-arch index, pinned to "
                     f"{_ROCM_MULTIARCH_TORCH_VERSION}+{_ROCM_MULTIARCH_TAG} (torch, torchvision, torchaudio)"
                 )
-            # Nonfatal: --force-reinstall resolves before uninstall, so a failed index keeps the build.
+            # Nonfatal: --force-reinstall resolves before uninstall; a failed index keeps the build.
             if not pip_install_try(
                 f"ROCm torch (Windows, {gfx_arch or 'pinned'})",
                 "--force-reinstall",
@@ -5234,7 +5228,7 @@ def _ensure_rocm_torch() -> "bool | None":
             f"   requires a source build of bitsandbytes for gfx906 (see unsloth.ai/docs/get-started/install/amd).\n"
         )
 
-    # Runs even with HIP torch: these wheels repair the broken hip 7.1 combo.
+    # Even with HIP torch: these wheels repair the broken hip 7.1 combo.
     if _arch_index_url is not None and _arch_index_pkgs is not None:
         index_url = _arch_index_url
         _torch_pkg, _vision_pkg, _audio_pkg = _arch_index_pkgs
@@ -5409,7 +5403,7 @@ _KEEPING_RECORDED_ROCM_TORCH = (
 )
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
 
-# Set by install.sh; empty means standalone `studio update`, which re-detects.
+# Set by install.sh; empty (standalone `studio update`) re-detects.
 _TORCH_BACKEND: str = os.environ.get("UNSLOTH_TORCH_BACKEND", "").lower()
 if not _TORCH_BACKEND:
     _idx_override = (
@@ -5424,11 +5418,11 @@ if not _TORCH_BACKEND:
     elif _idx_leaf == "xpu":
         _TORCH_BACKEND = "xpu"
     elif _is_cuda_family_leaf(_idx_leaf):
-        # Require a digit after "cu": /current and /custom are not CUDA.
+        # /current and /custom are not CUDA.
         _TORCH_BACKEND = "cuda"
 
 
-# Quoted values only, so the `hip: Optional[str] = None` a non-ROCm build writes is negative.
+# Quoted only: a non-ROCm build writes `hip: Optional[str] = None`.
 _TORCH_VERSION_PY_HIP_RE = re.compile(r"""^hip\s*(?::[^=]*)?=\s*['"]([^'"]*)['"]""", re.MULTILINE)
 
 
@@ -5476,7 +5470,7 @@ def _torch_step_label(suffix: str) -> str:
 
 VERBOSE: bool = os.environ.get("UNSLOTH_VERBOSE", "0") == "1"
 
-# Update _TOTAL when adding or removing steps in install_python_stack().
+# Update _TOTAL when install_python_stack() steps change.
 _STEP: int = 0
 _TOTAL: int = 0
 _PROGRESS_LINE_ACTIVE: bool = False
@@ -5764,7 +5758,7 @@ def _canonical_dist_name(name: str) -> str:
 
 
 def _purge_recordless_distributions(output: "bytes | str | None") -> list[str]:
-    """Drop only RECORD-less metadata: pip's --ignore-installed hint also silently skips real upgrades."""
+    """Drop only RECORD-less metadata: pip's --ignore-installed hint silently skips real upgrades."""
     if not output:
         return []
     text = output.decode("utf-8", "replace") if isinstance(output, bytes) else output
