@@ -203,6 +203,35 @@ def test_one_of_two_is_traded():
     assert diff._baked_lora_names(state.pipe) == ["one", "three"]
 
 
+@pytest.mark.parametrize("beside", [[], [("two", 0.5)]])
+def test_a_smaller_lora_equals_its_file_filled_up_with_zeros(files, monkeypatch, beside):
+    """The slot adds zeros and nothing else: every factor and strength is that of a load of such a file."""
+    from safetensors.torch import load_file
+
+    full, small = (load_file(str(files / f"{n}.safetensors")) for n in ("one", "small"))
+    out = {k: v if k.endswith("alpha") else torch.zeros_like(v) for k, v in full.items()}
+    for k, v in small.items():
+        if k.endswith("alpha"):
+            out[k] = v * 4 / 2
+        else:
+            out[k][: v.shape[0], : v.shape[1]] = v
+    save_file(out, str(files / "filled.safetensors"))
+    state = _load([("one", 1.0), *beside])
+    _apply(state, [("small", 0.75), *beside])
+    monkeypatch.setitem(FILES, "filled", FILES["one"])
+    fresh = _load([("filled", 0.75), *beside])
+    got, want = (slot._layers(s.pipe.transformer) for s in (state, fresh))
+    assert got.keys() == want.keys()
+    for name, layer in want.items():
+        for mine, its in zip(got[name].lora_A, layer.lora_A):
+            for side in ("lora_A", "lora_B"):
+                a, b = getattr(got[name], side)[mine].weight, getattr(layer, side)[its].weight
+                assert torch.equal(a, b), name
+            if b.any():  # the strength of a layer of zeros has no effect
+                assert float(got[name].scaling[mine]) == float(layer.scaling[its]), name
+    assert torch.equal(_picture(state), _picture(fresh))
+
+
 def test_a_model_that_streams_its_blocks_reads_the_new_one_from_ram():
     state = _load([("one", 1.0)], stream = True)
     first = _picture(state)
