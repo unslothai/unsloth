@@ -2447,6 +2447,16 @@ def test_a_quoted_text_cannot_end_its_own_quote(closing):
     assert source["text"] == page
 
 
+def test_the_later_turn_holds_is_said_before_and_behind_the_passages():
+    from core.rag import tool
+
+    turns = [{"text": f"Color {n}.", "turn": n, "chunkId": str(n)} for n in (1, 2)]
+    text = tool.render_conversation_sources(turns)
+    before, behind = text.split("<chunk", 1)[0], text.rsplit("</chunk>", 1)[1]
+    assert behind.strip() == tool._LATER_TURN_HOLDS and behind.strip() in before
+    assert tool._LATER_TURN_HOLDS not in tool.render_conversation_sources(turns[:1])
+
+
 @pytest.mark.parametrize(
     "text",
     [

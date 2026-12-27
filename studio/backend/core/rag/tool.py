@@ -113,11 +113,14 @@ def _format(rows, hits) -> tuple[str, list[dict]]:
     return "\n\n".join(blocks), sources
 
 
+_LATER_TURN_HOLDS = (
+    "Where two turns state different things about the same subject, the one "
+    "with the HIGHER turn number was said later and supersedes the earlier one."
+)
 CONVERSATION_RECALL_HEADER = (
     "These are earlier turns of THIS conversation, quoted verbatim and listed oldest "
     "first. The turn number is each one's position in the conversation; they are not "
-    "consecutive. Where two turns state different things about the same subject, the one "
-    "with the HIGHER turn number was said later and supersedes the earlier one."
+    f"consecutive. {_LATER_TURN_HOLDS}"
 )
 
 
@@ -204,7 +207,10 @@ def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
             f'{turn_attr}>\n{_quoted(text)}\n</chunk>'
         )
     body = "\n\n".join(blocks)
-    return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
+    if len(sources) < 2:
+        return body
+    # Said once more behind them: small models forget it over the passages and tell the old value.
+    return f"{CONVERSATION_RECALL_HEADER}\n\n{body}\n\n{_LATER_TURN_HOLDS}"
 
 
 def _row_value(row, key: str):
