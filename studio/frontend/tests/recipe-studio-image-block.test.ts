@@ -247,35 +247,8 @@ test("a local image preset outside the image endpoint's bounds is reported befor
   );
 });
 
-test("a malformed size in a local image preset's extra_body is reported once", () => {
-  const imported = importRecipePayload(PRODUCT_PHOTOS);
-  assert.ok(imported.snapshot);
-  const { configs, nodes, edges, processors, layoutDirection } =
-    imported.snapshot;
-  const preset = Object.values(configs).find(
-    (config) => config.kind === "model_config",
-  );
-  assert.ok(preset?.kind === "model_config");
-  const withSize = {
-    ...configs,
-    [preset.id]: { ...preset, inference_extra_body: '{"size": "square"}' },
-  };
-
-  const built = buildRecipePayload(
-    withSize,
-    nodes,
-    edges,
-    processors,
-    layoutDirection,
-  );
-  assert.deepEqual(
-    built.errors.filter((error: string) => error.includes("image size")),
-    ["Model image_model: image size must look like 1024x1024."],
-  );
-});
-
 test("an image preset accepts the endpoint's auto size, in any case", () => {
-  for (const size of ["auto", "AUTO", "1024X1024"]) {
+  for (const size of ["auto", "AUTO", "1024X1024", "1024 x 1024"]) {
     const recipe = JSON.parse(PRODUCT_PHOTOS);
     recipe.recipe.model_configs[0].inference_parameters.extra_body = { size };
 
@@ -320,42 +293,25 @@ test("values the image endpoint accepts in extra_body pass Check", () => {
   ]) {
     assert.deepEqual(check(extraBody), [], JSON.stringify(extraBody));
   }
-  assert.deepEqual(check({ size: "128 x 1024", steps: "150", guidance: "" }), [
+  assert.deepEqual(check({ size: "square" }), [
+    "Model image_model: image size must look like 1024x1024.",
+  ]);
+  assert.deepEqual(check({ size: "128 x 1024", steps: 1.5, guidance: "" }), [
     "Model image_model: image size must be 256 to 2048 on each side, in steps of 16.",
     "Model image_model: image steps must be a whole number from 1 to 100.",
     "Model image_model: image guidance must be 0 to 20.",
   ]);
 });
 
-test("fractional steps in a local image preset's extra_body are reported", () => {
+test("Check catches fractional steps imported into the preset field", () => {
   const recipe = JSON.parse(PRODUCT_PHOTOS);
   recipe.recipe.model_configs[0].inference_parameters.extra_body = {
     steps: 1.5,
   };
-
-  const imported = importRecipePayload(JSON.stringify(recipe));
-  assert.ok(imported.snapshot);
-  const { configs, nodes, edges, processors, layoutDirection } =
-    imported.snapshot;
-  const preset = Object.values(configs).find(
-    (config) => config.kind === "model_config",
-  );
-  assert.ok(preset?.kind === "model_config");
-  const built = buildRecipePayload(
-    {
-      ...configs,
-      [preset.id]: { ...preset, inference_extra_body: '{"steps": 1.5}' },
-    },
-    nodes,
-    edges,
-    processors,
-    layoutDirection,
-  );
-  assert.ok(
-    built.errors.includes(
-      "Model image_model: image steps must be a whole number from 1 to 100.",
-    ),
-  );
+  const { built } = rebuild(JSON.stringify(recipe));
+  assert.deepEqual(built.errors, [
+    "Model image_model: image steps must be a whole number from 1 to 100.",
+  ]);
 });
 
 test("an unused local image preset's settings are not checked", () => {
@@ -379,7 +335,7 @@ test("an unused local image preset's settings are not checked", () => {
 test("an image preset with no provider is checked as local when the first connection is local", () => {
   const recipe = JSON.parse(PRODUCT_PHOTOS);
   const preset = recipe.recipe.model_configs[0];
-  delete preset.provider;
+  preset.provider = undefined;
   preset.model = "some/image-model";
   preset.inference_parameters.extra_body = { size: "4096x4096" };
 
@@ -394,8 +350,8 @@ test("an image preset with no provider is checked as local when the first connec
 test("an image preset with no provider and no model passes Check when the first connection is local", () => {
   const recipe = JSON.parse(PRODUCT_PHOTOS);
   const preset = recipe.recipe.model_configs[0];
-  delete preset.provider;
-  delete preset.model;
+  preset.provider = undefined;
+  preset.model = undefined;
 
   const { built } = rebuild(JSON.stringify(recipe));
   assert.deepEqual(built.errors, []);
