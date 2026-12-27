@@ -13,6 +13,7 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import contextlib  # noqa: E402
 import sys  # noqa: E402
+import warnings  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -23,7 +24,7 @@ from test_fsdp2_native_trainer_args_gloo import _install_wrapped_trainer_init  #
 from test_fsdp2_native_trainer_ckpt_gloo import _free_port, _stub_unsloth_save  # noqa: E402
 from test_fsdp2_native_units import _load_native  # noqa: E402
 
-ARMS = ("first", "ref_adapter", "after_policy", "evaluate", "gathered", "off")
+ARMS = ("first", "ref_adapter", "after_policy", "evaluate", "evaluate_first", "gathered", "off")
 
 
 @contextlib.contextmanager
@@ -92,10 +93,47 @@ def _run(native, arm, tmp):
     assert native.is_native_fsdp2(trainer.model)
     shards = {n: p for n, p in trainer.model.named_parameters() if isinstance(p, DTensor)}
     flags = {n: p.requires_grad for n, p in shards.items()}
+    if arm == "evaluate_first":
+        trainer.evaluate()
     trainer.train()
     flipped = [n for n, p in shards.items() if p.requires_grad != flags[n]]
     final = {n: p.full_tensor().detach().clone() for n, p in shards.items() if ".ref." not in n}
     return {"flipped": len(flipped), "final": final}
+
+
+def _flag_calls(native):
+    """The flags of the shards after each call, with a forward before it, against the same calls on an unsharded model."""
+
+    def freeze(model):
+        model.set_requires_grad("default", False)
+
+    def unfreeze(model):
+        model.set_requires_grad("default", True)
+
+    def raises(model):
+        with pytest.raises(ZeroDivisionError), model.disable_adapter():
+            model(**batch)
+            raise ZeroDivisionError
+
+    def nested(model):
+        with model.disable_adapter(), model.disable_adapter():
+            model(**batch)
+
+    batch = {"input_ids": torch.arange(3, 19)[None]}
+    os.environ.update(UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD = "0", UNSLOTH_FSDP2_ADAPTER_FLAGS = "1")
+    plain = _model(True)
+    model = native.shard_model(_model(True), native.FSDP2Config(param_dtype = torch.float32))
+    shards = dict(model.named_parameters())
+    wrong = []
+    for call in (freeze, unfreeze, raises, nested):
+        for m in (plain, model):
+            with torch.no_grad():
+                m(**batch)
+                call(m)
+        want = {n: p.requires_grad for n, p in plain.named_parameters()}
+        if want != {n: p.requires_grad for n, p in shards.items()}:
+            wrong.append(call.__name__)
+    return wrong
 
 
 def _worker(rank, world, port, out, tmp):
@@ -119,7 +157,7 @@ def _worker(rank, world, port, out, tmp):
         native = _load_native()
         _stub_unsloth_save()
         _install_wrapped_trainer_init()
-        from unsloth.models._fast_disable_adapter import patch_peft_disable_adapter
+        from unsloth.models._fast_disable_adapter import STATS, patch_peft_disable_adapter
 
         assert patch_peft_disable_adapter()
         control = _run(native, "control", tmp)["final"]
@@ -130,6 +168,8 @@ def _worker(rank, world, port, out, tmp):
                 got["flipped"],
                 max((got["final"][n] - control[n]).abs().max().item() for n in control),
             )
+        assert STATS["fast"] == 0 and STATS["peft"], STATS
+        assert _flag_calls(native) == []
         out.put((rank, res))
     except Exception:
         import traceback
@@ -142,6 +182,7 @@ def test_reference_scoring_keeps_adapter_gradients(tmp_path):
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     import torch.multiprocessing as mp
+    from peft import PeftModel
 
     out = mp.get_context("spawn").Queue()
     mp.start_processes(
@@ -156,5 +197,25 @@ def test_reference_scoring_keeps_adapter_gradients(tmp_path):
         assert isinstance(r, dict), r
         print("REFERENCE", rank, r)
         flipped, diff = r.pop("off")
-        assert flipped and diff > 1e-4, "the switch must bring the lost gradients back"
+        if hasattr(PeftModel, "_reenable_on_fsdp_shards"):  # PEFT 0.22+ reaches the shards itself
+            assert (flipped, diff) == (0, 0.0)
+        else:
+            assert flipped and diff > 1e-4, "the switch must bring the lost gradients back"
         assert all(x == (0, 0.0) for x in r.values()), r
+
+
+def test_unknown_fsdp2_internals_warn_and_do_not_raise(monkeypatch):
+    _load_native()
+    from unsloth.models import _fast_disable_adapter as fast
+
+    class Fsdp2(torch.nn.Module):
+        def _get_fsdp_state(self):
+            return object()
+
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(fast, "_fsdp2_type", lambda: Fsdp2)
+    with pytest.warns(UserWarning, match = "_fsdp_param_group"):
+        fast._flag_shards(torch.nn.Sequential(Fsdp2()))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fast._flag_shards(torch.nn.Sequential(torch.nn.Linear(2, 2)))
