@@ -135,7 +135,7 @@ def test_matches_unfused_within_rounding(shape, packed, dtype):
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("scale", [1e19, 1e20, 1e30, 5e37])
 def test_large_finite_rows_match_fp64(scale, packed, dtype):
-    # Their squares overflow fp32, which used to zero the whole row. Every other row stays small.
+    # Every other row stays small and must keep its bits.
     bsz, seq, head_dim = 2, 34, 64
     case = list(_case(bsz, seq, 8, 2, head_dim, dtype, packed))
     small = _run(fast_qk_norm_rope, *case, head_dim)

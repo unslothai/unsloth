@@ -69,8 +69,7 @@ def _norm_rope_fwd_block(
     x1 = tl.load(x_ptr + HALF, mask = mask, other = 0).to(tl.float32)
     var = (tl.sum(x0 * x0, axis = 1) + tl.sum(x1 * x1, axis = 1)) / HEAD_DIM
     inv = tl.math.rsqrt(var + tl.full((), eps, tl.float32))
-    # Large finite rows overflow fp32 once squared: redo the sum scaled by 2**-70 (eps vanishes).
-    # Branched so that normal rows keep their exact rounding.
+    # Squares overflowed: redo the sum scaled (eps vanishes). Branched: normal rows keep their exact rounding.
     if tl.max(var, axis = 0) == float("inf"):
         s0 = x0 * RESCALE
         s1 = x1 * RESCALE
