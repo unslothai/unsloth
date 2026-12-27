@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -17,11 +18,14 @@ logger = get_logger(__name__)
 temporary_chat: ContextVar[Optional[str]] = ContextVar("temporary_chat", default = None)
 
 _KEEP_S = 24 * 3600
+# Drafts whose first message named their chat: an edit may still end under the draft's key.
+_named: OrderedDict[str, str] = OrderedDict()
+_MAX_NAMED = 256
 
 
 @contextmanager
 def made_in(chat_id: Optional[str]) -> Iterator[None]:
-    """``chat_id`` names an unsaved chat ("" before its first message); None changes nothing."""
+    """``chat_id`` names an unsaved chat (the page's draft key before its first message); None changes nothing."""
     if chat_id is None:
         yield
         return
@@ -67,8 +71,21 @@ def hold(
     if chat_id is None:
         return
     with gallery_flags.exclusive(directory):
+        chat_id = _named.get(chat_id, chat_id)
         if not _saved(chat_id):
             gallery_flags.hold_locked(directory, item_id, chat_id)
+
+
+def name_draft(draft: str, chat_id: str) -> None:
+    """The first message of an unsaved chat: what was made before it is held with that chat from now on."""
+    _named[draft] = chat_id
+    while len(_named) > _MAX_NAMED:
+        _named.popitem(last = False)
+    for gallery in _galleries():
+        try:
+            gallery_flags.rename_hold(gallery.gallery_dir(), draft, chat_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("temporary_media.name_draft_failed: %s", exc)
 
 
 def release(chat_id: str) -> None:

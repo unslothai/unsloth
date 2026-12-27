@@ -38098,6 +38098,9 @@ async def produce_openai_chat_completions(
     attached_pictures.set(_attached_pictures(payload))
     connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
+    if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
+        from core.inference.temporary_media import name_draft
+        await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
     _ui_events = _ui_stream_events_enabled(request)
     _drop_keepalive = _DroppedFrameKeepalive()
 

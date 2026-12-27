@@ -49,6 +49,7 @@ def in_chat(
     *,
     temporary = True,
     chat = "chat-1",
+    draft = None,
 ):
     """Runs ``run`` where a chat's tools run: inside the request the chat route has read."""
     answer = []
@@ -62,6 +63,7 @@ def in_chat(
         messages = [{"role": "user", "content": "hi"}],
         thread_id = chat,
         **({"temporary_chat": True} if temporary else {}),
+        **({"temporary_chat_draft": draft} if draft else {}),
     )
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     with pytest.raises(HTTPException):
@@ -172,6 +174,27 @@ def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
     if chat:
         save_chat(chat)
         assert sorted(listed("image")) == ["drawn", "drawn", "marked"]
+
+
+def test_an_edit_before_the_first_message_goes_with_the_chat_that_message_starts(
+    isolated, monkeypatch
+):
+    def keep(prompt, chat):
+        meta = {"prompt": prompt, "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+        with temporary_media.made_in(chat):
+            image_gallery.save(Image.new("RGB", (4, 4)), {**meta, "created_at": 1})
+
+    keep("before", "draft-aaaaaaaa")
+    keep("other tab", "draft-bbbbbbbb")
+    in_chat(monkeypatch, lambda: None, draft = "draft-aaaaaaaa")
+    # Still being made when the message was sent.
+    keep("late", "draft-aaaaaaaa")
+    assert listed("image") == []
+    save_chat()
+    assert sorted(listed("image")) == ["before", "late"]
+    # A chat that is saved anyway keeps nothing back.
+    in_chat(monkeypatch, lambda: None, temporary = False, chat = "chat-2", draft = "draft-bbbbbbbb")
+    assert "other tab" not in listed("image")
 
 
 def test_a_normal_chats_picture_is_listed_at_once(

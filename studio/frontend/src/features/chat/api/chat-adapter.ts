@@ -119,6 +119,7 @@ import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
+import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
 import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
@@ -5164,6 +5165,8 @@ export function createOpenAIStreamAdapter(
       const temporaryChatField =
         browserTemporary && options.toolScope !== SIDE_CHAT_TOOL_SCOPE ? { temporary_chat: true } : {};
       if (resolvedThreadId && temporaryChatField.temporary_chat) holdTemporaryChat(resolvedThreadId);
+      const startsChat = rawMessages.filter((message) => message.role === "user").length === 1;
+      const temporaryDraftField = startsChat && temporaryChatField.temporary_chat ? takeTemporaryChatDraft() : {};
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
@@ -7970,6 +7973,7 @@ export function createOpenAIStreamAdapter(
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
               requestPayload = { ...requestPayload, ...temporaryChatField };
+              requestPayload = { ...requestPayload, ...temporaryDraftField };
               // No tool nudge in character, even with --enable-tools: replies often say "I'll".
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };

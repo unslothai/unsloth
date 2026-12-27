@@ -3513,6 +3513,11 @@ class ChatCompletionRequest(BaseModel):
             "Images, Video and Audio pages and the Library is not listed there until it is."
         ),
     )
+    temporary_chat_draft: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "[x-unsloth] With the first message of a temporary chat: the key its pictures were edited under before.",
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (
@@ -6027,7 +6032,7 @@ class DiffusionGenerateRequest(BaseModel):
     temporary_chat: Optional[str] = Field(
         None,
         max_length = 128,
-        description = "Id of the unsaved chat the picture was opened in (empty before its first message). The "
+        description = "Id of the unsaved chat the picture was opened in (its draft key before the first message). The "
         "result is listed nowhere until that chat is saved.",
     )
     unfinished: Optional[str] = Field(

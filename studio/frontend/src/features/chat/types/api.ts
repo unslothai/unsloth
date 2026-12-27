@@ -690,6 +690,7 @@ export interface OpenAIChatCompletionsRequest {
   image_generator?: string;
   create_image_server?: string;
   temporary_chat?: boolean;
+  temporary_chat_draft?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
