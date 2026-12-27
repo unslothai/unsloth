@@ -64,19 +64,9 @@ class _Cache:
         blob.write_bytes(data)
         (snapshot / name).symlink_to(os.path.relpath(blob, (snapshot / name).parent))
 
-    def manifest(
-        self,
-        files,
-        commit,
-        *,
-        recorded = True,
-    ):
+    def manifest(self, files, commit):
         """What the worker writes before it transfers anything."""
-        older = (
-            download_manifest.older_copies_for_update(REPO, QUANT, commit, self.repo)
-            if recorded
-            else None
-        )
+        older = download_manifest.older_copies_for_update(REPO, QUANT, commit, self.repo)
         assert download_manifest.write_manifest(
             "model",
             REPO,
@@ -167,54 +157,11 @@ def cache(monkeypatch, tmp_path):
     return built
 
 
-def _stop_update(cache, how):
-    if how == "cancelled-before-manifest":
-        cache.cancel()
-        return
-    cache.manifest(NEW_FILES, NEW, recorded = how != "older-studio-manifest")
-    if how == "mid-transfer":
-        cache.transfer_some()
-    if how == "cancelled":
-        cache.cancel()
-
-
-@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
-@pytest.mark.parametrize(
-    "how",
-    ["failed", "cancelled", "cancelled-before-manifest", "mid-transfer", "older-studio-manifest"],
-)
-def test_a_stopped_update_keeps_the_whole_older_copy(cache, how, copies):
-    for name, data in OLD_FILES.items():
-        cache.place(name, data, copy = copies)
-    cache.manifest(OLD_FILES, OLD)
-    _stop_update(cache, how)
-
-    picker = cache.row(prefer_local_cache = True)
-    assert (picker.partial, picker.downloaded) == (False, True)
-    card = cache.row()
-    assert (card.partial, card.downloaded, card.update_available) == (False, True, True)
-    assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo) is False
-    assert gguf_sources.cached_gguf_source_partial(REPO, QUANT, cache.old) is False
-
-
-@pytest.mark.parametrize("recorded", [True, False], ids = ["recorded", "older-studio-manifest"])
-def test_an_older_copy_missing_its_own_file_stays_partial(cache, recorded):
-    cache.place(MAIN, OLD_FILES[MAIN])
-    cache.manifest(OLD_FILES, OLD)
-    cache.manifest(NEW_FILES, NEW, recorded = recorded)
-
-    assert cache.row(prefer_local_cache = True).partial is True
-    assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo) is True
-
-
-_NEW_MAIN = NEW_FILES[MAIN]
 _PROJECTOR = {MMPROJ: OLD_FILES[MMPROJ]}
 _NEW_PROJECTOR = {"mmproj-BF16.gguf": b"GGUF" + b"q" * 16}
+_NEW_MAIN = NEW_FILES[MAIN]
 UPDATES = {
     "changed": NEW_FILES,
-    "smaller": {MAIN: b"GGUF" + b"s" * 60, **_PROJECTOR},
-    "renamed-projector": {MAIN: OLD_FILES[MAIN], **_NEW_PROJECTOR},
-    "changed-and-renamed-projector": {MAIN: _NEW_MAIN, **_NEW_PROJECTOR},
     "same-size": {MAIN: b"GGUF" + b"s" * 96, **_PROJECTOR},
     "renamed": {MAIN.replace("-Q4", "-v2-Q4"): _NEW_MAIN, **_PROJECTOR},
     "split": {
@@ -222,8 +169,11 @@ UPDATES = {
         for part in (1, 2)
     }
     | _PROJECTOR,
+    "renamed-projector": {MAIN: OLD_FILES[MAIN], **_NEW_PROJECTOR},
+    "changed-and-renamed-projector": {MAIN: _NEW_MAIN, **_NEW_PROJECTOR},
     "adds-drafter": WITH_DRAFTER,
 }
+INTACT = dict.fromkeys(("hub", "picker", "row"), "downloaded")
 
 
 @pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
@@ -232,15 +182,16 @@ UPDATES = {
     [(update, stopped) for update in UPDATES for stopped in ("before-transfer", "mid-transfer")]
     + [("adds-drafter", "after-main-file")],
 )
-def test_every_surface_judges_the_older_copy_by_its_own_files(cache, update, stopped, copies):
+def test_a_stopped_update_leaves_the_older_copy_as_it_was(cache, update, stopped, copies):
     cache.listing = UPDATES[update]
     for name, data in OLD_FILES.items():
         cache.place(name, data, copy = copies)
     cache.manifest(OLD_FILES, OLD)
-    # Whatever the update leaves behind, the older copy reads as it did before the update started.
-    intact = dict.fromkeys(("hub", "picker", "row"), "downloaded")
-    assert cache.surfaces() == intact
-    assert cache.row().update_available is True
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
+    # Cancelled while the worker still fetches the listing.
+    cache.cancel()
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
+    download_manifest.clear_cancel_marker("model", REPO, QUANT, hub_cache = cache.hub)
 
     cache.manifest(cache.listing, NEW)
     if stopped == "mid-transfer":
@@ -248,64 +199,34 @@ def test_every_surface_judges_the_older_copy_by_its_own_files(cache, update, sto
     elif stopped == "after-main-file":
         for name, data in NEW_FILES.items():
             cache.place(name, data, copy = copies, commit = NEW)
-
-    damaged = dict.fromkeys(intact, "partial")
-    assert cache.surfaces() == intact
-    with open(cache.old / MAIN, "r+b") as main:
-        # The new revision's own size must not make a cut file look whole.
-        main.truncate(64 if update == "smaller" else 25)
-    assert cache.surfaces() == damaged
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
     cache.cancel()
-    assert cache.surfaces() == damaged
-    (cache.old / MAIN).write_bytes(OLD_FILES[MAIN])
-    assert cache.surfaces() == intact
-    assert cache.row().update_available is True
-
-
-def test_an_older_copy_whose_projector_moved_to_a_newer_snapshot_stays_ready(cache):
-    cache.place(MAIN, OLD_FILES[MAIN])
-    cache.manifest(OLD_FILES, OLD)
-    cache.place(MMPROJ, OLD_FILES[MMPROJ], commit = NEW)
-
-    assert cache.row(prefer_local_cache = True).downloaded is True
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
     assert gguf_sources.cached_gguf_source_partial(REPO, QUANT, cache.old) is False
 
 
-@pytest.mark.parametrize("stopped", ["before-transfer", "mid-transfer", "cancelled"])
 @pytest.mark.parametrize(
     ("old", "new"),
     [
         (OLD_FILES, {**OLD_FILES, DRAFTER: WITH_DRAFTER[DRAFTER]}),
         ({MAIN: OLD_FILES[MAIN]}, OLD_FILES),
     ],
-    ids = ["adds-only-a-drafter", "adds-only-a-projector"],
+    ids = ["drafter", "projector"],
 )
-def test_a_stopped_update_shows_what_was_shown_before_it(cache, old, new, stopped):
+def test_an_update_that_only_adds_a_companion_still_asks_for_it(cache, old, new):
     cache.listing = new
     for name, data in old.items():
         cache.place(name, data)
     cache.manifest(old, OLD)
-    before = cache.surfaces(), cache.row().update_available
+    before = cache.surfaces()
+    assert before == {**INTACT, "hub": "partial"}
 
     cache.manifest(new, NEW)
-    if stopped == "mid-transfer":
-        cache.transfer_some()
-    elif stopped == "cancelled":
-        cache.cancel()
-    assert (cache.surfaces(), cache.row().update_available) == before
-
-
-def test_a_stopped_update_that_adds_a_projector_keeps_the_older_copy(cache):
-    cache.place(MAIN, OLD_FILES[MAIN])
-    cache.manifest({MAIN: OLD_FILES[MAIN]}, OLD)
-    cache.manifest(NEW_FILES, NEW)
     cache.transfer_some()
-
-    assert set(cache.surfaces().values()) == {"downloaded"}
-    assert cache.row().update_available is True
+    assert cache.surfaces() == before
 
 
-def test_the_recorded_hash_finds_the_update_when_the_old_revision_cannot_be_looked_up(
+def test_the_recorded_hashes_find_the_update_without_the_old_revision_on_the_hub(
     cache, monkeypatch
 ):
     monkeypatch.setattr(gguf_variants, "_snapshot_file_hashes", lambda *_args: {})
@@ -314,30 +235,62 @@ def test_the_recorded_hash_finds_the_update_when_the_old_revision_cannot_be_look
         cache.place(name, data, copy = True)
     cache.manifest(OLD_FILES, OLD)
     cache.manifest(cache.listing, NEW)
-    cache.transfer_some()
 
-    assert set(cache.surfaces().values()) == {"downloaded"}
-    assert cache.row().update_available is True
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
 
 
-def test_a_missing_shard_file_is_not_damage(cache):
-    """Studio can run without a shard that holds only a lookup table, so absence proves nothing."""
-    cache.place(MAIN, OLD_FILES[MAIN])
-    cache.manifest({**OLD_FILES, "table-Q4_K_M.gguf": b"GGUF" + b"t" * 30}, OLD)
+def test_a_record_without_hashes_compares_sizes(cache):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    sizes = [download_manifest.ExpectedFile(name, len(data)) for name, data in OLD_FILES.items()]
+    assert download_manifest.write_manifest(
+        "model",
+        REPO,
+        QUANT,
+        sizes,
+        "http",
+        hub_cache = cache.hub,
+        commit_hash = OLD,
+        metadata_derived = True,
+    )
+    cache.manifest(NEW_FILES, NEW)
 
-    assert inventory_scan.judge_quant_copies(REPO, QUANT, cache.repo).damaged is False
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
 
 
-def test_a_stopped_drafter_only_update_still_offers_just_the_drafter(cache):
-    cache.listing = {**OLD_FILES, DRAFTER: WITH_DRAFTER[DRAFTER]}
+@pytest.mark.parametrize("damage", ["truncated", "missing-projector"])
+def test_an_older_copy_that_does_not_match_its_record_stays_partial(cache, damage):
     for name, data in OLD_FILES.items():
         cache.place(name, data)
     cache.manifest(OLD_FILES, OLD)
-    cache.manifest(cache.listing, NEW)
+    cache.manifest(NEW_FILES, NEW)
+    if damage == "truncated":
+        os.truncate(cache.old / MAIN, 25)
+    else:
+        (cache.old / MMPROJ).unlink()
 
-    assert cache.row(prefer_local_cache = True).downloaded is True
-    card = cache.row()
-    assert (card.partial, card.pending_drafter_filename) == (True, DRAFTER)
+    assert set(cache.surfaces().values()) == {"partial"}
+
+
+def test_an_older_copy_without_a_record_is_not_called_whole(cache):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    # Studio wrote no manifest for the old revision, so nothing says what it should hold.
+    cache.manifest(NEW_FILES, NEW)
+
+    assert inventory_scan.whole_recorded_copy(REPO, QUANT, cache.repo) == ()
+    assert set(cache.surfaces().values()) == {"partial"}
+
+
+def test_a_finished_update_is_judged_by_the_new_record(cache):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(NEW_FILES, NEW)
+    for name, data in NEW_FILES.items():
+        cache.place(name, data, commit = NEW)
+
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, False)
 
 
 def test_a_retry_does_not_forget_what_the_first_attempt_recorded(cache):

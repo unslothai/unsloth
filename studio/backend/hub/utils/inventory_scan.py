@@ -1763,25 +1763,17 @@ def is_variant_partial(
     )
 
 
-class QuantCopies(NamedTuple):
-    # A snapshot whose copy is whole by its own revision's file list.
-    whole: Optional[Path] = None
-    # That list, or empty if the revision was never recorded.
-    files: tuple["ExpectedFile", ...] = ()
-    # Every copy is known to have weights of another size than its own revision's.
-    damaged: bool = False
-
-
-def judge_quant_copies(
+def whole_recorded_copy(
     repo_id: str,
     variant: str,
     repo_cache_dir: Optional[Path],
     snapshot_dir: Optional[Path] = None,
     variant_state = None,
-) -> QuantCopies:
-    """Judges each copy by its own revision, whatever a later update left behind.
+) -> tuple:
+    """The recorded files of the newest copy on disk that matches its own revision's record, else ().
 
-    Looks only at snapshot_dir when given, else at every snapshot of the repo.
+    Partial signals describe the latest download attempt, so they say nothing about such a copy.
+    Looks only at snapshot_dir when given.
     """
     from hub.utils import download_manifest
 
@@ -1793,59 +1785,21 @@ def judge_quant_copies(
         )
     )
     if manifest is None or manifest.commit_hash is None:
-        return QuantCopies()
-    wants_projector = any(is_mmproj_filename(file.path) for file in manifest.expected_files)
-    verdicts: list[Optional[bool]] = []
+        return ()
     snapshots = (
         [snapshot_dir]
         if snapshot_dir is not None
         else _manifest_snapshot_dirs("model", repo_id, repo_cache_dir)
     )
-    # The newest attempt first: once it is whole, no older copy matters.
-    for snapshot in sorted(snapshots, key = lambda path: path.name != manifest.commit_hash):
-        if variant.lower() not in {q.lower() for q in _completed_gguf_variants(snapshot)}:
-            continue
-        own = manifest.for_snapshot(snapshot.name)
-        if own is not None:
-            check = download_manifest.verify_against_disk(own, snapshot)
-            # A missing file is no damage: another snapshot may hold it, or the loader may not need it.
-            weights_differ = any(
-                not (is_mmproj_filename(name) or is_mtp_drafter_path(name))
-                for name in check.size_mismatched
-            )
-            verdict = True if check.ok else False if weights_differ else None
-        else:
-            # Manifests from before older_copies existed: the projector is the one companion to ask for.
-            verdict = True if not wants_projector or snapshot_has_gguf_projector(snapshot) else None
-        if verdict:
-            return QuantCopies(snapshot, own.expected_files if own is not None else ())
-        verdicts.append(verdict)
-    return QuantCopies(damaged = bool(verdicts) and None not in verdicts)
-
-
-def is_quant_partial(
-    repo_id: str,
-    variant: str,
-    snapshot_dir: Optional[Path] = None,
-    *,
-    repo_cache_dir: Optional[Path] = None,
-    repo_signal_applies: bool = True,
-    only_snapshot: Optional[Path] = None,
-    variant_state = None,
-) -> bool:
-    """is_variant_partial, but a copy known whole or damaged by its own revision is judged by that alone."""
-    copies = judge_quant_copies(repo_id, variant, repo_cache_dir, only_snapshot, variant_state)
-    return copies.damaged or (
-        copies.whole is None
-        and is_variant_partial(
-            repo_id,
-            variant,
-            snapshot_dir,
-            repo_cache_dir = repo_cache_dir,
-            repo_signal_applies = repo_signal_applies,
-            variant_state = variant_state,
-        )
-    )
+    recorded = {**manifest.older_copies, manifest.commit_hash: manifest.expected_files}
+    for commit, files in reversed(recorded.items()):
+        own = replace(manifest, expected_files = files)
+        if any(
+            snapshot.name == commit and download_manifest.verify_against_disk(own, snapshot).ok
+            for snapshot in snapshots
+        ):
+            return files
+    return ()
 
 
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:
@@ -1930,7 +1884,7 @@ def is_gguf_repo_partial(
     has_clean = False
     has_broken = has_legacy_partial
     for variant in variants:
-        if is_quant_partial(
+        if is_variant_partial(
             repo_id,
             variant,
             snapshot_dir,
@@ -1938,6 +1892,8 @@ def is_gguf_repo_partial(
             # A quant whole in the pinned snapshot loads whatever a newer attempt says.
             repo_signal_applies = repo_signal_applies or variant not in complete_here,
             variant_state = variant_state,
+        ) and not whole_recorded_copy(
+            repo_id, variant, repo_cache_dir, variant_state = variant_state
         ):
             has_broken = True
         else:

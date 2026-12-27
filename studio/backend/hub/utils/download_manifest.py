@@ -13,7 +13,7 @@ import stat
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator, Optional, Sequence
@@ -79,15 +79,8 @@ class Manifest:
     version: int = _LEGACY_MANIFEST_VERSION
     commit_hash: Optional[str] = None
     metadata_derived: bool = False
-    # Files of each revision this download replaces, by commit: the only record of what those copies should hold.
+    # Files of the revisions this download replaces, by commit, oldest first.
     older_copies: dict[str, tuple[ExpectedFile, ...]] = field(default_factory = dict, hash = False)
-
-    def for_snapshot(self, commit: str) -> Optional["Manifest"]:
-        """This manifest as it applies to one snapshot, or None when that revision's files are unknown."""
-        if self.commit_hash in (None, commit):
-            return self
-        files = self.older_copies.get(commit)
-        return replace(self, commit_hash = commit, expected_files = files) if files else None
 
 
 class VariantState:
