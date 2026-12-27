@@ -741,6 +741,38 @@ def _rows_alone_pre(
     return (), _varlen_pack.row_kwargs(kwargs, layout, len(layout.ids) - 1)
 
 
+def _before_sm80(device):
+    """T4 and RTX 20. On an RTX 3090 (bf16) the check of the first batches turned packing off, so newer cards keep padding."""
+    return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8
+
+
+def _gemma4_text_varlen(trainer, model, backbone, device):
+    """Gemma 4 E2B / E4B on a text dataset: with use_cache = False it builds both masks from positions that restart."""
+    if (
+        type(backbone).__name__ != "Gemma4Model"
+        or getattr(trainer, "_is_vision_dataset", None) is not False
+        or type(trainer).__name__ not in ("UnslothDPOTrainer", "DPOTrainer")
+        or not _before_sm80(device)
+        or not _varlen_pack.varlen_packing_on()
+        or getattr(backbone, _varlen_pack._UNSAFE, False)
+        or _distributed_world() > 1
+        or getattr(model, "_unsloth_pp_stage", None) is not None
+    ):
+        return False
+    config = model.config.get_text_config()
+    if (
+        not getattr(config, "num_kv_shared_layers", 0)
+        or getattr(config, "_attn_implementation", None) != "sdpa"
+        or getattr(config, "use_bidirectional_attention", None)
+        or getattr(config, "attention_dropout", 0)
+        or _length_dependent_rope(config)
+    ):
+        return False
+    from ..utils.hf_packed_attention import enable_hf_packed_attention
+
+    return enable_hf_packed_attention()
+
+
 def _varlen_pre(module, state, kwargs):
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
@@ -749,11 +781,19 @@ def _varlen_pre(module, state, kwargs):
         layout = state.packed_layouts[key][0]
     elif state.varlen and state.bucket is not None:
         try:
+            limit = None
+            if type(module).__name__ == "Gemma4Model":
+                if kwargs.get("use_cache") is not False or kwargs.get("causal_mask") is not None:
+                    return None
+                # At least a quarter fewer positions, and the mask of the one row at most twice the area of the batch's.
+                rows, width = input_ids.shape
+                limit = min(3 * rows * width // 4, 2048, math.isqrt(2 * rows * width**2))
             layout = _varlen_pack.build_varlen_layout(
                 input_ids,
                 attention_mask,
                 max_row_length = _segment_cap(state.causal_lm),
                 bucket = state.bucket,
+                max_flat_length = limit,
             )
         except Exception as exc:
             _log(f"varlen layout failed ({exc!r}); padded forward")
@@ -1050,6 +1090,7 @@ def preference_prefix_share(
             rows_alone = _varlen_pack.rows_alone_eligible(
                 causal_lm, device
             ) and not _forwards_are_collective(causal_lm)
+            varlen = varlen or _gemma4_text_varlen(trainer, causal_lm, backbone, device)
             if not shared and not varlen and not rows_alone:
                 continue
             if _distributed_world() > 1 and _verify_on():
