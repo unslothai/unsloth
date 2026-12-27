@@ -179,7 +179,7 @@ function PendingTile({
         )}
       >
         <StopRing progress={tile.progress} square={false} />
-        <span className="line-clamp-3 min-w-0 leading-snug tabular-nums">
+        <span className="line-clamp-4 min-w-0 leading-snug tabular-nums">
           {tile.label}
         </span>
       </div>
