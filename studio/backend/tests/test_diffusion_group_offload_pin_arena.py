@@ -141,6 +141,67 @@ def test_packed_apply_respects_integrated_gpus(monkeypatch, unpinned_slabs):
     assert not hasattr(net, "_unsloth_pin_arena_bytes")
 
 
+class _OnCard(torch.Tensor):
+    """A weight that reports the card; its values are readable here."""
+
+    device = property(lambda self: torch.device("cuda", 0))
+
+
+def test_weights_that_already_sit_on_the_card_go_into_the_slabs(monkeypatch, unpinned_slabs):
+    """An edit hooks a model that is whole on the card: each weight used to be pinned on its own, rounded up."""
+    pytest.importorskip("diffusers.hooks.group_offloading")
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    alone = []
+
+    def pin_alone(self):
+        alone.append(arena_mod._pow2_ceil(self.numel() * self.element_size()))
+        return torch.empty(self.shape, dtype = self.dtype)
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin_alone)
+    net = torch.nn.Sequential(*(torch.nn.Linear(300, 500, bias = False) for _ in range(5)))
+    for lin in net:
+        card = lin.weight.detach().clone().as_subclass(_OnCard)
+        lin.weight = torch.nn.Parameter(card, requires_grad = False)
+    before = [lin.weight.data_ptr() for lin in net]
+    dm._apply_group_offloading_packed(
+        _recording_apply([]), net, {"use_stream": True, "low_cpu_mem_usage": False}
+    )
+    assert alone == []
+    payload = sum(p.numel() * p.element_size() for p in net.parameters())
+    assert net._unsloth_pin_arena_bytes[0] == payload
+    assert sum(unpinned_slabs) < len(net) << 20  # what the pins one by one take
+    for p, copy in net._copies.items():
+        assert type(copy) is torch.Tensor and torch.equal(copy, p.as_subclass(torch.Tensor))
+    assert [lin.weight.data_ptr() for lin in net] == before  # still on the card
+    assert dm._module_pin_mib(net) < sum(
+        arena_mod._pow2_ceil(p.numel() * p.element_size()) for p in net.parameters()
+    ) / (1 << 20)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA card")
+def test_a_model_on_the_card_streams_the_same_bits_from_its_slabs(monkeypatch):
+    from diffusers.hooks import apply_group_offloading
+
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(*(torch.nn.Linear(256, 256) for _ in range(6))).cuda()
+    x = torch.randn(2, 256, device = "cuda")
+    want = net(x)
+    dm._apply_group_offloading_packed(
+        apply_group_offloading,
+        net,
+        {
+            "onload_device": torch.device("cuda"),
+            "offload_device": torch.device("cpu"),
+            "offload_type": "leaf_level",
+            "use_stream": True,
+            "record_stream": True,
+            "low_cpu_mem_usage": False,
+        },
+    )
+    assert net._unsloth_pin_arena_bytes[0] == sum(p.nbytes for p in net.parameters())
+    assert all(torch.equal(net(x), want) for _ in range(2))
+
+
 def test_every_up_front_group_offload_apply_goes_through_the_arena():
     sources = {
         name: inspect.getsource(getattr(dm, name))
