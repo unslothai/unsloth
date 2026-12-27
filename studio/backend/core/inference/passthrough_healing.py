@@ -335,10 +335,9 @@ _M3_INVOKE = re.compile(re.escape(_M3_NS) + r'<invoke name="([^"<>]+)">')
 def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tuple]:
     if depth > 32:
         return None
-    spec, kind, _ = _read_schema(schema)
-    if spec is None and schema is not None:
+    spec, kind, _ = _read_schema({} if schema is None or schema is True else schema)
+    if spec is None:
         return None
-    spec = spec or {}
     props = spec.get("properties")
     closer = f"{_M3_NS}</{name}>"
     start = pos
@@ -378,7 +377,7 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
     if not text.startswith(closer, end):
         return None
     if depth and kind != "object" and all(key == "item" for key, _ in fields):
-        if kind != "array" and (schema is not None or len(fields) == 1):
+        if kind != "array" and (spec or len(fields) == 1):
             return None
         return [value for _, value in fields], end + len(closer)
     args = dict(fields)

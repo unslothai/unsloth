@@ -2161,6 +2161,20 @@ class TestMinimaxM3:
         text = _m3_block(("edit", _m3("options", _m3(key, "2"))))
         assert self._heal(text, [tool]) == ([], text)
 
+    @pytest.mark.parametrize("schema", [True, {}, False])
+    def test_free_form_children(self, schema):
+        tool = _client_tool(
+            "edit",
+            {
+                "options": {"type": "object", "additionalProperties": schema},
+                "paths": {"type": "array", "items": schema},
+            },
+        )
+        args = _m3("options", _m3("key", "value")) + _m3("paths", _m3("item", "file"))
+        text = _m3_block(("edit", args))
+        expected = [("edit", {"options": {"key": "value"}, "paths": ["file"]})]
+        assert self._heal(text, [tool]) == (([], text) if schema is False else (expected, ""))
+
     def test_empty_elements_keep_their_declared_types(self):
         tool = _client_tool(
             "edit",
