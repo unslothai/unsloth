@@ -594,14 +594,16 @@ class NemoChonkExperts(nn.Module):
         counts = torch.zeros(self.num_experts, dtype = torch.int64, device = flat.device)
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         offsets = counts.cumsum(0, dtype = torch.int32)
-        rows, experts = x[order // top_k], flat[order]
+        rows = x[order // top_k]
+        writing = not torch.is_grad_enabled() and _checkpoint_frame() is None
+        experts = flat[order] if writing else None
         hidden = self._linear("gate_up", rows, counts, offsets, experts)
         hidden = clamped_relu2(hidden, self.clamp_scale)
         out = self._linear("down", hidden, counts, offsets, experts)
         acc = _acc(x)
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
         out = out.to(acc) * scale
-        if torch.is_grad_enabled() or _checkpoint_frame() is not None:
+        if not writing:
             final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
             return final.index_add(0, order // top_k, out).to(x.dtype)
         # index_add varies per run on a card, and a decode graph must repeat its eager step.
@@ -661,7 +663,7 @@ def _expert_lora(module, name, rows, offsets, experts):
     if lora is None:
         return None
     by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)
-    if by_rows and by_rows(lora, len(rows), module, name, _checkpoint_frame()):
+    if experts is not None and by_rows and by_rows(lora, len(rows), module, name):
         width = module.intermediate_dim if name == "gate_up_proj" else module.hidden_dim
         return lora.add_rows(rows.new_zeros(len(rows), width), rows, experts)
     first, second, scaling = lora[0].to(rows.dtype), lora[1].to(rows.dtype), lora[2]

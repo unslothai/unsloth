@@ -255,7 +255,6 @@ def test_every_layer_reads_by_rows_when_writing_and_never_in_a_checkpoint(monkey
     for layer in model.base_model.model.layers:
         run = lambda h, experts = layer.experts: experts(h, index, weights)
         h = Unsloth_Gradient_Checkpointer.apply(run, h)
-    assert answers == [False] * 6
     h.sum().backward()
-    assert answers == [False] * 12 and not fixed
+    assert not any(answers) and not fixed
     assert write() == [True] * 6
