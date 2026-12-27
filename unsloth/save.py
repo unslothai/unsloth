@@ -11502,10 +11502,14 @@ def _unsloth_save_torchao(
                     f"Unsloth: {kept} layers already were in this format before training; rounded them so that the "
                     "LoRA is kept."
                 )
-        quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+        staged_tokenizer = None
         if tokenizer is not None:
             staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
+
+        quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+        if staged_tokenizer is not None:
             staged_tokenizer.save_pretrained(out_dir)
+        if tokenizer is not None:
             _restore_source_tokenizer_class(
                 tokenizer, out_dir, token = token, source_class = source_tokenizer_class
             )
