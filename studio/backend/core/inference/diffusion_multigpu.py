@@ -23,7 +23,7 @@ import time
 import types
 import weakref
 from collections import OrderedDict
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Sequence
 from . import diffusion_card_trial as card_trial
 from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -3086,6 +3086,16 @@ def encoder_card_limit_mib(ordinal: int) -> Optional[int]:
     return max(0, int(free) - max(secondary_reserve_mib(), _user_budget_reserve_mib(total or free)))
 
 
+def _reusable_free_total_mib(card: Any) -> tuple[Optional[int], Optional[int]]:
+    """(free, total) MiB; free counts the allocator's reusable cached blocks, minus CUDA graph pools."""
+    free, total = _free_total_mib(card.index)
+    if free is not None:
+        with contextlib.suppress(Exception):
+            from .diffusion_memory import cuda_reusable_cache_bytes
+            free += cuda_reusable_cache_bytes(card) // (1 << 20)
+    return free, total
+
+
 def _replica_reserve_mib(free: Optional[int], total: Optional[int]) -> int:
     from .diffusion_memory import _user_budget_reserve_mib
     return max(1024, _user_budget_reserve_mib(total or free))
@@ -4827,6 +4837,13 @@ class _NoRoomForCopy(RuntimeError):
     pass
 
 
+class _LostCopy(NamedTuple):
+    card: Any
+    asked_mib: int  # 0: it failed for another reason than room
+    own_mib: int
+    idle_only: bool
+
+
 class CfgParallelRouter:
     """A predicted odd branch is used only if the real call passes identical tensors and equal plain values."""
 
@@ -4861,8 +4878,7 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
-        # MiB the copy asked for when it could not be built (0: another failure), else None
-        self.lost_mib: Optional[int] = None
+        self.lost_copy: Optional[_LostCopy] = None
         self.lent = False
         self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
@@ -5937,7 +5953,12 @@ class CfgParallelRouter:
                     )
                 return self.short_this_render
             if hooked is None:
-                self.lost_mib = max(1, asked_mib) if isinstance(exc, _NoRoomForCopy) else 0
+                self.lost_copy = _LostCopy(
+                    self.secondary,
+                    max(1, asked_mib) if isinstance(exc, _NoRoomForCopy) else 0,
+                    int(getattr(self, "own_mib", 0) or 0),
+                    bool(getattr(self, "automatic_idle_only", False)),
+                )
             self.disable(f"replica unavailable: {exc}")
             return f"replica unavailable: {exc}"
         return None
@@ -6034,13 +6055,7 @@ class CfgParallelRouter:
         return mirror
 
     def _secondary_free_total_mib(self) -> tuple[Optional[int], Optional[int]]:
-        """(free, total) MiB; free counts the allocator's reusable cached blocks, minus CUDA graph pools."""
-        free, total = _free_total_mib(self.secondary.index)
-        if free is not None:
-            with contextlib.suppress(Exception):
-                from .diffusion_memory import cuda_reusable_cache_bytes
-                free += cuda_reusable_cache_bytes(self.secondary) // (1 << 20)
-        return free, total
+        return _reusable_free_total_mib(self.secondary)
 
     def _run_replica(self, args: tuple, kwargs: dict) -> Any:
         # Unpredicted: inputs copied after the primary; in-place edits make the copy stale.
@@ -6557,6 +6572,7 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
 
 
 _CFG_ROUTERS: "weakref.WeakKeyDictionary[Any, CfgParallelRouter]" = weakref.WeakKeyDictionary()
+_LOST_COPIES: "weakref.WeakKeyDictionary[Any, _LostCopy]" = weakref.WeakKeyDictionary()
 _CFG_DECLINES: "weakref.WeakKeyDictionary[Any, str]" = weakref.WeakKeyDictionary()
 
 
@@ -6957,21 +6973,22 @@ def lost_card_is_back(pipe: Any) -> bool:
     """The copy on the second card could not be built since the load, and now it could: a new load gets it."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+        lost = router.lost_copy if router is not None else _LOST_COPIES.get(pipe)
     except TypeError:
         return False
-    if router is None or router.lost_mib is None:
+    if lost is None:
         return False
-    if router.lost_mib == 0:
+    if lost.asked_mib == 0:
         return True
-    free, total = router._secondary_free_total_mib()
+    free, total = _reusable_free_total_mib(lost.card)
     if free is None or total is None:
         return False
-    if getattr(router, "automatic_idle_only", False) and not _idle_card(
-        DeviceProbe(ordinal = router.secondary.index, name = "", total_mib = total, free_mib = free),
-        int(getattr(router, "own_mib", 0) or 0),
+    if lost.idle_only and not _idle_card(
+        DeviceProbe(ordinal = lost.card.index, name = "", total_mib = total, free_mib = free),
+        lost.own_mib,
     ):
         return False
-    return router.lost_mib + _replica_reserve_mib(free, total) <= free
+    return lost.asked_mib + _replica_reserve_mib(free, total) <= free
 
 
 def release_sequence_split_replica(
@@ -7187,6 +7204,8 @@ def uninstall_cfg_parallel(pipe: Any) -> None:
         return
     if router is None:
         return
+    if router.lost_copy is not None:  # the end of the picture takes the router off
+        _LOST_COPIES[pipe] = router.lost_copy
     if router.disabled_reason is None:
         router.disabled_reason = "uninstalled"
     router.drop_replica()

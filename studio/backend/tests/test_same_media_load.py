@@ -394,8 +394,9 @@ def test_a_lost_second_server_loads_again_once_it_could_start(client, engine, na
     [(15_000, False, 2), (3_200, False, 1), (15_000, True, 1)],
     ids = ["free again", "still busy", "never copied"],
 )
+@pytest.mark.parametrize("fallback", [False, True])
 def test_a_lost_copy_loads_again_once_the_second_card_is_free(  # noqa: F811
-    client, engine, monkeypatch, free, hooks, loads
+    client, engine, monkeypatch, free, hooks, loads, fallback
 ):
     _load(client)
     pipe = engine._state.pipe = type("Pipe", (), {})()
@@ -405,13 +406,17 @@ def test_a_lost_copy_loads_again_once_the_second_card_is_free(  # noqa: F811
     router = mg.CfgParallelRouter(dit, primary = "cpu", secondary = "cpu")
     router.automatic_idle_only = True
     room = [3_200]
-    monkeypatch.setattr(router, "_secondary_free_total_mib", lambda: (room[0], 15_360))
+    monkeypatch.setattr(mg, "_reusable_free_total_mib", lambda _card: (room[0], 15_360))
     monkeypatch.setattr(mg, "_smi_util_pct", lambda _ordinal: 0.0)
     dit.forward = router
     monkeypatch.setitem(mg._CFG_ROUTERS, pipe, router)
+    if fallback:  # a real load sets one: it takes the router off after the picture
+        assert mg.set_cfg_parallel_fallback(pipe, lambda _pipe: "not armed")
     _load(client)
     assert engine._load_token == 1
     _cfg_loop(dit, torch.randn(2, 4), steps = 2)
+    mg.end_cfg_render(pipe)
+    assert (pipe in mg._CFG_ROUTERS) is not fallback
     assert "no longer idle" in router.disabled_reason or hooks, router.disabled_reason
     room[0] = free
     _load(client)
