@@ -133,6 +133,20 @@ def test_the_16bit_copy_of_a_4bit_base_is_converted_to_fp8(offline, monkeypatch,
     assert caught.value.args == (no_fp8_copy, "row", None)
 
 
+def test_a_4bit_adapter_saved_from_its_fp8_copy_reloads_in_the_same_fp8(tmp_path):
+    from unsloth._fp8_adapter import ADAPTER_BASE_RECORD, point_adapters_at_original
+
+    source = {"model_name": "unsloth/gemma-3-270m-it", "revision": None, "load_in_fp8": "block"}
+    config = SimpleNamespace(
+        base_model_name_or_path = "unsloth/gemma-3-270m-it-unsloth-bnb-4bit", revision = None
+    )
+    model = SimpleNamespace(peft_config = {"default": config})
+    point_adapters_at_original(model, {**source, "copy": "/cache/gemma-3-270m-it-fp8-block"})
+    adapter = _adapter(tmp_path, config.base_model_name_or_path)
+    (tmp_path / "adapter" / ADAPTER_BASE_RECORD).write_text(json.dumps(source))
+    assert loader_utils._adapter_fp8_source(adapter, config, True) == source
+
+
 def test_a_pin_is_dropped_only_with_the_repo_it_belongs_to(offline, monkeypatch):
     def pin_used(base):
         seen = []
