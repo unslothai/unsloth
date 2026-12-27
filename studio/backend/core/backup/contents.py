@@ -30,6 +30,7 @@ FOLDERS = (
     "assets/datasets",
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
+UPLOAD_FOLDERS = ("rag/uploads", "library")
 DATABASES = ("studio.db", "rag/rag.db", "file_history/index.sqlite")
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 _SIDECARS = {db + suffix for db in DATABASES for suffix in SQLITE_SIDECARS}
@@ -168,12 +169,12 @@ def collect(
     account_ids: list[str],
     include_media: bool,
     *,
-    library_only: bool = False,
+    uploads_only: bool = False,
 ) -> list[Source]:
     from utils.paths.path_utils import is_path_within
 
     moved = owner_folders(include_media)
-    names = ("library",) if library_only else item_names(include_media)
+    names = UPLOAD_FOLDERS if uploads_only else item_names(include_media)
     found: list[Source] = []
     for account_id in (None, *account_ids):
         prefix = account_prefix(account_id)
@@ -195,6 +196,6 @@ def collect(
                 found.append(
                     Source(prefix + name, path, info.st_size, info.st_mtime_ns, name in DATABASES)
                 )
-    if not library_only:
+    if not uploads_only:
         found.sort(key = lambda source: not source.database)
     return found

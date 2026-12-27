@@ -246,12 +246,13 @@ def create(
                         path.unlink()
                 if missing:
                     raise BackupError("The file history changed during backup. Try again.")
-                library = [
-                    s for s in sources if contents.split_account(s.name)[1].startswith("library/")
+                prefixes = tuple(folder + "/" for folder in contents.UPLOAD_FOLDERS)
+                uploads = [
+                    s for s in sources if contents.split_account(s.name)[1].startswith(prefixes)
                 ]
-                if library != contents.collect(root, account_ids, False, library_only = True):
+                if uploads != contents.collect(root, account_ids, False, uploads_only = True):
                     raise BackupError(
-                        "The Library changed during backup. Try again when it is idle."
+                        "The Library or uploaded documents changed during backup. Try again when idle."
                     )
                 manifest = {
                     "format": FORMAT,

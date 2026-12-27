@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import stat
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -252,6 +253,36 @@ def test_file_history_changed_before_snapshot(root):
         history._db.close()
 
 
+@pytest.fixture
+def upload_document(root):
+    from core.rag.store import create_document
+
+    path = root / "rag" / "uploads" / "doc.txt"
+    path.parent.mkdir(parents = True)
+    database = root / "rag" / "rag.db"
+    with closing(sqlite3.connect(database)) as conn:
+        rag_db._ensure_schema(conn)
+
+    def upload(_progress = 0):
+        if not path.exists():
+            path.write_bytes(b"new")
+            with closing(sqlite3.connect(database)) as conn:
+                create_document(
+                    conn, scope = "chat", filename = path.name, sha256 = "x", stored_path = str(path)
+                )
+
+    return upload
+
+
+def test_document_uploaded_before_snapshot(root, upload_document):
+    _setting("before")
+    with pytest.raises(BackupError, match = "document"):
+        _back_up(root, progress = upload_document)
+    assert not list((root / "backups").iterdir())
+    with zipfile.ZipFile(_back_up(root)) as backup:
+        assert backup.read("rag/uploads/doc.txt") == b"new"
+
+
 def test_a_database_in_use_is_copied_with_what_only_its_wal_holds(root):
     conn = studio_db.get_connection()
     try:
@@ -294,7 +325,7 @@ def test_restore_keeps_external_files_and_resets_only_restored_locations(root, t
         assert (tmp_path / key / "one.txt").read_bytes() == b"later"
 
 
-def test_restoring_on_another_install(root, tmp_path, monkeypatch):
+def test_restoring_on_another_install(root, tmp_path, monkeypatch, upload_document):
     alice = _account("alice")
     run_as(alice, _setting, "alice")
     credential_secrets.save_hf_token("hf_secret")
@@ -306,16 +337,7 @@ def test_restoring_on_another_install(root, tmp_path, monkeypatch):
         },
         read_back = False,
     )
-    stored = _write(root / "rag" / "uploads" / "doc.txt", b"text")
-    conn = sqlite3.connect(root / "rag" / "rag.db")
-    rag_db._ensure_schema(conn)
-    conn.execute(
-        "INSERT INTO documents (id, scope, filename, sha256, stored_path, created_at)"
-        " VALUES ('d', 's', 'doc.txt', 'x', ?, '')",
-        (str(stored),),
-    )
-    conn.commit()
-    conn.close()
+    upload_document()
     made = _back_up(root)
 
     other = (tmp_path / "other").resolve()
