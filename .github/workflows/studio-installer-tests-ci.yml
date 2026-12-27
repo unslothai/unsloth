@@ -81,6 +81,7 @@ on:
       - 'studio/backend/utils/prebuilt/**'
       - 'studio/backend/utils/rocm_flash_attn.py'
       - 'studio/backend/utils/rocm_pal_env.py'
+      - 'studio/backend/utils/scan_listing.py'
       - 'studio/backend/utils/scan_memo.py'
       - 'studio/backend/utils/subprocess_compat.py'
       - 'studio/backend/utils/tegra.py'
