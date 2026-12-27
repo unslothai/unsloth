@@ -175,7 +175,7 @@ def test_one_message_when_training_needs_more_than_the_card(monkeypatch, caplog,
             wcl.warn_if_too_large(trainer)
     said = [r.getMessage() for r in caplog.records if "of GPU memory" in r.getMessage()]
     assert len(said) == (run in ("too large", "too large later"))
-    assert not said or "30.3 GiB of this card" in said[0]
+    assert not said or "30.26 GiB of this card" in said[0]
 
 
 def test_the_training_step_asks(monkeypatch):
