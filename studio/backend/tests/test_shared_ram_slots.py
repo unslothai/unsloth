@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A plan with fewer chats fits into the free RAM."""
-
 from __future__ import annotations
 
 import os
@@ -20,7 +18,6 @@ DECK = "AMD Custom GPU 0405 (RADV VANGOGH)"
 
 
 def _pc(card, ram, pool, avail, **extra):
-    """The driver ignores other programs."""
     return dict(
         igpu = True,
         card = card,
@@ -115,7 +112,6 @@ def test_enough_ram_keeps_the_context(plans, system):
 
 
 def test_less_ram_gives_no_more_context_or_chats(plans):
-    # 17 GB of weights: on the GPU with 26 GB of RAM free, partly in the file with 20 GB.
     idle, browser = (plans[_id(f"intel_{p}32", GEMMA26)][2] for p in ("idle", "browser"))
     assert [H.flag(a, "--fit") for a in (idle, browser)] == ["off", "on"]
     assert H.flag(browser, "--load-mode") == "mmap"

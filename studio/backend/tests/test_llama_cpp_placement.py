@@ -3547,7 +3547,6 @@ def _vulkan_carve_out_igpu_backend(
 ):
     """#18001: Radeon 780M, 16 GiB carve-out; Vulkan reads 23161 MiB free."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
-    # No RAM to spare, so only the carve-out can lower the headroom.
     monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 1000))
     monkeypatch.setattr(LlamaCppBackend, "_igpu_unseen_pool_mib", staticmethod(lambda _free: 0.0))
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, row_free_mib, 0)])

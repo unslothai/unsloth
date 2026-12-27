@@ -7309,8 +7309,7 @@ _VRAM_FLOOR_RESERVE_MIB = 512.0
 _LLAMA_FIT_TARGET_DEFAULT_MIB = 1024.0
 # Extra --fit-target for paged Windows iGPU loads (GPU and mapped pages share memory): 8 GiB still aborted.
 _IGPU_PAGED_FIT_HEADROOM_MIB = 15360
-# That was measured with 128 GB. With less RAM a Vulkan GPU gets this share of it: plans for 32 GB PCs with half of that
-# wrote 1.5 to 2 times slower.
+# Measured with 128 GB; plans for 32 GB PCs with half this share were 1.5 to 2 times slower.
 _PAGED_IGPU_RAM_SHARE = 0.7
 
 
@@ -21387,8 +21386,7 @@ _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
 # A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
-# Windows charges the memory of an integrated GPU to commit too, also the part that the firmware sets aside. The
-# Vulkan driver reports none of it, so a page file that cannot grow is only seen here. "0" plans as before.
+# Windows charges an iGPU's memory to commit, even its firmware-reserved part; Vulkan does not report it. "0" turns it off.
 _WINDOWS_VULKAN_IGPU_COMMIT_ENV = "UNSLOTH_WINDOWS_VULKAN_IGPU_COMMIT"
 _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 # Past this share of shared RAM, all processes together, a starting Vulkan server aborts (gfx1151).
@@ -32053,7 +32051,7 @@ class LlamaCppBackend:
             if advice is None:
                 return
             if sys.platform == "win32" and not _env_switch_off(_WINDOWS_VULKAN_IGPU_COMMIT_ENV):
-                # A larger set-aside part is RAM that Windows can no longer commit, and the model is still charged to it.
+                # A bigger carve-out is commit Windows can no longer give the model: no advice if it then would not fit.
                 room_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
                 moved_mib = max(0.0, advice["suggested_gb"] * 1024 - carve_out / 1024**2)
                 if room_mib is not None and (
@@ -32934,7 +32932,6 @@ class LlamaCppBackend:
     def _windows_vulkan_igpu_commit_mib(
         self, rows: Iterable[tuple], is_vulkan_backend: bool
     ) -> Optional[int]:
-        """Commit that a launch on a lone Vulkan iGPU may use, its page file grown as far as it can; None elsewhere."""
         rows = list(rows)
         if (
             sys.platform != "win32"
@@ -32954,7 +32951,6 @@ class LlamaCppBackend:
     def _net_of_windows_commit(
         self, gpu_mem: list[tuple[int, int, int]], is_vulkan_backend: bool
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """Free memory of a lone Vulkan iGPU, at most what Windows can commit."""
         if len(gpu_mem) != 1 or gpu_mem[0][2] > 0:
             return gpu_mem, 0
         idx, free_mib, total_mib = gpu_mem[0]
@@ -32975,7 +32971,6 @@ class LlamaCppBackend:
     def _saved_chats_in_commit_mib(
         self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
     ) -> Optional[int]:
-        """planned_mib (None: llama-server's 8 GB), or what the load leaves of room_mib if that is less."""
         host = sum(
             max(0, int(load.get(k) or 0)) for k in ("host_only_bytes", "mmproj_pinned_bytes")
         )
@@ -33552,7 +33547,6 @@ class LlamaCppBackend:
         return None
 
     def _load_exceeds_free_ram(self, fit_kwargs: Mapping[str, Any]) -> bool:
-        """Whether a priced load needs more than the free RAM; False when either is unknown."""
         self._last_fit_spill_bytes = None
         return bool(
             fit_kwargs
@@ -47038,8 +47032,7 @@ class LlamaCppBackend:
                         return free, _ram_cap, usable
 
                     def _row_in_ram(g):
-                        # Vulkan reports what a shared pool could hold, also where other programs fill that RAM. The row
-                        # of an integrated CUDA GPU is read from the free RAM already.
+                        # Vulkan reports the shared pool, not free RAM; an integrated CUDA GPU already reads free RAM.
                         free, ram_cap, _ = _gpu_free_usable(g, _vram_frac)
                         if ram_cap is None or g[0] in self._integrated_cuda_gpu_ids():
                             return g
@@ -52351,8 +52344,7 @@ class LlamaCppBackend:
                         _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
                         _past_ram = _uf_slots and _slot_gpus != gpus
                         if _past_ram:
-                            # The GPU could hold it, the free RAM cannot: the fitter leaves a part in the file then, but less
-                            # RAM must not give more chats or a longer context.
+                            # GPU fits it, free RAM does not: less RAM must not add chats or context.
                             _slot_gpus = gpus
                             _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
                         # A trial plan may carry Studio's own slots as not default, so ask the intent too.
@@ -56810,7 +56802,7 @@ class LlamaCppBackend:
                         and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
                         and _vulkan_igpu_ids.issuperset(row[0] for row in _detected_gpus)
                     ):
-                        # Windows charges saved chats and the memory of an integrated GPU to the same commit.
+                        # On Windows, saved chats and an iGPU's memory draw on the same commit.
                         _igpu_commit_mib = self._windows_vulkan_igpu_commit_mib(
                             _detected_gpus, is_vulkan_backend
                         )
@@ -60613,7 +60605,6 @@ class LlamaCppBackend:
                     and _windows_igpu_spill_maps_enabled()
                 )
 
-                # Weights kept off a Vulkan iGPU stay in the same RAM, unless the file backs them.
                 _ram_bound_spill = bool(
                     is_vulkan_backend
                     and _placed_by_fitter

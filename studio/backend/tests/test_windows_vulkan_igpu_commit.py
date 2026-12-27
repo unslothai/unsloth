@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vulkan iGPU, Windows: a launch stays within what Windows can commit."""
-
 from __future__ import annotations
 
 import os
@@ -150,7 +148,6 @@ def test_room_and_its_limits(backend, monkeypatch):
     left = 20000 - 2000 - L._IGPU_HOST_RESERVE_MIB
     assert backend._net_of_windows_commit(rows, True) == ([(0, left, 0)], 30000 - left)
     assert backend._net_of_windows_commit([(0, left, 0)], True) == ([(0, left, 0)], 0)
-    # A card with its own memory, two GPUs and other backends keep their reading.
     for other, vulkan in (([(0, 30000, 32000)], True), (rows * 2, True), (rows, False)):
         assert backend._net_of_windows_commit(other, vulkan) == (other, 0)
     for state in (None, L._WindowsPagefile("system", 40000)):
@@ -170,7 +167,6 @@ def test_saved_chats_take_what_the_load_leaves(backend):
     assert size(8500 + 3000) == 3000
     assert size(8500 + 3000, 1000) == 1000
     assert size(8500 + 100) == size(1000) == 0
-    # The fitter leaves the rest of the weights in the file.
     assert size(8500, fit = True, gpus = [(0, 5000)]) == 3000
 
 
