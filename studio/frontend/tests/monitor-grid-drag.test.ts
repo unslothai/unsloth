@@ -28,7 +28,7 @@ test("monitor cards reorder with pointer events, not HTML5 drag and drop", () =>
   assert.match(grid, /closest\("\[data-no-drag\]"\)/);
   assert.match(
     grid,
-    /aria-label=\{t\("monitorPage\.hideCardNamed"[\s\S]{0,400}data-no-drag=\{true\}/,
+    /aria-label=\{`Hide \$\{widget\.title\}`\}[\s\S]{0,400}data-no-drag=\{true\}/,
   );
 });
 

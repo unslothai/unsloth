@@ -9,8 +9,6 @@ import {
   temperatureValue,
 } from "@/components/monitor-details";
 import type { MonitorGpu } from "@/components/monitor-cards";
-import { type TranslationKey, useT } from "@/i18n";
-import "@/i18n/en/surfaces";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
@@ -61,7 +59,6 @@ function temperatureTone(celsius: number | null): string | undefined {
 }
 
 export function sensorWidgets({
-  t,
   energy: energyTotals,
   gpus,
   counters,
@@ -69,7 +66,6 @@ export function sensorWidgets({
   windowMs,
   temperatureUnit,
 }: {
-  t: ReturnType<typeof useT>;
   energy: Readonly<Record<string, number>>;
   gpus: readonly MonitorGpu[];
   counters: LiveCounters | null;
@@ -82,13 +78,13 @@ export function sensorWidgets({
   if (cpuTemp != null || samples.some((sample) => sample.cpuTempC != null)) {
     cards.push({
       id: "cpu-temp",
-      title: t("monitorPage.cpuTemperature"),
+      title: "CPU temperature",
       span: 1,
       element: (
         <MetricCard
           testId="monitor-cpu-temperature"
           icon={TemperatureIcon}
-          title={t("monitorPage.cpuTemperature")}
+          title="CPU temperature"
           value={
             cpuTemp == null
               ? "–"
@@ -97,12 +93,12 @@ export function sensorWidgets({
           unit={temperatureSuffix(temperatureUnit)}
           caption={
             <span className={temperatureTone(cpuTemp)}>
-              {counters?.cpu.name ?? t("settings.resources.liveMonitor.cpu")}
+              {counters?.cpu.name ?? "Processor"}
             </span>
           }
           chart={
             <CardChart
-              label={t("monitorPage.overTime", { name: t("monitorPage.cpuTemperature") })}
+              label="CPU temperature over time"
               samples={samples}
               windowMs={windowMs}
               max={100}
@@ -132,13 +128,13 @@ export function sensorWidgets({
     if (temperature != null || temps.some((value) => value != null)) {
       cards.push({
         id: `${key}-temp`,
-        title: t("monitorPage.gpuTemperature", { gpu: name }),
+        title: `${name} temperature`,
         span: 1,
         element: (
           <MetricCard
             testId="monitor-gpu-temperature"
             icon={TemperatureIcon}
-            title={t("monitorPage.gpuTemperature", { gpu: name })}
+            title={`${name} temperature`}
             value={
               temperature == null
                 ? "–"
@@ -152,14 +148,12 @@ export function sensorWidgets({
             }
             chart={
               <CardChart
-                label={t("monitorPage.overTime", {
-                  name: t("monitorPage.gpuTemperature", { gpu: name }),
-                })}
+                label={`${name} temperature over time`}
                 samples={samples}
                 windowMs={windowMs}
                 max={100}
                 series={[
-                  { label: t("settings.resources.liveMonitor.temperature"), color: COLORS.warm, values: temps },
+                  { label: "Temperature", color: COLORS.warm, values: temps },
                 ]}
                 formatValue={(value) =>
                   value == null ? "–" : formatTemperature(value, temperatureUnit)
@@ -175,33 +169,33 @@ export function sensorWidgets({
       const peak = Math.max(0, ...watts.map((value) => value ?? 0));
       cards.push({
         id: `${key}-power`,
-        title: t("monitorPage.gpuPower", { gpu: name }),
+        title: `${name} power`,
         span: 1,
         element: (
           <MetricCard
             testId="monitor-gpu-power"
             icon={ZapIcon}
-            title={t("monitorPage.gpuPower", { gpu: name })}
+            title={`${name} power`}
             badge={
               energy != null
-                ? t("monitorPage.wattHours", { value: energy.toFixed(energy < 1 ? 2 : 1) })
+                ? `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh used`
                 : undefined
             }
             value={power == null ? "–" : String(Math.round(power))}
             unit={limit != null ? `/ ${Math.round(limit)} W` : "W"}
             caption={
               limit != null && power != null
-                ? t("monitorPage.ofLimit", { percent: Math.round((power / limit) * 100) })
-                : t("monitorPage.powerDraw")
+                ? `${Math.round((power / limit) * 100)}% of the limit`
+                : "Power draw"
             }
             chart={
               <CardChart
-                label={t("monitorPage.overTime", { name: t("monitorPage.gpuPower", { gpu: name }) })}
+                label={`${name} power over time`}
                 samples={samples}
                 windowMs={windowMs}
                 max={limit ?? Math.max(10, Math.ceil(peak * 1.2))}
                 series={[
-                  { label: t("settings.resources.liveMonitor.power"), color: COLORS.tertiary, values: watts },
+                  { label: "Power", color: COLORS.tertiary, values: watts },
                 ]}
                 formatValue={(value) =>
                   value == null ? "–" : `${Math.round(value)} W`
@@ -216,29 +210,29 @@ export function sensorWidgets({
       const used = device.vram_used_gb ?? null;
       cards.push({
         id: `${key}-vram`,
-        title: t("monitorPage.gpuVram", { gpu: name }),
+        title: `${name} VRAM`,
         span: 1,
         element: (
           <MetricCard
             testId="monitor-gpu-vram"
             icon={RamMemoryIcon}
-            title={t("monitorPage.gpuVram", { gpu: name })}
+            title={`${name} VRAM`}
             value={used == null ? "–" : used.toFixed(1)}
             unit={`/ ${formatGiB(total)}`}
             caption={
               used != null
-                ? t("monitorPage.percentInUse", { percent: Math.round((used / total) * 100) })
+                ? `${Math.round((used / total) * 100)}% in use`
                 : device.name
             }
             chart={
               <CardChart
-                label={t("monitorPage.overTime", { name: t("monitorPage.gpuVram", { gpu: name }) })}
+                label={`${name} VRAM over time`}
                 samples={samples}
                 windowMs={windowMs}
                 max={total}
                 series={[
                   {
-                    label: t("settings.resources.liveMonitor.vram"),
+                    label: "VRAM",
                     color: COLORS.secondary,
                     values: gpuSeries(samples, key, (gpu) => gpu.vramUsedGb),
                   },
@@ -265,60 +259,53 @@ export function SessionStrip({
   energy: number | null;
   counters: LiveCounters | null;
 }): ReactElement {
-  const t = useT();
   const load = counters?.cpu.load_average;
   const items: { label: string; value: string; hint?: string }[] = [
     {
-      label: t("monitorPage.tokensGenerated"),
+      label: "Tokens generated",
       value: formatTokens(totals.outputTokens),
-      hint: t("monitorPage.inFinished", { count: totals.finished }),
+      hint: `in ${totals.finished} finished ${totals.finished === 1 ? "request" : "requests"}`,
     },
     {
-      label: t("monitorPage.averageGeneration"),
+      label: "Average generation",
       value:
         totals.outputRate == null
           ? "–"
           : `${formatTokPerSec(totals.outputRate)} tok/s`,
-      hint: t("monitorPage.weighted"),
+      hint: "weighted by reply length",
     },
     {
-      label: t("monitorPage.averagePrompt"),
+      label: "Average prompt reading",
       value:
         totals.promptRate == null
           ? "–"
           : `${formatTokPerSec(totals.promptRate, 0)} tok/s`,
-      hint: t("monitorPage.newTokensOnly"),
+      hint: "new prompt tokens only",
     },
     {
-      label: t("monitorPage.cacheReuse"),
+      label: "Prompt cache reuse",
       value: formatTokens(totals.reusedTokens),
-      hint: t("monitorPage.reusedIn", {
-        count: totals.reusedRequests,
-        total: totals.finished,
-      }),
+      hint: `tokens, in ${totals.reusedRequests} of ${totals.finished} requests`,
     },
     {
-      label: t("monitorPage.gpuEnergy"),
+      label: "GPU energy",
       value:
         energy == null
           ? "–"
           : `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
-      hint: t("monitorPage.whileOpen"),
+      hint: "while a monitor was open",
     },
     {
-      label: t("monitorPage.loadAverage"),
+      label: "Load average",
       value: load ? load[0].toFixed(2) : "–",
       hint: load
-        ? t("monitorPage.loadAverages", {
-            five: load[1].toFixed(2),
-            fifteen: load[2].toFixed(2),
-          })
-        : t("monitorPage.notReported"),
+        ? `5 min ${load[1].toFixed(2)} · 15 min ${load[2].toFixed(2)}`
+        : "not reported on this system",
     },
   ];
   return (
     <section
-      aria-label={t("monitorPage.sessionReadings")}
+      aria-label="Session readings"
       className={cn(
         SURFACE,
         "grid grid-cols-2 gap-px overflow-hidden bg-border/60 @3xl/page:grid-cols-3 @5xl/page:grid-cols-6 dark:bg-background",
@@ -351,34 +338,32 @@ export function SessionStrip({
   );
 }
 
-const MODEL_COLUMNS: readonly TranslationKey[] = [
-  "monitorPage.model",
-  "monitorPage.inFlight",
-  "monitorPage.unknownPhase",
-  "monitorPage.requests",
-  "monitorPage.latestRate",
-  "monitorPage.averageRate",
-  "monitorPage.promptRate",
-  "monitorPage.reused",
-];
-
 export function ModelsTable({
   rows,
 }: { rows: readonly ModelRow[] }): ReactElement {
-  const t = useT();
+  const headers = [
+    "Model",
+    "In flight",
+    "Unknown phase",
+    "Requests",
+    "Latest tok/s",
+    "Average tok/s",
+    "Prompt tok/s",
+    "Reused",
+  ];
   return (
     <section
-      aria-label={t("monitorPage.models")}
+      aria-label="Models"
       className={cn(SURFACE, "flex min-w-0 flex-col overflow-hidden")}
     >
       <h2 className="px-5 pt-4 pb-3 text-ui-13 font-medium text-foreground">
-        {t("monitorPage.models")}
+        Models
       </h2>
       <div className="min-w-0 overflow-x-auto pb-2">
         <table className="w-full min-w-[calc(640px*var(--ui-space-scale,1))] border-collapse text-ui-12">
           <thead>
             <tr className="text-left text-ui-11 text-muted-foreground">
-              {MODEL_COLUMNS.map((header, index) => (
+              {headers.map((header, index) => (
                 <th
                   key={header}
                   scope="col"
@@ -387,7 +372,7 @@ export function ModelsTable({
                     index > 0 && "text-right",
                   )}
                 >
-                  {t(header)}
+                  {header}
                 </th>
               ))}
             </tr>
@@ -460,13 +445,12 @@ export function SystemSection({
 }: {
   counters: LiveCounters | null;
 }): ReactElement {
-  const t = useT();
   const software = counters?.software;
   const startedAt = counters?.process?.started_at;
   const processes = counters?.process?.processes ?? [];
   const facts = [
     {
-      label: t("monitorPage.uptime"),
+      label: "Studio uptime",
       value:
         startedAt != null && counters
           ? formatUptime(Math.max(0, counters.sampled_at - startedAt))
@@ -474,22 +458,22 @@ export function SystemSection({
     },
     { label: "Studio", value: software?.studio },
     { label: UNSLOTH_LLAMA_CPP_NAME, value: software?.llama_cpp },
-    { label: t("monitorPage.nvidiaDriver"), value: software?.nvidia_driver },
+    { label: "NVIDIA driver", value: software?.nvidia_driver },
     { label: "CUDA", value: software?.cuda },
     { label: "ROCm", value: software?.rocm },
     { label: "Python", value: software?.python },
-    { label: t("monitorPage.system"), value: software?.os },
+    { label: "System", value: software?.os },
   ].filter((fact) => fact.value);
   return (
     <section
-      aria-label={t("monitorPage.system")}
+      aria-label="System"
       className={cn(
         SURFACE,
         "grid min-w-0 grid-cols-1 overflow-hidden @4xl/page:grid-cols-[minmax(0,calc(320px*var(--ui-space-scale,1)))_minmax(0,1fr)]",
       )}
     >
       <div className="flex flex-col gap-3 p-5">
-        <h2 className="text-ui-13 font-medium text-foreground">{t("monitorPage.system")}</h2>
+        <h2 className="text-ui-13 font-medium text-foreground">System</h2>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
           {facts.map((fact) => (
             <div key={fact.label} className="flex min-w-0 flex-col gap-0.5">
@@ -513,19 +497,15 @@ export function SystemSection({
         )}
       >
         <h2 className="px-5 pt-4 pb-3 text-ui-13 font-medium text-foreground">
-          {t("monitorPage.processes", { count: processes.length })}
+          {processes.length === 1
+            ? "1 Unsloth process"
+            : `${processes.length} Unsloth processes`}
         </h2>
         <div className="min-w-0 overflow-x-auto pb-2">
           <table className="w-full border-collapse text-ui-12">
             <thead>
               <tr className="text-left text-ui-11 text-muted-foreground">
-                {[
-                  t("monitorPage.process"),
-                  "PID",
-                  t("settings.resources.liveMonitor.cpu"),
-                  t("settings.resources.liveMonitor.memory"),
-                  t("monitorPage.threads"),
-                ].map(
+                {["Process", "PID", "CPU", "Memory", "Threads"].map(
                   (header, index) => (
                     <th
                       key={header}

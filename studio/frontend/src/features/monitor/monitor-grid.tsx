@@ -2,8 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
-import { useT } from "@/i18n";
-import "@/i18n/en/surfaces";
 import { cn } from "@/lib/utils";
 import {
   DragDropVerticalIcon,
@@ -162,7 +160,6 @@ function WidgetFrame({
   onHide: () => void;
   focusRef: (node: HTMLButtonElement | null) => void;
 }): ReactElement {
-  const t = useT();
   const frameRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<WidgetSize | null>(null);
   const shown = draft ?? size;
@@ -364,8 +361,8 @@ function WidgetFrame({
             <button
               ref={focusRef}
               type="button"
-              aria-label={t("monitorPage.moveCard", { title: widget.title })}
-              title={t("monitorPage.dragToMove")}
+              aria-label={`Move ${widget.title}. Arrow keys move, Shift with Left or Right resizes, Delete hides.`}
+              title="Drag to move"
               onKeyDown={onKeyDown}
               className="inline-flex size-7 cursor-grab items-center justify-center rounded-full outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
             >
@@ -373,8 +370,8 @@ function WidgetFrame({
             </button>
             <button
               type="button"
-              aria-label={t("monitorPage.hideCardNamed", { title: widget.title })}
-              title={t("monitorPage.hideCard")}
+              aria-label={`Hide ${widget.title}`}
+              title="Hide card"
               className="inline-flex size-7 items-center justify-center rounded-full transition-colors hover:bg-muted hover:text-foreground"
               onClick={onHide}
               data-no-drag={true}
@@ -384,8 +381,8 @@ function WidgetFrame({
           </div>
           <button
             type="button"
-            aria-label={t("monitorPage.resizeCard", { title: widget.title })}
-            title={t("monitorPage.resizeHint")}
+            aria-label={`Resize ${widget.title}`}
+            title="Drag to resize, double-click to reset"
             draggable={false}
             onPointerDown={(event) => startResize(event, 1, 1)}
             onDoubleClick={() => onResize(null)}
@@ -523,7 +520,6 @@ export function LayoutEditBar({
   widgets: readonly MonitorWidget[];
   onDone: () => void;
 }): ReactElement {
-  const t = useT();
   const hidden = useMonitorLayoutStore((state) => state.hidden);
   const { setHidden, reset } = useMonitorLayoutStore.getState();
   const hiddenSet = new Set(hidden);
@@ -535,11 +531,11 @@ export function LayoutEditBar({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <span className="text-muted-foreground">
-          {t("monitorPage.editHint")}
+          Drag cards to reorder. Drag an edge to resize.
         </span>
         {restorable.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-muted-foreground">{t("monitorPage.hidden")}</span>
+            <span className="text-muted-foreground">Hidden:</span>
             {restorable.map((widget) => (
               <button
                 key={widget.id}
@@ -561,7 +557,7 @@ export function LayoutEditBar({
           className="rounded-full"
           onClick={reset}
         >
-          {t("monitorPage.resetLayout")}
+          Reset layout
         </Button>
         <Button
           variant="dark"
@@ -569,7 +565,7 @@ export function LayoutEditBar({
           className="rounded-full"
           onClick={onDone}
         >
-          {t("common.done")}
+          Done
         </Button>
       </div>
     </div>
@@ -583,7 +579,6 @@ export function HiddenCardsHint({
   widgets: readonly MonitorWidget[];
   onShow: () => void;
 }): ReactElement | null {
-  const t = useT();
   const hidden = useMonitorLayoutStore((state) => state.hidden);
   const hiddenSet = new Set(hidden);
   const count = widgets.filter((widget) => hiddenSet.has(widget.id)).length;
@@ -597,8 +592,8 @@ export function HiddenCardsHint({
       className="mx-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-ui-12 text-muted-foreground transition-colors hover:text-foreground"
     >
       <HugeiconsIcon icon={ViewOffSlashIcon} className="size-3.5" />
-      {t("monitorPage.hiddenCards", { count })}
-      <span className="text-foreground">{t("monitorPage.show")}</span>
+      {count === 1 ? "1 hidden card" : `${count} hidden cards`}
+      <span className="text-foreground">Show</span>
     </button>
   );
 }
