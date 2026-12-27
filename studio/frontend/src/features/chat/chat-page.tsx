@@ -1750,7 +1750,7 @@ function composerModelChipShown(): boolean {
     document.querySelectorAll<HTMLElement>(
       '[data-chat-page-root] button[data-tour="chat-model-selector"]',
     ),
-  ).some((chip) => chip.getClientRects().length > 0 && !chip.closest("[inert]"));
+  ).some((chip) => chip.getClientRects().length > 0 && !chip.closest("[inert], [data-side-chat]"));
 }
 
 function GeneralCompareHeader({
@@ -6002,7 +6002,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} projectId={view.projectId} />
+        <SideChatHost active={active} projectId={view.projectId} onPickerOpen={refreshDeferredModelInventories} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
           <BrowserOverlay allowFullView={!projectOverview} />
