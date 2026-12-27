@@ -57980,7 +57980,6 @@ class LlamaCppBackend:
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                 self._adds_earlier_thoughts = False
-                # Extra arguments override Studio's template, which overrides the environment.
                 _user_template = _user_chat_template(extra_args, {} if _effective_template else env)
                 self._passthrough_chat_template = (
                     _effective_template if _user_template is None else _user_template
