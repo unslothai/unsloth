@@ -556,7 +556,9 @@ class NemoChonkExperts(nn.Module):
                     raw_scales, _owner = block_swap_disk.read_bytes(
                         scales_ref.store, scales_ref.offset, scales_ref.nbytes
                     )
-                    scales_data = raw_scales.clone().view(scales_ref.dtype).reshape(scales_ref.shape)
+                    scales_data = (
+                        raw_scales.clone().view(scales_ref.dtype).reshape(scales_ref.shape)
+                    )
                     if scales.device != scales_data.device:
                         scales_data = scales_data.to(scales.device)
             prepared.append((name, blocks, blocks_ref, scales_data))

@@ -25,12 +25,12 @@ class _MemoryStore:
         n = buf.numel()
         end = min(offset + n, len(self._blob))
         if end > offset:
-            buf[: end - offset].copy_(
-                torch.frombuffer(self._blob[offset:end], dtype = torch.uint8)
-            )
+            buf[: end - offset].copy_(torch.frombuffer(self._blob[offset:end], dtype = torch.uint8))
 
 
-def _spill(param: nn.Parameter, payload: torch.Tensor, store: _MemoryStore, offset: int) -> block_swap_disk.DiskRef:
+def _spill(
+    param: nn.Parameter, payload: torch.Tensor, store: _MemoryStore, offset: int
+) -> block_swap_disk.DiskRef:
     hold = block_swap_disk.placeholder_like(payload)
     ref = block_swap_disk.DiskRef(
         store, offset, payload.nbytes, payload.shape, payload.dtype, placeholder = hold
@@ -150,10 +150,14 @@ def test_finalize_packed_non_spilled_leaves_disk_ref_unset():
     assert torch.equal(gate_up.mxfp4_scales, scales)
 
 
-@pytest.mark.parametrize("stack,target", [("gate_up", "blocks"), ("gate_up", "scales"), ("down", "blocks")])
+@pytest.mark.parametrize(
+    "stack,target", [("gate_up", "blocks"), ("gate_up", "scales"), ("down", "blocks")]
+)
 def test_finalize_packed_rewritten_spilled_tensor_raises_without_deleting_params(stack, target):
     blocks, scales = _payloads()
-    store = _MemoryStore(blocks.reshape(-1).numpy().tobytes() + scales.reshape(-1).numpy().tobytes())
+    store = _MemoryStore(
+        blocks.reshape(-1).numpy().tobytes() + scales.reshape(-1).numpy().tobytes()
+    )
     mod = _make_experts(blocks, scales)
     for name in ("gate_up", "down"):
         _spill(mod._parameters[f"{name}_blocks"], blocks, store, 0)
