@@ -173,6 +173,7 @@ function MetricTile({
   detail,
   percent,
   showUsage = true,
+  warns = true,
   extraDetail,
   children,
 }: {
@@ -182,6 +183,7 @@ function MetricTile({
   // null = unknown (e.g. Windows ROCm perf counter); show a dash, not 0%.
   percent: number | null;
   showUsage?: boolean;
+  warns?: boolean;
   extraDetail?: string;
   children?: ReactNode;
 }) {
@@ -196,7 +198,7 @@ function MetricTile({
             <span
               className={cn(
                 "-my-1 shrink-0 rounded-full px-2 py-1 font-mono text-ui-12 leading-none tabular-nums",
-                usagePillClass(safePercent),
+                usagePillClass(warns ? safePercent : null),
               )}
             >
               {formatPercent(safePercent)}
@@ -230,6 +232,7 @@ function MetricTile({
       </div>
       {showUsage && (
         <UsageProgress
+          warns={warns}
           value={percentKnown ? safePercent : 0}
           aria-label={label}
           className="mt-auto"
@@ -864,6 +867,7 @@ export function ResourcesTab() {
                     : backendLabel
             }
             showUsage={!memoryDisplay.sharedOnly}
+            warns={unifiedPool}
             extraDetail={
               !memoryDisplay.sharedOnly &&
               memoryDisplay.sharedDevices.length > 0
@@ -1223,9 +1227,7 @@ export function ResourcesTab() {
                       <span
                         className={cn(
                           "shrink-0 rounded-full px-1.5 py-1 text-ui-10 leading-none font-semibold tabular-nums",
-                          usagePillClass(
-                            isFiniteNumber(percent) ? safePercent : null,
-                          ),
+                          usagePillClass(null),
                         )}
                       >
                         {percentText}{" "}

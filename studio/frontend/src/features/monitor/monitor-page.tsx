@@ -31,12 +31,13 @@ import { type TranslationKey, useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
+import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
-  Copy01Icon,
   CpuIcon,
   Edit03Icon,
   GpuIcon,
@@ -45,6 +46,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
+import type { LucideIcon } from "lucide-react";
 import {
   type CSSProperties,
   type ReactElement,
@@ -99,7 +101,6 @@ import {
   latest,
 } from "./monitor-parts";
 import { monitorSummary } from "./monitor-summary";
-import { PlayIcon } from "./play-icon";
 import { TimeSeriesChart } from "./time-series";
 import {
   type MonitorView,
@@ -1466,11 +1467,18 @@ export function IconButton({
   sizePx = 18,
 }: {
   label: string;
-  icon: IconSvgElement;
+  icon: IconSvgElement | LucideIcon;
   onClick: () => void;
   pressed?: boolean;
   sizePx?: number;
 }): ReactElement {
+  // The shared play icon is a Lucide component; the rest are Hugeicons data.
+  const LucideGlyph = icon as LucideIcon;
+  const glyph = {
+    strokeWidth: 1.75,
+    className: "size-[calc(var(--icon-px)*var(--ui-space-scale,1))]",
+    style: { "--icon-px": `${sizePx}px` } as CSSProperties,
+  };
   return (
     <ToolbarTooltip label={label}>
       <button
@@ -1480,12 +1488,11 @@ export function IconButton({
         aria-pressed={pressed}
         className={ICON_BUTTON}
       >
-        <HugeiconsIcon
-          icon={icon}
-          strokeWidth={1.75}
-          className="size-[calc(var(--icon-px)*var(--ui-space-scale,1))]"
-          style={{ "--icon-px": `${sizePx}px` } as CSSProperties}
-        />
+        {Array.isArray(icon) ? (
+          <HugeiconsIcon icon={icon} {...glyph} />
+        ) : (
+          <LucideGlyph {...glyph} />
+        )}
       </button>
     </ToolbarTooltip>
   );

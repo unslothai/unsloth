@@ -15,7 +15,7 @@ import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
 import {
-  Layers01Icon,
+  RamMemoryIcon,
   TemperatureIcon,
   ZapIcon,
 } from "@hugeicons/core-free-icons";
@@ -221,7 +221,7 @@ export function sensorWidgets({
         element: (
           <MetricCard
             testId="monitor-gpu-vram"
-            icon={Layers01Icon}
+            icon={RamMemoryIcon}
             title={t("monitorPage.gpuVram", { gpu: name })}
             value={used == null ? "–" : used.toFixed(1)}
             unit={`/ ${formatGiB(total)}`}

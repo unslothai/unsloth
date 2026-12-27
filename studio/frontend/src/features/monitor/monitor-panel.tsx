@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { cn } from "@/lib/utils";
@@ -11,7 +12,6 @@ import { type ReactElement, useEffect, useRef, useState } from "react";
 import { HiddenCardsHint, MonitorGrid } from "./monitor-grid";
 import { IconButton, Segmented, useMonitorCards } from "./monitor-page";
 import { LiveDot, MONITOR_ROOT } from "./monitor-parts";
-import { PlayIcon } from "./play-icon";
 
 export function MonitorPanel({ active }: { active: boolean }): ReactElement {
   const t = useT();

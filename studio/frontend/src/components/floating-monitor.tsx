@@ -101,12 +101,12 @@ import {
 } from "./floating-monitor-layout";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
+  ActivityIcon,
   ArrowUpRight01Icon,
   Cancel01Icon,
-  PreferenceHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ChipIcon } from "@/lib/hugeicons-derived";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
 
 function clampPercent(value: number): number {
@@ -907,7 +907,7 @@ function FloatingMonitorPanel({
             className="flex min-w-0 flex-1 touch-none cursor-grab items-center gap-1.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
           >
             <HugeiconsIcon
-              icon={ChipIcon}
+              icon={ActivityIcon}
               strokeWidth={1.75}
               className="size-[calc(15px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
             />
@@ -943,7 +943,7 @@ function FloatingMonitorPanel({
               aria-label={t("floatingPanels.monitor.options")}
             >
               <HugeiconsIcon
-                icon={PreferenceHorizontalIcon}
+                icon={Settings01Icon}
                 strokeWidth={1.75}
                 className="size-3.5"
               />
