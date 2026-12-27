@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_SHARED_RAM_KV_GROWS: chat memory that starts small where the GPU shares the RAM (off by default)."""
+"""Chat memory that starts small where the GPU shares the RAM: by itself on a DGX Spark short of RAM, else by switch."""
 
 from __future__ import annotations
 
@@ -34,13 +34,28 @@ def _fresh(monkeypatch):
         monkeypatch.delenv(name, raising = False)
 
 
-def test_off_unless_asked_for(tmp_path, monkeypatch):
-    lib = _lib(tmp_path)
-    assert L._shared_ram_kv_grows_env(CMD, {}, lib) == {}
-    monkeypatch.setenv(SWITCH, "0")
-    assert L._shared_ram_kv_grows_env(CMD, {}, lib) == {}
-    monkeypatch.setenv(SWITCH, "1")
-    assert L._shared_ram_kv_grows_env(CMD, {}, lib) == GROWS
+@pytest.mark.parametrize(
+    "switch, short_dgx_spark, grows",
+    [(None, False, False), (None, True, True), ("0", True, False), ("1", False, True)],
+)
+def test_who_gets_it(tmp_path, monkeypatch, switch, short_dgx_spark, grows):
+    if switch is not None:
+        monkeypatch.setenv(SWITCH, switch)
+    got = L._shared_ram_kv_grows_env(CMD, {}, _lib(tmp_path), short_dgx_spark = short_dgx_spark)
+    assert got == (GROWS if grows else {})
+
+
+def test_what_the_plan_leaves(tmp_path):
+    projector = tmp_path / "mmproj.gguf"
+    with open(projector, "wb") as f:
+        f.truncate(1200 << 20)
+    pictures = ["--mmproj", str(projector)]
+    # The launch that left 0.95 to 1.47 GiB on a DGX Spark.
+    assert L._planned_ram_left_mib([*CMD, "--fit-target", "2563", *pictures]) == 1539
+    in_ram = [*CMD, "--fit-target", "5381", *pictures, "--no-mmproj-offload"]
+    assert L._planned_ram_left_mib(in_ram) == 3157
+    assert L._planned_ram_left_mib(CMD) == 0
+    assert L._planned_ram_left_mib([*CMD, "--fit-target", "8192"]) == 7168
 
 
 @pytest.mark.parametrize(
@@ -69,31 +84,42 @@ def test_a_build_that_cannot_grow_is_left_alone(tmp_path, monkeypatch):
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     H.needs_fork()
-    base = {
-        k: v
-        for k, v in H.PROFILES["gb10_linux"].items()
-        if k not in ("hide", "prebuilt", "release_tag") and not k.endswith("_lib")
-    }
+
+    def now(name, **extra):
+        kept = {
+            k: v
+            for k, v in H.PROFILES[name].items()
+            if k not in ("hide", "prebuilt", "release_tag") and not k.endswith("_lib")
+        }
+        return {**kept, "wddm": None, **extra}
+
     profiles = {
-        f"spark_{ram}": {**base, "free_mib": ram // 2, "avail_mib": ram} for ram in (20000, 40000)
+        f"spark_{ram}": now("gb10_linux", free_mib = ram // 2, avail_mib = ram)
+        for ram in (20000, 40000)
     }
-    cells = [f"cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|{p}" for p in profiles]
+    profiles["strix_20000"] = now("gfx1151_torch", avail_mib = 20000, apu_pool_mib = (18976, 100575))
+    cells = {p: f"cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|{p}" for p in profiles}
+    cells["strix_20000"] = "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|strix_20000"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     rows = H.plan_variants(
         tmp_path_factory.mktemp("growing_chat"),
-        [(cells, {}, release), (cells, {SWITCH: "1"}, release)],
+        [(list(cells.values()), env, release) for env in ({}, {SWITCH: "0"}, {SWITCH: "1"})],
         profiles,
     )
-    return cells, rows
+    return {p: [r[c] for r in rows] for p, c in cells.items()}
 
 
-def test_context_chats_and_drafter_stay_and_only_a_short_pc_grows(plans):
-    (short, roomy), (off, on) = plans
-    for cell in (short, roomy):
-        assert on[cell][2] == off[cell][2]
-        assert not set(NAMES) & set(off[cell][0]["env_added"])
-    assert H.flag(on[short][2], "--load-mode") == "mmap"
-    assert H.flag(on[short][2], "--parallel") == "4"
-    added = on[short][0]["env_added"]
-    assert {k: added.get(k) for k in NAMES} == GROWS
-    assert not set(NAMES) & set(on[roomy][0]["env_added"])
+@pytest.mark.parametrize(
+    "pc, by_itself, on",
+    [("spark_20000", True, True), ("spark_40000", False, False), ("strix_20000", False, True)],
+)
+def test_context_chats_and_drafter_stay_and_only_a_short_dgx_spark_grows_by_itself(
+    plans, pc, by_itself, on
+):
+    default, never, always = plans[pc]
+    assert default[2] == never[2] == always[2]
+    got = [{k: v for k, v in row[0]["env_added"].items() if k in NAMES} for row in plans[pc]]
+    assert got == [GROWS if by_itself else {}, {}, GROWS if on else {}]
+    if on:
+        assert H.flag(default[2], "--load-mode") == "mmap"
+        assert H.flag(default[2], "--parallel") == "4"

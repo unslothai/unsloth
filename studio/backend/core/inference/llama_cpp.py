@@ -17896,19 +17896,38 @@ _KV_LEND_STEP_CELLS = 16384
 _KV_LEND_STEP_START_CELLS = 32768
 
 
-# "1": where the GPU shares the RAM and the model does not fit beside its context, the chat memory starts small and grows
+# Where the GPU shares the RAM and the model does not fit beside its context, the chat memory starts small and grows
 # with the chat. The context stays; what it does not use yet keeps more of the model file in RAM.
+# Unset: on DGX Spark, when the whole context would leave less RAM than below. "1": wherever it applies, "0": never.
 _SHARED_RAM_KV_GROWS_ENV = "UNSLOTH_SHARED_RAM_KV_GROWS"
+_SHARED_RAM_KV_GROWS_LEFT_MIB = 4096
 _KV_LEND_ANY_DEVICE_ENV = "LLAMA_KV_LEND_ANY_DEVICE"
 
 
+def _planned_ram_left_mib(cmd: Sequence[str]) -> int:
+    """RAM that --fit leaves beside a server whose GPU shares that RAM; mapped weights give theirs back."""
+    try:
+        left = int(float(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) or 1024))
+        if "--no-mmproj-offload" in cmd:
+            projector = _last_flag_value(cmd, frozenset({"--mmproj", "-mm"}))
+            left -= os.path.getsize(projector) // 1024**2 if projector else 0
+    except (OSError, ValueError):
+        return 0
+    return left - _LLAMA_SERVER_HOST_MIB
+
+
 def _shared_ram_kv_grows_env(
-    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Optional[Path]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    lib_dir: Optional[Path],
+    *,
+    short_dgx_spark: bool = False,
 ) -> dict[str, str]:
     """Env that lets llama.cpp grow the chat memory without an expert cache, {} where it would refuse."""
+    switch = _moe_switch(_SHARED_RAM_KV_GROWS_ENV)
     names = ("LLAMA_KV_LEND", _KV_LEND_STEP_ENV, _KV_LEND_ANY_DEVICE_ENV)
     if (
-        _moe_switch(_SHARED_RAM_KV_GROWS_ENV) != "on"
+        not (switch == "on" or (switch == "auto" and short_dgx_spark))
         or any(name in os.environ or name in env for name in (*names, *_KV_RESIDENT_USER_ENVS))
         or str(env.get(_SHARE_COMPUTE_BUFFERS_ENV) or "").strip() == "1"
         or "--swa-full" in cmd
@@ -61436,7 +61455,16 @@ class LlamaCppBackend:
                     and self._load_exceeds_free_ram(_fit_load_mode_kwargs)
                 )
                 if _ram_bound_spill:
-                    _grows_env = _shared_ram_kv_grows_env(cmd, env, _llama_lib_dir(binary))
+                    _grows_env = _shared_ram_kv_grows_env(
+                        cmd,
+                        env,
+                        _llama_lib_dir(binary),
+                        short_dgx_spark = not is_vulkan_backend
+                        and all(
+                            row[0] in self._integrated_cuda_gpu_ids() for row in _reachable_gpus
+                        )
+                        and _planned_ram_left_mib(cmd) < _SHARED_RAM_KV_GROWS_LEFT_MIB,
+                    )
                     if _grows_env:
                         env.update(_grows_env)
                         logger.info(
