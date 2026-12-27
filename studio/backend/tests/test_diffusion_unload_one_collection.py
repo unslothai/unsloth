@@ -102,6 +102,26 @@ def test_an_unload_collects_once_and_flushes_after_the_model_is_gone(seen, load,
     assert not cg.retired_pool_due(), "the next recording would pay for the flush"
 
 
+@pytest.mark.parametrize("fault", [False, True])
+@pytest.mark.parametrize("load", [_image, _video])
+def test_an_unload_syncs_the_other_card_before_anything_is_unmapped(seen, load, fault):
+    def synchronize(card = 0):
+        seen.log.append((f"sync {card}", None))
+        if fault and card:
+            raise RuntimeError("the other card is lost")
+
+    cuda = cg._torch().cuda
+    cuda.device_count = lambda: 2
+    cuda.is_initialized = lambda: True
+    cuda.memory_reserved = lambda card: 1
+    cuda.synchronize = synchronize
+    load(_Pipe(False)).unload()
+    names = [name for name, _ in seen.log]
+    assert names.index("sync 1") < names.index("collect")
+    assert _count(seen, "collect") == 1
+    assert cg.retired_pool_due() is fault
+
+
 def test_other_callers_still_flush_at_once(seen):
     cg.uninstall_all(_Pipe(False)._unsloth_cuda_graphs)
     assert _count(seen, "collect") == 1 and _count(seen, "empty") == 1

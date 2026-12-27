@@ -811,6 +811,10 @@ def flush_after_collect():
     """The body runs a full collection; the flush left due by ``uninstall_all(flush = False)`` follows it."""
     with _RETIRE_LOCK:
         seen, done = _RETIRED_POOLS
+    # The body's own empty_cache syncs the current card only.
+    with hold_off_capture() as safe, contextlib.suppress(Exception):
+        if safe:
+            sync_other_cards()
     yield
     if seen != done:
         with hold_off_capture() as safe:
