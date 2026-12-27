@@ -2198,7 +2198,8 @@ def _rank_candidates():
     ).strip()
     candidates = [{"name": "slide-deck", "description": long_desc}]
     candidates += [
-        {"name": f"helper-{index:02d}", "description": "Short helper skill."} for index in range(1, 12)
+        {"name": f"helper-{index:02d}", "description": "Short helper skill."}
+        for index in range(1, 12)
     ]
     return candidates
 
@@ -2274,7 +2275,10 @@ def test_catalog_query_is_deterministic_for_an_ambiguous_request():
 
 def test_catalog_query_with_many_skills_stays_bounded_and_names_every_skill():
     candidates = [
-        {"name": f"demo-skill-{index:02d}", "description": "Routine helper skill for a common task."}
+        {
+            "name": f"demo-skill-{index:02d}",
+            "description": "Routine helper skill for a common task.",
+        }
         for index in range(1, 79)
     ]
     long_desc = (
@@ -2286,13 +2290,17 @@ def test_catalog_query_with_many_skills_stays_bounded_and_names_every_skill():
         candidates[index - 1]["description"] = long_desc
 
     ranked = skills.format_skill_catalog(
-        candidates, budget = skills.LARGE_SKILL_CATALOG_BYTES, query = "present the generated files to the user"
+        candidates,
+        budget = skills.LARGE_SKILL_CATALOG_BYTES,
+        query = "present the generated files to the user",
     )
     assert len(ranked.encode("utf-8")) <= skills.LARGE_SKILL_CATALOG_BYTES
     for candidate in candidates:
         assert candidate["name"] in ranked
     described = [line for line in ranked.splitlines() if line.startswith("- demo-skill-")]
-    assert any(name in " ".join(described) for name in ("demo-skill-05", "demo-skill-40", "demo-skill-71"))
+    assert any(
+        name in " ".join(described) for name in ("demo-skill-05", "demo-skill-40", "demo-skill-71")
+    )
 
 
 def test_read_skill_empty_name_lists_only_eligible_skills(isolated_skills, monkeypatch):
@@ -2301,7 +2309,11 @@ def test_read_skill_empty_name_lists_only_eligible_skills(isolated_skills, monke
     home, _ = isolated_skills
     _write_skill(home, "agents", "alpha", description = "Alpha helper.")
     _write_skill(
-        home, "agents", "hidden", description = "Hidden from model.", frontmatter = "disable-model-invocation: true"
+        home,
+        "agents",
+        "hidden",
+        description = "Hidden from model.",
+        frontmatter = "disable-model-invocation: true",
     )
     _write_skill(home, "agents", "disabled", description = "Turned off.")
     _write_skill(home, "agents", "outsider", description = "Outside this task.")
@@ -2324,7 +2336,9 @@ def test_read_skill_empty_name_lists_only_eligible_skills(isolated_skills, monke
     assert "Call read_skill with a name to read a skill." in listing
 
 
-def test_read_skill_empty_name_listing_is_bounded_and_named_reads_still_work(isolated_skills, monkeypatch):
+def test_read_skill_empty_name_listing_is_bounded_and_named_reads_still_work(
+    isolated_skills, monkeypatch
+):
     from core.inference import tools as tools_module
 
     home, _ = isolated_skills

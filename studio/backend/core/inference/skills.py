@@ -1487,10 +1487,14 @@ def _skill_relevance(skill: dict, query_tokens: list[str]) -> int:
     """Lexical relevance: a query token in the name counts 3, in the description 1."""
     name_tokens = set(_SKILL_QUERY_TOKEN_RE.findall(skill["name"].casefold()))
     desc_tokens = set(_SKILL_QUERY_TOKEN_RE.findall(skill["description"].casefold()))
-    return sum(3 if token in name_tokens else 1 if token in desc_tokens else 0 for token in query_tokens)
+    return sum(
+        3 if token in name_tokens else 1 if token in desc_tokens else 0 for token in query_tokens
+    )
 
 
-def skill_catalog_listing(*, home: Optional[Path] = None, limit_bytes: int = SKILL_LISTING_MAX_BYTES) -> str:
+def skill_catalog_listing(
+    *, home: Optional[Path] = None, limit_bytes: int = SKILL_LISTING_MAX_BYTES
+) -> str:
     """One-line list of the skills the model may read in this chat: enabled, in scope and
     model-invocable (same eligibility as the catalog). Used by read_skill with an empty name."""
     rows = [
@@ -1499,7 +1503,12 @@ def skill_catalog_listing(*, home: Optional[Path] = None, limit_bytes: int = SKI
         if skill.get("disable_model_invocation") is not True and skill_in_scope(skill["name"])
     ]
     lines = [SKILL_LISTING_HEADER]
-    used = len(SKILL_LISTING_HEADER.encode("utf-8")) + 1 + len(SKILL_LISTING_FOOTER.encode("utf-8")) + 1
+    used = (
+        len(SKILL_LISTING_HEADER.encode("utf-8"))
+        + 1
+        + len(SKILL_LISTING_FOOTER.encode("utf-8"))
+        + 1
+    )
     listed = 0
     for skill in rows:
         desc = " ".join(skill["description"].split())
@@ -1513,7 +1522,9 @@ def skill_catalog_listing(*, home: Optional[Path] = None, limit_bytes: int = SKI
         used += cost
         listed += 1
     if listed < len(rows):
-        lines.append(f"- {len(rows) - listed} more enabled skills not listed; mention one as @skill-name.")
+        lines.append(
+            f"- {len(rows) - listed} more enabled skills not listed; mention one as @skill-name."
+        )
     lines.append(SKILL_LISTING_FOOTER)
     return "\n".join(lines)
 
