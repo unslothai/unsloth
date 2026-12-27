@@ -10,7 +10,7 @@ import re
 import subprocess
 import threading
 import time
-from typing import Any, Optional
+from typing import Any
 
 from loggers import get_logger
 
@@ -20,17 +20,22 @@ logger = get_logger(__name__)
 
 _CHECK_EVERY_S = 30.0
 _WATCH_EVERY_S = 60.0
-# "Unable to determine the device handle for GPU0000:0B:00.0: GPU is lost."
+# A child stuck in the driver may never exit, so do not start another soon.
+_HUNG_BACKOFF_S = 900.0
+# "...device handle for GPU0000:0B:00.0: GPU is lost.", or "GPU2: 0000:0B:00.0: ..." on newer drivers.
 _LOST_CARD = re.compile(
-    r"device handle for GPU\s*([0-9a-f]+:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])", re.IGNORECASE
+    r"device handle for GPU\s*(?:\d+:\s+)?([0-9a-f]+:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])",
+    re.IGNORECASE,
 )
 
 _lock = threading.Lock()
+_checking = threading.Lock()
 _seen: dict[str, dict[str, Any]] = {}
 # uuid -> time of the first read that missed it
 _suspects: dict[str, float] = {}
 _drops: dict[str, dict[str, Any]] = {}
-_checked_at: Optional[float] = None
+_most_listed = 0
+_next_check = 0.0
 
 
 def _visible(index: str, uuid: str) -> bool:
@@ -43,49 +48,37 @@ def _visible(index: str, uuid: str) -> bool:
     )
 
 
-def _absent_now() -> Optional[set[str]]:
-    """None when nvidia-smi says nothing about a single card."""
-    result = nvidia.run_smi(
-        "--query-gpu=index,uuid,pci.bus_id,name",
-        "--format=csv,noheader",
-        timeout = 5,
-        cache = False,
-    )
-    output = result.stdout or ""
-    if result.returncode != 0:
-        lost = {
-            nvidia._normalize_bus_id(bus_id)
-            for bus_id in _LOST_CARD.findall(f"{output}\n{result.stderr or ''}")
-        }
-        return {uuid for uuid, card in _seen.items() if card["bus"] in lost} if lost else None
+def _record(result: subprocess.CompletedProcess) -> None:
+    global _most_listed
     present = set()
-    for line in output.strip().splitlines():
+    for line in (result.stdout or "").splitlines():
         parts = [part.strip() for part in line.split(",", 3)]
         if len(parts) < 4 or not parts[1].startswith("GPU-"):
             continue
         index, uuid, bus_id, name = parts
         present.add(uuid)
         if _visible(index, uuid):
-            _seen[uuid] = {
-                "name": name,
-                "pci_id": bus_id,
-                "bus": nvidia._normalize_bus_id(bus_id),
-            }
-    # All gone at once is a driver restart or a laptop switching its GPU off, not one lost card.
-    return set(_seen) - present if present else None
+            _seen[uuid] = {"name": name, "pci_id": bus_id, "bus": nvidia._normalize_bus_id(bus_id)}
+    _most_listed = max(_most_listed, len(present))
+    lost = {
+        nvidia._normalize_bus_id(bus_id)
+        for bus_id in _LOST_CARD.findall(f"{result.stdout or ''}\n{result.stderr or ''}")
+    }
+    absent = {uuid for uuid, card in _seen.items() if card["bus"] in lost} - present
+    # A failed read can stop early, and all gone at once is a driver restart or a laptop GPU switched off.
+    if result.returncode == 0 and present:
+        absent |= set(_seen) - present
 
-
-def _record(absent: set[str]) -> None:
     now = time.time()
     for uuid in absent:
         first_missed = _suspects.setdefault(uuid, now)
-        # Two reads in a row, so a driver reset is not reported.
+        # Two reads, so a driver reset is not reported.
         if first_missed == now or (uuid in _drops and _drops[uuid]["returned_at"] is None):
             continue
         _drops[uuid] = {"lost_at": first_missed, "returned_at": None}
         card = _seen[uuid]
         logger.warning("%s at %s stopped responding to nvidia-smi", card["name"], card["pci_id"])
-    for uuid in set(_suspects) - absent:
+    for uuid in present & set(_suspects):
         del _suspects[uuid]
         drop = _drops.get(uuid)
         if drop is not None and drop["returned_at"] is None:
@@ -99,20 +92,37 @@ def _record(absent: set[str]) -> None:
             )
 
 
+def check(timeout: float = 5) -> None:
+    global _next_check
+    if not _checking.acquire(blocking = False):
+        return
+    try:
+        now = time.monotonic()
+        if now < _next_check:
+            return
+        _next_check = now + _CHECK_EVERY_S
+        result = nvidia.run_smi(
+            "--query-gpu=index,uuid,pci.bus_id,name",
+            "--format=csv,noheader",
+            timeout = timeout,
+            cache = False,
+        )
+        with _lock:
+            _record(result)
+    except subprocess.TimeoutExpired:
+        _next_check = now + _HUNG_BACKOFF_S
+    except OSError as e:
+        logger.debug("Could not check for missing GPUs: %s", e)
+    finally:
+        _checking.release()
+
+
 def dropouts() -> list[dict[str, Any]]:
     """Each card's latest drop, kept after it returns: a loose riser comes and goes."""
-    global _checked_at
+    # The watch skips a lone card, so it is read while someone is looking.
+    if _most_listed == 1:
+        check()
     with _lock:
-        now = time.monotonic()
-        if _checked_at is None or now - _checked_at >= _CHECK_EVERY_S:
-            _checked_at = now
-            try:
-                absent = _absent_now()
-            except (OSError, subprocess.SubprocessError) as e:
-                logger.debug("Could not check for missing GPUs: %s", e)
-                absent = None
-            if absent is not None:
-                _record(absent)
         return [
             {"name": _seen[uuid]["name"], "pci_id": _seen[uuid]["pci_id"], **drop}
             for uuid, drop in _drops.items()
@@ -120,11 +130,11 @@ def dropouts() -> list[dict[str, Any]]:
 
 
 def _watch(stop: threading.Event) -> None:
-    dropouts()
+    check(timeout = 20)
     while not stop.wait(_CHECK_EVERY_S if _suspects else _WATCH_EVERY_S):
         # nvidia-smi wakes a sleeping laptop GPU, so a lone card is left alone.
-        if len(_seen) > 1:
-            dropouts()
+        if _most_listed != 1:
+            check(timeout = 20)
 
 
 def start_watch() -> threading.Event:

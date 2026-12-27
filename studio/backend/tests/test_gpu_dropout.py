@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,8 @@ def poll(monkeypatch):
     monkeypatch.setattr(gpu_dropout, "_seen", {})
     monkeypatch.setattr(gpu_dropout, "_suspects", {})
     monkeypatch.setattr(gpu_dropout, "_drops", {})
-    monkeypatch.setattr(gpu_dropout, "_checked_at", None)
+    monkeypatch.setattr(gpu_dropout, "_most_listed", 0)
+    monkeypatch.setattr(gpu_dropout, "_next_check", 0.0)
     monkeypatch.setattr(
         gpu_dropout,
         "time",
@@ -35,9 +37,10 @@ def poll(monkeypatch):
 
         monkeypatch.setattr(nvidia, "run_smi", run_smi)
         clock["now"] += wait
+        gpu_dropout.check()
         return gpu_dropout.dropouts()
 
-    read.calls = calls
+    read.calls, read.clock = calls, clock
     return read
 
 
@@ -60,12 +63,28 @@ def test_one_missed_read_leaves_no_trace(poll):
     assert poll(A, B) == []
 
 
-def test_an_error_naming_the_lost_card_counts_without_any_rows(poll):
+LOST = "Unable to determine the device handle for {}: GPU is lost."
+
+
+@pytest.mark.parametrize("card", ["GPU0000:0B:00.0", "GPU 0000:0B:00.0", "GPU2: 0000:0B:00.0"])
+@pytest.mark.parametrize("rows", [(), (A, B)])
+def test_an_error_naming_the_lost_card_counts_on_old_and_new_drivers(poll, card, rows):
     poll(A, B, C)
-    lost = "Unable to determine the device handle for GPU0000:0B:00.0: GPU is lost."
-    poll(stderr = lost, code = 15)
-    (drop,) = poll(stderr = lost, code = 15)
+    poll(*rows, stderr = LOST.format(card), code = 15)
+    (drop,) = poll(*rows, stderr = LOST.format(card), code = 15)
     assert (drop["pci_id"], drop["returned_at"]) == (C_CARD["pci_id"], None)
+
+
+def test_an_error_about_one_card_does_not_bring_another_back(poll):
+    poll(A, B, C)
+    poll(A, B)
+    poll(A, B)
+    for _ in range(2):
+        drops = poll(stderr = LOST.format("GPU1: 0000:0A:00.0"), code = 15)
+    assert [(d["pci_id"][-7:], d["returned_at"]) for d in drops] == [
+        ("0B:00.0", None),
+        ("0A:00.0", None),
+    ]
 
 
 @pytest.mark.parametrize("code", [0, 6, 9, 255])
@@ -88,22 +107,49 @@ def test_fast_polling_does_not_run_nvidia_smi_each_time(poll):
     assert len(poll.calls) == 1
 
 
-def test_a_missing_nvidia_smi_is_silent(monkeypatch, poll):
-    poll(A, B)
+def _watch_reads(poll, monkeypatch, rounds = 3):
+    poll.calls.clear()
 
+    def wait(timeout):
+        poll.clock["now"] += timeout
+        return next(waits)
+
+    waits = iter([False] * rounds + [True])
+    gpu_dropout._watch(SimpleNamespace(wait = wait))
+    return len(poll.calls)
+
+
+def test_the_background_watch_leaves_only_a_lone_card_asleep(poll, monkeypatch):
+    poll(A)
+    assert _watch_reads(poll, monkeypatch) == 0
+    # Two cards in the machine, one of them given to Studio.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    poll(A, B)
+    assert _watch_reads(poll, monkeypatch) == 3
+
+
+def test_a_failed_first_read_is_retried(poll, monkeypatch):
+    poll(code = 255)
+    assert _watch_reads(poll, monkeypatch) == 3
+
+
+def test_a_hung_nvidia_smi_is_not_started_again_each_minute(poll, monkeypatch):
+    poll(A, B)
+    started = []
+
+    def hang(*args, timeout, **kwargs):
+        started.append(timeout)
+        raise subprocess.TimeoutExpired("nvidia-smi", timeout)
+
+    monkeypatch.setattr(nvidia, "run_smi", hang)
+    _watch_reads(poll, monkeypatch, rounds = 14)
+    assert len(started) == 1
+
+
+def test_a_missing_nvidia_smi_is_silent(monkeypatch, poll):
     def absent(*args, **kwargs):
         raise FileNotFoundError("nvidia-smi")
 
     monkeypatch.setattr(nvidia, "run_smi", absent)
-    monkeypatch.setattr(gpu_dropout, "_checked_at", None)
+    gpu_dropout.check()
     assert gpu_dropout.dropouts() == []
-
-
-@pytest.mark.parametrize(("rows", "reads"), [((A,), 1), ((A, B), 4)])
-def test_the_background_watch_leaves_a_lone_card_asleep(poll, monkeypatch, rows, reads):
-    poll(*rows)
-    poll.calls.clear()
-    monkeypatch.setattr(gpu_dropout, "_CHECK_EVERY_S", 0.0)
-    waits = iter([False, False, False, True])
-    gpu_dropout._watch(SimpleNamespace(wait = lambda timeout: next(waits)))
-    assert len(poll.calls) == reads
