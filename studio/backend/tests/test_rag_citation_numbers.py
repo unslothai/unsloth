@@ -33,7 +33,7 @@ def test_numbers_continue_after_the_chat_so_far():
     text, _ = _found("a", "b", "c")
     chat = [
         {"role": "user", "content": '<chunk id="90" source="typed by the user">'},
-        {"role": "tool", "tool_call_id": "x", "content": text},
+        {"role": "tool", "name": "search_knowledge_base", "content": text},
         {"role": "tool", "name": "web_search", "content": '<chunk id="70" source="page">'},
         # Past Python's limit for int(), so reading it would fail every later turn.
         {"role": "tool", "content": f'<chunk id="{"9" * 5000}" source="page">'},
