@@ -33,6 +33,7 @@ GEMMA_24 = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|"
 QWEN4_WIN = "cuda-win|qwen4_35b_a3b_q4kxl|v10|g4|r32|"
 IQ3_24 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v24|g3|r32|"
 IQ3_12 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|"
+IQ3_12_R32 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|"
 R9700 = "rocm-linux|qwen4_35b_a3b_iq3xxs|v32|g4|r32|"
 IQ3 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|"
 QWEN4_12 = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
@@ -81,6 +82,7 @@ SAME = (
     (IQ3, "drafter_ctx"),
     (QWEN4_12, "b_3072"),
     (IQ3_12, "ub_1536"),
+    (IQ3_12_R32, "b_3072"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -186,6 +188,16 @@ def test_autos_values_by_hand_give_autos_command(plans, cell, own):
     assert named == [a for a in auto[2] if a not in ("--cache-type-k", "--cache-type-v", "f16")]
     assert (auto[0]["env_added"], _facts(auto)) == (hand[0]["env_added"], _facts(hand))
     assert off[cell + own][1] != auto[1], "without the repair the launch differs here"
+
+
+def test_a_batch_by_hand_gets_autos_prompt_cache(plans):
+    on, off = plans
+    auto, hand, before = (
+        int(H.flag(row[2], "--cache-ram"))
+        for row in (on[IQ3_12_R32 + "auto"], on[IQ3_12_R32 + "b_3072"], off[IQ3_12_R32 + "b_3072"])
+    )
+    # The smaller micro-batch leaves more RAM for it; Auto's own is the floor.
+    assert hand == auto < before
 
 
 def test_a_drafter_by_hand_keeps_the_slots(plans):
