@@ -6300,6 +6300,7 @@ class _LaunchFacts(NamedTuple):
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
+        """The same launch with more switches on, or with less memory left free on the card."""
         ours, theirs = (
             dict(self.launch[1:2] and self.launch[1]),
             dict(own.launch[1:2] and own.launch[1]),
