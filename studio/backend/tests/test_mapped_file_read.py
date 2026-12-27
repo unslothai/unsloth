@@ -414,7 +414,7 @@ def test_linux_knows_which_weights_lie_in_a_file_and_keeps_their_changes(tmp_pat
     assert [held.holds(t) for t in (*tensors, heap)] == [True, True, False]
     held.close()
     assert not held.holds(tensors[0])
-    tensors[1][5000] ^= 0xFF  # a private page: the file keeps the old byte
+    tensors[1][5000] ^= 0xFF
     assert _same(ring(tensors, "cpu", None), [t.clone() for t in tensors])
 
 

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""On an NVIDIA chip that shares its memory with the CPU the page cache is room for a model, in every loader."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ import pytest
 import torch
 
 GIB = 1 << 30
-# A DGX Spark right after a 50 GB download: the driver sees 17 GiB free, 115 GiB can be allocated.
 TOTAL, DRIVER_FREE, AVAILABLE = 121 * GIB, 17 * GIB, 115 * GIB
 
 
@@ -98,23 +96,22 @@ def test_minimax_h3_image_stays_on_the_chip(monkeypatch):
     assert placement() == h3.PLACE_RESIDENT
 
 
-# Raw readings that do not decide what fits on a shared-memory chip: Radeon only, a second card, the size alone,
-# or corrected right after.
+# Raw driver readings that never decide what fits on a shared-memory chip.
 RAW_READINGS = {
-    "diffusion_attention.py": 1,  # _rocm_flash_probe_fits
-    "diffusion_device.py": 1,  # picks among several cards
-    "diffusion_int8_cutlass.py": 1,  # fallback when the trusted reading fails
-    "diffusion_memory.py": 2,  # cuda_mem_get_info itself
-    "diffusion_minimax_h3_image.py": 1,  # size
+    "diffusion_attention.py": 1,
+    "diffusion_device.py": 1,
+    "diffusion_int8_cutlass.py": 1,
+    "diffusion_memory.py": 2,
+    "diffusion_minimax_h3_image.py": 1,
     "diffusion_rdna_int8_tile_race.py": 1,
     "diffusion_rocm_triton_conv3d.py": 2,
-    "diffusion_small_host.py": 1,  # size
-    "diffusion_vae_tiling.py": 1,  # size
-    "rocm_card_room.py": 1,  # Radeon memory limit
-    "video.py": 1,  # size
-    "video_stream_residency.py": 2,  # credited after the check for spilled memory
-    "video_vae_multigpu.py": 2,  # second card
-    "video_vae_untiled.py": 1,  # size
+    "diffusion_small_host.py": 1,
+    "diffusion_vae_tiling.py": 1,
+    "rocm_card_room.py": 1,
+    "video.py": 1,
+    "video_stream_residency.py": 2,
+    "video_vae_multigpu.py": 2,
+    "video_vae_untiled.py": 1,
 }
 
 

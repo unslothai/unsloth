@@ -1992,10 +1992,7 @@ def credit_page_cache(
     total: int,
     device: Any = None,
 ) -> tuple[int, int]:
-    """Bytes a new allocation can really get on an NVIDIA chip that shares its memory with the CPU (DGX Spark).
-
-    The driver counts the page cache as used there, although an allocation takes it back; right after a model
-    download almost nothing else is left. Every other device keeps its reading."""
+    """On a CPU-shared NVIDIA chip (DGX Spark) the driver counts page cache as used; an allocation takes it back."""
     if sys.platform == "win32":
         return free, total
     try:
@@ -2009,15 +2006,13 @@ def credit_page_cache(
         if _torch_is_rocm(torch):
             return free, total
         free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
-    except Exception:  # noqa: BLE001 - unreadable: the driver's reading stands
+    except Exception:  # noqa: BLE001
         return free, total
     return free_mib << 20, total_mib << 20
 
 
 def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
-    """``torch.cuda.mem_get_info`` for deciding what fits; see ``credit_page_cache``."""
     import torch
-
     free, total = torch.cuda.mem_get_info() if device is None else torch.cuda.mem_get_info(device)
     return credit_page_cache(free, total, device)
 

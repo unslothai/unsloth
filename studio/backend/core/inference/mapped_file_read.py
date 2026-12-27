@@ -168,7 +168,7 @@ class MappedFileReader:
 
 
 class _LinuxFileMappings:
-    """Which tensors lie in a mapped file. Their bytes come out of the mapping: it may hold private changes."""
+    """Which tensors lie in a mapped file, by address: their memory may differ from the file (private changes)."""
 
     def __init__(self) -> None:
         self._maps: list[tuple[int, int]] = []
@@ -190,12 +190,11 @@ class _LinuxFileMappings:
 
 
 def file_mappings(sources: Iterable[Any]) -> Any:
-    """``holds(tensor)`` tells whether a tensor lies in a mapped file. None: not known here."""
     if not sys.platform.startswith("linux"):
         return mapped_file_reader(sources)
     try:
         return _LinuxFileMappings()
-    except Exception:  # noqa: BLE001 - the stock copy works without it
+    except Exception:  # noqa: BLE001
         return None
 
 
