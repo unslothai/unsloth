@@ -194,12 +194,20 @@ def test_the_native_engine_reads_the_photo_as_large_as_a_larger_output():
 
 
 @pytest.mark.skipif(REAL is None, reason = "diffusers has no FluxKontextPipeline")
-@pytest.mark.parametrize("size, extra", [((1184, 880), 0), ((2048, 1536), 2 * 1024 * 1024)])
+@pytest.mark.parametrize(
+    "size, priced, extra",
+    [
+        ((1184, 880), (1184, 880), 0),
+        ((912, 1152), (912, 1136), 0),
+        ((2048, 1536), (2048, 1536), 2 * 1024 * 1024),
+    ],
+)
 def test_the_memory_check_prices_a_photo_above_one_megapixel(
     fake_runtime,  # noqa: F811
     tmp_path,
     monkeypatch,
     size,
+    priced,
     extra,
 ):
     seen: list = []
@@ -207,7 +215,33 @@ def test_the_memory_check_prices_a_photo_above_one_megapixel(
     monkeypatch.setattr(
         d,
         "measured_request_extra_mib",
-        lambda *a, **k: seen.append(k["condition_pixels"]) or stock(*a, **k),
+        lambda *a, **k: (
+            seen.append((k["width"], k["height"], k["condition_pixels"])) or stock(*a, **k)
+        ),
     )
-    _edit(fake_runtime, tmp_path, _png((4032, 3024), mode = "RGB"), *size)
-    assert seen and set(seen) == {int(extra * KONTEXT.condition_pixel_weight)}
+    sent = _edit(fake_runtime, tmp_path, _png((4032, 3024), mode = "RGB"), *size)
+    assert (sent["width"], sent["height"]) == size
+    assert seen and set(seen) == {(*priced, int(extra * KONTEXT.condition_pixel_weight))}
+
+
+def test_a_photo_that_names_no_size_costs_no_more_than_one_megapixel():
+    for i in range(-300, 301):
+        photo = (round(3000 * 2 ** (i / 100)), 3000)
+        w, h = match_source_size(KONTEXT, photo, 1024)
+        gw, gh = d._kontext_guard_size(w, h)
+        assert gw * gh <= 1024 * 1024 and gw * gh >= 0.97 * min(w * h, 1024 * 1024)
+        assert d._kontext_photo_pixels(KONTEXT, True, gw, gh) == 0
+
+
+def test_the_advice_for_a_smaller_size_prices_the_photo_at_that_size(
+    fake_runtime,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    seen: list = []
+    stock = d.RequestAdvice
+    monkeypatch.setattr(d, "RequestAdvice", lambda **k: seen.append(k["prices"]) or stock(**k))
+    _edit(fake_runtime, tmp_path, _png((4032, 3024), mode = "RGB"), 2048, 1536)
+    weight = KONTEXT.condition_pixel_weight
+    for size, extra in (((1920, 1088), 1920 * 1088 - 1024 * 1024), ((1184, 880), 0)):
+        assert seen[0](*size, 1, None)["condition_pixels"] == int(extra * weight)
