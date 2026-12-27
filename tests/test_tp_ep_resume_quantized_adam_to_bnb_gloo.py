@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Resume real SFTTrainer runs on 2 Gloo CPU ranks (TP / EP) across quantized AdamW backends."""
 
 from __future__ import annotations
 
@@ -305,10 +304,8 @@ def _check(
             assert "error" not in r and r["steps"] == 4, (rank, tag, r)
             assert r["receiver"] == _RECEIVER[tag.split("to")[-1]], (rank, tag, r)
             assert r["exact"] == r["moments"] == moments and not r["wrong"], (rank, tag, r)
-            # the replicated embedding / lm_head (and large shards) really hold 8-bit codes
             assert tag not in codes or r["codes"] >= 4, (rank, tag, r)
         for tag, writer in controls.items():
-            # same optimizer: the resumed run ends bit for bit on the uninterrupted run's weights
             assert res[tag]["end"] == res[writer]["end"], (rank, tag, res[tag], res[writer])
 
 
