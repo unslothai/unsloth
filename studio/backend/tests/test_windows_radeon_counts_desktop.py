@@ -14,6 +14,7 @@ NO_LEND = (GEMMA, "qwen4_35b_a3b_iq3xxs")
 KEEPS_CTX = ("inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
 SPILLS = (QWEN, *NO_LEND, *KEEPS_CTX)
 HELD = (0, 717, 1638, 2560)
+SMALL = 600
 LOW_RAM_MIB = 18 * 1024
 # In the llama.cpp release after the one the fixtures describe.
 NEXT_LIB = {"lib_names": ["GGML_HIP_FREE_WAIT_MS"]}
@@ -32,7 +33,7 @@ def _cid(
 def plans(tmp_path_factory):
     H.needs_fork()
     profiles = {}
-    for held in HELD:
+    for held in (*HELD, SMALL):
         counters = {
             "own": TOTAL,
             "Dedicated Usage": held,
@@ -43,6 +44,7 @@ def plans(tmp_path_factory):
         profiles[f"held{held}low"] = {"wddm": counters, "avail_mib": LOW_RAM_MIB, **NEXT_LIB}
         profiles[f"held{held}now"] = {"wddm": counters}
     cids = [_cid(m, held) for m in (*SPILLS, DENSE) for held in HELD]
+    cids += [_cid(m, SMALL) for m in NO_LEND]
     cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "now")]
     # The names of the llama.cpp release decide which switches a launch gets.
     rows = H.plan_variants(
@@ -76,6 +78,16 @@ def test_other_programs_cost_no_context_slot_or_drafter(plans, model, ram, held)
     assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
     assert _drafts(beside) == _drafts(empty)
     assert _flag(beside, "--cache-type-k") == _flag(empty, "--cache-type-k")
+
+
+@pytest.mark.parametrize(
+    "model, held", [(NO_LEND[0], SMALL), (NO_LEND[1], SMALL), (NO_LEND[1], HELD[1])]
+)
+def test_the_context_stays_where_the_launch_fits_beside_other_programs(plans, model, held):
+    empty, beside = plans[_cid(model, 0)], plans[_cid(model, held)]
+    for name in ("-c", "--cache-type-k", "--parallel"):
+        assert _flag(beside, name) == _flag(empty, name)
+    assert int(_flag(beside, "--fit-target")) > int(_flag(empty, "--fit-target"))
 
 
 @pytest.mark.parametrize("held", HELD[2:])

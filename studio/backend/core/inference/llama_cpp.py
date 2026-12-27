@@ -17303,6 +17303,17 @@ def _kv_lend_step_beside_others_env(
 _LONG_CTX_BESIDE_OTHERS_ARCHS = _INKLING2_ARCHS | {_QWEN35_MOE_ARCH}
 
 
+def _fits_beside_others_mib(arch: Optional[str], is_vulkan: bool, card_free_mib: int) -> int:
+    """How much other programs may hold until a launch's own reserve leaves less than 256 MiB: up to there its context stays."""
+    low, high = _KV_LEND_FREE_MIB_16
+    if not is_vulkan and low < card_free_mib <= high:
+        if arch in _QWEN4_ARCHS:
+            return 992 - 256
+        if arch == "gemma4":
+            return 768 - 256
+    return 512 - 256
+
+
 def _qwen4_rocm_lends_in_steps(
     model_path: Optional[str], binary: Optional[str], is_vulkan: bool, card_free_mib: int
 ) -> bool:
@@ -45598,12 +45609,24 @@ class LlamaCppBackend:
                     ):
                         _desktop_mib = _amd_others_mib
                         if (
-                            self._architecture in _LONG_CTX_BESIDE_OTHERS_ARCHS
-                            and not is_vulkan_backend
-                        ) or (
-                            self._architecture in _QWEN4_ARCHS
-                            and _qwen4_rocm_lends_in_steps(
-                                model_path, binary, is_vulkan_backend, _gpu_mem[0][1] + _desktop_mib
+                            (
+                                self._architecture in _LONG_CTX_BESIDE_OTHERS_ARCHS
+                                and not is_vulkan_backend
+                            )
+                            or _desktop_mib
+                            <= _fits_beside_others_mib(
+                                self._architecture,
+                                is_vulkan_backend,
+                                _gpu_mem[0][1] + _desktop_mib,
+                            )
+                            or (
+                                self._architecture in _QWEN4_ARCHS
+                                and _qwen4_rocm_lends_in_steps(
+                                    model_path,
+                                    binary,
+                                    is_vulkan_backend,
+                                    _gpu_mem[0][1] + _desktop_mib,
+                                )
                             )
                         ):
                             _ctx_others_mib = _desktop_mib
