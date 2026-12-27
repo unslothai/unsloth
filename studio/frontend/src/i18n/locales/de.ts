@@ -113,6 +113,17 @@ export const de = {
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
+  paidPicture: {
+    ask: "Bilder mit {model} erstellen? {provider} berechnet dir jedes Bild. Deine Antwort gilt für diese ganze Antwort (höchstens {count} Bilder).",
+    setting: "Vor kostenpflichtigen Bildern fragen",
+    settingDescription: "Ein Chat fragt, bevor er Bilder bei einem Anbieter bestellt, der dafür Geld verlangt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",
+    temporaryOrdered: "Gestoppt. Ein Bild war schon bestellt. Es bleibt nur erhalten, wenn du diesen Chat speicherst.",
+    failed: "Das gestoppte Bild konnte nicht erstellt werden: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description: "Mit den Pfeiltasten zwischen Bildern wechseln, mit Plus oder Minus zoomen.",

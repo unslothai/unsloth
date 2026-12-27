@@ -112,6 +112,17 @@ export const pl = {
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
+  paidPicture: {
+    ask: "Utworzyć obrazy za pomocą {model}? {provider} pobiera opłatę za każdy obraz. Twój wybór dotyczy całej tej odpowiedzi (maksymalna liczba obrazów: {count}).",
+    setting: "Pytaj przed płatnymi obrazami",
+    settingDescription: "Czat pyta, zanim zamówi obrazy u dostawcy, który pobiera za nie opłatę.",
+  },
+  imageStop: {
+    oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",
+    temporaryOrdered: "Zatrzymano. Obraz był już zamówiony. Zostanie zachowany tylko wtedy, gdy zapiszesz ten czat.",
+    failed: "Nie udało się utworzyć zatrzymanego obrazu: {reason}",
+  },
   imageViewer: {
     title: "Obraz",
     description:

@@ -43,6 +43,18 @@ _last_image_model: dict[str, str] = {}
 
 # The CLI can select a generator for this request without changing the owner's preferences.
 request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", default = None)
+attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
+# The file name of the chat's newest picture, when Studio made it after the last one the user attached.
+last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
+made_in_this_reply: ContextVar[Optional[list]] = ContextVar("chat_made_in_this_reply", default = None)
+connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
+paid_question: ContextVar[Any] = ContextVar("chat_paid_question", default = None)
+
+
+def ask_before_paid(tool_name: str) -> Any:
+    from core.inference.media_chat_tools import PICTURE_CHAT_TOOLS
+    question = paid_question.get() if tool_name in PICTURE_CHAT_TOOLS else None
+    return question if question is not None and question.is_open() else None
 
 
 class SwapUnavailable(RuntimeError):
@@ -87,8 +99,7 @@ def remember_image_model(model_id: Optional[str], *, account_id: Optional[str] =
         _last_image_model[account_id or _account_key()] = model_id.strip()
 
 
-def default_image_model() -> Optional[str]:
-    """The configured generator, last successful generator, or sole downloaded generator."""
+def named_image_model() -> Optional[str]:
     if name := request_image_model.get():
         return name
     env = os.environ.get(SWAP_MODEL_ENV)
@@ -102,8 +113,12 @@ def default_image_model() -> Optional[str]:
     except Exception:  # noqa: BLE001
         pass
     last = _last_image_model.get(_account_key())
-    if last:
-        return last
+    return last or None
+
+
+def default_image_model() -> Optional[str]:
+    if name := named_image_model():
+        return name
     try:
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import (

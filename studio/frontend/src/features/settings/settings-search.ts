@@ -207,6 +207,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
+    "paidPicture.setting",
     "settings.chat.webSearch.title",
     "settings.chat.webSearch.results",
     "settings.chat.webSearch.blocked",

@@ -2119,6 +2119,10 @@ class _StreamBounds:
             await lines.aclose()
 
 
+def _b64_images(payload: dict[str, Any]) -> list[str]:
+    return [str(item.get("b64_json") or "") for item in payload["data"]]
+
+
 class ExternalProviderClient:
     def __init__(
         self,
@@ -7734,26 +7738,83 @@ class ExternalProviderClient:
             pass
         return parse_voice_listing(voices)
 
-    async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
+    async def create_hosted_images(
+        self,
+        spec: Any,
+        prompt: str,
+        n: int,
+        size: Optional[tuple[int, int]],
+        choices: dict[str, str],
+        images: list[bytes],
+    ) -> list[str]:
+        from core.inference import hosted_images
+
+        if spec.api == "openai":
+            options: dict[str, Any] = dict(choices)
+            if size is not None:
+                options["size"] = hosted_images.gpt_size(*size)
+            if images:
+                return await self.create_image_edits(prompt, spec.id, n, images, options)
+            return await self.create_images(prompt, spec.id, n, None, options)
+
+        body = hosted_images.gemini_body(spec, prompt, images, size, choices)
+
+        async def _one() -> str:
+            response = await _client().post(
+                _append_provider_path(
+                    self.base_url, f"/models/{quote(spec.id, safe = '')}:generateContent"
+                ),
+                headers = self._auth_headers(),
+                json = body,
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            return hosted_images.gemini_image(response.json())
+
+        # Each picture is its own paid call: a refusal may not lose the others.
+        answers = await asyncio.gather(*(_one() for _ in range(max(1, n))), return_exceptions = True)
+        pictures = [answer for answer in answers if isinstance(answer, str)]
+        if not pictures:
+            raise answers[0]
+        return pictures
+
+    async def create_images(
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        size: Optional[str],
+        options: Optional[dict[str, Any]] = None,
+    ) -> list[str]:
+        from core.inference.hosted_images import is_gpt_image
+
+        body: dict[str, Any] = {"model": model, "prompt": prompt, "n": n, **(options or {})}
+        if size is not None:
+            body["size"] = size
+        if not is_gpt_image(model):
+            body["response_format"] = "b64_json"
         response = await _client().post(
             _append_provider_path(self.base_url, "/images/generations"),
             headers = self._auth_headers(),
-            json = {
-                "model": model,
-                "prompt": prompt,
-                "n": n,
-                "size": size,
-                "response_format": "b64_json",
-            },
+            json = body,
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_image_edits(
-        self, prompt: str, model: str, n: int, images: list[bytes]
+        self,
+        prompt: str,
+        model: str,
+        n: int,
+        images: list[bytes],
+        options: Optional[dict[str, Any]] = None,
     ) -> list[str]:
         """No ``size`` is sent: the server picks the output size."""
+        from core.inference.hosted_images import is_gpt_image
+        from core.inference.image_sources import media_type
+
+        kinds = [media_type(image) or "image/png" for image in images]
         field = "image" if len(images) == 1 else "image[]"
         headers = self._auth_headers()
         headers.pop("Content-Type", None)
@@ -7765,16 +7826,17 @@ class ExternalProviderClient:
                 "model": model,
                 "prompt": prompt,
                 "n": str(n),
-                "response_format": "b64_json",
+                **({} if is_gpt_image(model) else {"response_format": "b64_json"}),
+                **{key: str(value) for key, value in (options or {}).items()},
             },
             files = [
-                (field, (f"image-{index}.png", image, "image/png"))
-                for index, image in enumerate(images, start = 1)
+                (field, (f"image-{index}.{kind.rpartition('/')[2]}", image, kind))
+                for index, (image, kind) in enumerate(zip(images, kinds), start = 1)
             ],
             timeout = self._timeout,
         )
         response.raise_for_status()
-        return [item["b64_json"] for item in response.json()["data"]]
+        return _b64_images(response.json())
 
     async def create_transcription(
         self,

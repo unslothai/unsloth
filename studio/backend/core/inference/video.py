@@ -9929,8 +9929,13 @@ class VideoBackend:
                 )
                 if lora_refusal:
                     raise ValueError(lora_refusal)
+                lora_task = _lora_task(
+                    fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")
+                )
                 if not local_files_only:
-                    video_lora.refuse_other_model(fam, kwargs.get("loras"), kwargs.get("hf_token"))
+                    video_lora.refuse_unusable_loras(
+                        fam, kwargs.get("loras"), kwargs.get("hf_token"), lora_task
+                    )
                 kwargs["transformer_quant"] = video_lora.dense_transformer_quant(
                     fam, kwargs.get("transformer_quant"), kwargs.get("loras")
                 )
@@ -9943,7 +9948,7 @@ class VideoBackend:
                     hf_token = kwargs.get("hf_token"),
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
-                    task = _lora_task(fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")),
+                    task = lora_task,
                 )
                 if kwargs["transformer_quant"] != asked_quant:
                     _h3_refuse_host_short_load(
@@ -12956,7 +12961,8 @@ class VideoBackend:
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, loras)
             if lora_refusal:
                 raise ValueError(lora_refusal)
-            video_lora.refuse_other_model(fam, loras, hf_token)
+            lora_task = _lora_task(fam, kind, gguf_filename, h3_task)
+            headers = video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
@@ -12964,7 +12970,8 @@ class VideoBackend:
                 transformer_quant,
                 loras,
                 hf_token = hf_token,
-                task = _lora_task(fam, kind, gguf_filename, h3_task),
+                task = lora_task,
+                headers = headers,
             )
             if (
                 transformer_quant != asked_quant

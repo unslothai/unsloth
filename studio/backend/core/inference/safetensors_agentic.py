@@ -11,6 +11,7 @@ from typing import Callable, Generator, Optional
 
 from loggers import get_logger
 
+from core.inference.chat_media_swap import ask_before_paid
 from core.inference.llama_cpp import (
     _CALLS_THAT_WRITE,
     _CONTINUE_AFTER_LENGTH_STATUS,
@@ -38,6 +39,7 @@ from core.inference.tool_call_parser import (
     is_short_intent_without_action,
     no_answer_message,
     parse_tool_calls_from_text,
+    reads_as_answer,
     reprompt_to_act_message,
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
@@ -1669,6 +1671,18 @@ def run_safetensors_tool_loop(
 
         if cut_replies.drops_last:
             tool_calls = tool_calls[:-1]
+        tool_calls, in_words = tool_controller.take_answer_sign(tool_calls)
+        if in_words:
+            display = _strip_streaming_display(cumulative_display)
+            if len(display) > len(last_emitted):
+                yield {"type": "content", "text": display}
+            yield {"type": "status", "text": ""}
+            if reads_as_answer(content_text or ""):
+                return
+            if display.strip():
+                yield {"type": "content", "text": "\n\n"}
+                yield {"type": "status", "text": ""}
+            continue
         over_cap: list = []
         if tool_calls:
             seen_keys: set = set()
@@ -1937,8 +1951,9 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
+            paid = ask_before_paid(decision.tool_name)
             needs_confirm = needs_confirm or image_share is not None
-            needs_confirm = needs_confirm or quoted
+            needs_confirm = needs_confirm or paid is not None or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1952,7 +1967,9 @@ def run_safetensors_tool_loop(
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
             bind_permission_upgrade(
-                decision_slot, live_permissions, eligible = image_share is None and not quoted
+                decision_slot,
+                live_permissions,
+                eligible = image_share is None and paid is None and not quoted,
             )
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
@@ -1966,6 +1983,9 @@ def run_safetensors_tool_loop(
                 start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if paid is not None:
+                paid.asked(decision_slot)
+                start_event["paid_picture"] = paid.card()
             if needs_confirm:
                 sandbox_paths = sandbox_paths_for_card(
                     decision.tool_name, decision.arguments, session_id, sandbox_level
