@@ -99,6 +99,14 @@ export function stepsSliderMax(modelDefault: number, current: number): number {
   return Math.min(STEPS_REQUEST_MAX, Number.isFinite(wanted) ? Math.ceil(wanted) : STEPS_SLIDER_MAX);
 }
 
+const FEW_STEP_ROWS = new Set(["qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"]);
+const NAMED_STEPS = /(?:^|[^0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))/;
+
+function namedSteps(match: string, id: string): number | null {
+  const named = FEW_STEP_ROWS.has(match) ? NAMED_STEPS.exec(id) : null;
+  return named ? Number(named[1]) : null;
+}
+
 export function defaultsFor(repoId: string): {
   steps: number;
   guidance: number;
@@ -110,9 +118,9 @@ export function defaultsFor(repoId: string): {
   const matched = MODEL_DEFAULTS.find(
     (entry) => id.includes(entry.match) || folded.includes(fold(entry.match)),
   );
-  return matched
-    ? { steps: matched.steps, guidance: matched.guidance }
-    : DEFAULT_GEN;
+  if (!matched) return DEFAULT_GEN;
+  const steps = namedSteps(matched.match, id);
+  return steps ? { steps, guidance: 1 } : { steps: matched.steps, guidance: matched.guidance };
 }
 
 const DEFAULT_SIZES: ReadonlyArray<{ match: string; width: number; height: number }> = [

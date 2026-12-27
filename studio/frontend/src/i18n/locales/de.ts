@@ -225,6 +225,7 @@ export const de = {
     cannotEdit: "{model} kann nur neue Bilder erstellen. Wähle ein anderes Modell, um dieses zu bearbeiten.",
     notExtended: "Bild konnte nicht erweitert werden",
     notExtendedHint: "Das Modell hat die neuen Ränder leer gelassen. Es wurde nichts geändert.",
+    notExtendedPaid: "Das Modell hat die neuen Ränder leer gelassen. Der Anbieter berechnet diese Bestellung trotzdem. Das Bild erscheint in ein paar Minuten in deiner Galerie, markiert als „{mark}“.",
   },
   browser: {
     lanGrant: {

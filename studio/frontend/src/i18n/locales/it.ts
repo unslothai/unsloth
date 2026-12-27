@@ -222,6 +222,7 @@ export const it = {
     cannotEdit: "{model} può solo creare nuove immagini. Scegli un altro modello per modificare questa.",
     notExtended: "Impossibile estendere l’immagine",
     notExtendedHint: "Il modello ha lasciato vuoti i nuovi bordi. Nulla è stato modificato.",
+    notExtendedPaid: "Il modello ha lasciato vuoti i nuovi bordi. Il fornitore addebita comunque questo ordine. L’immagine comparirà nella galleria tra qualche minuto, contrassegnata come “{mark}”.",
   },
   browser: {
     lanGrant: {

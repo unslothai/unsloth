@@ -225,6 +225,7 @@ export const zhCN = {
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
     notExtended: "无法扩展图片",
     notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
+    notExtendedPaid: "模型没有填充新的边缘。提供商仍会对此订单收费。图片会在几分钟后出现在图库中，并标记为“{mark}”。",
   },
   browser: {
     lanGrant: {

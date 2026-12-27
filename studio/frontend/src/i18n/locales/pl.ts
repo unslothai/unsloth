@@ -225,6 +225,7 @@ export const pl = {
     cannotEdit: "{model} potrafi tylko tworzyć nowe obrazy. Wybierz inny model, aby edytować ten.",
     notExtended: "Nie udało się rozszerzyć obrazu",
     notExtendedHint: "Model pozostawił nowe krawędzie puste. Nic nie zmieniono.",
+    notExtendedPaid: "Model pozostawił nowe krawędzie puste. Dostawca i tak naliczy opłatę za to zamówienie. Obraz pojawi się w galerii za kilka minut z oznaczeniem „{mark}”.",
   },
   browser: {
     lanGrant: {

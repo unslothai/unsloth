@@ -225,6 +225,7 @@ export const ko = {
     cannotEdit: "{model} 모델은 새 이미지만 만들 수 있습니다. 이 이미지를 편집하려면 다른 모델을 선택하세요.",
     notExtended: "이미지를 확장하지 못했습니다",
     notExtendedHint: "모델이 새 가장자리를 비워 두었습니다. 변경된 내용이 없습니다.",
+    notExtendedPaid: "모델이 새 가장자리를 비워 두었습니다. 제공업체는 이 주문 요금을 그대로 청구합니다. 이미지는 몇 분 후 갤러리에 “{mark}” 표시와 함께 나타납니다.",
   },
   browser: {
     lanGrant: {

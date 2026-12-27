@@ -226,6 +226,7 @@ export const ja = {
     cannotEdit: "{model} は新しい画像の作成のみに対応しています。この画像を編集するには別のモデルを選んでください。",
     notExtended: "画像を拡張できませんでした",
     notExtendedHint: "モデルが新しい端を空のまま残しました。何も変更されていません。",
+    notExtendedPaid: "モデルが新しい端を空のまま残しました。この注文の料金はプロバイダーから請求されます。画像は数分後に「{mark}」の印付きでギャラリーに表示されます。",
   },
   browser: {
     lanGrant: {

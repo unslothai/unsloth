@@ -60,8 +60,8 @@ export function encodeWav(
   view.setUint32(4, 36 + dataBytes, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM header length
-  view.setUint16(20, 1, true); // uncompressed PCM
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * BYTES_PER_SAMPLE, true);
@@ -256,7 +256,7 @@ export class PcmRecorder implements SegmentRecorder {
     this.processor.disconnect();
     this.sink.disconnect();
     this.context.close().catch(() => {
-      // A closing or closed context is fine.
+      // Already closing or closed.
     });
   }
 }

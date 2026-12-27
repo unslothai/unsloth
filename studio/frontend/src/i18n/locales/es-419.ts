@@ -226,6 +226,7 @@ export const es419 = {
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
     notExtended: "No se pudo ampliar la imagen",
     notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
+    notExtendedPaid: "El modelo dejó vacíos los bordes nuevos. El proveedor cobra este pedido de todos modos. Su imagen aparecerá en tu galería en unos minutos, marcada como «{mark}».",
   },
   browser: {
     lanGrant: {

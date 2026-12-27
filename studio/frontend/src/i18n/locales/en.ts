@@ -222,6 +222,7 @@ export const en = {
     cannotEdit: "{model} can only draw new pictures. Pick another model to edit this one.",
     notExtended: "Could not extend the picture",
     notExtendedHint: "The model left the new edges empty. Nothing was changed.",
+    notExtendedPaid: "The model left the new edges empty. The provider still charges for this order. Its picture appears in your gallery in a few minutes, marked “{mark}”.",
   },
   browser: {
     lanGrant: {

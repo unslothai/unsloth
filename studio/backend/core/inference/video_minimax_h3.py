@@ -154,12 +154,12 @@ H3_DIFFUSERS_HOST_RAM_TIER_VRAM_GB = 132.0
 H3_DIFFUSERS_HOST_RAM_HIGH_VRAM_GB = 85.0
 # The offload tier parks every component in host RAM, so the floor is their sum plus this.
 H3_DIFFUSERS_HOST_RAM_HEADROOM_GB = 5.9
-# "0" prices a load whose whole set is resident on the GPU as if its weights were parked in host RAM, as before.
+# "0" prices a load wholly resident on the GPU as if its weights were parked in host RAM.
 H3_HOST_RESIDENT_FLOOR_ENV = "UNSLOTH_H3_HOST_RESIDENT_FLOOR"
 
 
 def h3_whole_set_host_ram_gb() -> Optional[float]:
-    """Host-RAM floor with the whole set on the GPU: VAEs (built in host RAM) plus headroom; None if disabled."""
+    """Host-RAM floor with the whole set on the GPU: VAEs (built in host RAM) plus headroom."""
     if str(os.environ.get(H3_HOST_RESIDENT_FLOOR_ENV, "1")).strip().lower() in (
         "0",
         "false",
@@ -188,7 +188,7 @@ def _proc_status_kb(fields: tuple[str, ...]) -> Optional[dict[str, int]]:
 
 
 def h3_native_host_available_bytes() -> int:
-    """Host RAM a native render can take: a separate process, so nothing this one holds is added back."""
+    """A native render is a separate process, so nothing this one holds is added back."""
     from utils import host_memory
 
     usable_mib = host_memory.usable_host_ram_mib()
@@ -231,7 +231,7 @@ def h3_host_capacity_bytes(outgoing_bytes: int = 0) -> int:
 
 # Measured as non-reclaimable memory, not RSS, which counts reclaimable mmap'd pages.
 H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB = 40.0
-# RSS-based floor for streamed sets larger than the measured one (not re-measured).
+# RSS-based floor for streamed sets larger than the measured one.
 H3_DIFFUSERS_HOST_RAM_STREAMED_RSS_GB = 70.0
 # A denoiser block kept on the card gives its host copy back.
 H3_HOST_RELEASED_FLOOR_ENV = "UNSLOTH_H3_HOST_RELEASED_FLOOR"
@@ -426,7 +426,7 @@ def h3_host_ram_shortfall(
     budgeted_pins: bool = False,
     fits: Any = None,
 ) -> Optional[str]:
-    """``fits()`` names a smaller clip that this PC renders, as (width, height, frames), or None."""
+    """``fits()`` names a smaller clip this PC renders, as (width, height, frames), or None."""
     required_host_gb = estimate_h3_diffusers_host_ram_gb(
         available_vram_gb,
         text_encoder_gb = text_encoder_gb,
@@ -459,8 +459,9 @@ def h3_host_ram_shortfall(
     return None
 
 
-# Published unsloth/MiniMax-H3-GGUF sizes of the pair the bare repo defaults to (minimax_h3_fl2va_pruned-UD-Q3_K_XL,
-# video_gguf_default) with the Q4_K_M encoder, and the video + audio VAEs; priced as h3_native_memory_fit's "total".
+# Published sizes of the pair the bare repo defaults to (minimax_h3_fl2va_pruned-UD-Q3_K_XL,
+# video_gguf_default) with the Q4_K_M encoder, and both VAEs; priced as h3_native_memory_fit's
+# "total".
 H3_NATIVE_AUTO_PAIR_BYTES = (int(8.90 * 1024**3), int(16.97 * 1024**3))
 H3_NATIVE_VAE_PAIR_BYTES = int(5.41 * 1024**3)
 
@@ -693,7 +694,7 @@ def _h3_streamed_default_request_gpu_gib() -> float:
         text_encoder_streamed = True,
         activation_gb_per_mpixel_frame = H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME,
     )
-    # Total VRAM in GiB, rounded up to half a GiB.
+    # Total VRAM in GiB.
     return math.ceil(floor_gb * 1e9 / 2**30 * 2) / 2
 
 

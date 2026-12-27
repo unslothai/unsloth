@@ -925,6 +925,8 @@ def status_for_tool(tool_name: str, arguments: Mapping[str, Any]) -> str:
     if tool_name == "view_image":
         return "Viewing image: " + str(arguments.get("path") or "")[:80]
     if tool_name in MEDIA_CHAT_TOOLS:
+        if tool_name == "edit_picture":
+            return "Editing picture: " + str(arguments.get("prompt") or "")[:60]
         kind = "image" if tool_name == "generate_image" else "video"
         return f"Generating {kind}: " + str(arguments.get("prompt") or "")[:60]
     if tool_name == "edit_file":
@@ -1020,6 +1022,32 @@ def awaiting_approval_status(tool_name: str) -> str:
 
 def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
+
+
+_STUDIO_NOTE = re.compile(
+    r"\[(?:No room in the window for this result, so |[^\n\]]+ returned exactly this "
+    r"(?:\d+ times; it will not change|for the last \d+ calls))[^\n]*\]"
+    r"|Hint: (?:that absolute path does not exist in this sandbox\.|Full access is on, "
+    r"|'[^\n]*' does not exist on this machine\.|[^\n]* was missing and is installed now\.)[^\n]*"
+    # Quotes what the installer printed, which can be many lines.
+    r"|Hint: [^\n]* is needed and could not be installed \([\s\S]*"
+)
+
+
+def own_output(result: str) -> str:
+    """A result without the notes Studio wrote under it."""
+    if is_tool_error(result):
+        above, _, after = result.rpartition(TOOL_ERROR_NUDGE)
+        # Followed by anything but a further note, it is a quote in the output.
+        if above and (not after or after.startswith("\n\n")):
+            result = above
+    while True:
+        result = result.rstrip()
+        starts = (result.rfind("\n["), result.rfind("\nHint: "))
+        note = next((s for s in starts if s > 0 and _STUDIO_NOTE.fullmatch(result, s + 1)), None)
+        if note is None:
+            return result
+        result = result[:note]
 
 
 TOOL_MODEL_SUFFIX_KEY = "studio_model_suffix"
@@ -1160,7 +1188,7 @@ _FILE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"edit_file"} | MEDIA_CHAT_TOOLS
 _MCP_TOOL_PREFIX = "mcp__"
 
 # Only these emit an image envelope or source map; elsewhere a trailing one is content.
-_IMAGE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"code_execution", "generate_image"}
+_IMAGE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"code_execution", "generate_image", "edit_picture"}
 _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
@@ -1307,6 +1335,10 @@ def append_deferred_nudges(conversation: list, msgs: Sequence[dict]) -> None:
         conversation.append({"role": "user", "content": deferred_nudge_text(msgs)})
 
 
+# Enough to list a turn or two of calls; the rest is counted, as an endless list would fill the window.
+_SKIPPED_CALLS_CHARS = 4_000
+
+
 def tool_call_limit_nudge(
     tool_calls: Sequence[Mapping[str, Any]],
     limit: int,
@@ -1315,12 +1347,18 @@ def tool_call_limit_nudge(
     unavailable_tools: Collection[str] = (),
 ) -> dict:
     described = []
+    room = _SKIPPED_CALLS_CHARS
     for tool_call in tool_calls:
         function = tool_call.get("function") or {}
         arguments = function.get("arguments", {})
         if not isinstance(arguments, str):
             arguments = canonical_arguments_text(arguments)
-        described.append(f"{function.get('name', '')} {arguments}")
+        skipped = f"{function.get('name', '')} {arguments}"
+        room -= len(skipped)
+        if described and room < 0:
+            described.append(f"and {len(tool_calls) - len(described)} more")
+            break
+        described.append(skipped)
     follow_up = (
         "Do not describe results you did not receive."
         if final

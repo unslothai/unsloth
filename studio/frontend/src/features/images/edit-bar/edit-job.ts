@@ -263,6 +263,7 @@ export async function startEdit(ask: {
     if (stop.asked) throw new Stopped();
   };
   let unfinished: string | null = null;
+  let paid = false;
   const key = ask.finish && unfinishedKey();
   stopRequest = stop;
   useEditJob.setState({
@@ -305,7 +306,9 @@ export async function startEdit(ask: {
     };
     const kept = await drawOnce().catch((error) => {
       // Never a second order at a provider: only the user asks for that.
-      if (!(error instanceof NotDrawn) || charged(model)) throw error;
+      if (!(error instanceof NotDrawn)) throw error;
+      paid = charged(model);
+      if (paid) throw error;
       goOn();
       patch({ progress: null });
       return drawOnce();
@@ -317,7 +320,9 @@ export async function startEdit(ask: {
     if (getAuthSessionEpoch() === epoch) {
       if (error instanceof NotDrawn) {
         toast.error(translate("imageEdit.notExtended"), {
-          description: translate("imageEdit.notExtendedHint"),
+          description: paid
+            ? translate("imageEdit.notExtendedPaid", { mark: translate("imageEdit.unfinished") })
+            : translate("imageEdit.notExtendedHint"),
           duration: 20_000,
           action: ask.again && host?.key === ask.key && { label: translate("library.empty.tryAgain"), onClick: ask.again },
         });
@@ -325,7 +330,8 @@ export async function startEdit(ask: {
         toast.error(translate("imageEdit.failed"), {
           description: error instanceof Error ? error.message : undefined,
         });
-      } else if (unfinished) void deleteGalleryImage(unfinished).catch(() => undefined);
+      }
+      if (unfinished && error instanceof Stopped) void deleteGalleryImage(unfinished).catch(() => undefined);
     }
     return false;
   } finally {

@@ -225,6 +225,7 @@ export const ptBR = {
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
     notExtended: "Não foi possível estender a imagem",
     notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
+    notExtendedPaid: "O modelo deixou as novas bordas vazias. O provedor cobra este pedido mesmo assim. A imagem aparecerá na sua galeria em alguns minutos, marcada como “{mark}”.",
   },
   browser: {
     lanGrant: {

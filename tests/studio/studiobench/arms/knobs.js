@@ -183,7 +183,7 @@
 				unavailable[armId] = String(reason);
 			}
 		} catch (e) {
-			/* no remedy, and throwing here would crash the app */
+			/* throwing would crash the app */
 		}
 	}
 
@@ -411,7 +411,7 @@
 					rec.el.setAttribute(MARKER_ATTR, rec.prev);
 				}
 			} catch (e) {
-				/* best effort: detached nodes can't be restored and don't matter */
+				/* detached nodes don't matter */
 			}
 		}
 		state.markers = [];
@@ -1217,7 +1217,7 @@
 			gauges.controlVisibleMessages = visible;
 			gauges.controlVisiblePriorMessages = visiblePrior;
 		} catch (e) {
-			/* keep the last measurement, don't zero it, never throw */
+			/* keep the last measurement */
 		}
 	}
 

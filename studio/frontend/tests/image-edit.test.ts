@@ -375,6 +375,7 @@ test("new sides left empty are drawn once more by a free model, and never ordere
   good = 9;
   assert.equal(await job.startEdit({ ...ask, model: { kind: "connected", source: { remote: null } } }), false);
   assert.deepEqual([at, seen.length], [5, 1], "one order, kept in the gallery, and a notice");
+  assert.equal((seen[0] as [string, { description: string }])[1].description, "imageEdit.notExtendedPaid");
   assert.equal(await job.startEdit({ ...ask, model: { kind: "connected", source: { remote: {} } } }), false);
   assert.deepEqual([at, seen.slice(1, 3)], [7, ["-raw6", "-raw7"]], "the user's own computer charges nothing");
 });

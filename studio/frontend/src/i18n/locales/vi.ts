@@ -225,6 +225,7 @@ export const vi = {
     cannotEdit: "{model} chỉ có thể tạo hình ảnh mới. Hãy chọn mô hình khác để chỉnh sửa hình ảnh này.",
     notExtended: "Không thể mở rộng hình ảnh",
     notExtendedHint: "Mô hình để trống các cạnh mới. Không có gì thay đổi.",
+    notExtendedPaid: "Mô hình để trống các cạnh mới. Nhà cung cấp vẫn tính phí cho đơn đặt này. Hình ảnh sẽ xuất hiện trong thư viện của bạn sau vài phút với dấu “{mark}”.",
   },
   browser: {
     lanGrant: {

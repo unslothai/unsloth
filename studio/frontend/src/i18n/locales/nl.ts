@@ -225,6 +225,7 @@ export const nl = {
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
     notExtended: "Afbeelding kon niet worden uitgebreid",
     notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
+    notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",
   },
   browser: {
     lanGrant: {

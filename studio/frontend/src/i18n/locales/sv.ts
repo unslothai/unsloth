@@ -223,6 +223,7 @@ export const sv = {
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
     notExtended: "Det gick inte att utöka bilden",
     notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
+    notExtendedPaid: "Modellen lämnade de nya kanterna tomma. Leverantören debiterar ändå beställningen. Bilden visas i ditt galleri om några minuter, märkt ”{mark}”.",
   },
   browser: {
     lanGrant: {
