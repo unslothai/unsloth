@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Converts a repo without tokenizer.json (Qwen4: tiktoken.model) once: later loads and starts read the result."""
-
 import functools
 import hashlib
 import json
@@ -32,8 +30,7 @@ def _cache_dir():
 
 
 def _on_own_stack(function, *args, **kwargs):
-    # A loop that calls at the end of a 16 KB block of Python's stack maps and unmaps a block on every
-    # call, so the same conversion took 2 or 9 seconds by the caller's depth. A thread starts a new block.
+    # Near the end of a 16 KB stack block, each call maps and unmaps a block (2-9 s); a new thread starts shallow.
     if getattr(_own_stack, "active", False):
         return function(*args, **kwargs)
     outcome = {}
@@ -60,7 +57,6 @@ def _on_own_stack(function, *args, **kwargs):
 
 
 def _key(converter):
-    """What the result depends on, or None when that is not known."""
     try:
         import tokenizers
         import transformers
@@ -194,7 +190,6 @@ def _patch(module, owner, name, wrap):
 
 
 def fix_transformers_repeated_tokenizer_conversion():
-    """transformers converts tiktoken.model again on every load, twice per Unsloth load, 2 to 9 seconds each."""
     import importlib
     for module, owner, name, wrap in (
         (_CONVERTERS, "TikTokenConverter", "converted", _converted_once),
