@@ -274,6 +274,53 @@ def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
         assert H.flag(now, flag) == H.flag(off, flag), flag
 
 
+def test_spark_win_qwen36_only_changes_the_micro_batch(tmp_path):
+    cell = _spark_win_cell("qwen36_35b_a3b_q4kxl", "spark_now")
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {"UNSLOTH_QWEN36_UBATCH": "0"}, release)],
+        {"spark_now": _spark_now()},
+    )
+    now, off = (list(p[cell["id"]][2]) for p in plans)
+    assert H.flag(now, "-ub", "--ubatch-size") == "4096"
+    assert H.flag(off, "-ub", "--ubatch-size") is None
+    for flag in ("-c", "--parallel", "--fit", "--spec-type", "--cache-ram", "--ctx-checkpoints"):
+        assert H.flag(now, flag) == H.flag(off, flag), flag
+
+
+def test_spark_win_qwen36_takes_less_rather_than_context(tmp_path):
+    # With 42 GB left to promise, 4096 made Auto cut 262144 tokens to 236288.
+    busy = {**_spark_now(), "avail_mib": 43000, "commit_mib": (42000, 69612)}
+    cell = _spark_win_cell("qwen36_35b_a3b_mtp_q4kxl", "spark_busy")
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {"UNSLOTH_QWEN36_UBATCH": "0"}, release)],
+        {"spark_busy": busy},
+    )
+    now, off = (p[cell["id"]][2] for p in plans)
+    assert H.flag(now, "-c", "--ctx-size") == H.flag(off, "-c", "--ctx-size") == "262144"
+    assert int(H.flag(now, "-ub", "--ubatch-size") or 512) < 4096
+
+
+def test_qwen36_keeps_its_launch_off_the_spark():
+    def default(
+        windows,
+        shared,
+        env = {},
+    ):
+        return lc._resident_moe_ubatch_spark_win_default(
+            "qwen35moe", 256, integrated_all_shared = shared, env = env, windows = windows
+        )
+
+    assert default(True, True)
+    assert not default(False, True)
+    assert not default(True, False)
+    assert not default(True, True, {lc._RESIDENT_MOE_UBATCH_EXT_ENV: "0"})
+    assert lc._resident_moe_ubatch_entry("qwen35moe", n_experts = 256) is None
+
+
 @pytest.mark.parametrize(
     "commit, need, short, slack, trimmable, left",
     [
