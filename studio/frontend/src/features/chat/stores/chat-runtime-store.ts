@@ -19,6 +19,7 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
@@ -36,7 +37,11 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in React.
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  localReasoningEffort,
+  persistLocalReasoningEffort,
+  persistReasoningEnabled,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
@@ -1036,6 +1041,7 @@ const UNSENT_TEMPORARY_CHAT = "unsent-temporary-chat";
 const temporaryChatSettings = new Map<string, ThreadScopedSettings>();
 // A later snapshot holds inherited values too, so keep the source seen on entry.
 let inheritsSystemPrompt = false;
+let inheritsReasoningEffort = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on thread entry: edits in an open chat must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -1292,6 +1298,11 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
 }
 
 const explicitlyEditedThreadFields = new Set<string>();
+
+/** A new chat stores the installation's level, which is not its own. */
+export function chatOwnsReasoningEffort(): boolean {
+  return !inheritsReasoningEffort && threadScopedOverride("reasoningEffort") !== undefined;
+}
 
 // A model's recommendation is no edit: storing it pins it over the next model's.
 function isUnownedSampling(key: string): boolean {
@@ -2722,6 +2733,7 @@ function captureThreadScopedEdit(
     }
     if (field === "systemPrompt") inheritsSystemPrompt = false;
     if (field === "reasoningEffort" && value !== undefined) {
+      inheritsReasoningEffort = false;
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
         reasoningEffort: value as ReasoningEffort,
@@ -3511,8 +3523,8 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
-      /** The call stands word for word in a text of the chat: only a press on this card answers it. */
       quoted?: boolean;
+      paidPicture?: PaidPicture;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
@@ -3790,6 +3802,7 @@ type ChatRuntimeStore = {
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
     quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
@@ -6724,13 +6737,18 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
       inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
         !heldFields.has("systemPrompt");
+      inheritsReasoningEffort = threadId !== null && stored?.reasoningEffort === undefined &&
+        !heldFields.has("reasoningEffort");
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
       const paramsPatch: Record<string, unknown> = {};
       const { checkpoint } = state.params;
-      const unpickedEffort =
-        !globalReasoningEffortSaved && isExternalModelId(checkpoint) ? state.reasoningEffortDefault : null;
+      const effortOfModel = !isExternalModelId(checkpoint)
+        ? localReasoningEffort([checkpoint], state.reasoningEffortLevels, state.reasoningEffortDefault)
+        : globalReasoningEffortSaved
+          ? null
+          : state.reasoningEffortDefault;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
         if (heldFields.has(key)) {
           if (isClampedPillKey(key) && heldPills[key] !== undefined) {
@@ -6779,8 +6797,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           continue;
         }
         const value =
-          key === "reasoningEffort" && stored?.[key] === undefined && unpickedEffort
-            ? unpickedEffort
+          key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
+            ? effortOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
                 npuPillDefault(checkpoint, key),
@@ -7117,6 +7135,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     const pinned = checkpoint ? effortByModel[checkpoint] : undefined;
     if (checkpoint && pinned !== undefined && pinned !== reasoningEffort) {
       setModelReasoningEffort(checkpoint, null);
+    }
+    if (checkpoint && !isExternalModelId(checkpoint)) {
+      persistLocalReasoningEffort(checkpoint, reasoningEffort);
     }
     set((state) => {
       if (pinned !== reasoningEffort) effortDisplacedByPin = null;
@@ -7490,6 +7511,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     sandboxPaths,
     mcpConnection,
     quoted,
+    paidPicture,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7506,6 +7528,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           sandboxPaths,
           mcpConnection,
           quoted,
+          paidPicture,
         },
       },
     })),

@@ -424,6 +424,7 @@ test("the live adapter saves identities for ordinary, approval and provider card
         cancelId: "cancel-1",
         computerUseAsk: () => undefined,
         sandboxPathsFrom: () => undefined,
+        paidPictureFrom: () => undefined,
         runSignal,
         authEpoch: 0,
         getAuthSessionEpoch: () => authEpoch,

@@ -611,6 +611,19 @@ async function askInPanel(question: Question, context: Run, remember = true, off
   return answer;
 }
 
+function googleSearchFallback(url: string, { links, text }: AgentAnswer): boolean {
+  // Google returns HTTP 200. The visible retry and feedback links survive translation.
+  return (
+    links?.length === 2 &&
+    links[1] === "https://support.google.com/websearch" &&
+    /^https:\/\/(?:www\.)?google\.com\/search\?/.test(links[0]) &&
+    /^https:\/\/(?:(?:www\.)?google\.com\/search\?|share\.google\/aimode\/)/.test(url) &&
+    !!text &&
+    text.length < 512 &&
+    /^[^\n]*Google[^\n]*\n\[r\d+\] link .+\n[^\n]*\n\[r\d+\] link .+$/.test(text)
+  );
+}
+
 async function observe(
   tab: BrowserTab,
   context: Run,
@@ -640,8 +653,15 @@ async function observe(
     if (rereads > 0 && rewrote) return observe(fresh, context, note, op, rereads - 1, acted);
     return { ok: false, error: "the page changed while it was being read; take a snapshot again." };
   }
-  if (op.op === "snapshot" || op.op === "find") context.session.pageLinks = new Set(context.fullAccess === true ? [] : linkedPages(answer.links ?? []));
   if (answer.doc) context.session.docs.set(tab.id, { doc: answer.doc, url: tabUrl(fresh) });
+  if (op.op === "snapshot" && !op.ref && googleSearchFallback(tabUrl(fresh), answer)) {
+    context.session.pageLinks.clear();
+    return {
+      ok: false,
+      error: "Google Search showed a fallback page, not the requested content. Ask the user to open the link in their browser and attach the saved page.",
+    };
+  }
+  if (op.op === "snapshot" || op.op === "find") context.session.pageLinks = new Set(context.fullAccess === true ? [] : linkedPages(answer.links ?? []));
   const view = op.op === "snapshot" && !op.ref && !op.fullPage ? `${tabUrl(fresh)}\n${answer.text}` : "";
   const same = acted && view !== "" && context.session.shown.get(tab.id) === view;
   if (view) context.session.shown.set(tab.id, view);

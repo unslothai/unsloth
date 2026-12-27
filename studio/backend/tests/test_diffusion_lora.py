@@ -1169,9 +1169,11 @@ def test_diffusers_weight_change_on_a_streamed_graph_keeps_the_reload(monkeypatc
     b = _backend()
     state = _fake_state(pipe)
     b._apply_loras(state, [("styleA", 1.0)], threading.Event())
-    state.cuda_graphs = (types.SimpleNamespace(placement = types.SimpleNamespace(mode = "group")),)
+    declined = []
+    placement = types.SimpleNamespace(mode = "group", decline = declined.append)
+    state.cuda_graphs = (types.SimpleNamespace(placement = placement),)
     b._apply_loras(state, [("styleA", 0.5)], threading.Event())
-    assert pipe.unloaded == 1
+    assert pipe.unloaded == 1 and len(declined) == 1
     assert pipe.active == (["styleA"], [0.5])
 
 
