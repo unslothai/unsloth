@@ -847,6 +847,8 @@ def compare_results(base: dict, tuned: dict) -> List[dict]:
     base_rows, tuned_rows = _metric_rows(base), _metric_rows(tuned)
     rows = []
     for task, metric in tuned_rows | base_rows:
+        if metric == "sample_len":
+            continue
         b, b_err = base_rows.get((task, metric), (None, None))
         t, t_err = tuned_rows.get((task, metric), (None, None))
         rows.append(

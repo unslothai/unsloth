@@ -1919,7 +1919,10 @@ def test_compare_base_refuses_vllm(env, tmp_path):
 
 
 def test_compare_results_keeps_metrics_only_one_run_reports():
-    base = {"results": {"a": {"acc,none": 0.9}}, "groups": {"b": {"acc,none": 0.1}}}
+    base = {
+        "results": {"a": {"sample_len": 10, "acc,none": 0.9}},
+        "groups": {"b": {"acc,none": 0.1}},
+    }
     tuned = {"results": {"a": {"acc,none": 0.7, "acc_stderr,none": 0.02}, "c": {"f1,none": 0.3}}}
     rows = {(r["task"], r["metric"]): r for r in evalmod.compare_results(base, tuned)}
     assert list(rows) == [("a", "acc,none"), ("c", "f1,none"), ("b", "acc,none")]
