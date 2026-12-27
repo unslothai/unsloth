@@ -17652,6 +17652,16 @@ _qwen4_expert_lookup = functools.partial(
 )
 
 
+def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Several slots in one K/V stream, no expert cache, and a server that leaves an idle chat on the card."""
+    return (
+        _several_slots(cmd, env)
+        and _kv_unified_from_args(cmd, env = env)
+        and not _moe_cache_on(cmd, env)
+        and not _idle_slot_clearing_active(cmd, supports_cache_ram = True)
+    )
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -18679,6 +18689,18 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _planned_without_fit,
         value = "0",
+    ),
+    # Inkling 2 cannot skip other chats' cells with row lists. Windows keeps idle chats on the card, so every word read them too.
+    _PinOptIn(
+        "LLAMA_KV_RANGE",
+        "UNSLOTH_INKLING_KV_RANGE",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _idle_chats_stay_on_the_card,
+        host = _x86_64_windows,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        cuda_sms = frozenset({120}),
     ),
     # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one.
     _PinOptIn(
