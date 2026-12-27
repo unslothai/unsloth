@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Catalog updates without an app release: they add or relabel, never relax trust, gating or host fit."""
+"""Catalog updates: they add or relabel, never relax trust, gating or host fit."""
 
 from __future__ import annotations
 
@@ -57,7 +57,6 @@ def _text(value: Any, limit: int) -> Optional[str]:
     if not isinstance(value, str):
         return None
     text = value.strip()
-    # isprintable: a lone surrogate cannot be sent, and an invisible mark can make text read as another.
     if not text.isprintable() or _NOT_TEXT.search(text):
         return None
     return text if 0 < len(text) <= limit else None
@@ -228,7 +227,6 @@ def _setting(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
     out: dict[str, Any] = {"scope": scope, "model": model, "steps": steps, "guidance": guidance}
     if "file" in entry:
         file = _text(entry["file"], 80)
-        # Dropping the limit would apply one checkpoint's recipe to its siblings.
         if file is None:
             return None
         out["file"] = file.lower()
@@ -437,11 +435,11 @@ def refresh() -> bool:
             fresh = validate(raw, "dev")
             if fresh is None:
                 raise ValueError("not a usable catalog")
-            # Whatever its date: a list taken back on main, or dated too far ahead, must not stay here.
+            # Replace whatever its date, so a list taken back on main still lands here.
             cache.update(catalog = raw, etag = new_etag)
             changed = True
         reached = True
-    except Exception as exc:  # noqa: BLE001 - an optional list never surfaces an error
+    except Exception as exc:  # noqa: BLE001
         logger.debug("media_catalog.refresh_failed", error = str(exc))
     cache["checked_at"] = time.time()
     cache["reached"] = reached

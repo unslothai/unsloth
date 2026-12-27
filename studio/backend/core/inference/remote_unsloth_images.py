@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images drawn on another computer running Unsloth, through its queue: the only route that can stop one job."""
-
 from __future__ import annotations
 
 import asyncio
@@ -167,7 +165,7 @@ async def read_all(
             reading = await read_peer(client(), base_url, headers)
         except ValueError as exc:
             reading = Reading(str(exc))
-        except Exception as exc:  # noqa: BLE001 -- one bad connection must not empty the list
+        except Exception as exc:  # noqa: BLE001
             logger.debug("remote_images.read_failed: %s", type(exc).__name__)
             reading = Reading(remote_unsloth.PEER_UNREACHABLE)
         finally:
@@ -197,8 +195,6 @@ class Picture:
 
 @dataclass(frozen = True)
 class Outcome:
-    """``kept``: the ids there of the pictures that are saved here."""
-
     kept: list[str]
     error: Optional[RemoteImageError] = None
 
@@ -288,29 +284,26 @@ def _readable_here(key: str, value: Any) -> bool:
 
 
 def kept_recipe(recipe: Mapping[str, Any]) -> dict[str, Any]:
-    # A newer Unsloth may record a field another way; one such field would hide the picture from the gallery here.
     kept = {
         key: recipe[key]
         for key in _RECIPE_FIELDS
         if recipe.get(key) is not None and _readable_here(key, recipe[key])
     }
-    # The name only: a local model's file can carry that computer's folders.
     filename = str(recipe.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
     return {**kept, "gguf_filename": filename} if filename else kept
 
 
 def _read_picture(data: bytes) -> Optional[tuple[Any, dict[str, Any]]]:
-    """Decoded here, so a damaged one costs only itself and stays in the gallery there."""
     from PIL import Image
 
     from core.inference.image_gallery import _META_KEY, _parse_meta
 
     try:
-        # PNG only: Pillow hands some other formats, such as EPS, to an outside program.
+        # PNG only: Pillow would hand formats like EPS to an outside program.
         with Image.open(io.BytesIO(data), formats = ("PNG",)) as image:
             recipe = _parse_meta(image.info.get(_META_KEY))
             image.load()
-    except Exception:  # noqa: BLE001 -- not a picture this can read
+    except Exception:  # noqa: BLE001
         return None
     return (image, recipe) if recipe is not None else None
 
@@ -386,7 +379,6 @@ class RemoteImageRun:
         keep: Callable[[Picture], None],
         fit_size: bool = False,
     ):
-        """``keep`` saves one picture here. It runs in a thread, one at a time, while the next one is fetched."""
         self.name = name
         self.progress: dict[str, Any] = {}
         self._http, self._base_url, self._headers = http, base_url, headers
@@ -476,7 +468,6 @@ class RemoteImageRun:
 
     async def _send(self) -> str:
         content = await asyncio.to_thread(lambda: json.dumps(self._body).encode("utf-8"))
-        # Uploading the images takes a while; the model checked before it may be gone by now.
         response = await self._call(
             "POST",
             "/queue",
@@ -507,7 +498,7 @@ class RemoteImageRun:
             raise httpx.DecodingError("unreadable queue") from exc
 
     async def _cancel(self, job_id: str) -> bool:
-        """Whether it was heard; the queue tells what became of the job."""
+        """Whether the peer heard the cancel, not whether the job stopped."""
         try:
             path = f"/queue/{job_id}/cancel"
             return (await self._call("POST", path, timeout = _PROBE_TIMEOUT)).status_code < 500
@@ -619,7 +610,7 @@ class RemoteImageRun:
             except (RemoteImageError, httpx.HTTPError) as exc:
                 logger.info("remote_images.copy_failed: %s", type(exc).__name__)
                 continue
-            # A batch of 32 large pictures is 1.8 GB, so never more than these two are held.
+            # Never hold more than two: a batch of 32 large pictures is 1.8 GB.
             if saving is not None:
                 await saving
             saving = asyncio.create_task(save(picture))

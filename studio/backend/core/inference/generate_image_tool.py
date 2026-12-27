@@ -1017,7 +1017,6 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
-    # A cloud model reports no seed; another computer running Unsloth does.
     unknown = image.model_kind == "connection" and image.provider_type != "unsloth_studio"
     seed = "" if unknown else f" (seed {image.seed})"
     text = (

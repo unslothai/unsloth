@@ -311,7 +311,6 @@ def test_the_longest_queue_of_the_other_computer_is_still_read(studios):
 
     jobs = image_queue.MAX_QUEUED_PER_ACCOUNT + 1 + image_queue.MAX_FINISHED_PER_ACCOUNT
     others = [
-        # Four bytes a letter in 20,000 letters, for every job that the queue can hold.
         {"id": f"other{n}", "status": "queued", "prompt": "\U0001f98a" * 20_000}
         for n in range(jobs)
     ]
