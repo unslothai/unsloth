@@ -72,7 +72,7 @@ def _find(maps: list, start: int, end: int) -> Optional[tuple]:
 
 
 def _pages_clean(fd: int, start: int, end: int) -> bool:
-    """True when no page in [start, end) is anonymous (broken copy-on-write), whether resident or swapped out."""
+    """True when no page in [start, end) is anonymous (broken copy-on-write), resident or swapped."""
     import numpy as np
 
     page = os.sysconf("SC_PAGE_SIZE")
@@ -134,7 +134,7 @@ def _shared_file(path: str, inode: int, cache: dict) -> Optional[Any]:
     except OSError:
         return None
     if st.st_ino != inode or st.st_size == 0:
-        return None  # replaced on disk since it was mapped: the private view is the only true copy
+        return None  # replaced on disk since mapping: the private view is the only true copy
     # One mapping per file per call; a global cache would hold a deleted checkpoint open.
     if path not in cache:
         import warnings
@@ -197,6 +197,7 @@ def share_mapped_weights(
     logger: Any = None,
     label: str = "",
     skip: Iterable[Any] = (),
+    lora_target: Any = None,
 ) -> tuple[int, int]:
     """The new views are read-only: an in-place write into one faults."""
     if not shared_mapping_wanted():
@@ -232,6 +233,9 @@ def share_mapped_weights(
                 for table, is_param in ((sub._parameters, True), (sub._buffers, False)):
                     for key, tensor in list(table.items()):
                         if tensor is None or id(tensor) in seen:
+                            continue
+                        # Speed LoRAs rewrite its norms and biases in place.
+                        if module is lora_target and tensor.dim() < 2:
                             continue
                         seen.add(id(tensor))
                         try:
@@ -332,4 +336,5 @@ def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, i
     upsampler = getattr(pipe, "_unsloth_ltx25_upsampler", None)
     if upsampler is not None and all(upsampler is not m for m in modules):
         modules.append(upsampler)
-    return share_mapped_weights(modules, logger, skip = skip)
+    target = getattr(pipe, "transformer", None)
+    return share_mapped_weights(modules, logger, skip = skip, lora_target = target)

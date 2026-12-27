@@ -70,7 +70,7 @@ export function getNotificationFrequency(
     const legacy = LEGACY_SWITCH_KEYS[channel];
     if (legacy && localStorage.getItem(legacy) === "false") return "off";
   } catch {
-    // storage unavailable
+    // no storage
   }
   return DEFAULT_FREQUENCY[channel] ?? "always";
 }
@@ -84,7 +84,7 @@ export function setNotificationFrequency(
     const legacy = LEGACY_SWITCH_KEYS[channel];
     if (legacy) localStorage.removeItem(legacy);
   } catch {
-    // storage unavailable
+    // no storage
   }
   for (const listener of listeners) listener();
 }
@@ -105,7 +105,7 @@ export function markNotificationShown(
   try {
     localStorage.setItem(lastShownKey(channel), String(now));
   } catch {
-    // storage unavailable
+    // no storage
   }
   for (const listener of listeners) listener();
 }
@@ -117,7 +117,7 @@ export function notificationDue(
 ): boolean {
   if (frequency === "off") return false;
   const period = PERIOD_MS[frequency];
-  // A clock moved backwards reads as due, not silenced for good.
+  // A backwards clock reads as due, not muted forever.
   return (
     period == null ||
     lastShown == null ||
@@ -153,7 +153,7 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   );
   const [tick, setTick] = useState(0);
   const due = notificationDue(frequency, lastShown, Date.now());
-  // `tick` re-arms the timer after a capped wake-up.
+  // `tick` re-arms the timer after a capped wake.
   useEffect(() => {
     const period = PERIOD_MS[frequency];
     if (tick < 0 || due || period == null || lastShown == null) return;
@@ -172,7 +172,7 @@ function subscribeVisibility(listener: () => void): () => void {
   return () => document.removeEventListener("visibilitychange", listener);
 }
 
-/** A hidden tab must not use up the quiet period. */
+/** Hidden tabs must not use up quiet periods. */
 export function useDocumentVisible(): boolean {
   return useSyncExternalStore(
     subscribeVisibility,
@@ -196,7 +196,7 @@ export function useNotificationGate(
       markNotificationShown(channel);
       setHeldFor(channel);
     } else if ((!wanted || frequency === "off") && heldFor !== null) {
-      // Off releases the hold, so a later quiet period counts from the last showing.
+      // Off releases the hold: later quiet periods count from last showing.
       setHeldFor(null);
     }
   }, [open, held, visible, wanted, heldFor, channel, frequency]);

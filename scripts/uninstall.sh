@@ -446,7 +446,7 @@ _custom_studio_data_dirs() {
 _master_root() {
     _mr_from_note=
     _mr=$(printf '%s' "${UNSLOTH_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-    # Use the note only for the root this run targets, or two installs could cross-delete runtimes.
+    # Use the note only for this run's target root, or two installs could cross-delete runtimes.
     if [ -z "$_mr" ]; then
         _mr_ush=$(printf '%s' "${UNSLOTH_STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         _mr_sh=$(printf '%s' "${STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
@@ -474,7 +474,7 @@ $HOME/.unsloth/studio"
             [ -n "$_mr_studio" ] || continue
             _mr_conf="${_mr_studio}/share/.unsloth-master-root"
             [ -f "$_mr_conf" ] || continue
-            # A multi-line note is refused, as in storage_roots.py, so it cannot license a delete.
+            # As in storage_roots.py, refuse a multi-line note so it cannot license a delete.
             if [ -n "$(sed -n '2,$p' "$_mr_conf" 2>/dev/null | tr -d '[:space:]')" ]; then
                 continue
             fi
@@ -497,7 +497,7 @@ $HOME/.unsloth/studio"
     # || fallback: dash/POSIX sh apply set -e to a failed substitution in an assignment.
     _mr_canon=$(CDPATH= cd -P -- "$_mr" 2>/dev/null && pwd -P) || _mr_canon=""
     [ -n "$_mr_canon" ] && _mr="$_mr_canon"
-    # A note must describe the tree it was found in, or a copied tree would delete the original's runtimes.
+    # A note must describe the tree holding it, or a copied tree would delete the original's runtimes.
     if [ "${_mr_from_note:-}" = 1 ]; then
         _mr_here=$(CDPATH= cd -P -- "$_mr_studio" 2>/dev/null && pwd -P) || _mr_here=""
         _mr_legacy_studio=$(CDPATH= cd -P -- "$HOME/.unsloth/studio" 2>/dev/null && pwd -P) \
@@ -832,7 +832,7 @@ _unsloth_uninstall_main() {
     if [ -d "$_audiocpp_home" ] && [ ! -L "$_audiocpp_home" ] && [ -O "$_audiocpp_home" ]; then
         _remove_path "$_audiocpp_home"
     fi
-    # A crash between rename and unlink strands .stale.<pid> locks, which block pruning ~/.unsloth.
+    # A crash can strand .stale.<pid> locks, which block pruning ~/.unsloth.
     for _lock in .llama.cpp.install.lock .node.install.lock \
             .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
         for _stale in "$HOME/.unsloth/$_lock".stale.*; do
@@ -894,13 +894,13 @@ _unsloth_uninstall_main() {
         Linux)
             if [ "$_is_wsl" = "1" ]; then
                 echo "Removing WSL Windows-side shortcuts..."
-                # `command -v` succeeds even with interop off, so test that powershell.exe can execute.
+                # `command -v` succeeds even with interop off, so test that powershell.exe runs.
                 _wsl_distro="${WSL_DISTRO_NAME:-}"
                 _ps_ran=0
                 if command -v powershell.exe >/dev/null 2>&1 && \
                    powershell.exe -NoProfile -Command "exit 0" >/dev/null 2>&1; then
                     _ps_ran=1
-                    # A -Command string does not receive trailing tokens as $args, so inject the distro.
+                    # A -Command string gets no trailing tokens as $args, so inject the distro.
                     # shellcheck disable=SC2016
                     powershell.exe -NoProfile -Command '$distro = "'"$_wsl_distro"'";
                         $dirs = @(
@@ -1041,7 +1041,7 @@ _unsloth_uninstall_main() {
         echo "      signed-in session and local chat history may still be on disk. Remove"
         echo "      those paths by hand to clear them."
     elif _marker_set "$_DB_REMOVED_FLAG"; then
-        # A bare run never discovers an env-mode root, so do not claim its database is gone.
+        # A bare run never finds an env-mode root, so do not claim its database is gone.
         echo "Note: this also removed the app's WebView data and the studio.db it found, so"
         echo "      the desktop app's session and the chat history in the install(s) removed"
         echo "      above are gone."

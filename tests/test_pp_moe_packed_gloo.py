@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed MoE rows over two pipeline stages match one process."""
-
 import pytest
 from tests.pp_gloo_train import MOE, checkpoint, same_training, train
 

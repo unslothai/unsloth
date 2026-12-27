@@ -437,16 +437,15 @@ def test_gpu_layers_places_a_gguf_plan_like_device(monkeypatch):
     )
 
 
-def test_a_failed_listing_leaves_vision_unknown(monkeypatch):
-    calls = []
-
-    def listing(request, body):
-        # The CPU check reads it; the plan's own read then fails.
-        calls.append(1)
-        return VARIANTS if len(calls) == 1 else JSONResponse({}, status_code = 503)
-
-    world = {**_world("off", [], image = FLUX_GGUF), ("GET", "/api/hub/gguf-variants"): listing}
-    plan = _plan(monkeypatch, world, {"model": QWEN, "device": "cpu"})
+@pytest.mark.parametrize(
+    "args", [{"model": QWEN}, {"model": f"{OUTETTS}:Q4_K_M", "kind": "tts", "device": "cpu"}]
+)
+def test_a_failed_listing_leaves_vision_unknown(monkeypatch, args):
+    failed = JSONResponse({}, status_code = 503)
+    world = {**_world("off", [], image = FLUX_GGUF), ("GET", "/api/hub/gguf-variants"): failed}
+    plan = _plan(monkeypatch, world, args)
+    # A vision model uses the GPU even on device='cpu'.
+    assert _names(plan["would_evict"]) == {("image", FLUX_GGUF)}
     assert plan["would_evict_exact"] is False
 
 
@@ -495,6 +494,67 @@ def test_an_unreadable_listing_is_no_proof_a_variant_is_missing(monkeypatch):
     }
     plan = _plan(monkeypatch, world, {"model": QWEN, "variant": "Q4_K_M"})
     assert plan["variants"] == [] and plan["would_evict_exact"] is False
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"model": QWEN},
+        {"model": f"{QWEN}:Q4_K_M"},
+        {"model": QWEN, "variant": "Q4_K_M", "device": "cpu"},
+        {"model": FLUX_GGUF, "kind": "image"},
+    ],
+)
+def test_one_plan_reads_the_listing_once_and_the_next_plan_again(monkeypatch, args):
+    seen = []
+
+    def listing(request, body):
+        seen.append(request.query_params["repo_id"])
+        return VARIANTS
+
+    world = {**_world("off", []), ("GET", "/api/hub/gguf-variants"): listing}
+    plan = _plan(monkeypatch, world, args)
+    assert seen == [args["model"].partition(":")[0]] and len(plan["variants"]) == 2
+    _plan(monkeypatch, world, args)
+    assert len(seen) == 2
+
+
+def test_a_failed_listing_is_read_again_within_the_plan(monkeypatch):
+    answers = [JSONResponse({}, status_code = 503), VARIANTS]
+    world = {
+        **_world("off", []),
+        ("GET", "/api/hub/gguf-variants"): lambda request, body: answers.pop(0),
+    }
+    plan = _plan(monkeypatch, world, {"model": QWEN})
+    assert answers == [] and plan["download_bytes"] == 0
+
+
+def test_a_load_checks_the_variants_as_they_are_after_the_plan_and_the_download(
+    monkeypatch, fast_polls
+):
+    from studio_mcp import model_downloads
+
+    monkeypatch.setattr(model_downloads, "WAIT_INTERVAL_S", 0.01)
+    args = {"model": QWEN, "variant": "Q4_K_M", "device": "cpu"}
+    states, loads = ["running", "running", "idle"], []
+    gone = {**VARIANTS, "variants": VARIANTS["variants"][1:]}
+
+    def load_route(request, body):
+        loads.append(body)
+        return {**LOADED, "model": QWEN}
+
+    world = {
+        **_world("off", []),
+        ("GET", "/api/hub/download-status"): lambda request, body: {
+            "state": states.pop(0) if states else "idle"
+        },
+        ("GET", "/api/hub/gguf-variants"): lambda request, body: VARIANTS if states else gone,
+        ("POST", "/api/inference/load"): load_route,
+    }
+    assert _plan(monkeypatch, world, args)["download_bytes"] == 0
+    result, _studio = run_tool(monkeypatch, world, "load_model", args, fallback = {})
+    assert result["isError"] is True and "no GGUF variant Q4_K_M" in str(result["content"])
+    assert states == [] and loads == []
 
 
 def test_a_stalled_status_read_gives_an_upper_bound_not_a_hang(monkeypatch):

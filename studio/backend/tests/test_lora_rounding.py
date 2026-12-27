@@ -90,7 +90,7 @@ def _fold(
     )
     weight = model["q"].weight
     monkeypatch.setattr(fold, "_delta_fp32", lambda *_a: b @ a)
-    monkeypatch.setattr(fold, "_host_backup_fits", lambda _n: True)
+    monkeypatch.setattr(fold, "_host_backup_fits", lambda *_a: True)
     pipe = types.SimpleNamespace()
     assert fold.fuse(pipe, [model])
     got = weight.detach().clone()

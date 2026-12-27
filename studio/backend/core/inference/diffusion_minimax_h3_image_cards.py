@@ -263,7 +263,7 @@ class EncoderFill:
                 )
 
     def wait(self) -> bool:
-        """False when the copies failed and the encoder must be read again; raises when the request is stopped."""
+        """False when the copies failed and the encoder must be read again; raises on Stop."""
         from . import diffusion_minimax_h3_image as h3i
 
         if self._thread is None:

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 import threading
 from pathlib import Path
 from typing import Literal, Optional, List
@@ -88,7 +89,9 @@ class LoggingConfig(BaseModel):
     model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     enable_wandb: bool = False
-    wandb_project: str = "unsloth-training"
+    wandb_project: str = Field(
+        default_factory = lambda: os.environ.get("WANDB_PROJECT") or "unsloth-training"
+    )
     wandb_token: Optional[str] = None
     enable_tensorboard: bool = False
     tensorboard_dir: str = "runs"

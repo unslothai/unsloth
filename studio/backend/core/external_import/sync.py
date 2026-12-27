@@ -23,7 +23,7 @@ SOURCES_KEY = "external_import_sources"
 SYNC_INTERVAL_SECONDS = 15 * 60
 _FIRST_SYNC_DELAY_SECONDS = 60
 
-# A manual click during a background sync waits instead of racing its writes.
+# A manual click waits for a background sync.
 _lock = threading.Lock()
 # Guards source-state read-modify-write, so a selection saved mid-import survives.
 _state_lock = threading.Lock()
@@ -74,7 +74,6 @@ def import_source(
     excluded: Optional[list[str]] = None,
     automatic: bool = False,
 ) -> ImportSummary:
-    """``excluded`` None reuses the stored selection; automatic syncs never lift deleted-chat tombstones."""
     with _lock:
         stored = (source_states().get(key) or {}).get("excluded") or []
         use = excluded if excluded is not None else [str(k) for k in stored]

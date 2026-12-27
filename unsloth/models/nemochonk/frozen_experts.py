@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from ...rocm_build import is_rocm_torch
 
-__all__ = ["frozen_experts", "clamped_relu2_fwd", "clamped_relu2_bwd"]
+__all__ = ["frozen_experts", "clamped_relu2_fwd", "clamped_relu2_bwd", "clamped_relu2_bwd_dot"]
 
 try:
     import triton
@@ -39,6 +39,20 @@ try:
         t, c = _clamped(X, rows, N, SCALE, INV, DT)
         dy = tl.load(DY + rows, mask = rows < N, other = 0.0).to(tl.float32)
         tl.store(DX + rows, (2.0 * dy * c * (1.0 - t * t)).to(DT), mask = rows < N)
+
+    @triton.jit(do_not_specialize = ["N"])
+    def _backward_dot_kernel(X, DY, DX, DOT, N, SCALE, INV, BLOCK: tl.constexpr):  # values per step
+        DT: tl.constexpr = DX.dtype.element_ty
+        row = tl.program_id(0).to(tl.int64)
+        dot = tl.full((), 0.0, tl.float32)
+        for start in range(0, N, BLOCK):
+            cols = start + tl.arange(0, BLOCK)
+            at = row * N + cols
+            t, c = _clamped(X, at, (row + 1) * N, SCALE, INV, DT)
+            dy = tl.load(DY + at, mask = cols < N, other = 0.0).to(tl.float32)
+            dot += tl.sum((c * c).to(DT).to(tl.float32) * dy, axis = 0)
+            tl.store(DX + at, (2.0 * dy * c * (1.0 - t * t)).to(DT), mask = cols < N)
+        tl.store(DOT + row, dot)
 except Exception:
     triton = None
 
@@ -66,6 +80,26 @@ def _launch(kernel, out, *args, scale):
     return out
 
 
+def _launch_dot(x, dy, scale):
+    out, dot = torch.empty_like(x), x.new_empty(x.shape[0], dtype = torch.float32)
+    rows, n = x.shape
+    if x.numel():
+        with torch.cuda.device(x.device):
+            _backward_dot_kernel[(rows,)](
+                x,
+                dy,
+                out,
+                dot,
+                n,
+                float(scale),
+                1.0 / float(scale),
+                BLOCK = min(4096, 1 << (n - 1).bit_length()),
+                num_warps = 4,
+                enable_fp_fusion = False,
+            )
+    return out, dot
+
+
 @functools.lru_cache(maxsize = None)
 def _kernel_ok(index, dtype):
     """The kernels compile on this card and give the torch reference's values."""
@@ -77,8 +111,15 @@ def _kernel_ok(index, dtype):
         fwd = _launch(_forward_kernel, torch.empty_like(x), x, scale = 16.0)
         bwd = _launch(_backward_kernel, torch.empty_like(x), x, dy, scale = 16.0)
         want = _backward_reference(dy, x, 16.0)
-        return torch.equal(fwd, _forward_reference(x, 16.0)) and torch.allclose(
-            bwd.float(), want.float(), rtol = 2 * torch.finfo(dtype).eps, atol = 1e-6
+        rows, dot = _launch_dot(x.view(3, -1), dy.view(3, -1), 16.0)
+        want_dot = _dot(_forward_reference(x, 16.0).view(3, -1), dy.view(3, -1), torch.float32)
+        return (
+            torch.equal(fwd, _forward_reference(x, 16.0))
+            and torch.allclose(
+                bwd.float(), want.float(), rtol = 2 * torch.finfo(dtype).eps, atol = 1e-6
+            )
+            and torch.equal(rows.view(-1), bwd)
+            and torch.allclose(dot, want_dot, rtol = 1e-4)
         )
     except torch.OutOfMemoryError:
         raise
@@ -115,6 +156,17 @@ def clamped_relu2_bwd(grad, x, scale):
     if _fused(x):
         return _launch(_backward_kernel, torch.empty_like(x), x, grad, scale = scale)
     return _backward_reference(grad, x, scale)
+
+
+def _dot(a, b, dtype):
+    return (a.to(dtype) * b.to(dtype)).sum(-1)
+
+
+def clamped_relu2_bwd_dot(grad, x, scale, dtype):
+    if dtype == torch.float32 and _fused(x):
+        return _launch_dot(x.contiguous(), grad.contiguous(), scale)
+    dot = _dot(clamped_relu2_fwd(x, scale), grad, dtype)
+    return clamped_relu2_bwd(grad, x, scale), dot
 
 
 def _product(rows, param, counts, transpose):
@@ -192,15 +244,19 @@ class _FrozenExperts(torch.autograd.Function):
         ctx.kept = None
         d = _scaled(grad.contiguous(), order, token, w, top_k)
         d = _product(d, down, counts, False)
-        d_weights = None
-        if ctx.needs_input_grad[1]:
-            a = clamped_relu2_fwd(rows, ctx.scale)
-            d_w = ((a.to(w.dtype) * d.to(w.dtype)).sum(-1) / w).to(ctx.weights_dtype)
+        need_hidden, need_weights = ctx.needs_input_grad[:2]
+        d_hidden = d_weights = dot = None
+        if need_hidden and need_weights:
+            d, dot = clamped_relu2_bwd_dot(d, rows, ctx.scale, w.dtype)
+        elif need_weights:
+            dot = _dot(clamped_relu2_fwd(rows, ctx.scale), d, w.dtype)
+        elif need_hidden:
+            d = clamped_relu2_bwd(d, rows, ctx.scale)
+        if need_weights:
+            d_w = (dot / w).to(ctx.weights_dtype)
             d_weights = torch.empty_like(d_w).scatter_(0, order, d_w).view(tokens, top_k)
-            del a
-        d_hidden = None
-        if ctx.needs_input_grad[0]:
-            d = _product(clamped_relu2_bwd(d, rows, ctx.scale), gate_up, counts, False)
+        if need_hidden:
+            d = _product(d, gate_up, counts, False)
             d_hidden = mu.combine_permuted_moe_outputs(d, order, tokens, top_k).contiguous()
         return d_hidden, d_weights, None, None, None, None, None
 

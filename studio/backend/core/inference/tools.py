@@ -55,6 +55,7 @@ from .context_window import (
     _RESULT_NOTICE_RESERVE,
     _without_named_lines,
     compaction_receipt_field,
+    is_loop_notice,
 )
 from .browser_agent import (
     BROWSER_CONTENT_CLOSE,
@@ -162,7 +163,12 @@ from utils.account_context import (
 from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
-from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils import (
+    sandbox_file_size_limit,
+    sandbox_memory_limit,
+    tool_result_limit,
+    web_search_settings,
+)
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.nearest_text import nearest_text
@@ -1044,6 +1050,10 @@ _QUOTED_REDIRECT_MARK = "\x02"
 # Double quotes still expand, so only single-quoted and escaped states count.
 _EXPANSION_CHARS = frozenset("$`")
 _QUOTED_EXPANSION_MARK = "\x04"
+_HASH_MARK = "\x05"
+_MAX_SUBST_DEPTH = 8
+_NESTED_SCAN_BUDGET = 16
+_HEREDOC_OWNER_CHARS = 1000
 # punctuation_chars glue runs like `|&` that match no separator entry; `{}` must stay a word.
 _OPERATOR_TOKEN_CHARS = frozenset(";&|()`\n")
 _COMMAND_POSITION_PUNCTUATION = ";&|()`\n"
@@ -1105,19 +1115,20 @@ def _is_unresolved_command_glob(base: str) -> bool:
     return any(ch.isalnum() for ch in base)
 
 
-def _blocked_matching_glob(base: str) -> "set[str]":
-    if not _is_unresolved_command_glob(base):
+def _names_matching_glob(names, base: str) -> "set[str]":
+    # A `[` behind the last `]` is plain text, and in no name. fnmatch reads on to the end for each.
+    if not _is_unresolved_command_glob(base) or base.rfind("[") > base.rfind("]"):
         return set()
-    return {name for name in _BLOCKED_COMMANDS if fnmatch.fnmatchcase(name, base)}
+    return {name for name in names if fnmatch.fnmatchcase(name, base)}
+
+
+def _blocked_matching_glob(base: str) -> "set[str]":
+    return _names_matching_glob(_BLOCKED_COMMANDS, base)
 
 
 def _is_sed_command(base: str) -> bool:
     """Bash resolves `/usr/bin/s[e]d` to sed after this scan, so a matching glob counts."""
-    if base in _SED_COMMANDS:
-        return True
-    return _is_unresolved_command_glob(base) and any(
-        fnmatch.fnmatchcase(name, base) for name in _SED_COMMANDS
-    )
+    return base in _SED_COMMANDS or bool(_names_matching_glob(_SED_COMMANDS, base))
 
 
 def _sed_short_flag(token: str) -> "tuple[str, str] | None":
@@ -1616,11 +1627,50 @@ def _unquoted_expansion_indexes(
     )
 
 
+# A `#` may be marked by now.
+_PARAM_PART_RE = re.compile(
+    r"(?P<open>\$\{(?:!\w+[@*]|[!#\x05]?\w+(?:\[(?:[^][{}()`'\"\\\s;&|<>]|\$\{\w+\})*\])?|[@*#\x05?$!-])"
+    r"(?P<op>[#\x05%^,]|//?|:(?![-=+?]))?)|\$[${]|[/{}()`'\"\\\s;&|<>]"
+)
+
+
+def _expansion_pattern_spans(text: str, states: "list[str]") -> "list[tuple[int, int]]":
+    """Where `*` is no file pattern, as in `${f#*:}`. In `${f:-*}` and `${f/x/*}` it still is one."""
+    spans: "list[tuple[int, int]]" = []
+    inner: "list[tuple[int, int]]" = []
+    split = False  # the outermost expansion is more than one plain word: read it as before
+    opened: "list[list]" = []  # [start, end or None while its pattern lasts, op, inside a pattern]
+    for part in _PARAM_PART_RE.finditer(text):
+        at, found = part.start(), part.group()
+        if found == "${" or (part["open"] and states[at] not in ("", '"')):
+            return []  # sed's `${`, not the shell's
+        if found not in ("/", "}", "$$") and not part["open"]:
+            split = bool(opened)
+        elif states[at] or found == "$$":
+            continue
+        elif part["open"]:
+            inside = bool(opened) and (opened[-1][3] or opened[-1][1] is None)
+            opened.append([at, None if part["op"] else part.end(), part["op"], inside])
+        elif found == "/":
+            if opened and opened[-1][1] is None and opened[-1][2][0] == "/":
+                opened[-1][1] = at
+        elif opened:
+            start, end, _op, inside = opened.pop()
+            if not inside:
+                inner.append((start, at if end is None else end))
+            if not opened:
+                spans += [] if split else inner
+                inner, split = [], False
+    return spans
+
+
 def _unquoted_glob_indexes(text: str, tokens: "list[str]", punctuation: str) -> "frozenset[int]":
     """Globs bash expands (not quoted ones), since in `sed *` a filename may become sed's script."""
     if not any(char in _GLOB_CHARS for char in text) or _QUOTED_GLOB_MARK in text:
         return frozenset()
     states = _shell_quote_states(text)
+    for start, end in _expansion_pattern_spans(text, states):
+        states[start:end] = ["$"] * (end - start)
     masked = "".join(
         _QUOTED_GLOB_MARK if char in _GLOB_CHARS and states[index] else char
         for index, char in enumerate(text)
@@ -1668,11 +1718,8 @@ def _sed_program_is_a_placeholder(program: str) -> bool:
 
 
 def _forwards_exec_flags(base: str) -> bool:
-    if base in _EXEC_FLAG_FORWARDING_COMMANDS:
-        return True
-    return _is_unresolved_command_glob(base) and any(
-        fnmatch.fnmatchcase(name, base) for name in _EXEC_FLAG_FORWARDING_COMMANDS
-    )
+    names = _EXEC_FLAG_FORWARDING_COMMANDS
+    return base in names or bool(_names_matching_glob(names, base))
 
 
 def _exec_scan_layout(
@@ -1854,9 +1901,121 @@ _BLOCKED_WORD_RE = _blocked_word_re(False)
 _BLOCKED_WORD_RE_WITH_ASSIGNMENTS = _blocked_word_re(True)
 
 
-def _join_escaped_newlines(text: str) -> str:
-    """Removes backslash-LF only where the shell does: not in single quotes, comments, or before CRLF."""
-    if "\\\n" not in text:
+# With one of these, what shlex reads may not be what the shell runs.
+_HIDES_FROM_SHLEX = ("#", "<<", "\\\n", "$(", "`", "eval")
+# `$((1<<2))` is no heredoc.
+_ARITHMETIC_BODY = r"[^()]*"
+for _ in range(4):
+    _ARITHMETIC_BODY = rf"[^()]*(?:\({_ARITHMETIC_BODY}\)[^()]*)*"
+_ARITHMETIC_RE = re.compile(rf"\$?\(\({_ARITHMETIC_BODY}\)(?:\\\n)*\)|\$\[[^\[\]()`]{{0,200}}\]")
+# The `#` in `[[ x == #* ]]`, `[[ x =~ (#|a) ]]` and `@(#|a)` is text.
+_PATTERN_RE = re.compile(
+    r"\[\[[ \t](?:\"[^\"`()]{0,200}\"|[^#'\"`;&|()\n]){0,200}[=!]=[ \t]+#"
+    r"|(?:=~[ \t]+[^\s;&<>'\"`$\\()]*|[?*+@])\([^()'\"`$\\\n]*\)"
+)
+_ANSI_C_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.DOTALL)
+_CASE_PATTERN_RE = re.compile(r"(?:\bin|;[;&]&?)\s*\(?[^;&()`$\n]*$")
+_CASE_PATTERN_LOOKBACK = 200
+# Not the `sh` of `cat > run.sh`. A compound command may hold a shell.
+_FOR_A_SHELL_RE = re.compile(
+    r"(?<![\w.-])(?:ba|z|da|k|a|fi)?sh\b|/dev/stdin|^\s*(?:[)}]|(?:fi|done|esac)\b|\$\{?\w+\}?\s*$)"
+)
+_HEREDOC_START_RE = re.compile(
+    r"<<<|<<(?P<dash>-?)(?:[ \t]|\\\n)*(?P<word>(?:\\\n|\$?'[^']*'|\$?\"[^\"]*\"|\\[^\n]|\$(?!\()|[^ \t\n;&|()<>'\"\\$`])+)"
+)
+
+
+def _live_substitutions(command: str, quoted: bool = True) -> "list[str]":
+    found = []
+    pending = [(run, 0) for run in reversed(_shell_expansions(command, quoted))]
+    while pending:
+        run, depth = pending.pop()
+        if run.startswith("${") and depth < _MAX_SUBST_DEPTH:
+            inside = _shell_expansions(run[2:], quoted = False)
+            pending += [(part, depth + 1) for part in reversed(inside)]
+        elif run.startswith(("$(", "`")):
+            found.append(run)
+    return found
+
+
+def _command_substitutions(command: str) -> "list[str]":
+    return [
+        run[2:].removesuffix(")") if run[0] == "$" else run.strip("`")
+        for run in _live_substitutions(command)
+    ]
+
+
+def _is_for_a_shell(out: "list[str]", at: int) -> bool:
+    """Whether the command around `at`, or one it is piped to, may run what it reads."""
+    start, first = at, max(0, at - _HEREDOC_OWNER_CHARS)
+    while start > first and out[start - 1][-1:] not in ";|(`\n":
+        start -= 1
+    piped_to = re.split(r";|&&", "".join(out[at : at + _HEREDOC_OWNER_CHARS]))[0]
+    return bool(_FOR_A_SHELL_RE.search("".join(out[start:at]) + piped_to))
+
+
+def _heredoc_expansions(text: str, start: int, heredocs: list, depth: int) -> "tuple[str, int]":
+    """What runs of the bodies that begin at `start`, and where they end."""
+    kept, i, n = [], start, len(text)
+    for delimiter, dash, quoted, to_a_shell in heredocs:
+        body = []
+        while i < n:
+            line = ""
+            while True:
+                end = text.find("\n", i)
+                end = n if end < 0 else end
+                piece = text[i:end]
+                i = end + 1
+                line += piece.lstrip("\t") if dash else piece
+                if quoted or i > n or (len(line) - len(line.rstrip("\\"))) % 2 == 0:
+                    break
+                line = line[:-1]
+            if line == delimiter:
+                break
+            body.append(line)
+        if to_a_shell:
+            kept.append("bash -c " + shlex.quote("\n" + "\n".join(body)) + "\n")
+        if not quoted:
+            live = re.sub(r"\\[\\$`]", "", "\n".join(body))
+            if depth >= _MAX_SUBST_DEPTH:
+                kept.append(f": {live}\n")
+                continue
+            runs = _live_substitutions(live, quoted = False)
+            if "#" in live or "case" in live:
+                # A comment or a pattern can hold a `)`: each is read to where the shell ends it.
+                runs = [run for run in runs if run[0] == "`"]
+                rest = [live]
+                while opening := re.search(r"\$\((?!\()", rest[-1]):
+                    behind = rest.pop()[opening.start() :]
+                    run = _join_escaped_newlines(
+                        behind, only_what_runs = True, _depth = depth + 1, _behind_first = rest
+                    )
+                    kept.append(f": {run}\n")
+                    if not rest:
+                        break
+            kept += [
+                f": {_join_escaped_newlines(run, only_what_runs = True, _depth = depth + 1)}\n"
+                for run in runs
+            ]
+    return "".join(kept), min(i, n)
+
+
+def _join_escaped_newlines(
+    text: str,
+    *,
+    only_what_runs: bool = False,
+    _depth: int = 0,
+    _behind_first: "list[str] | None" = None,
+) -> str:
+    """Removes backslash-LF only where the shell does: not in single quotes, comments, or before CRLF.
+
+    `only_what_runs` also leaves out comments and heredoc bodies, except what a body expands.
+    With `_behind_first` it ends with the first substitution and puts the text behind it there."""
+    if (
+        _behind_first is None
+        and "\\\n" not in text
+        and not (only_what_runs and any(mark in text for mark in ("#", "<<", "case")))
+    ):
         return text
     out: list[str] = []
     i, n = 0, len(text)
@@ -1872,6 +2031,11 @@ def _join_escaped_newlines(text: str) -> str:
     # Open `${...}` count per substitution: a `)` inside is part of the expansion.
     brace_depth = 0
     brace_depths: list[int] = []
+    # Delimiter, `<<-`, quoted, open substitutions, where in `out`.
+    heredocs: "list[tuple[str, bool, bool, int, int]]" = []
+    # Open backticks, by the count of open substitutions: the closing one ends a comment or quote too.
+    backticks: list[int] = []
+    word_end = -1
     word = ""
     # `esac` closes a case only at command position; `case` counts anywhere (errs towards inside).
     at_command_position = True
@@ -1879,6 +2043,82 @@ def _join_escaped_newlines(text: str) -> str:
     while i < n:
         ch = text[i]
         was_substitution_close, closed_substitution = closed_substitution, False
+        if only_what_runs:
+            # Joined first: `$` and `(` on two lines still open a `$(`.
+            if ch not in "\\#" and not (in_single or in_comment):
+                at = i + 2 if text[i + 1 : i + 2] in ("(", "{", "<") else i + 1
+                at = i + 1 if text.startswith("\\\n", i + 1) else at
+                if text.startswith("\\\n", at):
+                    text, n = text[:at] + text[at + 2 :], n - 2
+                    continue
+            if (
+                ch == "\n"
+                and not (in_single or in_double)
+                and any(heredoc[-2] >= len(substitutions) for heredoc in heredocs)
+            ):
+                # Those of the text around a substitution wait for its own line to end.
+                due = [
+                    (*heredoc[:3], _is_for_a_shell(out, heredoc[-1]))
+                    for heredoc in heredocs
+                    if heredoc[-2] >= len(substitutions)
+                ]
+                body, i = _heredoc_expansions(text, i + 1, due, _depth)
+                out.append("\n" + body)
+                heredocs = [heredoc for heredoc in heredocs if heredoc[-2] < len(substitutions)]
+                in_comment, word, at_command_position = False, "", True
+                continue
+            if ch == "`" and (backticks or not (in_single or in_comment)):
+                if backticks:
+                    del substitutions[backticks[-1] + 1 :], group_depths[backticks[-1] + 1 :]
+                    del case_depths[backticks[-1] + 1 :], brace_depths[backticks[-1] + 1 :]
+                    backticks.pop()
+                    in_single, in_double, in_comment = substitutions.pop()
+                    group_depth, case_depth = group_depths.pop(), case_depths.pop()
+                    brace_depth = brace_depths.pop()
+                    closed_substitution = True
+                else:
+                    backticks.append(len(substitutions))
+                    substitutions.append((in_single, in_double, in_comment))
+                    group_depths.append(group_depth)
+                    case_depths.append(case_depth)
+                    brace_depths.append(brace_depth)
+                    group_depth = case_depth = brace_depth = 0
+                    in_single = in_double = in_comment = False
+                    word, at_command_position = "", True
+                out.append(ch)
+                i += 1
+                continue
+            if not (in_single or in_double or in_comment):
+                verbatim = (
+                    _ANSI_C_SPAN_RE.match(text, i)
+                    or _ARITHMETIC_RE.match(text, i)
+                    or _PATTERN_RE.match(text, i)
+                )
+                heredoc = None if brace_depth else _HEREDOC_START_RE.match(text, i)
+                if heredoc and heredoc["word"]:
+                    name = heredoc["word"].replace("\\\n", "")
+                    heredocs.append(
+                        (
+                            re.sub(r"\\(.)|\$?['\"]", r"\1", name),
+                            heredoc["dash"] == "-",
+                            bool(re.search(r"[\\'\"]", name)),
+                            len(substitutions),
+                            len(out),
+                        )
+                    )
+                    out.append(" ")
+                    i = heredoc.end()
+                    continue
+                if heredoc and _is_for_a_shell(out, len(out)):
+                    out.append(" -c ")
+                    i = heredoc.end()
+                    continue
+                if verbatim or heredoc:
+                    out.append((verbatim or heredoc)[0].replace("\\\n", ""))
+                    i = (verbatim or heredoc).end()
+                    # A `#` right behind it is text, but after the command `((1))` a comment.
+                    word_end = len(out) if verbatim and ch != "(" else word_end
+                    continue
         if not in_single and not in_double and not in_comment:
             if ch.isalpha() or ch == "_":
                 if not word:
@@ -1906,14 +2146,15 @@ def _join_escaped_newlines(text: str) -> str:
             out.append(ch)
             i += 1
             continue
-        if not in_single and not in_comment and ch == "$" and text[i + 1 : i + 2] == "(":
+        opens = ch == "$" or (only_what_runs and ch in "<>" and not in_double and not brace_depth)
+        if not in_single and not in_comment and opens and text[i + 1 : i + 2] == "(":
             substitutions.append((in_single, in_double, in_comment))
             group_depths.append(group_depth)
             case_depths.append(case_depth)
             brace_depths.append(brace_depth)
             group_depth = case_depth = brace_depth = 0
             in_single = in_double = in_comment = False
-            out.append("$(")
+            out.append(ch + "(")
             i += 2
             continue
         if ch == "(" and not in_single and not in_double and not in_comment and not brace_depth:
@@ -1925,8 +2166,15 @@ def _join_escaped_newlines(text: str) -> str:
             if group_depth:
                 group_depth -= 1
             elif case_depth:
-                pass
-            elif substitutions:
+                # The end of a case pattern: a separator that closes nothing. Its `*` names no file.
+                if only_what_runs:
+                    ch = ";"
+                    tail = "".join(out[-_CASE_PATTERN_LOOKBACK:])
+                    if pattern := _CASE_PATTERN_RE.search(tail):
+                        named = tail[: pattern.start()] + re.sub(r"[*?\[]", "", pattern[0])
+                        out[-_CASE_PATTERN_LOOKBACK:] = named
+                        word_end = -1
+            elif substitutions and (not backticks or backticks[-1] + 1 < len(substitutions)):
                 in_single, in_double, in_comment = substitutions.pop()
                 group_depth = group_depths.pop()
                 case_depth = case_depths.pop()
@@ -1935,6 +2183,9 @@ def _join_escaped_newlines(text: str) -> str:
                 out.append(ch)
                 i += 1
                 closed_substitution = True
+                if _behind_first is not None and not substitutions:
+                    _behind_first.append(text[i:])
+                    break
                 continue
             out.append(ch)
             i += 1
@@ -1942,7 +2193,8 @@ def _join_escaped_newlines(text: str) -> str:
         if in_comment:
             if ch == "\n":
                 in_comment = False
-            out.append(ch)
+            if ch == "\n" or not only_what_runs:
+                out.append(ch)
             i += 1
             continue
         if in_single:
@@ -1955,10 +2207,16 @@ def _join_escaped_newlines(text: str) -> str:
             ch == "#"
             and not in_double
             and not was_substitution_close
-            and (not out or out[-1].isspace() or out[-1] in ";&|()")
+            and (
+                not out
+                or (out[-1][-1:] in " \t\n;&|()" if only_what_runs else out[-1].isspace())
+                or out[-1] in ";&|()"
+            )
+            and not (only_what_runs and (brace_depth or word_end == len(out)))
         ):
             in_comment = True
-            out.append(ch)
+            if not only_what_runs:
+                out.append(ch)
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
@@ -1969,6 +2227,7 @@ def _join_escaped_newlines(text: str) -> str:
                 continue
             out.append(ch)
             out.append(nxt)
+            word_end = len(out)
             i += 2
             continue
         if ch == "'" and not in_double:
@@ -1983,16 +2242,48 @@ def _join_escaped_newlines(text: str) -> str:
 def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str]:
     posix = _shell_is_posix() if posix is None else posix
     blocked = _scan_blocked_shell_words(command, posix = posix)
+    if posix and any(mark in command for mark in _HIDES_FROM_SHLEX):
+        as_run = _scan_blocked_shell_words(command, posix = posix, as_run = True)
+        blocked |= {word.replace(_HASH_MARK, "#") for word in as_run}
     # The shell runs only python here; the inert body was screened as Python instead of as shell words.
     if posix and blocked and _is_screened_python_heredoc(command):
         return set()
     return blocked
 
 
-def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[str]:
+def _scan_blocked_shell_words(
+    command: str,
+    posix: "bool | None" = None,
+    *,
+    as_run: bool = False,
+    _depth: int = 0,
+    _budget: "list[int] | None" = None,
+) -> set[str]:
     blocked: set[str] = set()
 
-    command = _decode_ansi_c(command, keep_one_word = True)
+    if as_run:
+        # The text for a shell and what it expands overlap, so each level of nesting could double the work.
+        _budget = [_NESTED_SCAN_BUDGET * (len(command) + 1)] if _budget is None else _budget
+        _budget[0] -= len(command)
+        if _budget[0] < 0:
+            return blocked
+        command = _join_escaped_newlines(command, only_what_runs = True)
+        # Each `$(...)` is read on its own, without the quotes around it.
+        around, inside, end = [], [], 0
+        for run in _command_substitutions(command):
+            start = command.find(run, end)
+            around.append(command[end:start])
+            inside.append(run)
+            end = start + len(run)
+        if inside and _depth < _MAX_SUBST_DEPTH:
+            blocked |= _scan_blocked_shell_words(
+                "\n".join(inside), posix = posix, as_run = True, _depth = _depth + 1, _budget = _budget
+            )
+        command = "".join([*around, command[end:]])
+    command = _decode_ansi_c(command, keep_one_word = True, as_run = as_run)
+    if as_run:
+        # A `#` left is text, but not to shlex.
+        command = command.replace(_HASH_MARK, "\x06").replace("#", _HASH_MARK)
 
     command = _join_escaped_newlines(command)
 
@@ -2007,6 +2298,15 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
         tokens = command.split()
         lexed_posix = False
         lex_raised = True
+        if as_run:
+            # The shell runs the lines before the one it cannot read.
+            tokens = []
+            for line in command.split("\n"):
+                try:
+                    tokens += _punctuation_lexer(line, _COMMAND_POSITION_PUNCTUATION)
+                except ValueError:
+                    tokens += line.split()
+                tokens.append("\n")
     else:
         lex_raised = False
     quoted_separators = (
@@ -2319,7 +2619,15 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                 continue
             prev_base = os.path.basename(prev).lower()
             if is_unix_c and prev_base in _SHELLS:
-                blocked |= _scan_blocked_shell_words(tokens[i + 1], posix = posix)
+                payload = tokens[i + 1].replace(_HASH_MARK, "#")
+                payload = payload.replace(_ANSI_C_NEWLINE_MARK, "\n")
+                blocked |= _scan_blocked_shell_words(
+                    payload,
+                    posix = posix,
+                    as_run = as_run and _depth < _MAX_SUBST_DEPTH,
+                    _depth = _depth + 1,
+                    _budget = _budget,
+                )
             elif is_win_c and prev_base in _SHELLS_WIN:
                 # The cmd lexer keeps quote marks, so `"powershell` would match nothing.
                 payload = tokens[i + 1]
@@ -4974,6 +5282,9 @@ _SHELL_ASSIGN_KEYWORDS = frozenset(
 _SHELL_ASSIGN_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|)]*)")
 # bash expands $'...' after this classifier, so decode first.
 _ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
+_ANSI_C_OR_QUOTED_RE = re.compile(
+    _ANSI_C_RE.pattern + r"|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL
+)
 # bash concatenates quoted pieces (enviro''n), so strip quotes before the scan.
 _SHELL_QUOTE_RE = re.compile(r"['\"]")
 # [s] -> s, so .s[s]h is scanned as .ssh.
@@ -5341,12 +5652,20 @@ def _folded_str_literal(node) -> "str | None":
     return None
 
 
-def _decode_ansi_c(command: str, *, keep_one_word: bool = False) -> str:
+def _decode_ansi_c(
+    command: str,
+    *,
+    keep_one_word: bool = False,
+    as_run: bool = False,
+) -> str:
     """Decode bash ANSI-C quoted words (cat $'/etc/pass\x77d') so an escape-obfuscated path is
     visible to the scan. Fail-open: only adds detections. With ``keep_one_word`` the decoded text
-    cannot introduce new shell syntax, which is what bash does with it."""
+    cannot introduce new shell syntax, which is what bash does with it. ``as_run`` (comments are out)
+    skips a ``$'`` that other quotes hold."""
 
     def dec(m):
+        if m.group(1) is None:
+            return m.group(0)
         try:
             text = bytes(m.group(1), "utf-8").decode("unicode_escape")
         except (UnicodeDecodeError, ValueError):
@@ -5359,7 +5678,7 @@ def _decode_ansi_c(command: str, *, keep_one_word: bool = False) -> str:
             return "'" + body.replace("'", "'\\''") + "'"
         return _ANSI_C_SEPARATOR_RE.sub("_", text)
 
-    return _ANSI_C_RE.sub(dec, command)
+    return (_ANSI_C_OR_QUOTED_RE if as_run else _ANSI_C_RE).sub(dec, command)
 
 
 def _brace_range(lo: str, hi: str, step: "str | None") -> "list[str]":
@@ -7903,6 +8222,12 @@ def _shell_expansions(command: str, quoted: bool = True) -> "list[str]":
             continue
         if command.startswith("$((", i) or command.startswith("$[", i):
             end = _arithmetic_span(command, i)
+            if command[i + 1] == "(" and command[i:end].endswith(")") and command[end - 2] != ")":
+                # `$((ls) ; ls)` starts with a subshell.
+                end = _substitution_span(command, i)
+                found.append(command[i:end])
+                i = end
+                continue
             # A nested `$(` inside the arithmetic must still be scanned.
             i = i + 2 if _HAS_COMMAND_SUBST_RE.search(command[i:end]) else end
             continue
@@ -8033,6 +8358,8 @@ _SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
 _SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
+_CASE_WORD_RE = re.compile(r"\bcase\b", re.IGNORECASE)
+_CASE_IN_RE = re.compile(r"\bin\b", re.IGNORECASE)
 _CASE_ARM_RE = re.compile(r"\)\s*")
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
     r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+", re.IGNORECASE
@@ -8126,11 +8453,21 @@ def _separator_ends(command: str, separator: "re.Pattern"):
             yield match.end(1)
 
 
+def _case_regions(command: str):
+    """The matches of _CASE_REGION_RE. A `case` behind the last `in` has none, and looking takes to the end."""
+    last_in = max((match.start() for match in _CASE_IN_RE.finditer(command)), default = -1)
+    at = 0
+    while (opener := _CASE_WORD_RE.search(command, at)) and opener.start() < last_in:
+        region = _CASE_REGION_RE.match(command, opener.start())
+        yield region
+        at = region.end()
+
+
 def _case_arm_ends(command: str, quote_states: "list[str]") -> "list[int]":
     """A case arm's `)` only inside case...esac, and never one closing a substitution like `$(date)`."""
     arms = [
         arm
-        for region in _CASE_REGION_RE.finditer(command)
+        for region in _case_regions(command)
         for arm in _CASE_ARM_RE.finditer(command, region.start(1), region.end(1))
     ]
     if not arms:
@@ -8512,8 +8849,14 @@ def _inline_python_is_high_risk(code: str) -> bool:
     return _python_is_high_risk(code)
 
 
-def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
-    """Fails closed on unparsable input; _depth bounds the -c recursion."""
+def _terminal_is_high_risk(
+    command: str,
+    _depth: int = 0,
+    _as_run: bool = False,
+) -> bool:
+    """Fails closed on unparsable input; _depth bounds the -c recursion.
+
+    `_as_run`: comments and heredoc bodies are already out, so a `#` left in `command` is text."""
     if len(command) > _MAX_TERMINAL_SCAN_CHARS:
         # Far longer than any ordinary command, and screening it is superlinear, so it asks instead.
         return True
@@ -8522,7 +8865,17 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
     if (
         _depth == 0
         and _reads_differently_under_cmd(command)
-        and _terminal_is_high_risk(_cmd_reading(command))
+        # To cmd a `#` is text.
+        and any(_terminal_is_high_risk(_cmd_reading(command), _as_run = run) for run in (False, True))
+    ):
+        return True
+    # shlex ends no comment at a newline that became `;`, and takes `a#b` for one.
+    if (
+        not _as_run
+        and any(mark in command for mark in _HIDES_FROM_SHLEX)
+        and _terminal_is_high_risk(
+            _join_escaped_newlines(command, only_what_runs = True), _depth, _as_run = True
+        )
     ):
         return True
     if _command_references_sensitive(command):
@@ -8542,7 +8895,7 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
     if "<<" in command and _heredoc_feeds_risky_program(command, _depth):
         return True
     # shlex reads newlines as whitespace; ANSI-C quoting hides names.
-    decoded = _decode_ansi_c(command, keep_one_word = True)
+    decoded = _decode_ansi_c(command, keep_one_word = True, as_run = _as_run)
     normalized = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
     quoted_newlines_kept = (
         _separate_unquoted_newlines(decoded) if "\n" in decoded or "\r" in decoded else normalized
@@ -8558,6 +8911,12 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                 expansion.replace("\r\n", ";").replace("\n", ";").replace("\r", ";"),
             )
         }
+    # The words below keep a quoted "$(...)" as one argument.
+    if _as_run and any(
+        _depth >= 3 or _terminal_is_high_risk(run, _depth + 1)
+        for run in _command_substitutions(command)
+    ):
+        return True
     expanded = _expand_shell_assignments(_expand_param_defaults(normalized))
     if _command_is_network_exec_or_exfil(command) or _command_is_network_exec_or_exfil(expanded):
         return True
@@ -8573,10 +8932,18 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
         return True
     # quoted_newlines_kept is scanned too: a quoted newline is data (it ends a sed comment).
     for text in {normalized, expanded, quoted_newlines_kept}:
+        hash_marked = _as_run and _HASH_MARK not in text
+        if hash_marked:
+            # Marked, not only here: the helpers below lex the text again.
+            text = text.replace("#", _HASH_MARK)
         try:
             lexer = shlex.shlex(text, posix = True, punctuation_chars = ";&|()")
             lexer.whitespace_split = True
+            if _as_run:
+                lexer.commenters = ""
             tokens = list(lexer)
+            if hash_marked:
+                tokens = [token.replace(_HASH_MARK, "#") for token in tokens]
         except ValueError:
             return True
         # The sandbox dir is a working dir, not a boundary: absolute operands can reach the user's files.
@@ -8937,7 +9304,8 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                 continue
             if shell_c_pending:
                 shell_c_pending = False
-                payload = " ".join(tokens[_tok_idx:])
+                raw = raw.replace(_ANSI_C_NEWLINE_MARK, "\n")
+                payload = " ".join(tokens[_tok_idx:]).replace(_ANSI_C_NEWLINE_MARK, "\n")
                 if _depth >= 3:
                     return True
                 if _terminal_is_high_risk(payload, _depth + 1):
@@ -9013,6 +9381,8 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                     scan_forward = False
                 current_command = base
                 command_arg_pending = base == "trap"
+                if base == "eval" and _as_run:
+                    shell_c_pending = True
                 if base in _CHDIR_COMMANDS:
                     chdir_pending = True
                 if base in _AWK_COMMANDS:
@@ -10465,8 +10835,7 @@ def _oom_kills() -> "int | None":
 
 
 def _killed_note(proc) -> str:
-    """Says why a program ended with SIGKILL (-9, or 137 from a shell). The code alone is no sign: `kill -9`, `timeout
-    -s KILL` and the sandbox CPU limit leave the same one, but only a kill for memory raises the kernel's count."""
+    """Exit code -9 or 137 alone does not prove a memory kill."""
     before = getattr(proc, "_unsloth_oom_kills", None)
     if before is None or proc.returncode not in (-9, 137) or (_oom_kills() or 0) <= before:
         return ""
@@ -10853,18 +11222,30 @@ def _software_safeguards_launch(plan, fault: str):
     )
 
 
+def _host_path_lexings(text: str):
+    """The words as the approval check reads them, the lines behind a comment too."""
+    for command, as_run in (
+        (_join_escaped_newlines(text, only_what_runs = True), True),
+        (text, False),
+    ):
+        # Decoded like the approval classifier, or cat $'/home/u/x' prompts yet stays isolated.
+        decoded = _decode_ansi_c(command, keep_one_word = True, as_run = as_run)
+        command = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
+        for variant in {command, _expand_shell_assignments(_expand_param_defaults(command))}:
+            lexer = shlex.shlex(variant, posix = True, punctuation_chars = ";&|()")
+            lexer.whitespace_split = True
+            if as_run:
+                lexer.commenters = ""
+            yield variant, list(lexer)
+
+
 def _reaches_host_paths(kind: str, text: str) -> bool:
     try:
         if kind == "python":
             tree, error = _parse_python(text)
             return error is None and _python_reaches_outside_sandbox(tree, text)
-        # Decoded like the approval classifier, or cat $'/home/u/x' prompts yet stays isolated.
-        decoded = _decode_ansi_c(text, keep_one_word = True)
-        command = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
-        for variant in {command, _expand_shell_assignments(_expand_param_defaults(command))}:
-            lexer = shlex.shlex(variant, posix = True, punctuation_chars = ";&|()")
-            lexer.whitespace_split = True
-            if _terminal_reaches_outside_sandbox(list(lexer), variant):
+        for variant, tokens in _host_path_lexings(text):
+            if _terminal_reaches_outside_sandbox(tokens, variant):
                 return True
     except Exception:  # noqa: BLE001 - unclassifiable stays isolated
         return False
@@ -10890,18 +11271,15 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
                 found = list(_path_gate._python_path_operands(tree))
         else:
             # Must lex exactly as _reaches_host_paths does.
-            decoded = _decode_ansi_c(text, keep_one_word = True)
-            command = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
-            for variant in {command, _expand_shell_assignments(_expand_param_defaults(command))}:
-                lexer = shlex.shlex(variant, posix = True, punctuation_chars = ";&|()")
-                lexer.whitespace_split = True
-                found.extend(_path_gate._terminal_path_operands(list(lexer), variant))
+            for variant, tokens in _host_path_lexings(text):
+                found.extend(_path_gate._terminal_path_operands(tokens, variant))
                 if _path_gate._WINDOWS_SPELLING_RE.search(variant):
                     raw = _path_gate._lex_keeping_backslashes(variant)
                     if raw:
                         found.extend(_path_gate._terminal_path_operands(raw, variant))
     except Exception:  # noqa: BLE001 - unreadable code grants nothing
         return []
+    found = list(dict.fromkeys(found))
     if kind != "python" and _is_approvable_rm(text):
         # The approvable rm deletes its operands.
         found = [(path, True) for path, _writing in found]
@@ -12754,7 +13132,11 @@ def _get_workdir(session_id: str | None = None) -> str:
         elif session_id:
             workdir = _ensure_session_dir(sandbox_root_path, session_id)
         else:
-            workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+            # Until the marker exists, a parallel call sees this folder as the user's and makes another.
+            with _assign_lock:
+                workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
+                os.makedirs(workdir, exist_ok = True)
+                _claim_sandbox(workdir, "_default")
         created = not os.path.isdir(workdir)
         if project_workdir:
             from storage.studio_db import require_project_directory
@@ -12763,8 +13145,6 @@ def _get_workdir(session_id: str | None = None) -> str:
             require_project_directory(workdir)
         else:
             os.makedirs(workdir, exist_ok = True)
-        if not project_workdir and not session_id:
-            _claim_sandbox(workdir, "_default")
         # Only a root we just created: the override can name a shared directory.
         if not root_existed or not (os.environ.get("UNSLOTH_STUDIO_SANDBOX_HOME") or "").strip():
             try:
@@ -12779,8 +13159,8 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(workdir, 0o700)
             except OSError:
                 pass
-        _workdirs[key] = workdir
-    return _workdirs[key]
+        _workdirs[key] = cached = workdir
+    return cached
 
 
 def get_sandbox_workdir(session_id: str | None = None) -> str:
@@ -16255,6 +16635,7 @@ def execute_tool(
     host_access_approved: bool = False,
     mcp_image = None,
     mcp_approval: bytes | None = None,
+    mcp_still_allowed = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
@@ -16552,6 +16933,7 @@ def execute_tool(
                 and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
+                and (mcp_still_allowed is None or mcp_still_allowed(row))
             )
 
         if tool_name == MCP_RESOURCE_TOOL and _mcp_listed_resources(server):
@@ -16788,8 +17170,10 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         return "Error: query is empty."
     try:
         from storage import rag_db
+
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -16798,7 +17182,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     top_k = _kb_top_k((arguments or {}).get("top_k")) or _kb_top_k(scope.get("default_top_k"))
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
-        scope_kb_id = scope.get("kb_id"),
+        scope_kb_id = picked_kb_ids(scope),
         scope_thread_id = scope.get("thread_id"),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
@@ -17108,14 +17492,22 @@ _DOCUMENT_MOVED_NOTE = (
 
 
 def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
-        for msg in conversation
-        if msg.get("role") == "tool"
-        and msg.get("name") == "search_knowledge_base"
-        and isinstance(msg.get("content"), str)
-        and msg["content"].startswith(document)
-    ]
+    from core.rag.citation_numbers import first_citation, renumber
+
+    copies = []
+    for msg in conversation:
+        content = msg.get("content")
+        if (
+            msg.get("role") != "tool"
+            or msg.get("name") != "search_knowledge_base"
+            or not isinstance(content, str)
+        ):
+            continue
+        sent = renumber(document, (), first_citation(content) - 1)
+        if content.startswith(sent):
+            # What follows the attachments is project passages that nothing newer repeats.
+            copies.append((msg, _DOCUMENT_MOVED_NOTE + content[len(sent) :]))
+    return copies
 
 
 def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
@@ -17153,7 +17545,7 @@ def _last_searchable_text(messages):
         from core.inference import instruction_pin
     except Exception:
         return None
-    users = [m for m in (messages or []) if m.get("role") == "user"]
+    users = [m for m in (messages or []) if m.get("role") == "user" and not is_loop_notice(m)]
     for message in reversed(users[:-1] if users else []):
         text = _last_user_text([message])
         if text and not instruction_pin.is_thin_query(text):
@@ -17161,9 +17553,28 @@ def _last_searchable_text(messages):
     return None
 
 
+_FOLLOW_UP_QUESTIONS = 2
+_FOLLOW_UP_CHARS = 300
+_FOLLOW_UP_FLOOR_SLACK = 0.08
+
+
+def _earlier_questions(conversation: list[dict]) -> list[str]:
+    from core.inference import instruction_pin
+
+    out: list[str] = []
+    users = [m for m in conversation if m.get("role") == "user" and not is_loop_notice(m)]
+    for message in reversed(users[:-1]):
+        text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
+        if text and text not in out and not instruction_pin.is_thin_query(text):
+            out.append(text)
+            if len(out) == _FOLLOW_UP_QUESTIONS:
+                break
+    return out
+
+
 def _last_user_text(conversation: list[dict]) -> str:
     for msg in reversed(conversation):
-        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg) or is_loop_notice(msg):
             continue
         content = _without_named_lines(msg.get("content"))
         if isinstance(content, str):
@@ -17269,6 +17680,7 @@ def build_conversation_recall(
     top_k: int | None = None,
     branch_messages: list[dict] | None = None,
     query_messages: list[dict] | None = None,
+    call_prefix: str = "conv_recall_",
 ) -> dict | None:
     """style=inline avoids forged tool_calls, which break strict templates."""
     if not thread_id:
@@ -17332,7 +17744,7 @@ def build_conversation_recall(
         }
     built = build_synthetic_search_exchange(
         tool_name = "search_conversation",
-        call_prefix = "conv_recall_",
+        call_prefix = call_prefix,
         status_label = "Recalling earlier conversation",
         query = query,
         text = text,
@@ -17349,16 +17761,17 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
+    from core.rag.document_query import picked_kb_ids
+
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
     thread_id = rag_scope.get("thread_id")
-    whole_doc_requested = (
-        bool(thread_id) and not rag_scope.get("kb_id") and _thread_whole_doc_enabled(rag_scope)
-    )
+    kb_ids = picked_kb_ids(rag_scope)
+    whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
         return False, False
-    if not (rag_scope.get("kb_id") or rag_scope.get("project_id") or thread_id):
+    if not (kb_ids or rag_scope.get("project_id") or thread_id):
         return False, False
     if not _last_user_text(conversation):
         return False, False
@@ -17491,6 +17904,7 @@ def _build_rag_autoinject(
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -17506,6 +17920,10 @@ def _build_rag_autoinject(
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
+    context = _earlier_questions(conversation)
+    if context:
+        floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
+    kb_ids = picked_kb_ids(rag_scope)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below would make the search return its own default count.
@@ -17597,6 +18015,7 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        context = context,
                         # A long document may be shortened later by the stored text of its passages.
                         column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
@@ -17617,7 +18036,7 @@ def _build_rag_autoinject(
     def retrieve(*, max_tokens = None, **scope):
         if rag_scope.get("column_names") is False:
             scope["column_names"] = False
-        found = search_for_autoinject(query = query, top_k = top_k, **scope)
+        found = search_for_autoinject(query = query, top_k = top_k, context = context, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
@@ -17702,7 +18121,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = rag_scope.get("kb_id"),
+                    scope_kb_id = kb_ids,
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17714,7 +18133,12 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
+                    and _strong_thread_match()
                 )
+                if found and thread_docs and not grounded and rag_scope.get("project_id"):
+                    others = [s for s in found[1] if s.get("documentId") not in thread_docs]
+                    if len(others) < len(found[1]):
+                        found = (render_sources(others), others) if others else None
                 if (
                     whole_doc_requested
                     and (not found or rag_scope.get("project_id"))
@@ -17730,13 +18154,9 @@ def _build_rag_autoinject(
                             found = (render_sources(merged), merged)
                     elif thread_found:
                         found = thread_found
-                if (
-                    not found
-                    and rag_scope.get("kb_id")
-                    and not instruction_pin.is_thin_query(query)
-                ):
+                if not found and kb_ids and not instruction_pin.is_thin_query(query):
                     found = retrieve(
-                        scope_kb_id = rag_scope["kb_id"],
+                        scope_kb_id = kb_ids,
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
@@ -17773,6 +18193,18 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
+
+    # A file sent again keeps its numbers, which earlier replies cite.
+    resent = len(document[1]) if whole_document and copies else 0
+    text = renumber(
+        text,
+        sources,
+        last_citation(conversation),
+        resent = resent,
+        first = first_citation(copies[-1][0]["content"]) if resent else 1,
+    )
+    text += cite_reminder(sources)
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
@@ -19046,13 +19478,17 @@ def _pinned_netloc(ip: str, port: int | None) -> str:
     return f"{host}:{port}" if port else host
 
 
-def _redirect_hop(url: str, website_policy) -> tuple[str | None, str]:
+def _search_url_access(
+    url: str,
+    website_policy,
+    blocked_sites = (),
+) -> tuple[str | None, str]:
     from .web_access_policy import check_url_access
 
     allowed, reason, host = check_url_access(url, website_policy)
     if not allowed:
         return reason, ""
-    return None, host
+    return web_search_settings.blocked_site_reason(url, blocked_sites), host
 
 
 def _is_bot_check(status: int, headers) -> bool:
@@ -19088,6 +19524,7 @@ def _fetch_url_raw(
     any_status: bool = False,
     on_redirect = None,
     proxy_hostname: bool | None = None,
+    blocked_sites: tuple = (),
 ) -> tuple[str | None, "str | bytes", str]:
     """SSRF-guarded fetch; a string returned by on_redirect is the error, and that hop is never sent."""
     from urllib.parse import urlparse
@@ -19096,7 +19533,9 @@ def _fetch_url_raw(
     # A bare host would otherwise fail the policy gate's http(s) scheme check.
     url = _normalize_url_scheme(url)
     allowed, reason, canonical_host = check_url_access(url, website_policy)
-    if not allowed:
+    if allowed:
+        reason = web_search_settings.blocked_site_reason(url, blocked_sites)
+    if reason:
         return reason, "", ""
 
     if proxy_hostname is None:
@@ -19217,7 +19656,9 @@ def _fetch_url_raw(
                         )
                         if refused:
                             return refused, "", ""
-                    hop_error, current_host = _redirect_hop(current_url, website_policy)
+                    hop_error, current_host = _search_url_access(
+                        current_url, website_policy, blocked_sites
+                    )
                     if hop_error is not None:
                         return hop_error, "", ""
                     continue
@@ -19292,7 +19733,7 @@ def _fetch_url_raw(
                 break
             current_url = refresh_url
             pending_post = None
-            hop_error, current_host = _redirect_hop(current_url, website_policy)
+            hop_error, current_host = _search_url_access(current_url, website_policy, blocked_sites)
             if hop_error is not None:
                 return hop_error, "", ""
         else:
@@ -20063,6 +20504,14 @@ def _download_page(
     if not allowed:
         return reason
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Failed to fetch URL: {SEARCH_SETTINGS_UNREADABLE}"
+    blocked_sites = settings.blocked_sites
+    if reason := web_search_settings.blocked_site_reason(url, blocked_sites):
+        return reason
+    if blocked_sites:
+        policy_kwargs["blocked_sites"] = blocked_sites
     readme_api_url = _github_repo_readme_api_url(url)
     if readme_api_url:
         err, body, _ctype = _fetch_url_raw(
@@ -20091,7 +20540,9 @@ def _download_page(
         if err is None and body.strip():
             return ("text", url, body.strip())
 
-    transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+    transcript = None
+    if not web_search_settings.blocked_site_reason("https://www.youtube.com/", blocked_sites):
+        transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
     if transcript:
         return ("text", url, transcript)
 
@@ -20667,13 +21118,41 @@ def _is_wikipedia_result(result) -> bool:
     return host == "wikipedia.org" or host.endswith(".wikipedia.org")
 
 
-def _usable_search_results(results, website_policy):
-    from .web_access_policy import check_url_access
+def _saved_search_settings() -> "web_search_settings.WebSearchSettings | None":
+    try:
+        return web_search_settings.load()
+    except Exception as exc:  # noqa: BLE001 - the tool reports it as its result
+        logger.warning("web search settings could not be read (%s)", type(exc).__name__)
+        return None
+
+
+def _usable_search_results(
+    results,
+    website_policy,
+    blocked_sites = (),
+):
     return [
         r
         for r in results
         if isinstance(r, dict)
-        and check_url_access(str(r.get("href") or "").strip(), website_policy)[0]
+        and not _search_url_access(str(r.get("href") or "").strip(), website_policy, blocked_sites)[
+            0
+        ]
+    ]
+
+
+def _without_blocked_images(raw, blocked_sites) -> list:
+    if not blocked_sites:
+        return list(raw or [])
+    return [
+        r
+        for r in raw or []
+        if isinstance(r, dict)
+        and not any(
+            r.get(field)
+            and web_search_settings.blocked_site_reason(str(r[field]).strip(), blocked_sites)
+            for field in ("thumbnail", "image", "url")
+        )
     ]
 
 
@@ -20699,9 +21178,11 @@ _NOT_READ = " is a file in your working folder"
 _SEARCH_NOTE = re.compile(rf"{_NOT_OPENED}|\n\n\S+{_NOT_READ}")
 
 
-def _not_opened(query: str, website_policy) -> str:
-    from .web_access_policy import check_url_access
-
+def _not_opened(
+    query: str,
+    website_policy,
+    blocked_sites = (),
+) -> str:
     match = _ADDRESS_IN_QUERY.search(query)
     if match is None:
         return ""
@@ -20712,7 +21193,7 @@ def _not_opened(query: str, website_policy) -> str:
         address = address[:-1]
     if "://" not in address:
         address = f"https://{address}"
-    if not check_url_access(address, website_policy)[0]:
+    if _search_url_access(address, website_policy, blocked_sites)[0]:
         return ""
     return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
 
@@ -20792,7 +21273,7 @@ def _search_snippets(parts, footer):
 
 def _web_search(
     query: str,
-    max_results: int = 5,
+    max_results: int | None = None,
     timeout: int = _EXEC_TIMEOUT,
     url: str | None = None,
     cancel_event = None,
@@ -20837,14 +21318,20 @@ def _web_search(
         return "No query provided."
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
+    if max_results is None:
+        max_results = settings.max_results
+    blocked_sites = settings.blocked_sites
     sweep = None
-    not_opened = _not_opened(query, website_policy) or note
+    not_opened = _not_opened(query, website_policy, blocked_sites) or note
     try:
         from .web_access_policy import check_url_access, scope_search_query
 
         effective_query = scope_search_query(query, website_policy)
         # Check the keys: a normalized policy is truthy even without restrictions.
-        restricted = any(
+        restricted = bool(blocked_sites) or any(
             (website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains")
         )
         wanted = max_results * _POLICY_OVERFETCH if restricted else max_results
@@ -20884,7 +21371,7 @@ def _web_search(
                     client = DDGS(timeout = remaining)
                 try:
                     candidates = _ddgs_text(client, effective_query, wanted, backend)
-                    found = _usable_search_results(candidates, website_policy)
+                    found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
                     last_error = exc
@@ -20900,7 +21387,10 @@ def _web_search(
             return "Search cancelled."
         if not results:
             remaining = deadline - time.monotonic() if deadline else 5.0
-            allowed, _, _ = check_url_access("https://en.wikipedia.org/w/api.php", website_policy)
+            wikipedia = "https://en.wikipedia.org/w/api.php"
+            allowed, _, _ = check_url_access(wikipedia, website_policy)
+            if web_search_settings.blocked_site_reason(wikipedia, blocked_sites):
+                allowed = False
             if allowed and remaining > 0:
                 try:
                     fallback_timeout = min(remaining, 5.0)
@@ -20985,6 +21475,7 @@ def _web_search(
                 cancel_event,
                 website_policy,
                 sweep,
+                blocked_sites,
             )
         elif subjects:
             text += "\n\n---\n\n" + IMAGE_SEARCH_DISABLED
@@ -21004,6 +21495,7 @@ def _web_search(
         return failure + not_opened
 
 
+SEARCH_SETTINGS_UNREADABLE = "the saved web search settings could not be read."
 # Bounds the credential scan; no search engine uses a query this long.
 SEARCH_QUERY_MAX_CHARS = 2000
 SEARCH_QUERY_TOO_LONG = (
@@ -21082,6 +21574,9 @@ def _image_search(
         return "No subjects provided."
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
+    settings = _saved_search_settings()
+    if settings is None:
+        return f"Search failed: {SEARCH_SETTINGS_UNREADABLE}"
     expected_generation = cache_generation() if sweep is None else sweep.generation
     try:
         from ddgs import DDGS
@@ -21105,7 +21600,7 @@ def _image_search(
     entries_all: list[dict[str, str]] = []
     for subject, raw in zip(cleaned, raw_by_subject):
         entries = register_images(
-            raw,
+            _without_blocked_images(raw, settings.blocked_sites),
             website_policy,
             max_images = IMAGE_SEARCH_PER_QUERY,
             subject = subject,
@@ -21137,6 +21632,7 @@ def _web_search_images_suffix(
     cancel_event,
     website_policy,
     sweep = None,
+    blocked_sites = (),
 ) -> str:
     from .search_images import (
         MAX_IMAGES_PER_SEARCH,
@@ -21163,7 +21659,9 @@ def _web_search_images_suffix(
     if cancel_event is not None and cancel_event.is_set():
         return ""
     entries = register_images(
-        list(raw or []), website_policy, expected_generation = expected_generation
+        _without_blocked_images(raw, blocked_sites),
+        website_policy,
+        expected_generation = expected_generation,
     )
     if not entries:
         return ""
@@ -24508,6 +25006,11 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+# One plain `sed -n 'A,Bp' FILE`, the whole command.
+_SED_READ = re.compile(
+    r"""\s*(sed[ \t]+-n[ \t]+(['"]?))(\d{1,12})(,(?:\d+|\$)p\2[ \t]+[^\s'"|;&<>()$`*?\\\[\]{}#!]+)\s*"""
+)
+
 _FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
 
 
@@ -24524,6 +25027,7 @@ def _truncate(
     reader: str | None = None,
     task = None,
     failed_command: bool = False,
+    file_read: "re.Match | None" = None,
 ) -> str:
     if limit is None:
         limit = _tool_result_char_budget()
@@ -24606,6 +25110,12 @@ def _truncate(
         total = text.count("\n") + 1 + omitted[1]
         resume = f"sed -n '{shown + 1},{shown + max(1, shown)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
+        if file_read and shown and _posix_tools_available():
+            # Counted in the file, and the saved copy not named: models mix the numbers of one with the other.
+            return (
+                f"{preview}\n\n... (truncated to {limit} chars for the model; {where}, {size} chars total "
+                f"-- continue with:\n  {file_read[1]}{int(file_read[3]) + shown}{file_read[4]})"
+            ) + hint
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
@@ -25573,7 +26083,80 @@ def _capitalise(phrase: str) -> str:
     return phrase[:1].upper() + phrase[1:]
 
 
-_EXIT_STATUS_LINE = re.compile(r"Exit code -?\d+:\n")
+_EXIT_ONE_MEANS = {
+    **dict.fromkeys(("grep", "egrep", "fgrep", "rg", "pgrep"), "The last search found no match"),
+    **dict.fromkeys(("diff", "cmp"), "The compared files differ"),
+    **dict.fromkeys(("test", "[", "[["), "The last test is false"),
+}
+_EXIT_STATUS_LINE = re.compile(
+    rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
+)
+_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "function", "return", "set", "shopt", "trap"})
+_OPENS_A_BLOCK = frozenset({"{", "if", "for", "while", "until", "case", "select"})
+_SHELL_COMPLAINT = re.compile(
+    r"bash(?:\.exe)?: |\.studio_cmd_\w+\.sh: |" + "|".join(_LAUNCHER_FAILURE_MARKERS.values())
+)
+
+
+def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str:
+    if (
+        len(command) > _MAX_TERMINAL_SCAN_CHARS
+        or _SHELL_COMPLAINT.search(output)
+        or "SHELLOPTS" in env
+        or any(f"BASH_FUNC_{name}%%" in env for name in _EXIT_ONE_MEANS)
+    ):
+        return ""
+    said: set[str] = set()
+    program, over, negated, unsure = "", False, False, False
+    redirects, target = 0, ""
+    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", ";", False)]:
+        if kind == "word":
+            if text.startswith("\n"):
+                text, quoted = text.lstrip("\n"), False
+                if not text:
+                    continue
+            if not quoted and (
+                text in _SETS_THE_EXIT_CODE or "`" in text or ("${" in text and "}" not in text)
+            ):
+                return ""
+            if over:
+                said, over = set(), False
+            if (said or negated) and not quoted and text in _OPENS_A_BLOCK:
+                # A ";" in the block would end the line that began before it.
+                return ""
+            if target:
+                # An earlier redirect may hide that this file cannot be opened.
+                if redirects > 1 and target != "<<<" and text not in ("/dev/null", "1", "2"):
+                    unsure = True
+                target = ""
+            elif text == "!" and not quoted and program in ("", "time"):
+                negated = True
+            elif not program and (quoted or not _ASSIGNMENT_RE.match(text)):
+                program = "?" if quoted else text
+                if program in ("source", ".", "eval"):
+                    return ""
+            elif program == "pgrep" and re.match(r"-(?:-p|\w*F)", text):
+                unsure = True
+        elif kind != "op":
+            continue
+        elif text in ("(", ")", "<<", "<<-", "&"):
+            return ""
+        elif text in ("|", "|&"):
+            program, unsure, redirects = "", False, 0
+        elif text in ("&&", "||", ";", "\n"):
+            if text == "\n" and not program:
+                continue
+            if program == "cd" and redirects:
+                return ""
+            if negated or unsure or (redirects and program in ("echo", "printf", "[[")):
+                said.add("")
+            elif program not in ("", "cd", "echo", "printf"):
+                said.add(_EXIT_ONE_MEANS.get(program, ""))
+            over = over or text in (";", "\n")
+            program, negated, unsure, redirects = "", False, False, 0
+        else:
+            redirects, target = redirects + 1, text
+    return said.pop() if len(said) == 1 else ""
 
 
 def _zero_room_stub(size: int, spill: "str | None", complete: bool) -> str:
@@ -27098,7 +27681,8 @@ def _bash_exec(
             command, _tool_workdir_for_guard(session_id) if _needs_a_workdir(command) else None
         ):
             return _STUDIO_CREDENTIAL_BLOCKED
-        if self_kill_guard.kills_studio(command):
+        runs = _join_escaped_newlines(command, only_what_runs = True)
+        if any(map(self_kill_guard.kills_studio, {command, runs})):
             return self_kill_guard.refusal()
     except RecursionError:
         return _TERMINAL_TOO_DEEP_TO_SCREEN
@@ -27340,9 +27924,23 @@ def _bash_exec(
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
-        if proc.returncode != 0:
+        answer = ""
+        if (
+            proc.returncode == 1
+            and result == output
+            and not omitted[0]
+            and profile not in _CMD_PROFILES
+        ):
+            answer = _exit_one_as_answer(command, output, safe_env)
+        if answer:
+            result = f"{answer} (exit code 1)" + (f":\n{result}" if result.strip() else ".")
+        elif proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
+        # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
+        ends = getattr(proc.stdout, "newlines", None)
+        same_lines = result == output and "\r" not in (ends if isinstance(ends, tuple) else (ends,))
+        file_read = _SED_READ.fullmatch(command) if same_lines else None
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
         result = _defuse_sentinels(result)
@@ -27354,7 +27952,8 @@ def _bash_exec(
                 hint = hint,
                 omitted = omitted,
                 task = task,
-                failed_command = proc.returncode != 0,
+                failed_command = proc.returncode != 0 and not answer,
+                file_read = file_read,
             )
             if result.strip()
             else "(no output)" + hint

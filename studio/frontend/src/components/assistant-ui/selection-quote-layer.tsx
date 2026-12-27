@@ -538,7 +538,7 @@ export const SelectionQuoteLayer: FC<{
                 SURFACE,
               )}
               style={{ left: 0, top: 0, visibility: "hidden" }}
-              // Keeps the page selection alive through the click.
+              // Keeps the page selection through the click.
               onPointerDown={(event) => event.preventDefault()}
               onMouseDown={(event) => event.preventDefault()}
             >

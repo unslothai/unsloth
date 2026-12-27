@@ -774,8 +774,8 @@ def _windows_rocm_igpu_ring(device: Any) -> bool:
 
 
 def _mapped_only_ring(device: Any) -> bool:
-    """RTX Spark: the ring takes only mapped-file weights, as the stock ``.to()`` faults those in on one thread."""
-    if sys.platform != "win32" or not _switch_on(FAST_UPLOAD_SPARK_ENV):
+    """RTX/DGX Spark: stock ``.to()`` faults mapped weights one by one (0.13 GB/s even cached), so the ring takes them."""
+    if sys.platform not in ("win32", "linux") or not _switch_on(FAST_UPLOAD_SPARK_ENV):
         return False
     from .host_pinning import cuda_is_integrated
 
@@ -783,9 +783,9 @@ def _mapped_only_ring(device: Any) -> bool:
 
 
 def _with_mapped_weights(sources: list[Any], groups: list[list[Any]]) -> list[Any]:
-    from .mapped_file_read import mapped_file_reader
+    from .mapped_file_read import file_mappings
 
-    reader = mapped_file_reader(sources)
+    reader = file_mappings(sources)
     if reader is None:
         return []
     try:
@@ -830,6 +830,44 @@ def mapped_upload(
     except Exception:  # noqa: BLE001
         wanted = False
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
+
+
+def _all_in_page_table(tensors: Sequence[Any]) -> list[bool]:
+    page = os.sysconf("SC_PAGE_SIZE")
+    fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+    try:
+        found = []
+        for t in tensors:
+            nbytes = t.numel() * t.element_size()
+            steps = min(64, nbytes // page + 1)
+            offsets = (
+                {(nbytes - 1) * k // max(1, steps - 1) for k in range(steps)} if nbytes else ()
+            )
+            # Bit 63 of an entry: the page is present.
+            found.append(
+                all(
+                    os.pread(fd, 8, (t.data_ptr() + offset) // page * 8)[7] & 0x80
+                    for offset in offsets
+                )
+            )
+        return found
+    finally:
+        os.close(fd)
+
+
+def mapped_tensors_to_device(tensors: Sequence[Any], device: Any) -> Optional[list[Any]]:
+    """Tensors this process does not fully hold go through the ring (stock copies crawl); None: use ``.to()``."""
+    try:
+        if not tensors or not _mapped_only_ring(device):
+            return None
+        held = [False] * len(tensors)
+        if sys.platform == "linux":
+            with contextlib.suppress(OSError, IndexError):
+                held = _all_in_page_table(tensors)
+        ring = iter(_ring_copy([t for t, ok in zip(tensors, held) if not ok], device))
+        return [t.to(device) if ok else next(ring) for t, ok in zip(tensors, held)]
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _commit_room_mib() -> Optional[int]:

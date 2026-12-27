@@ -37,9 +37,11 @@ def _trl_has_assistant_only_loss():
 if not _trl_has_assistant_only_loss():
     pytest.skip("this TRL's SFTConfig has no assistant_only_loss", allow_module_level = True)
 
-# The fake-train harness applies the CUDA spoof at import.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_trl_fake_train_cpu as _harness  # noqa: E402
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+_spoof.apply()
 
 
 @pytest.fixture(scope = "module", autouse = True)
@@ -250,7 +252,6 @@ def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path)
 
 
 def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
-    """Without a chat template Unsloth changes nothing and TRL fails on its own."""
     import transformers
     from datasets import Dataset
     from packaging.version import Version

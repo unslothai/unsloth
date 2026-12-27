@@ -61,7 +61,6 @@ const UNSUPPORTED_LIBRARY_TAGS: ReadonlySet<string> = new Set([
   "flux",
   "controlnet",
   "lora-diffusers",
-  // Checked after the pipeline tag, so only taskless mirrors match.
   "diffusion-single-file",
 ]);
 
@@ -123,7 +122,7 @@ export type UnslothSupportStatus = "supported" | "unsupported";
 export interface UnslothSupport {
   status: UnslothSupportStatus;
   reason: string | null;
-  /** Images/Video or optional vLLM load it; the UI must not call it unsupported. */
+  /** Images/Video or vLLM may load it; don't call it unsupported. */
   supportedIn?: "images" | "video" | "vllm";
 }
 

@@ -1722,9 +1722,13 @@ def test_dsv41_24g_fixed_context_auto_spec(
         ("1", ["-t", "8", "-tb", "16", "--temp=0.7", "--top-k", "20"], "auto", True),
         ("1", ["--seed", "42", "--cache-type-k", "f16"], "auto", False),
         ("1", ["--seed", "42"], "dspark", False),
-        ("0", ["--seed", "42"], "auto", False),
+        ("0", ["-t", "8"], "auto", False),
+        (None, ["--metrics"], "auto", True),
+        (None, ["--metrics", "-t", "8"], "auto", True),
+        (None, ["--metrics", "--not-known-yet"], "auto", False),
     ],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_dspark_spill_preserves_extra_args(tmp_path, monkeypatch, switch, extras, spec, drop):
     if switch is None:
         monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
@@ -1744,14 +1748,15 @@ def test_dspark_spill_preserves_extra_args(tmp_path, monkeypatch, switch, extras
     assert cmd[start : start + len(extras)] == extras
 
 
-def test_dsv41_seed_keeps_expert_first(tmp_path, monkeypatch):
+@pytest.mark.parametrize("extras", [["--seed", "42"], ["--log-verbosity", "3"]])
+def test_dsv41_neutral_argument_keeps_expert_first(tmp_path, monkeypatch, extras):
     backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
     monkeypatch.delenv("UNSLOTH_DSPARK_SPILL_EXTRAS", raising = False)
-    cmd = _launch_dsv41(backend, gguf, sidecar, extra_args = ["--seed", "42"])
+    cmd = _launch_dsv41(backend, gguf, sidecar, extra_args = extras)
     assert "--model-draft" not in cmd
     assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
     assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
-    assert cmd[cmd.index("--seed") + 1] == "42"
+    assert cmd[cmd.index(extras[0]) + 1] == extras[1]
 
 
 def test_a_target_that_fits_keeps_its_sidecar(tmp_path):
@@ -2294,7 +2299,9 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
     auto = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "auto")
     assert backend.spec_fallback_reason == "drafter_no_vram"
     backend, gguf = slot_bound_backend()
-    fresh = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "mtp")
+    fresh = _launch(
+        backend, gguf, n_ctx = 0, n_parallel = 4, n_parallel_from_default = True, speculative_type = "mtp"
+    )
 
     backend, gguf = slot_bound_backend()
     result = _launch(
@@ -2303,6 +2310,7 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
         n_ctx = _launched_ctx(auto),
         max_seq_length_auto_derived = True,
         n_parallel = 4,
+        n_parallel_from_default = True,
         speculative_type = "mtp",
     )
 
@@ -2377,6 +2385,7 @@ def test_a_cpu_offloaded_sidecar_is_not_probed_because_a_head_also_exists(tmp_pa
     assert "--model-draft" in result["cmd"]
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cpu_offloaded_sidecar_reserves_no_gpu_despite_an_embedded_head(tmp_path):
     backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
 
@@ -4030,6 +4039,7 @@ def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
 
 
 @pytest.mark.parametrize("extra_args", [["--fit", "off"], ["--fit-target", "4096"]])
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_no_hip_probe_when_the_launch_takes_no_paging_margin(tmp_path, monkeypatch, extra_args):
     """The HIP read can open a context in this process; skip it when no margin is added."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
@@ -5333,6 +5343,7 @@ def _recording_compute_backend(
     "extra_args,expected",
     [([], True), (["--flash-attn", "off"], False), (["-fa", "off", "--flash-attn", "on"], True)],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_the_loader_prices_the_attention_mode_it_launches(
     tmp_path, monkeypatch, extra_args, expected
 ):
@@ -8625,6 +8636,7 @@ def test_an_explicit_device_pick_keeps_host_checkpoints_off_the_dgpu_slots(tmp_p
             gguf,
             n_ctx = 32_768,
             n_parallel = 4,
+            n_parallel_from_default = True,
             n_batch = 512,
             n_ubatch = 512,
             ctx_checkpoints = ckpts,

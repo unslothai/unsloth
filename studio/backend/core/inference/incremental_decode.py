@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Incremental ``tokenizer.decode`` for a growing reply; decodes all ids where it cannot safely split."""
-
 from __future__ import annotations
 
 import json
@@ -12,7 +10,7 @@ import weakref
 
 __all__ = ["IncrementalDecode", "id_before", "split_profile"]
 
-# Every character of PreTrainedTokenizerBase.clean_up_tokenization's patterns.
+# Characters in PreTrainedTokenizerBase.clean_up_tokenization's patterns.
 _CLEANUP_CHARS = frozenset(" .?!,'ntmsvre")
 _BYTE_PIECE = re.compile(r"<0x[0-9A-Fa-f]{2}>")
 _SPLIT_DECODE = {"skip_special_tokens": False, "clean_up_tokenization_spaces": False}
@@ -36,7 +34,7 @@ def _decoder_steps(config):
 def _step_is_local(config, fused) -> bool:
     kind = config.get("type") if isinstance(config, dict) else None
     if kind in ("ByteLevel", "ByteFallback"):
-        # ByteLevel and ByteFallback map whole pieces; after Fuse or ByteLevel joins them, a piece is the whole reply.
+        # ByteLevel and ByteFallback map whole pieces; after Fuse or ByteLevel, a piece is the whole reply.
         return not fused
     if kind in ("Metaspace", "Fuse"):
         return True
@@ -172,7 +170,7 @@ class _NoSplit:
 
 
 def id_before(tokenizer):
-    """A byte piece ending the prompt would garble the reply's bytes, so decode after a letter."""
+    """Decode after a letter: a prompt's last byte piece would garble the reply."""
     try:
         return int(tokenizer.encode("a", add_special_tokens = False)[-1])
     except Exception:  # noqa: BLE001 -- third-party tokenizers vary

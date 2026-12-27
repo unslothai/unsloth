@@ -75,7 +75,7 @@
       if (!D.queueButton()) return false;
       return !D.promptQueue();
     },
-    // Use app-published state: "last assistant message" can be the wrong one.
+    // "Last assistant message" can be the wrong one.
     streamingMessages() {
       return qa("[data-role]").filter(
         (m) => m.querySelector('[data-status="running"], [aria-busy="true"]') !== null,
@@ -121,7 +121,7 @@
     },
     appSaysAtBottom() {
       const jump = D.jumpToBottomButton();
-      // null, not false: a build without the control has told us nothing.
+      // null, not false: a build without the control tells us nothing.
       return jump ? jump.classList.contains("invisible") : null;
     },
     distanceFromBottom() {
@@ -179,7 +179,7 @@
       let el = D.actionButton(name);
       while (!el && performance.now() - started < budget) {
         await nextPaint();
-        // The bar unmounts on every re-render, so hover again.
+        // The bar unmounts on every re-render: hover again.
         D.hoverLastAssistantMessage();
         el = D.actionButton(name);
       }
@@ -334,7 +334,7 @@
 
   window.__sb.dom = D;
 
-  // Counters persist in sessionStorage because thread_reopen may navigate.
+  // Counters live in sessionStorage as thread_reopen may navigate.
   const FOLLOW_KEY = "__sb_follow_v1";
   const restore = () => {
     try {
@@ -361,7 +361,7 @@
     try {
       window.sessionStorage.setItem(FOLLOW_KEY, JSON.stringify(F));
     } catch (e) {
-      // A full sessionStorage degrades to "not measured" instead of failing the page.
+      // Full sessionStorage must not fail the page.
     }
   });
   const FOLLOW_TICK_MS = 250;
@@ -374,7 +374,7 @@
   let detachedAtRun = 0;
   setInterval(() => {
     F.samples += 1;
-    // Read before the suspended early-return, or a run inside a gesture is never counted.
+    // Before the suspended return, so a run inside a gesture is counted.
     const running = D.isRunning();
     if (!running) wasRunning = false;
     else if (!wasRunning) { wasRunning = true; runSeq += 1; }
@@ -441,7 +441,7 @@
         detached_samples: F.detached_samples,
         yanked_back_samples: F.yanked_back_samples,
         yanked_after_scroll: F.yanked_back_samples > 0,
-        // null, not 1.0, when there are no mid-run samples, so it cannot read as a pass.
+        // null, not 1.0, without mid-run samples: not a pass.
         pinned_fraction: measured > 0 ? F.running_pinned / measured : null,
         pinned_fraction_reason:
           measured > 0 ? null : "no sample was taken while a reply was streaming",
