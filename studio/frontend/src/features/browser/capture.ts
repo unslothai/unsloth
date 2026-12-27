@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { inPicture } from "@/lib/page-picture";
 import { callNative } from "./native-support";
 import { cropTargets } from "./screenshot-support";
 import { hasNativeView, whenNativeViewShown } from "./native-view";
@@ -91,18 +92,15 @@ async function nativeScreenshot(tab: BrowserTab, element: HTMLElement): Promise<
   return withChromeHidden(async () => {
     const rect = element.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return null;
-    return png(
-      await callNative<ArrayBuffer>("browser_capture", {
-        bounds: {
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
-          // innerWidth is rounded down, which can push the crop past the window.
-          viewportWidth: window.visualViewport?.width ?? window.innerWidth,
-        },
-      }),
-    );
+    const bounds = {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+      // innerWidth is rounded down, which can push the crop past the window.
+      viewportWidth: window.visualViewport?.width ?? window.innerWidth,
+    };
+    return png(await inPicture(() => callNative<ArrayBuffer>("browser_capture", { bounds })));
   });
 }
 

@@ -3,6 +3,8 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { pageInPicture } from "../lib/page-picture.ts";
+
 export const NOTIFICATION_FREQUENCIES = [
   "always",
   "daily",
@@ -167,7 +169,6 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   return due;
 }
 
-/** A screenshot draws the page of a hidden window for about 0.2 s, which nobody sees. */
 const GLIMPSE_MS = 500;
 
 const pageVisible = () =>
@@ -181,9 +182,11 @@ export function useDocumentVisible(): boolean {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const changed = () => {
       clearTimeout(timer);
-      if (pageVisible()) timer = setTimeout(() => setVisible(true), GLIMPSE_MS);
+      if (pageVisible()) timer = setTimeout(settled, GLIMPSE_MS);
       else setVisible(false);
     };
+    // A picture of a hidden window makes the page visible to nobody.
+    const settled = () => (pageInPicture() ? changed() : setVisible(true));
     changed();
     document.addEventListener("visibilitychange", changed);
     return () => {

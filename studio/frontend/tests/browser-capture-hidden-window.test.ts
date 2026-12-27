@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 const stub = `
   export const isTauri = true, apiUrl = String, cropTargets = () => null, hasNativeView = () => false;
+  export const inPicture = (take) => take();
   export const whenNativeViewShown = async () => true, requestFrameSnapshot = async () => null;
   export const currentEntry = () => ({ kind: "file" });
   export const callNative = async (command) => { globalThis.captured.push(command); return new ArrayBuffer(1); };
