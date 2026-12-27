@@ -468,6 +468,27 @@ def test_the_first_message_goes_on_only_with_room_for_the_look_up(chat, reserve)
     assert _look_ups(chat.payloads[-1]["messages"])
 
 
+@pytest.mark.parametrize("calls", [56, 60])
+def test_names_of_files_and_rules_in_the_prompt_leave_the_look_up_its_room(
+    chat, monkeypatch, calls
+):
+    monkeypatch.setitem(globals(), "WINDOW", 2 * WINDOW)
+    chat = chat(reserve = 2048)
+    chat.say("See this.\n<attachment name=plan.txt>\nbody\n</attachment>")
+    chat.say("Never restart the service. " + "The hall was painted in spring. " * 520)
+    _, report = chat.say("Read all files.", calls = calls)
+    before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+    assert "plan.txt" in before[0]["content"] and report["boundary_notes"]
+    goes_on = WINDOW * 3 // 4 - _tokens(before) > 2100
+    assert goes_on == (calls == 56)
+    _, after = chat.say("What did step 2-3 print?")
+    assert after["checkpoint_started"] != goes_on
+    assert after["boundary_notes"] == report["boundary_notes"]
+    sent = chat.payloads[first]["messages"]
+    assert (sent[: len(before)] == before) == goes_on
+    assert "step 2-3 line" in sent[-1]["content"] and _tokens(sent) <= WINDOW * 3 // 4
+
+
 @pytest.mark.parametrize("calls", [CALLS, CALLS - 4])
 def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls):
     chat = chat()
