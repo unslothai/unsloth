@@ -3,15 +3,16 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import io
 import itertools
 import math
+import struct
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PIL import Image
 
 torch = pytest.importorskip("torch")
 Image = pytest.importorskip("PIL.Image")
@@ -160,13 +161,6 @@ def test_the_memory_check_prices_a_photo_read_above_one_megapixel(size, area):
     assert price(0) == int(area * weight) and price(2) == int((area + (2 << 20)) * weight)
 
 
-def test_the_native_engine_reads_a_single_photo_as_large_as_the_output():
-    state = SimpleNamespace(family = KLEIN)
-    assert bk._request_ref_image_args(state, 1, 2016, 1520) == "vae_input_max_pixels=3064320"
-    for pictures, *size in ((1, 1024, 1024), (0, 2016, 1520), (2, 2016, 1520)):
-        assert bk._request_ref_image_args(state, pictures, *size) is None
-
-
 def _native(
     pictures,
     size,
@@ -178,18 +172,36 @@ def _native(
     _w, _h, blobs = bk._native_condition_images(
         KLEIN, urls[0], urls[1:], None, *size, full_fidelity = False, pad_to_output = False
     )
-    return [Image.open(io.BytesIO(b)).size for b in blobs]
+    args = bk._request_ref_image_args(SimpleNamespace(family = KLEIN), blobs, *size)
+    return [Image.open(io.BytesIO(b)).size for b in blobs], args
 
 
-def test_the_native_engine_gets_the_photo_at_the_size_of_the_output(monkeypatch):
+def test_the_native_engine_gets_a_photo_of_the_output_shape_at_its_size(monkeypatch):
     photo, other = Image.new("RGB", (4032, 3024)), Image.new("RGB", (800, 600))
-    for size in ((592, 448), (1184, 880), (2016, 1520)):
-        assert _native([photo], size, monkeypatch) == [size]
-        assert _native([photo], size, monkeypatch, disabled = True) == [(4032, 3024)]
-    assert _native([photo], (1024, 1024), monkeypatch) == [(4032, 3024)]
-    assert _native([photo, other], (1184, 880), monkeypatch) == [(1184, 880), (800, 600)]
+    for size, args in (
+        ((592, 448), None),
+        ((1184, 880), None),
+        ((2016, 1520), "vae_input_max_pixels=3064320"),
+    ):
+        assert _native([photo], size, monkeypatch) == ([size], args)
+        assert _native([photo], size, monkeypatch, disabled = True) == ([(4032, 3024)], None)
+    ready = Image.new("RGB", (2016, 1520))
+    assert _native([ready], ready.size, monkeypatch, disabled = True) == ([ready.size], None)
+    for size in ((1024, 1024), (2048, 2048), (1520, 2016)):
+        assert _native([photo], size, monkeypatch) == ([(4032, 3024)], None)
+    assert _native([photo, other], (1184, 880), monkeypatch) == ([(1184, 880), (800, 600)], None)
     # above 1 MP the engine reads each of several photos at 1 MP itself
-    assert _native([photo, other], (2016, 1520), monkeypatch) == [(4032, 3024), (800, 600)]
+    assert _native([photo, other], (2016, 1520), monkeypatch) == ([(4032, 3024), (800, 600)], None)
+
+
+def test_other_families_and_text_pictures_never_ask_for_a_larger_photo():
+    png = [base64.b64decode(_png((2016, 1520)).partition(",")[2])]
+    for name in ("flux.2-klein", "flux.1-kontext", "qwen-image-edit"):
+        args = bk._request_ref_image_args(
+            SimpleNamespace(family = SimpleNamespace(name = name)), png, 2016, 1520
+        )
+        assert "vae_input_max_pixels" not in (args or "")
+    assert bk._request_ref_image_args(SimpleNamespace(family = KLEIN), [], 2016, 1520) is None
 
 
 def _engine_size(photo, output, args):
@@ -209,7 +221,8 @@ def test_in_the_native_engine_the_photo_covers_the_output_at_every_shape(resolut
         photo = (a * 3000 // max(a, b), b * 3000 // max(a, b))
         size = match_source_size(KLEIN, photo, resolution)
         assert f3.reference_matches(photo, *size)
-        args = bk._request_ref_image_args(state, 1, *size)
+        header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", *size)
+        args = bk._request_ref_image_args(state, [header], *size)
         assert _engine_size(size, size, args) == size
         apart += _engine_size(photo, size, None) != size
     assert apart, "without the fit some shapes are 16 px or more apart"

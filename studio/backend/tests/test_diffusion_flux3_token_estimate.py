@@ -303,6 +303,31 @@ def test_priced_step_covers_the_peaks_of_a_streamed_transformer(
     assert priced >= peak
 
 
+@pytest.mark.parametrize(
+    "size,output,extra,match",
+    [
+        ((4032, 3024), (1184, 880), 3, "1"),
+        ((3024, 4032), (2016, 1520), 0, "1"),
+        ((4032, 3024), (2016, 1520), 0, "0"),
+    ],
+)
+def test_an_edit_read_at_one_megapixel_keeps_its_price_while_blocks_stream(
+    ada, monkeypatch, size, output, extra, match
+):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_REFERENCE_MATCH", match)
+    state = _state("int8")
+    state.pipe = _streaming_pipe(monkeypatch, True)
+    args = (_FAM["flux.3-klein"], state, _Target(), True, extra, *output, 1)
+    before = dm.flux3_conditioned_denoise_mib(
+        width = output[0],
+        height = output[1],
+        references = 1 + extra,
+        dense = False,
+        capability = (8, 9),
+    )
+    assert diff._flux3_guard_denoise_mib(*args, source_size = size) == before
+
+
 def test_call_site_unmeasured_tiers_keep_the_flat_estimate(ada):
     fam = _FAM["flux.3-klein"]
     args = (_Target(), True, 3, 2048, 2048, 1)

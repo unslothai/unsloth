@@ -13,6 +13,7 @@ import functools
 import os
 import re
 import shutil
+import struct
 import sys
 import threading
 import time
@@ -4205,17 +4206,24 @@ def _vae_tile(
 
 def _request_ref_image_args(
     state: Any,
-    has_refs: int,
+    ref_pngs: Optional[list[bytes]],
     width: int = 0,
     height: int = 0,
 ) -> Optional[str]:
-    area = int(width) * int(height)
-    name = getattr(getattr(state, "family", None), "name", None)
-    if has_refs == 1 and area > 1024 * 1024 and name in ("flux.3-klein", "flux.3-klein-base"):
+    from core.inference.diffusion_flux3 import is_flux3_family, reference_matches
+
+    pngs, size = ref_pngs or [], (int(width), int(height))
+    if (
+        len(pngs) == 1
+        and size[0] * size[1] > 1024 * 1024
+        and is_flux3_family(state.family)
+        and struct.unpack(">II", pngs[0][16:24]) == size
+        and reference_matches(size, *size)
+    ):
         # sd.cpp reads a photo at 1 MP at most, off the grid of a larger output.
-        return f"vae_input_max_pixels={area}"
+        return f"vae_input_max_pixels={size[0] * size[1]}"
     return sd_cpp_args_mod.ref_image_args_for_family(
-        getattr(getattr(state, "family", None), "name", None), has_refs
+        getattr(getattr(state, "family", None), "name", None), bool(pngs)
     )
 
 
@@ -6536,9 +6544,7 @@ class SdCppDiffusionBackend:
                     qwen_image_layers = layers,
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
-                    ref_image_args = _request_ref_image_args(
-                        state, len(ref_pngs or []), width, height
-                    ),
+                    ref_image_args = _request_ref_image_args(state, ref_pngs, width, height),
                     vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
@@ -6985,7 +6991,7 @@ class SdCppDiffusionBackend:
         extra_sample_args = _request_extra_sample_args(state)
         if extra_sample_args:
             extra_args += ["--extra-sample-args", extra_sample_args]
-        ref_image_args = _request_ref_image_args(state, len(ref_pngs or []), width, height)
+        ref_image_args = _request_ref_image_args(state, ref_pngs, width, height)
         if ref_image_args:
             extra_args += ["--ref-image-args", ref_image_args]
 

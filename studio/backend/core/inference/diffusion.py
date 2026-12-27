@@ -4288,6 +4288,7 @@ def _flux3_guard_denoise_mib(
         rocm = is_rocm_torch(torch)
     except Exception:  # noqa: BLE001 - unknown device keeps the flat estimate
         return None
+    photo_pixels = _flux3_photo_area(source_size and (source_size, width, height))
     denoise = flux3_conditioned_denoise_mib(
         width = width,
         height = height,
@@ -4297,10 +4298,12 @@ def _flux3_guard_denoise_mib(
         capability = capability,
         rocm = rocm,
         text_tokens = flux3_prompt_tokens(prompt_bytes),
-        photo_pixels = _flux3_photo_area(source_size and (source_size, width, height)),
+        photo_pixels = photo_pixels,
     )
+    if not denoise or photo_pixels <= FLUX3_REFERENCE_AREA:
+        return denoise
     # The rate was measured with the transformer resident: streamed blocks come on top.
-    return denoise and denoise + _denoiser_stream_window_mib(getattr(state, "pipe", None))
+    return denoise + _denoiser_stream_window_mib(getattr(state, "pipe", None))
 
 
 def _calibrated_activation(
