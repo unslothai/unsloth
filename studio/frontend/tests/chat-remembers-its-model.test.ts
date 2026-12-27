@@ -106,7 +106,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   );
   assert.match(
     picker,
-    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
+    /const shownThreadId =\s*splitFocused \? splitThreadId :\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
   );
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);

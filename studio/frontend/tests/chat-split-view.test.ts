@@ -135,6 +135,38 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   assert.match(provider, /backgrounded=\{passive\}/);
 });
 
+test("the focused provider owns the browser context and the only open picker", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /!splitFocused && <WorkspaceBridges \/>/);
+  assert.match(page, /function SplitBrowserHost\(\)[^]*?return active \? <><ChatFilesBridge \/><WorkspaceBridges \/>/);
+  assert.match(page, /composerPickerSource = splitFocused \? passivePicker : focusedPicker/);
+  assert.match(page, /value=\{splitFocused \? focusedPicker : passivePicker\}/);
+});
+
+test("bulk history updates close an archived pane but stale reads cannot replace a newer row", async () => {
+  const store = runtime("A");
+  const split = chat("B");
+  changeSplit(store, split);
+  const pane = readSrc("features/chat/split-chat-pane.tsx");
+  const body = pane.slice(pane.indexOf("let revision ="), pane.indexOf("const unwatch ="));
+  let reads = 0;
+  const update = new Function(
+    "split", "useChatSplitStore", "useChatRuntimeStore", "changeSplit", "getStoredChatThreadReadResult",
+    `const {threadId, title} = split; const subscribeChatHistoryUpdated = fn => fn; ${body} return stop;`,
+  )(split, useChatSplitStore, { getState: () => store }, changeSplit, async () => {
+    reads++;
+    return { thread: { id: "B", archived: true } };
+  });
+  await update({ coalesce: true });
+  assert.equal(reads, 0);
+  const stale = update({});
+  await update({ thread: { id: "B", title: "Renamed" } });
+  await stale;
+  assert.equal(useChatSplitStore.getState().split?.title, "Renamed");
+  await update({});
+  assert.equal(useChatSplitStore.getState().split, null);
+});
+
 test("opening the second pane never replaces the base wrapper", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /data-chat-split-root=""[\s\S]{0,200}: "contents"/);

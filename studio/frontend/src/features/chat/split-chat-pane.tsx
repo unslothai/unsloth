@@ -25,6 +25,7 @@ import {
   useChatSplitStore,
 } from "./stores/chat-split-store";
 import { trackThreadScroll } from "./thread-scroll-flag";
+import { getStoredChatThreadReadResult } from "./utils/chat-history-storage";
 import { onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
 
 function SplitPaneStatusChip({
@@ -96,9 +97,16 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
   const t = useT();
   const { title, threadId } = split;
   useEffect(() => {
-    const stop = subscribeChatHistoryUpdated(({ thread }) => {
-      if (thread?.id !== threadId) return;
-      if (thread.archived) {
+    let revision = 0;
+    const stop = subscribeChatHistoryUpdated(async ({ thread, coalesce, savedMessageThreadId }) => {
+      if (thread ? thread.id !== threadId : coalesce || savedMessageThreadId) return;
+      const current = ++revision;
+      if (!thread) {
+        const result = await getStoredChatThreadReadResult(threadId, { bounded: true }).catch(() => null);
+        if (!result || result.unread || revision !== current) return;
+        thread = result.thread;
+      }
+      if (!thread || thread.archived) {
         changeSplit(useChatRuntimeStore.getState(), null);
       } else if (
         thread.title !== title ||
@@ -118,6 +126,7 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
         changeSplit(useChatRuntimeStore.getState(), null);
     });
     return () => {
+      revision++;
       stop();
       unwatch();
     };

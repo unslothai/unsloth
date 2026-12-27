@@ -474,7 +474,7 @@ function SplitBrowserHost() {
   const active = useChatActive();
   useBrowserChatHost(active);
   useStagedFixPrompt(useChatArtifactsStore((s) => s.pendingFixPrompt), active);
-  return null;
+  return active ? <><ChatFilesBridge /><WorkspaceBridges /></> : null;
 }
 
 function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): void {
@@ -4890,6 +4890,7 @@ export function ChatPage({
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
       const shownThreadId =
+        splitFocused ? splitThreadId :
         view.mode === "single"
           ? (view.threadId ??
             newChatShownId ??
@@ -4913,6 +4914,8 @@ export function ChatPage({
     },
     [
       activeThreadId,
+      splitFocused,
+      splitThreadId,
       handleCheckpointChange,
       newChatShownId,
       newChatThreadId,
@@ -5271,7 +5274,7 @@ export function ChatPage({
     return [...fromLoras, ...localModels];
   }, [lorasFromStore, localModels]);
 
-  const composerPickerSource = useMemo<ComposerModelPickerSource>(
+  const focusedPicker = useMemo<ComposerModelPickerSource>(
     () => ({
       models,
       loraModels,
@@ -5324,6 +5327,12 @@ export function ChatPage({
       residentCheckpoint,
     ],
   );
+
+  const passivePicker = useMemo(
+    () => ({ ...focusedPicker, open: false, configRequest: null }),
+    [focusedPicker],
+  );
+  const composerPickerSource = splitFocused ? passivePicker : focusedPicker;
 
   const selectableModelIds = useMemo(
     () =>
@@ -6057,8 +6066,8 @@ export function ChatPage({
                         />,
                         contextMeterHost,
                       )}
-                      <ChatFilesBridge />
-                      <WorkspaceBridges />
+                      {!splitFocused && <ChatFilesBridge />}
+                      {!splitFocused && <WorkspaceBridges />}
                       {baseView.mode === "project" ? (
                         <ProjectLanding
                           key={baseView.projectId}
@@ -6101,9 +6110,11 @@ export function ChatPage({
             onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}
           >
             <ChatActiveContext.Provider value={splitFocused}>
-              <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus}>
-                <SplitBrowserHost />
-              </SplitChatPane>
+              <ComposerModelPickerContext.Provider value={splitFocused ? focusedPicker : passivePicker}>
+                <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus}>
+                  <SplitBrowserHost />
+                </SplitChatPane>
+              </ComposerModelPickerContext.Provider>
               {splitResearchRun && (
                 <ResearchActivitySheet
                   runId={splitResearchRun}
@@ -6135,7 +6146,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} projectId={view.projectId} onPickerOpen={refreshDeferredModelInventories} />
+        <SideChatHost active={active} projectId={splitFocused ? chatSplit?.projectId : view.projectId} onPickerOpen={refreshDeferredModelInventories} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
           <BrowserOverlay allowFullView={!projectOverview} />
