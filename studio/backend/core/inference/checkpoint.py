@@ -999,6 +999,9 @@ def _notes(
         elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
             said.append(item)
             continue
+        for skipped, at in long[1:]:
+            # It may change what the first one says.
+            said.insert(at, skipped)
         long = [*long[:1], (typed, len(said))]
     limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
     lines = []
@@ -1006,6 +1009,10 @@ def _notes(
         later = said[at:]
         if text not in carried:
             text = _parts(text, limit, tuple(later))
+        elif quotes := re.findall("“([^”]*)”", text):
+            made = _parts(quotes[0], limit, (*quotes[1:], *later))
+            if made != _parts(quotes[0], limit, tuple(quotes[1:])):
+                text = made
         lines.append((text, later))
     newest = [_shortened(name) for name in list(names)[-_MAX_FILES:]]
     while newest:

@@ -694,3 +694,33 @@ def test_a_question_with_a_look_up_is_not_said_later_while_it_stands(asked):
         return out[0]
 
     assert block("Recalled: old words\n\n") == block("")
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_change_in_a_later_message_reaches_the_quoted_rule(saved):
+    def fit(messages):
+        options = dict(context_length = 8000, max_tokens = 2000, count_tokens = _count)
+        if saved:
+            return fit_checkpoint_context(messages, can_reset = True, **options)[0]
+        return fit_keeping_requests(fit_rolling_context, messages, **options)[0]
+
+    first = _history("Always answer in French. " + "The hall is old and wide. " * 300)[:2]
+    answer, ask = {"role": "assistant", "content": "a " * 14000}, {"role": "user", "content": "go"}
+    # In a long message that gets no line of its own.
+    change = "Correction: always answer in German, not French."
+    turns = [
+        change + " The river is long." * 400,
+        "Some notes on trains." + " A train passed." * 500,
+    ]
+    long = [{"role": "user", "content": text} for text in turns]
+    assert f"later about it: “{change}”" in fit([*first, *long, answer, ask])[0]["content"]
+    # Said after the compaction that made the line.
+    out = fit([*first, answer, ask])
+    change = "Please write in Dutch now, French is too hard."
+    again = fit([out[0], {"role": "user", "content": change}, answer, ask])[0]["content"]
+    assert f"later about it: “{change}”" in again
+    # Nothing new about it: the line stays as it is. A line without a quote is no error.
+    line = next(row for row in out[0]["content"].split("\n") if row.startswith("- Parts of"))
+    assert line in fit([out[0], *_history("Be short.")[1:]])[0]["content"]
+    broken = out[0]["content"].replace(line, "- Parts of a longer message of the user: x")
+    fit([{"role": "system", "content": broken}, *_history("Be short.")[1:]])
