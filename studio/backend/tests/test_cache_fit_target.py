@@ -59,6 +59,18 @@ def test_other_launches_stay(cmd, env, arch):
 LEND = {"LLAMA_KV_LEND": "20480"}
 
 
+def test_a_lend_of_0_keeps_the_target_of_a_launch_that_does_not_lend():
+    small = ("--spec-draft-n-ubatch", str(L._QWEN4_SMALL_CACHE_DRAFT_UBATCH))
+    for quant in L._QWEN4_LONG_CTX_QUANTS:
+        cmd = [*_cmd(), *small, "-m", f"{quant}.gguf"]
+        none, zero, lent = (
+            L._cache_fit_target_argv(cmd, env, "qwen4exp")
+            for env in ({}, {"LLAMA_KV_LEND": "0"}, LEND)
+        )
+        assert zero == none, quant
+        assert (lent == none) == (quant != L._QWEN4_LONG_CTX_QUANTS[1]), quant
+
+
 def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(L, "_is_wsl", lambda: False)

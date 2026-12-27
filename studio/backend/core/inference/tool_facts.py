@@ -15,10 +15,22 @@ REPEATABLE = STEPWISE | MEDIA_CHAT_TOOLS | {"background_task"}
 _BUILT_IN_READS = frozenset({"view_image"})
 # MCP tools are excluded: readOnlyHint is the server's claim.
 _BUILT_IN_SAFE_RERUNS = frozenset({"web_search", "read_skill"})
+_STUDIO_MEDIA = frozenset({"generate_image", "generate_audio", "generate_video"})
 # In these tools an identical call is new work.
-_STUDIO_REPEATS = frozenset({"get_job", "generate_image", "generate_audio", "generate_video"})
+_STUDIO_REPEATS = _STUDIO_MEDIA | {"get_job"}
 _mcp_polls: set[str] = set()
+_mcp_media: set[str] = set()
 _mcp_reads: set[str] = set()
+
+MEDIA_ERROR_NUDGE = (
+    "\n\nIf the message says how to put it right, do that and call this tool once more. "
+    "Otherwise tell the user in plain words why it did not work. Do not try to make the "
+    "picture, clip or sound with code, files or commands instead."
+)
+MEDIA_GIVES_UP_NOTE = (
+    "\n\nIt failed twice in the same way, so there are no more tool calls in this reply. "
+    "Tell the user now, in plain words, that it did not work and why."
+)
 
 
 ASK_USER_TOOL_NAME = "ask_user"
@@ -44,6 +56,10 @@ def note_mcp_tool(
         _mcp_polls.add(name)
     else:
         _mcp_polls.discard(name)
+    if studio and tool.get("name") in _STUDIO_MEDIA:
+        _mcp_media.add(name)
+    else:
+        _mcp_media.discard(name)
     annotations = tool.get("annotations")
     if isinstance(annotations, Mapping) and annotations.get("readOnlyHint") is True:
         _mcp_reads.add(name)
@@ -53,6 +69,10 @@ def note_mcp_tool(
 
 def repeatable(name: Any) -> bool:
     return name in REPEATABLE or name in _mcp_polls
+
+
+def makes_media(name: Any) -> bool:
+    return name in MEDIA_CHAT_TOOLS or name in _mcp_media
 
 
 def reads_only(name: Any) -> bool:
