@@ -834,7 +834,7 @@ class UnslothGGUFLinear(nn.Linear):
         if x.shape[-1] != self.in_features:
             return None
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
-        if _gguf_int8_wanted(self) and (self.training or offloaded):  # as in forward
+        if _gguf_int8_wanted(self) and (self.training or offloaded):
             state = self.mxfp4_quant_state()
             if isinstance(state, GgufInt8PackedState) and state._int8(x):
                 wq, ws = state._codes()
@@ -844,7 +844,7 @@ class UnslothGGUFLinear(nn.Linear):
             and x.is_cuda
             and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
         ):
-            return None  # not timed on Radeon; older zoo kernels unpack the whole weight for a per-row delta
+            return None
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -858,7 +858,6 @@ class UnslothGGUFLinear(nn.Linear):
             return lambda delta: self._packed_forward(x, delta)
 
         def add(delta):
-            # In place: F.linear would copy delta first, 3 to 5% of this layer's time.
             weight = _cached_weight(
                 self.weight_packed, self.ggml_type, self.shape, x.dtype, inverse, _rows(x)
             )

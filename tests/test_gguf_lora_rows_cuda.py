@@ -392,7 +392,7 @@ def test_a_lora_on_reordered_inputs_takes_one_launch(monkeypatch, ggml_type):
     )
     before = D.GGUF_GENERIC_DECODE_STATS["lora"]
     with torch.no_grad(), _recorded_step():
-        for _ in range(2):  # the second round with a trained adapter
+        for _ in range(2):
             want = (
                 x[:, 0].double().cpu()
                 @ (W + 2 * (B.to(dtype).double() @ A.to(dtype).double()).cpu()).T

@@ -152,7 +152,6 @@ def _lora_rows(index, ggml_type, N, columns, rank):
 
 
 def _lora_first(base, x, A, B, scale):
-    """What the kernel does not take (int8 codes, many rows): the base adds itself onto the LoRA, rounded once."""
     if x.dtype is not torch.bfloat16 or not (K.LORA_FUSED_PASSES and K._DECODE_LORA_FIRST):
         return None
     rows = x.reshape(-1, x.shape[-1])
@@ -205,7 +204,7 @@ def _with_lora(layer, x):
     scale = layer.scaling[adapter]
     if type(scale) not in (int, float) or scale == 0:
         return None
-    # From prepare(): asking for layer sizes here would split a compiled block, and plain steps would run its first part too.
+    # Sizes come from prepare(): computing them here would split a compiled block.
     ranges = layer.__dict__.get(_ROWS, {}).get(adapter, ())
     if (
         "_unsloth_gguf_packed_home" in base.__dict__
