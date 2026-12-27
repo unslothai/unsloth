@@ -34,6 +34,7 @@ def _parse_smi_value(raw: str):
 
 
 def _is_npu(name: str) -> bool:
+    """RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU."""
     return name.casefold() == "nvidia npu"
 
 
@@ -120,7 +121,11 @@ def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
         if result.returncode == 0 and result.stdout.strip():
             lines = result.stdout.strip().splitlines()
             if gpu_rows_only:
-                return sum(1 for line in lines if line.startswith("GPU "))
+                rows = [line for line in lines if line.startswith("GPU ")]
+                # Callers use 0..count-1 as ids, so only an NPU after the cards can be left out.
+                while rows and _is_npu(rows[-1].partition(": ")[2].partition(" (UUID")[0].strip()):
+                    rows.pop()
+                return len(rows)
             return len(lines)
         logger.warning(
             "nvidia-smi -L returned code %d; caller should fall back to torch",
@@ -287,7 +292,6 @@ def get_visible_gpu_utilization(
     query_fields += (
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
-    name = ",name"
     try:
         # Max link gen: the current gen downshifts at idle.
         extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"

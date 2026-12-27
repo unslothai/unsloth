@@ -3515,9 +3515,10 @@ def _unmeasured_card_free_mib(
 
 
 def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
-    from utils.hardware.nvidia import query_rows
+    from utils.hardware.nvidia import _is_npu, query_rows
 
-    rows = query_rows("memory.total,memory.used,mig.mode.current", timeout = 10)
+    rows = query_rows("memory.total,memory.used,mig.mode.current,name", timeout = 10)
+    rows = [row for row in rows or () if not _is_npu(row[-1])]
     if not rows or len(rows) != 1 or rows[0][2].lower() == "enabled":
         return None, None
     total, used = int(float(rows[0][0])), int(float(rows[0][1]))
