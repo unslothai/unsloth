@@ -56,20 +56,25 @@ def before_load():
 
 
 def warn_if_too_large(trainer):
-    """Called before each training step: one message, after the second step, when training needs more than the card."""
+    """Called before each training step: one message, from the second step on, when training needs more than the card."""
     if not _OTHERS:
         return
     peaks = trainer.__dict__.setdefault(_PEAKS, [])
     card = torch.cuda.current_device()
-    if len(peaks) > 2 or card not in _OTHERS:
+    if len(peaks) > 7 or card not in _OTHERS:
         return
-    peaks.append(torch.cuda.max_memory_allocated(card))
+    # PyTorch's cache counts half: a step reuses part of it, and with a little of it outside no step got slower.
+    peaks.append(
+        (torch.cuda.max_memory_allocated(card) + torch.cuda.max_memory_reserved(card)) // 2
+    )
+    need = peaks[-1]
     room = torch.cuda.get_device_properties(card).total_memory - _OTHERS[card]
     # A peak that no step raised is the one of loading the model.
-    if len(peaks) < 3 or peaks[2] <= max(room, peaks[0]):
+    if len(peaks) < 3 or need <= max(room, peaks[0]):
         return
+    peaks.extend([0] * 8)
     logger.warning(
-        f"Unsloth: training needs {peaks[2] / 2**30:.1f} GiB of GPU memory, but only {room / 2**30:.1f} GiB of this "
+        f"Unsloth: training needs {need / 2**30:.1f} GiB of GPU memory, but only {room / 2**30:.1f} GiB of this "
         "card are free for it. Windows moves the rest to system RAM, so each step can take many times longer. Lower "
         'max_seq_length or the batch size, or load the model with offload_layers = "auto".'
     )
