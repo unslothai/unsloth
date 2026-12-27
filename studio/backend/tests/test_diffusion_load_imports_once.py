@@ -21,6 +21,7 @@ from core.inference.diffusion_families import detect_family
 
 d._assert_base_repo_accessible = lambda *a, **k: None
 folder, out = sys.argv[1], {}
+before = set(sys.modules)  # Studio puts a stand-in for torchao there on Windows with an AMD card
 fam = detect_family("Tongyi-MAI/Z-Image-Turbo")
 picks = {"pipeline": None, "gguf": "z.gguf", "own": "own.safetensors", "fp8": "small-fp8.safetensors"}
 for label, name in picks.items():
@@ -29,7 +30,7 @@ d.DiffusionBackend().preflight_base_access(
     "Tongyi-MAI/Z-Image-Turbo", fam, gguf_filename = None, model_kind = "pipeline",
     base_repo = None, hf_token = None, allow_network = False,
 )
-out["imported"] = [m for m in ("diffusers", "torchao") if m in sys.modules]
+out["imported"] = [m for m in ("diffusers", "torchao") if m in sys.modules and m not in before]
 print("OUT" + json.dumps(out))
 """
 
