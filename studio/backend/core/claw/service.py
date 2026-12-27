@@ -15,6 +15,7 @@ from loggers import get_logger
 from core.claw import config as claw_config
 from core.claw import fit, jobs, prompt, research, store, workspace
 from core.claw.approvals import (
+    RULE_FILES,
     ApprovalBroker,
     TurnInfo,
     claw_confirmation_rule,
@@ -721,6 +722,8 @@ class ClawService:
             files = files,
         )
         context.saw(text)
+        shown = [*(files or {}).items(), *workspace.shown_files().items()]
+        context.notes = tuple({note: None for name, note in shown if name not in RULE_FILES})
         return text
 
     def enabled_tools(self, kind: str, vision: bool, context: Optional[ClawContext]) -> list[str]:

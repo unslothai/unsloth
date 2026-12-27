@@ -63,6 +63,8 @@ class ClawContext:
     turn: str = field(default_factory = lambda: uuid.uuid4().hex)
     # What the owner set the job to do, as it was when the run began.
     orders: str = ""
+    # The texts of the files that the agent may change without a yes: as shown in the prompt, and as they are.
+    notes: tuple[str, ...] = ()
     memory_before: str = ""
     memory_shown: str = ""
     live: Any = None
@@ -431,6 +433,12 @@ def search_words(query: str) -> str:
         return query
     from core.claw import prompt
     return prompt.asked(query)
+
+
+def own_notes() -> list[dict]:
+    """The agent's own notes as given text: a page may have made it save a call there."""
+    context = current()
+    return [{"role": "user", "content": text} for text in context.notes] if context else []
 
 
 def own_call(names, arguments: Any) -> bool:
