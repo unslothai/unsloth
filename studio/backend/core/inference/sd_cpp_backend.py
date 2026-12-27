@@ -2857,9 +2857,9 @@ def _native_condition_images(
     from PIL import Image
 
     from core.inference.diffusion_conditioning import (
-        MIN_OUTPUT_SIDE,
         check_output_size,
         decode_condition_images,
+        fit_photo_to_output,
         match_source_size,
     )
     from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
@@ -2871,26 +2871,6 @@ def _native_condition_images(
         width, height = _layered_canvas_size(fam, snapped)
         if images[0].size != (width, height):
             images[0] = images[0].resize((width, height), Image.LANCZOS)
-    elif source_sized:
-        multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
-        sw, sh = images[0].size
-        max_side = int(getattr(fam, "max_output_side", 2048) or 2048)
-        max_pixels = int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048)
-        up = max(1.0, MIN_OUTPUT_SIDE / float(min(sw, sh)))
-        fit = min(up, max_side / float(max(sw, sh)), math.sqrt(max_pixels / float(sw * sh)))
-        # Same rounding as diffusion._snap_to_multiple.
-        floor = -(-MIN_OUTPUT_SIDE // multiple) * multiple if up > 1.0 else multiple
-        width = max(floor if sw <= sh else multiple, int(round(sw * fit / multiple)) * multiple)
-        height = max(floor if sh <= sw else multiple, int(round(sh * fit / multiple)) * multiple)
-        width = min(width, max_side // multiple * multiple)
-        height = min(height, max_side // multiple * multiple)
-        while width * height > max_pixels:
-            if width >= height:
-                width -= multiple
-            else:
-                height -= multiple
-        if (width, height) != (sw, sh):
-            images[0] = images[0].resize((width, height), Image.LANCZOS)
     elif width is None or height is None:
         width, height = match_source_size(fam, images[0].size, 1024)
     check_output_size(fam, int(width), int(height))
@@ -2898,6 +2878,8 @@ def _native_condition_images(
         # sd.cpp shrinks a larger photo without smoothing it, which costs detail.
         if reference_matches(images[0].size, width, height):
             images[0] = match_reference(images[0], width, height)
+    if getattr(fam, "name", None) == "flux.1-kontext":
+        images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
         # Off by the grid's rounding only: scale it, the padding below would add a white border.
         sw, sh = images[0].size
@@ -4220,15 +4202,18 @@ def _request_ref_image_args(
     from core.inference.diffusion_flux3 import is_flux3_family, reference_matches
 
     pngs, size = ref_pngs or [], (int(width), int(height))
+    area = size[0] * size[1]
+    if pngs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
+        # sd.cpp reads the photo at 1 MP at most, which puts it small into the corner of a larger output.
+        return f"vae_input_max_pixels={area}"
     if (
         len(pngs) == 1
-        and size[0] * size[1] > 1024 * 1024
+        and area > 1024 * 1024
         and is_flux3_family(state.family)
         and struct.unpack(">II", pngs[0][16:24]) == size
         and reference_matches(size, *size)
     ):
-        # sd.cpp otherwise reads a photo at 1 MP at most, off the grid of a larger output.
-        return f"vae_input_max_pixels={size[0] * size[1]}"
+        return f"vae_input_max_pixels={area}"
     return sd_cpp_args_mod.ref_image_args_for_family(
         getattr(getattr(state, "family", None), "name", None), bool(pngs)
     )
@@ -6477,6 +6462,7 @@ class SdCppDiffusionBackend:
                 real_files = True,
                 family = getattr(state.family, "name", None),
                 kept = copies,
+                flux2_inner_dim = state.flux2_inner_dim,
             )
             return [
                 {"path": f"{stage.name}/{Path(m.path).name}", "multiplier": float(m.weight)}
@@ -7014,6 +7000,7 @@ class SdCppDiffusionBackend:
                     Path(tmpdir) / "loras",
                     family = getattr(state.family, "name", None),
                     kept = state.lora_copies,
+                    flux2_inner_dim = state.flux2_inner_dim,
                 )
                 eff_prompt = diffusion_lora.inject_prompt_tags(prompt, materialized)
                 lora_dir = str(Path(tmpdir) / "loras")

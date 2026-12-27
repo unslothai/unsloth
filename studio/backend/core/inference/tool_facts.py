@@ -34,6 +34,7 @@ MEDIA_GIVES_UP_NOTE = (
 
 
 ASK_USER_TOOL_NAME = "ask_user"
+ASK_USER_SHOWN = "Asked the user:"
 
 AWAITS_USER = ("[needs_user_load",)
 AWAITS_USER_WHEN_ASKED = ("[not_loaded", "[multi_model_always")
