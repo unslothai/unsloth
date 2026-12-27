@@ -99,7 +99,7 @@ def _require_a_credential_of_its_own(what: str):
     return dependency
 
 
-# Byte-identical to copies in unsloth_cli/commands/studio.py and unsloth_cli/__main__.py.
+# Byte-identical to the copy in unsloth_cli/commands/studio.py.
 _CLI_BOOTSTRAP = (
     "import sys, os; sys.path[:1] = [x for x in sys.path[:1] if getattr(sys.flags, 'safe_path', False) or x not in ('', os.getcwd())]; "
     "sys.argv[0] = 'unsloth'; from unsloth_cli import app; sys.exit(app())"

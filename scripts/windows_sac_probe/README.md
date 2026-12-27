@@ -241,7 +241,7 @@ Unsloth is started through the managed interpreter, not the generated
 Application Control denies it (unslothai/unsloth#8490) while the signed
 interpreter beside it keeps running, so on exactly the machines this probe
 targets, launching the normal way would fail for a reason unrelated to what is
-being measured. The supported entry point is documented in
+being measured. The supported entry point is
 `unsloth_cli/__main__.py`:
 
 ```powershell

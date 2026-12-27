@@ -487,9 +487,9 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
     pip treats intact metadata as satisfied, so an update reinstalls nothing when a package's FILES are
     damaged and the backend dies at boot (`cannot import name 'Depends' from 'fastapi'`).
 
-    A path that two distributions claim is skipped: its size says nothing about either RECORD. So are
-    rows that cannot break an import, and the size of files our own setup rewrites, since a reinstall
-    would not change them. Several records for one name are excluded: see installed_metadata_conflicts().
+    The size of a path that two distributions claim is skipped, as it fits neither RECORD. So are rows
+    that cannot break an import, and the size of files our own setup rewrites, since a reinstall would
+    not change them. Several records for one name are excluded: see installed_metadata_conflicts().
 
     Only this interpreter's site-packages is scanned: no repair command reaches a PYTHONPATH copy.
     RECORD is parsed directly, as Distribution.files drops entries whose file is gone. Outside the
