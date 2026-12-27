@@ -180,6 +180,7 @@ from .diffusion_conditioning import (
     decode_condition_images,
     edit_takes_extra_images,
     effective_reference_resolution,
+    fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
 )
@@ -1959,19 +1960,32 @@ def _compile_shape_dims(
     iw, ih = init_pil.size
     if getattr(family, "layer_count", 0):
         return _layered_canvas(family, (iw, ih))
-    if getattr(family, "pipeline_class", None) == "FluxKontextPipeline":
-        return _kontext_render_size((iw, ih))
     return int(iw), int(ih)
 
 
-def _kontext_render_size(size: tuple[int, int]) -> tuple[int, int]:
-    """FluxKontextPipeline renders at max_area at the source's aspect whatever size it is given."""
-    iw, ih = size
-    ratio = float(iw) / float(max(1, ih))
-    area = 1024 * 1024
-    width = round((area * ratio) ** 0.5) // 16 * 16
-    height = round((area / ratio) ** 0.5) // 16 * 16
-    return int(width), int(height)
+KONTEXT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_KONTEXT_REFERENCE_MATCH"
+
+
+def _kontext_size_kwargs(photo: Any, width: int, height: int) -> dict[str, Any]:
+    """The pipeline scales any size to max_area, and reads the photo at another size unless told not to."""
+    kwargs: dict[str, Any] = {"max_area": width * height}
+    value = (os.environ.get(KONTEXT_REFERENCE_MATCH_ENV) or "").strip().lower()
+    if value not in ("0", "off", "false", "no"):
+        kwargs.update(image = fit_photo_to_output(photo, width, height), _auto_resize = False)
+    return kwargs
+
+
+def _kontext_guard_size(width: int, height: int) -> tuple[int, int]:
+    """Shrinks a photo up to 2% over 1 MP (grid rounding) to 1 MP or less, so it keeps the 1 MP price it loaded at."""
+    while 1024 * 1024 < width * height <= 1.02 * 1024 * 1024:
+        width, height = (width - 16, height) if width >= height else (width, height - 16)
+    return width, height
+
+
+def _kontext_photo_pixels(fam: Any, has_photo: bool, width: int, height: int) -> int:
+    if not has_photo or getattr(fam, "pipeline_class", None) != "FluxKontextPipeline":
+        return 0
+    return int(max(0, width * height - 1024 * 1024) * fam.condition_pixel_weight)
 
 
 def _layered_canvas(family: Any, size: tuple[int, int]) -> tuple[int, int]:
@@ -21749,6 +21763,8 @@ class DiffusionBackend:
                 if not source_sized:
                     kwargs["width"] = width
                     kwargs["height"] = height
+                    if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
+                        kwargs.update(_kontext_size_kwargs(init_pil, width, height))
                 elif init_pil is not None:
                     iw, ih = init_pil.size
                     if "width" in call_params:
@@ -21945,6 +21961,8 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
+                    if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
+                        guard_width, guard_height = _kontext_guard_size(guard_width, guard_height)
                     if _hires_pass is not None and _hires_pass.refine:
                         size_is_fixed = True
                     else:
@@ -21971,6 +21989,9 @@ class DiffusionBackend:
                     ref_sizes = [tuple(im.size) for im in ref_extra]
                     guard_condition_pixels = _guard_condition_pixels(
                         fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
+                    )
+                    guard_condition_pixels += _kontext_photo_pixels(
+                        fam, init_pil is not None, guard_width, guard_height
                     )
                     # unweighted reference pixels: a measured placement prices them from their token count
                     if ref_resolution is not None and not layer_count:
@@ -22127,6 +22148,7 @@ class DiffusionBackend:
                         )
                         if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
                             pixels = fewer * EDIT_EXTRA_IMAGE_AREA
+                        pixels += _kontext_photo_pixels(fam, init_pil is not None, w, h)
                         if layer_count:
                             pixels += (layer_count + 1) * w * h
                         held = [init_pil, *ref_extra][:pictures] if guard_kv_mib else []

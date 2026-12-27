@@ -41,7 +41,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 12,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 26,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -78,6 +78,8 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -3151,6 +3153,45 @@ def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_s
         assert run() == {CHAIN: "1", POOL: "384"}
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     assert run() == {}
+
+
+def test_qwen4_iq3_on_a_12_gb_windows_card_with_32_gb_of_ram_gets_the_prompt_switches(
+    tmp_path, linux, monkeypatch
+):
+    args = [*_from_ram("1536", IQ3_GGUF), "--spec-type", "draft-mtp", "-c", "32768"]
+    args += ["--fit", "on", "--fit-target", "1152"]
+    every = {CHAIN: "1", EXPERTS_AT: "1", POOL: "384"}
+
+    def run(extra = (), **kw):
+        (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+        kw = {"arch": "qwen4exp", "gpu_free_mib": (11700,), "cuda_sm": 120, "env": {}, **kw}
+        kw = {"link_gbps": 15.752, **kw}
+        libs = {"llama.dll": (*every, "LLAMA_MOE_PROMPT_CHAIN_LAYER")}
+        env = _run(_build(at, libs), [*args, *extra], **kw)[1]
+        return {k: v for k, v in env.items() if k.startswith("LLAMA_MOE_")}
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    for free in (11521, 11700, 12288):
+        assert run(gpu_free_mib = (free,)) == every, free
+    for kw in (
+        {"env": {"LLAMA_KV_LEND": "20480"}},
+        {"gpu_free_mib": (11520,)},
+        {"gpu_free_mib": (12289,)},
+        {"link_gbps": 7.88},
+        {"cuda_sm": 89},
+        {"backend": "rocm"},
+    ):
+        assert run(**kw) == {}, kw
+    for flag, value in (
+        ("-m", Q4_GGUF),
+        ("-c", "65536"),
+        ("--fit-target", "1024"),
+        ("--ubatch-size", "1024"),
+        ("--cache-type-k", "q8_0"),
+        ("--load-mode", "mmap"),
+        ("--spec-type", "draft-dflash"),
+    ):
+        assert run((flag, value)) == {}, flag
 
 
 def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launches(tmp_path, linux, monkeypatch):
