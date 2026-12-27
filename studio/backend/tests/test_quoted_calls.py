@@ -12,7 +12,7 @@ from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop, too
 from core.inference.llama_keepwarm import unattended_activity
 from core.inference.quoted_calls import is_quoted_call
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
-from core.inference.tool_loop_controller import unrun_calls_card
+from core.inference.tool_loop_controller import ToolLoopController, unrun_calls_card
 
 from core.rag.conversation_archive import render_turn
 
@@ -271,12 +271,24 @@ def test_a_call_that_a_look_up_of_studio_writes_out_runs_as_before(run, monkeypa
     ],
     ids = ["ran", "declined", "refused", "only listed"],
 )
-def test_a_copied_call_is_the_models_own_once_it_was_let_through(run, monkeypatch, ran, runs):
+def test_a_call_is_the_models_own_if_it_was_let_through_before_a_text_held_it(
+    run, monkeypatch, ran, runs
+):
     monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
-    asked, calls, _last, _events = run(
-        [*_READ, *_answered(ran)], {**_ASKS, "permission_mode": "off"}
-    )
+    mode = {**_ASKS, "permission_mode": "off"}
+    asked, calls, _last, _events = run([*_answered(ran), *_READ], mode)
     assert (asked, calls) == (0, [("terminal", _ARGS)] if runs else [])
+
+
+def test_a_yes_to_a_quoted_call_counts_for_that_answer_only(run):
+    asked, calls, _last, _events = run([*_READ, *_answered()], _ASKS)
+    assert (asked, calls) == (1, [])
+    controller = ToolLoopController(tools = [{"function": {"name": "terminal"}}])
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": _ARGS}}
+    decision = controller.prepare_call(call)
+    assert controller.quotes_a_call(decision, call, _READ)
+    controller.record_result(decision, "two")
+    assert not controller.quotes_a_call(decision, call, _READ)
 
 
 archive_calls = compacted.archive_calls

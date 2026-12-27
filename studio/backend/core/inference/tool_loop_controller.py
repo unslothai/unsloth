@@ -25,7 +25,7 @@ from core.inference.mcp_images import (
     split_images as split_mcp_images,
 )
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
-from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call, ran_before
+from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     REPEATABLE,
@@ -1961,9 +1961,7 @@ class ToolLoopController:
             return False
         written = str((tool_call.get("function") or {}).get("name") or "").strip()
         names = {name, written or name}
-        return is_quoted_call(names, decision.arguments, chat) and not ran_before(
-            names, decision.arguments, chat
-        )
+        return is_quoted_call(names, decision.arguments, chat)
 
     def refused_as_quote(self, decision: ToolCallDecision) -> ToolCallDecision:
         return replace(

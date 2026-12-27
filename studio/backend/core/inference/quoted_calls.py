@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from itertools import chain
-from typing import Any, Collection, Iterable, Iterator, Mapping, Optional
+from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
 from core.inference.context_window import _DID_NOT_RUN_MARKERS
 
@@ -80,9 +80,9 @@ def _leaves(value: Any, keys: set) -> Iterator[Any]:
         yield value
 
 
-def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[str]:
+def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
     called: dict = {}
-    for message in messages:
+    for at, message in enumerate(messages):
         for call in message.get("tool_calls") or ():
             called[call.get("id")] = (call.get("function") or {}).get("name")
         if message.get("role") not in ("user", "tool"):
@@ -94,7 +94,7 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[str]:
         for part in content if isinstance(content, list) else (content,):
             text = part.get("text") if isinstance(part, Mapping) else part
             if isinstance(text, str) and text:
-                yield text
+                yield at, text
 
 
 def _near(text: str, word: str, reach: int) -> Iterator[str]:
@@ -216,8 +216,9 @@ def ran_before(
 
 
 def is_quoted_call(
-    names: Collection[str], arguments: Any, messages: Iterable[Mapping[str, Any]]
+    names: Collection[str], arguments: Any, messages: Sequence[Mapping[str, Any]]
 ) -> bool:
+    """The call stands in a text of the chat, and the model had not made it before that text came."""
     keys: set = set()
     strings, values = _values(arguments, keys)
     if not values:
@@ -226,7 +227,7 @@ def is_quoted_call(
     rare = max(_WORD.findall("\n".join(strings)), key = len, default = "")
     reach = 4 * sum(map(len, strings)) + 2 * _GAP
     call = None
-    for text in _texts(messages):
+    for at, text in _texts(messages):
         name = next((name for name in names if name in text), None)
         if name is None or rare not in text:
             continue
@@ -234,5 +235,5 @@ def is_quoted_call(
         if rare and text.count(rare) < text.count(name):
             name = rare
         if any(call.stands_in(_tight(part)) for part in _near(text, name, reach)):
-            return True
+            return not ran_before(names, arguments, messages[: at + 1])
     return False
