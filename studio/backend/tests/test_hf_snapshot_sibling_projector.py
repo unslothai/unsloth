@@ -117,19 +117,43 @@ def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
 def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
     # MiMo-VL's F16 projector overflows, so F32 must win whatever the blobs hash to.
     snap = _snapshot(tmp_path)
-    fields = {**_WEIGHT, "general.architecture": "qwen2vl", "general.name": "MiMo-VL-7B"}
+    identity = {"general.base_model.0.repo_url": "https://huggingface.co/XiaomiMiMo/MiMo-VL-7B"}
+    fields = {
+        **identity,
+        **_WEIGHT,
+        "general.architecture": "qwen2vl",
+        "general.name": "MiMo-VL-7B",
+    }
     _cached(snap, "unsloth/Q4_K_M/MiMo-VL-7B-Q4_K_M.gguf", fields)
     paths = {
         tag: _cached(
             snap,
-            f"vendor/mmproj-MiMo-VL-7B-{tag}.gguf",
-            {**_PROJECTOR, "general.name": "MiMo VL 7B", "general.description": tag},
+            f"vendor/{name}.gguf",
+            {**identity, **_PROJECTOR, "general.name": "MiMo VL 7B", "general.description": tag},
         )
-        for tag in ("F16", "F32")
+        for tag, name in (("F16", "mmproj-MiMo-VL-7B-F16"), ("F32", "mmproj-F32"))
     }
 
     config = ModelConfig.from_identifier(str(snap), gguf_variant = "Q4_K_M")
     assert config.gguf_mmproj_file == str(paths["F32"].resolve())
+
+
+def test_same_family_and_size_do_not_make_a_text_model_multimodal(tmp_path):
+    snap = _snapshot(tmp_path)
+    weight = _gguf(
+        snap / "text/Qwen3-8B-Q4_K_M.gguf",
+        {**_WEIGHT, "general.architecture": "qwen3", "general.name": "Qwen3-8B"},
+    )
+    _gguf(
+        snap / "vision/mmproj-Qwen3-VL-8B-F16.gguf", {**_PROJECTOR, "general.name": "Qwen3-VL-8B"}
+    )
+    assert not is_vision_model(str(weight))
+    assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file is None
+    vl = _gguf(
+        snap / "vision-model/Qwen3-VL-8B-Q4_K_M.gguf",
+        {"general.architecture": "qwen3vl", "general.type": "model"},
+    )
+    assert is_vision_model(str(vl))
 
 
 def test_another_sizes_projector_is_refused(tmp_path):

@@ -2549,6 +2549,10 @@ def detect_mmproj_file(
     return _select_local_mmproj(p, scan_order, recursive_root, accept)
 
 
+def _gguf_identity_name(meta: Optional[dict]) -> str:
+    return _re.sub(r"[\s_-]+", "-", ((meta or {}).get("general.name") or "").casefold())
+
+
 def _select_local_mmproj(
     p: Path,
     scan_order: list[Path],
@@ -2635,17 +2639,25 @@ def _select_local_mmproj(
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
+        if snapshot_only and meta_score == 0:
+            name = _gguf_identity_name(weight_meta)
+            if not name or name != _gguf_identity_name(cand_meta):
+                stem = _GGUF_KNOWN_QUANT_RE.sub("", _gguf_variant_stem(p.name)).strip(_NAME_DELIMS)
+                if not stem or stem.lower() != _re.sub(r"[-_.]mmproj$", "", _pairing_stem(c.name)):
+                    continue
         scored.append((meta_score, c, resolved))
 
     if not scored:
         return None
 
-    # Score, then longest shared prefix, then shorter stem.
     order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (
             sc[0],
+            order == MMPROJ_ORDER_NO_F16
+            and (snapshot_only or sc[0] >= 80)
+            and mmproj_precision(sc[1].name) in ("bf16", "f32"),
             mmproj_weight_match(p.name, sc[1].name)
             if order
             else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", sc[1].stem.lower())),
