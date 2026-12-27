@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.util
 import inspect
 import json
 import os
@@ -11,6 +12,8 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("trl")
+if importlib.util.find_spec("unsloth_zoo") is None:
+    pytest.skip("unsloth needs unsloth_zoo", allow_module_level = True)
 ROOT = str(Path(__file__).resolve().parents[1])
 
 CPU_MACHINE = r"""
