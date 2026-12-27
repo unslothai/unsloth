@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installation-wide account policy, cached against a generation bumped on account writes."""
-
 from __future__ import annotations
 
 import contextlib
@@ -30,14 +28,14 @@ def invalidate_account_cache() -> None:
 
 @contextlib.contextmanager
 def account_mutation():
-    """Bypass the cache for the whole write: post-commit invalidation alone leaves a stale window."""
+    """Bypass cache for the whole write: post-commit invalidation alone leaves a stale window."""
     global _mutating, _generation, _cached
     with _lock:
         _mutating += 1
     try:
         yield
     finally:
-        # One critical section, or the window reopens.
+        # One lock hold, or the window reopens.
         with _lock:
             _mutating -= 1
             _generation += 1
@@ -85,7 +83,7 @@ def login_mode() -> str:
 
 
 def installation_has_managed_accounts() -> bool:
-    """Deactivated accounts' files stay on disk, so do not gate on login mode."""
+    """Don't gate on login mode: deactivated accounts' files stay on disk."""
     return installation_is_multi_user() or managed_account_count() > 0
 
 

@@ -4,17 +4,22 @@
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 
-// Images page may not be mounted yet.
+// Images page may not be mounted.
+interface ImageEditSource {
+  dataUrl: string;
+  galleryId?: string;
+}
+
 interface ImageEditHandoffState {
-  pending: string | null;
-  offer: (dataUrl: string) => void;
-  take: () => string | null;
+  pending: ImageEditSource | null;
+  offer: (dataUrl: string, galleryId?: string) => void;
+  take: () => ImageEditSource | null;
 }
 
 export const useImageEditHandoffStore = create<ImageEditHandoffState>(
   (set, get) => ({
     pending: null,
-    offer: (pending) => set({ pending }),
+    offer: (dataUrl, galleryId) => set({ pending: { dataUrl, galleryId } }),
     take: () => {
       const pending = get().pending;
       if (pending) set({ pending: null });

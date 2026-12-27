@@ -152,7 +152,7 @@ export function registerComparePaneRunPreparer(
   };
 }
 
-// Await loads before reading the preparer; an earlier read holds the old model.
+// Await loads before reading the preparer, or it holds the old model.
 export async function prepareComparePaneRun(
   pairId: string | undefined,
   pane: string | undefined,

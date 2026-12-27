@@ -110,7 +110,7 @@ export function createReferenceSelectionGate(): ReferenceSelectionGate {
       live = true;
       return () => {
         live = false;
-        // A StrictMode remount must not revive a claim.
+        // StrictMode remounts must not revive claims.
         revision += 1;
       };
     },

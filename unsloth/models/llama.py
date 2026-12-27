@@ -190,7 +190,7 @@ from unsloth.models._attn_mask_compat import (
 )
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
-from ..kernels.utils import has_mxfp4_base, is_llm_int8_linear
+from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
@@ -3708,6 +3708,15 @@ def _layered_request_matches_adapter(
     )
 
 
+def _peft_classifier_modules():
+    """The names PeftModelForSequenceClassification adds to modules_to_save."""
+    try:
+        from peft.peft_model import CLASSIFIER_MODULE_NAMES
+    except ImportError:  # PEFT < 0.22 keeps the list inside __init__
+        return ["classifier", "score"]
+    return list(CLASSIFIER_MODULE_NAMES)
+
+
 def _resolve_all_linear(
     model,
     target_modules,
@@ -5627,7 +5636,7 @@ class FastLlamaModel:
             new_target_modules = _as_list(requested_targets) + list(requested_saved or [])
             if isinstance(model, PeftModelForSequenceClassification):
                 # PeftModelForSequenceClassification always adds these to modules_to_save, so mirror it.
-                new_target_modules += ["classifier", "score"]
+                new_target_modules += _peft_classifier_modules()
             # check_parameters misses tying and both lists can look alike, so compare its effective state.
             _requested_ties = _effective_weight_tying(
                 model,
@@ -6301,6 +6310,14 @@ class FastLlamaModel:
                     down_proj = mlp_module.down_proj
 
                     if (
+                        apply_lora_mlp is apply_lora_mlp_swiglu
+                        and not _fast_lora.has_silu_activation(mlp_module)
+                    ):
+                        logger.warning_once(
+                            "Unsloth: Keeping the original LoRA MLP forward because the fused "
+                            "SwiGLU kernel requires a SiLU activation."
+                        )
+                    elif (
                         hasattr(gate_proj, "lora_A")
                         and hasattr(up_proj, "lora_A")
                         and hasattr(down_proj, "lora_A")
@@ -6446,6 +6463,7 @@ class FastLlamaModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        invalidate_lora_casts()
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):

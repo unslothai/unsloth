@@ -19,16 +19,11 @@ export type HubSettings = {
 };
 
 type ApiHubSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   hf_endpoint: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   datasets_server_follows_endpoint: boolean;
   source: HubSource;
-  // biome-ignore lint/style/useNamingConvention: API schema
   active_source: HubSource;
-  // biome-ignore lint/style/useNamingConvention: API schema
   page_base?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   page_base_relay?: string | null;
 };
 
@@ -101,9 +96,7 @@ export async function updateHubSettings(
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      // biome-ignore lint/style/useNamingConvention: API schema
       hf_endpoint: settings.hfEndpoint,
-      // biome-ignore lint/style/useNamingConvention: API schema
       datasets_server_follows_endpoint: settings.datasetsServerFollowsEndpoint,
     }),
   });

@@ -14,7 +14,7 @@ def drop_stale_packaging() -> bool:
         return False
     try:
         installed = version("packaging")
-    except Exception:  # noqa: BLE001 - absent or unreadable metadata: nothing to compare against
+    except Exception:  # absent or unreadable metadata: nothing to compare against
         return False
     if getattr(loaded, "__version__", None) == installed:
         return False

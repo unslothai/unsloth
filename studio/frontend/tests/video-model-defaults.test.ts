@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { reloadedValue } from "../src/features/generation-presets/preset-policy.ts";
 import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
 import { readText } from "./helpers/kit.ts";
 
@@ -63,8 +64,10 @@ test("the other families keep their recipes", () => {
     ["Wan-AI/Wan2.2-TI2V-5B-Diffusers", 20, 5],
     ["MiniMaxAI/MiniMax-H3", 20, 1],
     ["MiniMaxAI/MiniMax_H3", 20, 1],
-    ["Lightricks/LTX-2.3", 40, 4],
+    ["Lightricks/LTX-2.3", 30, 4],
+    ["Lightricks/LTX-2", 40, 4],
     ["Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors", 8, 1],
+    ["unsloth/LTX-2.3-GGUF/ltx-2.3-22b-dev-Q4_K_M.gguf", 30, 4],
     ["Lightricks/LTX-2.5-Diffusers", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors", 30, 3],
@@ -83,7 +86,7 @@ test("the other families keep their recipes", () => {
     ["/models/LTX-2.5/ltx-2.5+sft.safetensors", 30, 3],
     // Only the file and its repo count, not folders further up.
     ["/models/LTX-2.3-archive/LTX-2.5-dev/model.safetensors", 30, 3],
-    ["/models/LTX-2.5-archive/LTX-2.3/model.safetensors", 40, 4],
+    ["/models/LTX-2.5-archive/LTX-2.3/model.safetensors", 30, 4],
     ["/models/LTX-2.5-dev/ltx-2.5-distilled.safetensors", 8, 1],
     // The file decides over the repo, and "distilled" wins inside one name.
     ["someone/LTX-2.5-dev/ltx-2.5-distilled.safetensors", 8, 1],
@@ -96,13 +99,13 @@ test("the other families keep their recipes", () => {
     ["/models/ltx25_dev.safetensors", 30, 3],
     ["someone/LTX-2.4-Diffusers", 8, 1],
     ["someone/LTX2", 40, 4],
-    ["someone/ltx-2.3-dev", 40, 4],
+    ["someone/ltx-2.3-dev", 30, 4],
     ["someone/LTX-2.6", 40, 4],
     ["hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
     ["someone/unknown-model", 8, 1],
     ["wan21-lab/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
     ["/home/wan2.1/models/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
-    ["wan-lab/LTX-2.3", 40, 4],
+    ["wan-lab/LTX-2.3", 30, 4],
     ["QuantStack/Wan2.1_T2V_14B_FusionX-GGUF/Wan2.1_T2V_14B_FusionX-Q4_K_M.gguf", 8, 1],
     ["fusionx-lab/HunyuanVideo-1.5-Diffusers-480p_t2v", 20, 6],
     ["/models/FusionX/wan2.1-t2v-14b-Q4_K_M.gguf", 20, 6],
@@ -166,4 +169,29 @@ test("every Cosmos3 spelling seeds the recipe its backend family reports: Nano 3
 test("a folder above a local video model does not pick its recipe", () => {
   assert.deepEqual(defaultsFor("/data/distilled/LTX-2"), { steps: 40, guidance: 4 });
   assert.deepEqual(defaultsFor("D:\\ltx videos\\HunyuanVideo-1.5"), { steps: 20, guidance: 6 });
+});
+
+test("the same model with a few-step LoRA moves only a value still at the former default", () => {
+  assert.equal(reloadedValue(20, 20, 4), 4);
+  assert.equal(reloadedValue(4, 4, 20), 20);
+  assert.equal(reloadedValue(6, 20, 4), 6);
+  assert.equal(reloadedValue(6, 4, 20), 6);
+  assert.equal(reloadedValue<number | null>(12, 12, 6), 6);
+  assert.equal(reloadedValue<number | null>(null, null, null), null);
+
+  const seed = sliceFrom("const prevLoadedModelRef", "const canPickAudioFlowShift");
+  const reloaded = seed.indexOf(
+    "const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;",
+  );
+  assert.ok(reloaded >= 0 && reloaded < seed.indexOf("pickRecipeSuperseded.current = null;"));
+  assert.ok(seed.includes("if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;"));
+  assert.ok(sliceFrom("const handleReapply", "const beginPick").includes("if (!quantRevert.current) pickRecipeSuperseded.current = null;"));
+  for (const [setter, former, next] of [
+    ["setSteps", "steps", "defaultSteps"],
+    ["setGuidance", "guidance", "defaultGuidance"],
+    ["setFlowShift", "flowShift", "defaultFlowShift"],
+    ["setAudioFlowShift", "audioFlowShift", "defaultAudioFlowShift"],
+  ]) {
+    assert.ok(seed.includes(`${setter}((cur) => reloadedValue(cur, former.${former}, ${next}));`), setter);
+  }
 });

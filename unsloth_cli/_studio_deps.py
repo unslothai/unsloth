@@ -289,11 +289,7 @@ def _verify_install_supports(module, parameter: str) -> bool:
 def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
     """verify_install() result, or incomplete when the helper cannot be loaded.
 
-    studio/install_manifest.py ships in the same wheel as this file, so a tree
-    that has one without the other is a torn install, not an old one: a CLI
-    predating both never reaches this code, and the desktop already calls it
-    stale on desktop_manageability_version. Answering yes here would launch a
-    backend whose own files may be just as absent.
+    studio/install_manifest.py ships in the same wheel, so a tree without it is a torn install.
     """
     module = load_install_manifest_module(extra_roots)
     if module is None:
@@ -449,12 +445,8 @@ def installed_metadata_conflicts(
 ) -> List[str]:
     """Distributions with multiple metadata records for one canonical name.
 
-    A duplicate is an ambiguous install, even when both records name the same
-    version: importlib.metadata.version() takes the first finder result rather
-    than identifying which RECORD owns the package tree, so none can drive the
-    file-damage check until the package is reinstalled. A single unreadable
-    record counts too, matching install_manifest.metadata_conflict(): pip
-    cannot parse it either, so it must be reported rather than skipped.
+    Even at the same version it is unclear which RECORD owns the package tree, so none is used for the
+    file check until a reinstall. An unreadable record counts too: pip cannot parse it either.
     """
     included = None if names is None else {_canonical(name) for name in names}
     excluded = {_canonical(name) for name in exclude_names}
@@ -492,40 +484,16 @@ def _in_linked_folder(target, rel: str) -> bool:
 def damaged_installed_files(limit: int = 8) -> List[str]:
     """Installed files that are gone, or shorter than pip recorded.
 
-    pip treats intact metadata as already satisfied, so an update reinstalls
-    nothing when a package's FILES are damaged: it reports success and the
-    backend dies on import at boot. A missing-package check cannot see this,
-    since the damaged module still imports; the observed failure was `cannot
-    import name 'Depends' from 'fastapi'`. Comparing RECORD against the
-    filesystem does see it, and imports nothing, so it costs under a second.
+    pip treats intact metadata as satisfied, so an update reinstalls nothing when a package's FILES are
+    damaged and the backend dies at boot (`cannot import name 'Depends' from 'fastapi'`).
 
-    Only shrinkage and disappearance count, and only for paths a single
-    distribution claims. When two claim one path (descript-audio-codec ships a
-    top-level tests/__init__.py that another package overwrites) whichever copy
-    landed is the one on disk, so its size says nothing about either RECORD, in
-    EITHER direction. Sizes are therefore compared after the scan, once
-    multiply-owned paths are known.
+    The size of a path that two distributions claim is skipped, as it fits neither RECORD. So are rows
+    that cannot break an import, and the size of files our own setup rewrites, since a reinstall would
+    not change them. Several records for one name are excluded: see installed_metadata_conflicts().
 
-    Rows that cannot be import-time damage are dropped up front, and a file our
-    own setup rewrites keeps its existence check but loses its size: the answer
-    to a finding is "reinstall over the top", so a file no reinstall would
-    change must not produce one. See _shared_non_runtime, _installer_rewritten.
-
-    Multiple records for one canonical name are excluded entirely, none being
-    authoritative: an older RECORD can legitimately name files a newer wheel
-    removed, while picking the first or highest also fails after an interrupted
-    upgrade or a downgrade. Callers surface that through
-    installed_metadata_conflicts().
-
-    Scanned over this interpreter's own site-packages, not all of sys.path: a
-    damaged distribution reachable only through an inherited PYTHONPATH would
-    otherwise fail every update from outside the installation, where neither
-    printed repair command reaches. RECORD is parsed directly rather than read
-    through Distribution.files, which drops entries whose file is gone and so
-    can never report a deletion.
-
-    Describes this interpreter's environment. Callers that may be running
-    outside the managed venv should check first; see install_state().
+    Only this interpreter's site-packages is scanned: no repair command reaches a PYTHONPATH copy.
+    RECORD is parsed directly, as Distribution.files drops entries whose file is gone. Outside the
+    managed venv check install_state() first.
     """
     import csv
     import io
@@ -610,13 +578,9 @@ _IMPORT_TO_DISTRIBUTION = {
 def studio_backend_imports(feature: str = "This command", *, studio_only: bool = False):
     """Report a missing dependency as a message instead of a traceback.
 
-    Only ModuleNotFoundError is intercepted; any other ImportError from the
-    backend is a real bug and keeps its traceback.
-
-    Every CLI backend import goes through here, so the cache env is pinned here too: `export` and
-    `list-checkpoints` reach studio.backend.core.export without calling
-    ensure_studio_backend_path(), and would import unsloth_zoo.compiler with
-    UNSLOTH_COMPILE_LOCATION unset, writing unsloth_compiled_cache into the working dir (#8865).
+    Any ImportError that is no ModuleNotFoundError is a real bug and keeps its traceback. Pins the cache
+    env too: `export` and `list-checkpoints` do not call ensure_studio_backend_path(), and would write
+    unsloth_compiled_cache into the working dir (#8865).
     """
     from unsloth_cli._inference import ensure_studio_backend_path
 

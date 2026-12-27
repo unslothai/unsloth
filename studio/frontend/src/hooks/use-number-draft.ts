@@ -5,7 +5,6 @@ import { type ChangeEvent, type ComponentProps, useState } from "react";
 
 type InputProps = ComponentProps<"input">;
 
-/** Shows the typed text until blur, so a half-typed "." or "1e" is not overwritten. */
 export function useNumberDraft(
   value: InputProps["value"],
   onChange: InputProps["onChange"],

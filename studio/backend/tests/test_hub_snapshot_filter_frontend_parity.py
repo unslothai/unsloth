@@ -47,7 +47,7 @@ def test_every_backend_duplicate_pattern_has_a_frontend_counterpart():
 
 
 def test_both_gates_spell_the_shard_number_with_ascii_digits():
-    # Python's \d matches non-ASCII digits but JS's does not.
+    # Python's \d matches non-ASCII digits; JS's does not.
     assert r"model[-_][0-9]+-of-[0-9]+\.safetensors" in (
         Path(__file__).resolve().parents[1] / "hub" / "utils" / "snapshot_filters.py"
     ).read_text(encoding = "utf-8")

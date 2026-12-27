@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses for Qwen4-MoE and Qwen4Exp (transformers >= 5.25); linear attention is in ulysses_hybrid.py."""
+"""Ulysses for Qwen4-MoE and Qwen4Exp (transformers >= 5.26); linear attention is in ulysses_hybrid.py."""
 
 import functools
 import math
@@ -17,6 +17,7 @@ __all__ = [
     "QWEN4_MODEL_TYPES",
     "is_ulysses_qwen4_attention",
     "is_ulysses_qwen4_table_layer",
+    "needs_newer_transformers",
     "ulysses_qwen4_attention_forward",
     "wrap_qwen4_attention_forward",
     "wrap_qwen4_table_layer",
@@ -24,6 +25,8 @@ __all__ = [
 
 # config.model_type -> the attention class that refuses packed rows, for a model that is not built yet.
 QWEN4_MODEL_TYPES = {
+    "qwen4": "Qwen4TextAttention",
+    "qwen4_text": "Qwen4TextAttention",
     "qwen4_moe": "Qwen4MoeTextAttention",
     "qwen4_moe_text": "Qwen4MoeTextAttention",
     "qwen4_exp": "Qwen4ExpTextAttention",
@@ -62,6 +65,17 @@ def is_ulysses_qwen4_attention(module) -> bool:
     indexer, modeling = getattr(module, "indexer", None), _modeling(module)
     return all(hasattr(indexer, n) for n in _INDEXER_PARTS) and all(
         hasattr(modeling, n) for n in _MODELING_PARTS
+    )
+
+
+def needs_newer_transformers(model) -> bool:
+    """Qwen3.8-Flash before transformers 5.26 selects its tokens inside the indexer, which cannot see other shards."""
+    if not isinstance(model, torch.nn.Module):
+        return False
+    names = set(QWEN4_MODEL_TYPES.values())
+    return any(
+        type(m).__name__ in names and not hasattr(_modeling(m), "prepare_compression_groups")
+        for m in model.modules()
     )
 
 

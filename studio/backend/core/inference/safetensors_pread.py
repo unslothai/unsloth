@@ -18,7 +18,7 @@ PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
 MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
 GiB = 1 << 30
-# ROCm iGPU: pread if the load would leave available memory below the larger of this floor and RAM fraction.
+# ROCm iGPU: pread if the load would leave available memory below the larger of these two.
 PRESSURE_FLOOR_BYTES = 16 * GiB
 PRESSURE_FRACTION = 0.25
 
@@ -39,8 +39,7 @@ def _active_rules() -> tuple[tuple[Any, ...], ...]:
 
 @contextlib.contextmanager
 def folders_stay_mapped(names: Iterable[str]) -> Iterator[None]:
-    """Shards in these component folders stay memory-mapped whatever the reader of this thread's load picks: ``pread``
-    gives private memory, right for weights that go on to the GPU and wrong for ones that stay in their file."""
+    """Shards in these folders stay memory-mapped in this thread's load, for weights that stay in their file."""
     previous = getattr(_local, "mapped", frozenset())
     _local.mapped = previous | frozenset(names)
     try:
@@ -56,6 +55,17 @@ def reader_mode() -> str:
     if value in ("1", "on", "true", "yes", "pread"):
         return "pread"
     return "auto"
+
+
+def shared_memory_backend() -> dict[str, str]:
+    """DGX Spark (Linux): a copy from a freshly mapped file runs at 0.12 GB/s; pread reads at 3.9. Slower on Windows."""
+    from .host_pinning import cuda_is_integrated
+
+    if reader_mode() == "mmap" or sys.platform != "linux" or not cuda_is_integrated():
+        return {}
+    from safetensors import safe_open
+
+    return {"backend": "pread"} if _supports_backend(safe_open) else {}
 
 
 def pread_wanted(integrated_cuda: bool = False) -> bool:
@@ -74,7 +84,7 @@ def host_memory() -> Optional[tuple[int, int]]:
         from .diffusion_memory import _cgroup_available_memory_mib, _cgroup_memory_limit_mib
         headroom_mib = _cgroup_available_memory_mib()
         limit_mib = _cgroup_memory_limit_mib()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return available, total
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) * 1024 * 1024)
@@ -98,12 +108,12 @@ def _system_memory() -> Optional[tuple[int, int]]:
 
         vm = psutil.virtual_memory()
         return int(vm.available), int(vm.total)
-    except Exception:  # noqa: BLE001 - unknown: the caller keeps mmap
+    except Exception:  # unknown: the caller keeps mmap
         return None
 
 
 def checkpoint_bytes(shard: Any) -> int:
-    """Bytes of all .safetensors in the snapshot root or shard dir; variants count too, erring towards pread."""
+    """Sums .safetensors in the snapshot root or shard dir; variants count too, erring towards pread."""
     from pathlib import Path
 
     path = Path(shard)
@@ -168,7 +178,7 @@ class _PressureGate:
             get_logger(__name__).info(
                 "safetensors reader: %s on a ROCm integrated GPU (%s)", reader, reason
             )
-        except Exception:  # noqa: BLE001 - logging never fails a load
+        except Exception:  # logging never fails a load
             pass
         return use
 
@@ -206,7 +216,7 @@ def pread_available() -> bool:
     try:
         from safetensors import safe_open
         return _supports_backend(safe_open)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -319,7 +329,7 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
                     if callable(get_all):
                         return get_all()
                     return {name: handle.get_tensor(name) for name in handle.keys()}
-            except Exception:  # noqa: BLE001 - diffusers' own read raises its own error on a bad shard
+            except Exception:  # diffusers' own read raises its own error on a bad shard
                 pass
         return load_state_dict(checkpoint_file, *args, **kwargs)
 
@@ -345,13 +355,13 @@ def _tensor_spans(filename: Any) -> dict[str, tuple[int, int]]:
 
 
 def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[str, Any]:
-    """Drops clean file pages so a cold load does not leave the checkpoint cached in the GPU's shared pool."""
+    """Drops clean file pages so a cold load does not fill the GPU's shared pool."""
     global fadvise_calls
     fd = None
     try:
         spans = _tensor_spans(filename)
         fd = os.open(filename, os.O_RDONLY)
-    except Exception:  # noqa: BLE001
+    except Exception:
         spans = {}
     out = {}
     try:
@@ -377,7 +387,7 @@ def _import_diffusers_loaders() -> None:
     for name in _DIFFUSERS_LOADERS:
         try:
             importlib.import_module(name)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
@@ -387,7 +397,7 @@ def _install_diffusers() -> None:
         from safetensors import safe_open
         if not _supports_backend(safe_open):
             return
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
     for name in _DIFFUSERS_LOADERS:
@@ -395,7 +405,6 @@ def _install_diffusers() -> None:
         current = getattr(module, "load_state_dict", None)
         if module is None or module in _diffusers_original or not callable(current):
             continue
-        # imported inside a scope, it copied its sibling's wrapper
         original = ours.get(id(current), current)
         wrapper = _with_pread_state_dict(original)
         _diffusers_original[module] = (original, wrapper)
@@ -419,7 +428,6 @@ def pread_safetensors(
     integrated_cuda: bool = False,
     integrated_rocm: bool = False,
 ) -> Iterator[bool]:
-    """Route transformers (and on integrated GPUs diffusers) shard reads through pread; yields whether it did."""
     global _depth, _original
     installed = False
     previous_rules = None
@@ -439,7 +447,7 @@ def pread_safetensors(
                 if installed:
                     _install_diffusers()
                     _depth += 1
-        except Exception:  # noqa: BLE001 - the mmap backend still loads wherever commit allows
+        except Exception:  # the mmap backend still loads wherever commit allows
             installed = False
         if installed:
             to = None if convert_to is None else str(convert_to).replace("torch.", "")
@@ -463,3 +471,13 @@ def pread_safetensors(
                         modeling_utils.safe_open = _original
                     _original = None
                     _restore_diffusers()
+
+
+def shared_memory_loads() -> Any:
+    """DGX Spark copies a mapped file to the GPU at about 0.13 GB/s, so a whole run reads its shards first."""
+    from .host_pinning import cuda_is_integrated
+    return (
+        pread_safetensors(integrated_cuda = True)
+        if cuda_is_integrated()
+        else contextlib.nullcontext()
+    )

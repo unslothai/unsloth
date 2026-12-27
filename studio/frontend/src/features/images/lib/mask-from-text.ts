@@ -40,7 +40,7 @@ export interface SegmenterStatus {
   gated: boolean;
   license_url: string;
   size_bytes: number | null;
-  /** Precision that runs (loaded model's, else this host's pick); size_bytes is its download size until on disk. */
+  /** Precision that runs (loaded model's, else host's); size_bytes is its download size until on disk. */
   precision: string | null;
   download: SegmenterDownload;
 }
@@ -74,11 +74,16 @@ export interface SegmentRequest {
 }
 
 export interface AppliedMask {
-  key: number;
+  image: string;
   dataUrl: string;
   additive: boolean;
   /** Replace found nothing: the painter holds a null mask, not a blank PNG. */
   empty?: boolean;
+  marks?: boolean;
+}
+
+export function maskBelongs(mask: AppliedMask, image: string, annotate: boolean): boolean {
+  return mask.image === image && annotate === (mask.marks === true);
 }
 
 export const DEFAULT_SEGMENTER_LABEL = "SAM 3";

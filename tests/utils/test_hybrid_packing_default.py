@@ -847,8 +847,6 @@ def test_rocm_default_on_follows_the_varlen_self_check(monkeypatch, varlen):
 
 
 class _CheckpointedHybrid(FakeHybrid):
-    """Checkpoints the mixer, so backward replays it after the forward has returned."""
-
     def __init__(self, mixer, reentrant):
         super().__init__(mixer)
         self.proj = torch.nn.Linear(8, 8)

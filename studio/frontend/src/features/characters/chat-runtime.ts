@@ -36,7 +36,7 @@ export class CharacterChatUnavailableError extends Error {
 
 export interface CharacterRun {
   system: string;
-  /** Omits "About you", because Deep research writes web searches from these instructions. */
+  /** Omits "About you": Deep research writes web searches from this. */
   researchSystem: string;
   messages: ThreadMessage[];
   shape: <M extends { id: string }>(message: M) => M;
@@ -198,7 +198,6 @@ export async function resolveCharacterTurn(args: CharacterTurnArgs): Promise<Cha
   // Sending as an ordinary chat would expose hidden turns and save an unattributed reply.
   const hasRoleplayMeta = messages.some((m) => roleplayMetaOf(m) !== null);
   const knownCharacterChat = isKnownCharacterChat(threadId) || hasRoleplayMeta;
-  // Ordinary chats missing from the loaded index skip the scene request.
   if (!isCharacterChat(threadId, hasRoleplayMeta)(store)) return null;
   let scene: ChatScene | null;
   try {

@@ -347,7 +347,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
         try {
           args = JSON.parse(now.argsText || "{}");
         } catch {
-          // Streaming can leave argsText partial; send {} rather than a half-parse.
+          // Streaming can leave argsText partial; send {}.
         }
         port.postMessage({
           jsonrpc: "2.0",

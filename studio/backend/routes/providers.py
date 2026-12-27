@@ -15,7 +15,7 @@ import time
 import uuid
 from contextlib import closing
 from datetime import date, datetime, timezone
-from typing import Optional
+from typing import Optional, get_args
 from urllib.parse import urlsplit
 
 import httpx
@@ -79,6 +79,7 @@ from core.inference.provider_model_capabilities import (
 )
 from models.providers import (
     ModelCatalogResponse,
+    ProviderCompactionMode,
     ProviderCreate,
     ProviderCredentialMigration,
     ProviderModelsRequest,
@@ -96,6 +97,7 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
+from utils.log_redaction import redact_url_logins
 from utils.paths.storage_roots import cache_root
 from utils.utils import safe_curated_detail, log_and_http_error
 
@@ -113,11 +115,10 @@ _RATE_LIMITED = "The server is rate limiting this key right now. Try again in a 
 _TIMED_OUT = "The server took too long to answer."
 # Their /models answers without auth, so only a second request can tell a bad key apart.
 _KEY_CHECKED_PROVIDERS = frozenset({"openrouter", "huggingface", "vercel"})
-_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@'\"]+@", re.IGNORECASE)
 
 
 def _redact_url_userinfo(text: str) -> str:
-    return _URL_USERINFO.sub(r"\1", text)
+    return redact_url_logins(text)
 
 
 def _unreachable_detail(base_url: str) -> str:
@@ -262,7 +263,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
         compaction_mode = (
             row.get("compaction_mode")
-            if row.get("compaction_mode") in ("summary", "rolling", "checkpoint")
+            if row.get("compaction_mode") in get_args(ProviderCompactionMode)
             else None
         ),
         shared = bool(row.get("shared")),

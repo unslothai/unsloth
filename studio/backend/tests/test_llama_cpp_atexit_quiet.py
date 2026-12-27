@@ -78,7 +78,7 @@ def test_a_process_that_cannot_be_terminated_is_not_an_error(monkeypatch, tmp_pa
 
 
 class _RaisingLogger:
-    """Raises on write like structlog's PrintLogger; stdlib logging would only print."""
+    """Raises on write like structlog's PrintLogger; stdlib logging only prints."""
 
     def __getattr__(self, name):
         def boom(*a, **k):
