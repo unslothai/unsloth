@@ -71,20 +71,30 @@ def _ten_2048_references() -> int:
 
 
 def test_a_request_that_cannot_run_even_tiled_still_refuses_with_an_in_app_action():
-    v = _verdict(
-        2400,
-        1792,
-        _card(16),
-        family = _Q21_HINT,
-        source_driven = True,
-        condition_pixels = _ten_2048_references(),
-        vae_tile_side = 256,
-    )
+    pixels = _ten_2048_references()
+
+    def ask(gigabytes):
+        return _verdict(
+            2400,
+            1792,
+            _card(gigabytes),
+            family = _Q21_HINT,
+            source_driven = True,
+            condition_pixels = pixels,
+            vae_tile_side = 256,
+            advice = dm.RequestAdvice(
+                pictures = 10,
+                prices = lambda w, h, pictures, detail: {"condition_pixels": pixels * pictures // 10},
+            ),
+        )
+
+    assert "se fewer input images (1 fits)" in ask(24).message
+    v = ask(16)
     assert v.action == ACTIVATION_REFUSE
     message = v.message
     assert "2400x1792" in message
     assert "even with tiled VAE decoding" in message
-    assert "fewer input images" in message
+    assert "fewer input images" not in message  # a single one does not fit either
     assert OVERSIZED_GENERATE_SETTING_LABEL in message
     assert OVERSIZED_GENERATE_ENV in message
     assert message.index(OVERSIZED_GENERATE_SETTING_LABEL) < message.index(OVERSIZED_GENERATE_ENV)

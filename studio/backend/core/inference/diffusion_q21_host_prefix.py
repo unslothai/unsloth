@@ -696,8 +696,8 @@ def admit(
                 return None, _keep_whole(pipe, entries, need.tensor_bytes, branches)
             message = (
                 f"This edit needs about {need.on_card / 1024:.1f} GB of memory on the graphics card, "
-                f"but only {memory.free_mib / 1024:.1f} GB is free. Use fewer input images, a lower reference detail "
-                f"or a smaller size{', or turn guidance off' if branches > 1 else ''}."
+                f"but only {memory.free_mib / 1024:.1f} GB is free. Use {'fewer input images, ' * (len(pictures) > 1)}"
+                f"a lower reference detail or a smaller size{', or turn guidance off' if branches > 1 else ''}."
             )
         logger.error("diffusion.memory: refusing oversized generation: %s", message)
         raise dm.ImageActivationShortfallError(

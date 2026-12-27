@@ -43,6 +43,7 @@ import tempfile
 import threading
 import weakref
 from utils.account_context import account_thread, current_account, current_account_id, run_as
+from utils.code_integrity import refused_library_message
 import time
 import types
 from dataclasses import dataclass, field
@@ -438,7 +439,13 @@ from .video_minimax_h3_te import (
 )
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .stop_pacing import record_device_event as _record_device_event
-from .stop_pacing import StopRequested, stop_before_calls, stop_between_blocks, stoppable_export
+from .stop_pacing import (
+    StopRequested,
+    quiet_modular_stop,
+    stop_before_calls,
+    stop_between_blocks,
+    stoppable_export,
+)
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .windows_free_pages import make_room_for_load
@@ -999,6 +1006,15 @@ def _h3_single_file_task(
         return h3_task
     from .video_minimax_h3_comfy import h3_comfy_task
     return h3_task or h3_comfy_task(gguf_filename)
+
+
+def _lora_task(
+    fam: Any, kind: str, gguf_filename: Optional[str], h3_task: Optional[str]
+) -> Optional[str]:
+    """The task a LoRA has to fit; None where a repo's files are not told apart by task."""
+    if getattr(fam, "name", None) != "minimax-h3":
+        return None
+    return _h3_single_file_task(fam, kind, gguf_filename, h3_task) or "fl2va"
 
 
 def _modelopt_planned_gb(
@@ -3104,7 +3120,8 @@ def _ensure_mp4_encoder_available() -> None:
         import av  # noqa: F401
     except Exception as exc:  # noqa: BLE001 -- any import failure means no encoder
         raise ValueError(
-            "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
+            refused_library_message(exc, "Video generation")
+            or "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
             "is missing it. Update Unsloth to restore it (in the desktop app: Settings, Check for "
             "updates; from a terminal: unsloth studio update). On a plain pip install: "
             "pip install av"
@@ -5332,6 +5349,7 @@ def _h3_dense_demote(
                 other.add_other_hook(hook)
         manager.model_hooks = hooks + [hook]
         hook.offload()
+        media_load_ids.forget_key("video")
         clear_gpu_cache()
         eager_blocks = _h3_dense_drop_compile(denoiser, state)
         if logger is not None:
@@ -8548,8 +8566,57 @@ def video_offload_shortfall_message(
     measured_extra_mib: Optional[int] = None,
     decode_mib: Optional[int] = None,
     denoise_mib: Optional[int] = None,
+    shorter_frames: Sequence[int] = (),
+    shorter_prices: Optional[Callable[[int], dict]] = None,
 ) -> Optional[str]:
-    """Denoise and VAE decode are separate phases: the clip share is never held beside the streamed DiT."""
+    """shorter_frames: the shorter clips of the model, longest first; the advice names only what then fits.
+
+    shorter_prices: frames -> the prices of that clip that differ from this one's."""
+    prices = dict(
+        decode_floor_mib = decode_floor_mib,
+        measured_extra_mib = measured_extra_mib,
+        decode_mib = decode_mib,
+        denoise_mib = denoise_mib,
+    )
+    needs = lambda floor, n = frames, **kw: sum(  # noqa: E731
+        _video_offload_need(int(floor), width, height, n, **{**prices, **kw})
+    )
+    floor, headroom = _video_offload_need(int(floor_mib), width, height, frames, **prices)
+    required = floor + headroom
+    if int(available_mib) >= required:
+        return None
+    advice = ["Free VRAM held by other processes"]
+    clip_prices = shorter_prices or (lambda n: {})
+    fit = next(
+        (n for n in shorter_frames if needs(floor_mib, n, **clip_prices(n)) <= int(available_mib)),
+        None,
+    )
+    if fit is not None:
+        advice.append(f"make the clip shorter (up to {fit} frames)")
+    # half the weights; the decode holds the VAE, which no precision setting changes
+    if needs(max(int(floor_mib) // 2, int(decode_floor_mib or 0))) <= int(available_mib):
+        advice.append("set the text encoder or DiT precision lower")
+    shape = f" for {width}x{height} at {frames} frames" if width and height and frames else ""
+    return (
+        f"{family} needs about {required / 1024:.1f} GiB of available VRAM{shape} under this load's "
+        f"placement ({placement}: {floor / 1024:.1f} GiB of weights on the GPU at once plus "
+        f"{headroom / 1024:.1f} GiB for activations); {available_mib / 1024:.1f} GiB is "
+        f"available. {', '.join(advice)}, or pick a smaller model."
+    )
+
+
+def _video_offload_need(
+    floor_mib: int,
+    width: Optional[int],
+    height: Optional[int],
+    frames: Optional[int],
+    *,
+    decode_floor_mib: Optional[int],
+    measured_extra_mib: Optional[int],
+    decode_mib: Optional[int],
+    denoise_mib: Optional[int],
+) -> tuple[int, int]:
+    """(weights, activations) MiB; denoise and VAE decode are separate phases, never held together."""
     base = DEFAULT_BASE_OVERHEAD_MIB
     headroom = base if denoise_mib is None else max(0, int(denoise_mib))
     full_floor_mib = int(floor_mib)
@@ -8579,16 +8646,7 @@ def video_offload_shortfall_message(
         if measured_floor + measured_headroom < required:
             floor_mib, headroom = measured_floor, measured_headroom
             required = measured_floor + measured_headroom
-    if int(available_mib) >= required:
-        return None
-    shape = f" for {width}x{height} at {frames} frames" if width and height and frames else ""
-    return (
-        f"{family} needs about {required / 1024:.1f} GiB of available VRAM{shape} under this load's "
-        f"placement ({placement}: {floor_mib / 1024:.1f} GiB of weights on the GPU at once plus "
-        f"{headroom / 1024:.1f} GiB for activations); {available_mib / 1024:.1f} GiB is "
-        "available. Free VRAM held by other processes, set the text encoder or DiT precision lower, "
-        "or pick a smaller model."
-    )
+    return floor_mib, headroom
 
 
 def _ltx25_fused_budget(
@@ -9781,6 +9839,7 @@ class VideoBackend:
                     hf_token = kwargs.get("hf_token"),
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
+                    task = _lora_task(fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")),
                 )
                 if kwargs["transformer_quant"] != asked_quant:
                     _h3_refuse_host_short_load(
@@ -12797,7 +12856,11 @@ class VideoBackend:
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
-                fam, transformer_quant, loras, hf_token = hf_token
+                fam,
+                transformer_quant,
+                loras,
+                hf_token = hf_token,
+                task = _lora_task(fam, kind, gguf_filename, h3_task),
             )
             if (
                 transformer_quant != asked_quant
@@ -14088,6 +14151,7 @@ class VideoBackend:
                 cancel_event = self._cancel_event if _load_token is not None else None,
                 local_files_only = local_files_only,
                 expert_pair = bool(getattr(fam, "is_moe", False)),
+                task = _lora_task(fam, kind, gguf_filename, h3_task),
             )
             transformer_quant = video_lora.side_branch_transformer_quant(
                 fam, transformer_quant, baked_loras
@@ -16874,7 +16938,9 @@ class VideoBackend:
                 },
                 logger = logger,
             )
-            install_cfg_parallel(pipe, offload_policy = offload_policy, logger = logger)
+            install_cfg_parallel(
+                pipe, offload_policy = offload_policy, logger = logger, modality = "video"
+            )
             install_cfg_batch(
                 pipe,
                 offload_policy = offload_policy,
@@ -17212,6 +17278,7 @@ class VideoBackend:
             hf_token = asked.get("hf_token"),
             cancel_event = cancel_event,
             local_files_only = bool(asked.get("local_files_only")),
+            task = _lora_task(fam, "pipeline", None, state.h3_task),
         )
         files = video_lora.strength_change_files(
             state.pipe, asked.get("_lora_request"), loras, baked
@@ -17337,6 +17404,7 @@ class VideoBackend:
         }
         if hf_token:
             load_kwargs["token"] = hf_token
+        quiet_modular_stop()
         pipe = diffusers.ModularPipeline.from_pretrained(
             _base_local_dir or fetch_base,
             **(
@@ -20910,28 +20978,26 @@ class VideoBackend:
                             frames = denoise_frames,
                             device = device_obj,
                         )
-                    batch_denoise_mib = (
-                        video_stream_residency.batch_denoise_mib(
-                            single_calibration,
-                            int(width) * int(height) * int(frames),
-                            batch_rows,
-                            DEFAULT_BASE_OVERHEAD_MIB,
+
+                    def _measured_mib(clip: int) -> Optional[int]:
+                        return video_stream_residency.measured_extra_mib(
+                            calibration, int(width) * int(height) * clip * batch_rows
                         )
-                        if batch_rows > 1
-                        else None
-                    )
-                    request_measured_mib = video_stream_residency.measured_extra_mib(
-                        calibration, int(width) * int(height) * int(frames) * batch_rows
-                    )
-                    request_denoise_mib = (
-                        batch_denoise_mib
-                        if batch_denoise_mib is not None
-                        else _ltx25_denoise_price_mib(
+
+                    def _denoise_mib(clip: int) -> Optional[int]:
+                        if batch_rows > 1:
+                            return video_stream_residency.batch_denoise_mib(
+                                single_calibration,
+                                int(width) * int(height) * clip,
+                                batch_rows,
+                                DEFAULT_BASE_OVERHEAD_MIB,
+                            )
+                        return _ltx25_denoise_price_mib(
                             state,
                             family = fam.name,
                             width = width,
                             height = height,
-                            frames = frames,
+                            frames = clip,
                             conditioned = first_pil is not None
                             or last_pil is not None
                             or bool(references),
@@ -20939,7 +21005,20 @@ class VideoBackend:
                             and _request_uses_cfg(fam, guidance, guidance_2),
                             fps = out_fps,
                         )
-                    )
+
+                    def _decode_mib(clip: int, available_mib: int) -> Optional[int]:
+                        return _video_tiled_decode_mib(
+                            state,
+                            width = width,
+                            height = height,
+                            frames = clip,
+                            available_mib = available_mib,
+                            device = device_obj,
+                            decode_floor_mib = request_decode_floor_mib,
+                        )
+
+                    request_measured_mib = _measured_mib(int(frames))
+                    request_denoise_mib = _denoise_mib(int(frames))
 
                     def _refusal(available_mib: int, decode_mib: Optional[int]) -> Optional[str]:
                         return video_offload_shortfall_message(
@@ -20954,6 +21033,16 @@ class VideoBackend:
                             measured_extra_mib = request_measured_mib,
                             decode_mib = decode_mib,
                             denoise_mib = request_denoise_mib,
+                            shorter_frames = range(
+                                int(frames) - int(fam.frame_step),
+                                max(int(fam.frame_offset), int(fam.min_num_frames)) - 1,
+                                -int(fam.frame_step),
+                            ),
+                            shorter_prices = lambda clip: dict(
+                                measured_extra_mib = _measured_mib(clip),
+                                decode_mib = _decode_mib(clip, available_mib),
+                                denoise_mib = _denoise_mib(clip),
+                            ),
                         )
 
                     def _reading(others_mib: int = 0) -> tuple:
@@ -20961,15 +21050,7 @@ class VideoBackend:
                             others_mib << 20
                         )
                         available_mib = int(available // (1024 * 1024))
-                        decode_mib = _video_tiled_decode_mib(
-                            state,
-                            width = width,
-                            height = height,
-                            frames = frames,
-                            available_mib = available_mib,
-                            device = device_obj,
-                            decode_floor_mib = request_decode_floor_mib,
-                        )
+                        decode_mib = _decode_mib(int(frames), available_mib)
                         return available, decode_mib, _refusal(available_mib, decode_mib)
 
                     available_bytes, request_decode_mib, _ = ask_again(
@@ -21004,9 +21085,7 @@ class VideoBackend:
                                 device = device_obj,
                                 rearm = False,
                             )
-                            request_measured_mib = video_stream_residency.measured_extra_mib(
-                                calibration, int(width) * int(height) * int(frames) * batch_rows
-                            )
+                            request_measured_mib = _measured_mib(int(frames))
                             logger.info("ltx25.fused_guidance: %s", ltx25_fused.get("reason"))
                     from .diffusion_cfg_batch import release_plain_for_render
 
@@ -23226,6 +23305,7 @@ class VideoBackend:
             ),
             "baked_loras": video_lora.baked_lora_names(getattr(state, "pipe", None)),
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
+            "baked_lora_files": video_lora.baked_lora_files(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),

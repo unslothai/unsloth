@@ -744,9 +744,11 @@ def test_save_many_writes_what_a_save_loop_writes(monkeypatch, tmp_path):
         out[name] = (
             [{k: v for k, v in r.items() if k != "order_at"} for r in records],
             [(folder / f"{r['id']}.png").read_bytes() for r in records],
-            [r["id"] for r in gallery.list_images()],
         )
+        listed = [r["id"] for r in gallery.list_images()]
     assert out["many"] == out["loop"]
+    # Only save_many keeps files newer than the last: a loop's files can share one Windows clock tick.
+    assert listed == [r["id"] for r in reversed(records)]
     assert len(set(out["many"][1])) == len(images)
 
 

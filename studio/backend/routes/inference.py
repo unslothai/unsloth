@@ -7192,7 +7192,17 @@ def _ask_user_streak(messages) -> int:
     return streak + (1 if seen_reply and asked else 0)
 
 
-def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
+def _loaded_image_loras() -> list:
+    from core.inference.generate_image_tool import chat_loras
+    from core.inference.media_chat_tools import media_chat_status
+    return chat_loras(media_chat_status("text-to-image"))
+
+
+def _with_create_image_note(
+    tools: list[dict],
+    server_id: str,
+    loras_note: str = "",
+) -> list[dict]:
     """Appends the Create image hint to that server's generate_image, copying the cached dicts."""
     from core.inference.generate_image_tool import _CREATE_IMAGE_NOTE
 
@@ -7206,7 +7216,7 @@ def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
             out.append(tool)
             continue
         copied = copy.deepcopy(tool)
-        copied["function"]["description"] = description + _CREATE_IMAGE_NOTE
+        copied["function"]["description"] = description + _CREATE_IMAGE_NOTE + loras_note
         out.append(copied)
     return out
 
@@ -7270,8 +7280,14 @@ async def _select_request_tools(
                 tools.insert(0, computer)
     if tools_on and payload.enabled_tools is not None:
         # Opt-in by name too, and only while an image or video model this account may use is loaded.
-        from core.inference.media_chat_tools import offered_media_chat_tools, remember_server_loop
-        media_tools = offered_media_chat_tools(payload.enabled_tools)
+        from core.inference.media_chat_tools import (
+            MEDIA_CHAT_TOOLS,
+            offered_media_chat_tools,
+            remember_server_loop,
+        )
+        media_tools = MEDIA_CHAT_TOOLS.intersection(payload.enabled_tools) and (
+            await asyncio.to_thread(offered_media_chat_tools, payload.enabled_tools)
+        )
         if media_tools:
             remember_server_loop(asyncio.get_running_loop())
             tools += media_tools
@@ -7379,7 +7395,9 @@ async def _select_request_tools(
         tools += mcp_tools
         create_image_server = getattr(payload, "create_image_server", None)
         if create_image_server:
-            tools = _with_create_image_note(tools, create_image_server)
+            from core.inference.generate_image_tool import mcp_loras_note
+            loras_note = mcp_loras_note(await asyncio.to_thread(_loaded_image_loras))
+            tools = _with_create_image_note(tools, create_image_server, loras_note)
     if getattr(payload, "deep_research_armed", None):
         # Past every filter incl. tools_on: arming research is what offers this tool.
         from core.inference.tools import DEEP_RESEARCH_TOOL
@@ -29140,12 +29158,15 @@ async def openai_audio_speech(
             return await _external_tts_speech(body, request)
     from core.inference import audio_inputs, audio_voices
 
-    formats = await asyncio.to_thread(audio_inputs.speech_formats)
-    if (
+    prefers_mp3 = (
         "response_format" not in body.model_fields_set
-        and "mp3" in formats
         and get_route_path(request.scope) == "/v1/audio/speech"
-    ):
+    )
+    # A WAV needs no encoder; where Windows refuses PyAV, each try to load it can show a notice.
+    formats = ["wav"]
+    if fmt != "wav" or prefers_mp3:
+        formats = await asyncio.to_thread(audio_inputs.speech_formats)
+    if prefers_mp3 and "mp3" in formats:
         fmt = "mp3"
     if fmt not in formats:
         _raise_unsupported_openai_parameter(
@@ -31766,6 +31787,7 @@ def _decode_audio_mono_with_av(
 
 
 def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
+    from utils.code_integrity import refused_library_message
     from utils.media_playlist import refuse_playlist
 
     # Check up front so no decoder below, librosa included, sees a playlist.
@@ -31784,7 +31806,8 @@ def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
                 import librosa
             except ModuleNotFoundError:
                 raise RuntimeError(
-                    "this audio format could not be decoded; run `unsloth studio update` "
+                    refused_library_message(av_error, "Decoding this audio format")
+                    or "this audio format could not be decoded; run `unsloth studio update` "
                     "to install PyAV or convert it to wav, mp3, ogg or flac"
                 ) from av_error
             import os
@@ -60842,6 +60865,17 @@ async def diffusion_status(
         "chat_swap_model": swap_model,
     }
     return redact_host_paths(DiffusionStatusResponse(**status_dict), via_api_key = via_api_key)
+
+
+@studio_router.get("/images/loaded-loras")
+async def loaded_image_loras(current_subject: str = Depends(get_current_subject)):
+    offers = await asyncio.to_thread(_loaded_image_loras)
+    return {
+        "loras": [
+            {"id": o.id, "name": o.name, "weight": o.weight_default, "trigger": o.trigger or None}
+            for o in offers
+        ]
+    }
 
 
 @studio_router.get("/images/info", response_model = DiffusionInferenceInfoResponse)

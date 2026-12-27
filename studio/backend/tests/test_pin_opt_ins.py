@@ -152,6 +152,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
     "LLAMA_KV_RANGE",
+    "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -3636,5 +3637,42 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
     monkeypatch.setattr(lc.platform, "machine", lambda: "ARM64")
     assert run() == (False, None)
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run() == (False, None)
+
+
+def test_inkling_on_an_rtx_spark_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "ARM64")
+    (tmp_path / "llama.dll").write_bytes(b"x\0LLAMA_KV_RANGE\0")
+    binary = _build(tmp_path, {})
+    spark = ["--parallel", "2", "--kv-unified", "--cache-ram", "0"]
+
+    def run(
+        args = spark,
+        arch = "inkling2_loop",
+        backend = "unified",
+        **kw,
+    ):
+        done, env = _run(binary, args, arch = arch, backend = backend, **kw)
+        return "LLAMA_KV_RANGE" in done, env.get("LLAMA_KV_RANGE")
+
+    # The free memory of the shared pool and the compute capability do not matter.
+    for kw in ({}, {"gpu_free_mib": [62000]}, {"gpu_free_mib": [112000], "cuda_sm": 121}):
+        assert run(**kw) == (True, "1"), kw
+    for args in (["--parallel", "1", *spark[2:]], ["--parallel", "2", "--cache-ram", "0"]):
+        assert run(args) == (False, None), args
+    for arch in ("gemma4", "qwen4exp", "qwen35", "nemochonk"):
+        assert run(arch = arch) == (False, None), arch
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert run(backend = backend) == (False, None), backend
+    assert run(env = {"LLAMA_KV_RANGE": "0"}) == (False, "0")
+    monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
+    assert run() == (False, None)
+    monkeypatch.delenv("UNSLOTH_INKLING_KV_RANGE")
+    # A Strix Halo PC is "unified" too, and DGX Spark runs Linux: neither was measured.
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    assert run() == (False, None)
+    monkeypatch.setattr(lc.platform, "machine", lambda: "aarch64")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run() == (False, None)
