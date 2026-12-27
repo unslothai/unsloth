@@ -18169,12 +18169,11 @@ class _Qwen4VulkanRoom(NamedTuple):
     free_mib: tuple[int, int]
     quant: str
     fit_target: int
-    draft_fit_target: Optional[int] = None  # None: Auto keeps the drafter off
+    draft_fit_target: Optional[int] = None
 
 
-# At 512 a full context left 110 MiB free on a Radeon with 9.6 GiB. Flash attention reads the q8_0 K/V from a float16
-# copy, made again every 8192 tokens, and for 30 ms the driver counts the old and the new one: up to 240 MiB. Only
-# with kept buffer plans: without them the compute buffer is counted twice near the end, too.
+# Measured on a 9.6 GiB Radeon: a full context at 512 left 110 MiB free. Flash attention's f16 K/V copy is counted
+# twice for 30 ms (up to 240 MiB). Only with kept buffer plans: without them the compute buffer is counted twice too.
 _QWEN4_VULKAN_ROOMS = (
     _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_10, _QWEN4_LONG_CTX_QUANTS[0], 896, 1024),
     _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_8, _QWEN4_LONG_CTX_QUANTS[0], 896, 960),
@@ -18197,7 +18196,6 @@ def _qwen4_vulkan_room(
 def _qwen4_vulkan_room_launch(
     cmd: Sequence[str], env: Mapping[str, str], *, room: _Qwen4VulkanRoom
 ) -> bool:
-    """The launch that was measured: one chat, q8_0 K/V, no expert cache, the vision file on the CPU."""
     name = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
     return (
@@ -18232,7 +18230,7 @@ def _qwen4_vulkan_fit_target_argv(
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
     target = room.draft_fit_target if drafts else room.fit_target
-    # 992: what a drafter without an expert cache gets. A 32 GB card that other programs fill has 3% of its size here.
+    # 512 and 992 are the stock fit targets: replaced, not raised.
     if out[at] not in ("512", "992"):
         target = max(target, int(out[at])) if out[at].isdigit() else out[at]
     out[at] = str(target)
@@ -18390,7 +18388,6 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
-# Measured on a Radeon: another maker's card with Vulkan keeps its launch.
 _QWEN4_VULKAN_ROOM_PINS = tuple(
     _PinOptIn(
         _ALLOC_PLANS_ENV,
@@ -42824,7 +42821,6 @@ class LlamaCppBackend:
         return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
 
     def _vulkan_card_is_radeon(self, binary: Optional[str]) -> bool:
-        """The Vulkan launch runs on a discrete AMD card; CPU graphics listed beside it does not count."""
         return self._mtp_draft_gpu_backend(
             binary
         ) == "vulkan" and self._vulkan_targets_are_amd_discrete(

@@ -700,7 +700,6 @@ def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_on
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_path):
     plans_env, switch = "GGML_ALLOC_PLANS", "UNSLOTH_ALLOC_PLANS"
-    # model, card -> --fit-target today and new, drafter today and new
     want = {
         ("q4kxl", "v08"): ("512", "960", "none", "draft-mtp"),
         ("q4kxl", "v10"): ("512", "1024", "none", "draft-mtp"),
@@ -746,18 +745,14 @@ def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_
         assert flags["vkoff"] == (today, spec), (quant, card)
         assert flags["vkroom"] == (target, drafter), (quant, card)
         assert on["env_added"].get(plans_env) == ("1" if target != today else None), (quant, card)
-        # Nothing else of the launch moves: same context and chats.
         assert rest(on["argv"]) == rest(off["argv"]), (quant, card)
         if (quant, card) in plain:
             assert flags["vknodraft"][0] == plain[quant, card], (quant, card)
             assert none["env_added"].get(plans_env) == "1", (quant, card)
-        # The user's own GGML_ALLOC_PLANS=1 is our value: same launch. The switch still turns the rest off.
         for arm in ("vkown", "vkneutral"):
             assert flags[arm] == flags["vkroom"], (quant, card, arm)
         assert flags["vkownoff"] == flags["vkoff"], (quant, card)
-        # CPU graphics beside the Radeon does not count; another maker's card keeps its launch.
         assert flags["vkbesideigpu"] == flags["vkroom"], (quant, card)
-        # A 32 GB card that other programs fill has 982 from its size: only ever raised.
         if target != today:
             assert int(flags["vkbusy"][0]) == max(982, int(target)), (quant, card)
         for maker in ("vknv", "vkintel"):
