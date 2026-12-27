@@ -1250,18 +1250,7 @@ def _download_gguf_variant(
                 sys.exit(1)
             # The standalone table in place of the quant's own table shard.
             plan = plan.with_engram(engram_precision)
-        targets = list(plan.target_filenames)
-        expected_files = list(plan.expected_files)
-        main_blob_hashes = plan.main_hashes
-        companion_blob_hashes = plan.companion_hashes
-        download_manifest.write_manifest(
-            "model",
-            repo_id,
-            variant,
-            expected_files,
-            mode,
-            **_model_manifest_attestation(commit),
-        )
+        default_table = plan.engram_precision if plan.engram_shard in plan.engram_tables else None
     else:
         # No metadata: resume the manifest's exact shards so surviving .incomplete blobs are reused.
         manifest = download_manifest.read_manifest("model", repo_id, variant)
@@ -1275,9 +1264,9 @@ def _download_gguf_variant(
         from core.inference.engram_tables import engram_table_precision
 
         recorded = {engram_table_precision(f.path) for f in manifest.expected_files} - {None}
-        if {p.upper() for p in recorded} != (
-            {engram_precision.upper()} if engram_precision else set()
-        ):
+        default_table = getattr(manifest, "default_engram_precision", None)
+        requested = engram_precision or default_table
+        if {p.upper() for p in recorded} != ({requested.upper()} if requested else set()):
             print(
                 f"Metadata unavailable and the existing manifest for GGUF variant '{variant}' of "
                 f"{repo_id} fetches a different Engram table; retry when metadata is available.",
@@ -1287,24 +1276,20 @@ def _download_gguf_variant(
         plan = plan_from_expected_files(variant, manifest.expected_files)
         if manifest.metadata_derived:
             commit = download_manifest.normalized_commit_hash(manifest.commit_hash)
-        targets = list(plan.target_filenames)
-        expected_files = list(plan.expected_files)
-        download_manifest.write_manifest(
-            "model",
-            repo_id,
-            variant,
-            expected_files,
-            mode,
-            **_model_manifest_attestation(commit),
-        )
-        main_blob_hashes = plan.main_hashes
-        companion_blob_hashes = plan.companion_hashes
         print(
             f"Metadata unavailable; resuming GGUF variant '{variant}' for "
             f"{repo_id} from the existing manifest.",
             file = sys.stderr,
         )
 
+    targets = list(plan.target_filenames)
+    expected_files = list(plan.expected_files)
+    main_blob_hashes = plan.main_hashes
+    companion_blob_hashes = plan.companion_hashes
+    attestation = _model_manifest_attestation(commit)
+    if default_table:
+        attestation["default_engram_precision"] = default_table
+    download_manifest.write_manifest("model", repo_id, variant, expected_files, mode, **attestation)
     download_manifest.clear_cancel_marker("model", repo_id, variant)
     purge_blob_hashes = main_blob_hashes
     if not main_blob_hashes:

@@ -79,6 +79,7 @@ class Manifest:
     version: int = _LEGACY_MANIFEST_VERSION
     commit_hash: Optional[str] = None
     metadata_derived: bool = False
+    default_engram_precision: Optional[str] = None
 
 
 class VariantState:
@@ -245,6 +246,7 @@ def _manifest_from_payload(
         version = version,
         commit_hash = commit_hash if metadata_derived else None,
         metadata_derived = metadata_derived,
+        default_engram_precision = _payload_text(data.get("default_engram_precision")),
     )
 
 
@@ -448,6 +450,7 @@ def write_manifest(
     hub_cache: Optional[str | Path] = None,
     commit_hash: Optional[str] = None,
     metadata_derived: bool = False,
+    default_engram_precision: Optional[str] = None,
     _schema_version: int = _LEGACY_MANIFEST_VERSION,
 ) -> bool:
     """Best-effort: callers must not treat False (write failure) as fatal."""
@@ -484,6 +487,8 @@ def write_manifest(
         "commit_hash": normalized_commit if metadata_attestation else None,
         "metadata_derived": metadata_attestation,
     }
+    if default_engram_precision:
+        payload["default_engram_precision"] = default_engram_precision
     return _atomic_write_json(path, payload)
 
 

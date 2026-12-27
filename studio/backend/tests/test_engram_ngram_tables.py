@@ -267,6 +267,45 @@ def listing_store(monkeypatch, tmp_path):
     monkeypatch.setattr(et, "_listing_path", lambda create = False: tmp_path / "engram-tables.json")
 
 
+@pytest.mark.parametrize("other", [False, True])
+def test_qualified_default_requires_an_unambiguous_alias(listing_store, other):
+    from hub.utils.gguf_plan import plan_for_variant
+
+    files = {"weights/" + IQ3_XXS: 100, BF16_TABLE: 400}
+    if other:
+        files["other/M-IQ3_XXS.gguf"] = 300
+    plans = build_gguf_variant_plans(_siblings(files), REPO)
+    et.remember_plans(REPO, plans)
+    assert (plan_for_variant(plans, "IQ3_XXS") is None) is other
+    assert et.external_table_precision(REPO, "IQ3_XXS") == (None if other else "BF16")
+
+
+def test_default_table_survives_manifest_resume(monkeypatch):
+    from hub.utils import download_manifest as dm
+    from hub.workers import hf_download as worker
+
+    class BeforeTransfer(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise BeforeTransfer
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("metadata unavailable")
+
+    monkeypatch.setattr(
+        worker, "_model_info_with_retry", lambda *a: SimpleNamespace(siblings = _siblings())
+    )
+    monkeypatch.setattr(dm, "clear_cancel_marker", stop)
+    with pytest.raises(BeforeTransfer):
+        worker._download_gguf_variant(REPO, "IQ3_XXS", None, "xet")
+    monkeypatch.setattr(worker, "_gguf_variant_target_plan", unavailable)
+    with pytest.raises(BeforeTransfer):
+        worker._download_gguf_variant(REPO, "IQ3_XXS", None, "http")
+    with pytest.raises(SystemExit):
+        worker._download_gguf_variant(REPO, "IQ3_XXS", None, "http", engram_precision = "Q8_0")
+
+
 class TestRememberedDefault:
     TABLES = engram_tables([(BF16_TABLE, 400), (Q8_TABLE, 200)])
 

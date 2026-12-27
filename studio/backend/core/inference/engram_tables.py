@@ -111,6 +111,14 @@ def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
     tables = engram_tables((f.path, int(f.size or 0)) for f in files)
     if not tables:
         return
+    from hub.utils.gguf import bare_quant_alias
+    from hub.utils.gguf_plan import plan_for_variant
+
+    for key, plan in list(present.items()):
+        if "/" in key and plan.engram_shard and engram_table_precision(plan.engram_shard.path):
+            alias = bare_quant_alias(key).lower()
+            if plan_for_variant(plans, alias) is plan:
+                present[alias] = plan
     remember_listing(
         repo_id,
         tables,
