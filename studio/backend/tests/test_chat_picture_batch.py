@@ -268,6 +268,22 @@ def test_a_chat_model_that_does_not_come_back_is_named(monkeypatch, studio):
     assert results == ["Generated a", "Generated b"]
 
 
+def test_a_lost_chat_model_is_named_after_a_picture_that_needs_its_own_load(monkeypatch, studio):
+    async def broken(self, snap, kv):
+        raise RuntimeError("llama-server did not start")
+
+    monkeypatch.setattr(FakeChat, "reload", broken)
+    calls = _calls("a", "b")
+    calls[1]["function"]["arguments"] = json.dumps({"prompt": "b", "loras": [{"id": "x"}]})
+    reply = Reply(studio, calls)
+    assert reply.run(0) == "Generated a"
+    with pytest.raises(LlamaStreamError, match = "could not be loaded back"):
+        reply.run(1)
+    with pytest.raises(LlamaStreamError, match = "could not be loaded back"):
+        reply.end()
+    assert studio.drawn == ["a"]
+
+
 def test_other_adapters_get_their_own_load(studio):
     calls = _calls("a", "b")
     calls[1]["function"]["arguments"] = json.dumps({"prompt": "b", "loras": [{"id": "x"}]})

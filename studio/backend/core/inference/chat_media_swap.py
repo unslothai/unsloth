@@ -275,6 +275,7 @@ class PictureBatch:
         if self._trip.image_model == name and self._trip.accept(picture):
             return True
         self.close(None)
+        self.check_chat()
         return False
 
     def wait(self, picture: Picture, cancel_event, render_limit_s: float, budget_s: float) -> str:

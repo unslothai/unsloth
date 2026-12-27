@@ -75155,7 +75155,8 @@ class LlamaCppBackend:
                     _result_ceiling = _rescue_ceiling[0]
                     if _result_ceiling is not None or _room_beside_call[0] is not None:
                         # Counted below, by a chat model that a picture may have sent away.
-                        tool_controller.end_batch(None)
+                        while not tool_controller.end_batch():
+                            yield {"type": "heartbeat"}
                     # The rescue priced this result against room only compaction frees: free what it took.
                     if _result_ceiling is not None:
 
