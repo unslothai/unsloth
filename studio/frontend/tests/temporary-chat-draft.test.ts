@@ -91,6 +91,7 @@ const composerCode = compiled(`return function render(props) {
   const composerAttachmentSignature = props.attachments.map(({id}) => id).join(',');
   const useChatRuntimeStore = (select) => select({incognito: props.incognito});
   useChatRuntimeStore.getState = () => ({incognitoKeepsChat: props.keepsChat});
+  const useInSplitPane = () => false;
   const useInDetachedChat = () => false, useContext = () => props.search.new ?? null, NewChatNonceContext = null;
   const useChatPreferencesStore = (select) => select({shareComposerDraft: props.share});
   const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);

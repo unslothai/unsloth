@@ -259,6 +259,21 @@ function apps(runtime: RuntimeModule): [boolean, string[] | undefined] {
   return [state.mcpEnabledForChat, state.mcpChatServerIds];
 }
 
+test("a split chat cannot turn off the app selected in a parked draft", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  openNewChat(runtime);
+  state().selectMcpServers(["calendar"]);
+  state().setActiveThreadId("B", { paneFocus: true });
+  state().applyThreadScopedSettings("B", { mcpEnabledForChat: true, mcpChatServerIds: ["docs"] });
+  assert.deepEqual(apps(runtime), [true, ["docs"]]);
+  state().selectMcpServers([]);
+  state().setActiveThreadId(null, { paneFocus: true });
+  state().applyThreadScopedSettings(null, null);
+  assert.deepEqual(apps(runtime), [true, ["calendar"]]);
+  assert.equal(state().deepResearchEnabled, false);
+});
+
 test("apps picked in an open chat start the next new chat, until MCP is turned off", async (t) => {
   const runtime = await boot(t);
   const state = () => runtime.useChatRuntimeStore.getState();

@@ -216,6 +216,7 @@ import {
   useChatAudioUpload,
   useInComparePane,
   useInDetachedChat,
+  useInSplitPane,
   refreshSkillsCatalog,
   stopRecoveredRun,
   pythonToolRunsInStudio,
@@ -4186,7 +4187,8 @@ const Composer: FC<{
     hasAttachments && !attachmentsAreQueueableText && composerAcceptsQueueing;
 
   const detached = useInDetachedChat();
-  const incognito = useChatRuntimeStore((s) => s.incognito) || detached;
+  const savedSplit = useInSplitPane();
+  const incognito = useChatRuntimeStore((s) => !savedSplit && s.incognito) || detached;
   // A `?q=` chat keeps its own slot until saved, so it never overwrites another unsent draft.
   const newChatNonce = useContext(NewChatNonceContext);
   const draftQueryId =

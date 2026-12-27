@@ -28,6 +28,7 @@ const code = ts.transpileModule(
   const composerAttachmentSignature = props.attachments.map(a => a.id).join(',');
   const useChatRuntimeStore = select => select({incognito: props.incognito});
   const useInDetachedChat = () => props.sideChat === true;
+  const useInSplitPane = () => props.split === true;
   const useChatPreferencesStore = select => select({shareComposerDraft: props.share});
   const NewChatDraftIdContext = null;
   const NewChatNonceContext = null;
@@ -48,6 +49,7 @@ type Props = {
   nonce: string | undefined;
   incognito: boolean;
   sideChat?: boolean;
+  split?: boolean;
   share: boolean;
   temporaryThread?: boolean;
   text: string;
@@ -352,6 +354,18 @@ test("unsaved New chat navigation retains the common new-chat slot", async (t) =
   await h.update({ nonce: "nonce-2" });
   assert.equal(h.props.text, "old new chat");
   assert.equal(h.props.attachments[0]?.file.paste, "old paste");
+});
+
+test("a saved split keeps its draft when the main chat becomes temporary", async (t) => {
+  const h = await harness({ threadId: "B", remoteId: "B", split: true });
+  t.after(h.close);
+  await h.type("unsent");
+  await h.paste("attachment");
+  await h.update({ incognito: true });
+  assert.equal(h.props.text, "unsent");
+  await h.update({ incognito: false });
+  assert.equal(h.props.text, "unsent");
+  assert.equal(h.props.attachments[0]?.file.paste, "attachment");
 });
 
 test("a temporary chat never promotes its draft into a saved chat", async (t) => {

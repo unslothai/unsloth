@@ -4867,7 +4867,7 @@ export function useInComparePane(): boolean {
   return useContext(ComparePaneContext);
 }
 
-const DetachedChatContext = createContext(false);
+const ChatPaneContext = createContext<"main" | "side" | "split">("main");
 
 type SideChatBinding = {
   context: () => SideChatMessage[];
@@ -4876,11 +4876,16 @@ type SideChatBinding = {
 };
 
 export function useInDetachedChat(): boolean {
-  return useContext(DetachedChatContext);
+  return useContext(ChatPaneContext) === "side";
+}
+
+export function useInSplitPane(): boolean {
+  return useContext(ChatPaneContext) === "split";
 }
 
 export function useChatShortcutsActive(): boolean {
-  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+  const detached = useInDetachedChat();
+  return useContext(ChatActiveContext) && !detached;
 }
 
 export function ChatRuntimeProvider({
@@ -4977,7 +4982,7 @@ export function ChatRuntimeProvider({
       <ChatProjectScopeContext.Provider value={projectId ?? null}>
       <ToolPaneScopeContext.Provider value={detached ? SIDE_CHAT_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
         <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
-        <DetachedChatContext.Provider value={detached}>
+        <ChatPaneContext.Provider value={detached ? "side" : splitPane ? "split" : "main"}>
         {!splitPane && (
           <>
             {detached ? null : <NewThreadIdRegistrar />}
@@ -5026,7 +5031,7 @@ export function ChatRuntimeProvider({
         <NewChatNonceContext.Provider value={initialThreadId ? null : newThreadNonce ?? null}>
           {children}
         </NewChatNonceContext.Provider>
-        </DetachedChatContext.Provider>
+        </ChatPaneContext.Provider>
         </ComparePaneContext.Provider>
       </ToolPaneScopeContext.Provider>
       </ChatProjectScopeContext.Provider>

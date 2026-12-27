@@ -4,6 +4,7 @@
 import { type RefObject, useCallback, useEffect } from "react";
 import { useInDetachedChat } from "./runtime-provider";
 
+const PANE = "[data-main-chat-pane], [data-split-chat-pane]";
 const SIDE_CHAT = "[data-side-chat]";
 const TRANSIENT =
   '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
@@ -42,7 +43,8 @@ export function useChatShortcutClaims(
   useEffect(listen, []);
   return useCallback(() => {
     const side = sideChatInUse();
-    if (!detached) return side === null;
-    return side !== null && within.current?.closest(SIDE_CHAT) === side;
+    if (detached) return side !== null && within.current?.closest(SIDE_CHAT) === side;
+    const focused = document.activeElement?.closest(PANE);
+    return side === null && (!focused || within.current?.closest(PANE) === focused);
   }, [detached, within]);
 }

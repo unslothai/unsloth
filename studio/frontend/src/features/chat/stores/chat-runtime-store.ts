@@ -1134,7 +1134,7 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
 }
 
 let parkedPaneDraft: { owner: string | null } & Pick<ChatRuntimeStore,
-  "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds"
+  "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds" | "mcpEnabledForChat"
 > | undefined;
 
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
@@ -6586,6 +6586,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           draftEpoch: current.draftEpoch,
           codexFastMode: current.codexFastMode,
           chatAutoCompactPercent: current.chatAutoCompactPercent,
+          mcpEnabledForChat: current.mcpEnabledForChat,
           mcpChatServerIds: current.mcpChatServerIds,
         }
       : undefined;
@@ -6615,6 +6616,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           : {}),
         ...(restore && {
           codexFastMode: restore.codexFastMode,
+          ...changedPills("mcpEnabledForChat", restore.mcpEnabledForChat),
           mcpChatServerIds: restore.mcpChatServerIds,
           chatAutoCompactPercent: restore.chatAutoCompactPercent,
           chatAutoCompactThreadId: activeThreadId,

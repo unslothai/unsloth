@@ -116,6 +116,7 @@ export {
   useChatActive,
   useInComparePane,
   useInDetachedChat,
+  useInSplitPane,
   useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
