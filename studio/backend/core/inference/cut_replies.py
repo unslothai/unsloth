@@ -248,8 +248,8 @@ class CutReplies:
         bare: Optional[Callable[[str], Optional[list[str]]]] = None,
     ) -> bool:
         """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart;
-        runs is how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call;
-        bare, only where Studio runs the calls, gives the whole calls of a text that is only calls without a marker."""
+        runs: how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call;
+        bare, only where Studio runs the calls: the whole calls of a text that is only calls without a marker."""
         self.drops_last, self.unrun = False, []
         if self._refused:
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0

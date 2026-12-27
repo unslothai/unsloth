@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
-Returns a function's text unrun; its braces must balance.
+Function text (balanced braces).
 #>
 function Get-FunctionSource {
     [CmdletBinding()]
