@@ -9126,6 +9126,7 @@ export const vi = {
       mlxHint: "Số câu trả lời mà mô hình này giải mã cùng lúc (--parallel). Để trống để dùng mặc định. Các câu trả lời giải mã chung sẽ cùng xong sớm hơn, nhưng mỗi câu giữ ngữ cảnh riêng trong bộ nhớ suốt thời gian chạy, và không có gì tự giảm con số này cho vừa — chỉ tăng khi đủ bộ nhớ.",
       label: "Slot song song",
       aria: "Slot giải mã song song",
+      inUse: "đang dùng {value}",
     },
     speculative: {
       label: "Giải mã suy đoán",

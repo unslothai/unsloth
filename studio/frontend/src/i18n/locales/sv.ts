@@ -8974,6 +8974,7 @@ export const sv = {
       mlxHint: "Antal chattsvar som den här modellen avkodar samtidigt (--parallel). Lämna tomt för standard. Svar som delar en avkodning blir klara snabbare tillsammans, men vart och ett håller sin egen kontext i minnet så länge det körs, och inget minskar antalet så att det får plats — höj det bara om minnet finns.",
       label: "Parallella platser",
       aria: "Parallella avkodningsplatser",
+      inUse: "{value} används",
     },
     speculative: {
       label: "Spekulativ avkodning",

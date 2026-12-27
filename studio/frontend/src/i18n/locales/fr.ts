@@ -8836,6 +8836,7 @@ export const fr = {
       mlxHint: "Réponses de chat que ce modèle décode en même temps (--parallel). Laissez vide pour la valeur par défaut. Les réponses qui partagent un décodage se terminent plus tôt ensemble, mais chacune garde son propre contexte en mémoire tant qu'elle s'exécute, et rien ne réduit ce nombre pour qu'il tienne : ne l'augmentez que si la mémoire le permet.",
       label: "Emplacements parallèles",
       aria: "Emplacements de décodage parallèles",
+      inUse: "{value} utilisé",
     },
     speculative: {
       label: "Décodage spéculatif",

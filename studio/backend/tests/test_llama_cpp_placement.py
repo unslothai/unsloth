@@ -2298,7 +2298,9 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
     auto = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "auto")
     assert backend.spec_fallback_reason == "drafter_no_vram"
     backend, gguf = slot_bound_backend()
-    fresh = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "mtp")
+    fresh = _launch(
+        backend, gguf, n_ctx = 0, n_parallel = 4, n_parallel_from_default = True, speculative_type = "mtp"
+    )
 
     backend, gguf = slot_bound_backend()
     result = _launch(
@@ -2307,6 +2309,7 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
         n_ctx = _launched_ctx(auto),
         max_seq_length_auto_derived = True,
         n_parallel = 4,
+        n_parallel_from_default = True,
         speculative_type = "mtp",
     )
 
@@ -8629,6 +8632,7 @@ def test_an_explicit_device_pick_keeps_host_checkpoints_off_the_dgpu_slots(tmp_p
             gguf,
             n_ctx = 32_768,
             n_parallel = 4,
+            n_parallel_from_default = True,
             n_batch = 512,
             n_ubatch = 512,
             ctx_checkpoints = ckpts,
