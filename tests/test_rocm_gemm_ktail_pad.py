@@ -356,7 +356,6 @@ def test_tail_mask_cached_outside_inference_mode(ktail, monkeypatch):
     assert fast_lora._ktail_keep(5, torch.device("cpu")) is keep
 
 
-# (tokens, rows of a, columns of b, copies): only a side off 64 with a token count off 64 needs memory behind it.
 @pytest.mark.parametrize(
     "K, M, N, copies",
     [(77, 8, 128, 1), (77, 128, 8, 1), (77, 8, 30, 2), (77, 64, 128, 0), (128, 8, 30, 0)],
@@ -372,8 +371,6 @@ def test_other_weight_gradients_get_memory_behind_their_inputs(ktail, K, M, N, c
 
 
 class _FreeBytes(TorchDispatchMode):
-    """Bytes behind both inputs of every product as it runs, after autocast's casts."""
-
     def __init__(self):
         super().__init__()
         self.free = {}
@@ -405,7 +402,7 @@ def test_a_trained_output_layer_keeps_the_memory_under_autocast(ktail, weight_dt
         loss = chunked_cross_entropy(hidden, torch.arange(20), weight = weight)[0]
     with _FreeBytes() as rec:
         loss.backward()
-    dtype, *free = rec.free[(30, 32, 40)]  # vocabulary, one padded chunk of tokens, width
+    dtype, *free = rec.free[(30, 32, 40)]
     assert dtype == torch.bfloat16 and min(free) >= 126, rec.free
 
 
@@ -462,7 +459,6 @@ def test_the_lora_op_compiles_with_the_copy(ktail):
     assert _rel(grads[1], grads[0]) < 1e-5
 
 
-# What torch.version.hip and torch.__version__ of AMD's wheels say, and wheels that name no HIP version.
 @pytest.mark.parametrize(
     "hip, tag, padded",
     [

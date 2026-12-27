@@ -486,7 +486,6 @@ def _ktail_keep(t, device):
 
 
 def tokens_mm(a, b):
-    """a @ b summed over the tokens, for the weight gradients outside of the functions below. Only sides off _KTAIL fault."""
     if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
         return torch.mm(a, b)
     if torch.is_autocast_enabled(a.device.type):  # mm would cast the copies to new, tight ones
@@ -500,7 +499,6 @@ def tokens_mm(a, b):
 
 
 def _spare_rows(x):
-    # A copy with memory behind it: the kernel reads up to 126 bytes too far, 64 rows are 128 or more.
     return torch.cat((x, x.new_zeros((_KTAIL, x.shape[1]))))[: x.shape[0]]
 
 
