@@ -246,9 +246,7 @@ def test_every_layer_reads_by_rows_when_writing_and_never_in_a_checkpoint(monkey
         return list(answers)
 
     write()  # PEFT's wrapper runs the first call twice
-    assert (
-        write() == [True] * 6 and len(fixed) == 3
-    )  # writing adds up in a fixed order, training does not
+    assert write() == [True] * 6 and len(fixed) == 3
     answers.clear()
     fixed.clear()
     h = x.clone().requires_grad_(True)
