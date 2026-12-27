@@ -13887,7 +13887,7 @@ def _resident_moe_ubatch_spark_win_default(
     if _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) != "auto":
         return False
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
-    # DGX Spark (Linux), 1,048,576 tokens: Qwen4 prompts +7%; the other families were not measured there.
+    # DGX Spark (Linux), 1,048,576 tokens: only Qwen4 was measured (+7% prompts).
     return bool(
         integrated_all_shared
         and _has_spark_win_ubatch_default(architecture, n_experts)
@@ -28945,7 +28945,7 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001
             return 0.0
         if commit is None and sys.platform.startswith("linux"):
-            commit = ram  # Linux has no commit limit: the shared RAM itself runs out.
+            commit = ram
         if commit is None:
             return 0.0
         start = commit if ram is None else min(int(ram), commit)
@@ -54903,7 +54903,6 @@ class LlamaCppBackend:
                                         max(32768, int(ctx * _WINDOWS_INTEGRATED_CUDA_CTX_KEPT))
                                     ),
                                 )
-                                # The others must not make Auto give back context it keeps at 512.
                                 _res_fits = _left_mib >= _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB and (
                                     _pays_context
                                     or (_res_fits and _slack_mib - _res_cost_mib >= _short_mib)
@@ -55090,7 +55089,6 @@ class LlamaCppBackend:
                                 effective_ctx, _res_target
                             ):
                                 _res_fits = False
-                            # Only 4096 was measured on DGX Spark, so it is that or today's.
                             for _res_try in (
                                 []
                                 if _res_fits or (_res_ext_default and sys.platform != "win32")
