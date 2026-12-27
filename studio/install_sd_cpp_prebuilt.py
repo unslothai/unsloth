@@ -342,13 +342,43 @@ def upstream_fallback_lacks_marker(marker: Optional[str], tag: Optional[str] = N
     return bool(match) and int(match.group(1)) < first
 
 
-def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+def arm64_cuda_shortfall(asset: Optional[str], cuda_major: Optional[str] = None) -> Optional[str]:
+    """What this host lacks for the Linux arm64 CUDA bundle; CUDA bundles are not started before install."""
+    name = (asset or "").lower()
+    if not ("linux" in name and "cuda" in name and any(t in name for t in _ARCH_TOKENS["arm64"])):
+        return None
+    if cuda_major and not re.search(rf"cuda{cuda_major}(?!\d)", name):
+        return "CUDA 13 (NVIDIA driver 580 or newer)"
+    if _llama_installer()._glibc_below_arm64_cuda():
+        return "Ubuntu 24.04 or newer"
+    return None
+
+
+def pinned_release_ships(
+    *,
+    system: str,
+    machine: str,
+    accelerator: str,
+    cuda_major: Optional[str] = None,
+) -> Optional[bool]:
     tag = _pinned_tag()
     if _repo() != DEFAULT_REPO or not tag or tag not in PINNED_RELEASE_ASSETS:
         return None
     names = list(PINNED_RELEASE_ASSETS[tag])
     chosen = resolve_release_asset(names, system = system, machine = machine, accelerator = accelerator)
-    return chosen is not None
+    return chosen is not None and not arm64_cuda_shortfall(chosen, cuda_major)
+
+
+def pinned_arm64_cuda_shortfall(
+    *,
+    system: str,
+    machine: str,
+    accelerator: str,
+    cuda_major: Optional[str] = None,
+) -> Optional[str]:
+    names = list(PINNED_RELEASE_ASSETS.get(_pinned_tag() or "") or ())
+    chosen = resolve_release_asset(names, system = system, machine = machine, accelerator = accelerator)
+    return arm64_cuda_shortfall(chosen, cuda_major)
 
 
 _UPSTREAM_PACKAGES = {
@@ -358,9 +388,17 @@ _UPSTREAM_PACKAGES = {
 }
 
 
-def host_has_package(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+def host_has_package(
+    *,
+    system: str,
+    machine: str,
+    accelerator: str,
+    cuda_major: Optional[str] = None,
+) -> Optional[bool]:
     """Whether an install can find a build for this host; None when only the release itself knows."""
-    ships = pinned_release_ships(system = system, machine = machine, accelerator = accelerator)
+    ships = pinned_release_ships(
+        system = system, machine = machine, accelerator = accelerator, cuda_major = cuda_major
+    )
     if ships is not False:
         return ships
     host = (system.lower(), _MANIFEST_ARCH.get(machine.lower(), machine.lower()))
@@ -511,6 +549,14 @@ def _sms_from_env() -> Optional[tuple[list[str], list[str]]]:
 _HOST_SMS_CACHE: list[tuple[list[str], list[str]]] = []
 
 
+def _llama_installer() -> Any:
+    if __package__:
+        from . import install_llama_prebuilt as llama
+    else:
+        import install_llama_prebuilt as llama  # type: ignore[no-redef]
+    return llama
+
+
 def host_cuda_sms() -> tuple[list[str], list[str]]:
     """Returns (all physical GPUs' SMs, visible GPUs' SMs); ([], []) when unknown."""
     override = _sms_from_env()
@@ -518,11 +564,7 @@ def host_cuda_sms() -> tuple[list[str], list[str]]:
         return override
     if not _HOST_SMS_CACHE:
         try:
-            if __package__:
-                from . import install_llama_prebuilt as _llama
-            else:
-                import install_llama_prebuilt as _llama  # type: ignore[no-redef]
-            host = _llama.detect_host()
+            host = _llama_installer().detect_host()
             visible = _core.normalize_compute_caps(host.compute_caps)
             physical = _core.normalize_compute_caps(list(host.physical_compute_caps) + visible)
             _HOST_SMS_CACHE.append((physical, visible))
@@ -1425,6 +1467,10 @@ def _resolve_repo_asset(
             accelerator = accelerator,
             cuda_major = cuda_major,
         )
+    lacking = arm64_cuda_shortfall(chosen, cuda_major)
+    if lacking:
+        print(f"sd-cli: skipping {chosen}: it needs {lacking}", file = sys.stderr, flush = True)
+        chosen = None
     return release, chosen
 
 

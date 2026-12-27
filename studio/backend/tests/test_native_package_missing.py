@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 from core.inference import diffusion_engine_router as r
-from core.inference import sd_cpp_backend
+from core.inference import sd_cpp_backend, sd_cpp_engine
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
@@ -36,6 +36,18 @@ def _installer():
     return sd_cpp_backend._installer_module()
 
 
+def _arm_pc(
+    monkeypatch,
+    *,
+    cuda = "13",
+    old_glibc = None,
+):
+    monkeypatch.setattr(sd_cpp_engine, "host_cuda_runtime_major", lambda: cuda)
+    monkeypatch.setattr(
+        _installer()._llama_installer(), "_glibc_below_arm64_cuda", lambda: old_glibc
+    )
+
+
 @pytest.fixture
 def host(monkeypatch):
     def _set(
@@ -53,6 +65,7 @@ def host(monkeypatch):
         _set_device(monkeypatch, backend)
         _set_binary(monkeypatch, None)
         _set_runnable(monkeypatch)
+        _arm_pc(monkeypatch)
 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_INSTALL", "auto")
     return _set
@@ -110,6 +123,48 @@ def test_a_pc_with_a_package_still_takes_it(host, repo):
         assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_SD_CPP
     host(*WINDOWS_ARM, vulkan_card = True)
     assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_SD_CPP
+
+
+# The Arm CUDA bundle links libcudart.so.13 and glibc 2.38, and nothing starts it before the install.
+_TOO_OLD = [
+    (dict(cuda = "12"), "CUDA 13 (NVIDIA driver 580 or newer)"),
+    (dict(old_glibc = "2.35"), "Ubuntu 24.04 or newer"),
+]
+
+
+@pytest.mark.parametrize("old, needs", _TOO_OLD)
+def test_an_arm_pc_too_old_for_the_cuda_package_is_told_before_the_download(
+    host, monkeypatch, old, needs
+):
+    host(*SPARK)
+    _arm_pc(monkeypatch, **old)
+    refused = _download(H3_IMAGE, monkeypatch, gguf_variant = "UD-Q4_K_XL")
+    assert refused.status_code == 409
+    assert f"no package for Linux aarch64 with CUDA here (it needs {needs})" in refused.detail
+    assert sd_cpp_backend.h3_gpu_build_expected(None, "cuda") is False
+
+
+@pytest.mark.parametrize("old, needs", [*_TOO_OLD, ({}, None)])
+def test_the_installer_never_swaps_a_working_build_for_an_arm_package_that_cannot_start(
+    host, monkeypatch, capsys, old, needs
+):
+    host(*SPARK)
+    _arm_pc(monkeypatch, **old)
+    inst = _installer()
+    release = inst._pinned_release_offline(inst.DEFAULT_REPO, inst.DEFAULT_TAG)
+    monkeypatch.setattr(
+        inst,
+        "_fetch_release",
+        lambda *_a, repo = None, **_k: release if repo == inst.DEFAULT_REPO else None,
+    )
+    monkeypatch.setattr(inst, "_fetch_manifest", lambda *_a, **_k: None)
+    kwargs = sd_cpp_backend._install_kwargs("cuda")
+    _repo, _release, chosen = inst._resolve_with_fallback("cuda", None, kwargs.get("cuda_major"))
+    if needs:
+        assert chosen is None and f"it needs {needs}" in capsys.readouterr().err
+    else:
+        assert chosen.endswith("-bin-Linux-Ubuntu-24.04-aarch64-cuda13.zip")
+    assert inst._resolve_with_fallback("cpu", None)[2].endswith("-24.04-aarch64.zip")
 
 
 def test_an_installed_build_of_the_users_own_is_used(host, monkeypatch):
@@ -220,13 +275,22 @@ def test_the_images_page_and_the_hub_get_the_reason_in_the_plan(host, monkeypatc
     assert "Pick MiniMaxAI/MiniMax-H3-Image instead" in plan.incompatible_reason
 
 
-@pytest.mark.parametrize("pc, said", [(SPARK, False), (WINDOWS_ARM, True), (LINUX, False)])
-def test_the_h3_video_gguf_says_that_it_renders_on_the_processor(host, monkeypatch, pc, said):
-    from core.inference import sd_cpp_engine
+@pytest.mark.parametrize(
+    "pc, cuda, said",
+    [
+        (SPARK, "13", False),
+        (SPARK, "12", True),
+        (WINDOWS_ARM, "13", True),
+        (LINUX, "13", False),
+        (LINUX, "12", False),
+    ],
+)
+def test_the_h3_video_gguf_says_that_it_renders_on_the_processor(host, monkeypatch, pc, cuda, said):
     from core.inference import video as v
     from core.inference.video_families import detect_video_family
 
     host(*pc)
+    _arm_pc(monkeypatch, cuda = cuda)
     monkeypatch.setattr(
         v,
         "resolve_diffusion_device_target",

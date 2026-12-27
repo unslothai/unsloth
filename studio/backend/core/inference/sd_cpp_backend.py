@@ -751,7 +751,9 @@ def h3_gpu_build_expected(binary: Optional[str], accelerator: str) -> bool:
         import platform
         return bool(
             _installer_module().pinned_release_ships(
-                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+                system = platform.system(),
+                machine = platform.machine(),
+                **_install_kwargs(accelerator),
             )
         )
     if _tree_installing:
@@ -765,7 +767,9 @@ def native_package_missing(accelerator: str) -> bool:
     try:
         return (
             _installer_module().host_has_package(
-                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+                system = platform.system(),
+                machine = platform.machine(),
+                **_install_kwargs(accelerator),
             )
             is False
         )
@@ -776,8 +780,16 @@ def native_package_missing(accelerator: str) -> bool:
 
 def native_host_label(accelerator: str) -> str:
     import platform
+
     names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan"}
-    return f"{platform.system()} {platform.machine()} with {names.get(accelerator, accelerator)}"
+    label = f"{platform.system()} {platform.machine()} with {names.get(accelerator, accelerator)}"
+    try:
+        lacking = _installer_module().pinned_arm64_cuda_shortfall(
+            system = platform.system(), machine = platform.machine(), **_install_kwargs(accelerator)
+        )
+    except Exception:  # noqa: BLE001
+        lacking = None
+    return f"{label} here (it needs {lacking})" if lacking else label
 
 
 def accelerator_verdict_keeps_gpu(verdict: Optional[bool]) -> bool:
