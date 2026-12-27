@@ -35,7 +35,11 @@ def _trl_unwrap(model, *args, **kwargs):
 
 def _rollout_scope():
     tree = ast.parse(RL_SOURCE.read_text(encoding = "utf-8"))
-    names = ("_generate_accepts_use_model_defaults", "_caller_sampling_only")
+    names = (
+        "_generate_accepts_use_model_defaults",
+        "_ban_rows_without_token",
+        "_caller_sampling_only",
+    )
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     patch_rl = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "PatchRL")
     body += [
@@ -156,3 +160,20 @@ def test_rows_without_a_token_are_never_sampled(trainer_bans):
         assert bool(torch.isinf(scores[:, 7]).all()) == (trainer_bans is not None)
     assert int(out.sequences[:, 4:].max()) < 100
     assert trainer_bans in (None, [7]) and model.generation_config.to_dict() == own
+
+
+@pytest.mark.parametrize("padded", [None, [100, 101]], ids = ["unpadded", "padded"])
+@pytest.mark.parametrize("trainer_bans", [None, [7]], ids = ["tokenizer", "processor"])
+def test_continuous_batching_gets_the_rows_without_a_token(trainer_bans, padded):
+    model = _model()
+    model.config.unsloth_vocab_pad_ids = padded
+    seen = []
+    original = model.generate_batch = lambda inputs, generation_config: seen.append(
+        generation_config
+    )
+    config = transformers.GenerationConfig(suppress_tokens = trainer_bans)
+    with _rollout_scope()(model, None) as unwrapped:
+        unwrapped.generate_batch([[5, 6]], generation_config = config)
+    assert (seen[0] is config) == (padded is None)
+    assert (seen[0].suppress_tokens or []) == (trainer_bans or []) + (padded or [])
+    assert config.suppress_tokens == trainer_bans and model.generate_batch is original
