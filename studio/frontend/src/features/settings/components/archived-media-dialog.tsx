@@ -582,7 +582,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
               title={row.title}
               date={row.createdAt}
               leading={
-                <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/40">
+                <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/40">
                   {!isAudio && thumbs[row.id] ? (
                     <img
                       src={thumbs[row.id]}

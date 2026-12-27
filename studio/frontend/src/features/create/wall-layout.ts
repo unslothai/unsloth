@@ -12,7 +12,7 @@ export interface WallSpot {
 }
 
 const DEFAULT_COLUMNS = 4;
-const NARROW = 600;
+const NARROW = 560;
 
 /** Four across until the size is changed, and half of that on a phone. */
 export function columnCount(

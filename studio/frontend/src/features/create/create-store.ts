@@ -30,6 +30,9 @@ interface CreateView {
   setFavorites: (favorites: boolean) => void;
   stacked: boolean;
   setStacked: (stacked: boolean) => void;
+  /** Pictures reach under the tool menu instead of starting beside it. */
+  fullWidth: boolean;
+  setFullWidth: (fullWidth: boolean) => void;
   showNew: () => void;
   picked: StripSelection;
   setPicked: (picked: StripSelection) => void;
@@ -61,6 +64,8 @@ export const useCreateView = create<CreateView>()(
         set({ favorites, starred: false, origin: "all" }),
       stacked: true,
       setStacked: (stacked) => set({ stacked }),
+      fullWidth: false,
+      setFullWidth: (fullWidth) => set({ fullWidth }),
       showNew: () =>
         set({ starred: false, origin: "all", favorites: false, query: "" }),
       picked: NO_SELECTION,
@@ -84,12 +89,14 @@ export const useCreateView = create<CreateView>()(
         advancedOpen,
         stacked,
         everything,
+        fullWidth,
       }) => ({
         tileHeight,
         panelOpen,
         advancedOpen,
         stacked,
         everything,
+        fullWidth,
       }),
     },
   ),

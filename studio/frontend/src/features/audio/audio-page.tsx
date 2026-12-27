@@ -27,6 +27,7 @@ import {
   MediaWall,
   WallViewer,
   TOOL_RAIL_PANE,
+  TOOL_STAGE_PANE,
   ToolBar,
   ToolRail,
   WallControls,
@@ -2009,12 +2010,12 @@ export function AudioPage({
       />
       <CreateHeader kind="audio" tools={tools} onHome={stageShown ? showWall : undefined}
       >
-        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} train={tools.apart} />
+        <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
       </CreateHeader>
       <RailAdvancedSlot.Provider value={advancedSlot}>
       <ComposerChipsSlot.Provider value={chipsSlot}>
       <div className="relative flex min-h-0 w-full min-w-0 flex-1">
-        <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE)}>
+        <div data-tour="audio-output" className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_PANE, stageShown && TOOL_STAGE_PANE)}>
           <ToolRail {...tools} dataTour="audio-mode" />
           <WallViewer
             active={active}
@@ -2074,7 +2075,7 @@ export function AudioPage({
           </div>
           <div
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-y-auto mt-(--create-top) pb-[var(--create-dock-height,180px)] pl-[var(--tool-rail,0px)]",
+              "flex min-h-0 flex-1 flex-col overflow-y-auto mt-(--create-top) pb-[var(--create-dock-height,180px)] px-[var(--tool-rail,0px)]",
               !stageShown && "hidden",
             )}
           >

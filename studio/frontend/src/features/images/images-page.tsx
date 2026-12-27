@@ -185,6 +185,7 @@ import {
   RatioTiles,
   StopRing,
   TOOL_RAIL_OVER,
+  TOOL_RAIL_PANE,
   TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
@@ -932,6 +933,11 @@ function wallStepLabel(p: DiffusionGenerateProgress): string {
   return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
 }
 
+function wallSteps(p: DiffusionGenerateProgress | null): WallPending["steps"] {
+  if (!p || (p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return undefined;
+  return [Math.min(p.step, p.total_steps), p.total_steps];
+}
+
 const wholeStep = (p: DiffusionGenerateProgress | null) => p;
 const stepPreview = (p: DiffusionGenerateProgress | null) => p?.preview ?? null;
 const hasStepPreview = (p: DiffusionGenerateProgress | null) => Boolean(p?.preview);
@@ -981,7 +987,8 @@ function RunWall({
         id: `pending-${index}`,
         ratio,
         label: step ? wallStepLabel(step) : "Starting…",
-        progress: step ? step.fraction : null,
+        progress: step && step.fraction > 0 ? step.fraction : null,
+        steps: wallSteps(step),
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
     [left, ratio, step, preview],
@@ -2796,6 +2803,7 @@ export function ImagesPage({
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
+  const fullWidth = useCreateView((s) => s.fullWidth);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
     if (galleryCache.srcById.has(image.id) || galleryCache.inflight.has(image.id)) return;
@@ -7370,7 +7378,7 @@ export function ImagesPage({
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
       >
-        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} train={tools.apart} />}
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -7402,7 +7410,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER, !wallShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE, !wallShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7418,7 +7426,7 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
-            <ToolRail {...tools} floating={true} dataTour="images-tools" />
+            <ToolRail {...tools} floating={fullWidth} dataTour="images-tools" />
             {!wallShown && (
               <PictureStrip
                 active={active}
@@ -7517,7 +7525,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
+                "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] px-[var(--tool-strip,0px)]",
                 wallShown && "hidden",
               )}
             >

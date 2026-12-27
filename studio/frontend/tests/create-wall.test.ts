@@ -38,6 +38,7 @@ test("pictures keep their shapes in four equal columns, each under the shortest"
   assert.equal(wallHeight([]), 0);
   assert.deepEqual(columnSpots(ratios, 0, 4, 8), []);
   assert.deepEqual([140, 250, 260, 270, 440].map((size) => columnCount(size, 260, 1112)), [7, 4, 4, 4, 2]);
+  assert.equal(columnCount(260, 260, 592), 4, "the narrowest wall beside the tool menu");
   assert.equal(columnCount(260, 260, 374), 2, "a phone shows half as many");
 });
 

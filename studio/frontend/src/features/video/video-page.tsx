@@ -67,6 +67,7 @@ import {
   RatioGlyph,
   RatioTiles,
   TOOL_RAIL_OVER,
+  TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
   WallControls,
@@ -624,6 +625,11 @@ function RunWall({
                   ? genStepLabel(step, hasAudio)
                   : "Starting…",
               progress: queued ? null : drawn(step),
+              // A provider reports a percentage.
+              steps:
+                !queued && step && !step.provider && drawn(step) !== null
+                  ? [Math.min(step.step, step.total), step.total]
+                  : undefined,
               preview: preview ? (step?.preview ?? undefined) : undefined,
             },
           ]
@@ -1450,6 +1456,7 @@ function VideoGenerator({
   });
   const [savedSeed, setSavedSeed] = useState<number | null>(null);
   const setViewing = useCreateView((s) => s.setViewing);
+  const fullWidth = useCreateView((s) => s.fullWidth);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
   // The page stays mounted across tab switches, so only a true unmount flips this.
   const isMounted = useRef(true);
@@ -4684,7 +4691,7 @@ function VideoGenerator({
         back={pageMode !== "create"}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        {pageMode === "create" && <WallControls kind="video" train={tools.apart} />}
+        {pageMode === "create" && <WallControls kind="video" />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -4718,9 +4725,9 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE)}
           >
-            <ToolRail {...tools} floating={true} dataTour="video-tools" />
+            <ToolRail {...tools} floating={fullWidth} dataTour="video-tools" />
             <input
               ref={importFileRef}
               type="file"
