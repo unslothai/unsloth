@@ -179,6 +179,7 @@ from .diffusion_conditioning import (
     decode_condition_images,
     edit_takes_extra_images,
     effective_reference_resolution,
+    fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
 )
@@ -1953,19 +1954,20 @@ def _compile_shape_dims(
     iw, ih = init_pil.size
     if getattr(family, "layer_count", 0):
         return _layered_canvas(family, (iw, ih))
-    if getattr(family, "pipeline_class", None) == "FluxKontextPipeline":
-        return _kontext_render_size((iw, ih))
     return int(iw), int(ih)
 
 
-def _kontext_render_size(size: tuple[int, int]) -> tuple[int, int]:
-    """FluxKontextPipeline renders at max_area at the source's aspect whatever size it is given."""
-    iw, ih = size
-    ratio = float(iw) / float(max(1, ih))
-    area = 1024 * 1024
-    width = round((area * ratio) ** 0.5) // 16 * 16
-    height = round((area / ratio) ** 0.5) // 16 * 16
-    return int(width), int(height)
+# "0": FluxKontextPipeline reads the photo at one of its trained sizes, up to 2 columns off the output.
+KONTEXT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_KONTEXT_REFERENCE_MATCH"
+
+
+def _kontext_size_kwargs(photo: Any, width: int, height: int) -> dict[str, Any]:
+    """The pipeline scales any size to max_area, and reads the photo at another size unless told not to."""
+    kwargs: dict[str, Any] = {"max_area": width * height}
+    value = (os.environ.get(KONTEXT_REFERENCE_MATCH_ENV) or "").strip().lower()
+    if value not in ("0", "off", "false", "no"):
+        kwargs.update(image = fit_photo_to_output(photo, width, height), _auto_resize = False)
+    return kwargs
 
 
 def _layered_canvas(family: Any, size: tuple[int, int]) -> tuple[int, int]:
@@ -21647,6 +21649,8 @@ class DiffusionBackend:
                 if not source_sized:
                     kwargs["width"] = width
                     kwargs["height"] = height
+                    if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
+                        kwargs.update(_kontext_size_kwargs(init_pil, width, height))
                 elif init_pil is not None:
                     iw, ih = init_pil.size
                     if "width" in call_params:
@@ -21870,6 +21874,11 @@ class DiffusionBackend:
                     guard_condition_pixels = _guard_condition_pixels(
                         fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
                     )
+                    if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
+                        # The photo grows with the output; the estimate holds a 1 MP one.
+                        guard_condition_pixels += int(
+                            max(0, width * height - 1024 * 1024) * fam.condition_pixel_weight
+                        )
                     # unweighted reference pixels: a measured placement prices them from their token count
                     if ref_resolution is not None and not layer_count:
                         guard_reference_pixels = reference_request_pixels(
