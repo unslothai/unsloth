@@ -5966,7 +5966,8 @@ def test_a_question_whose_words_find_the_turn_gets_no_turn_by_meaning(conn, monk
     _archive(_turn("My teeth hurt since Monday.", "Sorry to hear that."))
     _talk(30)
 
-    by_words = conversation_archive.recall(THREAD, "What does my dentist want for the gold crown?")
+    asked = "What does my dentist in town want for the gold crown?"
+    by_words = conversation_archive.recall(THREAD, asked)
     assert "340 euros" in by_words[0] and "since Monday" not in by_words[0]
     by_meaning = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?")
     assert "340 euros" in by_meaning[0]
