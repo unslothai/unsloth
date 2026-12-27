@@ -1318,6 +1318,7 @@ def run_safetensors_tool_loop(
             return
 
         turn_stats = (generation_stats_holder or {}).get("stats") or {}
+        # Never from a cut reply, or one of which something is on the page.
         own_calls = (
             plain_json_calls(
                 content_accum, id_offset = next_call_id, enabled_tool_names = _enabled_names_gate
