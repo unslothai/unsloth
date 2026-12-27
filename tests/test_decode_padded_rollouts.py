@@ -275,3 +275,23 @@ def test_padded_rollouts_on_a_card(load_in_4bit, monkeypatch):
         assert stats["replays"] - before.get("replays", 0) >= tokens.shape[1] - 3, stats
         p, q = eager.log_softmax(-1), graph.log_softmax(-1)
         assert torch.isfinite(graph).all() and float((p.exp() * (p - q)).sum(-1).mean()) < 1e-3
+
+
+@cuda
+def test_decode_attention_large_scratch_offsets():
+    """Scratch buffer element offsets above 2**31 must not overflow int32 indexing."""
+    torch.cuda.empty_cache()
+    if torch.cuda.mem_get_info()[0] < 12 * 1024**3:
+        pytest.skip("Large decode_attention scratch test requires 12 GiB of free CUDA memory")
+
+    # programs * pad * (D + 2) = (4096 * 64 * 4) * 16 * 130 = 2,181,038,080 > 2**31 - 1
+    bsz, kv_heads, groups, head_dim = 4096, 64, 16, 128
+    n_heads = kv_heads * groups
+    Q = torch.ones((bsz, n_heads, 1, head_dim), dtype = torch.float16, device = "cuda")
+    cache = torch.ones((1, 2, bsz, kv_heads, head_dim), dtype = torch.float16, device = "cuda")
+    keep = torch.ones((bsz, 1), dtype = torch.bool, device = "cuda")
+    slot = torch.zeros((1,), dtype = torch.int64, device = "cuda")
+
+    out = D.decode_attention(Q, cache, keep, slot, head_dim**-0.5)
+    assert out.shape == (bsz, n_heads, 1, head_dim)
+    assert torch.all(out == 1.0)
