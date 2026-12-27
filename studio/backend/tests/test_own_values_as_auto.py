@@ -315,6 +315,15 @@ def test_which_plan_starts(changes, ctx, kv, want):
     assert _verdict(L._AsAutoPlan(OWN), AUTO_FACTS._replace(**changes), ctx, kv) == want
 
 
+def test_a_kv_type_beside_extra_arguments_drops_no_other_try():
+    args = ("--top-k", "20")
+    rest = (L._AsAutoTry(auto_batch = True), L._AsAutoTry())
+    first = L._AsAutoTry(extra_args = args)
+    with pytest.raises(L._AsAutoPlan) as again:
+        L._AsAutoPlan(OWN, (first, *rest)).settle(AUTO_FACTS._replace(argv = args), 65536, "f16")
+    assert again.value.tries == (first._replace(keep_kv = True), *rest)
+
+
 def test_a_plan_made_again_for_its_start_still_has_the_users_values():
     plan = L._AsAutoPlan(OWN._replace(slots = 1))
     f16 = AUTO_FACTS._replace(kv_types = ("f16", "f16"))

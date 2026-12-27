@@ -6716,7 +6716,7 @@ class _AsAutoPlan(Exception):
         # Auto has another K/V type: what does it do with this one, when nothing else is left to try?
         typed_kv = () if same_kv or self.now.keep_kv else (self.now._replace(keep_kv = True),)
         if self.now.keep_kv or (typed_kv and auto.ctx < ctx):
-            raise self.again(tries = typed_kv or rest)
+            raise self.again(tries = (*typed_kv, *rest))
         # A shorter context than Auto's: ask what Auto does with it, and with no slot less than today.
         if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
             # The other tries keep the drafter as it was set.
