@@ -441,7 +441,7 @@ def generate_image_schema(status: dict) -> dict:
     }
 
 
-def connected_image_schema(model: str) -> dict:
+def connected_image_schema(model: str, edits: bool = True) -> dict:
     side = {"type": "integer", "minimum": _MIN_SIDE, "maximum": _CONNECTED_MAX_SIDE}
     return {
         "type": "function",
@@ -450,7 +450,8 @@ def connected_image_schema(model: str) -> dict:
             "description": (
                 f"Generate one image with {model}, which the user connected. Write the full prompt yourself from "
                 "the user's request: subject, setting, style, lighting and composition."
-                + _create_image_note(True)
+                + _create_image_note(edits)
+                + ("" if edits or not _newest_picture() else _NEW_ONLY_NOTE)
             ),
             "parameters": {
                 "type": "object",
@@ -458,7 +459,11 @@ def connected_image_schema(model: str) -> dict:
                     "prompt": {"type": "string", "description": "The full image prompt."},
                     "width": {**side, "description": "Width in pixels. Default 1024."},
                     "height": {**side, "description": "Height in pixels. Default 1024."},
-                    **({} if _newest_picture() else {"edit_image": _edit_image_property()}),
+                    **(
+                        {"edit_image": _edit_image_property()}
+                        if edits and not _newest_picture()
+                        else {}
+                    ),
                 },
                 "required": ["prompt"],
             },
@@ -764,6 +769,18 @@ def _own_computer(provider_id: str) -> bool:
     return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
 
 
+def connected_can_edit(provider_id: str, model: str) -> bool:
+    """A model on the user's own computer goes by its name; cloud models and unknown ones answer for themselves."""
+    if not _own_computer(provider_id):
+        return True
+    from core.inference.diffusion import _family_workflows
+    from core.inference.diffusion_families import detect_family
+    from core.inference.remote_unsloth_images import repo_of
+
+    family = detect_family(repo_of(model))
+    return family is None or "edit" in _family_workflows(family)
+
+
 def _run_connected(
     connected: tuple[str, str],
     arguments: dict,
@@ -783,6 +800,8 @@ def _run_connected(
     from core.inference.chat_media_swap import connected_orders
 
     provider_id, model = connected
+    if arguments.get("edit_image") and not connected_can_edit(provider_id, model):
+        return CANNOT_EDIT
     # The user's own computer charges nothing, and Stop reaches it.
     paid = not _own_computer(provider_id)
     ordered = connected_orders.get() if paid else None

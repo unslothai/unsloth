@@ -340,6 +340,33 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
     assert said == generate_image_tool.ERR_NOT_LOADED
 
 
+@pytest.mark.parametrize(
+    "model, edits",
+    [
+        ("unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_M.gguf", False),
+        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", True),
+        ("somebody/a-model", True),
+    ],
+)
+def test_the_model_of_the_users_own_computer_is_asked_only_for_what_it_can(
+    chat, monkeypatch, model, edits
+):
+    from core.inference import chat_media_swap, generate_image_tool
+
+    run, calls, _workdir = chat
+    monkeypatch.setattr(generate_image_tool, "_own_computer", lambda _: True)
+    assert generate_image_tool.connected_can_edit("p", model) is edits
+    schema = str(generate_image_tool.connected_image_schema(model, edits))
+    assert ("edit_image" in schema) is edits
+    monkeypatch.setattr(generate_image_tool, "connected_can_edit", lambda *_: edits)
+    token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+    try:
+        said = run({"prompt": "make it night", "edit_image": "attached-1"})
+    finally:
+        chat_media_swap.attached_pictures.reset(token)
+    assert (said == generate_image_tool.CANNOT_EDIT) is not edits and len(calls) == int(edits)
+
+
 def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
     from core.inference import chat_media_swap, generate_image_tool
     from storage import providers_db
