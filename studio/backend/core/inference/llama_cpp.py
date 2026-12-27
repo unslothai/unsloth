@@ -681,6 +681,7 @@ from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
+from utils.log_redaction import redact_url_logins
 from utils.subprocess_compat import (
     windows_disable_power_throttling as _windows_disable_power_throttling,
     windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
@@ -17478,30 +17479,46 @@ def _x86_64_windows_or_wsl() -> bool:
     return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
 
 
-# In WSL2, plans with 8,192 more tokens than this still wrote at 0.56x the speed with shared picture buffers.
-_QWEN4_WHOLE_WSL_HELD_MIB = 703
+# Timed whole on a 32 GB RTX 50 with their picture encoder there: MiB of the card that a plan for WSL2 leaves out.
+# nvidia-smi shows more free memory in WSL2 than CUDA gets, and without room for CUDA graphs replies slow down.
+_WHOLE_WITH_PICTURES_WSL_HELD_MIB = {
+    _QWEN4_LONG_CTX_QUANTS[0]: 847,
+    _QWEN4_LONG_CTX_QUANTS[1]: 909,
+    "qwen3.8-27b-ud-q4_k_xl": 589,
+    "inkling-2-mini-ud-q4_k_xl": 543,
+}
 
 
-def _qwen4_wsl_plan_mem(
-    rows: Sequence[tuple[int, int, int]],
+def _whole_with_pictures_wsl_held_mib(model_path: Optional[str]) -> Optional[int]:
+    name = os.path.basename(model_path or "").lower()
+    return next(
+        (mib for m, mib in _WHOLE_WITH_PICTURES_WSL_HELD_MIB.items() if name.startswith(m)), None
+    )
+
+
+def _wsl_whole_card_plan(
+    gpus: Sequence[tuple[int, int]],
+    total_by_idx: Mapping[int, int],
     model_path: Optional[str],
     cuda_sm: Callable[[int], Optional[int]],
-) -> list[tuple[int, int, int]]:
-    rows = list(rows)
-    name = os.path.basename(model_path or "").lower()
-    if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
-        return rows
-    idx, free, total = rows[0]
-    most = total - _QWEN4_WHOLE_WSL_HELD_MIB
-    if not 32000 <= total <= 33 * 1024 or free <= most or cuda_sm(idx) != 120:
-        return rows
-    return [(idx, most, total)]
+) -> Optional[tuple[int, int]]:
+    """(card, MiB to plan an automatic context with) when that is less than the card has free."""
+    held = _whole_with_pictures_wsl_held_mib(model_path)
+    if len(gpus) != 1 or not held or not _is_wsl():
+        return None
+    idx, free = gpus[0]
+    total = total_by_idx.get(idx, 0)
+    if not 32000 <= total <= 33 * 1024 or free <= total - held or cuda_sm(idx) != 120:
+        return None
+    return idx, total - held
 
 
-def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+def _whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
     return (
-        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        _whole_with_pictures_wsl_held_mib(model) is not None
+        # Windows itself: timed with Qwen4 only.
+        and (_is_wsl() or os.path.basename(model).lower().startswith(_QWEN4_LONG_CTX_QUANTS))
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
         and _resolved_mmproj_offload(cmd, env) is not False
@@ -18736,8 +18753,8 @@ _PIN_OPT_INS = (
         "LLAMA_SHARE_ENCODER_BUFFERS",
         "UNSLOTH_SHARE_ENCODER_BUFFERS",
         _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_whole_with_pictures,
+        _QWEN4_ARCHS | _INKLING2_ARCHS | {"qwen35"},
+        when = _whole_with_pictures,
         host = _x86_64_windows_or_wsl,
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
@@ -41097,7 +41114,6 @@ class LlamaCppBackend:
         # Our own --api-key matches no shape and is in no env var.
         re.compile(r"(?<=--api-key )\S+"),
         re.compile(r"(?<=--api-key=)\S+"),
-        re.compile(r"(?<=://)[^/@\s]+(?=@)"),
     )
 
     # The unterminated-quote arm must come after the quoted one.
@@ -41169,7 +41185,7 @@ class LlamaCppBackend:
         # By shape, for credentials not present in our environment to match on.
         for pattern in LlamaCppBackend._SECRET_VALUE_RES:
             cleaned = pattern.sub("***", cleaned)
-        return cleaned
+        return redact_url_logins(cleaned, "***@")
 
     @staticmethod
     def _has_startup_diagnostics(text: str) -> bool:
@@ -45393,17 +45409,6 @@ class LlamaCppBackend:
                             extra_args,
                             binary,
                         )
-                    if (
-                        requested_ctx <= 0
-                        and launch_mmproj_path
-                        and _user_mmproj_offload is not False
-                        and not is_vulkan_backend
-                        and gpu_memory_mode != "manual"
-                        and self._architecture in _QWEN4_ARCHS
-                    ):
-                        _gpu_mem = _qwen4_wsl_plan_mem(
-                            _gpu_mem, model_path, self._single_cuda_gpu_sm
-                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     if gpu_ids:
                         _wanted_ids = {int(x) for x in gpu_ids}
@@ -45484,6 +45489,23 @@ class LlamaCppBackend:
                     ):
                         gpu_ids, _auto_pool = [_lone_card], list(gpus)
                         _use_gpus([g for g in gpus if g[0] == _lone_card])
+
+                    def _wsl_plan(rows: list[tuple[int, int]]) -> Optional[tuple[int, int]]:
+                        if (
+                            requested_ctx > 0
+                            or not launch_mmproj_path
+                            or _user_mmproj_offload is False
+                            or is_vulkan_backend
+                            or gpu_memory_mode == "manual"
+                        ):
+                            return None
+                        return _wsl_whole_card_plan(
+                            rows, _probed_total_by_idx, model_path, self._single_cuda_gpu_sm
+                        )
+
+                    _planned = _wsl_plan(gpus)
+                    if _planned is not None:
+                        _use_gpus([_planned])
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
                         total_by_idx,
@@ -56601,6 +56623,10 @@ class LlamaCppBackend:
                             gpu_ids = gpu_ids,
                         )
                         if _lone is not None:
+                            _same = [g for g in _detected_gpus if g[0] == _lone == _chosen]
+                            if _wsl_plan(_same) is not None:
+                                # The plan for the one card is shorter on purpose.
+                                _this_plan = _this_plan._replace(ctx = 0)
                             raise _OneCardPlan(_lone, _chosen, _this_plan)
                     if _unused_head_plan is not None:
                         _unused_head_plan.settle(_this_plan, spilled = use_fit)
@@ -63203,6 +63229,14 @@ class LlamaCppBackend:
                 self._requested_n_ctx = int(effective_ctx if _replayed_ctx_refit else intent.n_ctx)
                 # Local n_parallel may have been reduced above; the snapshot has the ask.
                 self._requested_n_parallel = max(1, int(intent.n_parallel))
+                if _as_auto_trial:
+                    # Auto's starting slots are not a user ask.
+                    if _as_auto_try.auto_slots and n_parallel >= self._requested_n_parallel:
+                        _mtp_slots_asked = _host_ram_slots_asked = None
+                    _kv_by_hand = _requested_kv_type(intent.cache_type_kv)
+                    if _kv_by_hand:
+                        self._cache_type_kv = self._effective_cache_type_kv = _kv_by_hand
+                        self._cache_type_kv_auto_stepped = False
                 self._slots_cut_for_drafter = (
                     _mtp_slots_asked is not None and n_parallel < _mtp_slots_asked
                 )

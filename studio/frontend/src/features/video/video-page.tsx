@@ -236,6 +236,7 @@ import {
   MediaGenerationPresetControl,
   type VideoGenerationPresetParams,
   closestDurationIndex,
+  reloadedValue,
   shouldApplyModelDefaults,
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
@@ -2119,9 +2120,18 @@ function VideoGenerator({
     ? `${status.repo_id ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
     : null;
   const prevLoadedModelRef = useRef<string | null>(null);
+  const formerDefaults = useRef<{
+    model: string;
+    steps: number;
+    guidance: number;
+    flowShift: number | null;
+    audioFlowShift: number | null;
+  } | null>(null);
+  const loadedModelId = [status?.repo_id, status?.gguf_variant, status?.h3_task].join("|");
   useEffect(() => {
     const modelChanged = loadedModelKey !== prevLoadedModelRef.current;
     prevLoadedModelRef.current = loadedModelKey;
+    if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const applyDefaults = shouldApplyModelDefaults(
@@ -2129,6 +2139,15 @@ function VideoGenerator({
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
       );
+      const former = formerDefaults.current;
+      const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
+      formerDefaults.current = {
+        model: loadedModelId,
+        steps: defaultSteps,
+        guidance: defaultGuidance,
+        flowShift: defaultFlowShift,
+        audioFlowShift: defaultAudioFlowShift,
+      };
       // Must run after the family effect on the same status.
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
@@ -2140,6 +2159,13 @@ function VideoGenerator({
         if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
       } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
+      if (reloaded && former) {
+        setSteps((cur) => reloadedValue(cur, former.steps, defaultSteps));
+        setGuidance((cur) => reloadedValue(cur, former.guidance, defaultGuidance));
+        setFlowShift((cur) => reloadedValue(cur, former.flowShift, defaultFlowShift));
+        setAudioFlowShift((cur) => reloadedValue(cur, former.audioFlowShift, defaultAudioFlowShift));
+        return;
+      }
       setSteps(defaultSteps);
       setGuidance(defaultGuidance);
       setFlowShift(defaultFlowShift);
@@ -2151,6 +2177,7 @@ function VideoGenerator({
     defaultGuidance,
     defaultSteps,
     fpsOptions,
+    loadedModelId,
     loadedModelKey,
     setPickedFps,
     status,
@@ -3847,6 +3874,7 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = lastLoad.current;
     if (l) {
+      if (!quantRevert.current) pickRecipeSuperseded.current = null;
       void handleLoad(l.repoId, {
         kind: l.kind,
         filename: l.filename,
