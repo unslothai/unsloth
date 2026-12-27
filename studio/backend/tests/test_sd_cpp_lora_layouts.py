@@ -947,6 +947,16 @@ def test_a_lora_that_cannot_work_is_named_before_the_model_is_fetched(monkeypatc
     assert ask("missing.safetensors") is None
 
 
+def test_two_repos_with_the_same_file_name_are_both_checked(monkeypatch):
+    q, name = "transformer.transformer_blocks.0.attn.to_q.lora_A.weight", "lora.safetensors"
+    width = {"me/big": 4096, "me/good": 3072}
+    monkeypatch.setattr(dl, "lora_sources", lambda loras, **_k: [(i, name) for i, _w in loras])
+    monkeypatch.setattr(dl, "lora_file_shapes", lambda source, _t = None: {q: [4, width[source[0]]]})
+    for order in (["me/big", "me/good"], ["me/good", "me/big"]):
+        reason = dl.native_lora_refusal([(i, 1.0) for i in order], "flux.2-klein", None, 3072)
+        assert reason.startswith("me/big was made for FLUX.2-klein-9B")
+
+
 def test_the_load_route_refuses_it(monkeypatch):
     from types import SimpleNamespace
 

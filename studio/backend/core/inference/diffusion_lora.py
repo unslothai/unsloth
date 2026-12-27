@@ -1354,18 +1354,19 @@ def native_lora_refusal(
     if _native_lora_family(family) not in _NATIVE_LORA_LAYER_RE:
         return None
     try:
-        files = {
-            str(source[1] if isinstance(source, tuple) else source): lora_file_shapes(
-                source, hf_token
+        files = [
+            (
+                source[0] if isinstance(source, tuple) else Path(source).name,
+                lora_file_shapes(source, hf_token),
             )
             for source in lora_sources(loras or (), family = family, hf_token = hf_token)
-        }
+        ]
     except Exception:  # noqa: BLE001 - offline, gated, missing or a GGUF LoRA: the picture's own check names it
         return None
     try:
-        for name, shapes in files.items():
+        for name, shapes in files:
             header = {key: {"shape": shape} for key, shape in shapes.items()}
-            _check_native_lora(header, family, Path(name).name, flux2_inner_dim)
+            _check_native_lora(header, family, name, flux2_inner_dim)
     except LoraSelectionError as exc:
         return str(exc)
     except _BAD_HEADER_ERRORS:
