@@ -3806,13 +3806,15 @@ def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
     if row is None or not row.get("is_igpu"):
         return False
     from core.inference.diffusion_memory import _user_budget_reserve_mib
-    from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
+    from core.inference.sd_cpp_multigpu import file_mib
 
-    # sd.cpp's auto-fit takes no VRAM cap, so a lowered VRAM Budget keeps the offload it can enforce.
-    if _user_budget_reserve_mib(reserved) > 0:
+    # A lowered VRAM Budget keeps the offload that can enforce it.
+    if _user_budget_reserve_mib(reserved) > 0 or not sd_cpp_args_mod.sd_cpp_supports_flag(
+        binary, "--params-backend"
+    ):
         return False
     dit = file_mib(getattr(files, "diffusion_model", None))
-    weights = dit + sum(file_mib(getattr(files, f, None)) for f in ("vae", *TEXT_ENCODER_FIELDS))
+    weights = dit + file_mib(getattr(files, "vae", None))
     free = _igpu_reserved_free_mib(row, reserved)
     fits = bool(dit) and weights + _IGPU_RESIDENT_ROOM_MIB <= free
     logger.info(
@@ -4817,7 +4819,8 @@ class SdCppDiffusionBackend:
                     and (memory_mode or "").strip().lower() in ("", "auto")
                     and _igpu_reserved_holds_model(files, binary)
                 ):
-                    unmeasured = False
+                    # The encoder keeps its place: on the GPU it changes the picture.
+                    return placed, _SHARED_GPU_FLAGS
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
                 return placed, tuple(
                     _offload_vae_flags(

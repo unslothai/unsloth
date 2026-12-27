@@ -185,6 +185,7 @@ def shared_pc(pc, monkeypatch):
 
     sizes = {"/m/k.gguf": 4577, "/m/v.sft": 320, "/m/l.gguf": 4796}
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: True)
 
     def load(
         own,
@@ -214,7 +215,14 @@ def shared_pc(pc, monkeypatch):
 @pytest.mark.parametrize("system", ["win32", "linux"])
 def test_a_model_stays_in_the_memory_the_chip_has_for_itself(shared_pc, system):
     flags, _ = shared_pc(96, system)
-    assert flags == ()
+    # The text encoder still runs on the processor: a GPU encoder draws another picture.
+    assert flags == ("--clip-on-cpu", "--params-backend", "te=cpu")
+
+
+def test_an_engine_without_the_flag_keeps_the_offload(shared_pc, monkeypatch):
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: False)
+    flags, _ = shared_pc(96)
+    assert "--offload-to-cpu" in flags
 
 
 @pytest.mark.parametrize("own", [0, 0.5, 2, 4, 8])
@@ -232,9 +240,9 @@ def test_a_small_share_with_little_ram_left_decodes_on_the_processor(shared_pc):
 
 @pytest.mark.parametrize("used, stays", [(700, True), (20_000, False)])
 def test_another_program_in_that_memory_is_counted(shared_pc, used, stays):
-    # 9,693 MiB of weights and the room for a 2048 px picture.
+    # 4,897 MiB of weights and the room for a 2048 px picture.
     flags, _ = shared_pc(32, used = used)
-    assert (flags == ()) is stays
+    assert ("--offload-to-cpu" not in flags) is stays
     # What is left there still counts for the decode.
     assert stays or "--vae-on-cpu" not in flags
 
