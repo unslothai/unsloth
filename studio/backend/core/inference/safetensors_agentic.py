@@ -38,6 +38,7 @@ from core.inference.tool_call_parser import (
     is_short_intent_without_action,
     no_answer_message,
     parse_tool_calls_from_text,
+    plain_json_calls,
     reprompt_to_act_message,
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
@@ -653,6 +654,8 @@ def run_safetensors_tool_loop(
     count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
     # Raises while the model is busy.
     count_text: Optional[Callable[[str], int]] = None,
+    # The model's own call is a JSON object without a marker.
+    calls_in_plain_json: bool = False,
 ) -> Generator[dict, None, None]:
     """Content is cumulative per turn; a call to one of client_tool_names ends the loop with client_tool_calls."""
     studio_tools = tools
@@ -1314,6 +1317,17 @@ def run_safetensors_tool_loop(
             return
 
         turn_stats = (generation_stats_holder or {}).get("stats") or {}
+        # Never from a cut reply, or one of which something is on the page.
+        own_calls = (
+            plain_json_calls(
+                content_accum, id_offset = next_call_id, enabled_tool_names = _enabled_names_gate
+            )
+            if calls_in_plain_json
+            and tool_protocol_active
+            and not (last_emitted or _goes_on or turn_stats.get("truncated"))
+            and turn_stats.get("finish_reason") not in ("length", "content_filter")
+            else []
+        )
         # Text shown so far stays: the next part extends it. The caller's own partial is not joined.
         if not (
             continue_final_message and trailing_assistant_resume_kind(conversation) is not None
@@ -1331,7 +1345,8 @@ def run_safetensors_tool_loop(
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
             runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
             # What is on the page already gets no card too.
-            bare = lists_calls and (lambda text: None if last_emitted else lists_calls(text)),
+            bare = lists_calls
+            and (lambda text: None if last_emitted or own_calls else lists_calls(text)),
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1393,6 +1408,9 @@ def run_safetensors_tool_loop(
             yield {"type": "content", "text": _no_answer()}
             yield {"type": "status", "text": ""}
             return
+
+        if own_calls:
+            detect_state = _state_draining
 
         if detect_state == _state_buffering:
             # [ARGS] is name-gated so prose with a literal foo[ARGS]{...} is not parsed.
@@ -1530,7 +1548,7 @@ def run_safetensors_tool_loop(
             )
         else:
             # Gate on the ORIGINAL tools so a spent one-shot repeat routes to the no-op.
-            tool_calls = parse_tool_calls_from_text(
+            tool_calls = own_calls or parse_tool_calls_from_text(
                 content_accum,
                 id_offset = next_call_id,
                 allow_incomplete = auto_heal_tool_calls,
@@ -1561,7 +1579,7 @@ def run_safetensors_tool_loop(
                 yield {"type": "status", "text": ""}
                 return
             content_text = _strip_tool_markup_final(
-                content_accum,
+                "" if own_calls else content_accum,
                 auto_heal_tool_calls = auto_heal_tool_calls,
                 tool_protocol_active = True,
                 enabled_tool_names = _enabled_names_gate,

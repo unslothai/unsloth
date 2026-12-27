@@ -4119,6 +4119,7 @@ class InferenceOrchestrator:
 
         # Same profile as the renderer, so no tool is dropped over a marker this model ignores.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -4411,6 +4412,7 @@ class InferenceOrchestrator:
 
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             split_reasoning_content = replays_reasoning_content(
                 _model_info.get("tokenizer"), _model_info, tools, _mapped_tpl
             ),
