@@ -313,9 +313,26 @@ test("opening the second pane never replaces the base wrapper", () => {
   );
 });
 
+test("only an unchanged draft in the still-focused composer submits after handoff", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const effect = thread.slice(thread.indexOf("const pending = focusSubmit.current;"), thread.indexOf("}, [composerIdentity, composerText, settingsBlocked"));
+  const run = new Function("focusSubmit", "formRef", "inputRef", "document", "submitIntentRef", "settingsBlocked", "composerIdentity", "composerText", "splitOpen", effect);
+  for (const [id, text, focused, count] of [["B", "draft", true, 1], ["A", "draft", true, 0], ["B", "changed", true, 0], ["B", "draft", false, 0]] as const) {
+    const pending = { current: { id: "B", text: "draft", intent: "default" } };
+    const input = {};
+    let sent = 0;
+    const resume = (blocked: boolean) => run(pending, { current: { requestSubmit: () => sent++ } }, { current: input }, { activeElement: focused ? input : null }, {}, blocked, id, text, true);
+    resume(true);
+    assert.equal(sent, 0);
+    resume(false);
+    resume(false);
+    assert.equal(sent, count);
+  }
+});
+
 test("only the owning pane watches the project panel's pending attachment", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  const body = thread.slice(thread.indexOf("function useFileLoadKey"), thread.indexOf("export const Thread:"));
+  const body = thread.slice(thread.indexOf("function useFileLoadKey"), thread.indexOf("const PaneAttachment ="));
   const store = runtime("A");
   changeSplit(store, chat("B"));
   focusPane(store, true);
@@ -378,7 +395,7 @@ test("a pane waiting for focus cannot send with the outgoing settings", () => {
   assert.match(thread, /const showPermissions = !splitOpen \|\| \(chatActive && !pairing\)/);
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
   assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
-  assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);
+  assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^]*?focusSubmit\.current = \{ id: composerIdentity,[^]*?return;/);
   assert.match(thread, /inactivePane && !parkedRun\.has\(referenceThreadId\)/);
 });
 

@@ -2587,6 +2587,8 @@ function useFileLoadKey(threadId: string | null) {
   return useBrowserStore((s) => split ? key : s.chat);
 }
 
+const PaneAttachment = createContext<((file: File) => Promise<void>) | null>(null);
+
 function usePaneFiles(
   runtimeThreadId: string,
   threadId: string | null,
@@ -2599,26 +2601,29 @@ function usePaneFiles(
     !s.threadScopedSettingsPending && s.activeThreadId === threadId,
   );
   const fileLoadKey = useFileLoadKey(threadId);
-  const pendingDrop = useMemo(
-    () => new Array<{ files: File[]; finish: (ok: boolean) => void }>(),
-    [runtimeThreadId],
-  );
+  const waiting = useMemo(() => new Set<(ready: boolean) => void>(), [runtimeThreadId]);
   useEffect(() => () => {
-    for (const drop of pendingDrop.splice(0)) drop.finish(false);
-  }, [pendingDrop]);
-  const attachDropped = (files: File[]) => {
-    if (!detached && useChatSplitStore.getState().split && (!chatActive || !paired)) {
-      pendingDrop.push({ files, finish: beginComposerFileLoad(fileLoadKey) });
+    for (const resume of waiting) resume(false);
+    waiting.clear();
+  }, [waiting]);
+  const attachFile = useCallback(async (file: File) => {
+    if (detached || !useChatSplitStore.getState().split || (chatActive && paired)) {
+      await aui.composer().addAttachment(file);
       return;
     }
-    addFiles(files);
+    const finish = beginComposerFileLoad(fileLoadKey);
+    let attached = false;
+    try {
+      if (!await new Promise<boolean>((resume) => waiting.add(resume))) return;
+      await aui.composer().addAttachment(file);
+      attached = !wasAttachmentAddCancelled(file);
+    } finally {
+      finish(attached);
+    }
+  }, [aui, detached, chatActive, paired, waiting, fileLoadKey]);
+  const attachDropped = (files: File[]) => {
+    for (const file of files) void attachFile(file).catch(() => {});
   };
-  const addFiles = useCallback((files: File[], finish?: (ok: boolean) => void) => {
-    const attachments = files.map((file) => aui.composer().addAttachment(file));
-    void Promise.allSettled(attachments).then((results) =>
-      finish?.(results.every((r) => r.status === "fulfilled")),
-    );
-  }, [aui]);
   // The first send remounts the composer, not the thread list item.
   const filesPanel = useMemo(() => ({ hidden: false }), [runtimeThreadId]);
   useLayoutEffect(() => {
@@ -2630,8 +2635,9 @@ function usePaneFiles(
   }, [filesPanel, chatActive, detached, hideComposer]);
   useEffect(() => {
     if (!chatActive || !paired) return;
-    for (const { files, finish } of pendingDrop.splice(0)) addFiles(files, finish);
-  }, [chatActive, paired, addFiles, pendingDrop]);
+    for (const resume of waiting) resume(true);
+    waiting.clear();
+  }, [chatActive, paired, waiting]);
   const onDragOver = (e: ReactDragEvent) => {
     if (!isTauri && e.dataTransfer.types.includes("Files")) e.preventDefault();
   };
@@ -2640,7 +2646,7 @@ function usePaneFiles(
     e.preventDefault();
     attachDropped(Array.from(e.dataTransfer.files));
   };
-  return { attachDropped, dropZone: { onDragOver, onDrop } };
+  return { attachFile, attachDropped, dropZone: { onDragOver, onDrop } };
 }
 
 export const Thread: FC<{
@@ -2847,7 +2853,7 @@ export const Thread: FC<{
     !detached && s.returnTo !== undefined && s.split?.threadId !== targetThreadId,
   );
   const chatActive = useChatActive() && !otherPaneFocused;
-  const { attachDropped, dropZone } = usePaneFiles(runtimeThreadId, threadId, chatActive, hideComposer);
+  const { attachFile, attachDropped, dropZone } = usePaneFiles(runtimeThreadId, threadId, chatActive, hideComposer);
   const { onDragOver } = dropZone;
   const onDrop = (e: ReactDragEvent) => {
     dragDepth.current = 0;
@@ -2868,6 +2874,7 @@ export const Thread: FC<{
 
   return (
     <ChatActiveContext.Provider value={chatActive}>
+    <PaneAttachment.Provider value={attachFile}>
     <ReplySettingsContext.Provider value={replySettings}>
     <GeneratedImageOverlayProvider key={runtimeThreadId} threadId={threadId}>
       <PageDragContext.Provider value={pageDragging || windowDragging}>
@@ -3007,6 +3014,7 @@ export const Thread: FC<{
       </PageDragContext.Provider>
     </GeneratedImageOverlayProvider>
     </ReplySettingsContext.Provider>
+    </PaneAttachment.Provider>
     </ChatActiveContext.Provider>
   );
 });
@@ -3564,8 +3572,9 @@ export const ProjectComposer: FC<{
   placeholder?: string;
 }> = ({ disabled, placeholder }) => {
   const id = useAuiState(({ threadListItem }) => threadListItem.id);
-  const { dropZone } = usePaneFiles(id, null, useChatActive());
+  const { attachFile, dropZone } = usePaneFiles(id, null, useChatActive());
   return (
+    <PaneAttachment.Provider value={attachFile}>
     <GeneratedImageOverlayProvider>
       {/* Queuing in a new project chat misbinds the thread, so the queue waits for a session. */}
       <ComposerAnimated
@@ -3575,6 +3584,7 @@ export const ProjectComposer: FC<{
         disableQueue
       />
     </GeneratedImageOverlayProvider>
+    </PaneAttachment.Provider>
   );
 };
 
@@ -3769,6 +3779,7 @@ const Composer: FC<{
   const endPlainPasteChord = useCallback(() => {
     plainPasteAtRef.current = 0;
   }, []);
+  const paneAttachment = useContext(PaneAttachment);
   const handleFilePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       // Cleared once read, so a menu or scripted paste is never taken as plain.
@@ -3801,6 +3812,7 @@ const Composer: FC<{
         }
         return converted;
       };
+      const attach = (file: File) => paneAttachment ? paneAttachment(file) : aui.composer().addAttachment(file);
       const attachedPastedText =
         !overlay &&
         !plainPaste &&
@@ -3808,7 +3820,7 @@ const Composer: FC<{
         pasteLongTextAsFile(
         event,
         async (file) => {
-          await aui.composer().addAttachment(file);
+          await attach(file);
           if (wasAttachmentAddCancelled(file)) return;
           dropReplacedSelection();
         },
@@ -3823,9 +3835,7 @@ const Composer: FC<{
       pasteClipboardFiles(
         event,
         async (files) => {
-          await Promise.all(
-            files.map((file) => aui.composer().addAttachment(file)),
-          );
+          await Promise.all(files.map(attach));
         },
         () =>
           toast.error(translate("chatComposer.toast.pasteFilesFailed"), {
@@ -3880,7 +3890,7 @@ const Composer: FC<{
         justSentRef.current = null;
       }
     },
-    [aui, overlay, pastedTextMinChars, richTextPaste],
+    [aui, overlay, paneAttachment, pastedTextMinChars, richTextPaste],
   );
 
   const composerText = useAuiState(({ composer }) => composer.text);
@@ -6186,6 +6196,22 @@ const Composer: FC<{
     formRef.current?.requestSubmit();
   }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
 
+  const focusSubmit = useRef<{ id: string; text: string; intent: ComposerSubmitIntent } | null>(null);
+  useEffect(() => {
+    const pending = focusSubmit.current;
+    if (!pending) return;
+    if (!splitOpen || pending.id !== composerIdentity || pending.text !== composerText) {
+      focusSubmit.current = null;
+      return;
+    }
+    if (settingsBlocked) return;
+    focusSubmit.current = null;
+    if (document.activeElement !== inputRef.current) return;
+    submitIntentRef.current = pending.intent;
+    formRef.current?.requestSubmit();
+    submitIntentRef.current = "default";
+  }, [composerIdentity, composerText, settingsBlocked, splitOpen]);
+
   const handleSubmit = useCallback(
     (event: {
       preventDefault: () => void;
@@ -6193,6 +6219,9 @@ const Composer: FC<{
     }) => {
       if (inactivePane) {
         event.preventDefault();
+        if (inputRef.current === document.activeElement && !disabled) {
+          focusSubmit.current = { id: composerIdentity, text: composerText, intent: submitIntentRef.current };
+        }
         submitIntentRef.current = "default";
         return;
       }
@@ -6463,6 +6492,7 @@ const Composer: FC<{
     [
       aui,
       inactivePane,
+      composerIdentity,
       enhancingThisChat,
       stageSelectionQuotes,
       canQueueAttachmentPrompt,
@@ -6881,6 +6911,7 @@ const Composer: FC<{
     <PromptQueueContext.Provider value={queueContextValue}>
     <ComposerPrimitive.Root
       ref={attachComposer}
+      onBlurCapture={() => { focusSubmit.current = null; }}
       // Skipped by find-in-page: it cannot index the textarea and would match toolbar pills.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       className="aui-composer-root relative flex w-full flex-col"
@@ -7594,7 +7625,7 @@ const ComposerToolsMenu: FC<{
   const setPlusText = (next: string) =>
     flushResourcesSync(() => aui.composer().setText(next));
   const search = usePlusMenuSearch(
-    plusOpen,
+    plusOpen && !blocked,
     plusText,
     setPlusText,
     inputRef,
@@ -7615,6 +7646,9 @@ const ComposerToolsMenu: FC<{
       search.reset();
     }
   };
+  useEffect(() => {
+    if (blocked && plusOpen) setPlusMenuOpen(false);
+  }, [blocked, plusOpen]);
   const imagePickerOpen = useCreateImagePickerStore((s) => s.open);
   useEffect(() => {
     if (imagePickerOpen && !plusOpen && chatActive) setPlusMenuOpen(true);

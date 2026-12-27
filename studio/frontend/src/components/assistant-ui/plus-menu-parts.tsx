@@ -449,7 +449,8 @@ export function usePlusMenuSearch(
     // The panel is not modal: composer clicks or focus must not dismiss it.
     onInteractOutside: (event: Event) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest?.(COMPOSER_SURFACE_SELECTOR)) event.preventDefault();
+      const surface = inputRef.current?.closest(COMPOSER_SURFACE_SELECTOR);
+      if (surface && surface.contains(target)) event.preventDefault();
     },
   };
 
@@ -533,7 +534,10 @@ export function usePlusMenuSearch(
   // Capture runs before the item's onSelect, so the draft is restored first.
   useEffect(() => {
     if (!open) return;
-    const onPick = restoreDraft;
+    const onPick = (event: Event) => {
+      const menu = contentRef.current;
+      if (menu && event.composedPath().includes(menu)) restoreDraft();
+    };
     document.addEventListener(ITEM_SELECT, onPick, true);
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);
   }, [open, restoreDraft]);
