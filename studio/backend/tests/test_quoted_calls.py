@@ -152,11 +152,14 @@ _BACK = {"path": "a.py", "edits": [{"old_string": "bar", "new_string": "foo"}]}
         ("edit_file", _EDIT, _BACK),
         ("mcp__a__move", {"src": "one", "dst": "two"}, {"src": "two", "dst": "one"}),
         ("mcp__a__set", {"key": "one", "value": "two"}, {"key": "two", "value": "one"}),
+        ("mcp__a__pay", {"to": "bob", "sum": 1}, {"to": "bob", "sum": 999}),
+        ("mcp__a__pay", {"to": "bob", "sure": False}, {"to": "bob", "sure": True}),
     ],
 )
 def test_the_same_texts_in_other_arguments_are_another_call(name, written, wanted):
     fields = "".join(
-        f"<arg_key>{key}</arg_key><arg_value>{value}</arg_value>" for key, value in written.items()
+        f"<arg_key>{key}</arg_key><arg_value>{str(value).lower()}</arg_value>"
+        for key, value in written.items()
     )
     marked = "".join(f"<parameter={key}>{value}</parameter>" for key, value in written.items())
     texts = [json.dumps({"name": name, "arguments": written})]

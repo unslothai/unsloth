@@ -13,6 +13,7 @@ from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Seque
 from core.inference.context_window import _DID_NOT_RUN_MARKERS, is_loop_notice
 
 _LOOK_UP = "search_conversation"
+# A number in a call of these is a time limit and does not change what it does; for other tools it counts.
 QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
 _UNICODE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
@@ -231,16 +232,16 @@ class _Call:
         return False
 
 
-def _values(arguments: Any, keys: set) -> tuple[list[str], dict[str, set]]:
-    """The texts of the arguments, and what is compared, each with its keys; without a text, the numbers."""
+def _values(arguments: Any, keys: set, exact: bool) -> tuple[list[str], dict[str, set]]:
+    """The texts of the arguments, and what is compared, each with its keys; numbers if exact or without a text."""
     leaves = list(_leaves(arguments, keys))
     strings = [leaf for _, leaf in leaves if isinstance(leaf, str)]
     found: dict[str, set] = {}
     for key, leaf in leaves:
         value = _tight(leaf if isinstance(leaf, str) else json.dumps(leaf))
-        if value and (not strings or isinstance(leaf, str)):
+        if value and (isinstance(leaf, str) or not strings or (exact and leaf is not None)):
             found.setdefault(value, set()).add(key)
-    if strings:
+    if strings and not exact:
         found = {v: own for v, own in found.items() if v not in ("true", "false")} or found
     # Texts that are all empty leave only their keys.
     return strings, found or {f"{key}:": {key} for key, _ in leaves} or {_NOTHING: set()}
@@ -264,7 +265,6 @@ def ran_before(
 ) -> bool:
     """The model has made this call before and it was let through."""
     open_calls: dict = {}
-    # A number in a call of Studio's own tools is a time limit and does not change what it does.
     exact = QUOTABLE_TOOLS.isdisjoint(names)
     for message in messages:
         for call in message.get("tool_calls") or ():
@@ -291,7 +291,7 @@ def is_quoted_call(
 ) -> bool:
     """The call stands in a text of the chat, and the model had not made it before that text came."""
     keys: set = set()
-    strings, values = _values(arguments, keys)
+    strings, values = _values(arguments, keys, QUOTABLE_TOOLS.isdisjoint(names))
     if not values:
         return False
     # Cheap for a long chat: only what stands around the rarer of two words is read closely.
