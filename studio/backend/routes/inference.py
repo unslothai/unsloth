@@ -86,6 +86,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
     nullcontext,
+    suppress,
 )
 from dataclasses import dataclass, fields as dataclass_fields, replace
 
@@ -33415,7 +33416,7 @@ def _build_external_messages(
     from core.inference.earlier_recalls import without_later_recalls
 
     # Before a provider's own ids replace the ones it goes by.
-    result = without_later_recalls(result)
+    result = close_open_tool_calls(without_later_recalls(result))
     originals = {
         tc["id"]
         for entry in result
@@ -55679,7 +55680,80 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
+    # Closed first: results are only put in order once every call has one.
+    return _tool_results_in_call_order(
+        close_open_tool_calls(_drop_empty_assistant_sentinels(merged))
+    )
+
+
+_TOOL_INTERRUPTED = "Error: the tool call was interrupted before it returned a result."
+
+
+_FOLDED_RESULT_ID = re.compile(r'"tool_call_id": ("(?:[^"\\]|\\.)*")')
+
+
+def _folded_result_ids(content) -> list[str]:
+    parts = content if isinstance(content, list) else [{"text": content}]
+    texts = [part.get("text") for part in parts if isinstance(part, dict)]
+    ids = []
+    for text in texts:
+        if isinstance(text, str) and '"tool_response"' in text:
+            for found in _FOLDED_RESULT_ID.findall(text):
+                with suppress(ValueError):
+                    ids.append(json.loads(found))
+    return ids
+
+
+def close_open_tool_calls(messages: list[dict]) -> list[dict]:
+    missing: dict[int, list[dict]] = {}
+    # Backwards, so an id a server uses again in a later turn only answers the call before it.
+    answered: set = set()
+    unnamed = followed = False
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        role = message.get("role")
+        if role == "tool":
+            result_id = message.get("tool_call_id")
+            if isinstance(result_id, str) and result_id:
+                answered.add(result_id)
+            else:
+                unnamed = True
+            continue
+        if role == "user":
+            answered.update(_folded_result_ids(message.get("content")))
+        elif role == "assistant":
+            calls = message.get("tool_calls")
+            ids = [
+                call["id"] if isinstance(call, dict) and isinstance(call.get("id"), str) else ""
+                for call in (calls if isinstance(calls, list) else ())
+            ]
+            # Open unless a user or assistant follows: the client may still be running its tools.
+            if followed and not unnamed:
+                missing[i] = [
+                    _interrupted_result(call)
+                    for call, call_id in zip(calls or (), ids)
+                    if call_id and call_id not in answered and not is_server_builtin_call(call)
+                ]
+            answered.difference_update(ids)
+            unnamed = False
+        followed = True
+    if not any(missing.values()):
+        return messages
+    out: list[dict] = []
+    pending: list[dict] = []
+    for i, message in enumerate(messages):
+        if message.get("role") != "tool":
+            out += pending
+            pending = missing.get(i, [])
+        out.append(message)
+    return out + pending
+
+
+def _interrupted_result(call: dict) -> dict:
+    result = {"role": "tool", "tool_call_id": call["id"], "content": _TOOL_INTERRUPTED}
+    function = call.get("function")
+    name = function.get("name") if isinstance(function, dict) else None
+    return {**result, "name": name} if name else result
 
 
 # Some local templates pair tool results by position.
