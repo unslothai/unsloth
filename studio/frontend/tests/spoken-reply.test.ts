@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "@typescript/typescript6";
 
+import * as citationUtils from "../src/components/assistant-ui/citation-utils.ts";
 import { spokenReply } from "../src/features/characters/voice.ts";
 import { closeLiveBlocks } from "../src/features/chat/live/live-closing.ts";
 import { answerTextFromParts, stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
@@ -22,6 +23,7 @@ let speak: (text: string, model: string) => Promise<string> = async () => "UklGR
 const { canSpeakReplyDirectly, readReplyAloud } = loadWithStubs<typeof import("../src/features/chat/voice/spoken-reply.ts")>(
   new URL("../src/features/chat/voice/spoken-reply.ts", import.meta.url),
   {
+    "@/components/assistant-ui/citation-utils": citationUtils,
     "@/lib/latex": latex,
     "@/features/characters/preferences-store": { useCharacterPreferences: { getState: () => ({ narration }) } },
     "@/features/characters/voice": { spokenReply },

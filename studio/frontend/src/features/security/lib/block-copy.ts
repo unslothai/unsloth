@@ -10,7 +10,7 @@ export interface BlockCopy {
   note?: TranslationKey;
 }
 
-/** Only a scan that ran may claim findings; every other block says why no check could finish. */
+/** Only a scan that ran may claim findings. */
 export function blockCopy(
   cause: RemoteCodeBlockCause | null,
   source: string,

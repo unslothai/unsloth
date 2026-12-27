@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """PEFT LoRA adapter of the native NemoChonk -> a GGUF adapter our llama.cpp loads next to the model's GGUF."""
 
@@ -42,8 +32,7 @@ _GGUF_NAMES = {
 
 
 def updates_first(rows, config):
-    """Row order of the k, v and beta projections in the GGUF: all heads of one Householder update before the next.
-    Entry i is our row of GGUF row i."""
+    """Our row for each GGUF k, v, beta row: GGUF puts all heads of one Householder update before the next."""
     heads, updates = config.linear_num_heads, config.linear_num_householder
     return torch.arange(rows, device = "cpu").view(heads, updates, -1).transpose(0, 1).reshape(-1)
 
@@ -92,8 +81,7 @@ def adapter_to_gguf(
     model = None,
     outtype = "f32",
 ):
-    """Write the saved adapter (adapter_config.json + adapter_model.safetensors) as a GGUF adapter. LoRAs on the expert
-    stacks are read from the live `model`: PEFT's file does not say which stack a nested one belongs to."""
+    """PEFT's file does not name the stack of a nested expert LoRA, so read `model`."""
     import gguf
     from safetensors.torch import load_file
 

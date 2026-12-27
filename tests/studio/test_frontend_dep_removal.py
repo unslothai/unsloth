@@ -139,7 +139,7 @@ CASES: list[Case] = [
     ),
     Case(
         "C16",
-        "removing canvas-confetti (imported in confetti.tsx); no transitive parent",
+        "removing canvas-confetti (imported in confetti-fireworks.ts); no transitive parent",
         ["canvas-confetti"],
         "FAIL",
         ["canvas-confetti"],

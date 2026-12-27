@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain LoRA without PEFT's per-call checks, fp32 round trip and scale-1 multiply."""
-
 import types
 
 import torch
@@ -15,8 +13,7 @@ def lean_lora_forward(self, x, *args, **kwargs):
         or self.merged
         or args
         or kwargs
-        or len(self.lora_A)
-        != 1  # another adapter was added or selected after install: PEFT routes it
+        or len(self.lora_A) != 1  # an adapter added or selected after install: PEFT routes it
         or self.active_adapters != [adapter]
         or (
             not torch.is_autocast_enabled(x.device.type)
@@ -32,7 +29,7 @@ def lean_lora_forward(self, x, *args, **kwargs):
 def apply_lean_lora(model) -> int:
     from peft.tuners.lora.layer import Linear
 
-    # Unsloth's compiler (a FastModel load earlier in this process) already gave PEFT a compiled forward.
+    # An earlier FastModel load in this process already gave PEFT Unsloth's compiled forward.
     if Linear.forward.__name__ == "unsloth_forward":
         return 0
     count = 0

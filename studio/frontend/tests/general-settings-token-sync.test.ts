@@ -220,6 +220,8 @@ function generalTab(initialToken: string) {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,
     },
+    "../components/network-section": componentStub,
+    "../components/signed-in-devices-row": componentStub,
     "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
     "../components/desktop-port-row": componentStub,
@@ -247,6 +249,15 @@ function generalTab(initialToken: string) {
         supported: false,
         update: noop,
         value: false,
+      }),
+    },
+    "../hooks/use-server-setting": {
+      useServerSetting: () => ({
+        error: null,
+        save: never,
+        saving: false,
+        setError: noop,
+        settings: null,
       }),
     },
     "../stores/keyboard-shortcuts-store": {

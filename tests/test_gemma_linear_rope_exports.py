@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma / Gemma 2 trained with the loader's linear RoPE must export with it: the merged config.json
-on an unsloth_zoo without the RoPE carry-over, and the GGUF, whose llama.cpp converters write no
-RoPE scaling for these two architectures."""
-
 from __future__ import annotations
 
 import ast
@@ -39,7 +35,6 @@ def _load(*names):
 
 
 def test_the_repaired_merged_config_reloads_scaled_in_stock_transformers(tmp_path):
-    """What the fallback writes must be what the installed transformers reads as linear RoPE."""
     from transformers import AutoConfig, GemmaConfig
     from transformers.models.gemma.modeling_gemma import GemmaRotaryEmbedding
 
@@ -156,7 +151,6 @@ def test_an_unscaled_or_non_gemma_gguf_is_left_byte_identical(tmp_path, model_ty
 
 
 def test_a_gguf_the_scaling_cannot_be_added_to_fails_unless_opted_out(tmp_path, monkeypatch):
-    """Never hand back a GGUF that runs unscaled without saying so."""
     record = _load("_record_gemma_linear_rope_in_gguf")["_record_gemma_linear_rope_in_gguf"]
     path = tmp_path / "broken.gguf"
     path.write_bytes(b"not a gguf")
@@ -170,7 +164,7 @@ def test_a_gguf_the_scaling_cannot_be_added_to_fails_unless_opted_out(tmp_path, 
 
 
 def test_save_to_gguf_records_the_scaling_before_quantizing():
-    """llama-quantize copies every key, so the converter's output is the one place to add it."""
+    """llama-quantize copies every key, so the converter's output is the place to add it."""
     save_to_gguf = next(
         n for n in _TREE.body if isinstance(n, ast.FunctionDef) and n.name == "save_to_gguf"
     )
@@ -194,7 +188,7 @@ def test_save_to_gguf_records_the_scaling_before_quantizing():
 
 @pytest.mark.parametrize("arch", ["gemma", "gemma2"])
 def test_the_live_factor_wins_over_an_unscaled_staged_config(tmp_path, arch):
-    """A reused checkpoint stages the base's config.json, unscaled; the live rotary is what ran."""
+    """A reused checkpoint stages the base's unscaled config.json; the live rotary is what ran."""
     pytest.importorskip("gguf")
     record = _load("_record_gemma_linear_rope_in_gguf")["_record_gemma_linear_rope_in_gguf"]
     path = tmp_path / f"{arch}.gguf"
@@ -210,7 +204,6 @@ def test_the_live_factor_wins_over_an_unscaled_staged_config(tmp_path, arch):
     assert fields == before_fields
     assert tensors == before_tensors
 
-    # And a live model that applied none leaves a scaled-looking config's GGUF alone.
     other = tmp_path / "other.gguf"
     _tiny_gguf(other, arch)
     raw = other.read_bytes()
@@ -222,7 +215,7 @@ def test_the_live_factor_wins_over_an_unscaled_staged_config(tmp_path, arch):
 def test_recording_the_scaling_never_holds_a_second_copy_of_the_weights(
     tmp_path, monkeypatch, tensor_mib
 ):
-    """The preflight budgets one intermediate GGUF, so the edit may not stage a full copy of it."""
+    """The preflight budgets one intermediate GGUF, so the edit may not stage a full copy."""
     gguf = pytest.importorskip("gguf")
     import numpy as np
 
@@ -271,8 +264,7 @@ def test_recording_the_scaling_never_holds_a_second_copy_of_the_weights(
 
 @pytest.mark.parametrize("arch", ["gemma", "gemma2"])
 def test_a_split_gguf_records_the_scaling_in_the_first_shard_only(tmp_path, arch):
-    """Past the converter's shard limit (Gemma 2 27B at f16), only the first shard carries
-    general.architecture and the hparams; llama.cpp and llama-quantize read them from there."""
+    """In split GGUFs only the first shard carries general.architecture and the hparams."""
     gguf = pytest.importorskip("gguf")
     import numpy as np
 
@@ -322,7 +314,6 @@ def test_shards_without_any_model_metadata_fail_unless_opted_out(tmp_path, monke
 
 
 def test_a_near_limit_gguf_filename_is_edited_under_a_short_sibling_name(tmp_path):
-    """A valid 244-byte basename must not overflow a 255-byte filename limit while it is edited."""
     pytest.importorskip("gguf")
     record = _load("_record_gemma_linear_rope_in_gguf")["_record_gemma_linear_rope_in_gguf"]
     name = "g" * (244 - len(".gguf")) + ".gguf"

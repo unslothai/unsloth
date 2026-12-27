@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm runtime defaults (PAL_DISABLE_SDMA=1, AMD_SERIALIZE_COPY=3) for processes that skip main.py.
-CPU only, no torch import."""
-
 from __future__ import annotations
 
 import ast
@@ -50,7 +47,7 @@ def test_explicit_value_is_the_kill_switch(name, value):
     names = apply_windows_rocm_runtime_defaults(env, platform = "win32", torch_version = ROCM)
     assert env[name] == value
     assert name not in names
-    assert len(env) == 2  # the other default is still applied
+    assert len(env) == 2
 
 
 def test_never_raises():
@@ -63,7 +60,6 @@ def test_never_raises():
 
 
 def test_core_inference_applies_them_before_torch():
-    """core/inference/__init__.py calls the helper at module scope and imports no torch before it."""
     tree = ast.parse((BACKEND / "core" / "inference" / "__init__.py").read_text(encoding = "utf-8"))
     call_line = torch_line = None
     for node in ast.walk(tree):
@@ -112,7 +108,6 @@ def test_import_leaves_other_platforms_untouched():
 
 
 def test_import_sets_both_on_windows_rocm():
-    """Spoofed Windows + ROCm torch: importing core.inference alone sets both variables."""
     prelude = (
         "import sys, importlib.metadata as md\n"
         "sys.platform = 'win32'\n"

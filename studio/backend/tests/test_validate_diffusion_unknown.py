@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An inconclusive diffusion check must stay unknown, not False, since the GPU split keys on it."""
-
 import asyncio
 import importlib
 import importlib.util
@@ -93,7 +91,6 @@ class TestValidateReportsDiffusionUnknown(unittest.TestCase):
             return asyncio.run(route.validate_model(request, current_subject = "test-user"))
 
     def test_unclassifiable_gguf_is_reported_unknown_not_ordinary(self):
-        """The bug: None must not look identical to a confirmed ordinary GGUF."""
         route = _ROUTE
         resp = self._validate(route, diffusion_kind = None)
         self.assertFalse(resp.is_diffusion)
@@ -117,16 +114,13 @@ class TestValidateReportsDiffusionUnknown(unittest.TestCase):
         self.assertFalse(resp.diffusion_unknown)
 
     def test_non_gguf_is_never_unknown(self):
-        """A transformers model is definitively not a diffusion GGUF."""
         route = _ROUTE
         resp = self._validate(route, diffusion_kind = False, is_gguf = False)
         self.assertFalse(resp.is_diffusion)
         self.assertFalse(resp.diffusion_unknown)
 
     def test_flag_defaults_off_so_an_old_client_reads_the_same_response(self):
-        """Additive field: absent/False keeps the pre-#7575 meaning of is_diffusion."""
         from models.inference import ValidateModelResponse
-
         resp = ValidateModelResponse(valid = True, message = "ok")
         self.assertFalse(resp.diffusion_unknown)
 
@@ -154,7 +148,7 @@ class TestValidateReportsDiffusionUnknown(unittest.TestCase):
         self.assertIn("cannot be applied until", raised.exception.detail)
 
     def test_inherited_env_default_alone_never_rejects_a_load(self):
-        """LLAMA_ARG_THINK_BUDGET* is an inherited machine default, so it alone must never reject a load."""
+        """LLAMA_ARG_THINK_BUDGET* are inherited machine defaults."""
         route = _ROUTE
         env = {
             "LLAMA_ARG_THINK_BUDGET": "512",
@@ -174,7 +168,6 @@ class TestValidateReportsDiffusionUnknown(unittest.TestCase):
                     self.assertTrue(resp.valid)
 
     def test_extra_args_passthrough_is_still_a_configured_setting(self):
-        """Ignoring the environment must not also ignore an explicit passthrough flag."""
         route = _ROUTE
         with self.assertRaises(HTTPException) as raised:
             self._validate(route, diffusion_kind = True, extra_args = ["--reasoning-budget", "512"])

@@ -161,7 +161,7 @@ function PageNotes({
             {t("settings.chat.artifacts.errorBannerAction")}
           </Button>
           <Button size="xs" variant="ghost" onClick={onCode}>
-            {t("chatFiles.summary.code")}
+            {t("library.preview.code")}
           </Button>
         </Note>
       )}
@@ -300,7 +300,7 @@ export default function LivePage({
             {(state === "stopped" || fault === "failed") && runButton}
             {!fault && (
               <Button size="sm" variant="ghost" onClick={() => setShowCode(true)}>
-                {t("chatFiles.summary.code")}
+                {t("library.preview.code")}
               </Button>
             )}
           </PageCard>

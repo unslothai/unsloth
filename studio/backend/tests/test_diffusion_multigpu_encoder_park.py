@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two cards where no split fits (Qwen-Image-2.1 float16 on 2x T4): the denoiser streams on cuda:0 under group
-offload, and the text encoders park resident on the otherwise idle cuda:1 when they fit there with an encoder
-forward's room. Sizes are the measured 2x T4 ones: an int8 Qwen3-VL encoder (8600 MiB), the dense one (16717 MiB)."""
+"""Two cards where no split fits: encoders park on idle cuda:1. Sizes are measured 2x T4 MiB."""
 
 from __future__ import annotations
 
@@ -215,7 +213,7 @@ def test_group_offload_receives_the_parked_components(monkeypatch):
 
 
 class _Enc(torch.nn.Module):
-    """Records where it was moved; stays on the CPU so the test runs without a GPU."""
+    """Stays on the CPU so the test runs without a GPU."""
 
     def __init__(self, fail = False):
         super().__init__()

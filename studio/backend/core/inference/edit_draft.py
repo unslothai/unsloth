@@ -121,6 +121,7 @@ class EditDraft:
     ):
         from fastapi import HTTPException
 
+        from .cut_calls import before_it_repeated
         from .tools import (
             _EDIT_FILE_MAX_BYTES,
             _edit_file_parse_edits,
@@ -138,12 +139,14 @@ class EditDraft:
             if pending is not None:
                 if function.get("name") != "submit_lines" or not pending.current():
                     return None
+                if before_it_repeated(raw):
+                    return pending
                 added = _saved_lines(raw)
                 prefix = pending.prefix + added
                 if added and len(prefix.encode()) <= limit:
                     return replace(pending, prefix = prefix)
                 return None
-            if function.get("name") != "edit_file":
+            if function.get("name") != "edit_file" or before_it_repeated(raw):
                 return None
             end = re.search(r"\\(?:u[0-9a-fA-F]{0,3})?\Z", raw)
             if end and (end.start() - len(raw[: end.start()].rstrip("\\"))) % 2 == 0:

@@ -41,6 +41,8 @@ export async function transcribeSourceWithProgress(
     speakers: boolean;
     speakerAccent?: string;
     providerId?: string;
+    /** False leaves the transcript out of Audio's history. */
+    persist?: boolean;
     signal: AbortSignal;
   },
   onProgress: (progress: TranscriptProgress) => void,
@@ -64,6 +66,7 @@ export async function transcribeSourceWithProgress(
       speakers: options.speakers,
       ...(options.speakerAccent && { speaker_accent: options.speakerAccent }),
       title: title.slice(0, 255),
+      ...(options.persist === false && { persist: false }),
       ...(options.providerId && { provider_id: options.providerId }),
     }),
     signal: options.signal,

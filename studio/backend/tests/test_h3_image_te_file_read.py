@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on a PC that reads the text encoder from disk for every prompt: the layers are read
-ahead of the card. Every test places the encoder through the pipeline's own per-prompt path. CPU only: the card is "cpu"."""
-
 from __future__ import annotations
 
 import gc
@@ -32,7 +29,7 @@ from core.inference import rocm_bf16  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux only")
 
-LAYERS, ROWS, COLS = 6, 1024, 3000  # 2.9 MiB a layer, never on a 4 KiB boundary
+LAYERS, ROWS, COLS = 6, 1024, 3000  # No layer ends on a 4 KiB boundary.
 LAYER = ROWS * COLS
 SHIFT = 1234
 SWITCH = "UNSLOTH_DIFFUSION_PIN_FILE_READ"
@@ -56,7 +53,6 @@ def _record(monkeypatch, owner, name, state):
 
 @pytest.fixture
 def pc(monkeypatch, tmp_path):
-    """A pipeline whose encoder is mapped from a file and placed per prompt; two layers stay in the page cache."""
     path = tmp_path / "te.bin"
     data = torch.randint(-128, 128, (SHIFT + LAYERS * LAYER + 77,), dtype = torch.int8)
     path.write_bytes(data.numpy().tobytes())
@@ -429,7 +425,6 @@ def test_nothing_reads_or_stays_after_a_stop(pc, how):
 
 
 def test_a_loaded_model_encodes_and_renders_the_same(monkeypatch, tmp_path):
-    """The real load and render of a tiny release: two prompts and an edit, with and without the reader."""
     import _minimax_h3_image_tiny as tiny
     from safetensors.torch import load_file, save_file
 
@@ -475,7 +470,7 @@ def test_a_loaded_model_encodes_and_renders_the_same(monkeypatch, tmp_path):
     )
     from PIL import Image
 
-    # the tiny denoiser's zeroed head hides the prompt from the latents, so the encodings are compared too
+    # The tiny denoiser's zeroed head hides the prompt from latents, so encodings are compared too.
     states, real_state = [], h3i.qwen3vl_hidden_state
 
     def hidden_state(*a, **k):
@@ -510,6 +505,4 @@ def test_a_loaded_model_encodes_and_renders_the_same(monkeypatch, tmp_path):
     pipe.release()
     assert len(got["0"]) == len(got["1"]) == 6
     assert all(torch.equal(a, b) for a, b in zip(got["0"], got["1"]))
-    assert (
-        len({tuple(state.shape) for state in got["1"][3:]}) == 3
-    )  # three different encodings were compared
+    assert len({tuple(state.shape) for state in got["1"][3:]}) == 3

@@ -15,7 +15,7 @@ const DIALOG = readSrc(
   "features/chat/prompt-storage/prompt-storage-dialog.tsx",
 );
 
-// The composition before AGENTS.md support, kept verbatim as the oracle for "no file, no change".
+// The pre-AGENTS.md composition is the oracle for "no file, no change".
 function legacyCompose(
   projectInstructions: string,
   systemPrompt: string,
@@ -68,7 +68,6 @@ test("one AGENTS.md block comes first, the typed prompt last", () => {
       "You are helpful.",
     ].join("\n\n"),
   );
-  // Idempotent: the same inputs always give the same single block.
   assert.equal(
     composeChatInstructions({
       agentsMd,
@@ -88,7 +87,7 @@ test("only requests sent to the model ask for AGENTS.md; copies and exports do n
     assert.match(call, /\{ agentsMd: true \}/);
   }
   assert.doesNotMatch(DIALOG, /agentsMd/);
-  // The background token recount must measure the prompt the send will use.
+  // The token recount must measure the prompt the send will use.
   const recount = ADAPTER.slice(
     ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
@@ -146,7 +145,7 @@ test("the global system prompt reaches the model and the recount, not copies or 
     ADAPTER.indexOf("export async function resolveChatInstructions"),
     ADAPTER.indexOf("const composerProjectByPendingThread"),
   );
-  // The global prompt resolves at the clock the chat's own prompt used.
+  // The global prompt resolves at the chat prompt's clock.
   assert.match(resolve, /withProjectInstructions\(threadId, safeSystemPrompt, readThreadRecord, \{ \.\.\.opts, clock \}\)/);
   assert.match(
     resolve,
@@ -156,7 +155,7 @@ test("the global system prompt reaches the model and the recount, not copies or 
     ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
-  // The recount goes through withProjectInstructions, which adds the global prompt for agentsMd.
+  // withProjectInstructions adds the global prompt for agentsMd.
   assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true, clock \}\)/);
   const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
   const save = section.slice(section.indexOf("const save ="), section.indexOf("return ("));

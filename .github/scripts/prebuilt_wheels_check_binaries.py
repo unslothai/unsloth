@@ -4,10 +4,8 @@
 
 """Check every native extension in a wheel was built for the wheel's platform.
 
-An ARM runner can still run an emulated x64 Python or link with an x64 toolchain, and the wheel
-would be named for arm64 either way. This reads the machine field of each .so (ELF e_machine) and
-.pyd (PE/COFF Machine). On Linux it also bounds the newest GLIBC symbol version referenced, because
-a plain `linux_*` tag makes pip skip the glibc check a manylinux tag would have done.
+Reads the machine field of each .so and .pyd: an ARM runner can link x64 code. On Linux it also
+bounds the newest GLIBC symbol, which pip skips for a plain `linux_*` tag.
 
 Usage: prebuilt_wheels_check_binaries.py WHEEL PLATFORM [--max-glibc 2.35]
 """
@@ -19,7 +17,7 @@ import struct
 import sys
 import zipfile
 
-ELF_MACHINE = {"linux_x86_64": 62, "linux_aarch64": 183}  # EM_X86_64, EM_AARCH64
+ELF_MACHINE = {"linux_x86_64": 62, "linux_aarch64": 183}
 PE_MACHINE = {"win_amd64": 0x8664, "win_arm64": 0xAA64}
 _GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)(?:\.\d+)?\x00")
 
@@ -50,7 +48,6 @@ def check(
     platform: str,
     max_glibc: tuple[int, int] = (2, 35),
 ) -> list[str]:
-    """Problems found, one line each; empty when the wheel is consistent."""
     problems = []
     checked = 0
     with zipfile.ZipFile(wheel) as zf:

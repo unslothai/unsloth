@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A served llama-server that dies of a GPU OOM is respawned with more --fit-target (#16177)."""
+"""A served llama-server that dies of a GPU OOM gets more --fit-target (#16177)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
 from . import _sidecar_fit_helpers as h
 
-# The reporter's crash (A40, Windows, --moe-cache-mib auto, --fit-target 563, ~49K tokens in).
 READY = "3.49.882.278 I srv  server_run_i: model loaded"
 CUDA_OOM = [
     "118.04.263.283 E CUDA error: out of memory",
@@ -213,7 +212,7 @@ def test_respawn_of_a_studio_planned_context_shrinks_it_by_the_headroom(tmp_path
 
 
 def _two_card_backend(tmp_path, monkeypatch, weights_mib):
-    # The simulation's 2x24 GiB host: a model that just fits one card at a small Auto context.
+    # A model that just fits one 24 GiB card at a small Auto context.
     B = LlamaCppBackend
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     for k in ("CUDA_VISIBLE_DEVICES", "LLAMA_ARG_DEVICE", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_RPC"):
@@ -324,7 +323,7 @@ def test_auto_spreads_onto_both_cards_to_keep_a_dspark_sidecar(tmp_path, monkeyp
 def test_oom_respawn_adds_no_drafter_the_crashed_load_lacked(
     tmp_path, monkeypatch, speculative_type
 ):
-    # Auto must not add the drafter the one-card load dropped; a user-chosen one stays. A floor above what two cards keep makes Auto drop the sidecar.
+    # A floor above what two cards keep makes Auto drop the sidecar.
     monkeypatch.setattr(llama_cpp, "_FAST_MTP_MIN_CTX", 1 << 21)
     monkeypatch.setattr(llama_cpp, "_DRAFTER_TRIM_CTX_FLOOR", 1 << 21)
     backend, gguf = _two_card_backend(tmp_path, monkeypatch, weights_mib = 17_000)

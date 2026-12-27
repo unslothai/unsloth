@@ -10,11 +10,13 @@ import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
 import { decodeEntities } from "../../../lib/decode-entities.ts";
+import { cjkEmphasis } from "../../../lib/cjk-emphasis.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
 import { type LiveNames, liveTitle } from "../live/live-text.ts";
 import { closeLiveBlocks } from "../live/live-closing.ts";
 import { liveFenceOf } from "../live/live-fences.ts";
+import { withoutCitationMarkers } from "../../../components/assistant-ui/citation-refs.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
 // Tags the chat renders; any other `<tag>` (`Vec<T>`, `<script>`) stays on the page as text.
@@ -53,14 +55,22 @@ function removeTtsEmojis(text: string): string {
     : cleaned;
 }
 
-/** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */
-export function markdownToSpeechText(markdown: string, names?: LiveNames): string {
-  const reply = closeLiveBlocks(stripAudioPlayerTags(markdown));
+/** Voices speak raw markup, so only the shown words are read (#12547). */
+export function markdownToSpeechText(
+  markdown: string,
+  cited?: readonly number[],
+  names?: LiveNames,
+): string {
+  const reply = withoutCitationMarkers(closeLiveBlocks(stripAudioPlayerTags(markdown)), cited);
   let root: Root;
   try {
-    // Same preprocessing as the chat renderer, else "$5 and $10" parses as math and loses its "$".
+    // Matches the chat renderer's preprocessing, else "$5 and $10" parses as math.
     root = fromMarkdown(preprocessLaTeX(normalizeEscapedInlineMath(reply)), {
-      extensions: [gfm(), math({ singleDollarTextMath: true })],
+      extensions: [
+        gfm(),
+        math({ singleDollarTextMath: true }),
+        cjkEmphasis,
+      ],
       mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
     });
   } catch {
@@ -92,7 +102,7 @@ function collectBlocks(
     case "paragraph":
       out.push(inList ? sentence(inline(node)) : inline(node).trim());
       return;
-    // Full stop = the pause the layout gives the eye; else lines run together when spoken.
+    // The full stop adds a pause, else lines run together when spoken.
     case "heading":
       out.push(sentence(inline(node)));
       return;

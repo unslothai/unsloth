@@ -13,7 +13,6 @@ from utils.hardware import hardware
 
 
 def _table(freqs_raw):
-    """Build a voltage-statesN-sram blob: uint32 frequency + uint32 voltage pairs."""
     blob = b""
     for raw in freqs_raw:
         blob += raw.to_bytes(4, "little") + (900).to_bytes(4, "little")
@@ -248,8 +247,6 @@ class TestCpuFrequencyMhz:
     reason = "Apple Silicon only: reads this host's real IORegistry tables",
 )
 class TestOnRealAppleSilicon:
-    """Runs unmocked on macOS CI, where the tables are the real thing."""
-
     def test_reported_frequency_is_plausible(self):
         mhz = hardware.cpu_frequency_mhz()
         if mhz is None:

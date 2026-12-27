@@ -116,7 +116,7 @@ export function LiveActions({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4} className="w-auto min-w-40">
-          <LiveMenuItem icon={CodeXmlIcon} label={t("chatFiles.summary.code")} onSelect={onCode} />
+          <LiveMenuItem icon={CodeXmlIcon} label={t("library.preview.code")} onSelect={onCode} />
           <LiveMenuItem icon={Copy01Icon} label={t("messageActions.copy")} onSelect={() => void copy()} />
           <LiveMenuItem icon={Download01Icon} label={t("imageViewer.download")} onSelect={() => void download()} />
           {more}

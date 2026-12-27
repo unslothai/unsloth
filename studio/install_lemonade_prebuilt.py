@@ -17,7 +17,6 @@ import os
 import platform
 import shutil
 import sys
-import tempfile
 import threading
 import urllib.request
 from functools import lru_cache
@@ -39,8 +38,7 @@ from backend.utils.npu_runtime_config import (  # noqa: E402
 PINS_PATH = Path(_STUDIO_DIR) / "lemonade_prebuilt_pins.json"
 MARKER_NAME = "UNSLOTH_LEMONADE_INFO.json"
 FLM_MARKER_NAME = "UNSLOTH_FLM_INFO.json"
-# Stands in for lemond: Studio drives the AMD-signed flm directly (lemond.exe is unsigned, so
-# Smart App Control may refuse it).
+# Stands in for lemond; unsigned lemond.exe may be refused by Smart App Control.
 FLM_HOST = Path(_STUDIO_DIR) / "backend" / "core" / "inference" / "flm_host.py"
 _CHUNK = 1 << 20
 _DOWNLOAD_TIMEOUT_S = 60
@@ -75,7 +73,6 @@ def _local_archive_asset(archive: Path, key: str) -> dict:
 
 
 def host_asset_key() -> Optional[str]:
-    """The pin key for this OS and CPU, or None where Lemonade publishes no FastFlowLM build."""
     machine = platform.machine().lower()
     if machine not in ("x86_64", "amd64", "x64"):
         return None
@@ -122,7 +119,6 @@ def flm_dir(root: Path) -> Path:
 
 
 def installed_flm_host(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
-    """flm_host.py when the pinned FastFlowLM is installed directly, else None."""
     pins = pins or load_pins()
     key = host_asset_key()
     target = flm_dir(root)
@@ -139,7 +135,6 @@ def installed_flm_host(root: Path, pins: Optional[dict] = None) -> Optional[Path
 
 
 def installed_lemond(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
-    """The lemond binary of a complete install matching the pin, else None."""
     pins = pins or load_pins()
     if direct_flm():
         return installed_flm_host(root, pins)
@@ -166,7 +161,6 @@ def installed_lemond(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
 
 
 def installed_version(lemond: Path) -> Optional[str]:
-    """The Lemonade version recorded beside an installed lemond, or None."""
     marker = _read_marker(lemond.parent)
     version = marker.get("version") if marker else None
     return str(version) if version else None
@@ -208,7 +202,6 @@ def _download(
 
 
 def _pin_fastflowlm_checksum(resources: Path, pins: dict) -> None:
-    """Pin lemond's FastFlowLM download to the version and digests Unsloth tested."""
     path = resources / "backend_versions.json"
     versions = json.loads(path.read_text(encoding = "utf-8"))
     flm = pins["fastflowlm"]
@@ -227,10 +220,7 @@ def install(
     cancel: Optional[threading.Event] = None,
     pins_path: Path = PINS_PATH,
 ) -> Path:
-    """Install pinned lemond under root/<version>, reusing a matching install.
-
-    Verify and extract in a temporary directory before replacing the installation.
-    """
+    """Verify and extract in a temporary directory before replacing the installation."""
     pins = load_pins(pins_path)
     key = host_asset_key()
     if key is None:
@@ -252,8 +242,7 @@ def install(
         if existing is not None:
             return existing
         root.mkdir(parents = True, exist_ok = True)
-        with tempfile.TemporaryDirectory(prefix = ".lemonade-install-", dir = root) as scratch:
-            scratch_dir = Path(scratch)
+        with core.staging_dir(root, ".lemonade-install-") as scratch_dir:
             archive = scratch_dir / asset["name"]
             if source is None:
                 url = core.release_asset_download_url(
@@ -305,11 +294,7 @@ def install(
 
 
 def remove_lemond_installs(root: Path) -> list[str]:
-    """Delete lemond version folders (those carrying MARKER_NAME) once FastFlowLM runs without them.
-
-    Renamed first: Windows refuses to rename a folder whose lemond.exe still runs, so a live
-    lemond is left whole and retried next time. cache/ (FastFlowLM, models) has no marker.
-    """
+    """Deletes lemond version folders, renaming first: Windows won't rename one whose lemond.exe still runs."""
     removed: list[str] = []
     try:
         children = sorted(Path(root).iterdir())
@@ -338,7 +323,6 @@ def _install_flm_direct(
     progress: Optional[ProgressCallback],
     cancel: Optional[threading.Event],
 ) -> Path:
-    """Install the pinned FastFlowLM where lemond would, verified, with no Lemonade at all."""
     target = flm_dir(root)
     with core.install_lock(core.install_lock_path(target)):
         existing = installed_flm_host(root, pins)
@@ -348,12 +332,12 @@ def _install_flm_direct(
         asset = flm["assets"][key]
         url = core.release_asset_download_url(flm["repo"], flm["version"], asset["name"])
         target.parent.mkdir(parents = True, exist_ok = True)
-        with tempfile.TemporaryDirectory(prefix = ".flm-install-", dir = target.parent) as scratch:
-            archive = Path(scratch) / asset["name"]
+        with core.staging_dir(target.parent, ".flm-install-") as scratch:
+            archive = scratch / asset["name"]
             _download(
                 url, archive, expected_sha256 = asset["sha256"], progress = progress, cancel = cancel
             )
-            payload = Path(scratch) / "payload"
+            payload = scratch / "payload"
             payload.mkdir()
             core.extract_archive(archive, payload)
             core.restore_tar_exec_bits(archive, payload)

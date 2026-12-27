@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on fp16-only CUDA cards: bf16 text connectors stay in host RAM and widen per layer on the low-RAM route
-and under short host-pin budgets (Auto, Balanced, Low VRAM)."""
-
 from __future__ import annotations
 
 import threading
@@ -52,7 +49,7 @@ def _real_connectors(dtype: torch.dtype) -> LTX2TextConnectors:
     return mod.to(torch.bfloat16) if dtype == torch.bfloat16 else mod.to(torch.bfloat16).to(dtype)
 
 
-# 1:256 exact scale (1 MiB in test == 256 MiB on a real LTX-2.5 card) so real PyTorch tensors allocate < 120 MiB on CPU!
+# 1:256 scale: 1 MiB in this test stands for 256 MiB on a real LTX-2.5 card.
 SCALE = 256
 
 
@@ -61,7 +58,6 @@ def _scaled_linear(
     dtype: torch.dtype,
     bias: bool = True,
 ) -> torch.nn.Linear:
-    # bytes = out * in * elem_bytes => choose in_features = 256, out_features = bytes / (256 * 2) at bf16
     bf16_bytes = max(512, int(round(real_mib * 1024 * 1024 / SCALE)))
     out_features = max(1, bf16_bytes // (256 * 2))
     lin = torch.nn.Linear(256, out_features, bias = bias)
@@ -149,7 +145,6 @@ class ScaledPipe:
 
 @pytest.fixture
 def t4_load_env(monkeypatch):
-    """Wire VideoBackend.load_pipeline to run real memory planning, real group-offload hooks, and real tensor casts on CPU."""
     for env in (
         "UNSLOTH_DIFFUSION_SMALL_HOST",
         "UNSLOTH_DIFFUSION_HOST_RAM_CHECK",
@@ -192,7 +187,6 @@ def t4_load_env(monkeypatch):
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda *a, **k: False)
     monkeypatch.setattr(dm, "_background_pin_enabled", lambda *a, **k: False)
 
-    # Scale family table and base overheads by 1:256 so every branch in VideoBackend.load_pipeline runs at exact T4 ratios.
     monkeypatch.setattr(
         "core.inference.diffusion_component_sizes.video_components_gb",
         lambda *a, **k: (42.0 / SCALE, 23.9 / SCALE, 9.2 / SCALE),
@@ -250,7 +244,6 @@ def t4_load_env(monkeypatch):
 
     monkeypatch.setattr(diffusers.LTX2Pipeline, "from_pretrained", staticmethod(_from_pretrained))
 
-    # Execute real _apply_streaming_offload / _apply_group_offload on CPU tensors while pretending onload is discrete CUDA.
     real_streaming = dm._apply_streaming_offload
     real_group = dm._apply_group_offload
     moved_connectors: list = []
@@ -281,9 +274,7 @@ def t4_load_env(monkeypatch):
         finally:
             pipe.connectors.to = orig_to
 
-    # On CPU host torch.device("cpu").type != "cuda", so allow use_stream on CPU inside these two placement functions
-    # by routing apply_group_offloading(use_stream=True) to use_stream=False (no CUDA stream on CPU) while preserving
-    # the exact companion selection and _stream_companion_unpinned branch.
+    # CPU has no CUDA stream: force use_stream=False but keep companion selection and the unpinned branch.
     from diffusers import hooks as dhooks
 
     real_ago = dhooks.apply_group_offloading
@@ -312,7 +303,7 @@ def t4_load_env(monkeypatch):
             "cuda", "cuda", "discrete_vram", max(1, free_mib // SCALE), max(1, total_mib // SCALE)
         )
         monkeypatch.setattr(v, "settled_snapshot_device_memory", lambda *a, **k: mem)
-        # Keep decide_lowram reading unscaled family sizes for host_ram_mib, while _pin_budget_mib is scaled.
+        # decide_lowram must read unscaled host_ram_mib, while _pin_budget_mib is scaled.
         monkeypatch.setattr(
             sh, "host_ram_mib", lambda: (int(host_gib * GIB), int(host_gib * GIB * 0.9))
         )
@@ -336,8 +327,6 @@ def _assert_connectors_widen_from_host(pipe) -> None:
 
 
 def test_colab_t4_lowram_route_keeps_connectors_off_card_and_widens_from_host(t4_load_env):
-    """Colab T4 High-RAM (15 GiB VRAM, 51 GiB host RAM): lowram_target engages; pipe.connectors must NOT be dumped
-    resident onto the card when host pin budget is short, and must run widen_from_host_ bit-identically."""
     moved = t4_load_env(free_mib = 14900, total_mib = 15360, host_gib = 51.0, pin_budget_mib = 1)
     backend = v.VideoBackend()
     status = backend.load_pipeline(
@@ -350,10 +339,8 @@ def test_colab_t4_lowram_route_keeps_connectors_off_card_and_widens_from_host(t4
     ), "connectors were dumped resident onto the T4 instead of streaming from host RAM"
     _assert_connectors_widen_from_host(backend._state.pipe)
 
-    # Decode floor holds only resident VAEs (~1125 / 256 = 4 MiB), never the 6,050 MiB connectors.
     assert backend._state.vram_decode_floor_mib <= (1400 // SCALE)
 
-    # Bit-identical float32 output against a pure float32 copy of the same weights, while keeping bf16 CPU storage.
     x = torch.randn(2, 256, dtype = torch.float32)
     ref = ScaledLTX2TextConnectors(torch.float32)
     ref.load_state_dict(
@@ -368,9 +355,6 @@ def test_colab_t4_lowram_route_keeps_connectors_off_card_and_widens_from_host(t4
 
 
 def test_titan_rtx_float32_route_short_pin_budget_keeps_connectors_off_card(t4_load_env):
-    """Titan RTX 24 GiB (18.5 GiB free, 128 GiB host RAM -> #25383 float32 route) with short pin budget:
-    budget (16,896 MiB) >= resident_mib (15,566 MiB) leaves STREAM_COMPANIONS_UNPINNED_KEY unset, which previously
-    dumped bf16 connectors resident onto the card and skipped widen_from_host_."""
     moved = t4_load_env(free_mib = 18944, total_mib = 24576, host_gib = 128.0, pin_budget_mib = 1)
     backend = v.VideoBackend()
     status = backend.load_pipeline(
@@ -386,9 +370,7 @@ def test_titan_rtx_float32_route_short_pin_budget_keeps_connectors_off_card(t4_l
 def test_balanced_and_low_vram_stream_connectors_from_host_without_crashing(
     t4_load_env, monkeypatch, memory_mode, host_gib
 ):
-    """Balanced / Low VRAM take _apply_group_offload directly: bf16-cast connectors must still stream unpinned from
-    host RAM rather than moving onto the card and crashing the post-placement floor check."""
-    # Enable use_stream path inside _apply_group_offload even though CPU test substitutes device="cpu".
+    # Enables the use_stream path in _apply_group_offload despite the CPU test device.
     monkeypatch.setattr(
         dm,
         "group_run_once_companions",
@@ -409,8 +391,6 @@ def test_balanced_and_low_vram_stream_connectors_from_host_without_crashing(
 
 
 def test_rtx2070_8g_lowram_route_engages_widen_from_host(t4_load_env):
-    """8 GiB RTX 2070 (7,800 MiB free): refine_memory_plan_for_components already set STREAM_COMPANIONS_UNPINNED_KEY=1,
-    but load_pipeline skipped widen_from_host_(pipe) because connectors_mib was 0 on the low-RAM route."""
     moved = t4_load_env(free_mib = 7800, total_mib = 8192, host_gib = 51.0, pin_budget_mib = 1)
     backend = v.VideoBackend()
     status = backend.load_pipeline(
@@ -422,8 +402,6 @@ def test_rtx2070_8g_lowram_route_engages_widen_from_host(t4_load_env):
 
 
 def test_kill_switch_restores_prior_behavior(t4_load_env, monkeypatch):
-    """UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST=0 restores prior low-RAM behavior (no widen_from_host_ on
-    lowram_target)."""
     monkeypatch.setenv("UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST", "0")
     moved = t4_load_env(free_mib = 14900, total_mib = 15360, host_gib = 51.0, pin_budget_mib = 1)
     # Re-set after t4_load_env cleared it.
@@ -438,8 +416,6 @@ def test_kill_switch_restores_prior_behavior(t4_load_env, monkeypatch):
 
 
 def test_real_ltx2_connectors_upcast_compute_and_widen_from_host_are_bit_identical():
-    """End-to-end on real Diffusers LTX2TextConnectors: upcast_compute_ + _stream_companion_unpinned + widen_from_host_
-    produces bit-identical embeddings to float32."""
     bf16_conn = _real_connectors(torch.bfloat16)
     fp32_ref = _real_connectors(torch.float32)
     fp32_ref.load_state_dict({k: t.float() for k, t in bf16_conn.state_dict().items()})
@@ -464,7 +440,6 @@ def test_real_ltx2_connectors_upcast_compute_and_widen_from_host_are_bit_identic
 
 
 def test_native_bfloat16_card_is_untouched():
-    """Native bf16 cards (RTX 30/40/50, L4, A100) have no StorageCastHook on connectors and are untouched."""
     bf16_conn = _real_connectors(torch.bfloat16)
     assert not dm._companion_widens_from_host(bf16_conn)
     assert not lr.connectors_widen_from_host(bf16_conn)
@@ -482,7 +457,7 @@ def _lowram_pipe(*, lora: bool = False):
 
 @pytest.mark.parametrize("policy", [dm.OFFLOAD_MODEL, dm.OFFLOAD_GROUP])
 def test_connectors_not_streamed_are_priced_as_stored(monkeypatch, policy):
-    """Whole-module or resident connectors sit on the card at bf16: a float32 price refused loads that fit."""
+    """Resident connectors sit on the card at bf16; a float32 price refused loads that fit."""
     plan = types.SimpleNamespace(
         offload_policy = policy,
         stream_transformer = False,
@@ -501,7 +476,7 @@ def test_connectors_not_streamed_are_priced_as_stored(monkeypatch, policy):
 
 
 def test_lora_baked_connectors_keep_the_card(monkeypatch):
-    """Merged weights are anonymous memory: left in RAM they would hold 6 GB a short host needs."""
+    """Merged LoRA weights are anonymous memory; kept in RAM they take 6 GB a short host needs."""
     monkeypatch.delenv(lr.LOWRAM_CONNECTORS_HOST_ENV, raising = False)
     assert dm._companion_widens_from_host(_lowram_pipe().connectors)
     assert not dm._companion_widens_from_host(_lowram_pipe(lora = True).connectors)

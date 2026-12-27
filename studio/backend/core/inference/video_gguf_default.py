@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default denoiser for a bare video GGUF repo id (no .gguf named). Must import nothing heavy."""
+"""Default denoiser for a bare video GGUF repo id. Must import nothing heavy."""
 
 from __future__ import annotations
 
@@ -43,6 +43,87 @@ _COMPANION_TOKENS = (
     "upscaler",
     "upsampler",
 )
+
+
+_H3_DEFAULT_FILE = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
+_H3_LARGER_FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
+H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
+# Whole-PC RAM: 33 GiB of files with Q4_K, 3 for the render, 6 for the system.
+_H3_LARGER_RAM_GIB = 42.0
+# A Radeon sharing the RAM keeps a text encoder copy there too.
+_H3_LARGER_SHARED_RAM_GIB = 59.0
+# Files mapped from disk: only the denoiser has to stay in RAM.
+_H3_LARGER_MAPPED_RAM_GIB = 28.0
+_H3_LARGER_CARD_GIB = 11.0
+
+
+def _h3_larger_file_allowed() -> bool:
+    """AMD only: NVIDIA and Mac were not measured."""
+    if (os.environ.get(H3_LARGER_DEFAULT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        from .diffusion_device import resolve_diffusion_device_target
+        return resolve_diffusion_device_target().backend == "rocm"
+    except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
+        logger.debug("video.gguf_default: device not read (%s)", type(exc).__name__)
+        return False
+
+
+def _h3_larger_file_fits() -> bool:
+    try:
+        from utils.host_memory import host_ram_capacity_mib
+
+        from .host_pinning import device_integrated_status
+
+        ram = (host_ram_capacity_mib() or 0) / 1024
+        shares_ram = device_integrated_status()
+        if shares_ram is not False:
+            return shares_ram is True and ram >= _H3_LARGER_SHARED_RAM_GIB
+
+        import torch
+
+        if torch.cuda.get_device_properties(0).total_memory < _H3_LARGER_CARD_GIB * 1024**3:
+            return False
+        if ram >= _H3_LARGER_RAM_GIB:
+            return True
+        from .sd_cpp_args import vulkan_pageable_offload
+        from .sd_cpp_backend import _pin_moved
+        from .sd_cpp_engine import find_sd_cpp_binary
+        from .video_minimax_h3 import _h3_gguf_maps_from_disk
+
+        if ram < _H3_LARGER_MAPPED_RAM_GIB or not _h3_gguf_maps_from_disk(int(ram * 1024**3)):
+            return False
+        # The loader maps files only with a pageable-offload build; it replaces its own older one.
+        binary = find_sd_cpp_binary()
+        return not binary or vulkan_pageable_offload(binary) or _pin_moved(binary, "vulkan")
+    except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
+        logger.debug("video.gguf_default: hardware not read (%s)", type(exc).__name__)
+        return False
+
+
+def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
+    return next(
+        (n for n in names if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == wanted.lower()),
+        None,
+    )
+
+
+def default_for_this_pc(
+    pick: Optional[str],
+    names: Iterable[str],
+    repo_id: Optional[str] = None,
+) -> Optional[str]:
+    """MiniMax-H3 on a Radeon with room: Q4_K for UD-Q3_K_XL, unless only one is on disk."""
+    if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
+        return pick
+    larger = _h3_file(names, _H3_LARGER_FILE)
+    if not larger or not _h3_larger_file_allowed():
+        return pick
+    held = _cached_names(repo_id) if repo_id else []
+    holds_larger = _h3_file(held, _H3_LARGER_FILE) is not None
+    if holds_larger != (_h3_file(held, _H3_DEFAULT_FILE) is not None):
+        return larger if holds_larger else pick
+    return larger if _h3_larger_file_fits() else pick
 
 
 def bare_gguf_repo(repo_id: Optional[str]) -> bool:
@@ -96,7 +177,8 @@ def pick_default_denoiser(
     if not names:
         return None
     scope = default_gguf_scope(names, repo_id)
-    return pick_best_gguf(list(scope)) or pick_best_gguf(names)
+    pick = pick_best_gguf(list(scope)) or pick_best_gguf(names)
+    return default_for_this_pc(pick, names, repo_id)
 
 
 def _local_names(root: Path) -> list[str]:
@@ -105,18 +187,35 @@ def _local_names(root: Path) -> list[str]:
 
 
 def _cached_names(repo_id: str) -> list[str]:
-    # All Studio cache roots; the import-time HF_HUB_CACHE goes stale when the folder moves.
+    # The import-time HF_HUB_CACHE goes stale when the folder moves.
     try:
         from hub.utils.gguf import iter_hf_cache_snapshots
 
         out: list[str] = []
         for snap in iter_hf_cache_snapshots(repo_id):
             for name in _local_names(snap):
-                if name not in out:
+                # A snapshot link can outlive its deleted blob.
+                if name not in out and (snap / name).is_file():
                     out.append(name)
         return out
     except Exception:  # noqa: BLE001
         return []
+
+
+def keep_files_on_disk(
+    repo_id: str,
+    pick: Optional[str],
+    held: Iterable[str],
+    *,
+    h3_task: Optional[str] = None,
+) -> Optional[str]:
+    """Repo with a default folder: a PC holding only files outside it keeps them."""
+    from hub.utils.gguf import default_gguf_subdir
+
+    held = list(held)
+    if pick in held or not default_gguf_subdir(repo_id):
+        return pick
+    return pick_default_denoiser(repo_id, held, h3_task = h3_task) or pick
 
 
 def resolve_default_video_gguf(
@@ -151,7 +250,10 @@ def resolve_default_video_gguf(
                 )
         if not names:
             names = _cached_names(str(repo_id))
-        return pick_default_denoiser(str(repo_id), names, h3_task = h3_task)
+        pick = pick_default_denoiser(str(repo_id), names, h3_task = h3_task)
+        return pick and keep_files_on_disk(
+            str(repo_id), pick, _cached_names(str(repo_id)), h3_task = h3_task
+        )
     except Exception as exc:  # noqa: BLE001 -- None defers to the load's validation
         logger.info("video.gguf_default: no default for %s (%s)", repo_id, type(exc).__name__)
         return None

@@ -10,14 +10,14 @@ import {
 } from "../artifacts/react-preview/build-html.ts";
 import type { CompileResult, UnavailableReason } from "../artifacts/react-preview/compile-api";
 import type { PreparedReactPreview } from "../artifacts/react-preview/react-preview";
-import type { RuntimeLoader } from "../artifacts/react-preview/runtime-loader.ts";
+import type { createRuntimeLoader } from "../artifacts/react-preview/runtime-loader.ts";
 import { layOut } from "./drawing-layout.ts";
 import { cssNeedsWhite, type LiveColorSet } from "./drawing-style.ts";
 import { viewBoxOf } from "./drawing-svg.ts";
 import { pageScript } from "./page-script.ts";
 
 interface PageTools {
-  runtime: RuntimeLoader;
+  runtime: ReturnType<typeof createRuntimeLoader>;
   compile: (source: string, lang: "tsx", signal?: AbortSignal) => Promise<CompileResult>;
   compileReact: (block: {
     source: string;
