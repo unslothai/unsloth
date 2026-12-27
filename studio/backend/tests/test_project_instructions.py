@@ -73,7 +73,6 @@ def test_the_file_stands_in_for_the_typed_text_and_survives_reload(env):
     (folder / "docs/agent.md").write_text("Run tests in {{$project_dir}}.\n", encoding = "utf-8")
     saved = _set_file("docs\\agent.md")
     assert saved.instructionsFile == "docs/agent.md"
-    # Reloaded from the database, after the migration reruns.
     studio_db._schema_ready.clear()
     project = studio_db.get_chat_project("p1")
     assert project["instructionsFile"] == "docs/agent.md"
@@ -113,7 +112,6 @@ def test_clearing_the_file_goes_back_to_the_typed_text(env):
 
 def test_a_saved_record_upsert_keeps_the_file(env):
     _set_file("instructions.md")
-    # An import or older client posts the project without the field.
     studio_db.upsert_chat_project(
         {"id": "p1", "name": "Renamed", "instructions": "x", "createdAt": 1, "updatedAt": 2}
     )
@@ -212,7 +210,6 @@ def test_a_managed_account_gets_no_host_folder(env, monkeypatch):
     )
     _set_file("instructions.md")
     project = studio_db.get_chat_project("p1")
-    # The placeholder stays rather than naming a host path; the name is fine.
     assert pi.project_instructions_text(project) == "In {{$project_dir}} for Billing API"
     assert pi.read_instructions_file(project)[1] == (
         "This project has no folder to read the instructions file from."
