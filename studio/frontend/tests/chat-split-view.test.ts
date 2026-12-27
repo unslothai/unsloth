@@ -8,6 +8,7 @@ import test from "node:test";
 import {
   changeSplit,
   focusPane,
+  focusedProjectId,
   mainThreadId,
   retainSavedDraft,
   useChatSplitStore,
@@ -35,6 +36,17 @@ function runtime(active: string | null) {
     },
   };
 }
+
+test("New Chat follows the focused project even when the second chat has none", () => {
+  for (const projectId of ["beta", null]) {
+    const store = runtime("A");
+    changeSplit(store, { ...chat("B"), projectId });
+    focusPane(store, true);
+    assert.equal(focusedProjectId(store.activeThreadId, "alpha"), projectId);
+    focusPane(store, false);
+    assert.equal(focusedProjectId(store.activeThreadId, "alpha"), "alpha");
+  }
+});
 
 test("focus changes the settings owner but not the route or a materialized draft", () => {
   for (const id of [null, "A", "__LOCALID_saved"]) {
@@ -210,6 +222,8 @@ test("a pane waiting for focus cannot send with the outgoing settings", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /onResumeClick=\{settingsBlocked \? undefined : resumeQueue\}/);
   assert.match(thread, /<PromptQueueStack [^>]*blocked=\{settingsBlocked\}/);
+  assert.match(thread, /!isDictating && !settingsBlocked \? pills : null/);
+  assert.match(thread, /const showPermissions = !splitOpen \|\| \(chatActive && !pairing\)/);
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
   assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
   assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);

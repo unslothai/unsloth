@@ -280,7 +280,7 @@ test("the Full access banner shows above the composer of a conversation, not on 
   assert.ok(uses[0] > dock && uses[0] < welcome, "inside the composer dock");
   assert.match(
     source.slice(uses[0] - 300, uses[0]),
-    /\{!threadIsEmpty && \(/,
+    /\{!threadIsEmpty && showPermissions && \(/,
     "only once the chat has messages",
   );
 });

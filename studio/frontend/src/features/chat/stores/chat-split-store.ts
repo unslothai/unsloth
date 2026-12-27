@@ -40,6 +40,11 @@ export function mainThreadId(
     : active;
 }
 
+export function focusedProjectId(active: string | null, mainProject: string | null) {
+  const { split, returnTo } = useChatSplitStore.getState();
+  return split?.threadId === active && returnTo !== undefined ? split.projectId : mainProject;
+}
+
 export function retainSavedDraft(active: string | null, saved: string) {
   const { split, returnTo } = useChatSplitStore.getState();
   if (returnTo === null && split?.threadId === active && saved !== active) {

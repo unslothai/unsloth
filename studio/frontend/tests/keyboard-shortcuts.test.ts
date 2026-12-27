@@ -1350,12 +1350,11 @@ test("effort chords only run for a model whose effort is read", async () => {
 });
 
 test("New chat inherits the project on screen, inferred or not", async () => {
-  assert.match(SRC__ROOT, /isChatRoute \? chatRuntime\.activeProjectId : null/);
+  assert.match(SRC__ROOT, /isChatRoute \? focusedProjectId\(chatRuntime\.activeThreadId, chatRuntime\.activeProjectId\) : null/);
   assert.match(CHAT_PAGE, /const projectId = thread\?\.projectId \?\? null;/);
   assert.match(CHAT_PAGE, /const projectId = threads\[0\]\?\.projectId \?\? null;/);
   assert.match(CHAT_PAGE, /setCurrentProjectId\(projectId\);\n\s*useChatRuntimeStore\.getState\(\)\.setActiveProjectId\(projectId\);/);
-  assert.match(CHAT_PAGE, /runtime\.setActiveProjectId\(currentProjectId\);/);
-  assert.match(SRC__ROOT, /isChatRoute \? chatRuntime\.activeProjectId : null/);
+  assert.match(CHAT_PAGE, /const projectId = focusedProjectId\(runtime\.activeThreadId, currentProjectId\);\s*runtime\.setActiveThreadId\(null\);\s*runtime\.setActiveProjectId\(projectId\);/);
   assert.match(
     SRC__ROOT,
     /useShortcut\("newStandaloneChat", \(\) => startNewChat\(\{ standalone: true \}\)/,

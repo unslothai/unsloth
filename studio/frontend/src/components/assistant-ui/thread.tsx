@@ -3172,6 +3172,10 @@ const ThreadComposerDock: FC<{
     return column ? watchComposerClearance(column, uiSpaceScale) : undefined;
   }, [uiSpaceScale]);
 
+  const chatActive = useChatActive();
+  const splitOpen = useChatSplitStore((s) => s.split !== null);
+  const pairing = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
+  const showPermissions = !splitOpen || (chatActive && !pairing);
   const threadIsEmpty = useAuiState(({ thread }) => thread.isEmpty);
   const dockInnerRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -3274,7 +3278,7 @@ const ThreadComposerDock: FC<{
         ref={dockInnerRef}
         className="unsloth-composer-dock-inner relative pb-[calc(1rem*var(--ui-space-scale,1))]"
       >
-        {!threadIsEmpty && (
+        {!threadIsEmpty && showPermissions && (
           <div className="pointer-events-auto mx-auto w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
             <FullAccessBanner className="mb-[calc(8px*var(--ui-space-scale,1))]" />
           </div>
@@ -6674,7 +6678,7 @@ const Composer: FC<{
           data-pill-compact={pillCompact}
         >
           {!isDictating ? toolsMenu : null}
-          {!isDictating ? pills : null}
+          {!isDictating && !settingsBlocked ? pills : null}
         </div>
         {isDictating ? (
           <ChatDictationBar

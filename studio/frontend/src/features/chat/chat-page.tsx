@@ -442,7 +442,7 @@ import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { SplitChatPane, SplitDropZone } from "./split-chat-pane";
 import { useMainThreadId, useSplitPaneStatus } from "./split-pane-status";
-import { focusPane, changeSplit, useChatSplitStore } from "./stores/chat-split-store";
+import { focusPane, focusedProjectId, changeSplit, useChatSplitStore } from "./stores/chat-split-store";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
 // Not lazy(): a Suspense reveal can be held up to 300 ms, delaying the pane's first open.
@@ -3440,13 +3440,14 @@ export function ChatPage({
 
   const handleDesktopNewChat = useCallback(() => {
     const runtime = useChatRuntimeStore.getState();
+    const projectId = focusedProjectId(runtime.activeThreadId, currentProjectId);
     runtime.setActiveThreadId(null);
-    runtime.setActiveProjectId(currentProjectId);
-    runtime.setIncognito(!currentProjectId && newChatsStartTemporary());
+    runtime.setActiveProjectId(projectId);
+    runtime.setIncognito(!projectId && newChatsStartTemporary());
     navigate({
       to: "/chat",
-      search: currentProjectId
-        ? { project: currentProjectId }
+      search: projectId
+        ? { project: projectId }
         : { new: crypto.randomUUID() },
     });
   }, [currentProjectId, navigate]);

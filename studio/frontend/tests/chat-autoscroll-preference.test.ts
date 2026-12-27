@@ -153,6 +153,6 @@ test("queued prompts, auto-continue and group speakers count as started by Unslo
   );
   assert.match(
     readSrc("features/characters/chat/group-round-controller.tsx"),
-    /markAutomaticRunStart\([^;]*;\s*ask\(next, name\);/,
+    /markAutomaticRunStart\([^;]*;\s*ask\(next, name, background\);/,
   );
 });

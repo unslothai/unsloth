@@ -37,6 +37,7 @@ import {
 } from "@/features/chat/utils/open-folder-as-project";
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
+import { focusedProjectId } from "@/features/chat/stores/chat-split-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   applyTemporaryChatDefaultAtLaunch,
@@ -612,7 +613,7 @@ function RootLayout() {
   }) => {
     const chatRuntime = useChatRuntimeStore.getState();
     // Off Chat, the hidden runtime project must not become the new chat's project.
-    const openProjectId = isChatRoute ? chatRuntime.activeProjectId : null;
+    const openProjectId = isChatRoute ? focusedProjectId(chatRuntime.activeThreadId, chatRuntime.activeProjectId) : null;
     const projectId = options?.standalone ? null : openProjectId;
     const incognito = options?.incognito ?? (!projectId && newChatsStartTemporary());
     chatRuntime.setActiveThreadId(null);
