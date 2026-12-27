@@ -11784,17 +11784,23 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
     """Factor for GOLD's mean loss of a micro-batch, which the Trainer adds up undivided once it counts tokens."""
     if (
         num_items_in_batch is None
+        or not torch.is_grad_enabled()  # evaluation, which gets a count before TRL 1.8
         or getattr(self, "xtoken_loss_fn", None) is not None  # counts by itself
         or "labels" not in inputs
         or getattr(self.args, "n_gpu", 1) > 1
     ):
         return None
-    if self.use_uld_loss and self.teacher_tokenizer is not None:
-        return 1 / self.args.gradient_accumulation_steps
-    count = lambda x: (x["labels"][:, 1:] != -100).sum()
-    # TRL loads one batch per update and repeats it for every accumulation step, so the Trainer's count is too high,
-    # and it does not know the answers the student wrote.
     window = getattr(self, "_buffered_inputs", None)
+    # Before TRL 1.0 each step writes its own answers, so nothing knows the total of the update in advance.
+    unknown_total = not window and (self.lmbda > 0 or self.seq_kd)
+    if unknown_total or (self.use_uld_loss and self.teacher_tokenizer is not None):
+        # The last update of an epoch can have fewer steps.
+        return 1 / getattr(
+            self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
+        )
+    count = lambda x: (x["labels"][:, 1:] != -100).sum()
+    # TRL repeats one batch for every step of an update, so the Trainer's count is too high,
+    # and it does not know the answers the student wrote.
     if window and all("labels" in x for x in window):
         cached = self.__dict__.get("_unsloth_gold_window")
         if cached is None or cached[0] is not window:
@@ -11827,7 +11833,9 @@ def gold_trainer_compute_loss(function_name, function):
         "    if share is None:\n"
         "        return self._unsloth_trl_compute_loss(model, inputs, return_outputs, num_items_in_batch)\n"
         "    result = self._unsloth_trl_compute_loss(model, inputs, return_outputs)\n"
-        "    return (result[0] * share, result[1]) if return_outputs else result * share\n",
+        "    loss = result[0] if return_outputs else result\n"
+        "    loss = loss * (share.to(loss.device) if torch.is_tensor(share) else share)\n"
+        "    return (loss, result[1]) if return_outputs else loss\n",
         indent,
     )
     return wrapper + "\n" + renamed
