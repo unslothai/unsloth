@@ -7,6 +7,8 @@ import sys
 import torch
 import torch.nn as nn
 
+from core.inference.diffusion_fp8_unit_scale import unit_scale
+
 _E4M3 = torch.float8_e4m3fn
 _E4M3_MAX = float(torch.finfo(_E4M3).max)
 _EPS = 1e-12
@@ -28,27 +30,12 @@ def _quantize_weight(w, rows = 2048):
     return q, s
 
 
-_UNIT_SCALES: dict = {}
-
-
-def _unit_scale(device):
-    """One kept 1.0 per device: where CPU and GPU share memory (DGX Spark) the BLAS reads a scalar scale when it is called,
-    so a scalar that the GPU has yet to fill gives garbage."""
-    one = _UNIT_SCALES.get(device)
-    if one is None:
-        one = torch.ones((), device = device, dtype = torch.float32)
-        if one.is_cuda:
-            torch.cuda.synchronize(one.device)
-        _UNIT_SCALES[device] = one
-    return one
-
-
 def _unit_scaled_mm(
     a,
     b,
     one = None,
 ):
-    one = _unit_scale(a.device) if one is None else one
+    one = unit_scale(a) if one is None else one
     out = torch._scaled_mm(a, b, scale_a = one, scale_b = one, out_dtype = torch.bfloat16)
     return out[0] if isinstance(out, tuple) else out  # torch < 2.5 also returned amax
 
@@ -267,7 +254,7 @@ class FrozenFp8Linear(nn.Module):
         self.register_buffer("weight", q)
         self.register_buffer("weight_scale", s.reshape(1, out_f).contiguous())
         # An input of the compiled graph: a constant made inside it would be a fresh scalar in every step.
-        self.register_buffer("unit_scale", _unit_scale(q.device), persistent = False)
+        self.register_buffer("unit_scale", unit_scale(q), persistent = False)
         self.bias = (
             None if linear.bias is None else nn.Parameter(linear.bias.detach(), requires_grad = False)
         )

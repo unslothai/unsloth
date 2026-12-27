@@ -81,6 +81,33 @@ def _traced(t: Any) -> bool:
         return False
 
 
+_ONES: dict = {}
+
+
+def unit_scale(t: Any) -> Any:
+    """The 1.0 of a tensorwise GEMM on t's device, kept: a DGX Spark (CPU and GPU share memory) reads a scalar scale
+    when the product is called, so a scalar the GPU has yet to fill gives garbage."""
+    import torch
+
+    device = t.device
+    if _traced(t):
+        return torch.ones((), device = device, dtype = torch.float32)
+    one = _ONES.get(device)
+    if one is None:
+        # A normal tensor even when first asked for in inference mode: training saves it for backward.
+        with torch.inference_mode(False):
+            one = torch.ones((), device = device, dtype = torch.float32)
+        if one.is_cuda:
+            from .diffusion_fp8_act_quant import capturing
+            if capturing(
+                device
+            ):  # no host sync inside a CUDA graph, and its memory pool is not ours to keep
+                return one
+            torch.cuda.synchronize(device)
+        _ONES[device] = one
+    return one
+
+
 def _scale_epilogue(
     acc: Any, a_scale: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> Any:
@@ -689,7 +716,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         ):
             if not _compiling():
                 _COUNTS["unit_scale"] += 1
-            one = torch.ones((), device = a_data.device, dtype = torch.float32)
+            one = unit_scale(a_data)
             acc = torch._scaled_mm(
                 a_data,
                 b_data,
