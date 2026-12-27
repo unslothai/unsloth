@@ -39,7 +39,7 @@ def _bg_planned_replay_enabled() -> bool:
 
 
 CUDA_GRAPH_DISABLE_ENV = "UNSLOTH_DISABLE_CUDA_GRAPH"
-# Master switch for every diffusion CUDA graph (whole-forward and per-block): "0" turns them all off.
+# Master switch for whole-forward and per-block diffusion CUDA graphs: "0" turns them all off.
 CUDA_GRAPHS_ENV = "UNSLOTH_DIFFUSION_CUDA_GRAPHS"
 OFFLOAD_CUDA_GRAPH_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_CUDA_GRAPH"
 # =0 records a streamed step's copies into the graph pool.
@@ -52,9 +52,10 @@ MODEL_OFFLOAD_REASON = (
 
 MAX_GRAPHS_PER_MODULE = 4
 
-# Calls that carry several requests' images (image_request_batching): only these sizes record a graph of their own,
-# next to the size-1 graphs, at most MAX_BATCHED_GRAPHS per module, and only where the caller allows a recording (an
-# idle warm-up, never a user's request). A full cache never evicts for them; an OOM recording one drops only them.
+# Calls carrying several requests' images (image_request_batching): only these sizes record their
+# own graph, at most MAX_BATCHED_GRAPHS per module, and only where the caller allows it (an idle
+# warm-up, never a user's request). A full cache never evicts for them; an OOM recording one drops
+# only them.
 BATCH_GRAPH_SIZES = (2, 4)
 MAX_BATCHED_GRAPHS = 2
 # MiB; unset = the card's free memory beyond BATCH_GRAPH_MARGIN_MB.
@@ -313,7 +314,7 @@ def _graph_unsafe(module: Any) -> Optional[str]:
 
 
 class CaptureExclusionTimeout(RuntimeError):
-    """A capture or replica-side job gave up waiting on the other side of the capture exclusion."""
+    """A capture or replica-side job timed out waiting for the other."""
 
 
 class CaptureRefused(CaptureExclusionTimeout):
@@ -476,7 +477,7 @@ def synchronize_outside_capture(device: Any = None, *, refuse: bool = False) -> 
         return
     global _OUTSIDE_JOBS
     with _CAPTURE_IDLE:
-        # Check and count atomically, so no capture slips in between.
+        # Atomic check and count: no capture slips in between.
         ended = _CAPTURE_DEPTH == 0 or _CAPTURE_IDLE.wait_for(
             lambda: _CAPTURE_DEPTH == 0, timeout = RETIRED_FLUSH_WAIT_S
         )
@@ -492,7 +493,7 @@ def synchronize_outside_capture(device: Any = None, *, refuse: bool = False) -> 
     drain_deferred_releases()
 
 
-# Device reads yield to waiting captures, so back-to-back reads cannot starve one.
+# Device reads yield to waiting captures, so reads cannot starve one.
 _CAPTURES_WAITING = [0]
 
 
@@ -759,7 +760,7 @@ def _flush_retired_locked(seen: int) -> bool:
 
 
 def _settle_retired_pools(seen: int) -> None:
-    """Call under _CAPTURE_IDLE; raises CaptureRefused on failure."""
+    """Call under _CAPTURE_IDLE."""
     with _RETIRE_LOCK:
         if _RETIRED_POOLS[1] >= seen:
             return
@@ -1009,11 +1010,11 @@ def _drop_pool_if_unused() -> None:
 
 
 def reclaim_batch_pool(reason: Optional[str] = None, device: Optional[int] = None) -> int:
-    """A single-user call ran out of memory: drop every graph recorded in the batched graphs' own pool, on every live
-    wrapper (a dual-DiT family shares it; a batched graph a size-1 call since replays still holds it), so the pool
-    goes back to the card. The size-1 pool's graphs stay. ``reason`` turns batched graphs off on each wrapper that
-    held one, so the next batch cannot take the memory back. Returns how many graphs went; 0 when no batch pool is
-    live (``BATCH_POOL_ENV=shared``, or nothing batched recorded), where dropping would free nothing."""
+    """A single-user call ran out of memory: drop every graph in the batch pool on every live
+    wrapper, so the pool goes back to the card. ``reason`` turns batched graphs off on each
+    wrapper that held one, so the next batch cannot take the memory back. Returns how many
+    graphs went.
+    """
     pool = _BATCH_POOL_BOX[0]
     if pool is None:
         return 0
@@ -1565,7 +1566,6 @@ def _rehome_after_layer_split(pipe: Any, logger: Any) -> None:
 
 
 def _layer_split_pipe(pipe: Any) -> bool:
-    """Any denoiser of ``pipe`` is split across cards by block ranges."""
     try:
         return any(_layer_split(m) for m in _denoiser_modules(pipe))
     except Exception:  # noqa: BLE001
@@ -2542,7 +2542,7 @@ class GraphedForward:
                 call = self._placed_step
 
         if kwargs.get("kv_cache_mode") == "extract":
-            # Prefix-KV prefill (FLUX.2 klein KV step 0): a capture would poison plain calls.
+            # Prefix-KV prefill: a capture would poison plain calls.
             self.stats["refused_object"] += 1
             return self._eager(eager_args, eager_kwargs)
         declined = False
@@ -2679,7 +2679,7 @@ class GraphedForward:
                         return self._eager_as_recorded(eager_args, eager_kwargs)
                     warm_args = warm_kwargs = None
                     if rows is None and _is_oom(exc):
-                        # Retried outside this handler, once the failed frames are gone.
+                        # Retried once the failed frames are gone.
                         retry = self._reclaim_for_solo_oom("warming a size-1 graph")
                     if not retry:
                         live = None
@@ -2884,7 +2884,7 @@ class GraphedForward:
                     continue
                 dst.copy_(src)
         entry.graph.replay()
-        # Cloned: every replay writes the SAME buffers, which the pipeline holds across steps.
+        # Every replay writes the SAME buffers, which the pipeline holds across steps.
         outs = [t.clone() for t in entry.out_tensors]
         if start is not None:
             with hold_off_capture() as safe:
@@ -2899,7 +2899,7 @@ class GraphedForward:
         self.stats["replays"] += 1
         skip = getattr(self.placement, "skip", None) if self.placement is not None else None
         if skip is not None and getattr(skip, "counting", False):
-            # Replay bypasses the skip layer: count the computed step here.
+            # Replay bypasses the skip layer: count here.
             skip.stats["calls"] += 1
             skip.stats["computed"] += 1
         return _rebuild(entry.out_spec, outs)
@@ -3234,7 +3234,7 @@ class OffloadPlacement:
         return module_prefetcher(self.module)
 
     def _enable_slots(self) -> None:
-        """Slot ring keeps streamed copies at fixed addresses; UNSLOTH_DIFFUSION_STEP_GRAPH_SLOTS=0 disables it."""
+        """Slot ring keeps streamed copies at fixed addresses."""
         if (os.environ.get(STEP_SLOTS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
             return
         if not self.streams():
@@ -3444,7 +3444,7 @@ def offload_placement(module: Any) -> tuple:
                 None,
                 f"offload hook {type(hf_hook).__name__} moves the weights inside the forward",
             )
-        # Other refusals first: stable range swaps onloads, so it attaches only to recorders.
+        # Other refusals first: the stable range attaches only to recorders.
         why = _forward_refusal(module, "model")
         if why is not None:
             return None, why
@@ -3806,7 +3806,7 @@ def graph_eligible(
     if device != "cuda":
         return False, f"device is {device or 'unknown'}"
 
-    # ROCm reports device "cuda" but has no usable graph capture here.
+    # ROCm reports "cuda" but has no usable graph capture.
     backend = getattr(target, "backend", "cuda")
     if backend != "cuda":
         return False, f"backend is {backend}"
@@ -3924,7 +3924,7 @@ def _judge_compile(handle: Any) -> None:
 
 
 def seal_lengths(handles: Any) -> None:
-    """Call when a render ends; also covers a first render that recorded but never replayed."""
+    """Call when a render ends; also covers one that recorded but never replayed."""
     for handle in handles or ():
         try:
             handle._render_steps = None
@@ -4263,7 +4263,7 @@ def arm_block_graphs(
             _attach_block_fallback(pipe, step, target, hooked, pinned, logger)
         return handles
     if not split and not hooked and (whole or "not capture-safe" not in prior):
-        # A forward that is not capture-safe can still record its blocks.
+        # A capture-unsafe forward can still record its blocks.
         return handles
     why = (
         _block_basics(target, family, cache_engaged, speed_mode, family_default)

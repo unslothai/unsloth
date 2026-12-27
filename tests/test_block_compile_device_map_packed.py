@@ -10,7 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 hooks = pytest.importorskip("accelerate.hooks")
 
-# By file path: importing the unsloth package needs an accelerator.
+# By path: importing unsloth needs an accelerator.
 _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_block_compile.py")
 _SPEC = importlib.util.spec_from_file_location("_u_block_compile_device_map_packed", _PATH)
 M = importlib.util.module_from_spec(_SPEC)
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
-    # Other test modules set these for the whole process.
+    # Other test modules set these process-wide.
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(key, raising = False)
 
@@ -98,7 +98,7 @@ def frames(monkeypatch):
 
 def _install(model):
     with pytest.MonkeyPatch.context() as patch:
-        # The install step wants a card; the graphs are counted without one.
+        # The install step wants a card; counting graphs does not.
         patch.setattr(torch.cuda, "is_available", lambda: True)
         return M.patch_block_compile(model)
 

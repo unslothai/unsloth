@@ -915,9 +915,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             weights = estimate_gguf_resident_mib(file_size_mib(path))
         base = (request.base_repo or "").strip()
         if not base:
+            from core.inference.diffusion_compat import klein_base_for_pick
             from hub.utils.companion_assets import read_companion_links
+
             linked = read_companion_links().get(str(repo).strip().lower()) or []
             base = linked[0] if linked else (named_variant_base(fam, repo, name) or "")
+            base = klein_base_for_pick(fam, base, repo, name, allow_network = False)
         base = resolve_base_repo(fam, base)
         if not whole:
             companions = max(

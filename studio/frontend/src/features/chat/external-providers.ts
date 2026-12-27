@@ -244,7 +244,7 @@ function hydrateProviderModelCapabilities(): void {
       }
     }
   } catch {
-    // Ignore invalid browser state; the backend registry repopulates it.
+    // The backend registry repopulates it.
   }
 }
 
@@ -256,7 +256,7 @@ function persistProviderModelCapabilities(): void {
       JSON.stringify(Object.fromEntries(REGISTRY_MODEL_CAPABILITIES)),
     );
   } catch {
-    // Ignore storage failures; capabilities stay valid this session.
+    // Capabilities stay valid this session.
   }
 }
 

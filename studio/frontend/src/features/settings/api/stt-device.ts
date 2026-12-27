@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import the module, not the barrel: the barrel pulls in page components the store tests cannot load.
+// The barrel breaks the store tests.
 import { authFetch } from "@/features/auth/api";
 import type { SttDevice } from "../stores/voice-settings-store";
 
 type SttDeviceState = { device: SttDevice | "gpu"; saved?: boolean };
 
-// Serialize saves so the last choice lands last.
+// Serialize saves so the last choice wins.
 let pending: Promise<unknown> = Promise.resolve();
 let revision = 0;
 
@@ -58,6 +58,6 @@ export async function reconcileSttDevicePreference(
       syncSttDevicePreference(local, true, adopt);
     }
   } catch {
-    // Offline or not the owner: the local choice still drives this browser's own loads.
+    // ok
   }
 }
