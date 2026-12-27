@@ -1643,6 +1643,16 @@ export const vi = {
   },
   settings: {
     connectors: {
+      ownServer: "Tự viết máy chủ MCP",
+      ownServerHint: "Bắt đầu từ một ví dụ nhỏ chạy được, hoặc kết nối máy chủ của bạn.",
+      ownAbout: "Máy chủ là một chương trình nhỏ. Mô hình có thể dùng các hàm của nó làm công cụ.",
+      ownName: "Máy chủ của tôi",
+      ownNew: "Tạo mới",
+      ownNewHint: "Lưu một tệp server.py chạy được trong ~/.agents/mcp, sẵn sàng cho các hàm của bạn.",
+      ownCreate: "Tạo",
+      ownHave: "Kết nối máy chủ bạn đã viết",
+      ownHaveHint: "Tệp hoặc thư mục, một liên kết, hoặc lệnh khởi động nó.",
+      ownEdit: "Thêm hàm của bạn vào tệp này, rồi chọn {check} trong Cài đặt.",
       findMore: "Tìm thêm trên GitHub",
       useServer: "Vẫn dùng máy chủ này",
       fromGuide: "Thiết lập từ hướng dẫn trên GitHub",
@@ -6430,6 +6440,9 @@ export const vi = {
       "Lớn hơn VRAM, sẽ chuyển một phần sang CPU. Bản lượng tử hóa nhỏ hơn sẽ chạy nhanh hơn",
   },
   skills: {
+    own: "Tự viết kỹ năng",
+    ownHint: "Một trang trống: tên, khi nào dùng và các bước.",
+    ownPageHint: "Mô tả để mô hình soạn bản nháp, hoặc tự viết toàn bộ.",
     nameTaken: "Bạn đã có kỹ năng mang tên này.",
     discardDraft: "Bỏ bản nháp này?",
     discardDraftHint: "Kỹ năng này chưa được lưu.",

@@ -1657,6 +1657,16 @@ export const nl = {
   },
   settings: {
     connectors: {
+      ownServer: "Schrijf je eigen MCP-server",
+      ownServerHint: "Begin met een klein werkend voorbeeld of verbind je eigen server.",
+      ownAbout: "Een server is een klein programma. Je model kan de functies ervan als tools gebruiken.",
+      ownName: "Mijn server",
+      ownNew: "Een nieuwe beginnen",
+      ownNewHint: "Bewaart een werkende server.py in ~/.agents/mcp, klaar voor je eigen functies.",
+      ownCreate: "Maken",
+      ownHave: "Je eigen server verbinden",
+      ownHaveHint: "Het bestand of de map, een link of de opdracht die hem start.",
+      ownEdit: "Voeg je eigen functies toe aan dit bestand en kies daarna {check} in de instellingen.",
       findMore: "Meer zoeken op GitHub",
       useServer: "Toch deze server gebruiken",
       fromGuide: "Instellingen uit de handleiding op GitHub",
@@ -6483,6 +6493,9 @@ export const nl = {
       "Groter dan VRAM, wordt uitbesteed aan de CPU. Een kleinere kwantisatie werkt sneller",
   },
   skills: {
+    own: "Schrijf je eigen skill",
+    ownHint: "Een lege pagina: een naam, wanneer je hem gebruikt en de stappen.",
+    ownPageHint: "Beschrijf hem en je model maakt een concept, of schrijf alles zelf.",
     nameTaken: "Je hebt al een skill met deze naam.",
     discardDraft: "Dit concept verwijderen?",
     discardDraftHint: "Deze skill is niet opgeslagen.",

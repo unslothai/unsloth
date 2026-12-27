@@ -12,9 +12,9 @@ import { ConnectorGallery } from "./connector-gallery";
 import { ConnectorSearch } from "./connector-layout";
 import type { ServerPick } from "./server-picks";
 
-export type AddMode = "app" | AddBoxMode | { pick: ServerPick };
+export type AddMode = "app" | "own" | AddBoxMode | { pick: ServerPick };
 
-type Box = Omit<ComponentProps<typeof AddBox>, "mode" | "pick" | "onBack" | "onClose">;
+type Box = Omit<ComponentProps<typeof AddBox>, "mode" | "pick" | "own" | "onBack" | "onClose">;
 
 function AppPicker({ apps, onAddServer }: { apps: Box["lists"]["apps"]; onAddServer: () => void }) {
   const t = useT();
@@ -51,7 +51,7 @@ export function AddDialog({ mode, onMode, onBackToSkills, ...box }: {
     }
   }
   const pick = typeof shown === "object" ? shown.pick : null;
-  const kind = typeof shown === "object" ? "server" : shown;
+  const kind = typeof shown === "object" || shown === "own" ? "server" : shown;
   return (
     <Dialog open={mode !== null} onOpenChange={(open) => !open && onMode(null)}>
       <FlowContent data-add-dialog={kind}>
@@ -59,7 +59,7 @@ export function AddDialog({ mode, onMode, onBackToSkills, ...box }: {
           ? <AppPicker apps={box.lists.apps} onAddServer={() => onMode("server")} />
           : (
             <AddBox
-              key={opening} mode={kind} pick={pick} {...box}
+              key={opening} mode={kind} pick={pick} own={shown === "own"} {...box}
               onBack={kind === "server" ? undefined : onBackToSkills} onClose={() => onMode(null)}
             />
           )}

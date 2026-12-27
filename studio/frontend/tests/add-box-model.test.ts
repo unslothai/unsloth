@@ -132,3 +132,9 @@ test("a search finds what something does in the words people use", async () => {
   assert.deepEqual(found("I want it to read my emails and look at my calendar please"), ["gmail", "google-calendar"]);
   assert.deepEqual(found("read"), ["files", "gmail", "slack"]);
 });
+
+test("a server made here is recognised by where it was saved", async () => {
+  const { ownServerFile } = await import("../src/features/connectors/server-picks.ts");
+  assert.equal(ownServerFile("uv run --script '/Users/a b/.agents/mcp/my-server/server.py'"), "/Users/a b/.agents/mcp/my-server/server.py");
+  assert.equal(ownServerFile("uv run --script /Users/a/code/server.py"), null);
+});

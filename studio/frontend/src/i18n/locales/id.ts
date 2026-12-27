@@ -1644,6 +1644,16 @@ export const id = {
   },
   settings: {
     connectors: {
+      ownServer: "Tulis server MCP Anda sendiri",
+      ownServerHint: "Mulai dari contoh kecil yang berfungsi, atau hubungkan buatan Anda.",
+      ownAbout: "Server adalah program kecil. Model Anda dapat memakai fungsinya sebagai alat.",
+      ownName: "Server saya",
+      ownNew: "Mulai yang baru",
+      ownNewHint: "Menyimpan server.py yang berfungsi di ~/.agents/mcp, siap untuk fungsi Anda.",
+      ownCreate: "Buat",
+      ownHave: "Hubungkan buatan Anda",
+      ownHaveHint: "File atau foldernya, tautan, atau perintah yang menjalankannya.",
+      ownEdit: "Tambahkan fungsi Anda ke file ini, lalu pilih {check} di Pengaturan.",
       findMore: "Cari lainnya di GitHub",
       useServer: "Tetap gunakan server ini",
       fromGuide: "Pengaturan dari panduannya di GitHub",
@@ -6436,6 +6446,9 @@ export const id = {
       "Lebih besar dari VRAM, akan di-offload ke CPU. Kuantisasi yang lebih kecil berjalan lebih cepat",
   },
   skills: {
+    own: "Tulis skill Anda sendiri",
+    ownHint: "Halaman kosong: nama, kapan digunakan, dan langkahnya.",
+    ownPageHint: "Jelaskan dan model Anda membuat drafnya, atau tulis semuanya sendiri.",
     nameTaken: "Anda sudah punya skill dengan nama ini.",
     discardDraft: "Buang draf ini?",
     discardDraftHint: "Skill ini belum disimpan.",

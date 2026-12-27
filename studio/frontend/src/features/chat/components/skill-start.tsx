@@ -4,7 +4,7 @@
 import { FlowActions, FlowHead, focusesFields } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { TileSection } from "@/features/connectors/connector-gallery";
+import { OwnCard, TileSection } from "@/features/connectors/connector-gallery";
 import { AppIconFrame } from "@/features/connectors/connector-layout";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
@@ -94,10 +94,10 @@ export function SkillStart({ request, error, onRequest, onDescribe, onPickModel,
           </div>
         )}
       </form>
+      <OwnCard icon={PencilEdit02Icon} title={t("skills.own")} hint={t("skills.ownHint")} onClick={onByHand} data-own-card="" />
       <SkillTemplates quiet={true} title={t("skills.templates")} onTemplate={onTemplate} />
       <FlowActions
         start={<div className="-ms-2 flex flex-wrap items-center gap-1">{([
-          [PencilEdit02Icon, "skills.byHand", onByHand],
           [GithubIcon, "skills.fromGithub", () => onImport("github")],
           [Upload01Icon, "skills.fromFile", () => onImport("file")],
         ] as const).map(([icon, label, run]) => (

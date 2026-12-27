@@ -1550,6 +1550,16 @@ export const en = {
   },
   settings: {
     connectors: {
+      ownEdit: "Add your own functions to this file, then choose {check} in Settings.",
+      ownServer: "Write your own MCP server",
+      ownServerHint: "Start from a small working example, or connect one you made.",
+      ownAbout: "A server is a small program. Your model can use its functions as tools.",
+      ownName: "My server",
+      ownNew: "Start a new one",
+      ownNewHint: "Saves a working server.py in ~/.agents/mcp, ready for your own functions.",
+      ownCreate: "Create",
+      ownHave: "Connect one you made",
+      ownHaveHint: "Its file or folder, a link, or the command that starts it.",
       findMore: "Find more on GitHub",
       useServer: "Use this server instead",
       fromGuide: "Setup from its guide on GitHub",
@@ -6132,6 +6142,9 @@ export const en = {
     tooLarge: "Larger than VRAM, will offload to CPU. A smaller quantization runs faster",
   },
   skills: {
+    own: "Write your own skill",
+    ownHint: "A blank page: a name, when to use it, and the steps.",
+    ownPageHint: "Describe it and your model drafts it, or write every word yourself.",
     nameTaken: "You already have a skill with this name.",
     discardDraft: "Discard this draft?",
     discardDraftHint: "This skill has not been saved.",

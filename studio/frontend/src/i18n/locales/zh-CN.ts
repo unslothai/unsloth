@@ -1536,6 +1536,16 @@ export const zhCN = {
   },
   settings: {
     connectors: {
+      ownServer: "编写你自己的 MCP 服务器",
+      ownServerHint: "从一个可运行的小示例开始，或连接你写好的服务器。",
+      ownAbout: "服务器是一个小程序。模型可以把它的函数当作工具使用。",
+      ownName: "我的服务器",
+      ownNew: "新建一个",
+      ownNewHint: "在 ~/.agents/mcp 中保存一个可运行的 server.py，供你添加自己的函数。",
+      ownCreate: "创建",
+      ownHave: "连接你写好的",
+      ownHaveHint: "它的文件或文件夹、链接，或启动它的命令。",
+      ownEdit: "在此文件中添加你自己的函数，然后在设置中选择“{check}”。",
       findMore: "在 GitHub 上查找更多",
       useServer: "仍使用此服务器",
       fromGuide: "设置来自其 GitHub 指南",
@@ -5984,6 +5994,9 @@ export const zhCN = {
     tooLarge: "超出显存，将卸载到 CPU 运行。更小的量化版本速度更快",
   },
   skills: {
+    own: "编写你自己的技能",
+    ownHint: "空白页：名称、何时使用以及步骤。",
+    ownPageHint: "描述它，让模型起草，或全部自己写。",
     nameTaken: "你已有同名技能。",
     discardDraft: "放弃这份草稿？",
     discardDraftHint: "此技能尚未保存。",

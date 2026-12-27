@@ -1595,6 +1595,16 @@ export const sv = {
   },
   settings: {
     connectors: {
+      ownServer: "Skriv din egen MCP-server",
+      ownServerHint: "Börja med ett litet exempel som fungerar, eller anslut din egen.",
+      ownAbout: "En server är ett litet program. Din modell kan använda dess funktioner som verktyg.",
+      ownName: "Min server",
+      ownNew: "Börja på en ny",
+      ownNewHint: "Sparar en fungerande server.py i ~/.agents/mcp, redo för dina egna funktioner.",
+      ownCreate: "Skapa",
+      ownHave: "Anslut din egen",
+      ownHaveHint: "Dess fil eller mapp, en länk eller kommandot som startar den.",
+      ownEdit: "Lägg till egna funktioner i filen och välj sedan {check} i inställningarna.",
       findMore: "Hitta fler på GitHub",
       useServer: "Använd den här servern i stället",
       fromGuide: "Inställningar från guiden på GitHub",
@@ -6311,6 +6321,9 @@ export const sv = {
       "Större än VRAM, körs delvis på CPU:n. En mindre kvantisering går snabbare",
   },
   skills: {
+    own: "Skriv din egen färdighet",
+    ownHint: "En tom sida: ett namn, när den används och stegen.",
+    ownPageHint: "Beskriv den så skriver modellen ett utkast, eller skriv allt själv.",
     nameTaken: "Du har redan en färdighet med det här namnet.",
     discardDraft: "Släng det här utkastet?",
     discardDraftHint: "Den här färdigheten har inte sparats.",

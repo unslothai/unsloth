@@ -1645,6 +1645,16 @@ export const cs = {
   },
   settings: {
     connectors: {
+      ownServer: "Napište si vlastní MCP server",
+      ownServerHint: "Začněte malým funkčním příkladem, nebo připojte vlastní.",
+      ownAbout: "Server je malý program. Váš model může jeho funkce používat jako nástroje.",
+      ownName: "Můj server",
+      ownNew: "Začít nový",
+      ownNewHint: "Uloží funkční server.py do ~/.agents/mcp, připravený na vaše funkce.",
+      ownCreate: "Vytvořit",
+      ownHave: "Připojit vlastní",
+      ownHaveHint: "Jeho soubor nebo složka, odkaz, nebo příkaz, který ho spouští.",
+      ownEdit: "Přidejte do tohoto souboru vlastní funkce a pak v nastavení zvolte „{check}“.",
       findMore: "Najít další na GitHubu",
       useServer: "Přesto použít tento server",
       fromGuide: "Nastavení z návodu na GitHubu",
@@ -6452,6 +6462,9 @@ export const cs = {
       "Větší než VRAM, část poběží na CPU. Menší kvantizace poběží rychleji",
   },
   skills: {
+    own: "Napište si vlastní dovednost",
+    ownHint: "Prázdná stránka: název, kdy ji použít a kroky.",
+    ownPageHint: "Popište ji a model připraví koncept, nebo napište vše sami.",
     nameTaken: "Dovednost s tímto názvem už máte.",
     discardDraft: "Zahodit tento koncept?",
     discardDraftHint: "Tato dovednost není uložená.",

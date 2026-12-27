@@ -1545,6 +1545,16 @@ export const es = {
   },
   settings: {
     connectors: {
+      ownServer: "Escribe tu propio servidor MCP",
+      ownServerHint: "Empieza con un pequeño ejemplo que funciona o conecta el tuyo.",
+      ownAbout: "Un servidor es un programa pequeño. Tu modelo puede usar sus funciones como herramientas.",
+      ownName: "Mi servidor",
+      ownNew: "Empezar uno nuevo",
+      ownNewHint: "Guarda un server.py que funciona en ~/.agents/mcp, listo para tus funciones.",
+      ownCreate: "Crear",
+      ownHave: "Conectar uno tuyo",
+      ownHaveHint: "Su archivo o carpeta, un enlace o el comando que lo inicia.",
+      ownEdit: "Añade tus funciones a este archivo y elige «{check}» en los ajustes.",
       findMore: "Buscar más en GitHub",
       useServer: "Usar este servidor de todos modos",
       fromGuide: "Configuración de su guía en GitHub",
@@ -6190,6 +6200,9 @@ export const es = {
     tooLarge: "Más grande que la VRAM, se descargará a la CPU. Una cuantización más pequeña es más rápida",
   },
   skills: {
+    own: "Escribe tu propia habilidad",
+    ownHint: "Una página en blanco: nombre, cuándo usarla y los pasos.",
+    ownPageHint: "Descríbela y tu modelo la redacta, o escríbela entera tú.",
     nameTaken: "Ya tienes una habilidad con este nombre.",
     discardDraft: "¿Descartar este borrador?",
     discardDraftHint: "Esta habilidad no se ha guardado.",

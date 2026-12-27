@@ -210,6 +210,10 @@ export function parseMcpPaste(
   return mcpRequest("/parse", { method: "POST", body: { text, suggested, fill } });
 }
 
+export function createOwnMcpServer(name: string): Promise<{ text?: string | null }> {
+  return mcpRequest("/own", { method: "POST", body: { name } });
+}
+
 export interface McpStdioCommand {
   command: string;
   arguments: string[];

@@ -21,20 +21,21 @@ import {
 } from "@/features/chat/api/skills-api";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { ArrowUpRight01Icon, Search01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, CodeIcon, Search01Icon, Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { githubLink, githubProject, isSearch, listedApp, looksLikeSkill } from "./add-box-model";
 import { type Added, errorText } from "./connect-draft";
 import { ConnectSteps } from "./connect-steps";
-import { ConnectorGallery, type GalleryTile, TileSection } from "./connector-gallery";
+import { ConnectorGallery, type GalleryTile, OwnCard, TileSection } from "./connector-gallery";
 import { AppIcon, ConnectorError, serverLogoId } from "./connector-layout";
 import { isLocalServer, searchable } from "./connector-model";
-import { DraftCard } from "./draft-card";
+import { Command, DraftCard } from "./draft-card";
 import { DraftList } from "./draft-list";
+import { OwnServer } from "./own-server";
 import { UNSLOTH_TEXT, alsoCalled, tellingWords, wordMatcher } from "./search-words";
-import { type ServerPick, pickConfig, firstPrompts, pickForProject, pickForUrl } from "./server-picks";
+import { type ServerPick, pickConfig, firstPrompts, ownServerFile, pickForProject, pickForUrl } from "./server-picks";
 
 type Found =
   | { kind: "apps"; text: string; drafts: McpPasteServer[]; errors: string[]; project?: string }
@@ -84,6 +85,7 @@ function ServerReady({ server, checked, pick, onTry, onDone, onSettings }: {
     );
   }
   const prompts = known ? firstPrompts(known, server.url) : [];
+  const file = ownServerFile(server.url);
   return (
     <ReadyPanel
       icon={icon}
@@ -91,6 +93,12 @@ function ServerReady({ server, checked, pick, onTry, onDone, onSettings }: {
       detail={tools.length === 0 ? t("settings.connectors.connected") : t(tools.length === 1 ? "settings.connectors.toolOne" : "settings.connectors.toolMany", { count: tools.length })}
       chips={tools.map((tool) => tool.title || tool.name.replace(/[_-]+/g, " "))}
       prompts={prompts.length ? prompts.map(({ shown }) => shown) : [t("settings.connectors.whatCan", { name: server.display_name })]}
+      note={file && (
+        <section className="flex min-w-0 flex-col gap-1 text-sm" data-own-file="">
+          <p className="text-pretty text-muted-foreground">{t("settings.connectors.ownEdit", { check: t("settings.connectors.check") })}</p>
+          <Command>{file}</Command>
+        </section>
+      )}
       onTry={(shown) => onTry(prompts.find((prompt) => prompt.shown === shown)?.sent ?? shown)}
       onDone={onDone}
       secondary={{ label: t("shell.navigation.settings"), run: onSettings }}
@@ -197,10 +205,11 @@ interface ServerLists {
   apps: Omit<ComponentProps<typeof ConnectorGallery>, "query" | "hasSavedResults">;
 }
 
-function ServerStart({ query, lists, onPick, onCommand }: {
+function ServerStart({ query, lists, onPick, onOwn, onCommand }: {
   query: string;
   lists: ServerLists;
   onPick: (pick: ServerPick) => void;
+  onOwn: () => void;
   onCommand: () => void;
 }) {
   const t = useT();
@@ -217,6 +226,7 @@ function ServerStart({ query, lists, onPick, onCommand }: {
   if (!query) {
     return (
       <div className="@container flex min-w-0 flex-col gap-6" data-server-start="">
+        <OwnCard icon={CodeIcon} title={t("settings.connectors.ownServer")} hint={t("settings.connectors.ownServerHint")} onClick={onOwn} data-own-card="" />
         {lists.found}
         {groups.map((group) => <TileSection key={group.title} quiet={true} {...group} />)}
         {findMore()}
@@ -257,9 +267,10 @@ function ServerStart({ query, lists, onPick, onCommand }: {
   );
 }
 
-export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkillsAdded, onByHand, onSettings, onBack, onClose }: {
+export function AddBox({ mode, pick: firstPick, own: startsOwn = false, lists, onAdded, onSignIn, onSkillsAdded, onByHand, onSettings, onBack, onClose }: {
   mode: AddBoxMode;
   pick?: ServerPick | null;
+  own?: boolean;
   lists: ServerLists;
   onAdded: (added: Added) => Promise<boolean | void>;
   onSignIn: (draft: McpPasteServer) => void;
@@ -272,6 +283,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
   const t = useT();
   const tryInChat = useTryInChat();
   const [text, setText] = useState("");
+  const [own, setOwn] = useState(startsOwn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<Found | null>(null);
@@ -462,6 +474,18 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
     );
   }
 
+  if (own) {
+    return (
+      <OwnServer
+        busy={busy} error={error} onRead={(config) => submit(config, true)} onByHand={onByHand}
+        onBack={() => {
+          restart();
+          setOwn(false);
+        }}
+      />
+    );
+  }
+
   const typed = text.trim();
   return (
     <section
@@ -542,7 +566,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
       )}
       {error && <ConnectorError><span className="whitespace-pre-line">{error}</span></ConnectorError>}
       {mode === "server" && !typed || query ? (
-        <ServerStart query={query} lists={lists} onPick={choose} onCommand={() => submit(text, true)} />
+        <ServerStart query={query} lists={lists} onPick={choose} onOwn={() => setOwn(true)} onCommand={() => submit(text, true)} />
       ) : typed && !error && mode === "server" ? (
         <p className="text-sm text-muted-foreground">{t("settings.connectors.readHint")}</p>
       ) : !typed && mode === "github" ? (
@@ -566,9 +590,6 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
               <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => file.current?.click()}>
                 <HugeiconsIcon icon={Upload01Icon} data-icon="inline-start" />
                 {t("settings.connectors.dropConfig")}
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={onByHand} data-add-by-hand="">
-                {t("settings.connectors.byHand")}
               </Button>
             </div>
           )}

@@ -49,8 +49,11 @@ function Fact({ icon, title, tone, children }: { icon: IconSvgElement; title: st
   );
 }
 
-function FolderField({ id, hint, focus, value, onChange }: {
+export function FolderField({ id, label, name, hint, focus, placeholder = "/Users/you/Documents", value, onChange }: {
   id: string;
+  label?: null;
+  name?: string;
+  placeholder?: string;
   hint?: string;
   focus: boolean;
   value: string;
@@ -64,11 +67,11 @@ function FolderField({ id, hint, focus, value, onChange }: {
     window.requestAnimationFrame(() => input.current?.scrollTo({ left: input.current.scrollWidth }));
   };
   return (
-    <FieldRow stacked id={id} label={t("settings.connectors.folderAsk")} description={hint}>
+    <FieldRow stacked id={id} label={label === null ? "" : t("settings.connectors.folderAsk")} description={hint}>
       <div className="flex min-w-0 flex-wrap gap-2">
         <Input
           ref={input} id={id} dir="ltr" spellCheck={false} autoComplete="off" autoFocus={focus && focusesFields()}
-          value={value} placeholder="/Users/you/Documents" onChange={(event) => onChange(event.target.value)}
+          value={value} placeholder={placeholder} aria-label={name} onChange={(event) => onChange(event.target.value)}
           className="min-w-44 flex-1 max-sm:basis-full"
         />
         <Button type="button" variant="outline" onClick={() => setBrowsing(true)} data-draft-browse="">

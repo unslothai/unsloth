@@ -1653,6 +1653,16 @@ export const pl = {
   },
   settings: {
     connectors: {
+      ownServer: "Napisz własny serwer MCP",
+      ownServerHint: "Zacznij od małego działającego przykładu albo połącz swój.",
+      ownAbout: "Serwer to mały program. Model może używać jego funkcji jako narzędzi.",
+      ownName: "Mój serwer",
+      ownNew: "Zacznij nowy",
+      ownNewHint: "Zapisuje działający server.py w ~/.agents/mcp, gotowy na własne funkcje.",
+      ownCreate: "Utwórz",
+      ownHave: "Połącz własny",
+      ownHaveHint: "Jego plik lub folder, link albo polecenie, które go uruchamia.",
+      ownEdit: "Dodaj własne funkcje do tego pliku, a potem wybierz „{check}” w ustawieniach.",
       findMore: "Znajdź więcej na GitHubie",
       useServer: "Użyj jednak tego serwera",
       fromGuide: "Konfiguracja z przewodnika na GitHubie",
@@ -6486,6 +6496,9 @@ export const pl = {
       "Większy niż VRAM, zostanie częściowo przeniesiony na CPU. Mniejsza kwantyzacja działa szybciej",
   },
   skills: {
+    own: "Napisz własną umiejętność",
+    ownHint: "Pusta strona: nazwa, kiedy jej używać i kroki.",
+    ownPageHint: "Opisz ją, a model przygotuje szkic, albo napisz wszystko samodzielnie.",
     nameTaken: "Masz już umiejętność o tej nazwie.",
     discardDraft: "Odrzucić ten szkic?",
     discardDraftHint: "Ta umiejętność nie została zapisana.",

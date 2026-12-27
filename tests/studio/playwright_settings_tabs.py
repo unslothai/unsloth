@@ -727,6 +727,7 @@ def run_connector_navigation(page) -> None:
     add = page.locator("[data-add-menu]")
     add.click()
     page.get_by_role("menuitem", name = "Add MCP server").click()
+    page.locator("[data-add-dialog] [data-own-card]").click()
     page.locator("[data-add-by-hand]").click()
     page.get_by_text("Remote address", exact = True).click()
     panel = page.locator('[data-connector-connect="custom"]')

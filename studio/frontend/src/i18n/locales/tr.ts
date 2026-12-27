@@ -1639,6 +1639,16 @@ export const tr = {
   },
   settings: {
     connectors: {
+      ownServer: "Kendi MCP sunucunuzu yazın",
+      ownServerHint: "Çalışan küçük bir örnekle başlayın veya kendinizinkini bağlayın.",
+      ownAbout: "Sunucu küçük bir programdır. Modeliniz işlevlerini araç olarak kullanabilir.",
+      ownName: "Sunucum",
+      ownNew: "Yeni bir tane başlat",
+      ownNewHint: "~/.agents/mcp içine, kendi işlevlerinize hazır, çalışan bir server.py kaydeder.",
+      ownCreate: "Oluştur",
+      ownHave: "Kendi yaptığınızı bağlayın",
+      ownHaveHint: "Dosyası veya klasörü, bir bağlantı ya da onu başlatan komut.",
+      ownEdit: "Bu dosyaya kendi işlevlerinizi ekleyin, ardından Ayarlar'da \"{check}\" seçeneğini kullanın.",
       findMore: "GitHub'da daha fazlasını bul",
       useServer: "Yine de bu sunucuyu kullan",
       fromGuide: "Kurulum GitHub'daki kılavuzundan",
@@ -6432,6 +6442,9 @@ export const tr = {
       "VRAM'den büyük, CPU'ya aktarılacak. Daha küçük bir niceleme daha hızlı çalışır",
   },
   skills: {
+    own: "Kendi becerinizi yazın",
+    ownHint: "Boş bir sayfa: ad, ne zaman kullanılacağı ve adımlar.",
+    ownPageHint: "Tarif edin, modeliniz taslağını yazsın; ya da tamamını kendiniz yazın.",
     nameTaken: "Bu adda bir beceriniz zaten var.",
     discardDraft: "Bu taslak silinsin mi?",
     discardDraftHint: "Bu beceri kaydedilmedi.",

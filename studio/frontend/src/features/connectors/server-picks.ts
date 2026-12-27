@@ -110,5 +110,8 @@ export function firstPrompts(pick: ServerPick, url: string): { shown: string; se
   }));
 }
 
+export const ownServerFile = (url: string): string | null =>
+  /(?:^|\s)["']?((?:[A-Za-z]:)?[\\/].*[\\/]\.agents[\\/]mcp[\\/].*[\\/]server\.py)["']?$/.exec(url)?.[1] ?? null;
+
 export const pickForProject = (project: string): ServerPick | undefined =>
   serverPicks().find((pick) => pick.project !== "" && pick.project === project);

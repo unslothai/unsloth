@@ -1546,6 +1546,16 @@ export const de = {
   },
   settings: {
     connectors: {
+      ownServer: "Eigenen MCP-Server schreiben",
+      ownServerHint: "Beginne mit einem kleinen, fertigen Beispiel oder verbinde deinen eigenen.",
+      ownAbout: "Ein Server ist ein kleines Programm. Dein Modell kann seine Funktionen als Werkzeuge nutzen.",
+      ownName: "Mein Server",
+      ownNew: "Neu beginnen",
+      ownNewHint: "Speichert eine lauffähige server.py in ~/.agents/mcp, bereit für deine eigenen Funktionen.",
+      ownCreate: "Erstellen",
+      ownHave: "Einen eigenen verbinden",
+      ownHaveHint: "Seine Datei oder sein Ordner, ein Link oder der Befehl, der ihn startet.",
+      ownEdit: "Füge dieser Datei eigene Funktionen hinzu und wähle dann in den Einstellungen „{check}“.",
       findMore: "Mehr auf GitHub finden",
       useServer: "Stattdessen diesen Server verwenden",
       fromGuide: "Einrichtung aus der Anleitung auf GitHub",
@@ -6193,6 +6203,9 @@ export const de = {
     tooLarge: "Größer als der VRAM, wird auf die CPU ausgelagert. Eine kleinere Quantisierung läuft schneller",
   },
   skills: {
+    own: "Eigene Fähigkeit schreiben",
+    ownHint: "Eine leere Seite: Name, wann sie genutzt wird und die Schritte.",
+    ownPageHint: "Beschreibe sie und dein Modell entwirft sie, oder schreibe alles selbst.",
     nameTaken: "Du hast bereits eine Fähigkeit mit diesem Namen.",
     discardDraft: "Diesen Entwurf verwerfen?",
     discardDraftHint: "Diese Fähigkeit wurde nicht gespeichert.",

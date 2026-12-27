@@ -38,7 +38,7 @@ import {
 import { isTauri } from "@/lib/api-base";
 import { AppIcon, ConnectorError, ConnectorLogo, ConnectorSearch, serverLogoId } from "./connector-layout";
 import { appIconKey, useProviderIconsStore } from "@/features/chat/stores/provider-icons-store";
-import { Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { CodeIcon, Refresh01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -66,7 +66,7 @@ import {
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
 import { ConnectorDetail } from "./connector-detail";
-import { AppSectionHeading, ConnectorGallery, type GalleryTile, TileSection } from "./connector-gallery";
+import { AppSectionHeading, ConnectorGallery, type GalleryTile, OwnCard, TileSection } from "./connector-gallery";
 import {
   type ConnectorProbe,
   type ConnectorView as View,
@@ -1560,6 +1560,9 @@ export function ConnectorsPage() {
         </div>
         <TabsContent value={tab} className="flex flex-col gap-6">
           {isOwner ? <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} /> : null}
+          {tab === "servers" && !terms.length && (
+            <OwnCard icon={CodeIcon} title={t("settings.connectors.ownServer")} hint={t("settings.connectors.ownServerHint")} onClick={() => setAddMode("own")} data-own-card="" />
+          )}
           {tab !== "skills" && rows > 0 && (
             <section className="flex flex-col gap-3 pt-3" data-settings-label={t(tab === "apps" ? "settings.connectors.yours" : "settings.connectors.yourServers")}>
               <div className="flex flex-wrap items-center justify-between gap-2">

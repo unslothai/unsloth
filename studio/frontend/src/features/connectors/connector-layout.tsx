@@ -174,10 +174,12 @@ export function FieldRow({ id, label, description, stacked, children }: {
           : "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 @max-[480px]:grid-cols-1"
       }
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <Label htmlFor={id} className="text-sm font-medium">
-          {label}
-        </Label>
+      <div className="flex min-w-0 flex-col gap-0.5 empty:hidden">
+        {label && (
+          <Label htmlFor={id} className="text-sm font-medium">
+            {label}
+          </Label>
+        )}
         {description && (
           <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{description}</p>
         )}
