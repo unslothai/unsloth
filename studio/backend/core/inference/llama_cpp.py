@@ -18293,7 +18293,6 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
         )
     ),
-    # UD-IQ3_XXS gained under 3% with this one, 24 GB was not timed.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
         "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",

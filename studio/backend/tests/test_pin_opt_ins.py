@@ -3094,12 +3094,12 @@ def _switches_16(
     (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
     libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *llama), "libggml-cuda.so.1.2.0": cuda}
     kw = {"arch": "qwen4exp", "cuda_sm": 89, "gpu_free_mib": (15754,), **kw}
-    kw["env"] = dict(kw.get("env") or {**ROOM_16, HC_FUSE: "1"})  # _run writes into it
+    kw["env"] = dict(kw.get("env") or {**ROOM_16, HC_FUSE: "1"})
     env = _run(_build(at, libs), args, **kw)[1]
     return {k: env[k] for k in BOTH_16 if k in env}
 
 
-@pytest.mark.parametrize("free", [15000, 15300, 15754, 16100, 17 * 1024])  # 15000: beside a desktop
+@pytest.mark.parametrize("free", [15000, 15300, 15754, 16100, 17 * 1024])
 def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, linux, free):
     args = _from_ram("1024", "/models/" + Q4_GGUF)
     assert _switches_16(tmp_path, args, gpu_free_mib = (free,)) == BOTH_16
@@ -3128,7 +3128,7 @@ def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, lin
         {"backend": "rocm"},
         {"arch": "gemma4"},
         {"env": {HC_FUSE: "1"}},
-        {  # not timed with an expert cache that stays while K/V memory is lent
+        {
             "env": {**ROOM_16, HC_FUSE: "1", "LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": "2"},
             "llama": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),
         },
@@ -3142,20 +3142,17 @@ def test_the_layer_and_tile_switches_stay_off_where_they_were_not_timed(tmp_path
 def test_qwen4_q4_k_xl_on_a_12_gb_rtx_40_gets_the_layer_switch_only(tmp_path, linux):
     kw = {"gpu_free_mib": (11916,), "env": {**ROOM, HC_FUSE: "1", "LLAMA_KV_LEND": "20480"}}
     assert _switches_16(tmp_path, _from_ram("1536"), **kw) == {LAYER: "1"}
-    for args in (_from_ram("1024"), _from_ram("2048")):  # not timed
+    for args in (_from_ram("1024"), _from_ram("2048")):
         assert _switches_16(tmp_path, args, **kw) == {}
 
 
 def test_the_layer_and_tile_switches_one_by_one(tmp_path, linux, monkeypatch):
     env = {**ROOM_16, HC_FUSE: "1"}
     layer, upmix = {LAYER: "1"}, {UPMIX: "3"}
-    # a llama.cpp with only one of them
     assert _switches_16(tmp_path, llama = ()) == upmix
     assert _switches_16(tmp_path, cuda = ()) == layer
-    # without what each of them builds on
     assert _switches_16(tmp_path, env = dict(ROOM_16)) == layer
     assert _switches_16(tmp_path, env = {**env, EXPERTS_AT: "0"}) == upmix
-    # the user's own values stay
     assert _switches_16(tmp_path, env = {**env, UPMIX: "1"}) == {**layer, UPMIX: "1"}
     assert _switches_16(tmp_path, env = {**env, LAYER: "0"}) == {**upmix, LAYER: "0"}
     for off, left in (

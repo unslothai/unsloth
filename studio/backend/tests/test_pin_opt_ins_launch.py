@@ -261,7 +261,7 @@ def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
         measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
         want = "1" if measured else None
         assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
-        if key == "q4" or not measured:  # timed on 16 GB only
+        if key == "q4" or not measured:
             assert _env(plans[key], CHAIN_LAYER) is _env(plans[key], UPMIX) is None, key
 
 
