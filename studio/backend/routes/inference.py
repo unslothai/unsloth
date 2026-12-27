@@ -86,6 +86,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
     nullcontext,
+    suppress,
 )
 from dataclasses import dataclass, fields as dataclass_fields, replace
 
@@ -10730,6 +10731,36 @@ def _as_ollama_manifest_request(request):
     except Exception:
         return request
     return request.model_copy(update = {"model_path": ref})
+
+
+def _as_strata_catalog_request(request):
+    """A cached copy of a Strata catalog build loads by repo id, as the Hub picker sends it."""
+    if getattr(request, "engine", None) != "strata" or getattr(request, "native_path_lease", None):
+        return request
+    from core.inference.engine_strata import (
+        QWEN4_REPO,
+        is_cached_catalog_copy,
+        is_qwen4_catalog_selection,
+    )
+    from core.inference.model_ids import hf_cache_repo_id
+    from hub.utils.paths import normalize_path
+
+    # Strata refuses these files by path, and an auto-switch sends the snapshot path.
+    path = normalize_path((request.model_path or "").strip())
+    if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
+        return request
+    copy = re.match(r"(.*?models--[^/]+/snapshots/[^/]+)(?:/+([^/]+))?", path)
+    if copy is None:
+        return request
+    variant = copy.group(2) or request.gguf_variant
+    if request.gguf_variant and variant.lower() != request.gguf_variant.lower():
+        return request
+    if not is_qwen4_catalog_selection(QWEN4_REPO, variant) or not is_cached_catalog_copy(
+        Path(copy.group(1)), variant
+    ):
+        return request
+    logger.info("Loading the cached Strata build %s by repo id", variant)
+    return request.model_copy(update = {"model_path": QWEN4_REPO, "gguf_variant": variant})
 
 
 def _as_local_scan_folder_request(request, owner_session: bool):
@@ -22864,6 +22895,7 @@ async def _load_model_impl(
     await _require_drafter_access(request)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     _requested_model_id = request.model_path
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -24479,6 +24511,7 @@ async def validate_model(
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     # Validation runs before /load; offline, the remote probe would refuse the id.
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -33383,7 +33416,7 @@ def _build_external_messages(
     from core.inference.earlier_recalls import without_later_recalls
 
     # Before a provider's own ids replace the ones it goes by.
-    result = without_later_recalls(result)
+    result = close_open_tool_calls(without_later_recalls(result))
     originals = {
         tc["id"]
         for entry in result
@@ -51272,10 +51305,8 @@ def _count_chat_context_tokens(
             backend,
             thread_id,
             messages,
-            tuple(
-                (template_kwargs or {}).get(name)
-                for name in ("enable_thinking", "preserve_thinking", "reasoning_effort")
-            ),
+            template_kwargs,
+            tools,
         )
         if sticky > 0 or recap.get("sticky_thoughts") or earlier.goes_on(messages):
             fitted, truncation = _fit_with_instruction_pins(
@@ -55649,7 +55680,80 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
+    # Closed first: results are only put in order once every call has one.
+    return _tool_results_in_call_order(
+        close_open_tool_calls(_drop_empty_assistant_sentinels(merged))
+    )
+
+
+_TOOL_INTERRUPTED = "Error: the tool call was interrupted before it returned a result."
+
+
+_FOLDED_RESULT_ID = re.compile(r'"tool_call_id": ("(?:[^"\\]|\\.)*")')
+
+
+def _folded_result_ids(content) -> list[str]:
+    parts = content if isinstance(content, list) else [{"text": content}]
+    texts = [part.get("text") for part in parts if isinstance(part, dict)]
+    ids = []
+    for text in texts:
+        if isinstance(text, str) and '"tool_response"' in text:
+            for found in _FOLDED_RESULT_ID.findall(text):
+                with suppress(ValueError):
+                    ids.append(json.loads(found))
+    return ids
+
+
+def close_open_tool_calls(messages: list[dict]) -> list[dict]:
+    missing: dict[int, list[dict]] = {}
+    # Backwards, so an id a server uses again in a later turn only answers the call before it.
+    answered: set = set()
+    unnamed = followed = False
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        role = message.get("role")
+        if role == "tool":
+            result_id = message.get("tool_call_id")
+            if isinstance(result_id, str) and result_id:
+                answered.add(result_id)
+            else:
+                unnamed = True
+            continue
+        if role == "user":
+            answered.update(_folded_result_ids(message.get("content")))
+        elif role == "assistant":
+            calls = message.get("tool_calls")
+            ids = [
+                call["id"] if isinstance(call, dict) and isinstance(call.get("id"), str) else ""
+                for call in (calls if isinstance(calls, list) else ())
+            ]
+            # Open unless a user or assistant follows: the client may still be running its tools.
+            if followed and not unnamed:
+                missing[i] = [
+                    _interrupted_result(call)
+                    for call, call_id in zip(calls or (), ids)
+                    if call_id and call_id not in answered and not is_server_builtin_call(call)
+                ]
+            answered.difference_update(ids)
+            unnamed = False
+        followed = True
+    if not any(missing.values()):
+        return messages
+    out: list[dict] = []
+    pending: list[dict] = []
+    for i, message in enumerate(messages):
+        if message.get("role") != "tool":
+            out += pending
+            pending = missing.get(i, [])
+        out.append(message)
+    return out + pending
+
+
+def _interrupted_result(call: dict) -> dict:
+    result = {"role": "tool", "tool_call_id": call["id"], "content": _TOOL_INTERRUPTED}
+    function = call.get("function")
+    name = function.get("name") if isinstance(function, dict) else None
+    return {**result, "name": name} if name else result
 
 
 # Some local templates pair tool results by position.
