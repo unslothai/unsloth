@@ -13564,6 +13564,8 @@ def _moe_spill_batch_ubatch(
 
 # With all Inkling 2 experts on GPU, ub 1024 gives each expert more rows; 2048 and up lose at long context.
 _INKLING_RESIDENT_N_UBATCH = 1024
+# Strix Halo Vulkan: ub 1024 reads prompts only 2% faster than 512, for 6 GB more GPU buffers.
+_INKLING_VK_APU_UB512_MIN_CTX = 524288
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
@@ -55173,6 +55175,15 @@ class LlamaCppBackend:
                     _res_n_batch, _res_n_ubatch = _raise_up_to(
                         _as_auto_ubatch_cap, (_res_n_batch, _res_n_ubatch), (n_batch, n_ubatch)
                     )
+                    if (
+                        is_vulkan_backend
+                        and _res_arch in _INKLING2_ARCHS
+                        and _res_vk_uma_mode == "auto"
+                        and _res_ub_switch != "on"
+                        and _moe_switch(_INKLING2_VULKAN_CHUNK_COPIES_ENV) != "off"
+                        and (effective_ctx or 0) >= _INKLING_VK_APU_UB512_MIN_CTX
+                    ):
+                        _res_n_batch, _res_n_ubatch = n_batch, n_ubatch
                     if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
                         _res_n = max(1, len(_res_on))
