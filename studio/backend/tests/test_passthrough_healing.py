@@ -2146,6 +2146,30 @@ class TestMinimaxM3:
         )
         assert self._heal(text) == ([_LS, ("Bash", {"command": "pwd"})], reasoning)
 
+    def test_missing_close_cannot_consume_the_next_invocation(self):
+        tool = _client_tool("Write", {"content": {"type": "string"}})
+        block = _m3_block(("Write", _m3("content", "one")), ("Write", _m3("content", "two")))
+        text = block.replace(f"{_M3_NS}</content>", "", 1)
+        assert self._heal(text, [tool]) == ([], text)
+
+    def test_empty_elements_keep_their_declared_types(self):
+        tool = _client_tool(
+            "edit",
+            {
+                "path": {"type": "string"},
+                "options": {"type": "object"},
+                "edits": {"type": "array", "items": {"type": "object"}},
+            },
+        )
+        first = _m3("path", "") + _m3("options", "") + _m3("edits", "")
+        second = _m3("edits", _m3("item", ""))
+        calls, text = self._heal(_m3_block(("edit", first), ("edit", second)), [tool])
+        assert text == ""
+        assert calls == [
+            ("edit", {"path": "", "options": {}, "edits": []}),
+            ("edit", {"edits": [{}]}),
+        ]
+
     @pytest.mark.parametrize(
         "text",
         [
