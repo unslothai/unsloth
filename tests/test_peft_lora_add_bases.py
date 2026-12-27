@@ -123,7 +123,9 @@ def test_detaching_the_int8_base_removes_it(tensors):
         ((8, 6), "0", False, False),
         ((7, 0), "auto", False, False),
         ("gfx1201", "auto", False, True),
-        ("gfx1151:xnack-", "auto", False, True),
+        ("gfx1201:xnack-", "auto", False, True),
+        ("gfx1151", "auto", False, False),  # slower at 512 tokens
+        ("gfx1151", "1", True, True),
         ("gfx1201", "0", False, False),
         ("gfx1200", "auto", False, False),  # not timed
         ("", "auto", False, False),

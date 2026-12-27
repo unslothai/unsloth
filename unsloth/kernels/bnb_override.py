@@ -342,8 +342,9 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
-# Radeon chips where whole 4-bit LoRA steps were timed with the LoRA inside the product.
-_ROCM_LORA_ADD = ("gfx1151", "gfx1201")
+# Radeon chips where whole 4-bit LoRA steps got faster with the LoRA inside the product. gfx1151 takes 8% more time
+# at 512 tokens: UNSLOTH_BNB_NF4_LINEAR=1 turns it on there.
+_ROCM_LORA_ADD = ("gfx1201",)
 
 
 def _lora_add_wanted():
