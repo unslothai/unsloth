@@ -11040,7 +11040,7 @@ def _unsloth_gkd_layout(source):
         return None
     if "return (loss, student_outputs) if return_outputs else loss" not in source:
         return None
-    # A TRL that scales by the processes itself must not get _unsloth_gkd_token_share's factor on top.
+    # A TRL that already scales by processes must not also get _unsloth_gkd_token_share's factor.
     if "num_processes" in source or "average_tokens_across_devices" in source:
         return None
     calls = re.findall(
@@ -11338,7 +11338,6 @@ def _unsloth_gkd_right_align(
 
 
 def _unsloth_gkd_jsd_counts(self, device):
-    """Whether a subclass's own generalized_jsd_loss divides by num_items_in_batch, as TRL's does."""
     counts = self.__dict__.get("_unsloth_gkd_jsd_counts_cache", None)
     if counts is None:
         logits = torch.eye(2, 1024, device = device).unsqueeze(0)
@@ -11368,9 +11367,9 @@ def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
         return inputs, None
     processes = 1
     if getattr(self.args, "average_tokens_across_devices", False):
-        # The count covers all the processes, and DDP averages their gradients.
+        # The count spans all processes; DDP averages their gradients.
         processes = getattr(self.accelerator, "num_processes", 1)
-        # Tensor parallel ranks share a batch; only newer Trainers count it once.
+        # TP ranks share a batch; only newer Trainers count it once.
         counter = getattr(getattr(self, "_get_num_items_in_batch", None), "__code__", None)
         if "get_tp_size" in getattr(counter, "co_names", ()):
             processes = processes // max(int(self.get_tp_size() or 1), 1)

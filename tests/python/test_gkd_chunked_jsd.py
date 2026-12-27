@@ -370,7 +370,6 @@ def test_two_ranks_give_the_loss_and_gradient_of_one_process(chunked, monkeypatc
         or trainer.compute_loss(student, batch, num_items_in_batch = count)
     )
     want = loss(inputs, 1)
-    # DDP averages what the ranks return; the count is that of both.
     ranks = [{k: v[rows] for k, v in inputs.items()} for rows in (slice(1), slice(1, 3))]
     got = sum(loss(batch, 2) for batch in ranks) / 2
     torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-7)
