@@ -199,6 +199,7 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
+    "LLAMA_DFLASH2_P_CUM",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -4781,3 +4782,108 @@ def test_two_cards_on_auto_leave_the_projector_to_the_processor(
     assert value(2, **{env: "1"}) == "1"
     monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT", "on")
     assert value(2) == "1"
+
+
+COPY_DRAFTS = "LLAMA_DFLASH2_P_CUM"
+DFLASH3 = ["--spec-type", "draft-dflash", "--spec-draft-n-max", "3", *CACHE, "--load-mode", "none"]
+RTX3090 = {"arch": "qwen4exp", "gpu_free_mib": [24126], "cuda_sm": 86}
+
+
+def _copy_drafts_build(tmp_path):
+    return _build(tmp_path, {"libllama-common.so.1.2.0": (COPY_DRAFTS,)})
+
+
+@pytest.mark.parametrize("sm, free", [(86, 24126), (89, 24100)])
+def test_long_drafts_while_the_drafter_is_sure(tmp_path, linux, sm, free):
+    on = ([COPY_DRAFTS], {COPY_DRAFTS: lc._DFLASH_COPY_DRAFTS})
+    card = {**RTX3090, "cuda_sm": sm, "gpu_free_mib": [free]}
+    assert _run(_copy_drafts_build(tmp_path), DFLASH3, **card) == on
+
+
+@pytest.mark.parametrize(
+    "args, change",
+    [
+        (DFLASH3, {"cuda_sm": 120}),
+        (DFLASH3, {"cuda_sm": 75}),
+        (DFLASH3, {"cuda_sm": None}),
+        (DFLASH3, {"gpu_free_mib": [11800]}),
+        (DFLASH3, {"gpu_free_mib": [15800]}),
+        (DFLASH3, {"gpu_free_mib": None}),
+        (DFLASH3, {"n_gpus": 2}),
+        (DFLASH3, {"arch": "qwen35moe"}),
+        (DFLASH3, {"backend": "rocm"}),
+        (DFLASH3, {"backend": "vulkan"}),
+        ([*DFLASH3[:4], *DFLASH3[-2:]], {}),
+        (DFLASH3[:-2], {}),
+        ([*DFLASH3[:-1], "mmap"], {}),
+        ([*DFLASH3[:3], "2", *DFLASH3[4:]], {}),
+        ([*DFLASH3, "--spec-draft-adaptive"], {}),
+        (["--spec-type", "ngram-mod,draft-dflash", *DFLASH3[2:]], {}),
+        ([*MTP[:3], "3", *DFLASH3[4:]], {}),
+    ],
+)
+def test_every_other_launch_keeps_its_draft_count(tmp_path, linux, args, change):
+    assert _run(_copy_drafts_build(tmp_path), args, **{**RTX3090, **change}) == ([], {})
+
+
+def test_windows_keeps_three_drafts(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _run(_copy_drafts_build(tmp_path), DFLASH3, **RTX3090) == ([], {})
+
+
+def test_copy_drafts_switch_and_older_builds(tmp_path, linux, monkeypatch):
+    binary = _copy_drafts_build(tmp_path)
+    assert _run(binary, DFLASH3, env = {COPY_DRAFTS: "0"}, **RTX3090) == ([], {COPY_DRAFTS: "0"})
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_DFLASH_DRAFT_N_MAX", "3")
+        assert _run(binary, DFLASH3, **RTX3090) == ([], {})
+    monkeypatch.setenv("UNSLOTH_DFLASH_COPY_DRAFTS", "off")
+    assert _run(binary, DFLASH3, **RTX3090) == ([], {})
+    monkeypatch.delenv("UNSLOTH_DFLASH_COPY_DRAFTS")
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama-common.so.1.2.0": ("LLAMA_DFLASH2_P_CUM_MANY",)})
+    assert _run(old, DFLASH3, **RTX3090) == ([], {})
+
+
+@pytest.mark.parametrize(
+    "asked, user_args, on",
+    [(None, (), True), (3, (), False), (None, ("--spec-draft-n-max", "3"), False)],
+)
+def test_the_launch_allows_the_longest_draft_of_the_rule(
+    tmp_path, linux, monkeypatch, asked, user_args, on
+):
+    b = object.__new__(lc.LlamaCppBackend)
+    b._architecture, b._spec_draft_n_max, b._detected_gpu_free_mib = "qwen4exp", asked, (24126,)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, binary = None: "cuda"
+    )
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: {0: 86, 1: 120})
+    )
+    monkeypatch.setattr(b, "_is_qwen4_model", lambda path = None: path != "flash-next.gguf")
+    cmd = [_copy_drafts_build(tmp_path), "-m", "m.gguf", *DFLASH3]
+
+    def launch(cmd, card):
+        env = b._pin_opt_in_spawn_env(
+            cmd, {}, (card,), cpu_only = False, no_gpu = False, user_args = user_args
+        )
+        out = lc._dflash_copy_drafts_argv(cmd, env or {})
+        return (env or {}).get(COPY_DRAFTS), out
+
+    rule, out = launch(cmd, 0)
+    assert (rule == lc._DFLASH_COPY_DRAFTS) is on
+    assert out == ([*cmd[:-5], "7", *DFLASH3[4:]] if on else cmd)
+    # A restart of the same command keeps the rule: 7 drafts without it lose.
+    assert launch(out, 0) == (rule, out)
+    assert launch(cmd, 1) == (None, cmd)
+    flash_next = [cmd[0], "-m", "flash-next.gguf", *DFLASH3]
+    assert launch(flash_next, 0) == (None, flash_next)
+
+
+def test_a_rule_of_the_user_keeps_the_draft_count(monkeypatch):
+    cmd = ["llama-server", *DFLASH3]
+    env = {COPY_DRAFTS: lc._DFLASH_COPY_DRAFTS}
+    monkeypatch.delenv(COPY_DRAFTS, raising = False)
+    assert "7" in lc._dflash_copy_drafts_argv(cmd, env)
+    monkeypatch.setenv(COPY_DRAFTS, lc._DFLASH_COPY_DRAFTS)
+    assert lc._dflash_copy_drafts_argv(cmd, env) == cmd
