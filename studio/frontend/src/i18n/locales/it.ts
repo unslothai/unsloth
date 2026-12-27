@@ -2939,8 +2939,6 @@ export const it = {
           downloading: "Download in corso: {done} di {total}",
           unfinished: "Il download non è stato completato.",
           retry: "Riprova",
-          loadError: "Impossibile caricare l'impostazione di riordino",
-          saveError: "Impossibile salvare l'impostazione di riordino",
         },
       },
       storage: {

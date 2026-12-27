@@ -3125,8 +3125,6 @@ export const ar = {
           downloading: "جارٍ التنزيل: {done} من {total}",
           unfinished: "لم يكتمل التنزيل.",
           retry: "إعادة المحاولة",
-          loadError: "تعذّر تحميل إعداد إعادة الترتيب",
-          saveError: "تعذّر حفظ إعداد إعادة الترتيب",
         },
       },
       storage: {
