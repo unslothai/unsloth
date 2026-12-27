@@ -8929,10 +8929,10 @@ class _PrefillProgressSignal:
         self._decode: Optional[dict] = None
         self._decode_sent_at = 0.0
         self._decode_started = False
-        # What _PauseWatch reads: every sample, the tokens of this reply, tools running now.
+        # What _PauseWatch reads: every sample, the tokens of this reply, whether a tool runs now.
         self.samples = 0
         self.decoded = 0
-        self.tools = 0
+        self.tool_running = False
         # Counters, not a frame: the event loop sends each new compaction report once.
         self._compactions = 0
         self._compactions_sent = 0
@@ -8944,6 +8944,12 @@ class _PrefillProgressSignal:
         self._decode = None
         self._decode_started = False
         self.decoded = 0
+
+    def tool_event(self, event: dict) -> None:
+        # A card drawn while the call is still being written has no arguments_text, and starts again when it runs.
+        self.tool_running = event["type"] == "tool_start" and "arguments_text" in event
+        if event["type"] == "tool_end":
+            self.round_ended()
 
     def compacting(self) -> None:
         if self._live:
@@ -9089,7 +9095,7 @@ class _PauseWatch:
         if self._backend is None:
             return None
         now = time.monotonic()
-        if self._signal.samples != self._samples or self._signal.tools > 0:
+        if self._signal.samples != self._samples or self._signal.tool_running:
             self._samples = self._signal.samples
             self._ask_at = now + _PAUSE_POLL_S
             return self.end()
@@ -9097,7 +9103,9 @@ class _PauseWatch:
             if not self._asked.done():
                 return None
             slots, self._asked = self._asked.result(), None
-            if self._paused(slots) and not self._shown:
+            if slots is False:
+                self._backend = None
+            elif self._paused(slots) and not self._shown:
                 self._shown = True
                 return 'data: {"type":"admission_status","state":"waiting","reason":"context_full"}\n\n'
         elif now >= self._ask_at and not self._shown:
@@ -26137,7 +26145,8 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
-async def _llama_slots(llama_backend) -> Optional[list]:
+async def _llama_slots(llama_backend) -> Union[list, bool, None]:
+    """False when the server runs with --no-slots, None when this read failed."""
     port = getattr(llama_backend, "_port", None)
     if not getattr(llama_backend, "is_loaded", False) or not port:
         return None
@@ -26150,6 +26159,8 @@ async def _llama_slots(llama_backend) -> Optional[list]:
                 headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
                 timeout = 2.0,
             )
+        if response.status_code == 501:
+            return False
         response.raise_for_status()
         slots = response.json()
         return slots if isinstance(slots, list) else None
@@ -26160,7 +26171,7 @@ async def _llama_slots(llama_backend) -> Optional[list]:
 
 async def _llama_busy_slots(llama_backend) -> Optional[int]:
     slots = await _llama_slots(llama_backend)
-    if slots is None:
+    if not isinstance(slots, list):
         return None
     return sum(1 for s in slots if isinstance(s, dict) and s.get("is_processing"))
 
@@ -40377,9 +40388,7 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] in ("tool_start", "tool_end"):
-                            _gguf_prefill_signal.tools += 1 if event["type"] == "tool_start" else -1
-                            if event["type"] == "tool_end":
-                                _gguf_prefill_signal.round_ended()
+                            _gguf_prefill_signal.tool_event(event)
                             if event["type"] == "tool_start":
                                 # Gated on _ui_events: the stamp is set once, and a caller blind to the card would report the tool run as TTFT.
                                 if _ui_events:

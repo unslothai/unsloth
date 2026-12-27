@@ -32,7 +32,7 @@ def _run(
     slots,
     *,
     heard = 308,
-    tools = 0,
+    tool_running = False,
     parallel = 4,
     live = True,
     later = None,
@@ -50,7 +50,7 @@ def _run(
     signal = route._PrefillProgressSignal(None, live = live)
     if heard:
         signal({"predicted_n": heard})
-    signal.tools = tools
+    signal.tool_running = tool_running
     pause = route._PauseWatch(SimpleNamespace(effective_parallel_slots = parallel), signal)
 
     async def scenario():
@@ -115,7 +115,7 @@ def test_the_notice_goes_when_the_prompt_is_read_again(monkeypatch):
         (None, {}),
         ([{"next_token": None, "is_processing": True}, "x"], {}),
         # A tool runs: its own label must stay.
-        ([*OTHERS, _slot(308, 0)], {"tools": 1}),
+        ([*OTHERS, _slot(308, 0)], {"tool_running": True}),
     ],
 )
 def test_other_silences_keep_their_own_label(monkeypatch, slots, options):
@@ -127,3 +127,63 @@ def test_other_silences_keep_their_own_label(monkeypatch, slots, options):
 def test_no_question_where_nothing_can_pause_or_nobody_reads_it(monkeypatch, options):
     frames, asked, _ = _run(monkeypatch, [*OTHERS, _slot(308, 0)], **options)
     assert frames == [] and asked == 0
+
+
+def test_a_server_without_the_slots_endpoint_is_asked_once(monkeypatch):
+    frames, asked, _ = _run(monkeypatch, False)
+    assert frames == [] and asked == 1
+    # A read that only failed is tried again.
+    frames, asked, _ = _run(monkeypatch, None)
+    assert frames == [] and asked > 1
+
+
+@pytest.mark.parametrize(
+    ("status", "slots", "busy"),
+    [(501, False, None), (500, None, None), (200, [{"is_processing": True}], 1)],
+)
+def test_only_a_switched_off_endpoint_reads_as_off(monkeypatch, status, slots, busy):
+    import httpx
+    from routes import llama_compat
+
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(status, json = slots if status == 200 else {"error": {}})
+    )
+    monkeypatch.setattr(
+        llama_compat, "_upstream_client", lambda: httpx.AsyncClient(transport = transport)
+    )
+    backend = SimpleNamespace(_port = 1, is_loaded = True, _auth_headers = None)
+    assert asyncio.run(route._llama_slots(backend)) == slots
+    assert asyncio.run(route._llama_busy_slots(backend)) == busy
+
+
+def test_a_call_still_being_written_is_not_a_running_tool(monkeypatch):
+    """A long call draws its card early and starts it again to run: two starts, one end."""
+    from test_llama_cpp_tool_loop import (
+        _backend_and_payloads,
+        _done,
+        _record_tool_calls,
+        _run_tool_loop,
+        _sse,
+        _streamed_structured_tool_call,
+    )
+
+    code = "\n".join(f"total = {i}" for i in range(200))
+    backend, _ = _backend_and_payloads(
+        monkeypatch,
+        [
+            _streamed_structured_tool_call("python", {"code": code}, "call_big"),
+            [_sse({"content": "Done."}), _done()],
+        ],
+    )
+    _record_tool_calls(monkeypatch, "OK")
+    signal = route._PrefillProgressSignal(None, live = True)
+    seen = []
+    for event in _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "write code"}],
+        [{"type": "function", "function": {"name": "python"}}],
+    ):
+        if event["type"] in ("tool_start", "tool_end"):
+            signal.tool_event(event)
+            seen.append((event["type"], signal.tool_running))
+    assert seen == [("tool_start", False), ("tool_start", True), ("tool_end", False)]
