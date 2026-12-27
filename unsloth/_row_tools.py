@@ -101,13 +101,16 @@ def _render_tool_result_prompt(
     **template_kwargs,
 ):
     # TRL 0.26.0 `apply_chat_template` for a prompt that ends on a tool result.
+    # Arrow leaves the options null on a row that sets none, and adds the keys of the other rows as nulls.
+    options = _without_nulls(_json(example.get("chat_template_kwargs"))) or {}
+
     def render(messages, **kwargs):
         return tokenizer.apply_chat_template(
             messages,
             tools = tools,
             tokenize = False,
             **kwargs,
-            **example.get("chat_template_kwargs", {}),
+            **options,
             **template_kwargs,
         )
 

@@ -112,6 +112,24 @@ def test_row_tools_and_template_kwargs_reach_a_prompt_ending_on_a_tool_result(tr
     }
 
 
+@pytest.mark.parametrize(
+    "options, shown",
+    [
+        (None, ""),
+        ({"enable_thinking": False, "reasoning_effort": None}, "[enable_thinking=False]"),
+        ('{"enable_thinking": false}', "[enable_thinking=False]"),
+    ],
+)
+def test_template_options_that_other_rows_set_stay_off_this_row(trl_0_23_1, options, shown):
+    row = {
+        "prompt": _chat(*_CALL),
+        "completion": _chat(("assistant", "391")),
+        "label": True,
+        "chat_template_kwargs": options,
+    }
+    assert _render(row) == {"prompt": shown + _PROMPT, "completion": "391", "label": True}
+
+
 def test_other_prompts_still_go_through_trl(trl_0_23_1):
     row = {
         "prompt": _chat(("user", "hi")),
