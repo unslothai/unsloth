@@ -17898,9 +17898,12 @@ _KV_LEND_STEP_START_CELLS = 32768
 
 # Where the GPU shares the RAM and the model does not fit beside its context, the chat memory starts small and grows
 # with the chat. The context stays; what it does not use yet keeps more of the model file in RAM.
-# Unset: on DGX Spark, when the whole context would leave less RAM than below. "1": wherever it applies, "0": never.
+# Unset: on DGX Spark, for the families below, when the whole context would leave less RAM than below. "1": wherever it
+# applies, "0": never.
 _SHARED_RAM_KV_GROWS_ENV = "UNSLOTH_SHARED_RAM_KV_GROWS"
 _SHARED_RAM_KV_GROWS_LEFT_MIB = 4096
+# Families that were started this way on a GPU that shares the RAM.
+_SHARED_RAM_KV_GROWS_ARCHS = frozenset({"gemma4"})
 _KV_LEND_ANY_DEVICE_ENV = "LLAMA_KV_LEND_ANY_DEVICE"
 
 
@@ -61459,7 +61462,9 @@ class LlamaCppBackend:
                         cmd,
                         env,
                         _llama_lib_dir(binary),
-                        short_dgx_spark = not is_vulkan_backend
+                        short_dgx_spark = getattr(self, "_architecture", None)
+                        in _SHARED_RAM_KV_GROWS_ARCHS
+                        and not is_vulkan_backend
                         and all(
                             row[0] in self._integrated_cuda_gpu_ids() for row in _reachable_gpus
                         )

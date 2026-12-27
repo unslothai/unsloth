@@ -100,6 +100,7 @@ def plans(tmp_path_factory):
     profiles["strix_20000"] = now("gfx1151_torch", avail_mib = 20000, apu_pool_mib = (18976, 100575))
     cells = {p: f"cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|{p}" for p in profiles}
     cells["strix_20000"] = "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|strix_20000"
+    cells["untested family"] = "cuda-linux|qwen36_35b_a3b_q4kxl|v110|g4|r128|spark_20000"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     rows = H.plan_variants(
         tmp_path_factory.mktemp("growing_chat"),
@@ -111,7 +112,12 @@ def plans(tmp_path_factory):
 
 @pytest.mark.parametrize(
     "pc, by_itself, on",
-    [("spark_20000", True, True), ("spark_40000", False, False), ("strix_20000", False, True)],
+    [
+        ("spark_20000", True, True),
+        ("spark_40000", False, False),
+        ("strix_20000", False, True),
+        ("untested family", False, True),
+    ],
 )
 def test_context_chats_and_drafter_stay_and_only_a_short_dgx_spark_grows_by_itself(
     plans, pc, by_itself, on
