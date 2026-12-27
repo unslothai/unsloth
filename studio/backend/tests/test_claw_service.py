@@ -24,7 +24,7 @@ from core.claw.engine import TurnFailed, TurnResult
 from core.claw.lane import ChatLane
 from core.claw.models import ModelKeeper
 from core.claw.runner import JobRunner
-from core.inference import external_provider
+from core.inference import external_provider, llama_cpp
 from core.inference import tools as studio_tools
 from core.scheduled_tasks.scheduler import _shown_branch
 from storage import studio_db
@@ -364,6 +364,30 @@ async def test_a_job_deleted_while_it_runs_leaves_no_folder(claw):
     jobs.manage({"action": "delete", "name": "digest"}, "UTC")
     assert await _until(lambda: job["id"] not in service.runner.tasks)
     assert not (workspace.home() / "jobs" / "digest").exists()
+
+
+async def test_nothing_is_kept_of_the_chats_of_a_deleted_job(claw):
+    service, script, _ = claw
+    script.reply = _reports("Fine.")
+    kept, account = llama_cpp._LIVE_TOOL_TURNS, llama_cpp._sticky_key("x")[0]
+    job, other = (_add_job(name, "every 1h") for name in ("digest", "other"))
+    await _run(service, "digest", 1)
+    await _run(service, "other", 1)
+    script.delay = 1.0
+    _run_job(service, "digest")
+    assert await _until(lambda: len(script.calls) == 3)
+    done, others, going = (call["thread_id"] for call in script.calls)
+    for thread in (done, others, going):
+        kept[account, thread] = {}
+    jobs.manage({"action": "delete", "name": "digest"}, "UTC")
+    assert (account, done) not in kept and studio_db.get_chat_thread(done) is None
+    # The run that is still going puts its own back.
+    kept[account, going] = {}
+    assert await _until(lambda: job["id"] not in service.runner.tasks)
+    assert (account, going) not in kept and studio_db.get_chat_thread(going) is None
+    assert (account, others) in kept and studio_db.get_chat_thread(others)
+    store.delete_job(other["id"])
+    assert (account, others) not in kept
 
 
 async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):

@@ -630,8 +630,11 @@ class JobRunner:
         )
         await asyncio.to_thread(workspace.log_job_run, job["slug"], line)
         if await asyncio.to_thread(store.get_job_by_id, job["id"]) is None:
-            # Deleted while it ran: the run wrote the folder again.
+            # Deleted while it ran: the run wrote the folder again, and its own chat is still there.
             await asyncio.to_thread(workspace.remove_job_files, job["slug"])
+            thread_id, _ = self.live.get(job["id"]) or (None, None)
+            if thread_id:
+                await asyncio.to_thread(store.delete_run_threads, [thread_id])
         claw.emit(
             "job_run",
             f"{job['slug']}: {status}, {result}, {delivery}",

@@ -550,9 +550,20 @@ def update_job(job_id: str, **fields: Any) -> Optional[dict]:
     return _job_from_row(row) if row else None
 
 
-def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
+def delete_run_threads(threads: list[str]) -> None:
+    with connect() as conn:
+        _delete_threads(conn, threads)
+
+
+def _delete_threads(conn: sqlite3.Connection, threads: list[str]) -> None:
+    from routes.chat_history import _forget_prompts
     from storage.studio_db import delete_chat_threads_in
 
+    delete_chat_threads_in(conn, threads)
+    _forget_prompts(threads)
+
+
+def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
     rows = conn.execute(
         "SELECT id, thread_id FROM claw_job_runs WHERE status NOT IN ('queued', 'running') AND "
         + where,
@@ -563,7 +574,7 @@ def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
     conn.executemany("DELETE FROM claw_job_runs WHERE id = ?", [(row["id"],) for row in rows])
     threads = [row["thread_id"] for row in rows if row["thread_id"]]
     if threads:
-        delete_chat_threads_in(conn, threads)
+        _delete_threads(conn, threads)
 
 
 def delete_job(job_id: str) -> None:
@@ -710,7 +721,6 @@ def stop_run(
 
 
 def start_run(run_id: str, thread_id: str) -> bool:
-    from storage.studio_db import delete_chat_threads_in
     with connect() as conn:
         before = conn.execute(
             "SELECT thread_id FROM claw_job_runs WHERE id = ?", (run_id,)
@@ -721,7 +731,7 @@ def start_run(run_id: str, thread_id: str) -> bool:
             (now_ms(), thread_id, run_id),
         ).rowcount
         if started and before["thread_id"] not in (None, thread_id):
-            delete_chat_threads_in(conn, [before["thread_id"]])
+            _delete_threads(conn, [before["thread_id"]])
     return bool(started)
 
 
