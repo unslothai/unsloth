@@ -814,13 +814,6 @@ def _refuses_thinking(line: str) -> bool:
     return "bound to a different conversation" in line and '"error"' in line
 
 
-def _refused_line(line: str, response_text: str, sent_block: bool) -> str:
-    error = _json.loads(line.removeprefix("data: "))["error"]
-    if not (sent_block and names_compacted_block(error["code"], response_text)):
-        return line
-    return f"data: {_json.dumps({'error': {**error, 'compaction_refused': True}})}"
-
-
 def _anthropic_supports_fast_mode(model: str) -> bool:
     # require a family boundary so IDs such as claude-opus-4-70 do not match.
     return any(model == p or model.startswith(f"{p}-") for p in _ANTHROPIC_FAST_MODE_PREFIXES)
@@ -3961,15 +3954,12 @@ class ExternalProviderClient:
                                 f"data: "
                                 f"{_json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': None}], '_toolEvent': {'type': 'container_invalidated', 'provider_type': 'anthropic'}})}"
                             )
-                    yield _refused_line(
-                        _error_sse_line(
-                            response.status_code,
-                            error_text,
-                            self.provider_type,
-                            response.headers.get("Retry-After"),
-                        ),
+                    yield _error_sse_line(
+                        response.status_code,
                         error_text,
-                        signed_block,
+                        self.provider_type,
+                        response.headers.get("Retry-After"),
+                        sent_block = signed_block,
                     )
                     return
 
@@ -6660,15 +6650,12 @@ class ExternalProviderClient:
                                     for tool in body["tools"]
                                 ]
                             continue
-                        error_line = _refused_line(
-                            _error_sse_line(
-                                response.status_code,
-                                error_text,
-                                self.provider_type,
-                                response.headers.get("Retry-After"),
-                            ),
+                        error_line = _error_sse_line(
+                            response.status_code,
                             error_text,
-                            sent_block,
+                            self.provider_type,
+                            response.headers.get("Retry-After"),
+                            sent_block = sent_block,
                         )
                         yield error_line if stream else error_line.removeprefix("data: ")
                         return
@@ -9394,11 +9381,13 @@ def _error_sse_line(
     message: str,
     provider_type: str,
     retry_after: str | None = None,
+    *,
+    sent_block: bool = False,
 ) -> str:
     """``retry_after`` goes in the body because this stream is delivered under a 200."""
     import json
 
-    error: dict[str, str] = {
+    error: dict[str, Any] = {
         "message": _readable_provider_error(status_code, message, provider_type),
         "type": "provider_error",
         "code": str(status_code),
@@ -9406,6 +9395,8 @@ def _error_sse_line(
     }
     if retry_after:
         error["retry_after"] = retry_after
+    if sent_block and names_compacted_block(status_code, message):
+        error["compaction_refused"] = True
     error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
 

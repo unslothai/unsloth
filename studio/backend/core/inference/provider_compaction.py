@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Callable, NamedTuple, Optional
+from typing import Any, AsyncIterator, NamedTuple, Optional
+
+from utils.account_context import current_account_id
 
 from core.inference.cloud_compaction import (
     SUMMARY_IDLE_TIMEOUT_S,
     SUMMARY_TIMEOUT_S,
     SummaryEmpty,
     SummaryFailed,
+    SummaryTimedOut,
     collect_summary,
     is_context_overflow_error,
     sse_payload,
@@ -101,10 +104,10 @@ async def compact(
     thread_id: Optional[str],
     tools: Optional[list[dict]],
     hosted_tools: Optional[list[str]],
-    count: Callable[[list[dict]], int],
+    prompt_tokens: int,
 ) -> dict:
     calls_off = isinstance(payload.tool_choice, str) and payload.tool_choice == "none"
-    limit = _reply_limit(writer, payload.reasoning_effort, count(messages), payload.context_window)
+    limit = _reply_limit(writer, payload.reasoning_effort, prompt_tokens, payload.context_window)
     found: dict[str, Any] = {}
     try:
         try:
@@ -138,9 +141,11 @@ async def compact(
         block = found.get("block") or {}
         if not block.get("signature" if writer.provider == "anthropic" else "encrypted_content"):
             raise SummaryEmpty("the provider returned nothing to continue from")
+    except SummaryTimedOut:
+        raise
     except SummaryFailed:
         if _would_repeat(found.get("error")):
-            remember_failure(thread_id, writer.model)
+            remember_failure(thread_id, writer)
         raise
     state = {**writer._asdict(), "block": block}
     if writer.provider != "anthropic":
@@ -150,7 +155,7 @@ async def compact(
 
 
 _FAILURES_MAX = 64
-_failures: "OrderedDict[tuple[str, str], None]" = OrderedDict()
+_failures: OrderedDict[tuple[str, str, Writer], None] = OrderedDict()
 _failures_lock = threading.Lock()
 
 
@@ -164,20 +169,20 @@ def _would_repeat(error: Optional[dict]) -> bool:
     )
 
 
-def remember_failure(thread_id: Optional[str], model: str) -> None:
+def remember_failure(thread_id: Optional[str], writer: Writer) -> None:
     if not thread_id:
         return
     with _failures_lock:
-        _failures[(thread_id, model)] = None
+        _failures[current_account_id(), thread_id, writer] = None
         while len(_failures) > _FAILURES_MAX:
             _failures.popitem(last = False)
 
 
-def forget_failure(thread_id: Optional[str], model: str) -> None:
+def forget_failure(thread_id: Optional[str], writer: Writer) -> None:
     with _failures_lock:
-        _failures.pop((thread_id, model), None)
+        _failures.pop((current_account_id(), thread_id, writer), None)
 
 
-def failed_before(thread_id: Optional[str], model: str) -> bool:
+def failed_before(thread_id: Optional[str], writer: Writer) -> bool:
     with _failures_lock:
-        return (thread_id, model) in _failures
+        return (current_account_id(), thread_id, writer) in _failures

@@ -34321,7 +34321,7 @@ def _plan_external_compaction(
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
     asks_provider = writer is not None and (
-        force == "manual" or not provider_compaction.failed_before(thread_id, writer.model)
+        force == "manual" or not provider_compaction.failed_before(thread_id, writer)
     )
     plan.writer = writer if asks_provider else None
 
@@ -34404,21 +34404,22 @@ async def _compact_by_provider(
     ):
         return False
     kept = {id(message) for message in plan.body[plan.cut :]}
-    older = [message for message in plan.current if id(message) not in kept]
+    older = as_sent([message for message in plan.current if id(message) not in kept])
+    prompt_tokens = plan.count(older)
     try:
         state = await provider_compaction.compact(
             plan.writer,
-            as_sent(older),
+            older,
             payload,
             client = client,
             thread_id = thread_id,
             tools = tools,
             hosted_tools = hosted_tools,
-            count = plan.count,
+            prompt_tokens = prompt_tokens,
         )
         summary = state["block"].get("content") or ""
         if not summary:
-            state["quoted_tokens"] = cloud_compaction.quote_budget(plan.budget, plan.count(older))
+            state["quoted_tokens"] = cloud_compaction.quote_budget(plan.budget, prompt_tokens)
         current = cloud_compaction.apply_summary(
             plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
         )
@@ -34426,7 +34427,7 @@ async def _compact_by_provider(
         room = (1 - cloud_compaction.TAIL_BUDGET_SHARE) * (plan.budget or math.inf)
         if beside > room or plan.count(current) >= plan.count(plan.current):
             if plan.force != "manual":
-                provider_compaction.remember_failure(thread_id, plan.writer.model)
+                provider_compaction.remember_failure(thread_id, plan.writer)
             raise cloud_compaction.SummaryFailed("the provider's result freed too little room")
     except cloud_compaction.SummaryFailed as exc:
         logger.warning(
@@ -34444,7 +34445,7 @@ async def _compact_by_provider(
     )
     plan.summary, plan.covered, plan.current = summary, plan.cut, current
     plan.state, plan.by_provider = state, True
-    provider_compaction.forget_failure(thread_id, plan.writer.model)
+    provider_compaction.forget_failure(thread_id, plan.writer)
     return True
 
 

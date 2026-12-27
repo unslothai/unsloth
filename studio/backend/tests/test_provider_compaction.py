@@ -22,7 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_cloud_summary_compaction import (  # noqa: E402
     _SMALL_TRIGGER,
     _client_stays,
+    _fork,
     _is_provider_summary_call,
+    _saved_chat,
     _saved_thread,
 )
 import test_external_auto_compaction  # noqa: E402
@@ -380,6 +382,30 @@ def test_a_chat_too_full_to_compact_is_tried_again_later(provider):
     assert "compact" in _kinds(calls)
 
 
+def test_a_refusal_on_an_api_key_does_not_disable_a_subscription():
+    thread = _saved_thread("switch-connection")
+    chat = _long_chat()
+    _, calls = _ask("openai", chat, "refused", thread_id = thread)
+    assert _kinds(calls) == ["compact", "summary", "chat"]
+    _, calls = _ask("openai_codex", _more(_more(chat, 9_000)), thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"]
+
+
+def test_a_slow_provider_is_tried_again(monkeypatch):
+    thread = _saved_thread("timeout")
+    chat = _long_chat()
+
+    async def short_wait(stream, **kwargs):
+        return await cloud_compaction.collect_summary(stream, idle_timeout = 0.2)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_compaction, "collect_summary", short_wait)
+        _, calls = _ask("openai", chat, "slow", thread_id = thread)
+    assert _kinds(calls) == ["compact", "summary", "chat"]
+    _, calls = _ask("openai", _more(_more(chat, 9_000)), thread_id = thread)
+    assert _kinds(calls) == ["compact", "chat"]
+
+
 @each
 def test_a_refused_block_does_not_end_compaction_for_the_chat(provider):
     thread = _saved_thread(f"stale-{provider}")
@@ -631,16 +657,20 @@ def test_a_block_costs_what_the_provider_reported():
 
 
 def test_a_fork_keeps_the_block_and_a_text_reader_never_sees_an_opaque_row():
-    thread = _saved_thread("kept")
+    thread = "kept"
     chat = _long_chat()
+    ids = _saved_chat(thread, chat)
     _ask("openai", chat, thread_id = thread)
-    [row] = studio_db.list_chat_thread_summaries(thread)
+    fork = _fork(thread, ids[-1])
+    [row] = studio_db.list_chat_thread_summaries(fork)
     assert row["summary"] == "" and row["provider_state"]["model"] == OPENAI
     body = cloud_compaction.body_messages(chat)
     assert row["covered_digest"] != cloud_compaction.messages_digest(
         body[: row["covered_messages"]]
     )
-    assert cloud_compaction.stored_summary(thread, body) is None
+    assert cloud_compaction.stored_summary(fork, body) is None
+    _, calls = _ask("openai", _more(chat), thread_id = fork)
+    assert _kinds(calls) == ["chat"] and _block(calls[0]) is not None
 
 
 def test_an_older_database_gains_the_column(tmp_path, monkeypatch):
