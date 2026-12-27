@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the chunked MiniMax-H3 reference-video condition on a tiny random H3 VAE."""
-
 from __future__ import annotations
 
 import pytest
@@ -44,7 +42,7 @@ def _pixels(
 
 
 def _stock_encode():
-    # Diffusers' own function, even when a render's recipe install (another test file) left the shim installed
+    # Unwrap any shim that another test file's render left installed.
     current = encoders.encode_vae_condition
     while getattr(current, "_unsloth_chunked_ref_encode", False):
         current = current.__wrapped__
@@ -60,7 +58,7 @@ def _drifted(original):
 
 @pytest.fixture
 def shim(monkeypatch):
-    # These compare the chunked encode with Diffusers' own, so they run its sampled posterior (the explicit switch).
+    # These compare with Diffusers' encode, so they run its sampled posterior.
     monkeypatch.delenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV, raising = False)
     monkeypatch.setenv(ref_encode.H3_REFERENCE_LATENT_ENV, ref_encode.H3_REFERENCE_LATENT_SAMPLE)
     original = _stock_encode()
@@ -127,7 +125,6 @@ def test_single_frames_short_clips_and_the_switch_keep_stock(shim, monkeypatch):
         monkeypatch.setenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV, "0")
         assert torch.equal(installed(vae, p, _MEAN, _STD, 42), original(vae, p, _MEAN, _STD, 42))
         monkeypatch.delenv(ref_encode.H3_CHUNKED_REF_ENCODE_ENV)
-        # float pixels or an instance-level encode wrapper are not what the mirror covers
         assert torch.equal(
             installed(vae, p.float(), _MEAN, _STD, 42), original(vae, p.float(), _MEAN, _STD, 42)
         )
@@ -137,7 +134,7 @@ def test_single_frames_short_clips_and_the_switch_keep_stock(shim, monkeypatch):
 
 
 def _ref_mean_latents(vae, pixels):
-    # the reference encode: chunk(moments.float())[0], then (mean - latents_mean) / latents_std; no draw, no fp16
+    # The reference encode takes the moments' mean and normalises it, with no draw and no fp16.
     x = (
         pixels.to(torch.float32).div(255.0) - torch.tensor(_MEAN).view(1, -1, 1, 1, 1)
     ) / torch.tensor(_STD).view(1, -1, 1, 1, 1)
@@ -165,7 +162,7 @@ def test_conditions_take_the_posterior_mean_by_default(monkeypatch, frames):
         expect = _ref_mean_latents(vae, pixels)
         sampled = original(vae, pixels, _MEAN, _STD, 42)
     assert got.dtype == torch.float32 and torch.equal(got, expect)
-    assert not torch.equal(got, sampled)  # Diffusers' seeded draw is a different latent
+    assert not torch.equal(got, sampled)
     monkeypatch.setenv(ref_encode.H3_REFERENCE_LATENT_ENV, "sample")
     with torch.no_grad():
         assert torch.equal(installed(vae, pixels, _MEAN, _STD, 42), sampled)

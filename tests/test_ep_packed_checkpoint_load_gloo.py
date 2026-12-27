@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""expert_parallel_loading of a pre-quantized packed MoE checkpoint (compressed-tensors NVFP4 / MXFP8 per-expert
-tensors, gloo CPU, 2 ranks, fp32): each rank reads only its own experts' packed tensors, its stacks are bitwise
-the rows of a full load, marked as expert parallel loading's cut, and a LoRA step after apply_expert_parallel
-matches the full load's (loss and every gradient bitwise). UNSLOTH_PACKED_EXPERTS=0 (16-bit stacks) is cut alike."""
 
 import json
 import multiprocessing
@@ -34,7 +30,6 @@ PRESET = {"nvfp4": ("NVFP4A16", "nvfp4-pack-quantized"), "mxfp8": ("MXFP8A16", "
 
 
 def _write_checkpoint(path, fmt):
-    """Per-expert packed tensors under the released key layout (``experts.<e>.<proj>.weight_packed`` ...)."""
     import transformers
     import unsloth_zoo.packed_experts as pe
     from compressed_tensors.quantization import QuantizationConfig, preset_name_to_scheme
@@ -218,7 +213,7 @@ def _case_load(
 
 
 def _peft(model):
-    """PEFT's own (seeded) expert LoRA init: equal only when it sizes the cut stacks for every expert."""
+    """PEFT's seeded expert LoRA init matches only if it sizes the cut stacks for every expert."""
     from peft import LoraConfig, get_peft_model
 
     torch.manual_seed(1)
@@ -233,7 +228,6 @@ def _peft(model):
 
 
 def _case_bad_header(rank, world, tmp):
-    """A malformed expert owned by rank 1 fails the load on every rank, not only on its owner."""
     import torch.distributed as dist
     from safetensors.torch import load_file, save_file
     from torch.distributed.device_mesh import init_device_mesh
@@ -264,7 +258,6 @@ def _check(results, packed = True):
     for rank, r in enumerate(results):
         per = E // 2
         assert r["full_reads"] == list(range(E)), r["full_reads"]
-        # Only this rank's experts were read from the checkpoint.
         assert r["ep_reads"] == list(range(rank * per, (rank + 1) * per)), r["ep_reads"]
         assert r["models"] == 1, r
         assert r["stats"].get("sharded_expert_stacks") == 4 and r["stats"].get("prequantized"), r[

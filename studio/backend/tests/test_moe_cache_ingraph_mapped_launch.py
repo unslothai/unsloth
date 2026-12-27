@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_MOE_CACHE_INGRAPH_MAPPED reaches the llama-server child load_model spawns (and its text-only retry) on a
-build whose libllama reads it, only for mmap-loaded MoE cache plans; without the marker the plan is unchanged."""
-
 from __future__ import annotations
 
 import json
@@ -83,6 +80,9 @@ def _plan(
     marker,
     retry = False,
 ):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     root = tmp_path / name
     root.mkdir()
     out = root / "res.json"
@@ -122,7 +122,7 @@ def test_mapped_moe_cache_launch_gets_it(plans):
 
 
 def test_rocm_mapped_moe_cache_is_left_alone(plans):
-    # Same mmap-loaded MoE cache plan on ROCm: r14.2 has no HIP in-graph cache ops, so the switch stays off.
+    # r14.2 has no HIP in-graph cache ops, so the switch stays off on ROCm.
     r = plans["on"]["g12_rocm"]
     assert r["argv"], r["error"]
     assert _moe_cache(r["argv"]) and "--load-mode" not in r["argv"]

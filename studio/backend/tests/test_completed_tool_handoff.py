@@ -64,10 +64,6 @@ def test_result_fits_after_the_old_window_has_zero_room(monkeypatch, mode):
         )
     )
     assert len(seen) == 1
-    if mode == "threadless":
-        assert seen == [(0, 0)]
-        assert output not in str(payloads[-1])
-        return
     assert min(seen[0]) >= min(800, len(output))
     assert len(payloads) == 2
     messages = payloads[-1]["messages"]
@@ -119,6 +115,18 @@ def test_long_command_does_not_crowd_exit_code_out_of_checkpoint(prefix):
     kept, _ = with_tool_receipts(history, [user], count([user]), 2048, count)
     receipt = kept[-2]["content"]
     assert task.label in receipt and "exit code 3" in receipt and "report complete" in receipt
+
+
+def test_the_end_of_a_failure_is_its_error_and_not_the_note_under_it():
+    from core.inference.completed_tools import with_tool_receipts
+    from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
+
+    failed = "Exit code 1:\n" + "running a test\n" * 60 + "KeyError: 'total'"
+    user = {"role": "user", "content": "Which errors remain?"}
+    first = {"role": "user", "content": "Run the report tests."}
+    history = [first, *_pair("terminal", "run", failed + TOOL_ERROR_NUDGE), user]
+    kept, _ = with_tool_receipts(history, [user], 20, 2048, lambda rows: len(json.dumps(rows)) // 4)
+    assert kept[-2]["content"].endswith("KeyError: 'total'")
 
 
 @pytest.mark.parametrize("tool", ["terminal", "background_task"])
@@ -181,3 +189,41 @@ def test_older_receipts_stay_paired_bounded_and_idempotent(tool):
     assert [m["tool_call_id"] for m in fit(True) if m.get("role") == "tool"] == ["e1", "t1"]
     history[2]["tool_call_id"] = "another"
     assert "R17" not in json.dumps(fit(True))
+
+
+@pytest.mark.parametrize("newer_id", ["c2", "c1"])
+@pytest.mark.parametrize("tool", ["web_search", "search_conversation"])
+def test_a_newer_call_leaves_the_front_of_the_prompt_as_it_was(tool, newer_id):
+    from core.inference import llama_cpp
+
+    history = [
+        {"role": "user", "content": "First question"},
+        *_pair(tool, "c1", "The first result."),
+        {"role": "assistant", "content": "note " * 4000},
+        {"role": "user", "content": "Second question"},
+        {"role": "assistant", "content": "Second answer."},
+        {"role": "user", "content": "Third question"},
+    ]
+
+    def fit():
+        return llama_cpp._fit_context(
+            history,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = lambda messages: len(json.dumps(messages)) // 4,
+            can_reset = False,
+            sticky_dropped = 4,
+            context_policy = "checkpoint",
+            retain_tool_receipts = True,
+        )[0]
+
+    before = fit()
+    assert [m["tool_call_id"] for m in before if m["role"] == "tool"] == ["c1"]
+    history.extend(
+        [
+            *_pair(tool, newer_id, "The second result."),
+            {"role": "assistant", "content": "Third answer."},
+            {"role": "user", "content": "Last question"},
+        ]
+    )
+    assert fit()[: len(before)] == before

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Inkling-2-Mini and its pre-quantized bitsandbytes 4-bit repo: 4-bit loads resolve to
-unsloth/Inkling-2-Mini-unsloth-bnb-4bit, 16-bit loads and full finetuning to the unsloth/Inkling-2-Mini mirror of
-the original checkpoint, and a merged export of a model loaded from the pre-quantized repo reads the original."""
-
 import sys
 from unittest.mock import patch
 
@@ -27,7 +23,7 @@ def _fake_zoo(monkeypatch, has_fix):
 
     import unsloth_zoo
 
-    # A zoo with the fix has patching_utils.BARE_PARAMS4BIT_COMPUTE_DTYPE; an older one lacks the attribute.
+    # Only a zoo with the fix has patching_utils.BARE_PARAMS4BIT_COMPUTE_DTYPE.
     fake = types.ModuleType("unsloth_zoo.patching_utils")
     if has_fix:
         fake.BARE_PARAMS4BIT_COMPUTE_DTYPE = True
@@ -70,16 +66,12 @@ def test_inkling2_mini_4bit_gated_on_zoo_compute_dtype_fix(name, zoo_has_fix, mo
     with patch.object(loader_utils, "_get_new_mapper", remote_mapper):
         mapped = get_model_name(name, load_in_4bit = True)
         if name != PREQUANTIZED:
-            # The gate never falls through to the "update Unsloth" probe of the fetched mapper.
             assert fetched == []
         mapped_16bit = get_model_name(name, load_in_4bit = False)
     if zoo_has_fix or name == PREQUANTIZED:
-        # An explicit pre-quantized name is the user's choice either way.
         assert mapped == PREQUANTIZED
     else:
-        # Older zoo: keep quantize-on-load from the requested checkpoint, exactly as named.
         assert mapped == name
-    # 16-bit loads do not depend on the fix.
     assert mapped_16bit == MIRROR
 
 
@@ -128,9 +120,8 @@ def test_merge_reads_the_original_checkpoint_of_the_prequantized_repo(tmp_path, 
         return configs[repo_id] + "/" + filename
 
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
-    # The pre-quantized repo's packed 4-bit tensors cannot be merged: read the original, at its own revision.
+    # Packed 4-bit tensors cannot be merged: read the original.
     assert inkling2_merge_source(PREQUANTIZED, "abc123") == (MIRROR, None)
-    # The original checkpoint (today's quantize-on-load path) is read as before, revision kept.
     assert inkling2_merge_source(MIRROR, "def456") == (MIRROR, "def456")
     assert asked == [(PREQUANTIZED, "config.json", "abc123"), (MIRROR, "config.json", "def456")]
 
@@ -159,7 +150,6 @@ def test_merge_refuses_a_local_folder_named_like_the_prequantized_repo(tmp_path,
 
 
 def test_merged_export_refuses_to_overwrite_the_prequantized_snapshot(tmp_path, monkeypatch):
-    # Export must not be the loaded snapshot: it would delete packed weights, overwrite config.
     import types
 
     import huggingface_hub
@@ -214,7 +204,6 @@ def _hub_cache(root, repo_id, files):
 
 @pytest.mark.parametrize("cached", [False, True])
 def test_inkling2_mini_4bit_offline_keeps_the_cached_original(cached, tmp_path, monkeypatch):
-    # Offline, the pre-quantized repo is used only if fully cached; else quantize-on-load.
     _fake_zoo(monkeypatch, True)
     _hub_cache(tmp_path, MIRROR, ["config.json", "model.safetensors"])
     if cached:
@@ -244,7 +233,6 @@ def _snapshot_dir(
 
 
 def test_merge_maps_a_hub_cache_snapshot_of_the_prequantized_repo(tmp_path, monkeypatch):
-    # A cached snapshot run records its folder, not the repo id, and merges like the repo id.
     from unsloth.models.inkling2 import inkling2_merge_source
 
     monkeypatch.setattr(loader_utils, "_get_new_mapper", _no_remote_mapper)
@@ -256,14 +244,13 @@ def test_merge_maps_a_hub_cache_snapshot_of_the_prequantized_repo(tmp_path, monk
 def test_merge_still_refuses_snapshots_that_are_not_a_mapped_prequantized_repo(tmp_path):
     from unsloth.models.inkling2 import inkling2_merge_source
 
-    # An unknown pre-quantized repo has no original to merge into.
     unknown = _snapshot_dir(tmp_path, "someone/Inkling-2-Mini-bnb-4bit", BNB)
     with patch.object(loader_utils, "_get_new_mapper", _no_remote_mapper):
         with pytest.raises(NotImplementedError, match = "needs the original weights"):
             inkling2_merge_source(unknown)
     original = _snapshot_dir(tmp_path, MIRROR, MODELOPT)
     assert inkling2_merge_source(original, "r") == (original, "r")
-    # A folder that only looks like a snapshot below its root (a subfolder of one) is a plain local folder.
+    # A subfolder of a snapshot is a plain local folder.
     nested = _snapshot_dir(tmp_path / "x", PREQUANTIZED, BNB)
     inner = tmp_path / "x" / "copy"
     import shutil
@@ -298,7 +285,6 @@ def test_hub_cache_snapshot_repo(path, expected):
 
 
 def _merge_base_model_name():
-    # save.py's resolver for the generic merge (zoo's merge_and_overwrite_lora), loaded without importing save.py.
     import ast
     import pathlib
 
@@ -320,7 +306,6 @@ def _merge_base_model_name():
 
 
 def test_generic_merge_maps_a_cached_prequantized_snapshot_like_its_repo_id(tmp_path):
-    # Generic: cached pre-quantized bnb repos map to their 16-bit original, never packed 4-bit.
     resolve = _merge_base_model_name()
     repo = "unsloth/Llama-3.2-1B-Instruct-bnb-4bit"
     with patch.object(loader_utils, "_get_new_mapper", _no_remote_mapper):
@@ -328,18 +313,15 @@ def test_generic_merge_maps_a_cached_prequantized_snapshot_like_its_repo_id(tmp_
         assert by_id != repo
         snapshot = _snapshot_dir(tmp_path, repo, BNB)
         assert resolve(snapshot, load_in_4bit = False) == by_id
-        # 16-bit snapshot: still the local folder (copied, never downloaded).
         plain = _snapshot_dir(tmp_path, "meta-llama/Llama-3.2-1B-Instruct", None)
         assert resolve(plain, load_in_4bit = False) == get_model_name(plain, load_in_4bit = False)
-        # A plain local copy of the pre-quantized repo is not provably the repo: unchanged.
         local = _config_dir(tmp_path, "my_llama_bnb", BNB)
         assert resolve(local, load_in_4bit = False) == get_model_name(local, load_in_4bit = False)
         assert resolve(snapshot, load_in_4bit = True) == get_model_name(snapshot, load_in_4bit = True)
 
 
 def test_in_place_4bit_merge_keeps_resolving_the_recorded_base(monkeypatch):
-    # merged_4bit folds LoRA into the loaded weights: zoo still resolves the base (always with load_in_4bit = False),
-    # so a cached snapshot must stay local there instead of being sent to the 16-bit original on the Hub.
+    # merged_4bit folds LoRA into loaded weights, so a cached snapshot must stay local.
     import ast
     import pathlib
 
@@ -378,7 +360,7 @@ def test_released_checkpoint_names_transformers_minimum(monkeypatch, model_type)
         loader_utils.check_and_disable_bitsandbytes_loading(
             config, load_in_4bit = True, verbose = False
         )
-    assert config.quantization_config == quant  # raised before the marker was dropped
+    assert config.quantization_config == quant
 
     monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: True)
     monkeypatch.setattr(ink, "register_inkling2_expert_dequantization", lambda: True)

@@ -29,9 +29,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Conv3D kernel configs: the gfx1151 tables of ROCm/aiter PR #6973 and the four-tier lookup of aiter's
-``get_conv_config()`` (variant exact shape, exact shape, ``M_LEQ_<n>`` bucket, ``any``). Other gfx11 archs (explicit
-opt-in only) borrow the gfx1151 tables."""
+"""gfx1151 tables from ROCm/aiter PR #6973; other gfx11 archs (explicit opt-in only) borrow them."""
 
 from __future__ import annotations
 

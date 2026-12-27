@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Installs bubblewrap or MXC; request input never reaches the command line, only a fixed plan."""
+"""Request input never reaches the command line, only a fixed plan."""
 
 from __future__ import annotations
 
@@ -111,13 +111,18 @@ def _invalidate() -> None:
 
 
 def pkexec_script(steps) -> str:
-    return "set -e\n" + "\n".join(shlex.join(list(step)) for step in steps) + "\n"
+    lines = [
+        shlex.join(list(step))
+        + (" || true" if sandbox_setup_plan.refreshes_package_lists(step) else "")
+        for step in steps
+    ]
+    return "set -e\n" + "\n".join(lines) + "\n"
 
 
 def _commands(
     plan: sandbox_setup_plan.SetupPlan, interactive: bool = True
 ) -> tuple[list[list[str]], dict | None]:
-    """(argv list, env). Linux steps run as root: programs pinned to system binaries, never PATH."""
+    """Linux steps run as root: programs pinned to system binaries, never PATH."""
     if plan.action != sandbox_setup_plan.LINUX_INSTALL:
         return [list(step) for step in plan.steps], None
     kind, path = sandbox_setup_plan.linux_elevation(force = True)
@@ -125,7 +130,7 @@ def _commands(
         raise SetupUnavailable(
             "Neither passwordless sudo nor a desktop password prompt is available."
         )
-    # A remote start was allowed because nothing prompts; a desktop prompt would appear where nobody is.
+    # A remote start must not raise a desktop prompt where nobody is.
     if not interactive and kind not in sandbox_setup_plan.PROMPTLESS_ELEVATION:
         raise SetupUnavailable(
             "This setup needs the password prompt on the computer running Unsloth; start it there."
@@ -144,7 +149,7 @@ def _commands(
         raise SetupUnavailable(
             "No trusted /bin/sh was found; run the command in a terminal instead."
         )
-    # trusted_system_binary resolves links; BusyBox (Alpine) picks its applet from argv[0], so name it.
+    # BusyBox (Alpine) picks its applet from argv[0], so name it.
     shell_argv = [shell, "sh"] if os.path.basename(shell) == "busybox" else [shell]
     return [[path, *shell_argv, "-c", pkexec_script(steps)]], env
 
@@ -184,7 +189,10 @@ def _outcome(job: SetupJob, argv: list[str], code: int | None, lines: list[str])
         and "--prepare-host" not in argv
         and code == _RUNTIME_IN_USE
     ):
-        job.note = "A running Python or Terminal call is using the runtime; try again once it ends."
+        job.note = (
+            "A running Python or Terminal call, or a virus scanner, is using the files; "
+            "try again in a minute."
+        )
     return "failed"
 
 
@@ -207,6 +215,12 @@ def _run(
         if "--prepare-host" in argv:
             job.steps = _prepared_steps(lines)
         state = _outcome(job, argv, code, lines)
+        if (
+            state != "succeeded"
+            and not job.note
+            and sandbox_setup_plan.refreshes_package_lists(argv)
+        ):
+            state = "succeeded"
         if state != "succeeded":
             break
     job.output_tail = list(tail)
@@ -220,7 +234,6 @@ def _run(
 
 
 def _joined(running: SetupJob, operation: str) -> SetupJob:
-    """The run already in progress, but only for the same request: another one never stands in."""
     if running.operation != operation:
         raise SetupUnavailable(
             f"Another sandbox setup ({running.operation}) is still running; "

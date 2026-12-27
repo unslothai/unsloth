@@ -69,7 +69,6 @@ test("routed image picks apply and transactionally roll back model defaults", ()
     "const pick = diffusionRoutePick(",
     source.indexOf("const handledRouteModel"),
   );
-  // The route effect ends at its dependency list, which closes with "]);".
   const routeEnd = source.indexOf("]);", routeStart);
   assert.ok(routeStart >= 0 && routeEnd > routeStart);
   const routeBlock = source.slice(routeStart, routeEnd);
@@ -153,9 +152,9 @@ test("an auto-engaged Qwen-Image-2.1 quant keeps the 1024 canvas; a picked quant
 test("every images-page canvas seed passes the quant provenance", () => {
   const source = readSrc("features/images/images-page.tsx");
   const calls = source.split("resolutionFor(").slice(1);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   for (const call of calls) {
-    assert.match(call.slice(0, 400), /transformerQuantSource: status\??\.resolved\?\.transformer_quant\?\.source/);
+    assert.match(call.slice(0, 400), /transformerQuantSource: (?:status|loaded)\??\.resolved\?\.transformer_quant\?\.source/);
   }
 });
 
@@ -220,15 +219,13 @@ test("a community single file picked by path takes its family recipe once loaded
     { value: "sdxl", source: "auto" },
   );
   assert.deepEqual(loadedRecipeFor(pick, resident), { steps: 25, guidance: 7 });
-  // A pick whose name already chose a recipe keeps it (Schnell is not re-seeded as dev).
   assert.equal(
     loadedRecipeFor(defaultsFor("black-forest-labs/FLUX.1-schnell"), "black-forest-labs/FLUX.1-dev"),
     null,
   );
-  // An unrecognised resident leaves the form alone.
   assert.equal(loadedRecipeFor(pick, "/models/unknown"), null);
   assert.equal(loadedRecipeFor(null, resident), null);
-  // The backend's header-read recipe wins: a renamed FLUX.1-dev keeps 20 steps, not its schnell base's 4.
+  // The backend's header-read recipe must win over the base repo's recipe.
   const schnellBase = residentDefaultsKey("/models/my_flux.safetensors", "black-forest-labs/FLUX.1-schnell", null);
   assert.deepEqual(loadedRecipeFor(pick, schnellBase, { steps: 20, guidance: 3.5 }), { steps: 20, guidance: 3.5 });
   assert.equal(loadedRecipeFor(pick, schnellBase, { steps: 9, guidance: 0 }), null);
@@ -245,7 +242,6 @@ test("the Images page applies the loaded family recipe only to an untouched fall
 test("the resident recipe prefers the backend-reported one", () => {
   const schnellBase = residentDefaultsKey("/models/my_flux.safetensors", "black-forest-labs/FLUX.1-schnell", null);
   assert.deepEqual(residentRecipeFor(schnellBase, { steps: 20, guidance: 3.5 }), { steps: 20, guidance: 3.5 });
-  // An older backend (or the native engine) reports nothing: the base-repo key decides, as before.
   assert.deepEqual(residentRecipeFor(schnellBase, null), defaultsFor("black-forest-labs/FLUX.1-schnell"));
   assert.deepEqual(residentRecipeFor(schnellBase, {}), defaultsFor("black-forest-labs/FLUX.1-schnell"));
 });
@@ -291,7 +287,7 @@ test("an opaque FLUX.3 path keys its defaults by the explicit family", () => {
 });
 
 test("an explicit FLUX.3 family decides the recipe over a name that reads as the other variant", () => {
-  // BFL's ComfyUI base file has no "base" in its name; the backend checks it against the family.
+  // BFL's ComfyUI base file has no "base" in its name.
   const comfyBase = "black-forest-labs/flux-3-image-klein-comfy";
   assert.equal(defaultsKeyFor(comfyBase, "flux.3-klein-base"), "flux.3-klein-base");
   assert.deepEqual(defaultsFor(defaultsKeyFor(comfyBase, "flux.3-klein-base")), { steps: 50, guidance: 4 });
@@ -327,10 +323,8 @@ test("a GGUF filename naming Krea 2 Raw outranks its multi-checkpoint repo", () 
   assert.deepEqual(defaultsFor(defaultsKeyFor(repo, "auto", "BASE/Krea-2-Base-Q4_K_M.gguf")), raw);
   assert.deepEqual(defaultsFor(defaultsKeyFor(repo, "auto", "TURBO/Krea-2-Turbo-Q4_K_M.gguf")), turbo);
   assert.deepEqual(defaultsFor(defaultsKeyFor("vantagewithai/Krea-2-Raw-GGUF", "auto", "krea2_raw-Q4_K_M.gguf")), raw);
-  // No filename (or one naming nothing) keeps the repo key.
   assert.deepEqual(defaultsFor(defaultsKeyFor(repo, "auto")), turbo);
   assert.deepEqual(defaultsFor(defaultsKeyFor("krea/Krea-2-Raw", "auto", "model-Q4_K_M.gguf")), raw);
-  // The resident recipe reads the loaded GGUF the same way.
   assert.deepEqual(
     residentRecipeFor(residentDefaultsKey(repo, "krea/Krea-2-Turbo", null, "BASE/Krea-2-Base-Q4_K_M.gguf")),
     raw,
@@ -376,7 +370,6 @@ test("distilled checkpoints get their publishers' recipes, not their family's", 
 });
 
 test("a base file in a Turbo / Flash folder or repo keeps the backend's recipe, not the distilled one", () => {
-  // The base file's own recipe, whatever the table gives it, and never the distilled one.
   for (const [repo, file, distilled] of [
     ["/home/me/.cache/anima-turbo", "anima-base-v1.0.safetensors", { steps: 10, guidance: 1 }],
     ["/home/me/.cache/anima-turbo", "anima-aesthetic-v1.1.safetensors", { steps: 10, guidance: 1 }],
@@ -386,7 +379,6 @@ test("a base file in a Turbo / Flash folder or repo keeps the backend's recipe, 
     assert.deepEqual(got, defaultsFor(file), `${repo} ${file}`);
     assert.notDeepEqual(got, distilled, `${repo} ${file}`);
   }
-  // The file naming the distilled checkpoint, or a component file naming none, still gets it.
   assert.deepEqual(defaultsFor(defaultsKeyFor("/models/anima", "auto", "anima-turbo-v1.1.safetensors")), {
     steps: 10,
     guidance: 1,
@@ -403,7 +395,6 @@ test("a base file in a Turbo / Flash folder or repo keeps the backend's recipe, 
 });
 
 test("a local safetensors pick keys its defaults on the selected file, not its folder", () => {
-  // The page passes the picked file, so a base Anima file in a Turbo folder gets the fallback the loaded recipe replaces.
   const pick = "/models/anima-turbo/anima-base-v1.0.safetensors";
   assert.deepEqual(defaultsFor(defaultsKeyFor(pick, "auto", "anima-base-v1.0.safetensors")), { steps: 9, guidance: 0 });
   assert.deepEqual(defaultsFor(defaultsKeyFor("/models/anima/anima-turbo-v1.1.safetensors", "auto", "anima-turbo-v1.1.safetensors")), {

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AdaLN modulation precompute for FLUX.1 / Qwen-Image (Linears read only the timestep embedding,
-bit-identical); shared-modulation families save 1-4% and are skipped;
-UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE: 0 / 1 / auto (on when offloaded / streamed / split);
-UNSLOTH_DIFFUSION_ADALN_VERIFY=1 checks rows against the real module (eager only)."""
+"""AdaLN modulation precompute for FLUX.1 / Qwen-Image: their modulation reads only the timestep embedding."""
 
 from __future__ import annotations
 
@@ -18,10 +15,12 @@ import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
 TABLE_MB_ENV = "UNSLOTH_DIFFUSION_ADALN_TABLE_MB"
+LORA_ENV = "UNSLOTH_DIFFUSION_ADALN_LORA"
 _DEFAULT_TABLE_MB = 1024
 STATE_ATTR = "_unsloth_adaln"
 
@@ -38,7 +37,6 @@ COUNTS = {
     "cross_device": 0,
 }
 
-# Input kinds: what the stand-in's module receives, from the embedding ``temb``.
 _SILU = "silu"  # Linear(silu(temb))
 _SILU_FIRST = (
     "silu_first"  # Linear(silu(temb.chunk(2, 0)[0])): Qwen zero_cond_t text / norm_out paths
@@ -112,7 +110,6 @@ class AdaLNTable(_torch().nn.Module):
                         f"AdaLN precompute: {self.site_name} input differs from the precomputed row"
                     )
         if cur.device != x.device:
-            # A block placed on another card (layer split, a replica): its row follows its own input.
             if not _thread_compiling():
                 # Under compile a counter read is a value guard: every call would recompile.
                 COUNTS["cross_device"] += 1
@@ -190,7 +187,7 @@ class _QwenImageAdapter(_Adapter):
         return out
 
     def temb(self, model: Any, tte: Any, inputs: dict) -> Any:
-        # QwenImageTransformer2DModel.forward, op for op (hidden_states only carries the dtype into the embedder).
+        # Mirrors QwenImageTransformer2DModel.forward op for op.
         torch = _torch()
         dtype = inputs["_dtype"]
         timestep = inputs["timestep"].to(dtype)
@@ -238,7 +235,7 @@ def _pageable(t: Any) -> Any:
 
 
 def _host_pinner(modules: list) -> Callable[[Any], Any]:
-    """Pins via one packed arena: per-tensor ``pin_memory()`` rounds up to a power of two (6.05 -> 7.19 GiB)."""
+    """One packed arena: per-tensor pin_memory() rounds each allocation up to a power of two."""
     from .host_pinning import host_pinning_allowed
 
     device = next(
@@ -274,7 +271,6 @@ def _tensors(mod: Any) -> list:
 
 
 def _to_host(mod: Any, pin: Callable[[Any], Any]) -> int:
-    """Moves ``mod``'s tensors to (pinned) host memory in place; returns bytes moved."""
     torch = _torch()
     moved = 0
     for m in mod.modules():
@@ -318,7 +314,7 @@ def _nbytes(t: Any) -> int:
 
 
 def _param_to(t: Any, device: Any) -> Any:
-    """``detach()`` drops a ``Params4bit``'s quant_state and its ``.to`` moves that state in place: move a copy."""
+    """detach() drops a Params4bit's quant_state and its .to moves that state in place, so a copy is moved."""
     import copy
 
     state = getattr(t, "quant_state", None)
@@ -354,8 +350,7 @@ def _device_clone(mod: Any, device: Any) -> Any:
 
 
 def _host_copy(mod: Any) -> Any:
-    """Deep host copy of ``mod``. GGUFParameter's deepcopy rebuilds it without its quant_type (KeyError), so those
-    go through the memo (``.to`` keeps the subclass and quant_type); the rest, ``Params4bit`` too, deep-copies."""
+    """GGUFParameter's deepcopy loses its quant_type (KeyError), so those tensors go through the memo."""
     import copy
 
     memo = {
@@ -391,12 +386,12 @@ class _State:
         self.model_ref = weakref.ref(model)
         self.adapter = adapter
         self.sites = sites  # [(name, parent, attr, kind)]
-        self.stand_ins = tables  # AdaLNTable per site
+        self.stand_ins = tables
         self.pipe_ref = None
         if pipe is not None:
             try:
                 self.pipe_ref = weakref.ref(pipe)
-            except TypeError:  # not weak-referenceable: hold only its scheduler lookup
+            except TypeError:
                 self.pipe_ref = lambda pipe = pipe: pipe
         self.lock = threading.RLock()
         self.rows: OrderedDict = OrderedDict()  # key -> (layout id, flat tensor)
@@ -405,9 +400,7 @@ class _State:
         self.armed_layout = None
         self.active = True
         self.host_bytes = 0
-        self.tte_host = (
-            None  # host copy of the embedder used for prediction when the live one is offloaded
-        )
+        self.tte_host = None
         self.reason = ""
         self._sig = None
         self.armed_ids = None  # _input_ids of the call whose rows are armed
@@ -432,8 +425,7 @@ class _State:
         return (str(inputs["_dtype"]),) + _key_of([inputs.get(n) for n in self.adapter.key_names])
 
     def predicted(self, inputs: dict) -> list:
-        """The inputs of every scheduler timestep this request will visit, when the call's timestep is provably
-        ``t.expand(B).to(dtype) / 1000`` of one of them (FLUX / Qwen-Image pipelines); else []."""
+        """Scheduler-step inputs; [] unless the call's timestep is provably one of them, t.expand(B).to(dtype) / 1000"""
         pipe = self.pipe_ref() if self.pipe_ref is not None else None
         sched = getattr(pipe, "scheduler", None) if pipe is not None else None
         timesteps = getattr(sched, "timesteps", None)
@@ -545,7 +537,6 @@ class _State:
         return max(1, total)
 
     def make_room(self, model: Any, pending: "OrderedDict[tuple, dict]", protect: tuple) -> None:
-        """Applies the table budget before allocating: excess predictions are dropped, older rows evicted."""
         budget = _table_budget_bytes()
         est = self.row_bytes_estimate(model, next(iter(pending.values())))
         fit = max(len(protect), budget // est)
@@ -639,7 +630,7 @@ def replica_memo(module: Any, device: Any, memo: dict) -> None:
 
 
 def _input_ids(st: "_State", inputs: dict) -> Optional[tuple]:
-    """Identity (object, storage, version) of the embedding inputs; None for inference tensors (always re-arm)."""
+    """None for inference tensors, so the caller always re-arms."""
     out = [str(inputs.get("_dtype"))]
     for name in st.adapter.key_names:
         t = inputs.get(name)
@@ -668,7 +659,7 @@ def _arm_call(model: Any, args: tuple, kwargs: dict) -> None:
             st.armed_ids is not None
             and _input_ids(st, st.inputs(model, args, kwargs)) == st.armed_ids
         ):
-            return  # the rows armed last are this call's own: no key read, no copy
+            return
     except _Unsupported:
         pass
     _pre_hook(model, args, kwargs)
@@ -677,20 +668,6 @@ def _arm_call(model: Any, args: tuple, kwargs: dict) -> None:
 def arm_call(model: Any, args: tuple, kwargs: dict) -> None:
     """Arms rows for a call that bypasses ``model.__call__`` (the CFG router's merged batch)."""
     _torch().compiler.disable(_arm_call)(model, args, kwargs)
-
-
-def offload_reason(model: Any) -> Optional[str]:
-    """Why ``model`` streams (offload machinery holds per-module bookkeeping a restored module would miss), or None."""
-    for name, sub in model.named_modules():
-        if getattr(sub, "_hf_hook", None) is not None:
-            return f"{name or '<root>'} carries an accelerate hook"
-        registry = sub.__dict__.get("_diffusers_hook")
-        hooks = getattr(registry, "hooks", None) or {}
-        if any("offload" in str(k).lower() or "prefetch" in str(k).lower() for k in hooks):
-            return f"{name or '<root>'} is group offloaded"
-        if "_unsloth_group_prefetcher" in sub.__dict__:
-            return f"{name or '<root>'} streams through the group prefetcher"
-    return None
 
 
 def _serve(model: Any, st: "_State", args: tuple, kwargs: dict) -> None:
@@ -719,6 +696,7 @@ def decline_reason(
     offloaded: bool,
     requested: Optional[str] = None,
     split: bool = False,
+    loras: bool = True,
 ) -> Optional[str]:
     m = requested or mode()
     if m == MODE_OFF:
@@ -732,9 +710,34 @@ def decline_reason(
         return f"{type(model).__name__} has no per-block modulation adapter"
     if m == MODE_AUTO and not offloaded:
         return "auto: the denoiser is resident (set UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE=1 to force)"
-    if getattr(model, "peft_config", None):
+    if loras and getattr(model, "peft_config", None):
         return "LoRA adapters are attached"
     return None
+
+
+def _fixed_loras(model: Any, pipe: Any) -> bool:
+    """A quantized load keeps its adapter layers until reload: only their weights change, and those stay live."""
+    if pipe is None or not getattr(pipe, "_unsloth_loras_baked", False):
+        return False
+    from .diffusion_lora_quant_merge import merged
+    from .diffusion_transformer_quant import transformer_is_quantised
+
+    if merged(pipe) or not transformer_is_quantised(model):
+        return False
+    # an adapter on the time embedder changes every row
+    return not any(
+        "base_layer" in m._modules for m in getattr(model, "time_text_embed", model).modules()
+    )
+
+
+def _below_adapters(site: tuple) -> tuple:
+    name, parent, attr, kind = site
+    mod = parent._modules.get(attr)
+    while mod is not None and mod._modules.get("base_layer") is not None:
+        if any((getattr(mod, "use_dora", None) or {}).values()):
+            break  # DoRA reads the base weight
+        name, parent, attr, mod = f"{name}.base_layer", mod, "base_layer", mod.base_layer
+    return name, parent, attr, kind
 
 
 def _pipe_loras(pipe: Any) -> bool:
@@ -769,9 +772,16 @@ def install(
     logger: Any = None,
     requested: Optional[str] = None,
     split: bool = False,
+    resident: bool = False,
 ) -> bool:
-    reason = decline_reason(model, offloaded = offloaded, requested = requested, split = split)
-    if reason is None and pipe is not None and _pipe_loras(pipe):
+    """resident: the denoiser stays on the card, so LoRA modulation layers would move over (6 GiB) per prompt."""
+    fixed = (
+        not resident and os.environ.get(LORA_ENV, "").strip() != "0" and _fixed_loras(model, pipe)
+    )
+    reason = decline_reason(
+        model, offloaded = offloaded, requested = requested, split = split, loras = not fixed
+    )
+    if reason is None and pipe is not None and not fixed and _pipe_loras(pipe):
         reason = "LoRA adapters are baked into this load"
     if reason is None and pipe is not None and _small_host(pipe):
         reason = "the small-host route keeps the denoiser memory-mapped or int8 off pinned memory"
@@ -790,11 +800,15 @@ def install(
             )
         return False
 
+    if fixed:
+        sites = [_below_adapters(site) for site in sites]
+
     # NVFP4 per-step protected layers and hook-bound layers stay live (a row would ignore the step's mode).
     def _stays_live(mod: Any) -> bool:
         return (
             _hook_bound(mod)
             or _bnb_int8(mod)
+            or mod._modules.get("base_layer") is not None
             or any(getattr(m, "protect", None) is not None for m in mod.modules())
         )
 
@@ -820,12 +834,18 @@ def install(
             for _n, parent, attr, _k in sites
         ]
     )
-    for name, parent, attr, kind in sites:
-        orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
-        moved += _to_host(orig, pin)
-        stand = AdaLNTable(orig, name, kind)
-        parent._modules[attr] = stand
-        stands.append(stand)
+    try:
+        for name, parent, attr, kind in sites:
+            raise_if_load_stopped()
+            orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
+            moved += _to_host(orig, pin)
+            stand = AdaLNTable(orig, name, kind)
+            parent._modules[attr] = stand
+            stands.append(stand)
+    except BaseException:
+        for (_name, parent, attr, _kind), stand in zip(sites, stands):
+            parent._modules[attr] = stand._unsloth_orig
+        raise
     st = _State(model, adapter, sites, stands, pipe)
     st.host_bytes = moved
     try:
@@ -858,7 +878,6 @@ def install(
 
 
 def _owner_device(model: Any, site_name: str) -> Any:
-    """Device of the nearest enclosing module that still holds weights."""
     parts = site_name.split(".")[:-1]
     while True:
         prefix = ".".join(parts)
@@ -884,8 +903,7 @@ def _group_host_copy(go: Any, t: Any, low_cpu_mem_usage: bool) -> Any:
 
 
 def _rebuild_streamed(model: Any, restored: list) -> set:
-    """Registers restored modules with the offload group streaming their block (cpu_param_dict, prefetcher
-    re-size). Returns the ids of the modules a group now owns."""
+    """Returns the ids of the restored modules an offload group now owns."""
     from .diffusion_memory import TOP_GROUP_HOST_ATTR, _offload_groups
 
     groups = _offload_groups(model)
@@ -972,7 +990,6 @@ def uninstall(
     logger: Any = None,
     reason: str = "",
 ) -> bool:
-    """Puts the real modulation modules back (into their offload group, else on ``device`` / beside the block)."""
     st = getattr(model, "__dict__", {}).get(STATE_ATTR)
     if st is None:
         return False
@@ -1025,7 +1042,7 @@ def _keep(_held: Any) -> None:
 
 
 def _drop_graphs_then_free(model: Any, pipe: Any, held: tuple, torch: Any) -> None:
-    """Reset graphs over ``model`` before freeing ``held``; found via the model, as a bound workflow pipe lacks the handles."""
+    """Graphs are found via the model, as a bound workflow pipe lacks the handles."""
     from .diffusion_cuda_graph import (
         _holds_graphs,
         recording_here,

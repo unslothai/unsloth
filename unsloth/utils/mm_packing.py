@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed multimodal rows: docs collated alone, concatenated; position_ids confine images to own doc.
-mRoPE families (Qwen2-VL / 2.5-VL / 3-VL / 3.5 / 4) get [4, 1, T] position_ids: a per-document text plane (the
-packed mask and varlen boundaries) over the three mRoPE planes each document's get_rope_index gives alone."""
+"""mRoPE families get [4, 1, T] position_ids: a per-document text plane over the three mRoPE planes."""
 
 from __future__ import annotations
 
@@ -21,7 +19,6 @@ __all__ = [
 ]
 
 # Vision towers attend per image (cu_seqlens from the grid), so only the text model needs document bounds.
-# Qwen4 (qwen4_exp / qwen4_moe): GDN and the PLE n-gram conv take the row's boundaries from the varlen patch.
 MROPE_PACKED_MULTIMODAL_MODEL_TYPES = frozenset(
     {
         "qwen2_vl",
@@ -43,7 +40,7 @@ def _mrope_packing_enabled() -> bool:
     return os.environ.get(_MROPE_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-SUPPORTED_PACKED_MULTIMODAL_MODEL_TYPES = frozenset({"gemma4"}) | (
+SUPPORTED_PACKED_MULTIMODAL_MODEL_TYPES = frozenset({"gemma4", "gemma4_unified"}) | (
     MROPE_PACKED_MULTIMODAL_MODEL_TYPES if _mrope_packing_enabled() else frozenset()
 )
 
@@ -176,8 +173,7 @@ class _DocumentRopeIndex:
         ]
 
     def __getstate__(self):
-        # Spawned DataLoader workers pickle the collator: send the class and config, not the bound model
-        # (its weights, or local hooks that cannot pickle). get_rope_index reads only self.config.
+        # Spawned DataLoader workers pickle the collator: send the class and config, not the bound model.
         state = dict(self.__dict__)
         owner = getattr(self.get_rope_index, "__self__", None)
         if isinstance(owner, torch.nn.Module):
@@ -188,7 +184,7 @@ class _DocumentRopeIndex:
         self.__dict__.update(state)
         if isinstance(self.get_rope_index, tuple):
             cls, config = self.get_rope_index
-            # Weightless instance: the class's get_rope_index and helpers, over the same config.
+            # Weightless instance: get_rope_index reads only self.config.
             view = cls.__new__(cls)
             torch.nn.Module.__init__(view)
             view.config = config
@@ -253,8 +249,7 @@ def _model_types(config) -> set:
 
 
 def _transformers_isolates_packed_documents() -> bool:
-    """Packed rows carry no mask: transformers derives the per-document one from the reset position_ids, which
-    masking_utils does only on torch >= 2.6 (and not at all before masking_utils). Without it documents mix."""
+    """transformers derives the per-document mask from reset position_ids only on torch >= 2.6."""
     try:
         from transformers import masking_utils
     except Exception:
@@ -265,8 +260,7 @@ def _transformers_isolates_packed_documents() -> bool:
     return bool(getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", True))
 
 
-# The text row's boundaries: get_image_features forwards the model's **kwargs into the vision tower, which
-# attends per image from its own grid cu_seqlens and must not read the text row's.
+# get_image_features forwards **kwargs to the vision tower, which must not read the text row's boundaries.
 _TEXT_ROW_KWARGS = (
     "packed_seq_lengths",
     "cu_seq_lens_q",
@@ -320,7 +314,7 @@ def prepare_packed_multimodal_model(model) -> Optional[_DocumentRopeIndex]:
         _strip_text_row_kwargs_from_vision(model)
         from .packing import _iter_stateful_mixers, patch_hybrid_linear_attention_varlen
 
-        # Qwen3.5 / Qwen4 linear-attention (and Qwen4 PLE) layers carry state across the row unless they run varlen.
+        # Linear-attention and Qwen4 PLE layers carry state across the row unless they run varlen.
         if isinstance(model, torch.nn.Module) and _iter_stateful_mixers(model):
             if not patch_hybrid_linear_attention_varlen(model):
                 raise ValueError(

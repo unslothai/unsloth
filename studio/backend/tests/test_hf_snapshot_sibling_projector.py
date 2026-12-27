@@ -1,16 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probes and path loads find a projector in a sibling vendor folder, as the repo-id load does."""
-
 from __future__ import annotations
 
 import hashlib
 import struct
 import sys
 from pathlib import Path
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -49,8 +45,10 @@ def _cached(snap: Path, name: str, fields: dict) -> Path:
     link.parent.mkdir(parents = True, exist_ok = True)
     try:
         link.symlink_to(blob)
-    except OSError:
-        pytest.skip("symlinks unavailable")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        link.write_bytes(blob.read_bytes())
     return link
 
 
@@ -68,6 +66,7 @@ def test_probe_sees_the_projector_the_loader_reuses(tmp_path):
 
     reused = _companion_snapshot_sibling(str(weight), _mmproj_picker("org/repo", str(weight)))
     assert reused == str(projector)
+    assert model_config._hf_cached_local_mmproj(str(weight)) == str(projector.resolve())
     assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is True
     assert (
         is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL", gguf_companion_roots = (str(snap),))
@@ -82,15 +81,18 @@ def test_probe_sees_the_projector_the_loader_reuses(tmp_path):
     assert refused.gguf_mmproj_file is None
 
 
-def test_another_models_projector_in_a_sibling_folder_is_refused(tmp_path):
+def test_only_the_current_snapshot_is_searched(tmp_path):
     snap = _snapshot(tmp_path)
-    _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
+    weight = _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
+    _gguf(snap.parent / "other-revision" / "vendor" / "mmproj-F16.gguf", _PROJECTOR)
     _gguf(
         snap / "other" / "mmproj-gemma-4-E2B-it-BF16.gguf",
         {**_PROJECTOR, "general.name": "gemma-4"},
     )
 
     assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is False
+    own = _gguf(snap / "vendor" / "mmproj-F16.gguf", _PROJECTOR)
+    assert model_config.local_gguf_projector(str(weight), str(snap)) == str(own.resolve())
 
 
 def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
@@ -151,7 +153,7 @@ def test_another_sizes_projector_is_refused(tmp_path):
 def test_native_grant_never_opens_a_sibling_folder(tmp_path, monkeypatch):
     snap = _snapshot(tmp_path)
     weight = _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
-    _gguf(snap / "vendor" / "._mmproj-Qwen4-35B-A3B-BF16.gguf", _PROJECTOR)
+    projector = _gguf(snap / "vendor" / "mmproj-Qwen4-35B-A3B-BF16.gguf", _PROJECTOR)
     inspected = []
     original = model_config.is_appledouble_metadata
     monkeypatch.setattr(
@@ -163,10 +165,14 @@ def test_native_grant_never_opens_a_sibling_folder(tmp_path, monkeypatch):
     config = ModelConfig.from_identifier(str(weight), mmproj_accept = lambda _path, _weight: True)
     assert config.gguf_mmproj_file is None
     assert "vendor" not in inspected
+    assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file == str(projector.resolve())
 
 
-def test_text_only_snapshot_stays_text_only(tmp_path):
+def test_nearby_projector_wins_before_snapshot_search(tmp_path):
     snap = _snapshot(tmp_path)
-    _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
-
+    weight = _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
     assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is False
+    _gguf(snap / "vendor" / "mmproj-Qwen4-35B-A3B-F16.gguf", _PROJECTOR)
+    assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is True
+    near = _gguf(weight.parent / "mmproj-F16.gguf", _PROJECTOR)
+    assert model_config.local_gguf_projector(str(weight), str(snap)) == str(near.resolve())

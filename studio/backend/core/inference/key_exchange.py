@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RSA-OAEP wraps a per-request AES-256-GCM key (RSA alone caps at 190 bytes); keypair lives only in
-memory, new per start; GET /api/providers/public-key"""
+"""RSA-OAEP wraps a per-request AES-256-GCM key; the keypair lives only in memory, new per start."""
 
 import base64
 import hashlib
@@ -25,7 +24,6 @@ _public_key_fingerprint: str | None = None
 
 
 def _compute_fingerprint(pem: str) -> str:
-    """SHA256 of the PEM bytes, truncated for log compactness."""
     return hashlib.sha256(pem.encode("utf-8")).hexdigest()[:16]
 
 
@@ -37,7 +35,7 @@ def _generate_private_key() -> rsa.RSAPrivateKey:
 
 
 def start_key_pair():
-    """Generate the key on a thread (keygen releases the GIL); the returned step joins, re-raises, installs."""
+    """The returned step must be called: it joins the thread, re-raises and installs the key."""
     result = {}
 
     def _generate():
@@ -59,7 +57,6 @@ def start_key_pair():
 
 
 def init_key_pair(private_key: rsa.RSAPrivateKey | None = None) -> None:
-    """Install an RSA-2048 key pair, generated here unless given. Called once at server startup."""
     global _private_key, _public_key_pem, _public_key_fingerprint
     if private_key is None:
         private_key = _generate_private_key()
@@ -87,7 +84,6 @@ def init_key_pair(private_key: rsa.RSAPrivateKey | None = None) -> None:
 
 
 def get_public_key_fingerprint() -> str | None:
-    """Short SHA256 of the current public key PEM; None before init."""
     return _public_key_fingerprint
 
 
@@ -108,7 +104,7 @@ def _unwrap_oaep(ciphertext: bytes, *, what: str) -> bytes:
             ),
         )
     except Exception as exc:
-        # RSA-2048 ciphertext is exactly 256 bytes; log state to separate key mismatch from padding
+        # Log key state to tell a key mismatch from a padding error.
         logger.warning(
             "decrypt_api_key: RSA decrypt failed (%s, ciphertext_len=%d, expected=256, "
             "fingerprint=%s, exc=%s): %s",
@@ -137,7 +133,7 @@ def _b64decode_part(value: str, *, what: str, validate: bool) -> bytes:
 
 
 def decrypt_api_key(encrypted_b64: str) -> str:
-    """Accepts the ``v1.``-prefixed envelope or a bare legacy RSA-OAEP ciphertext; base64 has no ``.``, so the two cannot be confused."""
+    """Accepts the v1. envelope or a bare legacy RSA-OAEP ciphertext; base64 never contains a dot."""
     if _private_key is None:
         raise RuntimeError("Key pair not initialized. Call init_key_pair() first.")
 

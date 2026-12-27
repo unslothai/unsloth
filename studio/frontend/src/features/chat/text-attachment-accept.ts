@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Extensions read inline as text. Extensions other adapters claim stay off, since the first
- * match wins; .ts/.mts are TypeScript here, not MPEG-TS.
- */
+/** Leave out extensions other adapters claim (first match wins); .ts/.mts are TypeScript here. */
 export const TEXT_ATTACHMENT_EXTENSIONS = [
   ".txt",
   ".text",
@@ -322,7 +319,7 @@ export const TEXT_ATTACHMENT_BASENAMES = [
   "authors",
   "contributors",
   "changelog",
-  // Dotfiles: no extension either. .env stays out, since it usually holds secrets.
+  // .env stays out, since it usually holds secrets.
   ".gitignore",
   ".gitattributes",
   ".gitmodules",
@@ -350,7 +347,7 @@ export const TEXT_ATTACHMENT_BASENAMES = [
   ".htaccess",
 ] as const;
 const PATH_SEPARATOR_RE = /[\\/]/;
-// "LICENSE(1)", "README copy 2"; mirrored in native_path_policy.rs.
+// Mirrored in native_path_policy.rs.
 const DUPLICATE_SUFFIX_RE = /(?:\s*\(\d+\)|\s+(?:-\s+)?copy(?:\s+\d+)?)+$/i;
 
 export function isTextAttachmentName(path: string): boolean {
@@ -364,7 +361,7 @@ export function isTextAttachmentName(path: string): boolean {
   return dot > 0 && TEXT_ATTACHMENT_EXTENSIONS.includes(name.slice(dot));
 }
 
-/** HTML accept cannot express extensionless names, so omit the hint; adapters still validate. */
+/** HTML accept cannot express extensionless names, so omit the hint. */
 export function pickerAcceptForTextBasenames(accept: string): string {
   if (accept === "*") {
     return accept;
@@ -400,7 +397,7 @@ export async function isBinaryVobSubSubtitle(file: File): Promise<boolean> {
 const TRACKER_MOD_MAGICS = new Set([
   "M.K.",
   "M!K!",
-  // ProTracker's other 4-channel marker at offset 1080; the Soundtracker fallback misses it.
+  // ProTracker's 4-channel marker at offset 1080.
   "!PM!",
   "PATT",
   "NSMS",
@@ -515,7 +512,7 @@ function soundtrackerPatternEnd(
     patternCount = usedPatternCount;
     expectedSize = usedExpectedSize;
   }
-  // Soundtracker files may truncate sample data, but the pattern area must be complete.
+  // Soundtracker files may truncate sample data, but not the pattern area.
   const patternEnd =
     SOUNDTRACKER_HEADER_BYTES + patternCount * SOUNDTRACKER_PATTERN_BYTES;
   return fileSize >= Math.floor((expectedSize * 93) / 100) &&
@@ -555,7 +552,7 @@ function hasSoundtrackerPatternData(
   return true;
 }
 
-/** gfortran writes a compiled `.mod` module as gzip; text `go.mod` never is. */
+/** gfortran writes compiled `.mod` modules as gzip. */
 export async function isCompiledFortranModule(file: File): Promise<boolean> {
   if (!file.name.toLowerCase().endsWith(".mod")) {
     return false;
@@ -604,7 +601,6 @@ const GETTEXT_HEADER_ENTRY_RE =
 const GETTEXT_CHARSET_RE =
   /Content-Type:[^"\r\n]*?charset[ \t]*=[ \t]*([A-Za-z0-9._-]+)/i;
 
-/** Gettext header charset; if the 64 KiB prefix holds no entry, read the whole file. */
 function declaredGettextCharset(
   bytes: Uint8Array,
   fileName: string,
@@ -621,7 +617,7 @@ function declaredGettextCharset(
   if (fromPrefix || !cut) {
     return fromPrefix;
   }
-  // A cutoff can split the entry itself, so retry on missing charset, not missing entry.
+  // A cutoff can split the entry, so retry on missing charset, not missing entry.
   return gettextHeaderCharset(decoder.decode(bytes));
 }
 
@@ -635,7 +631,6 @@ const GETTEXT_ESCAPES: Record<string, string> = {
   v: "\v",
 };
 
-/** Joins adjacent PO literals and resolves escapes; a charset can be split across pieces. */
 function gettextStringValue(raw: string): string {
   let out = "";
   let inside = false;
@@ -660,7 +655,6 @@ function gettextStringValue(raw: string): string {
 
 const GETTEXT_ENTRY_ENDED_RE = /\r?\n[ \t]*[^ \t"\r\n]/;
 
-/** @param truncated Whether `text` is a prefix; a cut entry asks the caller to read it all. */
 function gettextHeaderCharset(text: string, truncated = false): string | null {
   const match = text.match(GETTEXT_HEADER_ENTRY_RE);
   if (!match) {
@@ -674,7 +668,6 @@ function gettextHeaderCharset(text: string, truncated = false): string | null {
   return charset && charset.toUpperCase() !== "CHARSET" ? charset : null;
 }
 
-// Header blocks only; every Content-Type counts (multipart parts, mbox messages).
 const EMAIL_CONTENT_TYPE_RE =
   /(?:^|\r?\n)Content-Type:((?:[^\r\n]*)(?:\r?\n[ \t][^\r\n]*)*)/gi;
 const CHARSET_LABEL_RE = /^[A-Za-z0-9._-]+/;
@@ -698,7 +691,6 @@ function headerParameters(value: string): string[] {
   return parameters.slice(1);
 }
 
-/** Anchored parameter lookup, so quoted values like filename="charset=..." do not match. */
 function headerParameter(value: string, name: string): string | undefined {
   for (const parameter of headerParameters(value)) {
     const equals = parameter.indexOf("=");
@@ -735,21 +727,16 @@ const VCARD_CHARSET_RE = /;[ \t]*CHARSET[ \t]*=[ \t]*"?([A-Za-z0-9._-]+)"?/gi;
 const MULTIPART_TYPE_RE = /^[ \t]*multipart\//i;
 const HEADER_FOLD_RE = /\r?\n[ \t]+/g;
 
-/**
- * Header regions of a message or archive in one linear pass (rescanning was quadratic).
- * Only declared delimiters reopen headers.
- * @param mbox Whether the file is an archive; only then does a `From ` line separate messages.
- */
+/** Linear pass (rescanning was quadratic); only declared delimiters reopen headers. */
 function emailHeaderBlocks(text: string, mbox: boolean): string[] {
   const blocks: string[] = [];
   const boundaries = new Set<string>();
   const closeBlock = (block: string) => {
-    // Unfold first: multipart/mixed often wraps before its boundary parameter.
+    // Unfold first: the boundary parameter is often wrapped.
     const unfolded = block.replace(HEADER_FOLD_RE, " ");
     blocks.push(unfolded);
     for (const header of unfolded.matchAll(EMAIL_CONTENT_TYPE_RE)) {
       const value = header[1] ?? "";
-      // Only a multipart header's boundary counts, not a quoted filename elsewhere.
       if (!MULTIPART_TYPE_RE.test(value)) continue;
       const boundary = headerParameter(value, "boundary");
       if (boundary) boundaries.add(boundary);
@@ -774,10 +761,9 @@ function emailHeaderBlocks(text: string, mbox: boolean): string[] {
     } else if (!isBlank) {
       let resumes = mbox && text.startsWith("From ", position);
       if (resumes) {
-        // Boundaries belong to their message; carrying them over lets body lines reopen headers.
+        // Boundaries belong to their message, or body lines could reopen headers.
         boundaries.clear();
       } else if (boundaries.size > 0 && text.startsWith("--", position)) {
-        // A closing delimiter keeps its trailing "--" in the token, so it does not reopen headers.
         const token = text
           .slice(position + 2, contentEnd)
           .replace(/[ \t]+$/, "");
@@ -800,7 +786,6 @@ function emailHeaderBlocks(text: string, mbox: boolean): string[] {
   return blocks;
 }
 
-/** vCard parameter sections: each ends at the first colon outside a quoted value. */
 function vCardParameterSections(text: string): string[] {
   const sections: string[] = [];
   let section = "";
@@ -845,13 +830,11 @@ function vCardParameterSections(text: string): string[] {
   return sections;
 }
 
-// The whitespace after `xml` separates a declaration from PIs like xml-stylesheet.
 const XML_PROLOG_ENCODING_RE =
   /^<\?xml[ \t\r\n][^>]*?[ \t\r\n]encoding[ \t]*=[ \t]*["\']([A-Za-z0-9._-]+)["\']/i;
-// XML's S production only; `\s` would also accept form feed and no-break space.
+// XML whitespace only; `\s` would also accept form feed and no-break space.
 const XML_WHITESPACE_BYTES = new Set([0x20, 0x09, 0x0d, 0x0a]);
 
-/** Reads to the declaration's own ">" since whitespace inside it is unbounded. */
 function declaredXmlEncoding(bytes: Uint8Array): string | null {
   const decoder = new TextDecoder("windows-1252");
   if (decoder.decode(bytes.subarray(0, 5)).toLowerCase() !== "<?xml") {
@@ -868,7 +851,6 @@ function declaredXmlEncoding(bytes: Uint8Array): string | null {
   return declaration.match(XML_PROLOG_ENCODING_RE)?.[1] ?? null;
 }
 
-/** Canonical name via TextDecoder, so cp1252/latin1/windows-1252 count as one charset. */
 function canonicalCharset(charset: string): string {
   const label = GETTEXT_CHARSET_ALIASES[charset.toUpperCase()] ?? charset;
   try {
@@ -893,7 +875,7 @@ function charsetCollector(): { found: string[]; add: (c?: string) => void } {
   };
 }
 
-// Scan the whole file, not a prefix: a later declaration is the one a cutoff would miss.
+// Scan the whole file: a prefix would miss later declarations.
 
 function declaredVCardCharsets(bytes: Uint8Array, fileName: string): string[] {
   if (!/\.vcf$/i.test(fileName)) {
@@ -954,7 +936,6 @@ function decodeWithCharset(
   const label = GETTEXT_CHARSET_ALIASES[charset.toUpperCase()] ?? charset;
   let decoder: TextDecoder;
   try {
-    // Strict: bytes breaking a declared charset are corrupt (only multibyte charsets can fail).
     decoder = new TextDecoder(label, { fatal: true });
   } catch (error) {
     if (error instanceof RangeError) {
@@ -980,11 +961,6 @@ function strictDecoder(charset: string): TextDecoder | null {
 
 const ASCII_DECODER_LABEL = "windows-1252";
 
-/**
- * Decodes a vCard per property, since CHARSET is per property in 2.1 cards.
- * Returns no text when unsure so the caller falls back; `failure` marks a bad declaration.
- * @param truncated Whether `bytes` is a prefix. Only its last line can end mid-character.
- */
 function decodeVCardPerProperty(
   bytes: Uint8Array,
   truncated: boolean,
@@ -1014,7 +990,6 @@ function decodeVCardPerProperty(
         ? lineBreak - 1
         : lineBreak;
     const folded = bytes[position] === 0x20 || bytes[position] === 0x09;
-    // Only a prefix's final line can end mid-character, so only it decodes leniently.
     const cut = truncated && lineBreak === bytes.length;
     try {
       if (folded) {
@@ -1088,25 +1063,19 @@ function vCardValueDelimiter(
   return -1;
 }
 
-/**
- * @param truncated Whether `bytes` is a prefix, so a trailing partial character is a cut.
- * @param whole The complete file; declarations can sit anywhere in it.
- */
 export function decodeTextAttachmentBytes(
   bytes: Uint8Array,
   fileName = "",
   truncated = false,
   whole: Uint8Array = bytes,
 ): string {
-  // A BOM is a declaration too, so it decodes strictly.
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
     return decodeWithCharset(bytes.subarray(2), "utf-16le", fileName, truncated);
   }
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
     return decodeWithCharset(bytes.subarray(2), "utf-16be", fileName, truncated);
   }
-  // Exporter-written declarations (XML, gettext, vCard) win over UTF-8; mail Content-Type is a
-  // fallback below because clients mislabel 8-bit mail.
+  // XML, gettext and vCard declarations beat UTF-8; mail Content-Type is a later fallback (often mislabelled).
   const xmlEncoding = declaredXmlEncoding(whole);
   if (xmlEncoding) {
     return decodeWithCharset(bytes, xmlEncoding, fileName, truncated);
@@ -1117,12 +1086,10 @@ export function decodeTextAttachmentBytes(
   }
   const vCardCharsets = declaredVCardCharsets(whole, fileName);
   if (vCardCharsets.length > 0) {
-    // CHARSET is per property, so one declaration never speaks for the whole file.
     const perProperty = decodeVCardPerProperty(bytes, truncated, fileName);
     if ("text" in perProperty) {
       return perProperty.text;
     }
-    // A declaration the per-property read could not honour must be reported, not read past.
     if (perProperty.failure && vCardCharsets.length > 1) {
       throw perProperty.failure;
     }
@@ -1131,7 +1098,6 @@ export function decodeTextAttachmentBytes(
     return decodeWithCharset(bytes, vCardCharsets[0]!, fileName, truncated);
   }
   try {
-    // Only a truncated read uses stream:true; a dangling lead byte in a whole file is an error.
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes, {
       stream: truncated,
     });
@@ -1143,7 +1109,6 @@ export function decodeTextAttachmentBytes(
       return decodeWithCharset(bytes, declared[0]!, fileName, truncated);
     }
     if (declared.length > 1) {
-      // Parts in different encodings cannot be decoded as one unit, and this is not a MIME parser.
       throw new UndecodableTextError(
         fileName,
         `It declares more than one charset (${declared.join(", ")}), and is read as one unit.`,
@@ -1169,7 +1134,6 @@ const OLE_COMPOUND_FILE_MAGIC = [
   0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1,
 ];
 
-/** Word `.dot` and PowerPoint `.pot` are OLE files, unlike Graphviz `.dot` and gettext `.pot`. */
 export async function isBinaryOfficeTemplate(file: File): Promise<boolean> {
   if (!/\.(?:dot|pot)$/i.test(file.name)) {
     return false;
@@ -1181,21 +1145,17 @@ export async function isBinaryOfficeTemplate(file: File): Promise<boolean> {
   );
 }
 
-/** decodes editor text, including the BOM from Windows Registry Editor. */
 export async function readTextAttachment(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   return decodeTextAttachmentBytes(bytes, file.name);
 }
 
-// the cache entry is collected with its File, so removed attachments retain no data.
 const decodedOnce = new WeakMap<File, { text: string; bytes?: Uint8Array }>();
 
-/** returns adapter-decoded text without starting another read. */
 export function cachedTextAttachment(file: File): string | undefined {
   return decodedOnce.get(file)?.text;
 }
 
-/** caches text decoded during attachment validation so sending does not reread the file. */
 export async function readTextAttachmentOnce(
   file: File,
   // A paste is already a string: decoding its bytes would honour a pasted XML charset.
@@ -1239,7 +1199,6 @@ function isUtf8Of(bytes: Uint8Array, text: string): boolean {
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** The text a UTF-8 encode and decode of `text` yields, without the bytes. */
 function utf8RoundTrip(text: string): string {
   const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   return body.replace(LONE_SURROGATE, "\uFFFD");
@@ -1251,6 +1210,6 @@ export const TEXT_ATTACHMENT_ACCEPT = [
   "text/vtt,application/x-subrip,text/x-log,text/calendar,text/vcard,message/rfc822",
   "application/json,application/xml,application/yaml,application/toml,image/svg+xml",
   TEXT_ATTACHMENT_EXTENSIONS.join(","),
-  // assistant-ui matches "README" as ".readme" and ".gitignore" as ".gitignore".
+  // assistant-ui matches "README" as ".readme".
   TEXT_ATTACHMENT_BASENAMES.map((name) => `.${name.replace(/^\./, "")}`).join(","),
 ].join(",");

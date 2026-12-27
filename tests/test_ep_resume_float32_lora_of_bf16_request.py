@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU expert parallel resume of a lora_dtype = bfloat16 run whose adapters trained (and were saved) in float32:
-the rank loader upcasts the freshly built bf16 adapters before copying, as the CPU Trainer resume does for a 1-GPU
-checkpoint, instead of rounding the saved float32 updates to bf16."""
 
 import os
 import sys
@@ -50,12 +47,10 @@ def test_float32_lora_of_bf16_request_loads_exactly():
     epn._load_rank_weights(model, "unused", {"weights": weights})
     after = dict(model.named_parameters())
     for n, value in weights.items():
-        assert (
-            after[n] is before[n]
-        )  # same Parameter objects (expert metadata, optimizer references)
+        assert after[n] is before[n]
         assert after[n].dtype == torch.float32
         assert torch.equal(after[n].detach(), value)
-    assert after["layer.base"].dtype == torch.bfloat16  # frozen base weights keep their dtype
+    assert after["layer.base"].dtype == torch.bfloat16
 
 
 def test_bf16_checkpoint_and_unmarked_model_keep_the_plain_copy():
@@ -84,8 +79,7 @@ def _peft_model(adapter_name):
 @pytest.mark.parametrize("adapter_name", ["default", "custom"])
 @pytest.mark.parametrize("safe", [True, False])
 def test_resharded_float32_checkpoint_loads_exactly(tmp_path, adapter_name, safe):
-    # Another layout: the rank loader is bypassed and the saved 1-GPU adapter (any adapter name, safetensors or
-    # adapter_model.bin) is resharded into the bf16 adapters.
+    # Another layout bypasses the rank loader: the 1-GPU adapter is resharded.
     pr = load_models_module("portable_resume")
     writer = _peft_model(adapter_name)
     with torch.no_grad():
@@ -116,7 +110,7 @@ def test_frozen_float32_adapter_alone_does_not_upcast_the_trainable_ones():
     model.layer.lora_A["frozen"] = torch.nn.Parameter(torch.zeros(4, 8), requires_grad = False)
     model._unsloth_cpu_lora_dtype = torch.bfloat16
     weights = {n: v.to(torch.bfloat16) for n, v in _saved(model).items()}
-    weights["layer.lora_A.frozen"] = torch.ones(4, 8)  # float32, but no trainable adapter holds it
+    weights["layer.lora_A.frozen"] = torch.ones(4, 8)
     epn._float32_lora_for(model, weights)
     assert model.layer.lora_A["default"].dtype == torch.bfloat16
     assert model.layer.experts.lora_B["default"].dtype == torch.bfloat16
