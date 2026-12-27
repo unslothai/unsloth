@@ -4091,18 +4091,25 @@ def _float8_tensor_linear_forward(self, input):
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
-    from ._mamba_lora import decode_raw_read_leaves, runs_as_plain_linear
+    from ._mamba_lora import (
+        _is_torchao,
+        decode_raw_read_leaves,
+        forward_slot,
+        runs_as_plain_linear,
+    )
 
     decode_raw_read_leaves(model)
     for module in model.modules():
+        if not runs_as_plain_linear(module):
+            continue
         weight = getattr(module, "weight", None)
-        if runs_as_plain_linear(module) and isinstance(
-            getattr(weight, "data", weight), Float8Tensor
+        own_forward = type(module).forward is not torch.nn.Linear.forward
+        # Falcon's own forward transposes the weight, which no torchao tensor supports.
+        if isinstance(getattr(weight, "data", weight), Float8Tensor) or (
+            own_forward and _is_torchao(weight)
         ):
-            # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
-            slots = module.__dict__
-            slot = "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
-            setattr(module, slot, types.MethodType(_float8_tensor_linear_forward, module))
+            forward = types.MethodType(_float8_tensor_linear_forward, module)
+            setattr(module, forward_slot(module), forward)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):

@@ -115,6 +115,25 @@ def runs_as_plain_linear(module):
     )
 
 
+def forward_slot(module):
+    """Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it."""
+    slots = module.__dict__
+    return "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
+
+
+def _forward_in_16_bit(module, forward, *args, **kwargs):
+    packed = module.weight
+    if not _is_torchao(packed):
+        return forward(*args, **kwargs)
+    dense = getattr(packed, "data", packed).dequantize()
+    # Not setattr: the hook's weight can be a bare tensor, which `module.weight = ` refuses.
+    module._parameters["weight"] = torch.nn.Parameter(dense, requires_grad = packed.requires_grad)
+    try:
+        return forward(*args, **kwargs)
+    finally:
+        module._parameters["weight"] = packed
+
+
 def decode_raw_read_leaves(model):
     """Layers whose forward torchao FP8 tensors cannot compute or train go back to 16 bit."""
     decoded = 0
@@ -132,6 +151,12 @@ def decode_raw_read_leaves(model):
         for module in modules:
             weight = getattr(module, "weight", None)
             if weight is None or not _is_torchao(weight):
+                continue
+            if module is mixer and weight.device.type == "meta":
+                # Offloaded: the hook brings the FP8 weight back for every forward.
+                slot = forward_slot(module)
+                run = functools.partial(_forward_in_16_bit, module, getattr(module, slot))
+                setattr(module, slot, run)
                 continue
             dense = getattr(weight, "data", weight).dequantize()
             module.weight = torch.nn.Parameter(dense, requires_grad = weight.requires_grad)
