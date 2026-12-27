@@ -3,7 +3,6 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/utils/conv_config_utils.py and aiter/ops/triton/configs/gfx1151/triton/conv/conv3d_*/DEFAULT.json (PR #6973); gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: the gfx1151 conv3d JSON tables inlined (NDHWC table and the Winograd per-size entries unused, dropped); the same four-tier walk as get_conv_config().
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT

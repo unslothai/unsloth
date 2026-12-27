@@ -423,7 +423,6 @@ def _picture_conv(torch: Any, m: Any) -> bool:
 
 
 def _args_3d(module: Any) -> tuple:
-    """(weight shape, stride, padding, dilation), a Conv2d counting as one frame deep."""
     shape = tuple(module.weight.shape)
     args = tuple(module.stride), tuple(module.padding), tuple(module.dilation)
     if len(shape) == 5:
@@ -462,7 +461,7 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
             try:
                 if _route_name(mod, x.shape, *_args_3d(module)).name != "WINOGRAD_HW":
                     return original(input, weight, bias)
-            except Exception:  # noqa: BLE001 - a shape the dispatcher rejects
+            except Exception:  # noqa: BLE001
                 return original(input, weight, bias)
         gated = _gated()
         if gated and not _selfcheck_ready(mod, input):
@@ -826,7 +825,7 @@ def _tiny_inputs(x_shape, w_shape, stride, padding, dilation):
     if tuple(ks) in (
         (3, 3, 3),
         (1, 3, 3),
-    ):  # large enough for Winograd (WINOGRAD_MIN_TILES), both classes of D * H * W
+    ):  # large enough for Winograd (WINOGRAD_MIN_TILES)
         for a in range(2):
             for b in range(4):
                 yield (1, C, base[0] + a, base[1] + 91 + b, base[2] + 91)
@@ -1427,7 +1426,7 @@ def install(vae: Any, logger: Any = None) -> int:
     mod = _kernels()
     mod.ALLOW_WINOGRAD = winograd_enabled()
     mod.KEEP_WINOGRAD_FILTERS = type(vae).__name__ not in ONE_PASS_VAES
-    pictures = _default_on_vae(type(vae).__name__)  # not in a VAE that only the env switched on
+    pictures = _default_on_vae(type(vae).__name__)
     n = 0
     for m in vae.modules():
         if (

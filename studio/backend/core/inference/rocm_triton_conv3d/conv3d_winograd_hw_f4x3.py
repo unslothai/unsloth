@@ -3,8 +3,6 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/_triton_kernels/conv/conv3d_winograd_hw_f4x3.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: import paths; the spatial sizes are runtime arguments and row0 starts a strip of tile rows; one
-# batch item and no depth padding per launch, so a row of M reads its three rows of V at a fixed distance, without masks.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -154,7 +152,6 @@ def _winograd_hw_f4x3_batched_gemm_kernel(
     BLOCK_K: tl.constexpr,
     GROUP_SIZE_M: tl.constexpr,
 ):
-    # V: [36, T_v, C_pad]; U: [TAPS, 36, K_pad, C_pad]; M: [36, T_out, K_out]
     K_pad: tl.constexpr = (K_out + BLOCK_N - 1) // BLOCK_N * BLOCK_N
     stride_v_c: tl.constexpr = 1
     stride_v_tile: tl.constexpr = C_pad

@@ -4,7 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# H/W Winograd only when ALLOW_WINOGRAD and from WINOGRAD_MIN_TILES up, its input never packed; every entry runs check_launch first.
+# every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -69,8 +69,7 @@ from ._utils import (
 
 
 ALLOW_WINOGRAD = False
-# Below this the direct kernel stays: ten 1024 x 1024 layers of the Wan 2.2 5B decoder do 3% of its multiplications,
-# and their transformed filters would hold 2.1 GiB (four times the plain weight pack).
+# Below this the direct kernel stays: Wan 2.2 5B's 1024-channel layers do 3% of the multiplications; their filters take 2.1 GiB.
 WINOGRAD_MIN_TILES = 512
 # False for a decoder that runs each layer once per clip: LTX-2's transformed filters are 4 GiB.
 KEEP_WINOGRAD_FILTERS = True
@@ -112,7 +111,7 @@ def _select_3x3x3_ncdhw_method(
     if not _is_winograd_hw_3d_eligible(T, 3, 3, stride, dilation, C):
         return "general" if C < block_c else "cblocked"
 
-    if padding[0]:  # the video decoders pad in time themselves
+    if padding[0]:
         return "general" if C < block_c else "cblocked"
 
     OD, P, Q = _out_dhw(D, H, W, T, 3, 3, stride, padding, dilation)
@@ -368,7 +367,6 @@ def conv3d_winograd_hw_f4x3(
     block_k = BLOCK_K,
     padding_mode = "zeros",
 ):
-    """A Conv2d weight is passed as it is, so its transformed copy is found again."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = "ncdhw")
@@ -505,7 +503,6 @@ def conv3d_ncdhw(
 
 
 def conv2d_planes(x, w_oihw, bias, padding):
-    """A Conv2d by Winograd; ``x`` is NCDHW with one frame per batch entry."""
     with torch.cuda.device(x.device):
         return conv3d_winograd_hw_f4x3(x, w_oihw, bias, padding = padding)
 
