@@ -663,3 +663,26 @@ def test_qwen4_iq3_on_a_16_gb_radeon_keeps_room_in_a_full_context(tmp_path):
         before = {k: v for k, v in off["env_added"].items() if k != "UNSLOTH_MOE_PROMPT_FREE_FLOOR"}
         assert not set(room) & set(before), ram
         assert new["env_added"] == {**before, **room}, ram
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_only(tmp_path):
+    switches = tuple(f"LLAMA_MOE_PROMPT_{x}" for x in ("CHAIN", "IDS_ONCE", "CHAIN_LAYER"))
+    build = {"lib_names": ("GGML_HIP_FREE_WAIT_MS", *switches)}
+    r9700 = {"card": "AMD Radeon AI PRO R9700", **build}
+    cards = {
+        "new": r9700,
+        "off": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_CHAIN": "0"}},
+        "nofloor": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "rx9060": {"card": "AMD Radeon RX 9060 XT", **build},
+    }
+    cell = "rocm-linux|qwen4_35b_a3b_{}|v16|g4|r{}|{}".format
+    ids = [cell("q4kxl", 64, card) for card in cards]
+    ids += [cell("q4kxl", 32, "new"), cell("iq3xxs", 64, "new")]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
+    rows = {id_: plans[id_][0] for id_ in ids}
+    got = {id_: [row["env_added"].get(x) for x in switches] for id_, row in rows.items()}
+    assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
+    new, off = rows[ids[0]], rows[ids[1]]
+    assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)

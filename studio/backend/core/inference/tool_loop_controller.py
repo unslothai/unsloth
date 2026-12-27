@@ -1764,6 +1764,11 @@ class ToolLoopController:
         return tuple(self._history)
 
     @property
+    def finished_tools(self) -> frozenset[str]:
+        """Offered no more in this run."""
+        return frozenset(self._completed_one_shot_tools)
+
+    @property
     def force_final_answer(self) -> bool:
         return self._force_final_answer
 
