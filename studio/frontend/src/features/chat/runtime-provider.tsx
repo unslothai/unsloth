@@ -4902,6 +4902,8 @@ export function ChatRuntimeProvider({
   const signalReady = useAppShellReadySignal();
   // Ref so memo never rebuilds the runtime; side chats never publish as active.
   const passive = backgrounded || detached || !syncActiveThreadId;
+  const active = useChatActive();
+  const ownsContext = ownsActiveChat && (splitPane ? active : syncActiveThreadId);
   const backgroundedRef = useRef(passive);
   backgroundedRef.current = passive;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
@@ -4968,11 +4970,15 @@ export function ChatRuntimeProvider({
             <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
             {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
             {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
+          </>
+        )}
+        {ownsContext && (
+          <>
             <ActiveBranchRegistrar enabled={ownsActiveChat} />
             <ThreadContextUsageRecount enabled={ownsActiveChat} />
           </>
         )}
-        {onCompactionCountChange ? (
+        {ownsContext && onCompactionCountChange ? (
           <CompactionCountRegistrar onCountChange={onCompactionCountChange} />
         ) : null}
         <ThreadBackendAutosave

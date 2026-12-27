@@ -141,7 +141,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       baseBackgrounded: false,
       splitFocused: false,
       splitThreadId: undefined,
-      contextMeterHost: null,
+      contextMeter: null,
       markProjectRuntimeReady: () => {},
       handleCompactionCountChange: () => {},
       NativeAttachmentTargetContext: { Provider: "target" },

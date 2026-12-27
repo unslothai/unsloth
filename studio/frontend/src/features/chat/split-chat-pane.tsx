@@ -6,7 +6,7 @@ import { useAui } from "@assistant-ui/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactElement, useEffect } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 
 import { Thread } from "@/components/assistant-ui/thread";
 import { Spinner } from "@/components/ui/spinner";
@@ -66,6 +66,7 @@ type PaneProps = {
   focused: boolean;
   status: SplitPaneStatus;
   children: ReactElement;
+  onCompactionCountChange: (threadId: string, count: number) => void;
 };
 
 export function SplitChatPane(props: PaneProps): ReactElement {
@@ -78,6 +79,7 @@ export function SplitChatPane(props: PaneProps): ReactElement {
       syncActiveThreadId={false}
       listThreads={false}
       splitPane={true}
+      onCompactionCountChange={props.onCompactionCountChange}
     >
       {props.children}
       <SplitContent {...props} />
@@ -96,7 +98,12 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
   });
   const t = useT();
   const { title, threadId } = split;
+  const [pendingClose, setPendingClose] = useState(false);
   useEffect(() => {
+    if (pendingClose && status === "idle") changeSplit(useChatRuntimeStore.getState(), null);
+  }, [pendingClose, status]);
+  useEffect(() => {
+    const close = () => setPendingClose(!changeSplit(useChatRuntimeStore.getState(), null));
     let revision = 0;
     const stop = subscribeChatHistoryUpdated(async ({ thread, coalesce, savedMessageThreadId }) => {
       if (thread ? thread.id !== threadId : coalesce || savedMessageThreadId) return;
@@ -107,8 +114,11 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
         thread = result.thread;
       }
       if (!thread || thread.archived) {
-        changeSplit(useChatRuntimeStore.getState(), null);
-      } else if (
+        close();
+        return;
+      }
+      setPendingClose(false);
+      if (
         thread.title !== title ||
         (thread.projectId ?? null) !== split.projectId
       ) {
@@ -122,8 +132,7 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
       }
     });
     const unwatch = onChatThreadsDeleted((ids) => {
-      if (ids.includes(threadId))
-        changeSplit(useChatRuntimeStore.getState(), null);
+      if (ids.includes(threadId)) close();
     });
     return () => {
       revision++;

@@ -1133,6 +1133,10 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
     (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
 }
 
+let parkedPaneDraft: Pick<ChatRuntimeStore,
+  "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds"
+> | undefined;
+
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
@@ -3728,7 +3732,7 @@ type ChatRuntimeStore = {
   ) => void;
   setActiveThreadId: (
     threadId: string | null,
-    options?: { draftMaterialized?: boolean; fromDraft?: boolean; preserveDraftMemory?: boolean },
+    options?: { draftMaterialized?: boolean; fromDraft?: boolean; paneFocus?: boolean },
   ) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
@@ -6569,7 +6573,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       scheduleLegacyQwenDefaultsRetry(null);
     }
   },
-  setActiveThreadId: (activeThreadId, options) =>
+  setActiveThreadId: (activeThreadId, options) => {
+    const current = get();
+    const restore = options?.paneFocus && activeThreadId === null && parkedPaneDraft?.draftEpoch === current.draftEpoch
+      ? parkedPaneDraft
+      : undefined;
+    parkedPaneDraft = options?.paneFocus && current.activeThreadId === null
+      ? {
+          draftEpoch: current.draftEpoch,
+          codexFastMode: current.codexFastMode,
+          chatAutoCompactPercent: current.chatAutoCompactPercent,
+          mcpChatServerIds: current.mcpChatServerIds,
+        }
+      : undefined;
+    if (restore) current.applyThreadScopedSettings(null, null);
     set((state) => {
       const carryAutoCompact =
         options?.fromDraft &&
@@ -6593,15 +6610,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? clearDraftChatSettings(state)
           : {}),
+        ...(restore && { ...restore, chatAutoCompactThreadId: null }),
         chatFullAccessPendingRunId: null,
-        ...(!options?.preserveDraftMemory && (activeThreadId || state.activeThreadId)
+        ...(!options?.paneFocus && (activeThreadId || state.activeThreadId)
           ? { draftMemoryOff: state.draftMemoryOff.filter(Boolean) }
           : {}),
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
           own && own.modelId && own.modelId !== state.params.checkpoint ? null : own,
       };
-    }),
+    });
+  },
   applyThreadScopedSettings: (threadId, settings, options) => {
     const savedFullAccess = (settings as { fullAccess?: unknown } | null | undefined)?.fullAccess;
     if (threadId !== null) {

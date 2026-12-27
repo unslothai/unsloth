@@ -86,7 +86,7 @@ function bridges(view: View): number {
     baseBackgrounded: false,
     splitFocused: false,
     splitThreadId: undefined,
-    contextMeterHost: null,
+    contextMeter: null,
     markProjectRuntimeReady: () => {},
     handleCompactionCountChange: () => {},
     NativeAttachmentTargetContext: { Provider: "target" },

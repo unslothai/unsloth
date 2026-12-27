@@ -3362,6 +3362,7 @@ export function ChatPage({
   const modelLoading = useChatRuntimeStore((state) => state.modelLoading);
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
   const activeThreadId = useMainThreadId();
+  const contextThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const [compactionSnapshot, setCompactionSnapshot] = useState<{
     threadId: string;
     count: number;
@@ -3377,7 +3378,7 @@ export function ChatPage({
     [],
   );
   const compactionCount =
-    compactionSnapshot?.threadId === activeThreadId
+    compactionSnapshot?.threadId === contextThreadId
       ? compactionSnapshot.count
       : 0;
   const latestResearchRunId = useResearchRunStore((state) =>
@@ -5725,6 +5726,74 @@ export function ChatPage({
     if (sameChat && splitStatus === "idle") changeSplit(useChatRuntimeStore.getState(), null);
   }, [sameChat, splitFocused, splitStatus, search.thread, activeThreadId]);
 
+  const contextMeter = contextMeterHost && active && !baseBackgrounded && createPortal(
+    <LiveContextUsageBar
+      liveThreadKey={contextThreadId ?? "__default"}
+      key={JSON.stringify([contextThreadId, inferenceCheckpoint])}
+      renderPanel={(renderUsage) => (
+        <Suspense fallback={renderUsage()}>
+          <ContextPanel
+            cloud={isExternalModel}
+            renderUsage={renderUsage}
+            memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
+            memoryConnection={isExternalModel ? memoryConnection : null}
+            compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
+            autoCompact={
+              isExternalModel
+                ? cloudCompactionThreshold !== null
+                  ? {
+                      window: cloudTriggerWindow,
+                      connectionPercent: connectionAutoCompactPercent,
+                      used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
+                    }
+                  : null
+                : localCompactAt !== null
+                  ? {
+                      window: loadedContextLength ?? null,
+                      used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
+                    }
+                  : null
+            }
+          />
+        </Suspense>
+      )}
+      compactUnknownAsIcon={view.mode === "single"}
+      used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
+      total={isExternalModel ? cloudContextWindow : loadedContextLength}
+      cloud={isExternalModel}
+      compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
+      cached={usageRows.cached}
+      cacheWrites={usageRows.cacheWrites}
+      promptTokens={usageRows.promptTokens}
+      completionTokens={usageRows.completionTokens}
+      compactionCount={compactionCount}
+      isMlx={isServedByMlx(
+        Boolean(loadedIsGguf),
+        platformDeviceType,
+        platformChatOnlyReason,
+        platformMlxInference,
+      )}
+      contextEnforced={loadedContextEnforced}
+      contextUnboundedWhenBatched={loadedContextUnboundedWhenBatched}
+      parallelSlots={loadedParallelSlots}
+      contextBudget={loadedContextBudget}
+      estimated={contextUsage?.estimated}
+      onOpen={refreshContextBreakdown}
+      onClose={cancelContextBreakdownRefresh}
+      breakdown={
+        contextBreakdown &&
+        breakdownInScope(contextBreakdownKey, breakdownScope) &&
+        contextBreakdown.used ===
+          (contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null) &&
+        contextBreakdown.window === (isExternalModel ? cloudContextWindow : loadedContextLength)
+          ? contextBreakdown
+          : null
+      }
+      className="h-[calc(30px*var(--ui-space-scale,1))]"
+    />,
+    contextMeterHost,
+  );
+
   return (
     <ChatActiveContext.Provider value={active}>
     <ChatComposerFocusableContext.Provider
@@ -5996,76 +6065,7 @@ export function ChatPage({
                   <NativeAttachmentTargetContext.Provider
                     value={baseAttachmentTarget}
                   >
-                      {contextMeterHost && active && !baseBackgrounded && createPortal(
-                        <LiveContextUsageBar
-                          // Keyed like the adapter's run (resolvedThreadId || "__default").
-                          liveThreadKey={activeThreadId ?? "__default"}
-                          key={JSON.stringify([activeThreadId, inferenceCheckpoint])}
-                          renderPanel={(renderUsage) => (
-                            <Suspense fallback={renderUsage()}>
-                              <ContextPanel
-                                cloud={isExternalModel}
-                                renderUsage={renderUsage}
-                                memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
-                                memoryConnection={isExternalModel ? memoryConnection : null}
-                                compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
-                                autoCompact={
-                                  isExternalModel
-                                    ? cloudCompactionThreshold !== null
-                                      ? {
-                                          window: cloudTriggerWindow,
-                                          connectionPercent: connectionAutoCompactPercent,
-                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
-                                        }
-                                      : null
-                                    : localCompactAt !== null
-                                      ? {
-                                          window: loadedContextLength ?? null,
-                                          used: contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null,
-                                        }
-                                      : null
-                                }
-                              />
-                            </Suspense>
-                          )}
-                          compactUnknownAsIcon={view.mode === "single"}
-                          used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
-                          total={isExternalModel ? cloudContextWindow : loadedContextLength}
-                          cloud={isExternalModel}
-                          compactAt={isExternalModel ? cloudCompactionThreshold : localCompactAt}
-                          cached={usageRows.cached}
-                          cacheWrites={usageRows.cacheWrites}
-                          promptTokens={usageRows.promptTokens}
-                          // A tool turn's completionTokens sums every pass; the context holds only the last.
-                          completionTokens={usageRows.completionTokens}
-                          compactionCount={compactionCount}
-                          isMlx={isServedByMlx(
-                            Boolean(loadedIsGguf),
-                            platformDeviceType,
-                            platformChatOnlyReason,
-                            platformMlxInference,
-                          )}
-                          contextEnforced={loadedContextEnforced}
-                          contextUnboundedWhenBatched={loadedContextUnboundedWhenBatched}
-                          parallelSlots={loadedParallelSlots}
-                          contextBudget={loadedContextBudget}
-                          estimated={contextUsage?.estimated}
-                          onOpen={refreshContextBreakdown}
-                          onClose={cancelContextBreakdownRefresh}
-                          breakdown={
-                            contextBreakdown &&
-                            breakdownInScope(contextBreakdownKey, breakdownScope) &&
-                            contextBreakdown.used ===
-                              (contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null) &&
-                            contextBreakdown.window === (isExternalModel ? cloudContextWindow : loadedContextLength)
-                              ? contextBreakdown
-                              : null
-                          }
-                          // 30px like header buttons; 33px centres on a half pixel, which WebKit snaps low.
-                          className="h-[calc(30px*var(--ui-space-scale,1))]"
-                        />,
-                        contextMeterHost,
-                      )}
+                      {!splitFocused && contextMeter}
                       {!splitFocused && <ChatFilesBridge />}
                       {!splitFocused && <WorkspaceBridges />}
                       {baseView.mode === "project" ? (
@@ -6111,8 +6111,11 @@ export function ChatPage({
           >
             <ChatActiveContext.Provider value={splitFocused}>
               <ComposerModelPickerContext.Provider value={splitFocused ? focusedPicker : passivePicker}>
-                <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus}>
-                  <SplitBrowserHost />
+                <SplitChatPane split={chatSplit} status={splitStatus} focused={splitFocused} onCompactionCountChange={handleCompactionCountChange}>
+                  <>
+                    {splitFocused && contextMeter}
+                    <SplitBrowserHost />
+                  </>
                 </SplitChatPane>
               </ComposerModelPickerContext.Provider>
               {splitResearchRun && (
