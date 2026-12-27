@@ -57,7 +57,7 @@ def _site(
 
 def _run_check(name, env, tmp_path):
     return subprocess.run(
-        # -S: a real xformers or torch in this venv must not answer.
+        # -S: hide this venv's real xformers and torch.
         [sys.executable, "-S", "-c", kernel_install._load_check(name)],
         env = env,
         cwd = tmp_path,
@@ -104,13 +104,12 @@ def test_main_probes_torch_only_when_a_kernel_needs_a_wheel(monkeypatch):
 
 
 def test_xformers_without_its_attention_kernels_fails_the_check(tmp_path):
-    # xformers 0.0.36+ with an empty mslk registers but lacks attention; that is not loaded.
     env, _ = _site(tmp_path, kernel = "xformers")
     (tmp_path / "site" / "xformers" / "ops" / "fmha.py").write_text("")
     assert _run_check("xformers", env, tmp_path) != 0
 
 
-# An mslk built for another torch fails natively, but xformers 0.0.36 retries it python-only.
+# xformers 0.0.36 retries a failed native mslk python-only.
 _NATIVE_ONLY_MSLK = (
     "import os\n"
     "if os.environ.get('MSLK_PYTHON_ONLY') != '1':\n"

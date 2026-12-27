@@ -15,7 +15,7 @@ function stopServerRunsForThread(threadId: string): void {
       }
     })
     .catch(() => {
-      // No durable-run endpoint or backend gone: nothing to do for a run with no handle.
+      // ok
     });
 }
 
@@ -36,9 +36,9 @@ export function stopChatThread(threadId: string | null | undefined): boolean {
       stopped = true;
     }
   } catch {
-    // The run may have ended between the read above and this call.
+    // ignore
   }
-  // A proxy may swallow the fetch abort and leave the backend decoding.
+  // Proxies may swallow the abort: stop the backend.
   for (const serverCancel of serverCancels) {
     try {
       serverCancel();

@@ -5415,6 +5415,7 @@ PY
     fi
 fi
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 AUDIO_CPP_DIR="$UNSLOTH_HOME/audio.cpp"
 if [ -n "${AUDIOCPP_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_AUDIO_CPP_PATH:-}" ]; then
     verbose_substep "audio.cpp: using a user-configured binary/dir; skipping managed install"
@@ -5445,6 +5446,10 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
             step "audio.cpp" "update unavailable, existing prebuilt kept" "$C_WARN"
         else
             step "audio.cpp" "prebuilt installed"
+        fi
+        _AUDIO_CPP_CPU_NOTE="$(sed -n 's/^audio\.cpp: \(audio runs on the CPU: .*\)$/\1/p' "$_AUDIO_CPP_LOG" | tail -n 1)"
+        if [ -n "$_AUDIO_CPP_CPU_NOTE" ]; then
+            step "audio.cpp" "$_AUDIO_CPP_CPU_NOTE" "$C_WARN"
         fi
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
@@ -5486,6 +5491,12 @@ if { [ "${_SETUP_VENV_CHANGED:-false}" = true ] || [ "${UNSLOTH_SETUP_RERUN:-}" 
     && [ -f "$SCRIPT_DIR/precompile_bytecode.py" ] && ! _setup_bytecode_opted_out; then
     step "python" "precompiling bytecode..."
     "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/precompile_bytecode.py" </dev/null || true
+fi
+
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+if [ "$_LLAMA_ONLY" != "1" ] && [ "${_COLAB_NO_VENV:-false}" != true ] \
+    && [ -x "$VENV_DIR/bin/python" ] && [ -f "$SCRIPT_DIR/clean_uv_cache.py" ]; then
+    "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/clean_uv_cache.py" --studio-home "$STUDIO_HOME" </dev/null || true
 fi
 
 # ── Footer ──

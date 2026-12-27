@@ -315,6 +315,119 @@ def iter_flag_values(
             yield flag, inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
 
 
+_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
+# Flags that change no memory, placement or speed a plan counts on.
+_NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--samplers",
+        "-s",
+        "--seed",
+        "--sampler-seq",
+        "--sampling-seq",
+        "--temp",
+        "--temperature",
+        "--top-k",
+        "--top-p",
+        "--min-p",
+        "--top-nsigma",
+        "--top-n-sigma",
+        "--xtc-probability",
+        "--xtc-threshold",
+        "--typical",
+        "--typical-p",
+        "--repeat-last-n",
+        "--repeat-penalty",
+        "--presence-penalty",
+        "--frequency-penalty",
+        "--dry-multiplier",
+        "--dry-base",
+        "--dry-allowed-length",
+        "--dry-penalty-last-n",
+        "--dry-sequence-breaker",
+        "--adaptive-target",
+        "--adaptive-decay",
+        "--dynatemp-range",
+        "--dynatemp-exp",
+        "--mirostat",
+        "--mirostat-lr",
+        "--mirostat-ent",
+        "-l",
+        "--logit-bias",
+        "-n",
+        "--predict",
+        "--n-predict",
+        "--log-colors",
+        "-lv",
+        "--verbosity",
+        "--log-verbosity",
+        "--tags",
+        "-to",
+        "--timeout",
+        "--sse-ping-interval",
+        "--threads-http",
+        "--chat-template",
+        "--chat-template-file",
+        "--chat-template-kwargs",
+        "--reasoning-format",
+        "-rea",
+        "--reasoning",
+        "--reasoning-budget",
+        "--reasoning-budget-message",
+        # The planner prices its value, as it does for the setting.
+        *_CACHE_RAM_FLAGS,
+    }
+)
+_NEUTRAL_SWITCHES: frozenset[str] = frozenset(
+    {
+        "--metrics",
+        "--no-metrics",
+        "--props",
+        "--slots",
+        "--no-slots",
+        "--perf",
+        "--no-perf",
+        "--ignore-eos",
+        "--jinja",
+        # Studio passes it itself.
+        "--no-context-shift",
+        "--skip-chat-parsing",
+        "--no-skip-chat-parsing",
+        "--prefill-assistant",
+        "--no-prefill-assistant",
+        "-v",
+        "--verbose",
+        "--log-verbose",
+        "--log-prefix",
+        "--no-log-prefix",
+        "--log-timestamps",
+        "--no-log-timestamps",
+    }
+)
+
+
+def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
+    """``args`` without the neutral ones. Where nothing is left, Auto plans as if no argument was given."""
+    tokens = [str(a) for a in args or ()]
+    left: list[str] = []
+    i = 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        inline = "=" in tokens[i]
+        if flag in _NEUTRAL_SWITCHES and not inline:
+            i += 1
+            continue
+        value = tokens[i].partition("=")[2] if inline else "".join(tokens[i + 1 : i + 2])
+        # Studio turns flash attention on itself.
+        same = flag in ("-fa", "--flash-attn") and value.strip().lower() == "on"
+        given = inline or (i + 1 < len(tokens) and _flag_name(tokens[i + 1]) is None)
+        if given and (flag in _NEUTRAL_VALUE_FLAGS or same):
+            i += 1 if inline else 2
+            continue
+        left.append(tokens[i])
+        i += 1
+    return left
+
+
 def last_flag_text(args: Optional[Iterable[str]], flags: Collection[str]) -> Optional[str]:
     value: Optional[str] = None
     for _flag, value in iter_flag_values(args, flags):
@@ -550,7 +663,7 @@ _SPEC_FLAGS: frozenset[str] = frozenset(
         "--spec-ngram-size",
         "--draft-min",
         "--draft-max",
-        # Drafter selectors are stripped; tuning knobs like -ngld are not, because the VRAM budget reads them.
+        # Tuning knobs like -ngld are not stripped, because the VRAM budget reads them.
         "--model-draft",
         "-md",
         "--spec-draft-model",
@@ -572,7 +685,6 @@ _TEMPLATE_FLAGS: frozenset[str] = frozenset(
         "--chat-template",
         "--chat-template-file",
         "--chat-template-kwargs",
-        # Takes a value, so it is not in _BOOLEAN_SHADOWING_FLAGS.
         "--reasoning",
         "-rea",
         "--jinja",
@@ -585,7 +697,6 @@ _SPLIT_SHADOWING_FLAGS: frozenset[str] = _SPLIT_MODE_FLAGS | _TENSOR_SPLIT_FLAGS
 # Stripped only when gpu_ids is set.
 _DEVICE_FLAGS: frozenset[str] = frozenset({"--device", "-dev", "--main-gpu", "-mg"})
 
-# Stripped only when manual GPU Memory mode owns offload.
 _GPU_LAYER_FLAGS: frozenset[str] = frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"})
 # Stripped only when n_batch / n_ubatch is set.
 _BATCH_FLAGS: frozenset[str] = frozenset({"-b", "--batch-size"})
@@ -594,7 +705,6 @@ _UBATCH_FLAGS: frozenset[str] = frozenset({"-ub", "--ubatch-size"})
 _CTX_CHECKPOINTS_FLAGS: frozenset[str] = frozenset(
     {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"}
 )
-_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
 # One control sets both, so an inherited K/V pair is stripped whole.
 _SPEC_DRAFT_CACHE_K_FLAGS: frozenset[str] = frozenset(
     {"-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"}
@@ -606,7 +716,6 @@ _SPEC_DRAFT_CACHE_FLAGS: frozenset[str] = _SPEC_DRAFT_CACHE_K_FLAGS | _SPEC_DRAF
 _FIT_FLAGS: frozenset[str] = frozenset({"-fit", "--fit"})
 # Never stripped, so a pass-through value is what the child keeps free.
 _FIT_TARGET_FLAGS: frozenset[str] = frozenset({"-fitt", "--fit-target"})
-# The fitter's context floor, never stripped.
 _FIT_CTX_FLAGS: frozenset[str] = frozenset({"-fitc", "--fit-ctx"})
 _LAYER_OFFLOAD_FLAGS: frozenset[str] = _GPU_LAYER_FLAGS | _FIT_FLAGS
 _MOE_OFFLOAD_FLAGS: frozenset[str] = frozenset({"-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe"})
@@ -884,7 +993,7 @@ def resolve_reasoning_budget_message_with_env(
 
 
 def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
-    """Last -ngl value from extras; must be read before Manual mode strips the flags."""
+    """Must be read before Manual mode strips the flags."""
     raw_value = _last_flag_value(args, _GPU_LAYER_FLAGS, preserve_raw = True)
     if raw_value is None:
         return None
@@ -1325,7 +1434,6 @@ def keep_resident_lock_flags(supports_load_mode: Optional[bool]) -> list[str]:
 
 
 def keep_resident_lock_applicable(host_resident: bool, supports_load_mode: Optional[bool]) -> bool:
-    """An unknown build gets no lock, so a reload must not ask for one."""
     return bool(host_resident) and supports_load_mode is not None
 
 
@@ -1643,7 +1751,7 @@ OVERSIZED_KEEP_MLOCK_ENV = "UNSLOTH_OVERSIZED_KEEP_MLOCK"
 
 
 def oversized_lock_drop_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether an oversized load loses its page-lock; locking more than the RAM left is an OOM kill."""
+    """Locking more than the RAM left is an OOM kill."""
     source = os.environ if env is None else env
     raw = source.get(OVERSIZED_KEEP_MLOCK_ENV)
     return raw is None or raw.strip().lower() not in _ENV_TRUE_VALUES
@@ -1677,7 +1785,7 @@ def _pageable_env_value(
         # Only when already shadowed: resurrecting it would page-lock the oversized mapping
         return drop_shadowed_mlock and normalized in _ENV_TRUE_VALUES, None
     if name in {"LLAMA_ARG_NO_MMAP", "LLAMA_ARG_NO_DIO"}:
-        # Presence alone selects mode "none", whatever the value says.
+        # Presence alone selects mode "none".
         return True, None
     if name in {"LLAMA_ARG_MMAP", "LLAMA_ARG_DIO"}:
         return normalized in _ENV_FALSE_VALUES, None
@@ -2047,7 +2155,6 @@ def merge_chat_template_kwargs_argv(
     for i in range(first, user_spans[-1][0] + len(cmd_list) + 1):
         if i in values:
             obj = _chat_template_kwargs_object(values[i])
-            # A non-object value stays verbatim so llama-server still reports it.
             if obj is None:
                 return cmd_list, extras_list
             merged.update(obj)

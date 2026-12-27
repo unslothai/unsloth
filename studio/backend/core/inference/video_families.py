@@ -197,7 +197,6 @@ class VideoFamily:
     default_guidance: float = 4.0
     default_num_frames: int = 121
     default_fps: int = 24
-    # Neither set = the rate is fixed.
     fps_range: Optional[tuple[int, int]] = None
     fps_choices: tuple[int, ...] = ()
     frame_step: int = 8
@@ -235,7 +234,7 @@ class VideoFamily:
     gguf_default_subdir: Optional[str] = None
     gguf_root_label: Optional[str] = None
     te_prequant_repos: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
-    # Scheme used when text_encoder_quant is unset; must be family-hosted, else the default costs a dense download.
+    # Scheme used when text_encoder_quant is unset; must be family-hosted, or the default downloads dense.
     te_quant_auto: Optional[str] = None
     # Encoders the automatic text-encoder quant pick casts; empty = every present encoder.
     te_quant_auto_encoders: tuple[str, ...] = ()
@@ -544,7 +543,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         resolution_multiple = 64,
         resolution_presets = ((1280, 704), (704, 1280), (960, 512), (768, 512)),
         bf16_components_gb = (42.0, 23.9, 9.2),
-        # Keyed on the diffusers pack: only a pipeline load seeds a hosted DiT, and the pack never loads its dev DiT.
+        # Keyed on the diffusers pack: only a pipeline load seeds a hosted DiT; the pack never loads its own.
         prequant_variant_repos = (
             ("lightricks/ltx-2.5-diffusers", "int8", "unsloth/LTX-2.5-FP8"),
             ("lightricks/ltx-2.5-diffusers", "fp8", "unsloth/LTX-2.5-FP8"),
@@ -817,7 +816,6 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (16.6, 14.8, 2.4),
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/HunyuanVideo-1.5-FP8"),),
         te_quant_auto = "fp8",
-        # The ByT5 glyph encoder (text_encoder_2) stays dense under the default.
         te_quant_auto_encoders = ("text_encoder",),
         fp16_guard = "native",
         cudnn_benchmark = False,
@@ -1195,11 +1193,11 @@ def resolve_video_base_repo(
 
 
 def _prequant_base_key(repo_id: Optional[str]) -> str:
-    """prequant_variant_repos lookup key: the lowercased upstream id, which a video base's unsloth mirror maps to."""
+    """prequant_variant_repos lookup key: the lowercased upstream id; a video base's mirror maps to it."""
     text = (repo_id or "").strip()
     try:
         from .diffusion_families import canonical_base
-    except Exception:  # noqa: BLE001 -- the fold is an addition; the plain key is the old behaviour
+    except Exception:  # the fold is an addition; the plain key is the old way
         return text.lower()
     return canonical_base(text).strip().lower()
 
@@ -1254,7 +1252,7 @@ def video_family_prequant_task_specific(fam: VideoFamily, scheme: str, task: str
     try:
         from .diffusion_families import family_prequant_filename
         specific = family_prequant_filename(fam, scheme, task = wanted)
-    except Exception:  # noqa: BLE001 -- a bad table is "no artifact", never a 500
+    except Exception:  # a bad table is "no artifact", never a 500
         return False
     return specific is not None and specific != family_prequant_filename(fam, scheme)
 
@@ -1310,7 +1308,7 @@ def snap_num_frames(fam: VideoFamily, num_frames: int) -> int:
 
 def snap_video_size(fam: VideoFamily, width: int, height: int) -> tuple[int, int]:
     multiple = max(1, fam.resolution_multiple)
-    snap = lambda v: max(multiple, (max(1, v) // multiple) * multiple)  # noqa: E731
+    snap = lambda v: max(multiple, (max(1, v) // multiple) * multiple)
     return snap(width), snap(height)
 
 
@@ -1408,7 +1406,7 @@ def validate_video_request_shape(
             ceiling = min(ceiling, int(fam.max_num_frames))
         floor = max(offset, int(fam.min_num_frames))
         if count < offset or (count - offset) % step != 0:
-            # Computed from the lattice, since snap_num_frames floors for some families and ceils for others.
+            # From the lattice, not snap_num_frames, which floors for some families and ceils for others.
             below = offset + max(0, (count - offset) // step) * step
             above = below + step
             loadable = [n for n in (below, above) if floor <= n <= ceiling]
@@ -1689,16 +1687,30 @@ def default_video_generation_params(
     if family == LTX25_FAMILY:
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
+    if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
+        return LTX23_DEV_DEFAULTS
     for key, steps, guidance in _VIDEO_GENERATION_DEFAULTS:
         if key == variant:
             return steps, guidance
     return fallback
 
 
+# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4.
+LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 4.0)
 LTX25_DISTILLED_DEFAULTS: tuple[int, float] = (8, 1.0)
 LTX25_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
 _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_full")
 _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
+
+
+def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
+    """The pick comes before its base repo, and a file name before the folders it lies in."""
+    for identifier in identifiers:
+        for segment in reversed(re.split(r"[\\/]", model_identity(identifier))):
+            version = ltx_name_version(segment)
+            if version is not None:
+                return version
+    return None
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

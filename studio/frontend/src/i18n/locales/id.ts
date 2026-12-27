@@ -108,6 +108,7 @@ export const id = {
     revealFolder: "Tampilkan di folder",
     pathCopied: "Jalur disalin",
     contentsCopied: "Isi disalin",
+    versionNotKept: "Versi {name} dari jawaban ini tidak disimpan. Ini adalah versi yang sekarang ada di folder proyek.",
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },
@@ -3306,6 +3307,7 @@ export const id = {
         moreModels: "Model lainnya",
         pinMoreModels: "Sematkan model lainnya",
         defaultTag: "Default",
+        multilingualTag: "Multibahasa · Lebih akurat",
         localModel: "Model lokal",
         switched: "Model embedding diatur ke {model}",
         switchedNeedsDownload: "{model} belum diunduh",
@@ -3325,6 +3327,19 @@ export const id = {
         deviceGpu: "GPU",
         deviceLocked: "Diatur oleh {name}.",
         deviceSaveError: "Tidak dapat mengubah perangkat embedding",
+        rerank: {
+          label: "Urutkan ulang hasil",
+          description:
+            "Model kecil kedua menaruh hasil terbaik di urutan teratas sebelum dibaca chat.",
+          hint:
+            "Paling membantu saat file Anda tidak berbahasa Inggris atau banyak bagian yang isinya hampir sama. Menambah sekitar satu detik per pertanyaan di GPU dan sekitar 10 detik di CPU. Model dimuat saat Anda mencari dokumen dan dilepas setelah beberapa menit tidak dipakai.",
+          downloadSize: "Mengunduh {size} saat diaktifkan",
+          downloading: "Mengunduh: {done} dari {total}",
+          unfinished: "Unduhan tidak selesai.",
+          retry: "Coba lagi",
+          loadError: "Tidak dapat memuat setelan pengurutan ulang",
+          saveError: "Tidak dapat menyimpan setelan pengurutan ulang",
+        },
       },
       storage: {
         sectionTitle: "Penyimpanan",
@@ -4089,6 +4104,7 @@ export const id = {
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
             mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
+            unslothFp8: "Model yang dikonversi ke FP8",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",
@@ -4490,6 +4506,8 @@ export const id = {
         size: "{used} / {max} KB",
         save: "Simpan",
         saved: "Memori disimpan",
+        changedElsewhere: "Teks ini telah diubah di tempat lain, jadi teks Anda tidak disimpan. Teks yang tersimpan ada di bawah. Simpan lagi untuk menggantinya dengan teks Anda, atau batalkan untuk mempertahankannya.",
+        savedText: "Teks tersimpan",
         loadError: "Gagal memuat memori.",
         saveError: "Gagal menyimpan memori.",
         keywords:
@@ -5227,6 +5245,8 @@ export const id = {
         dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
         dockerCopyDataCommand: "Perintah salin Docker",
         dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
+        dockerModelsNotKept: "Model yang diunduh tidak berada di volume bernama atau folder host, sehingga akan hilang saat container ini dihapus. Opsi volume di bawah ini menyimpan model yang Anda unduh setelahnya. Volume tersebut awalnya kosong dan tidak mengembalikan model yang Anda miliki sekarang.",
+        dockerPullAndAddVolume: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama, ditambah opsi volume di bawah ini:",
         dockerVolumeOption: "Opsi volume docker run",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
@@ -6576,7 +6596,7 @@ export const id = {
       presencePenalty: "Penalti kehadiran",
       modelDefaultHint: "Jika nonaktif, pengaturan chat itu sendiri yang dipakai.",
       webFetch: "Baca halaman web",
-      webFetchHint: "Izinkan chat baru membuka dan membaca tautan.",
+      webFetchHint: "Izinkan chat baru membuka dan membaca tautan. Mengaktifkan Cari jika model memerlukannya.",
       deepResearch: "Riset mendalam",
       deepResearchHint: "Mengaktifkan Riset mendalam di chat baru.",
       settings: "Pengaturan",
@@ -9113,6 +9133,7 @@ export const id = {
       mlxHint: "Balasan chat yang didekode model ini sekaligus (--parallel). Biarkan kosong untuk default. Balasan yang berbagi dekode selesai lebih cepat bersama-sama, tetapi masing-masing menahan konteksnya sendiri di memori selama berjalan, dan tidak ada yang mengurangi jumlahnya agar muat — naikkan hanya jika memorinya tersedia.",
       label: "Slot Paralel",
       aria: "Slot dekode paralel",
+      inUse: "{value} digunakan",
     },
     speculative: {
       label: "Dekode Spekulatif",
@@ -10079,11 +10100,13 @@ export const id = {
         contextWindow: "Respons memenuhi jendela konteks model.",
         empty: "Model mengembalikan respons kosong.",
         quoteCut: "Respons ini mungkin berakhir terlalu cepat.",
+        repeating: "Dihentikan karena model terus mengulang teks yang sama.",
       },
       remedy: {
         contextWindow: "Mulai chat baru, atau persingkat chat ini, untuk melanjutkan.",
         empty: "Coba lagi, atau pilih model lain.",
         quoteCut: "Model mungkin mengeluarkan token khusus saat mengutipnya. Tulis token khusus dengan spasi di dalamnya, seperti < |im_end|> atau < end_of_turn>, minta model melakukan hal yang sama, lalu coba lagi.",
+        repeating: "Balasan sejauh ini tetap disimpan. Coba lagi, atau turunkan tingkat penalaran.",
       },
     },
     infoHint: {
@@ -10160,6 +10183,13 @@ export const id = {
     failed: "Instalasi tidak selesai. Detailnya ada di log server.",
     retry: "Coba lagi",
     notInstalled: "Paket Data Recipes belum terinstal.",
+  },
+  recipeCommand: {
+    title: "Jalankan perintah resep ini?",
+    body: "Resep ini diimpor dan memulai server MCP lokal: perintah di bawah berjalan di komputer yang menjalankan Unsloth, di luar sandbox. Jalankan hanya jika Anda memercayai asal resep ini.",
+    env: "Variabel lingkungan: {names}",
+    run: "Jalankan",
+    refused: "Perintah dari resep yang diimpor tidak disetujui.",
   },
   projectDialog: {
     removeItem: "Hapus {name}",

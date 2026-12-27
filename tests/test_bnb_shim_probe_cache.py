@@ -33,6 +33,7 @@ sys.modules["unsloth.bnb_availability"] = availability
 spec = importlib.util.spec_from_file_location("_unsloth_bnb_shim", {SHIM_INIT!r})
 shim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shim)
+shim._windows_default = lambda: False  # the probe's own rules, which Windows needs only with an Intel PyTorch
 # The cache key needs a driver identity; UNSLOTH_TEST_DRIVER = "none" models a machine where none is readable,
 # "real" keeps the shim's own reader (the host's driver library / kernel module).
 if os.environ.get("UNSLOTH_TEST_DRIVER") == "none":

@@ -715,7 +715,7 @@ def install_static_step_skip(
         if prior_ctx is not None or callable(getattr(type(transformer), "cache_context", None)):
             skip._ctx = _context_wrapper(skip, transformer, prior_ctx)
             slots["cache_context"] = skip._ctx
-        # Write to the instance dict: nn.Module.__setattr__ would inspect the value.
+        # nn.Module.__setattr__ would inspect the value.
         slots["forward"] = skip
         slots[_SLOT] = skip
         front_compiled_call(transformer)

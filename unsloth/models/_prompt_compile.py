@@ -11,10 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Compile generate()'s prompts only once batches have done enough work to repay the compile (9-33 s up front).
-
-UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none, except in models with their own generate() (as before) and
-DeepSeek-V4.1 (UNSLOTH_DSV41_COMPILE_PROMPT)."""
+"""Compiles prompts once work repays it; UNSLOTH_COMPILE_PROMPT=1/0 forces, except DSV4.1 / own generate()."""
 
 import math
 import os

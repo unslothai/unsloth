@@ -19,7 +19,7 @@ PREFERENCE_TRAINERS = ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_traine
 
 
 def _clamp_snippet():
-    # Clamp only: the branch also adds an unsloth import, which needs torch.
+    # unsloth import needs torch
     found = [
         node.value.value
         for branch in ast.walk(ast.parse(RL_PY.read_text(encoding = "utf-8")))
@@ -69,7 +69,7 @@ def test_prompt_length_is_left_alone_without_a_clamp():
 
 
 def test_unset_prompt_length_stays_below_a_small_clamp():
-    # ORPO / CPO / KTO resolve None to 128, which must stay below max_length.
+    # ORPO/CPO/KTO resolve None to 128: must stay below max_length.
     assert _run(64, 1024, max_prompt_length = None).max_prompt_length == 32
     assert _run(512, 1024, max_prompt_length = None).max_prompt_length is None
 
@@ -80,7 +80,7 @@ def test_model_without_a_limit_is_untouched():
 
 @pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
 def test_patched_trainer_carries_the_clamp(trainer):
-    # daily-fresh-fetch has only pytest, no torch.
+    # daily-fresh-fetch: pytest only, no torch.
     if importlib.util.find_spec("torch") is None:
         pytest.skip("torch not installed")
     import unsloth  # noqa: F401

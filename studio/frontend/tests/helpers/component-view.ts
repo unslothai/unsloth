@@ -35,6 +35,7 @@ export const react = {
   },
   useRef: (init: unknown) => hook(() => ({ current: init })).value,
   useId: () => `id${cursor}`,
+  useEffectEvent: (handler: unknown) => handler,
   useEffect: effect,
   useLayoutEffect: effect,
   useMemo: memo,

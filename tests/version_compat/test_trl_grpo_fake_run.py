@@ -56,7 +56,7 @@ def _trl_version():
 
 
 def _patch_grpo_and_get_source() -> str:
-    """Call the impl, since the try/except wrapper would silence regressions."""
+    """The try/except wrapper would silence regressions."""
     import trl.trainer.grpo_trainer as _g
 
     from unsloth.models import rl as _rl

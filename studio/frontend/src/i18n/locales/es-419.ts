@@ -109,6 +109,7 @@ export const es419 = {
     revealFolder: "Mostrar en la carpeta",
     pathCopied: "Ruta copiada",
     contentsCopied: "Contenido copiado",
+    versionNotKept: "La versión de {name} de esta respuesta no se conservó. Esta es la que está ahora en la carpeta del proyecto.",
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
@@ -3343,6 +3344,7 @@ export const es419 = {
         moreModels: "Más modelos",
         pinMoreModels: "Fijar más modelos",
         defaultTag: "Predeterminado",
+        multilingualTag: "Multilingüe · Más preciso",
         localModel: "Modelo local",
         switched: "Modelo de embeddings cambiado a {model}",
         switchedNeedsDownload: "{model} aún no está descargado",
@@ -3362,6 +3364,19 @@ export const es419 = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "No se pudo cambiar el dispositivo de embeddings",
+        rerank: {
+          label: "Reordenar resultados",
+          description:
+            "Un segundo modelo pequeño pone primero las mejores coincidencias antes de que el chat las lea.",
+          hint:
+            "Ayuda más cuando tus archivos no están en inglés o muchos pasajes dicen casi lo mismo. Agrega cerca de un segundo a cada pregunta en GPU y unos 10 segundos en CPU. Se carga al buscar en documentos y se libera tras unos minutos de inactividad.",
+          downloadSize: "Descarga {size} al activarse",
+          downloading: "Descargando: {done} de {total}",
+          unfinished: "La descarga no terminó.",
+          retry: "Reintentar",
+          loadError: "No se pudo cargar la configuración de reordenamiento",
+          saveError: "No se pudo guardar la configuración de reordenamiento",
+        },
       },
       storage: {
         sectionTitle: "Almacenamiento",
@@ -4130,6 +4145,7 @@ export const es419 = {
             vllm: "Caché de vLLM",
             unslothCompiled: "Módulos compilados de Unsloth",
             mlxDiffusion: "Modelos de imagen convertidos para Mac",
+            unslothFp8: "Modelos convertidos a FP8",
             hfXet: "Caché de transferencia de Hugging Face",
             hfAssets: "Caché de recursos de Hugging Face",
             hfDatasets: "Caché de conjuntos de datos de Hugging Face",
@@ -4536,6 +4552,8 @@ export const es419 = {
         size: "{used} / {max} KB",
         save: "Guardar",
         saved: "Memoria guardada",
+        changedElsewhere: "Este texto se modificó en otro lugar, así que el tuyo no se guardó. El texto guardado está abajo. Guarda de nuevo para reemplazarlo por el tuyo o cancela para conservarlo.",
+        savedText: "Texto guardado",
         loadError: "No se pudo cargar la memoria.",
         saveError: "No se pudo guardar la memoria.",
         keywords:
@@ -5290,6 +5308,8 @@ export const es419 = {
         dockerCopyData: "Para conservarlos, cópialos en un volumen nuevo antes de pasar a la imagen más reciente. El comando detiene Unsloth primero. Los archivos guardados en otras carpetas del contenedor no se copian. En Windows, ejecútalo en el Símbolo del sistema (cmd), porque PowerShell puede dañar la copia:",
         dockerCopyDataCommand: "Comando de copia de Docker",
         dockerPullThenAddVolume: "Luego descarga la imagen más reciente, elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run, agregando la opción de volumen de abajo:",
+        dockerModelsNotKept: "Los modelos descargados no están en un volumen con nombre ni en una carpeta del host, así que se perderán cuando se elimine este contenedor. La opción de volumen de abajo conserva los modelos que descargues a partir de entonces. El volumen empieza vacío y no recupera los que tienes ahora.",
+        dockerPullAndAddVolume: "Para pasar a la imagen más reciente, descárgala, luego elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run y los mismos volúmenes, agregando la opción de volumen de abajo:",
         dockerVolumeOption: "Opción de volumen de docker run",
         desktopReady: "Actualizaciones de la app de escritorio",
         desktopReadyDescription:
@@ -6662,7 +6682,7 @@ export const es419 = {
       presencePenalty: "Penalización por presencia",
       modelDefaultHint: "Desactivado usa la configuración del propio chat.",
       webFetch: "Leer páginas web",
-      webFetchHint: "Permite que los chats nuevos abran y lean enlaces.",
+      webFetchHint: "Permite que los chats nuevos abran y lean enlaces. Activa Buscar si el modelo lo necesita.",
       deepResearch: "Investigación profunda",
       deepResearchHint: "Activa Investigación profunda en los chats nuevos.",
       settings: "Configuración",
@@ -9209,6 +9229,7 @@ export const es419 = {
       mlxHint: "Respuestas de chat que este modelo decodifica a la vez (--parallel). Déjalo en blanco para usar el valor predeterminado. Las respuestas que comparten decodificación terminan antes en conjunto, pero cada una mantiene su propio contexto en memoria mientras se ejecuta, y nada reduce el número para que quepa: súbelo solo si hay memoria suficiente.",
       label: "Ranuras paralelas",
       aria: "Ranuras de decodificación paralelas",
+      inUse: "{value} en uso",
     },
     speculative: {
       label: "Decodificación especulativa",
@@ -10175,11 +10196,13 @@ export const es419 = {
         contextWindow: "La respuesta llenó la ventana de contexto del modelo.",
         empty: "El modelo devolvió una respuesta vacía.",
         quoteCut: "Puede que esta respuesta haya terminado antes de tiempo.",
+        repeating: "Se detuvo porque el modelo repetía el mismo texto una y otra vez.",
       },
       remedy: {
         contextWindow: "Empieza un chat nuevo o acorta este para continuar.",
         empty: "Inténtalo de nuevo o elige otro modelo.",
         quoteCut: "Puede que el modelo emitiera un token especial al citarlo. Escribe los tokens especiales con un espacio dentro, como < |im_end|> o < end_of_turn>, pide al modelo que haga lo mismo e inténtalo de nuevo.",
+        repeating: "La respuesta hasta aquí se conserva. Vuelve a intentarlo o reduce el esfuerzo de razonamiento.",
       },
     },
     infoHint: {
@@ -10256,6 +10279,13 @@ export const es419 = {
     failed: "La instalación no terminó. Los detalles están en el registro del servidor.",
     retry: "Intentar de nuevo",
     notInstalled: "Los paquetes de Data Recipes aún no están instalados.",
+  },
+  recipeCommand: {
+    title: "¿Ejecutar el comando de esta receta?",
+    body: "Esta receta es importada e inicia un servidor MCP local: el comando de abajo se ejecuta en la computadora donde funciona Unsloth, fuera del entorno aislado. Ejecútalo solo si confías en el origen de la receta.",
+    env: "Variables de entorno: {names}",
+    run: "Ejecutar",
+    refused: "No se aprobó el comando de la receta importada.",
   },
   projectDialog: {
     removeItem: "Quitar {name}",

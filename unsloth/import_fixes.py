@@ -143,7 +143,7 @@ if not UNSLOTH_ENABLE_LOGGING:
     sys.stderr = HidePrintMessage(sys.stderr)
     # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
+    # MMA: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -2082,9 +2082,7 @@ def _text_block_format(
     key,
     with_tools = False,
 ):
-    """How a template reads [{"type": "text", key: ...}] of this role ("call" is an answer with tool calls): "same" (as
-    it is), "text" (under that key), "string" when it only reads strings and stops at a list, or "silent" when it drops
-    or prints the list instead."""
+    """How a template reads text blocks: "same", "text" (own key), "string" (stops at list), "silent" (drops/prints)."""
     function = {"name": "f", "arguments": {}}
     calls = {"tool_calls": [{"id": "abcdefghi", "type": "function", "function": function}]}
     schema = {"type": "object", "properties": {}}
@@ -2140,9 +2138,7 @@ def _text_blocks(content):
 
 
 def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
-    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
-    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
-    the list stay as they are."""
+    """For string-only templates, which print, blank or reject text-block lists; pictures and list readers stay."""
 
     def adapted(message):
         if not has_blocks(message):
@@ -2185,8 +2181,7 @@ def _reads_harmony_thinking(chat_template):
 
 
 def _harmony_messages_as_fields(turns):
-    """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
-    the analysis message as one more final answer, and leaves the second instruction message out."""
+    """The gpt-oss template writes analysis as an extra final answer and omits the second instruction message."""
 
     def set_fields(turn):
         return {key for key, value in turn.items() if value is not None and value != []}
@@ -2463,103 +2458,9 @@ def _decode_tool_schemas(tools):
     return decoded
 
 
-_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
-_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
-
-
-@functools.lru_cache(maxsize = 64)
-def _mistral_system_in_last_user_turn(template):
-    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
-    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
-    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
-        return template
-    find_last_user = (
-        "{%- if system_message is defined %}\n"
-        "    {%- set last_user = namespace(index = -1) %}\n"
-        "    {%- for message in loop_messages %}\n"
-        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
-        "    {%- endfor %}\n"
-        "{%- endif %}\n"
-    )
-    return (template[:start] + find_last_user + template[start:]).replace(
-        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
-    )
-
-
-# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR cut the reasoning out of every answer. [1] is the condition.
-_R1_CUTS_REASONING = re.compile(
-    r"\{%-? if ('</think>' in content) %\}\s*"
-    r"\{%-? set content = \(?content\.split\('</think>'\)(?:\[-1\]|\|last)\)? %\}\s*(?=\{%-? endif %\})"
-)
-_R1_KEEPS_LAST_REASONING = (
-    "{%- elif loop.last and '</think>' in content and '<think>' not in content %}"
-    "{%- set content = '<think>\\n' + content %}"
-    "{%- elif loop.last and message['reasoning_content'] and '</think>' not in content %}"
-    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}"
-)
-_REKA_CUTS_REASONING = (
-    "if message['role'] == 'assistant' and '</reasoning>' in message['content'] else"
-)
-# With a system message first, writes the fixed system prompt for every turn and none of the chat.
-_PHI4_TESTS_FIRST_ROLE = (
-    "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
-)
-
-
-def _reasoning_of_the_last_answer(template):
-    """Earlier turns lose their reasoning on purpose. The last answer is what a training row teaches: it keeps it."""
-    template = template.replace(
-        _REKA_CUTS_REASONING, _REKA_CUTS_REASONING.replace(" else", " and not loop.last else")
-    )
-    cut = _R1_CUTS_REASONING.search(template) if "<｜Assistant｜>" in template else None
-    if cut is None:
-        return template
-    kept = cut[0].replace(cut[1], cut[1] + " and not loop.last", 1) + _R1_KEEPS_LAST_REASONING
-    return template[: cut.start()] + kept + template[cut.end() :]
-
-
-_LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
-# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
-_ENDS_THE_LAST_ANSWER = (
-    (
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-        "{%- if " + _LAST_IS_ANSWER + " and not messages[-1].tool_calls -%}\n"
-        "    {{ end_assistant_token }}\n{%- endif -%}\n"
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-    ),
-    (
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}",
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}"
-        "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
-    ),
-    (
-        # From the generation block on: Vicuna ends alike but already writes the end token.
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
-        + _LAST_IS_ANSWER
-        + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
-    ),
-    ("+ '<\\s> '}}", "+ '</s> '}}"),
-)
-
-
-@functools.lru_cache(maxsize = 64)
-def _repaired_chat_template(template):
-    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
-    template = _mistral_system_in_last_user_turn(template)
-    template = _reasoning_of_the_last_answer(template)
-    for text, repaired in _ENDS_THE_LAST_ANSWER:
-        if repaired not in template:
-            template = template.replace(text, repaired)
-    return template.replace(
-        _PHI4_TESTS_FIRST_ROLE,
-        _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
-    )
-
-
 def fix_gemma4_string_tool_arguments():
+    from unsloth._chat_template_repairs import repaired_chat_template
+
     try:
         from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
@@ -2579,7 +2480,7 @@ def fix_gemma4_string_tool_arguments():
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         if isinstance(chat_template, str):
             # Caller- or trainer-supplied templates skip the load-time repair.
-            chat_template = _repaired_chat_template(chat_template)
+            chat_template = repaired_chat_template(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
             else:
@@ -4945,6 +4846,9 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
+            elif _is_int8(input_dict[key]):
+                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
+                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -4957,13 +4861,50 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         if dtype is not None:
             # A bf16 checkpoint tensor must land in the parameter's dtype.
             plain = {key: _cast_floating(value, dtype) for key, value in plain.items()}
-        rest = {key: value for key, value in input_dict.items() if key not in plain}
+        rest = {
+            key: value
+            for key, value in input_dict.items()
+            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+        }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
         return out
 
     convert_keeping_unquantized._unsloth_passes_unquantized = True
     op_cls.convert = convert_keeping_unquantized
+
+
+def _is_int8(value):
+    import torch
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _belongs_to_int8(key, plain, input_dict):
+    stem, _, kind = str(key).rpartition(".")
+    weight = f"{stem}.weight"
+    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+
+
+def _int8_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+    from compressed_tensors.compressors import BaseCompressor
+    from transformers.integrations.compressed_tensors import get_experts_scheme
+
+    config = op.hf_quantizer.compressor.quantization_config
+    scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+    compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight", "weight_scale", "weight_zero_point")
+        if (value := input_dict.get(stem + kind)) is not None
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    out = []
+    for i in range(len(parts["weight"])):
+        dense = compressor.decompress({kind: value[i] for kind, value in parts.items()}, scheme)
+        out.append(dense["weight"] if dtype is None else dense["weight"].to(dtype))
+    return out
 
 
 def _converter_target_dtype(args, kwargs):
@@ -11436,6 +11377,41 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def _fix_accelerate_unwrap_of_plain_models(torch):
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = getattr(Accelerator, "unwrap_model", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def unwrap_model(self, model, *args, **kwargs):
+        keep_fp32 = kwargs.get("keep_fp32_wrapper", args[0] if args else True)
+        if (
+            len(args) <= 2
+            and kwargs.keys() <= {"keep_fp32_wrapper", "keep_torch_compile"}
+            and isinstance(model, torch.nn.Module)
+            and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
+            and "_orig_mod" not in model.__dict__
+            # All that keep_fp32_wrapper = False undoes: the mixed precision forward and Transformer Engine layers.
+            and (
+                keep_fp32
+                or "_original_forward" not in model.__dict__
+                and not getattr(model, "_converted_to_transformer_engine", False)
+            )
+        ):
+            return model
+        return original(self, model, *args, **kwargs)
+
+    unwrap_model.__unsloth_patched__ = True
+    Accelerator.unwrap_model = unwrap_model
+    return True
+
+
 def fix_accelerate_compiled_region_walks():
     if importlib.util.find_spec("accelerate") is None:
         return False
@@ -11460,6 +11436,7 @@ def fix_accelerate_compiled_region_walks():
 
     has_compiled_regions.__unsloth_patched__ = True
     acc_other.has_compiled_regions = has_compiled_regions
+    _fix_accelerate_unwrap_of_plain_models(torch)
     utils = sys.modules.get("accelerate.utils")
     if getattr(utils, "has_compiled_regions", None) is original:
         utils.has_compiled_regions = has_compiled_regions
@@ -12319,6 +12296,31 @@ def patch_peft_lora_only_bias():
     for module in (save_and_load, peft.utils, peft.peft_model, peft):
         if getattr(module, "get_peft_model_state_dict", None) is original:
             module.get_peft_model_state_dict = patched
+
+
+def patch_peft_normed_embeddings():
+    """trainable_token_indices: PEFT reads the rows itself, past the norm inside Muse's and Inkling's embedding."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except ImportError:
+        return
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(original, "__code__", None), "co_names", ())
+    if "get_merged_weights" not in names or any("embed_norm" in name for name in names):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        norm = getattr(self.base_layer, "embed_norm", None)
+        if norm is None or not isinstance(self.base_layer, torch.nn.Embedding):
+            return original(self, x, active_adapters, *args, **kwargs)
+        # A mixed batch also passes adapters without token rows: PEFT then runs the embedding itself, norm included.
+        active_adapters = [name for name in active_adapters if name in self.trainable_tokens_delta]
+        out = original(self, x, active_adapters, *args, **kwargs)
+        return out if self.disable_adapters or self.merged or not active_adapters else norm(out)
+
+    TrainableTokensLayer.forward_adapters = forward_adapters
 
 
 def patch_peft_shared_active_adapter():

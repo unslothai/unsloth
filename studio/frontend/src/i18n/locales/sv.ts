@@ -106,6 +106,7 @@ export const sv = {
     revealFolder: "Visa i mapp",
     pathCopied: "Sökvägen kopierades",
     contentsCopied: "Innehållet kopierades",
+    versionNotKept: "Det här svarets version av {name} sparades inte. Det här är den som nu finns i projektets mapp.",
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },
@@ -3245,6 +3246,7 @@ export const sv = {
         moreModels: "Fler modeller",
         pinMoreModels: "Fäst fler modeller",
         defaultTag: "Standard",
+        multilingualTag: "Flerspråkig · Mer exakt",
         localModel: "Lokal modell",
         switched: "Inbäddningsmodellen är nu {model}",
         switchedNeedsDownload: "{model} är inte nedladdad än",
@@ -3262,6 +3264,20 @@ export const sv = {
         deviceGpu: "GPU",
         deviceLocked: "Anges av {name}.",
         deviceSaveError: "Det gick inte att ändra enheten för inbäddning",
+        rerank: {
+          label: "Rangordna om resultat",
+          description:
+            "En andra liten modell sätter de bästa träffarna först innan chatten läser dem.",
+          hint:
+            "Hjälper mest när filerna inte är på engelska eller många avsnitt säger nästan samma sak. Lägger till ungefär en sekund per fråga på en GPU och ungefär 10 sekunder på en CPU. Modellen laddas när du söker i dokument och frigörs efter några minuters inaktivitet.",
+          downloadSize: "Laddar ner {size} när det slås på",
+          downloading: "Laddar ner: {done} av {total}",
+          unfinished: "Nedladdningen slutfördes inte.",
+          retry: "Försök igen",
+          loadError:
+            "Det gick inte att läsa in inställningen för omrangordning",
+          saveError: "Det gick inte att spara inställningen för omrangordning",
+        },
       },
       storage: {
         sectionTitle: "Lagring",
@@ -4006,6 +4022,7 @@ export const sv = {
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
             mlxDiffusion: "Bildmodeller konverterade för Mac",
+            unslothFp8: "Modeller konverterade till FP8",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
@@ -4395,6 +4412,8 @@ export const sv = {
         size: "{used} / {max} KB",
         save: "Spara",
         saved: "Minnet sparat",
+        changedElsewhere: "Den här texten har ändrats någon annanstans, så din sparades inte. Den sparade texten visas nedan. Spara igen för att ersätta den med din, eller avbryt för att behålla den.",
+        savedText: "Sparad text",
         loadError: "Det gick inte att läsa in minnet.",
         saveError: "Det gick inte att spara minnet.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md minne komma ihåg anpassning profil anteckningar",
@@ -5117,6 +5136,8 @@ export const sv = {
         dockerCopyData: "Kopiera dem till en ny volym innan du byter till den senaste imagen om du vill behålla dem. Kommandot stoppar Unsloth först. Filer i andra mappar i containern kopieras inte. Kör det i Kommandotolken (cmd) i Windows, eftersom PowerShell kan skada kopian:",
         dockerCopyDataCommand: "Docker-kommando för kopiering",
         dockerPullThenAddVolume: "Hämta sedan den senaste imagen, ta bort containern och starta den igen med samma docker run-kommando och volymalternativet nedan:",
+        dockerModelsNotKept: "Nedladdade modeller ligger inte på en namngiven volym eller i en mapp på värden, så de går förlorade när den här containern tas bort. Volymalternativet nedan behåller de modeller du laddar ner därefter. Volymen är tom från början och tar inte tillbaka modellerna du har nu.",
+        dockerPullAndAddVolume: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer, med volymalternativet nedan tillagt:",
         dockerVolumeOption: "Volymalternativ för docker run",
         desktopReady: "Uppdateringar för skrivbordsappen",
         desktopReadyDescription:
@@ -6449,7 +6470,7 @@ export const sv = {
       presencePenalty: "Närvarostraff",
       modelDefaultHint: "Av använder chattens egen inställning.",
       webFetch: "Läs webbsidor",
-      webFetchHint: "Låt nya chattar öppna och läsa länkar.",
+      webFetchHint: "Låt nya chattar öppna och läsa länkar. Slår på Sök om modellen behöver det.",
       deepResearch: "Djupsökning",
       deepResearchHint: "Slå på Djupsökning i nya chattar.",
       settings: "Inställningar",
@@ -8953,6 +8974,7 @@ export const sv = {
       mlxHint: "Antal chattsvar som den här modellen avkodar samtidigt (--parallel). Lämna tomt för standard. Svar som delar en avkodning blir klara snabbare tillsammans, men vart och ett håller sin egen kontext i minnet så länge det körs, och inget minskar antalet så att det får plats — höj det bara om minnet finns.",
       label: "Parallella platser",
       aria: "Parallella avkodningsplatser",
+      inUse: "{value} används",
     },
     speculative: {
       label: "Spekulativ avkodning",
@@ -9919,11 +9941,13 @@ export const sv = {
         contextWindow: "Svaret fyllde modellens kontextfönster.",
         empty: "Modellen returnerade ett tomt svar.",
         quoteCut: "Svaret kan ha avslutats för tidigt.",
+        repeating: "Stoppades eftersom modellen upprepade samma text om och om igen.",
       },
       remedy: {
         contextWindow: "Starta en ny chatt eller korta den här för att fortsätta.",
         empty: "Försök igen eller välj en annan modell.",
         quoteCut: "Modellen kan ha skickat en specialtoken när den citerade den. Skriv specialtoken med ett mellanslag i, som < |im_end|> eller < end_of_turn>, be modellen göra likadant och försök igen.",
+        repeating: "Svaret hittills finns kvar. Försök igen eller sänk resonemangsnivån.",
       },
     },
     infoHint: {
@@ -10000,6 +10024,13 @@ export const sv = {
     failed: "Installationen blev inte klar. Detaljerna finns i serverloggen.",
     retry: "Försök igen",
     notInstalled: "Paketen för Data Recipes är inte installerade än.",
+  },
+  recipeCommand: {
+    title: "Köra kommandot i det här receptet?",
+    body: "Det här receptet är importerat och startar en lokal MCP-server: kommandot nedan körs på datorn som kör Unsloth, utanför sandlådan. Kör det bara om du litar på var receptet kommer ifrån.",
+    env: "Miljövariabler: {names}",
+    run: "Kör",
+    refused: "Kommandot från det importerade receptet godkändes inte.",
   },
   projectDialog: {
     removeItem: "Ta bort {name}",

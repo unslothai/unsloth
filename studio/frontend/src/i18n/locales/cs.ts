@@ -108,6 +108,7 @@ export const cs = {
     revealFolder: "Zobrazit ve složce",
     pathCopied: "Cesta byla zkopírována",
     contentsCopied: "Obsah byl zkopírován",
+    versionNotKept: "Verze souboru {name} z této odpovědi nebyla uchována. Toto je ta, která je teď ve složce projektu.",
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
@@ -3324,6 +3325,7 @@ export const cs = {
         moreModels: "Další modely",
         pinMoreModels: "Připnout další modely",
         defaultTag: "Výchozí",
+        multilingualTag: "Vícejazyčný · Přesnější",
         localModel: "Místní model",
         switched: "Embeddingový model nastaven na {model}",
         switchedNeedsDownload: "Model {model} ještě není stažený",
@@ -3343,6 +3345,19 @@ export const cs = {
         deviceGpu: "GPU",
         deviceLocked: "Nastaveno pomocí {name}.",
         deviceSaveError: "Zařízení pro embedding se nepodařilo změnit",
+        rerank: {
+          label: "Přeřadit výsledky",
+          description:
+            "Druhý malý model seřadí nejlepší shody na začátek, než je chat přečte.",
+          hint:
+            "Nejvíc pomáhá, když soubory nejsou v angličtině nebo když mnoho pasáží říká téměř totéž. Ke každé otázce přidá asi sekundu na GPU a asi 10 sekund na CPU. Načte se při hledání v dokumentech a po několika minutách nečinnosti se uvolní.",
+          downloadSize: "Po zapnutí stáhne {size}",
+          downloading: "Stahování: {done} z {total}",
+          unfinished: "Stahování se nedokončilo.",
+          retry: "Zkusit znovu",
+          loadError: "Nastavení přeřazování se nepodařilo načíst",
+          saveError: "Nastavení přeřazování se nepodařilo uložit",
+        },
       },
       storage: {
         sectionTitle: "Úložiště",
@@ -4105,6 +4120,7 @@ export const cs = {
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
             mlxDiffusion: "Převedené obrazové modely pro Mac",
+            unslothFp8: "Modely převedené do FP8",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",
@@ -4504,6 +4520,8 @@ export const cs = {
         size: "{used} / {max} KB",
         save: "Uložit",
         saved: "Paměť byla uložena",
+        changedElsewhere: "Tento text byl mezitím změněn jinde, proto se váš neuložil. Uložený text je níže. Dalším uložením ho nahradíte svým, zrušením ho ponecháte.",
+        savedText: "Uložený text",
         loadError: "Paměť se nepodařilo načíst.",
         saveError: "Paměť se nepodařilo uložit.",
         keywords:
@@ -5245,6 +5263,8 @@ export const cs = {
         dockerCopyData: "Chcete-li je zachovat, zkopírujte je před přechodem na nejnovější image do nového svazku. Příkaz nejdřív zastaví Unsloth. Soubory uložené v jiných složkách kontejneru se nezkopírují. Ve Windows ho spusťte v Příkazovém řádku (cmd), protože PowerShell může kopii poškodit:",
         dockerCopyDataCommand: "Příkaz Dockeru pro kopírování",
         dockerPullThenAddVolume: "Potom stáhněte nejnovější image, kontejner odstraňte a spusťte znovu stejným příkazem docker run, do kterého přidáte volbu svazku níže:",
+        dockerModelsNotKept: "Stažené modely nejsou na pojmenovaném svazku ani ve složce na hostiteli, takže po odstranění tohoto kontejneru o ně přijdete. Volba svazku níže uchová modely, které stáhnete potom. Svazek je na začátku prázdný a modely, které máte teď, nevrátí.",
+        dockerPullAndAddVolume: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky a s volbou svazku níže:",
         dockerVolumeOption: "Volba svazku pro docker run",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
@@ -6597,7 +6617,7 @@ export const cs = {
       presencePenalty: "Penalizace přítomnosti",
       modelDefaultHint: "Při vypnutí platí nastavení chatu.",
       webFetch: "Číst webové stránky",
-      webFetchHint: "Umožní novým chatům otevírat a číst odkazy.",
+      webFetchHint: "Umožní novým chatům otevírat a číst odkazy. Pokud to model potřebuje, zapne „Hledání“.",
       deepResearch: "Hloubkový výzkum",
       deepResearchHint: "Zapne v nových chatech Hloubkový výzkum.",
       settings: "Nastavení",
@@ -9127,6 +9147,7 @@ export const cs = {
       mlxHint: "Počet odpovědí chatu, které tento model dekóduje najednou (--parallel). Ponecháte-li prázdné, použije se výchozí hodnota. Odpovědi sdílející dekódování skončí společně dříve, ale každá drží v paměti vlastní kontext, dokud běží, a nic počet nesnižuje, aby se vešel – zvyšujte ho jen tehdy, máte-li paměť.",
       label: "Paralelní sloty",
       aria: "Paralelní dekódovací sloty",
+      inUse: "používá se {value}",
     },
     speculative: {
       label: "Spekulativní dekódování",
@@ -10093,11 +10114,13 @@ export const cs = {
         contextWindow: "Odpověď zaplnila kontextové okno modelu.",
         empty: "Model vrátil prázdnou odpověď.",
         quoteCut: "Tato odpověď možná skončila předčasně.",
+        repeating: "Zastaveno, protože model stále opakoval stejný text.",
       },
       remedy: {
         contextWindow: "Chcete-li pokračovat, začněte nový chat, nebo tento zkraťte.",
         empty: "Zkuste to znovu, nebo vyberte jiný model.",
         quoteCut: "Model mohl při citování speciálního tokenu tento token skutečně vydat. Speciální tokeny pište s mezerou uvnitř, například < |im_end|> nebo < end_of_turn>, požádejte model, aby to dělal stejně, a zkuste to znovu.",
+        repeating: "Dosavadní odpověď zůstala zachována. Zkuste to znovu nebo snižte úroveň uvažování.",
       },
     },
     infoHint: {
@@ -10174,6 +10197,13 @@ export const cs = {
     failed: "Instalace se nedokončila. Podrobnosti jsou v protokolu serveru.",
     retry: "Zkusit znovu",
     notInstalled: "Balíčky pro Data Recipes ještě nejsou nainstalované.",
+  },
+  recipeCommand: {
+    title: "Spustit příkaz z tohoto receptu?",
+    body: "Tento recept je importovaný a spouští místní MCP server: příkaz níže poběží na počítači, na kterém běží Unsloth, mimo sandbox. Spusťte ho jen tehdy, když důvěřujete zdroji receptu.",
+    env: "Proměnné prostředí: {names}",
+    run: "Spustit",
+    refused: "Příkaz z importovaného receptu nebyl schválen.",
   },
   projectDialog: {
     removeItem: "Odebrat {name}",

@@ -604,6 +604,47 @@ def test_generate_requirement_grows_with_the_requested_clip():
     assert video_offload_shortfall_message(**kwargs, width = 1280, height = 720, frames = 121)
 
 
+def test_the_refusal_names_only_what_then_fits():
+    import re
+
+    from core.inference.video import video_offload_shortfall_message
+
+    # Wan 2.2 5B, 1280x704, beside 0.7 GB of other programs: the decode is what does not fit
+    clip = dict(family = "wan2.2-ti2v-5b", placement = "x", width = 1280, height = 704)
+    wan = dict(clip, floor_mib = 3386, decode_floor_mib = 1344, available_mib = 6970)
+    message = video_offload_shortfall_message(**wan, frames = 121, shorter_frames = range(117, 0, -4))
+    frames = int(re.search(r"clip shorter \(up to (\d+) frames\)", message).group(1))
+    assert "precision" not in message
+    assert video_offload_shortfall_message(**wan, frames = frames) is None
+    assert video_offload_shortfall_message(**wan, frames = frames + 4) is not None
+
+    # the weights are what does not fit: a lower precision helps, a shorter clip does not
+    heavy = dict(clip, floor_mib = 9000, decode_floor_mib = 500, available_mib = 9500)
+    message = video_offload_shortfall_message(**heavy, frames = 49, shorter_frames = range(45, 0, -4))
+    assert "precision lower" in message and "clip shorter" not in message
+    # neither does
+    none = video_offload_shortfall_message(**dict(wan, available_mib = 1500), frames = 5)
+    assert "precision" not in none and "clip shorter" not in none
+
+
+def test_a_shorter_clip_is_judged_by_its_own_prices():
+    from core.inference.video import video_offload_shortfall_message
+
+    price = lambda n: dict(denoise_mib = 1000 + 14 * n, decode_mib = 600 + n)  # noqa: E731
+    clip = dict(family = "ltx-2.5", placement = "x", width = 1280, height = 704)
+    clip.update(floor_mib = 4000, decode_floor_mib = 1000, available_mib = 6500)
+    message = video_offload_shortfall_message(
+        **clip,
+        **price(121),
+        frames = 121,
+        shorter_frames = range(113, 0, -8),
+        shorter_prices = price,
+    )
+    assert "make the clip shorter (up to 105 frames)" in message
+    assert video_offload_shortfall_message(**clip, **price(105), frames = 105) is None
+    assert video_offload_shortfall_message(**clip, **price(113), frames = 113) is not None
+
+
 def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch):
     import core.inference.video as V
 

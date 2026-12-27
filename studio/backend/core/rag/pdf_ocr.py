@@ -7,6 +7,7 @@ import logging
 import os
 
 from . import config, pdf_worker
+from .page_text import merge_page_text
 from .parsers import fitting_dpi, mupdf_isolated
 
 logger = logging.getLogger(__name__)
@@ -138,13 +139,6 @@ def extract_text(path: str, ocr: bool, max_pages: int) -> str:
     texts = ocr_pages(path, scanned[:max_pages]) if ocr else {}
     if set(scanned) - texts.keys():
         raise unreadable_pages_error(set(scanned) - texts.keys())
-    parts = []
-    for page in pages:
-        original = page.text.strip()
-        text = texts.get(page.page_number, "")
-        parts.append(
-            text
-            if not original or original in text
-            else "\n\n".join(filter(None, [original, text]))
-        )
-    return "\n\n".join(parts)
+    return "\n\n".join(
+        merge_page_text(page.text.strip(), texts.get(page.page_number, "")) for page in pages
+    )

@@ -108,6 +108,7 @@ export const pl = {
     revealFolder: "Pokaż w folderze",
     pathCopied: "Skopiowano ścieżkę",
     contentsCopied: "Skopiowano zawartość",
+    versionNotKept: "Wersja pliku {name} z tej odpowiedzi nie została zachowana. To jest ta, która znajduje się teraz w folderze projektu.",
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
@@ -3340,6 +3341,7 @@ export const pl = {
         moreModels: "Więcej modeli",
         pinMoreModels: "Przypnij więcej modeli",
         defaultTag: "Domyślny",
+        multilingualTag: "Wielojęzyczny · Dokładniejszy",
         localModel: "Model lokalny",
         switched: "Ustawiono model osadzeń: {model}",
         switchedNeedsDownload: "Model {model} nie został jeszcze pobrany",
@@ -3359,6 +3361,19 @@ export const pl = {
         deviceGpu: "GPU",
         deviceLocked: "Ustawione przez {name}.",
         deviceSaveError: "Nie udało się zmienić urządzenia osadzeń",
+        rerank: {
+          label: "Zmieniaj kolejność wyników",
+          description:
+            "Drugi mały model ustawia najlepsze trafienia na początku, zanim przeczyta je czat.",
+          hint:
+            "Pomaga najbardziej, gdy pliki nie są po angielsku lub wiele fragmentów mówi prawie to samo. Wydłuża każde pytanie o około sekundę na GPU i około 10 sekund na CPU. Ładuje się przy przeszukiwaniu dokumentów i zwalnia pamięć po kilku minutach bezczynności.",
+          downloadSize: "Po włączeniu pobiera {size}",
+          downloading: "Pobieranie: {done} z {total}",
+          unfinished: "Pobieranie nie zostało ukończone.",
+          retry: "Spróbuj ponownie",
+          loadError: "Nie udało się wczytać ustawienia kolejności wyników",
+          saveError: "Nie udało się zapisać ustawienia kolejności wyników",
+        },
       },
       storage: {
         sectionTitle: "Miejsce na dysku",
@@ -4124,6 +4139,7 @@ export const pl = {
             vllm: "Pamięć podręczna vLLM",
             unslothCompiled: "Skompilowane moduły Unsloth",
             mlxDiffusion: "Modele obrazów przekonwertowane dla komputerów Mac",
+            unslothFp8: "Modele przekonwertowane do FP8",
             hfXet: "Pamięć podręczna transferu Hugging Face",
             hfAssets: "Pamięć podręczna zasobów Hugging Face",
             hfDatasets: "Pamięć podręczna zbiorów danych Hugging Face",
@@ -4528,6 +4544,8 @@ export const pl = {
         size: "{used} / {max} KB",
         save: "Zapisz",
         saved: "Zapisano pamięć",
+        changedElsewhere: "Ten tekst został zmieniony w innym miejscu, więc Twój nie został zapisany. Zapisany tekst znajduje się poniżej. Zapisz ponownie, aby zastąpić go swoim, lub anuluj, aby go zachować.",
+        savedText: "Zapisany tekst",
         loadError: "Nie udało się wczytać pamięci.",
         saveError: "Nie udało się zapisać pamięci.",
         keywords:
@@ -5276,6 +5294,8 @@ export const pl = {
         dockerCopyData: "Aby je zachować, skopiuj je do nowego wolumenu przed przejściem na najnowszy obraz. Polecenie najpierw zatrzymuje Unsloth. Pliki zapisane w innych folderach kontenera nie są kopiowane. W systemie Windows uruchom je w Wierszu polecenia (cmd), ponieważ PowerShell może uszkodzić kopię:",
         dockerCopyDataCommand: "Polecenie kopiowania Dockera",
         dockerPullThenAddVolume: "Następnie pobierz najnowszy obraz, usuń kontener i uruchom go ponownie tym samym poleceniem docker run, dodając poniższą opcję wolumenu:",
+        dockerModelsNotKept: "Pobrane modele nie znajdują się na nazwanym wolumenie ani w folderze hosta, więc znikną po usunięciu tego kontenera. Poniższa opcja wolumenu zachowuje modele pobrane od tego momentu. Wolumen jest na początku pusty i nie przywraca modeli, które masz teraz.",
+        dockerPullAndAddVolume: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami, dodając poniższą opcję wolumenu:",
         dockerVolumeOption: "Opcja wolumenu docker run",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:
@@ -6625,7 +6645,7 @@ export const pl = {
       presencePenalty: "Kara za obecność",
       modelDefaultHint: "Po wyłączeniu obowiązuje ustawienie samego czatu.",
       webFetch: "Czytanie stron internetowych",
-      webFetchHint: "Pozwala nowym czatom otwierać i czytać linki.",
+      webFetchHint: "Pozwala nowym czatom otwierać i czytać linki. Włącza „Szukaj”, jeśli model tego potrzebuje.",
       deepResearch: "Dogłębne badanie",
       deepResearchHint: "Włącza Dogłębne badanie w nowych czatach.",
       settings: "Ustawienia",
@@ -9165,6 +9185,7 @@ export const pl = {
       mlxHint: "Liczba odpowiedzi czatu dekodowanych przez ten model jednocześnie (--parallel). Pozostaw puste, aby użyć wartości domyślnej. Odpowiedzi dzielące dekodowanie kończą się razem szybciej, ale każda trzyma w pamięci własny kontekst przez cały czas działania i nic nie zmniejsza tej liczby, aby się zmieściła — zwiększaj ją tylko, jeśli jest dość pamięci.",
       label: "Sloty równoległe",
       aria: "Równoległe sloty dekodowania",
+      inUse: "używane {value}",
     },
     speculative: {
       label: "Dekodowanie spekulatywne",
@@ -10131,11 +10152,13 @@ export const pl = {
         contextWindow: "Odpowiedź wypełniła okno kontekstu modelu.",
         empty: "Model zwrócił pustą odpowiedź.",
         quoteCut: "Ta odpowiedź mogła zakończyć się przedwcześnie.",
+        repeating: "Zatrzymano, ponieważ model wciąż powtarzał ten sam tekst.",
       },
       remedy: {
         contextWindow: "Rozpocznij nowy czat lub skróć ten, aby kontynuować.",
         empty: "Spróbuj ponownie lub wybierz inny model.",
         quoteCut: "Model mógł wygenerować token specjalny podczas jego cytowania. Zapisuj tokeny specjalne ze spacją w środku, np. < |im_end|> lub < end_of_turn>, poproś model o to samo i spróbuj ponownie.",
+        repeating: "Dotychczasowa odpowiedź została zachowana. Spróbuj ponownie lub zmniejsz poziom rozumowania.",
       },
     },
     infoHint: {
@@ -10212,6 +10235,13 @@ export const pl = {
     failed: "Instalacja nie została ukończona. Szczegóły są w dzienniku serwera.",
     retry: "Spróbuj ponownie",
     notInstalled: "Pakiety Data Recipes nie są jeszcze zainstalowane.",
+  },
+  recipeCommand: {
+    title: "Uruchomić polecenie z tego przepisu?",
+    body: "Ten przepis został zaimportowany i uruchamia lokalny serwer MCP: poniższe polecenie działa na komputerze, na którym działa Unsloth, poza piaskownicą. Uruchom je tylko wtedy, gdy ufasz źródłu przepisu.",
+    env: "Zmienne środowiskowe: {names}",
+    run: "Uruchom",
+    refused: "Polecenie z zaimportowanego przepisu nie zostało zatwierdzone.",
   },
   projectDialog: {
     removeItem: "Usuń {name}",

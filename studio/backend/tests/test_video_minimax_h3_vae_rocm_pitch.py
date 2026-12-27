@@ -152,18 +152,57 @@ def test_not_on_cuda_or_on_other_archs(gfx1151, monkeypatch):
     assert not any(_padded(lin) for lin in _linears(vae))
 
 
-def test_windows_needs_an_explicit_opt_in(gfx1151, monkeypatch):
+def test_windows_pads_the_decoder_too_and_the_switch_turns_it_off(gfx1151, monkeypatch):
     monkeypatch.setattr(H.sys, "platform", "win32")
-    monkeypatch.delenv(PITCH_ENV, raising = False)
+    vae = AutoencoderKLMiniMaxH3()
+    assert place(vae) == 4
+    assert all(_padded(block.to_q) for block in vae.decoder.transformer_blocks)
+    assert LEVER in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
+    assert vae.decoder._unsloth_padded_weights
+
+    monkeypatch.setenv(PITCH_ENV, "0")
     vae = AutoencoderKLMiniMaxH3()
     assert place(vae) == 0
     assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
     assert not any(_padded(lin) for lin in _linears(vae))
 
-    monkeypatch.setenv(PITCH_ENV, "1")
+
+@pytest.mark.parametrize("platform, buffers", [("win32", 1), ("linux", 0)])
+@pytest.mark.parametrize("can_pin", [True, False])
+def test_windows_uploads_through_one_page_locked_buffer(
+    gfx1151, monkeypatch, platform, buffers, can_pin
+):
+    monkeypatch.setattr(H.sys, "platform", platform)
+    pinned, empty, to = [], torch.empty, torch.Tensor.to
+
+    def fake_empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            pinned.append(args)
+            if not can_pin:
+                raise RuntimeError("Cannot access accelerator device")
+        return empty(*args, **kwargs)
+
     vae = AutoencoderKLMiniMaxH3()
-    assert place(vae) == 4
-    assert all(_padded(block.to_q) for block in vae.decoder.transformer_blocks)
+    block = vae.decoder.transformer_blocks[0]
+    block.to_q, block.ff = block.ff, block.to_q  # the largest weight comes first
+    want = [lin.weight.detach().clone() for lin in _linears(vae)]
+    monkeypatch.setattr(torch, "empty", fake_empty)
+    # an upload always copies; to("cpu") would hand the buffer itself out
+    monkeypatch.setattr(
+        torch.Tensor,
+        "to",
+        lambda x, *a, **k: x.clone() if a and str(a[0]) == "cpu" else to(x, *a, **k),
+    )
+    assert _PLACE(vae, "cpu", speed_mode = "default") == 4
+    monkeypatch.undo()
+    if can_pin:
+        assert len(pinned) == buffers
+    assert bool(pinned) == bool(buffers)
+    assert all(torch.equal(lin.weight, w) for lin, w in zip(_linears(vae), want))
 
 
 def test_image_vae_is_left_alone(gfx1151):

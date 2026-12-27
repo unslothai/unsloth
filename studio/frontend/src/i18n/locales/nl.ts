@@ -108,6 +108,7 @@ export const nl = {
     revealFolder: "Weergeven in map",
     pathCopied: "Pad gekopieerd",
     contentsCopied: "Inhoud gekopieerd",
+    versionNotKept: "De versie van {name} uit dit antwoord is niet bewaard. Dit is de versie die nu in de projectmap staat.",
     openFailed: "Kan {name} niet openen.",
     revealFailed: "Kan {name} niet in de map weergeven.",
   },
@@ -3344,6 +3345,7 @@ export const nl = {
         moreModels: "Meer modellen",
         pinMoreModels: "Meer modellen vastzetten",
         defaultTag: "Standaard",
+        multilingualTag: "Meertalig · Nauwkeuriger",
         localModel: "Lokaal model",
         switched: "Embeddingmodel ingesteld op {model}",
         switchedNeedsDownload: "{model} is nog niet gedownload",
@@ -3363,6 +3365,19 @@ export const nl = {
         deviceGpu: "GPU",
         deviceLocked: "Ingesteld door {name}.",
         deviceSaveError: "Kan het embeddingapparaat niet wijzigen",
+        rerank: {
+          label: "Resultaten herschikken",
+          description:
+            "Een tweede klein model zet de beste resultaten bovenaan voordat de chat ze leest.",
+          hint:
+            "Helpt het meest als je bestanden niet in het Engels zijn of veel passages bijna hetzelfde zeggen. Voegt per vraag ongeveer een seconde toe op een GPU en ongeveer 10 seconden op een CPU. Het model wordt geladen als je in documenten zoekt en na enkele minuten zonder gebruik weer vrijgegeven.",
+          downloadSize: "Downloadt {size} bij inschakelen",
+          downloading: "Downloaden: {done} van {total}",
+          unfinished: "De download is niet voltooid.",
+          retry: "Opnieuw proberen",
+          loadError: "Kan de instelling voor herschikken niet laden",
+          saveError: "Kan de instelling voor herschikken niet opslaan",
+        },
       },
       storage: {
         sectionTitle: "Opslag",
@@ -4126,6 +4141,7 @@ export const nl = {
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
             mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
+            unslothFp8: "Naar FP8 omgezette modellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -4530,6 +4546,8 @@ export const nl = {
         size: "{used} / {max} KB",
         save: "Opslaan",
         saved: "Geheugen opgeslagen",
+        changedElsewhere: "Deze tekst is ergens anders gewijzigd, dus die van jou is niet opgeslagen. De opgeslagen tekst staat hieronder. Sla opnieuw op om die door jouw tekst te vervangen, of annuleer om die te behouden.",
+        savedText: "Opgeslagen tekst",
         loadError: "Kan geheugen niet laden.",
         saveError: "Kan geheugen niet opslaan.",
         keywords:
@@ -5274,6 +5292,8 @@ export const nl = {
         dockerCopyData: "Kopieer ze naar een nieuw volume voordat je naar de nieuwste image gaat om ze te behouden. De opdracht stopt Unsloth eerst. Bestanden in andere mappen van de container worden niet gekopieerd. Voer hem in Windows uit in de Opdrachtprompt (cmd), omdat PowerShell de kopie kan beschadigen:",
         dockerCopyDataCommand: "Docker-kopieeropdracht",
         dockerPullThenAddVolume: "Haal daarna de nieuwste image op, verwijder de container en start hem opnieuw met dezelfde docker run-opdracht, aangevuld met de volume-optie hieronder:",
+        dockerModelsNotKept: "Gedownloade modellen staan niet op een volume met een naam of in een map op de host, dus ze gaan verloren wanneer deze container wordt verwijderd. De volume-optie hieronder bewaart de modellen die je daarna downloadt. Het volume begint leeg en brengt de modellen die je nu hebt niet terug.",
+        dockerPullAndAddVolume: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes, aangevuld met de volume-optie hieronder:",
         dockerVolumeOption: "Volume-optie voor docker run",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:
@@ -6622,7 +6642,7 @@ export const nl = {
       presencePenalty: "Aanwezigheidsstraf",
       modelDefaultHint: "Uit gebruikt de eigen instelling van de chat.",
       webFetch: "Webpagina's lezen",
-      webFetchHint: "Laat nieuwe chats links openen en lezen.",
+      webFetchHint: "Laat nieuwe chats links openen en lezen. Zet Zoeken aan als het model dat nodig heeft.",
       deepResearch: "Diepgaand onderzoek",
       deepResearchHint: "Zet Diepgaand onderzoek aan in nieuwe chats.",
       settings: "Instellingen",
@@ -9181,6 +9201,7 @@ export const nl = {
       mlxHint: "Aantal chatantwoorden dat dit model tegelijk decodeert (--parallel). Leeg laten voor de standaard. Antwoorden die een decodering delen, zijn samen sneller klaar, maar elk houdt zijn eigen context in het geheugen zolang het loopt, en niets verlaagt het aantal zodat het past — verhoog het alleen als het geheugen er is.",
       label: "Parallelle slots",
       aria: "Parallelle decodeerslots",
+      inUse: "{value} in gebruik",
     },
     speculative: {
       label: "Speculatieve decodering",
@@ -10147,11 +10168,13 @@ export const nl = {
         contextWindow: "Het antwoord heeft het contextvenster van het model gevuld.",
         empty: "Het model gaf een leeg antwoord.",
         quoteCut: "Dit antwoord is mogelijk te vroeg gestopt.",
+        repeating: "Gestopt omdat het model steeds dezelfde tekst herhaalde.",
       },
       remedy: {
         contextWindow: "Start een nieuwe chat of maak deze korter om door te gaan.",
         empty: "Probeer het opnieuw of kies een ander model.",
         quoteCut: "Het model heeft mogelijk een speciaal token uitgevoerd terwijl het dat citeerde. Schrijf speciale tokens met een spatie erin, zoals < |im_end|> of < end_of_turn>, vraag het model hetzelfde te doen en probeer het opnieuw.",
+        repeating: "Het antwoord tot nu toe blijft bewaard. Probeer het opnieuw of verlaag het redeneerniveau.",
       },
     },
     infoHint: {
@@ -10228,6 +10251,13 @@ export const nl = {
     failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
     retry: "Opnieuw proberen",
     notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
+  },
+  recipeCommand: {
+    title: "Opdracht van dit recept uitvoeren?",
+    body: "Dit recept is geïmporteerd en start een lokale MCP-server: de opdracht hieronder wordt buiten de sandbox uitgevoerd op de computer waarop Unsloth draait. Voer deze alleen uit als je de herkomst van het recept vertrouwt.",
+    env: "Omgevingsvariabelen: {names}",
+    run: "Uitvoeren",
+    refused: "De opdracht uit het geïmporteerde recept is niet goedgekeurd.",
   },
   projectDialog: {
     removeItem: "{name} verwijderen",

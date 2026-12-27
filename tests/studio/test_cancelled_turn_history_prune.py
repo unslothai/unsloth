@@ -120,6 +120,7 @@ def _send_path_slice() -> str:
         + "  const sideContext: any[] = [], mainMessages: any[] = [];\n"
         # Every case is text only, so the earlier-image gate (#24062) never fires.
         + "  const dropEarlierImages = false;\n"
+        + "  const imageGateReason: string | null = null;\n"
     )
     unbound = _unbound_run_locals(body, prelude)
     assert not unbound, (
@@ -471,6 +472,22 @@ def test_a_reloaded_stop_with_no_persisted_marker_is_still_dropped():
         )
         assert out["roles"] == ["user"], f"isExternalRequest={is_external}"
         assert out["contents"] == ["second"]
+
+
+def test_a_deep_research_run_stopped_at_its_plan_keeps_its_question():
+    for run in (
+        'researchRun: { id: "run-1", status: "cancelled" }',
+        'researchStatus: "cancelled"',
+    ):
+        reply = (
+            '{ role: "assistant", content: [{ type: "text", text: "" }],'
+            ' status: { type: "complete", reason: "stop" },'
+            ' metadata: { custom: { researchRunId: "run-1", serverManaged: true, %s } } }' % run
+        )
+        for is_external in ("false", "true"):
+            out = _run(_send_script(f"[{_user('first')}, {reply}, {_user('second')}]", is_external))
+            assert out["roles"] == ["user", "assistant", "user"], run
+            assert out["contents"] == ["first", STOPPED, "second"], run
 
 
 def test_the_send_path_still_carries_an_answered_exchange():
