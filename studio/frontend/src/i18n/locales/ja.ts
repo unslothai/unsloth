@@ -3094,8 +3094,6 @@ export const ja = {
           downloading: "ダウンロード中: {done} / {total}",
           unfinished: "ダウンロードが完了しませんでした。",
           retry: "再試行",
-          loadError: "再ランキングの設定を読み込めませんでした",
-          saveError: "再ランキングの設定を保存できませんでした",
         },
       },
       storage: {

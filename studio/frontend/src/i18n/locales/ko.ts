@@ -3101,8 +3101,6 @@ export const ko = {
           downloading: "다운로드 중: {total} 중 {done}",
           unfinished: "다운로드가 완료되지 않았습니다.",
           retry: "다시 시도",
-          loadError: "재정렬 설정을 불러올 수 없습니다",
-          saveError: "재정렬 설정을 저장할 수 없습니다",
         },
       },
       storage: {

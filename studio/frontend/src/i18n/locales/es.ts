@@ -3157,8 +3157,6 @@ export const es = {
           downloading: "Descargando: {done} de {total}",
           unfinished: "La descarga no ha terminado.",
           retry: "Reintentar",
-          loadError: "No se pudo cargar el ajuste de reordenación",
-          saveError: "No se pudo guardar el ajuste de reordenación",
         },
       },
       storage: {

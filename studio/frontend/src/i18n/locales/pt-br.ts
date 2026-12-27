@@ -3147,8 +3147,6 @@ export const ptBR = {
           downloading: "Baixando: {done} de {total}",
           unfinished: "O download não foi concluído.",
           retry: "Tentar novamente",
-          loadError: "Não foi possível carregar a configuração de reordenação",
-          saveError: "Não foi possível salvar a configuração de reordenação",
         },
       },
       storage: {

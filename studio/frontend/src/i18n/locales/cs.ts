@@ -3355,8 +3355,6 @@ export const cs = {
           downloading: "Stahování: {done} z {total}",
           unfinished: "Stahování se nedokončilo.",
           retry: "Zkusit znovu",
-          loadError: "Nastavení přeřazování se nepodařilo načíst",
-          saveError: "Nastavení přeřazování se nepodařilo uložit",
         },
       },
       storage: {

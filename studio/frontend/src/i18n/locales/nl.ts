@@ -3375,8 +3375,6 @@ export const nl = {
           downloading: "Downloaden: {done} van {total}",
           unfinished: "De download is niet voltooid.",
           retry: "Opnieuw proberen",
-          loadError: "Kan de instelling voor herschikken niet laden",
-          saveError: "Kan de instelling voor herschikken niet opslaan",
         },
       },
       storage: {

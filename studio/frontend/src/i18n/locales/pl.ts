@@ -3371,8 +3371,6 @@ export const pl = {
           downloading: "Pobieranie: {done} z {total}",
           unfinished: "Pobieranie nie zostało ukończone.",
           retry: "Spróbuj ponownie",
-          loadError: "Nie udało się wczytać ustawienia kolejności wyników",
-          saveError: "Nie udało się zapisać ustawienia kolejności wyników",
         },
       },
       storage: {

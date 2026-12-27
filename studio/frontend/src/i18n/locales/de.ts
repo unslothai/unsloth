@@ -3164,10 +3164,6 @@ export const de = {
           downloading: "Wird heruntergeladen: {done} von {total}",
           unfinished: "Der Download wurde nicht abgeschlossen.",
           retry: "Erneut versuchen",
-          loadError:
-            "Die Einstellung zum Neusortieren konnte nicht geladen werden",
-          saveError:
-            "Die Einstellung zum Neusortieren konnte nicht gespeichert werden",
         },
       },
       storage: {

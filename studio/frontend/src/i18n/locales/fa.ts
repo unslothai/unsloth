@@ -3323,8 +3323,6 @@ export const fa = {
           downloading: "در حال دانلود: {done} از {total}",
           unfinished: "دانلود کامل نشد.",
           retry: "تلاش دوباره",
-          loadError: "بارگذاری تنظیم بازچینی ممکن نشد",
-          saveError: "ذخیره تنظیم بازچینی ممکن نشد",
         },
       },
       storage: {

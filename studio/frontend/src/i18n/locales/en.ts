@@ -3166,8 +3166,6 @@ export const en = {
           downloading: "Downloading: {done} of {total}",
           unfinished: "The download did not finish.",
           retry: "Retry",
-          loadError: "Couldn't load the reranking setting",
-          saveError: "Couldn't save the reranking setting",
         },
       },
       storage: {
