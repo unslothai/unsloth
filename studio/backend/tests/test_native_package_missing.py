@@ -125,7 +125,7 @@ def test_a_pc_with_a_package_still_takes_it(host, repo):
     assert r.predict_engine(fam, model_kind = "gguf") == ENGINE_SD_CPP
 
 
-# The Arm CUDA bundle links libcudart.so.13 and glibc 2.38, and nothing starts it before the install.
+# The Arm CUDA bundle links libcudart.so.13 and glibc 2.38.
 _TOO_OLD = [
     (dict(cuda = "12"), "CUDA 13 (NVIDIA driver 580 or newer)"),
     (dict(old_glibc = "2.35"), "Ubuntu 24.04 or newer"),

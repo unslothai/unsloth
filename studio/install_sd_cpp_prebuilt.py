@@ -343,7 +343,7 @@ def upstream_fallback_lacks_marker(marker: Optional[str], tag: Optional[str] = N
 
 
 def arm64_cuda_shortfall(asset: Optional[str], cuda_major: Optional[str] = None) -> Optional[str]:
-    """What this host lacks for the Linux arm64 CUDA bundle; CUDA bundles are not started before install."""
+    """Static on purpose: CUDA bundles are not started before install, so they cannot be probed."""
     name = (asset or "").lower()
     if not ("linux" in name and "cuda" in name and any(t in name for t in _ARCH_TOKENS["arm64"])):
         return None
