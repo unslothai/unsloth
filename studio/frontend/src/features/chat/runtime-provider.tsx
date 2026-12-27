@@ -1044,7 +1044,7 @@ class OfficeTemplateAdapter implements AttachmentAdapter {
 
 const MAX_TOOL_ONLY_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 
-/** Whether this turn's python tool runs in Studio's sandbox; matches chat-adapter.ts. */
+/** Matches chat-adapter.ts. */
 export function pythonToolRunsInStudio(
   state: Parameters<typeof codeToolsOn>[0] = useChatRuntimeStore.getState(),
 ): boolean {
@@ -2670,7 +2670,7 @@ function useStudioRuntimeAdapters(
             return true;
           }
           if (!ownsVisibleThread()) return false;
-          // A legacy browser copy served in an outage is older, not an external update.
+          // A legacy browser copy served in an outage is not an external update.
           if (fromBackend) {
             if (backendMessages && parentsAtRead) {
               const thread = aui.thread();
@@ -2937,7 +2937,7 @@ function useStudioRuntimeAdapters(
     () => ({
       async load() {
         const completeLoad = <T,>(result: T, loadedThreadId?: string): T => {
-          // A runtime bootstraps on an empty thread first, so an unrequested load is not readiness.
+          // Runtimes bootstrap on an empty thread first: an unrequested load is not readiness.
           const loadedTheRequestedThread =
             !reloadReadyThreadId || loadedThreadId === reloadReadyThreadId;
           if (onInitialHistoryReady) {
@@ -3563,7 +3563,7 @@ function ThreadAutoSwitch({
     threadId,
   ]);
 
-  // Leaving Chat clears activeThreadId; returning changes no deps above. Refill, keeping any live id.
+  // Leaving Chat clears activeThreadId; returning changes no deps above.
   useEffect(() => {
     if (!chatActive || !syncActiveThreadId || isLoading || mainThreadId !== threadId) {
       return;
@@ -3722,7 +3722,7 @@ function ThreadNewChatSwitch({
           () => undefined,
         );
       } catch {
-        // No thread mounted yet, so there is no composer to carry anything over.
+        // No thread mounted yet, so no composer.
       }
     };
     if (shouldClearAttachments && !clearAfterSwitch) {
@@ -3997,7 +3997,7 @@ function ThreadScopedSettingsSync({
 
     const sync = () => {
       if (cancelled || paired) return;
-      // Use defaults during the read, or a send could use the old chat's permissions.
+      // Defaults during the read, or a send could use the old chat's permissions.
       if (!defaulted) {
         defaulted = true;
         applyThreadScopedSettings(null, null);
@@ -4535,7 +4535,7 @@ function CancelRegistrar(): ReactElement | null {
           runtime?.threads.getById(threadId).cancelRun();
           return;
         } catch {
-          // Try the other alias; the run may also have ended between reads.
+          // Try the other alias; the run may have ended between reads.
         }
       }
     };
@@ -4590,7 +4590,7 @@ function ThreadBackendAutosave({
   const aui = useAui();
   const saveChainRef = useRef(Promise.resolve());
   const pendingFirstSavesRef = useRef(new Map<string, Promise<void>>());
-  // Threads whose last whole-chat save failed: a reply-only checkpoint would leave its parent unsaved.
+  // Last whole-chat save failed: a reply-only checkpoint would leave its parent unsaved.
   const fullSaveDueRef = useRef(new Set<string>());
   // A ref: saves may resolve after pane is hidden.
   const backgroundedRef = useRef(backgrounded);
@@ -4859,7 +4859,7 @@ export function ChatRuntimeProvider({
 }): ReactElement {
   const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
-  // A ref so memo never rebuilds the runtime; side chats never publish as active.
+  // Ref so memo never rebuilds the runtime; side chats never publish as active.
   const backgroundedRef = useRef(backgrounded || detached);
   backgroundedRef.current = backgrounded || detached;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
@@ -4923,7 +4923,7 @@ export function ChatRuntimeProvider({
         <ActiveThreadSync enabled={ownsActiveChat && !newThreadNonce && !initialThreadId} />
         {/* Compare clears activeThreadId; only this restores it for nonce chats. */}
         <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
-        {/* Skipped when detached: disabled, it writes defaults over open chat's settings. */}
+        {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
         {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
         <ActiveBranchRegistrar enabled={ownsActiveChat} />
         <ThreadContextUsageRecount enabled={ownsActiveChat} />

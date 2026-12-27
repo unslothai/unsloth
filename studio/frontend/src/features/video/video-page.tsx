@@ -40,6 +40,7 @@ import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
+import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
@@ -236,6 +237,7 @@ import {
   MediaGenerationPresetControl,
   type VideoGenerationPresetParams,
   closestDurationIndex,
+  reloadedValue,
   shouldApplyModelDefaults,
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
@@ -337,6 +339,7 @@ import {
 } from "./reference-trim";
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
+  bakedVideoLoraLabels,
   heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
@@ -499,16 +502,17 @@ function defaultsFor(repoId: string, family?: string): { steps: number; guidance
   // HF snapshot paths end in a commit hash: use models-- folder name.
   const snapshot = repoId.replace(/\\/g, "/").match(/models--[^/]+?--([^/]+)\/snapshots\/[^/]+\/?$/);
   const modelName = snapshot ? fold(snapshot[1]) : name;
-  return (
-    MODEL_DEFAULTS.find((d) =>
-      (d.match.startsWith("wan") || d.match === "fusionx"
-        ? name
-        : d.match.startsWith("cosmos3")
-          ? modelName
-          : id
-      ).includes(d.match),
-    ) ?? DEFAULT_GEN
+  const row = MODEL_DEFAULTS.find((d) =>
+    (d.match.startsWith("wan") || d.match === "fusionx"
+      ? name
+      : d.match.startsWith("cosmos3")
+        ? modelName
+        : id
+    ).includes(d.match),
   );
+  // Lightricks' 30 steps for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
+  if (row?.match === "ltx" && minor === 3) return { steps: 30, guidance: 4 };
+  return row ?? DEFAULT_GEN;
 }
 
 function defaultsKeyFor(repoId: string, familyOverride: string): string {
@@ -1314,8 +1318,7 @@ function isH3PipelinePick(repoId: string, kind: VideoLoadOptions["kind"], family
   return leaf === H3_BF16_REPO.split("/")[1].toLowerCase();
 }
 
-// What a pick optimistically replaced, so a load that never takes can put it all back. The
-// quant label and the recipe move together at pick time, so they roll back together.
+// What a pick optimistically replaced, restored if the load never takes. Quant label and recipe roll back together.
 type PickRevert = {
   prev: string | null;
   steps: number;
@@ -1903,6 +1906,7 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
+  const distilledNote = guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -2120,9 +2124,18 @@ function VideoGenerator({
     ? `${status.repo_id ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
     : null;
   const prevLoadedModelRef = useRef<string | null>(null);
+  const formerDefaults = useRef<{
+    model: string;
+    steps: number;
+    guidance: number;
+    flowShift: number | null;
+    audioFlowShift: number | null;
+  } | null>(null);
+  const loadedModelId = [status?.repo_id, status?.gguf_variant, status?.h3_task].join("|");
   useEffect(() => {
     const modelChanged = loadedModelKey !== prevLoadedModelRef.current;
     prevLoadedModelRef.current = loadedModelKey;
+    if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const applyDefaults = shouldApplyModelDefaults(
@@ -2130,6 +2143,15 @@ function VideoGenerator({
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
       );
+      const former = formerDefaults.current;
+      const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
+      formerDefaults.current = {
+        model: loadedModelId,
+        steps: defaultSteps,
+        guidance: defaultGuidance,
+        flowShift: defaultFlowShift,
+        audioFlowShift: defaultAudioFlowShift,
+      };
       // Must run after the family effect on the same status.
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
@@ -2141,6 +2163,13 @@ function VideoGenerator({
         if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
       } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
+      if (reloaded && former) {
+        setSteps((cur) => reloadedValue(cur, former.steps, defaultSteps));
+        setGuidance((cur) => reloadedValue(cur, former.guidance, defaultGuidance));
+        setFlowShift((cur) => reloadedValue(cur, former.flowShift, defaultFlowShift));
+        setAudioFlowShift((cur) => reloadedValue(cur, former.audioFlowShift, defaultAudioFlowShift));
+        return;
+      }
       setSteps(defaultSteps);
       setGuidance(defaultGuidance);
       setFlowShift(defaultFlowShift);
@@ -2152,6 +2181,7 @@ function VideoGenerator({
     defaultGuidance,
     defaultSteps,
     fpsOptions,
+    loadedModelId,
     loadedModelKey,
     setPickedFps,
     status,
@@ -3848,6 +3878,7 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = lastLoad.current;
     if (l) {
+      if (!quantRevert.current) pickRecipeSuperseded.current = null;
       void handleLoad(l.repoId, {
         kind: l.kind,
         filename: l.filename,
@@ -4125,14 +4156,14 @@ function VideoGenerator({
       try {
         setStatusIfNewest(++statusTicket.current, await unloadVideoModel());
         setQuant(null);
-        // Wait for any in-flight load start to finish, or the older handler skips its compensating unload
-        // and leaves a large load running with no cancel.
+        // Wait for an in-flight load start, or the older handler skips its compensating unload and
+        // leaves a large load running with no cancel.
         const pending = pendingStart.current;
         if (pending) {
           try {
             await pending;
           } catch {
-            // Its own handler reports the failure; this only waits for the window to close.
+            // Its own handler reports the failure.
           }
         }
         // Restored tracking means the compensating unload failed and the load still runs.
@@ -4303,7 +4334,7 @@ function VideoGenerator({
         prompt: prompt.trim(),
         // Sent only if guidance uses it: the recipe records no ignored prompt.
         negative_prompt:
-          status?.supports_cfg !== false && guidance > 0
+          status?.supports_cfg !== false && usesNegativePrompt(guidance)
             ? negativePrompt.trim() || undefined
             : undefined,
         ...generateCanvas,
@@ -4360,8 +4391,7 @@ function VideoGenerator({
     admitting.current = false;
     if (cancelOnAdmit.current) {
       cancelOnAdmit.current = false;
-      // Cancel was pressed while the POST was in flight: stop exactly the clip it created. The
-      // follow below then reads its cancelled outcome and clears the page.
+      // Cancel was pressed while the POST was in flight: stop exactly the clip it created.
       if (accepted.video_id) {
         try {
           await cancelVideoGeneration(accepted.video_id);
@@ -4862,7 +4892,7 @@ function VideoGenerator({
               onChange={setNegativePrompt}
               open={negativeOpen}
               onOpenChange={setNegativeOpen}
-              hint="What to steer the video away from. Only used when guidance is above 0."
+              hint={negativePromptHint(defaultGuidance)}
             />
           )}
 
@@ -5414,7 +5444,7 @@ function VideoGenerator({
 
           <SliderField
             label="Steps"
-            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
+            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (30 to 40)."
             value={steps}
             min={1}
             max={100}
@@ -5424,13 +5454,18 @@ function VideoGenerator({
           {status?.supports_cfg !== false && (
             <SliderField
               label="Guidance"
-              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
+              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the full model uses real guidance (3 to 4)."
               value={guidance}
               min={0}
               max={20}
               step={0.5}
               onChange={setGuidance}
             />
+          )}
+          {status?.supports_cfg !== false && distilledNote && (
+            <p className="text-xs text-muted-foreground" data-testid="video-guidance-note">
+              {distilledNote}
+            </p>
           )}
           {defaultFlowShift != null && (
             <SliderField
@@ -5471,7 +5506,7 @@ function VideoGenerator({
               catalog={loraCapable ? loraCatalog : EMPTY_LORA_CATALOG}
               selection={loraSelection}
               onSelectionChange={setLoraSelection}
-              baked={status?.baked_loras ?? []}
+              baked={bakedVideoLoraLabels(status)}
               reloadNeeded={loraReloadNeeded}
               strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
               reloadDisabled={busy !== null || !canReapply}

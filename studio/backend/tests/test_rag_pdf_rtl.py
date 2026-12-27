@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Right-to-left PDF pages are indexed in reading order, whichever way the file draws them."""
-
 import re
 import time
 
@@ -15,7 +13,7 @@ import fitz
 from core.rag import parsers
 
 SIZE = 10
-STEP = 6  # every glyph is 0.6 em wide
+STEP = 6  # glyphs are 0.6 em wide
 
 HEBREW = "העובדים מקבלים עשרים ימי חופשה בתשלום בכל שנה"
 
@@ -133,4 +131,4 @@ def test_a_long_row_of_dots_is_read_in_linear_time():
     line = [parsers._Glyph(c, i * 5, i * 5 + 5, 10) for i, c in enumerate("א" + "." * 60_000)]
     started = time.monotonic()
     assert parsers._read_run(line, True, False) == "." * 60_000 + "א"
-    assert time.monotonic() - started < 30  # rereading the row from every dot took minutes
+    assert time.monotonic() - started < 30  # rereading the row per dot took minutes

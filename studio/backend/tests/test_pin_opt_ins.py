@@ -65,6 +65,8 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -149,6 +151,8 @@ ALL = (
     "GGML_CPU_Q8_THREE",
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
+    "LLAMA_KV_RANGE",
+    "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -1218,6 +1222,14 @@ def test_kept_buffer_plans_on_the_timed_launches(tmp_path, monkeypatch):
     assert _run(binary, whole, arch = "qwen35") == ([], {})
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    windows = tmp_path / "windows"
+    windows.mkdir()
+    windows = _build(windows, {"ggml-base.dll": (plans,)})
+    assert _run(windows, whole, arch = "qwen35") == ([plans], {plans: "1"})
+    for args in ([*whole, *MTP], [*whole, *CACHE], ["--fit", "on"]):
+        assert _run(windows, args, arch = "qwen35") == ([], {}), args
+    assert _run(windows, whole, arch = "qwen35", backend = "vulkan") == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
     assert _run(binary, whole, arch = "qwen35") == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setenv("UNSLOTH_ALLOC_PLANS", "off")
@@ -3313,26 +3325,31 @@ def test_qwen4_step_kernels_under_24_gb_need_room(tmp_path, linux, x86, free, ar
         assert not _step(binary, [*args, *drafter], env = dict(env), free = (free,), sm = 86) & STEP
 
 
-def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
-    tmp_path, x86, monkeypatch
-):
+def test_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(tmp_path, x86, monkeypatch):
     name = "LLAMA_SHARE_ENCODER_BUFFERS"
     binary = _build(tmp_path, {"libllama.so.1.1.1": (name,), "llama.dll": (name,)})
     q4 = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
-    whole = [*q4, "--fit", "off", "--mmproj", "mmproj-F16.gguf", *MTP]
+    iq3 = ["-m", "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"]
+    pictures = ["--fit", "off", "--mmproj", "mmproj-F16.gguf"]
+    whole = [*q4, *pictures, *MTP]
+    others = (
+        ("inkling2", ["-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", *pictures]),
+        ("qwen35", ["-m", "Qwen3.8-27B-UD-Q4_K_XL.gguf", *pictures, *MTP]),
+    )
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
 
     def on(args = whole, **kw):
         return name in _step(binary, args, **{"sm": 120, "free": (31837,), **kw})
 
-    assert on() and on(free = (31175,))
+    assert on() and on(free = (31175,)) and on([*iq3, *pictures, *MTP])
+    assert all(on(args, arch = arch) for arch, args in others)
     for args in (
         [*q4, "--fit", "off", *MTP],
         [*q4, "--fit", "on", "--mmproj", "mmproj-F16.gguf", *MTP],
         [*whole, "--no-mmproj-offload"],
         [*whole, *CACHE],
-        [*whole, "-m", "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"],
+        [*whole, "-m", "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf"],
     ):
         assert not on(args), args
     for other in (
@@ -3355,27 +3372,307 @@ def test_qwen4_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(
     monkeypatch.setattr(lc.sys, "platform", "darwin")
     assert not on()
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert on()
+    assert on() and on([*iq3, *pictures, *MTP])
+    assert not any(on(args, arch = arch) for arch, args in others)
 
 
-def test_qwen4_whole_on_rtx50_in_wsl2_plans_with_at_most_the_measured_memory(monkeypatch):
+def test_whole_models_on_rtx50_in_wsl2_plan_with_at_most_the_measured_memory(monkeypatch):
     q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 
-    def free(
+    def most(
         mib,
         model = q4,
         total = 32607,
         sm = 120,
         extra = (),
     ):
-        rows = [(0, mib, total), *extra]
-        return lc._qwen4_wsl_plan_mem(rows, model, lambda _idx: sm)[0][1]
+        got = lc._wsl_whole_card_plan([(3, mib), *extra], {3: total}, model, lambda _idx: sm)
+        assert got is None or got[0] == 3
+        return got and got[1]
 
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
-    assert [free(mib) for mib in (31781, 31904, 31905, 32128)] == [31781, 31904, 31904, 31904]
-    assert free(32128, model = q4.replace("Q4_K_XL", "IQ3_XXS")) == 32128
-    assert free(32128, sm = 89) == free(32128, sm = None) == 32128
-    assert free(48000, total = 49140) == 48000
-    assert free(32128, extra = ((1, 32128, 32607),)) == 32128
+    assert [most(mib) for mib in (31740, 31760, 31761, 32128)] == [None, None, 31760, 31760]
+    assert most(32128, model = q4.replace("Q4_K_XL", "IQ3_XXS")) == 31698
+    assert most(32128, model = "Qwen3.8-27B-UD-Q4_K_XL.gguf") == 32018
+    assert most(32128, model = "Inkling-2-Mini-UD-Q4_K_XL.gguf") == 32064
+    assert most(32128, model = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf") is None
+    assert most(32128, sm = 89) is most(32128, sm = None) is None
+    assert most(48000, total = 49140) is None
+    assert most(32128, extra = ((1, 32128),)) is None
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
-    assert free(32128) == 32128
+    assert most(32128) is None
+
+
+ONE_PASS = "LLAMA_PROMPT_ONE_PASS_MIN"
+ONE_PASS_SETS = {
+    "LLAMA_SERVER_CKPT_INCALL": "1",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "12288",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "480",
+}
+PCIE_3_X8, PCIE_4_X4, PCIE_3_X4, PCIE_3_X16 = 7.88, 7.876, 3.94, 15.76
+
+
+def _one_pass(
+    tmp_path,
+    args = None,
+    *,
+    link = PCIE_3_X8,
+    free = 15750,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    binary = _build(at, {"libllama.so.1.1.1": (ONE_PASS,)})
+    args = [*_from_ram("1024"), *MTP] if args is None else args
+    kw = {"arch": "qwen4exp", "gpu_free_mib": (free,), "link_gbps": lambda: link, **kw}
+    done, env = _run(binary, args, **{"cuda_sm": 120, "table_in_ram": True, **kw})
+    assert (ONE_PASS in done) == (env.get(ONE_PASS) == "auto")
+    return env if ONE_PASS in done else None
+
+
+@pytest.mark.parametrize("link", [PCIE_3_X8, PCIE_4_X4, PCIE_3_X4])
+def test_long_prompts_in_one_pass_behind_a_slow_link(tmp_path, linux, link):
+    env = _one_pass(tmp_path, link = link)
+    assert env == {**env, ONE_PASS: "auto", **ONE_PASS_SETS}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"link": PCIE_3_X16},
+        {"link": None},
+        {"table_in_ram": False},
+        {"free": 12000},
+        {"free": 24100},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"arch": "gemma4"},
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("2048"), *MTP]},
+        {"args": [*_from_ram("1024"), *DFLASH]},
+        {"args": _from_ram("1024")},
+        {"args": [*_from_ram("1024"), *MTP, "-b", "2048"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-mib", "6000"]},
+        {"args": ["-m", Q4_GGUF, *CACHE, *MTP, "--ubatch-size", "1024"]},
+        {"env": {"LLAMA_MOE_LAYER_MAJOR_BATCH": "8192"}},
+        {"env": {"LLAMA_ARG_BATCH": "4096"}},
+        {"env": {"LLAMA_BATCH_CUTS_BALANCE": "1"}},
+        {"env": {ONE_PASS: "9000"}},
+    ],
+)
+def test_no_one_pass_prompts_elsewhere(tmp_path, linux, case):
+    assert _one_pass(tmp_path, **case) is None
+
+
+def test_one_pass_prompts_switch(tmp_path, linux, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "off")
+    assert _one_pass(tmp_path) is None
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+    assert _one_pass(tmp_path, link = PCIE_3_X16, table_in_ram = False)[ONE_PASS] == "auto"
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_ONE_PASS")
+    monkeypatch.setenv("UNSLOTH_MOE_GROUPS", "off")
+    assert _one_pass(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "gib, lazy, once, scanned, on",
+    [
+        (29.0, None, "1", True, False),
+        (37.0, None, "1", True, False),
+        (37.3, None, "1", True, True),
+        (120.0, None, "1", True, True),
+        (120.0, None, "0", True, False),
+        (120.0, "on", "1", True, True),
+        (29.0, "off", None, True, True),
+        (None, None, "1", True, False),
+        (120.0, None, "1", False, False),
+    ],
+)
+def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
+    tmp_path, linux, monkeypatch, gib, lazy, once, scanned, on
+):
+    cls, mib = lc.LlamaCppBackend, 1024 * 1024
+    named = {"per_layer_token_embd.weight": 10986 * mib, "token_embd.weight": 273 * mib}
+    scan = ("qwen4exp", named, 20928 * mib) if scanned else None
+    monkeypatch.setattr(cls, "_gguf_tensor_scan", lambda self, path: scan)
+    monkeypatch.setattr(cls, "_host_ram_budget_mib", lambda self: gib and int(gib * 1024))
+    monkeypatch.setattr(cls, "_single_cuda_gpu_sm", classmethod(lambda c, i: 120))
+    monkeypatch.setattr(cls, "_mtp_draft_gpu_backend", lambda self, b: "cuda")
+    monkeypatch.setattr(cls, "_GPU_IDS_ARE_PCI_INDICES", True)
+    monkeypatch.setattr(cls, "_nvidia_host_links", staticmethod(lambda: {0: PCIE_3_X8}))
+    backend = cls.__new__(cls)
+    backend._architecture = "qwen4exp"
+    backend._detected_gpu_free_mib = (15754,)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (ONE_PASS,)})
+    cmd = [str(binary), *_from_ram("1024"), *MTP, *(("--lazy-mode", lazy) if lazy else ())]
+    env = {} if once is None else {"LLAMA_LAZY_READ_ONCE": once}
+    out = backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {}
+    assert (out.get(ONE_PASS) == "auto") is on
+
+
+MISS, PROMOTE = "LLAMA_MOE_CPU_MISS", "LLAMA_MOE_CPU_POOL_PROMOTE"
+
+
+def _cpu_misses(
+    tmp_path,
+    monkeypatch,
+    args = None,
+    *,
+    cores = 8,
+    logical = 16,
+    allowed = None,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    binary = _build(at, {"libllama.so.1.1.1": (MISS,)})
+    monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: cores)
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: logical)
+    # Windows has no sched_getaffinity.
+    monkeypatch.setattr(lc.os, "sched_getaffinity", lambda pid: range(logical), raising = False)
+    monkeypatch.setattr(lc, "_restricted_cpu_count", lambda mask, n: allowed)
+    args = [*_from_ram("1024"), *MTP] if args is None else args
+    kw = {
+        "arch": "qwen4exp",
+        "gpu_free_mib": (15750,),
+        "link_gbps": PCIE_3_X8,
+        "cuda_sm": 120,
+        **kw,
+    }
+    done, env = _run(binary, args, **kw)
+    if MISS not in done:
+        return None
+    return env[MISS], env[PROMOTE]
+
+
+@pytest.mark.parametrize("case", [{}, {"cores": 16, "logical": 32}, {"link_gbps": PCIE_4_X4}])
+def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, monkeypatch, case):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    assert _cpu_misses(tmp_path, monkeypatch, **case) == ("1", "4")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"link_gbps": PCIE_3_X16},
+        {"link_gbps": None},
+        {"cores": 4, "logical": 8},
+        {"cores": 6, "logical": 12},
+        {"cores": None},
+        {"cores": 8, "logical": 8},
+        {"allowed": 7},
+        {"gpu_free_mib": (12000,)},
+        {"gpu_free_mib": (24100,)},
+        {"cuda_sm": 89},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("1024"), *DFLASH]},
+        {"args": [*_from_ram("1024"), *MTP, "--threads", "12"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-cpu-share", "0.5"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-cpu-share", "0"]},
+        {"env": {"LLAMA_ARG_MOE_CACHE_CPU_SHARE": "0.5"}},
+        {"env": {MISS: "0"}},
+        {"env": {PROMOTE: "2"}},
+    ],
+)
+def test_no_cpu_misses_elsewhere(tmp_path, linux, monkeypatch, case):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    assert _cpu_misses(tmp_path, monkeypatch, **case) is None
+
+
+def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "off")
+    assert _cpu_misses(tmp_path, monkeypatch) is None
+    monkeypatch.delenv("UNSLOTH_MOE_CPU_MISS")
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", "off")
+    assert _cpu_misses(tmp_path, monkeypatch) is None
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE")
+    monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "on")
+    assert _cpu_misses(tmp_path, monkeypatch, backend = "rocm") is None
+
+
+IDLE_CHATS = ["--parallel", "4", "--kv-unified", "--cache-ram", "18333", "--no-cache-idle-slots"]
+
+
+def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    (tmp_path / "llama.dll").write_bytes(b"x\0LLAMA_KV_RANGE\0")
+    binary = _build(tmp_path, {})
+
+    def run(
+        args = IDLE_CHATS,
+        arch = "inkling2_loop",
+        sm = 120,
+        free = 31000,
+        **kw,
+    ):
+        done, env = _run(binary, args, arch = arch, cuda_sm = sm, gpu_free_mib = [free], **kw)
+        return "LLAMA_KV_RANGE" in done, env.get("LLAMA_KV_RANGE")
+
+    assert run() == (True, "1")
+    assert run(["--parallel", "2", "--kv-unified", "--cache-ram", "0"]) == (True, "1")
+    for args in (
+        ["--parallel", "1", *IDLE_CHATS[2:]],
+        [a for a in IDLE_CHATS if a != "--kv-unified"],
+        IDLE_CHATS[:-1],
+        [*IDLE_CHATS, *CACHE],
+        [*IDLE_CHATS, "-ngl", "0"],
+    ):
+        assert run(args) == (False, None), args
+    for arch in ("gemma4", "qwen4exp", "qwen35", "nemochonk"):
+        assert run(arch = arch) == (False, None), arch
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert run(backend = backend) == (False, None), backend
+    for other in ({"sm": 89}, {"sm": None}, {"free": 23000}, {"free": 120000}, {"n_gpus": 2}):
+        assert run(**other) == (False, None), other
+    assert run(env = {"LLAMA_KV_RANGE": "0"}) == (False, "0")
+    monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
+    assert run() == (False, None)
+    monkeypatch.delenv("UNSLOTH_INKLING_KV_RANGE")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "ARM64")
+    assert run() == (False, None)
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run() == (False, None)
+
+
+def test_inkling_on_an_rtx_spark_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "ARM64")
+    (tmp_path / "llama.dll").write_bytes(b"x\0LLAMA_KV_RANGE\0")
+    binary = _build(tmp_path, {})
+    spark = ["--parallel", "2", "--kv-unified", "--cache-ram", "0"]
+
+    def run(
+        args = spark,
+        arch = "inkling2_loop",
+        backend = "unified",
+        **kw,
+    ):
+        done, env = _run(binary, args, arch = arch, backend = backend, **kw)
+        return "LLAMA_KV_RANGE" in done, env.get("LLAMA_KV_RANGE")
+
+    # The free memory of the shared pool and the compute capability do not matter.
+    for kw in ({}, {"gpu_free_mib": [62000]}, {"gpu_free_mib": [112000], "cuda_sm": 121}):
+        assert run(**kw) == (True, "1"), kw
+    for args in (["--parallel", "1", *spark[2:]], ["--parallel", "2", "--cache-ram", "0"]):
+        assert run(args) == (False, None), args
+    for arch in ("gemma4", "qwen4exp", "qwen35", "nemochonk"):
+        assert run(arch = arch) == (False, None), arch
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert run(backend = backend) == (False, None), backend
+    assert run(env = {"LLAMA_KV_RANGE": "0"}) == (False, "0")
+    monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
+    assert run() == (False, None)
+    monkeypatch.delenv("UNSLOTH_INKLING_KV_RANGE")
+    # A Strix Halo PC is "unified" too, and DGX Spark runs Linux: neither was measured.
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    assert run() == (False, None)
+    monkeypatch.setattr(lc.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run() == (False, None)

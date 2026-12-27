@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Windows without the bitsandbytes package: each way a script asks for it runs on Unsloth's
-stand-in or ends in one line saying `pip install bitsandbytes`. Each case is its own process, in
-an environment without the package.
+"""Windows without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
+in one line saying `pip install bitsandbytes`.
 """
 
 import importlib.machinery
@@ -12,7 +11,7 @@ import subprocess
 import sys
 
 import pytest
-import torch
+from real_accelerator import has_real_cuda
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -240,7 +239,7 @@ def test_what_needs_the_package_says_how_to_get_it(tmp_path, code, extra):
     assert any("pip install" in line and "bitsandbytes" in line for line in last), "\n".join(last)
 
 
-@pytest.mark.skipif(torch.cuda.is_available(), reason = "a card keeps no decoded weights in RAM")
+@pytest.mark.skipif(has_real_cuda(), reason = "a card keeps no decoded weights in RAM")
 def test_out_of_ram_drops_the_kept_weights_then_says_what_helps(tmp_path):
     body = f"""import unsloth, json{TINY}
 import bitsandbytes.functional as F

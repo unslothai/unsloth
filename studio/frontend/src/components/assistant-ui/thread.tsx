@@ -153,6 +153,7 @@ import {
   takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
+  useDeleteMessageDialogStore,
 } from "@/features/chat";
 import { RenderHtmlToolUI } from "@/components/assistant-ui/tool-ui-render-html";
 import { PythonToolUI } from "@/components/assistant-ui/tool-ui-python";
@@ -2933,6 +2934,7 @@ export const Thread: FC<{
         </IntentAwareScrollProvider>
       </ThreadPrimitive.Root>
       <RewindDialogMount />
+      <DeleteMessageDialogMount />
       </PageDragContext.Provider>
     </GeneratedImageOverlayProvider>
   );
@@ -9495,15 +9497,27 @@ function useDeleteMessage() {
 
 const DeleteMessageButton: FC = () => {
   const t = useT();
+  const aui = useAui();
   const { handleDelete, isRunning, hidden } = useDeleteMessage();
   if (hidden) {
     return null;
   }
+  const requestDelete = () => {
+    if (!useChatPreferencesStore.getState().confirmDeleteMessages) {
+      void handleDelete();
+      return;
+    }
+    useDeleteMessageDialogStore.getState().ask({
+      threadKey: aui.threadListItem().getState().id,
+      role: aui.message().getState().role === "user" ? "user" : "assistant",
+      confirm: () => void handleDelete(),
+    });
+  };
   return (
     <TooltipIconButton
       tooltip={t("common.delete")}
       disabled={isRunning}
-      onClick={() => void handleDelete()}
+      onClick={requestDelete}
       className="hover:!text-destructive"
     >
       <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
@@ -9535,6 +9549,19 @@ const RewindDialogMount: FC = () => {
     </Suspense>
   ) : null;
 };
+
+const LazyDeleteMessageDialog = lazy(() =>
+  import("@/components/assistant-ui/delete-message-dialog").then((module) => ({
+    default: module.DeleteMessageDialog,
+  })),
+);
+
+const DeleteMessageDialogMount: FC = () =>
+  useDeleteMessageDialogStore((s) => s.request !== null) ? (
+    <Suspense fallback={null}>
+      <LazyDeleteMessageDialog />
+    </Suspense>
+  ) : null;
 
 const LazyContextReport = lazy(() =>
   import("@/components/assistant-ui/context-report").then((module) => ({

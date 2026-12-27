@@ -931,6 +931,14 @@
       "reason": "Loads cuda_utils / hip_utils from the installed unsloth_triton_helper package (our signed wheel); the file name is a hash of Triton's own source."
     },
     {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "94861e54317b54a5",
+      "count": 1,
+      "reason": "Loads our own unsloth/_plain_rpds.py from this package's folder by a constant name, in place of rpds while Smart App Control is on."
+    },
+    {
       "file": "unsloth/_windows_without_scipy.py",
       "rule": "dynamic-import",
       "sink": "pkgutil.resolve_name",
