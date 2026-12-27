@@ -5908,7 +5908,8 @@ def _talk(n):
     for index in range(n):
         _archive(
             _turn(
-                f"What does a bridge cost in town {index}?", f"Town {index} paid a lot for its own."
+                f"What does a bridge cost in town {index}?",
+                f"Town {index} paid a lot for its own, and the paper wrote a long report about it.",
             )
         )
 
@@ -5955,13 +5956,13 @@ def test_the_later_statement_about_the_same_thing_comes_with_the_older_one(conn,
 
 
 def test_turns_by_meaning_take_no_more_room_than_the_words_would(conn, monkeypatch):
-    embeddings = _meaning(monkeypatch, ("dentist", "teeth", "drill"))
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth", "drill", "tool"))
     real = embeddings.encode
 
     def encode(texts, **kwargs):
         out = real(texts, **kwargs)
         for text, vector in zip(texts, out):
-            if "drill" in text:
+            if "drill" in text or "tool" in text:
                 vector[:2] = [0.8, 0.6]
         return out
 
@@ -5980,6 +5981,11 @@ def test_turns_by_meaning_take_no_more_room_than_the_words_would(conn, monkeypat
     assert fact in found[0] and fact not in words[0]
     assert "long story" not in found[0]
     assert len(found[0]) <= len(words[0])
+    # A best match longer than that leaves its place to the words.
+    asked = "How loud is the tool in this town?"
+    for top_k in (2, 4):
+        text = conversation_archive.recall(THREAD, asked, top_k = top_k, forced = True)[0]
+        assert "long story" not in text and "What does a bridge cost" in text
 
 
 def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(conn, monkeypatch):

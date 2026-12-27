@@ -2999,17 +2999,18 @@ def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch,
 
 
 def _no_longer_than(plain: list, hits: list, rows: dict) -> list:
-    """What of ``hits`` fits where words alone would show ``plain``; the best match always stays."""
+    """What of ``hits`` fits where words alone would show ``plain``: the best match first, then in order."""
 
     def size(some: list) -> int:
         return len(tool.format_conversation_recall(rows, some)[0])
 
     room = size(plain)
-    kept = [max(hits, key = lambda hit: hit.dense_score or 0.0)]
-    for hit in hits:
-        if hit not in kept and size([*kept, hit]) <= room:
+    found = list({hit.chunk_id: hit for hit in [*hits, *plain]}.values())
+    kept: list = []
+    for hit in [max(hits, key = lambda hit: hit.dense_score or 0.0), *found]:
+        if hit not in kept and len(kept) <= len(plain) and size([*kept, hit]) <= room:
             kept.append(hit)
-    return [hit for hit in hits if hit in kept]
+    return [hit for hit in found if hit in kept]
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
