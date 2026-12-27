@@ -7,6 +7,7 @@ import ast
 import asyncio
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -21,7 +22,11 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
+from core.training.training import (  # noqa: E402
+    _optimizer_overrides,
+    _tensorboard_overrides,
+    apply_save_strategy,
+)
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -393,6 +398,142 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     wide = {"type": "numeric_match", "tolerance": 5e6}
     assert _score(wide, ["7000000", "9000000"], [r"3 \times 10^{6}"] * 2) == [1, 0]
     assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "answer, value, exponent",
+    [
+        (r"15\mbox{ cm}^2", "15", "2"),
+        (r"864 \mbox{ inches}^2", "864", "2"),
+        (r"\boxed{36 \text{ cm}^2}", "36", "2"),
+        (r"36\,\mathrm{m}^{3}", "36", "3"),
+        (r"36\,\mathrm{m^{2}}", "36", "2"),
+        (r"36 \text{ sq. units}^{ 2 }", "36", "2"),
+        (r"9.8 \text{ m/s}^2", "9.8", "2"),
+        (r"9.8 \frac{\text{m}}{\text{s}^2}", "9.8", "2"),
+        (r"$36$ cm$^2$", "36", "2"),
+        (r"36 \text{ cm}$^2$", "36", "2"),
+        ("The area is 36 cm^2.", "36", "2"),
+        ("36cm^2", "36", "2"),
+        ("36 m**3", "36", "3"),
+        ("36 $m^2$", "36", "2"),
+        (r"36 \(m^2\)", "36", "2"),
+        (r"36 \[m^{2}\]", "36", "2"),
+        ("9.8 m/s^2", "9.8", "2"),
+        ("7.9 g/cm^3", "7.9", "3"),
+        ("5 kg·m^2", "5", "2"),
+        ("250 cm^-1", "250", "-1"),
+        ("-1/2 ft^2", "-0.5", "2"),
+        (r"\frac{3}{4} \text{ in}^2", "0.75", "2"),
+        (r"\frac1{2,\!000} cm^2", "0.0005", "2"),
+        (r"3 \times 10^{4} \text{ m}^2", "30000", "2"),
+        ("1,200 square units, or 1,200 units^2", "1200", "2"),
+    ],
+)
+def test_numeric_match_ignores_the_exponent_of_a_unit(mode, answer, value, exponent):
+    spec = {"type": "numeric_match"}
+    assert _score({**spec, "extract": mode}, [answer, answer], [value, exponent]) == [1, 0]
+    assert _score(spec, [value, exponent, answer], [answer] * 3) == [1, 0, 1]
+
+
+def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
+    spec = {"type": "numeric_match"}
+    area = r"\boxed{9\pi \text{ cm}^2}"
+    assert _score(spec, [r"9\pi", r"16\pi \text{ cm}^2"], [area, area]) == [1, 0]
+    assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"$9\pi$ cm$^2$"] * 2) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"9\pi $\mathrm{cm}^{2}$"] * 2) == [0, 1]
+    assert _score(spec, [r"1\pi \text{ cm}^2", "3.14159265"], [r"\pi \text{ cm}^2"] * 2) == [1, 1]
+    assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
+    for root in (r"\sqrt{9\mathrm{cm}^2}", "sqrt(9 cm^2)"):
+        assert _score(spec, [root, root], ["3", "9"]) == [1, 0]
+    for density in (r"\pi/cm^2", r"\frac{\pi}{\text{cm}^2}"):
+        assert _score(spec, [density, "3.14159265", "2"], [density] * 3) == [1, 1, 0]
+    assert _score(spec, [r"\pi/2 cm^2", r"\pi/"], ["1.57079633", "3.14159265"]) == [1, 0]
+    tiny = r"1.6 \times 10^{-19} \text{ m}^2"
+    assert _score(spec, ["1.6e-19", "0"], [tiny, tiny]) == [1, 0]
+    assert _score(spec, ["1.6e-19", "0"], ["1.6e-19 m^2"] * 2) == [1, 0]
+    exact = {"type": "exact_match", "extract": "last_number"}
+    assert _score(exact, ["The area is 36 cm^2"], ["36"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_symbolic_values_across_tex_unit_spacing(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for unit in (
+        "cm^2/s",
+        "m^2/s^2",
+        "g/cm^3",
+        r"\frac{\mathrm{m}}{\mathrm{s}^2}",
+        r"\frac{\mathrm{m}}{\mathrm{s^2}}",
+    ):
+        rate = r"\pi " + unit
+        assert _score(spec, [rate, "3.14159265", "2", "3"], [rate] * 4) == [1, 1, 0, 0]
+    for value, expected in ((r"\pi", "3.14159265"), (r"\sqrt{9}", "3")):
+        area = "\n".join([r"\[", value, r"\mathrm{cm}^{2}", r"\]"])
+        assert _score(spec, [area, expected, "9", "2"], [area] * 4) == [1, 1, 0, 0]
+    for unit in (r"\mbox{ cm$^2$}", r"\text{ m\(^2\)}", r"\mathrm{cm}$^{2}$"):
+        assert _score(spec, ["9", "28.27433388"], [r"9\pi" + unit] * 2) == [0, 1]
+    for gap in (r"\;", r"\:", r"\ ", "~", r"\quad ", r"\,"):
+        area = r"\pi" + gap + r"\mathrm{cm}^{2}"
+        assert _score(spec, ["9", "28.27433388", area], ["9" + area] * 2 + [area]) == [0, 1, 1]
+        values = [prefix + gap + "m^2" for prefix in (r"\sqrt{9}", "pi", "9pi")]
+        assert _score(spec, values, ["3", "3.14159265", "28.27433388"]) == [1, 1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_distinguishes_secant_from_seconds(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for expr in (
+        "3 sec^2(x)",
+        r"3 $\mathrm{sec}^{2}$(x)",
+        r"3 \(sec^2\) x",
+        "3 sec^2 x",
+        r"3 \mathrm{sec}^{2}\ x",
+        r"3 sec^2 \theta",
+        "3 sec^2~x",
+        "3 sec^2 -x",
+    ):
+        assert _score(spec, ["3", expr], [expr, expr]) == [0, 1]
+    units = ["3 sec^2", r"3 \mathrm{sec}^2", "3 seconds^2", r"$3 \mathrm{sec^2}$."]
+    assert _score(spec, units, ["3"] * len(units)) == [1] * len(units)
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("x^2", 2),
+        ("3x^2", 2),
+        ("3 $x^2$", 2),
+        ("3 + $m^2$", 2),
+        ("3m^2", 2),
+        ("3*m^2", 2),
+        ("3 / m^2", 2),
+        ("3 + s^2", 2),
+        ("3·s^2", 2),
+        ("m^2", 2),
+        (r"\text{cm}^2", 2),
+        ("2^{10}", 10),
+        ("5 + 3^2", 2),
+        (r"3\mathrm{e}^2", 2),
+        (r"3\mathrm{sin}^2", 2),
+        ("cm^2: 36", 36),
+        ("36 cm^2 or 0.0036 m^2", 0.0036),
+        (r"2 \times 10^3", 2000),
+        ("36 cm^12", 12),
+    ],
+)
+def test_parse_number_keeps_exponents_that_do_not_belong_to_a_unit(text, value):
+    assert _grpo_module().parse_number(text) == value
+
+
+def test_parse_number_reads_long_unit_text_quickly():
+    parse_number = _grpo_module().parse_number
+    start = time.perf_counter()
+    for text in (r"\text{" + "a " * 50_000, r"\text{ab" * 20_000, "7 cm" + " " * 100_000):
+        parse_number(text + "^")
+    assert time.perf_counter() - start < 5
 
 
 @pytest.mark.parametrize("mode", ["auto", "last_number"])
@@ -1527,7 +1668,8 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "apply_save_strategy": apply_save_strategy,
+        "math": math,
         "_optimizer_overrides": _optimizer_overrides,
         "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
@@ -1535,9 +1677,23 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
         "os": __import__("os"),
     }
-    methods = _trainer_methods("_train_grpo")
+    helpers = [
+        n
+        for n in _tree(_TRAINER).body
+        if isinstance(n, ast.FunctionDef)
+        and n.name in ("_set_wandb_env", "_warmup_args", "_base_training_args")
+    ]
+    methods = _trainer_methods(
+        "_train_grpo",
+        "_begin_run",
+        "_use_training_template",
+        "_rl_training_args",
+        "_run_trainer",
+        "_fail_run",
+    )
     module = ast.Module(
-        body = [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
+        body = helpers
+        + [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
         type_ignores = [],
     )
     exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
@@ -1689,6 +1845,7 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
     inits = []
     monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
     monkeypatch.delenv("WANDB_API_KEY", raising = False)
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
     host._train_grpo(
         {"dataset": dataset},
         grpo = _request().grpo.model_dump(),
@@ -1704,6 +1861,39 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
 
     assert os.environ["WANDB_API_KEY"] == "wb-test-token"
     assert inits == [{"project": "grpo-proj"}]
+    assert "config" in recorded
+
+
+@pytest.mark.parametrize(
+    "project, variable, opened",
+    [
+        ("grpo-proj", "from-env", "grpo-proj"),
+        ("llm-finetuning", "from-env", "from-env"),
+        ("llm-finetuning", "", "llm-finetuning"),
+        ("", "from-env", "from-env"),
+        (None, "", "unsloth-training"),
+    ],
+)
+def test_train_grpo_hands_the_wandb_project_to_the_callback_without_a_token(
+    monkeypatch, tmp_path, project, variable, opened
+):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.setenv("WANDB_API_KEY", "host-login")
+    monkeypatch.setenv("WANDB_PROJECT", variable)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        max_steps = 1,
+        enable_wandb = True,
+        wandb_token = None,
+        wandb_project = project,
+    )
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == opened
+    assert os.environ["WANDB_API_KEY"] == "host-login"
     assert "config" in recorded
 
 

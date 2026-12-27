@@ -2891,9 +2891,16 @@ def _parts_by_word(conn, scope: str) -> tuple[list, dict]:
     return parts, places
 
 
-def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
+def _good_parts(
+    conn,
+    scope: str,
+    words: list[str],
+    left_behind = frozenset(),
+) -> tuple[dict, set]:
     with _word_parts_lock:
         parts, places = _parts_by_word(conn, scope)
+        if left_behind:
+            parts = [None if part and part[0] in left_behind else part for part in parts]
         found = {}
         total = len(parts) - parts.count(None)
         for word in words:
@@ -2924,7 +2931,13 @@ def _good_parts(conn, scope: str, words: list[str]) -> tuple[dict, set]:
         return (dict(filter(None, parts)), {parts[at][0] for at in good}) if good else ({}, good)
 
 
-def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
+def _several_answer(
+    conn,
+    scope: str,
+    words: list[str],
+    on_branch,
+    left_behind = frozenset(),
+) -> bool:
     """Whether a few parts together answer a question about several facts.
 
     Each adds a stretch of neighbouring words of the question that is rarer than one part by chance;
@@ -2942,6 +2955,8 @@ def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
             ]
             for word in words
         ]
+    if left_behind:
+        parts = [None if part and part[0] in left_behind else part for part in parts]
     total = len(parts) - parts.count(None)
     if total < 2:
         return False
@@ -2996,13 +3011,16 @@ def _several_answer(conn, scope: str, words: list[str], on_branch) -> bool:
                 return chosen
         return []
 
+    left = set()
     while chosen := together():
         gone = [at for at in chosen if not on_branch(parts[at][1])]
         if not gone:
             return True
         for at in gone:
             del first[at]
-    return False
+            left.add(parts[at][0])
+    # Its copies on branches that were left made the words of the question look common.
+    return bool(left) and _several_answer(conn, scope, words, on_branch, left_behind | left)
 
 
 def holds_an_answer(
@@ -3018,7 +3036,6 @@ def holds_an_answer(
     try:
         conn = rag_db.get_connection()
         scope = store.conversation_archive_scope(thread_id)
-        document, good = _good_parts(conn, scope, words)
         branch: list = []
 
         def on_branch(document_id: str) -> bool:
@@ -3029,20 +3046,30 @@ def holds_an_answer(
                 conn, document_id, transcript, live, index
             )
 
-        if not good:
-            return _several_answer(conn, scope, words, on_branch)
-        shown = 0
-        for hit in _focused_lexical(
-            conn, scope, query, config.effective_embedding_model(), _BRANCH_FILTER_MAX_CANDIDATES
-        ):
-            if hit.chunk_id not in document or not on_branch(document[hit.chunk_id]):
-                continue
-            if hit.chunk_id in good:
-                return True
-            shown += 1
-            if shown >= config.CONVERSATION_ARCHIVE_TOP_K:
-                break
-        return False
+        left_behind: set = set()
+        while True:
+            document, good = _good_parts(conn, scope, words, left_behind)
+            if not good:
+                return _several_answer(conn, scope, words, on_branch, left_behind)
+            shown = 0
+            for hit in _focused_lexical(
+                conn,
+                scope,
+                query,
+                config.effective_embedding_model(),
+                _BRANCH_FILTER_MAX_CANDIDATES,
+            ):
+                if hit.chunk_id not in document or not on_branch(document[hit.chunk_id]):
+                    continue
+                if hit.chunk_id in good:
+                    return True
+                shown += 1
+                if shown >= config.CONVERSATION_ARCHIVE_TOP_K:
+                    break
+            if any(on_branch(document[chunk_id]) for chunk_id in good):
+                return False
+            # An edited or repeated question matches its own old copy best.
+            left_behind |= good
     except Exception:
         logger.warning("conversation_archive.later_match_failed", exc_info = True)
         return False

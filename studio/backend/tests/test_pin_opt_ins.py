@@ -3520,6 +3520,8 @@ def _cpu_misses(
     binary = _build(at, {"libllama.so.1.1.1": (MISS,)})
     monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: cores)
     monkeypatch.setattr(lc.os, "cpu_count", lambda: logical)
+    # Windows has no sched_getaffinity.
+    monkeypatch.setattr(lc.os, "sched_getaffinity", lambda pid: range(logical), raising = False)
     monkeypatch.setattr(lc, "_restricted_cpu_count", lambda mask, n: allowed)
     args = [*_from_ram("1024"), *MTP] if args is None else args
     kw = {

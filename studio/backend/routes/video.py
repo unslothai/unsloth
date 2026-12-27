@@ -416,6 +416,7 @@ async def load_video_model_gated(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
     await _refuse_disabled_nvfp4_checkpoint(request)
+    asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
     )
@@ -564,7 +565,23 @@ async def load_video_model_gated(
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
 
+        from core.inference.same_media_load import load_key, same_load
+
+        same_key = (
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend)
+            if user_initiated
+            else None
+        )
+
         def _start_load():
+            if same_key is not None and media_load_ids.rejoin(
+                "video",
+                backend,
+                request.load_token,
+                lambda key, state: same_load(key, same_key, state),
+            ):
+                logger.info("video.load: %s is loaded with these settings", request.model_path)
+                return backend.status()
             # Record only after every cheap refusal, before the worker gets the credential.
             for _ref in _media_repos_to_record:
                 _note_load_fetched_with_a_request_token(_ref, request.hf_token)
@@ -596,7 +613,7 @@ async def load_video_model_gated(
                 **({"loras": request.loras} if request.loras else {}),
                 **_nvfp4_route_kwarg(backend.begin_load, nvfp4_route),
             )
-            media_load_ids.admitted("video", backend, request.load_token, prior)
+            media_load_ids.admitted("video", backend, request.load_token, prior, same_key)
             return started
 
         from core.inference.chat_swap_kv import (

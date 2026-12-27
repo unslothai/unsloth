@@ -40,6 +40,7 @@ import { Volume02Icon } from "@/lib/volume-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
+import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MediaViewer } from "@/components/media-viewer";
@@ -500,16 +501,17 @@ function defaultsFor(repoId: string, family?: string): { steps: number; guidance
   // HF snapshot paths end in a commit hash: use models-- folder name.
   const snapshot = repoId.replace(/\\/g, "/").match(/models--[^/]+?--([^/]+)\/snapshots\/[^/]+\/?$/);
   const modelName = snapshot ? fold(snapshot[1]) : name;
-  return (
-    MODEL_DEFAULTS.find((d) =>
-      (d.match.startsWith("wan") || d.match === "fusionx"
-        ? name
-        : d.match.startsWith("cosmos3")
-          ? modelName
-          : id
-      ).includes(d.match),
-    ) ?? DEFAULT_GEN
+  const row = MODEL_DEFAULTS.find((d) =>
+    (d.match.startsWith("wan") || d.match === "fusionx"
+      ? name
+      : d.match.startsWith("cosmos3")
+        ? modelName
+        : id
+    ).includes(d.match),
   );
+  // Lightricks' 30 steps for the full LTX-2.3 model; LTX-2.0 keeps the "ltx" row.
+  if (row?.match === "ltx" && minor === 3) return { steps: 30, guidance: 4 };
+  return row ?? DEFAULT_GEN;
 }
 
 function defaultsKeyFor(repoId: string, familyOverride: string): string {
@@ -1903,6 +1905,7 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
+  const distilledNote = guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -4330,7 +4333,7 @@ function VideoGenerator({
         prompt: prompt.trim(),
         // Sent only if guidance uses it: the recipe records no ignored prompt.
         negative_prompt:
-          status?.supports_cfg !== false && guidance > 0
+          status?.supports_cfg !== false && usesNegativePrompt(guidance)
             ? negativePrompt.trim() || undefined
             : undefined,
         ...generateCanvas,
@@ -4888,7 +4891,7 @@ function VideoGenerator({
               onChange={setNegativePrompt}
               open={negativeOpen}
               onOpenChange={setNegativeOpen}
-              hint="What to steer the video away from. Only used when guidance is above 0."
+              hint={negativePromptHint(defaultGuidance)}
             />
           )}
 
@@ -5440,7 +5443,7 @@ function VideoGenerator({
 
           <SliderField
             label="Steps"
-            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
+            hint="Denoising steps. Distilled models want very few (8); the full base model wants more (30 to 40)."
             value={steps}
             min={1}
             max={100}
@@ -5450,13 +5453,18 @@ function VideoGenerator({
           {status?.supports_cfg !== false && (
             <SliderField
               label="Guidance"
-              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
+              hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the full model uses real guidance (3 to 4)."
               value={guidance}
               min={0}
               max={20}
               step={0.5}
               onChange={setGuidance}
             />
+          )}
+          {status?.supports_cfg !== false && distilledNote && (
+            <p className="text-xs text-muted-foreground" data-testid="video-guidance-note">
+              {distilledNote}
+            </p>
           )}
           {defaultFlowShift != null && (
             <SliderField

@@ -8,7 +8,7 @@ import time
 import uuid
 import weakref
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional
 
 _CANCELLED_TTL_S = 24 * 3600.0
@@ -32,6 +32,7 @@ class _Record:
     engine: Any
     epoch: Any
     prior: Callable[[], Any]
+    key: Any = None
 
 
 def _weak(state: Any) -> Callable[[], Any]:
@@ -110,13 +111,50 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
     return state
 
 
-def admitted(modality: str, engine: Any, load_token: Optional[str], prior: Any) -> None:
+def rejoin(
+    modality: str, engine: Any, load_token: Optional[str], same: Callable[[Any, Any], bool]
+) -> bool:
+    """Call under media_load_lock."""
+    global _generation
+    refuse_cancelled(modality, load_token)
+    with _lock:
+        record = _current.get(modality)
+        state = getattr(engine, "_state", None)
+        if record is None or record.key is None or state is None:
+            return False
+        loading = getattr(engine, "loading_repo_ids", None)
+        if (callable(loading) and loading()) or not _describes(record, engine):
+            return False
+        if not same(record.key, state):
+            return False
+        _generation += 1
+        token = load_token or f"studio-{uuid.uuid4().hex}"
+        _current[modality] = replace(record, token = token)
+        _remember(_seen, modality, token)
+        return True
+
+
+def forget_key(modality: str) -> None:
+    """After a failed render the next load is a real one: it may be the repair."""
+    with _lock:
+        record = _current.get(modality)
+        if record is not None:
+            record.key = None
+
+
+def admitted(
+    modality: str,
+    engine: Any,
+    load_token: Optional[str],
+    prior: Any,
+    key: Any = None,
+) -> None:
     global _generation
     with _lock:
         _generation += 1
         token = load_token or f"studio-{uuid.uuid4().hex}"
         _current[modality] = _Record(
-            token, engine, getattr(engine, "_load_token", None), _weak(prior)
+            token, engine, getattr(engine, "_load_token", None), _weak(prior), key
         )
         _remember(_seen, modality, token)
 
