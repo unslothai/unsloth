@@ -145,7 +145,7 @@ class SegmenterNotDownloadedError(RuntimeError):
 
 
 class SegmenterBusyError(RuntimeError):
-    """The image model is rendering or loading; the GPU is not free for the segmenter."""
+    """The image model is rendering or loading."""
 
 
 class SegmenterReleaseTimeoutError(RuntimeError):
@@ -758,8 +758,9 @@ def _resident_cuda_ordinal() -> Optional[int]:
 def _cuda_free_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
     """Adds this process's allocator cache: parking leaves SAM's emptied weights there, so driver free reads low."""
     try:
+        from core.inference.diffusion_memory import credit_page_cache
         from utils.hardware import trusted_mem_get_info
-        free, total = trusted_mem_get_info(ordinal)
+        free, total = credit_page_cache(*trusted_mem_get_info(ordinal), ordinal)
     except Exception:  # noqa: BLE001
         return None, None
     try:
@@ -1570,7 +1571,7 @@ class MaskSegmenter:
         queued_at = self._handover_epoch
         with self._run_lock:
             if allow_gpu and (self._handover_epoch != queued_at or _gpu_handover_in_progress()):
-                # GPU changing hands: the new owner may still be loading onto the card.
+                # The new owner may still be loading onto the card.
                 raise SegmenterBusyError("The GPU is changing hands.")
             with self._state_lock:
                 self._call_device, self._call_settled = "", False
@@ -1746,7 +1747,6 @@ _SETTLE_TIMEOUT_SECONDS = 5.0
 
 
 def _gpu_handover_in_progress() -> bool:
-    """Never imports the arbiter."""
     arbiter = sys.modules.get("core.inference.gpu_arbiter")
     probe = getattr(arbiter, "handover_in_progress", None)
     try:

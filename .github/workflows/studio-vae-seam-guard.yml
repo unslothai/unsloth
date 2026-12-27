@@ -16,6 +16,8 @@ on:
       - 'studio/backend/tests/test_h3_te_stop.py'
       - 'studio/backend/tests/test_diffusion_te_int8_fp32.py'
       - 'studio/backend/tests/test_diffusion_te_int8_convrot.py'
+      - 'studio/backend/tests/test_diffusion_te_fp32.py'
+      - 'studio/backend/tests/test_diffusion_load_stop_quantize.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -46,6 +48,8 @@ on:
       - 'studio/backend/tests/test_h3_te_stop.py'
       - 'studio/backend/tests/test_diffusion_te_int8_fp32.py'
       - 'studio/backend/tests/test_diffusion_te_int8_convrot.py'
+      - 'studio/backend/tests/test_diffusion_te_fp32.py'
+      - 'studio/backend/tests/test_diffusion_load_stop_quantize.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -169,6 +173,12 @@ jobs:
         env:
           UNSLOTH_TE_INT8_FP32_TEST_REQUIRE: '1'
         run: python -m pytest tests/test_diffusion_te_int8_fp32.py -k test_a_float32_encoder_keeps_its_bf16 -q -rxXs --tb=short --timeout=600
+
+      - name: Cancel stops a load that converts, and float32 text encoders run layer by layer
+        working-directory: studio/backend
+        run: |
+          python -m pip install torchao
+          python -m pytest tests/test_diffusion_load_stop_quantize.py tests/test_diffusion_te_fp32.py -q -rxXs --tb=short --timeout=600
 
   seam-matrix-full:
     if: github.event_name != 'pull_request'

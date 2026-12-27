@@ -27,7 +27,7 @@ export type BrowserEntry =
       url: string;
       method?: "GET" | "POST";
       body?: string;
-      /** source page for link, form, script, or refresh; files reached here download on its behalf. */
+      /** source page for link, form, script or refresh; files reached here download on its behalf. */
       from?: string;
       temporary?: true;
     }
@@ -67,7 +67,7 @@ export type FileViewState = {
   errorCount: number;
   wrap: boolean;
   /** A new object scrolls to the same PDF page again. */
-  pageTarget: { page: number } | null;
+  pageTarget: { page: number; quote?: string } | null;
 };
 
 export const DEFAULT_FILE_VIEW: FileViewState = {
@@ -121,6 +121,7 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page. */
   page?: number;
+  quote?: string;
   diff?: string;
   pasteTitle?: string;
 };
@@ -260,7 +261,7 @@ function dropClosedSessions(closed: readonly ClosedTab[]): void {
   }
 }
 
-// A copy of each entry, so the copy keeps its own cached pages and native view.
+// Own entry copies keep cached pages and native views separate.
 function copyTab(tab: BrowserTab, temporary = false): BrowserTab {
   return {
     ...createTab({ kind: "newtab" }),
@@ -793,7 +794,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       if (options?.newTab === undefined && focusExisting(openKey)) return;
       openTab(createTab(webEntry(target, undefined, undefined, options?.from), openKey), options?.background);
     },
-    openFile: ({ blob, name, contentType, plainText, key, page, diff, pasteTitle }) => {
+    openFile: ({ blob, name, contentType, plainText, key, page, quote, diff, pasteTitle }) => {
       const openKey = key ? `file:${key}` : null;
       const fileId = newId("file");
       files.set(fileId, blob);
@@ -814,7 +815,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const existing = openKey ? chatTabs(get()).find((tab) => tab.openKey === openKey) : undefined;
       if (openKey && existing) {
         focusExisting(openKey);
-        if (page) get().setFileView(existing.id, { pageTarget: { page } });
+        if (page) get().setFileView(existing.id, { pageTarget: quote ? { page, quote } : { page } });
         // Refreshes run in order per tab so the last reopen wins, even after a failure.
         const previous = (refreshes.get(existing.id) ?? Promise.resolve()).catch(() => undefined);
         queuedFiles.add(fileId);
@@ -827,7 +828,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            // Same bytes can still bring a diff the open tab lacks.
             if (entry.diff && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({
@@ -859,7 +859,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       }
       const tab = createTab(entry, openKey);
       openTab(tab);
-      if (page) get().setFileView(tab.id, { pageTarget: { page } });
+      if (page) get().setFileView(tab.id, { pageTarget: quote ? { page, quote } : { page } });
     },
     editFile: (tabId, blob) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);

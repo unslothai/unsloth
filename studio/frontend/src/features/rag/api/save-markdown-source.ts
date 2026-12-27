@@ -11,7 +11,7 @@ import {
   uploadProjectDocument,
 } from "./rag-api";
 
-// Windows reserves these device names with any extension; superscript ¹²³ count as digits.
+// Windows reserves these device names with any extension; ¹²³ count as digits.
 const RESERVED_DEVICE_NAME =
   /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 // Filesystems cap names in bytes, not characters.

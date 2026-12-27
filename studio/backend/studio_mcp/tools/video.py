@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``generate_video``: starts a video job; get_job follows it."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,7 @@ TOO_MANY_IMAGE_BYTES = (
 
 
 def _refuse_large_audio(caller: Any, audio: AudioInput) -> None:
-    """Refuse audio over the video cap before audio_ref reads and stores it."""
+    """Refuse audio over the cap before audio_ref stores it."""
     size = None
     if audio.path is not None and caller.reads_host_files:
         try:
@@ -118,15 +116,9 @@ async def generate_video(
         Field(ge = 1, le = 120, description = "Playback frame rate; left out, the model's default."),
     ] = None,
 ) -> VideoJobRef:
-    """Start a video with the video model loaded in Unsloth Studio (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>) and return its job at once.
-    Follow it with get_job(kind="video", id=..., wait_s=50) until it is completed, which returns a thumbnail and the video's URL.
-    Unsloth Studio renders one video at a time: a call made while one runs is queued and rendered after it, so start every shot at once.
-    ``seconds`` is a number or a string and ``size`` is "WIDTHxHEIGHT" from studio_status video.size_presets; leave them out to use the model's defaults.
-    ``model`` names a video model for Unsloth Studio to switch to when its automatic model switching is on; otherwise the loaded model runs.
-    ``first_frame`` starts the video from an image and ``last_frame`` ends it on one, where the model takes it.
-    ``reference_images`` and ``reference_audios`` condition a references model (studio_status video.references).
-    The job carries the ``seed`` it used; pass it again with the same settings to repeat a take.
-    studio_status video.prompt_hint says how the loaded model reads prompts."""
+    """Start a video with the loaded video model (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>); follow it with get_job(kind="video", id=..., wait_s=50).
+    Videos are queued: start every shot at once. ``size``: "WIDTHxHEIGHT" from studio_status video.size_presets; video.prompt_hint says how to write prompts.
+    ``first_frame`` and ``last_frame``: the images it starts and ends on. ``reference_images`` and ``reference_audios``: for a references model. The same ``seed`` and settings repeat a take."""
     caller = current_caller()
     if isinstance(seconds, str) and seconds.strip().lower() in ("", "auto"):
         seconds = None

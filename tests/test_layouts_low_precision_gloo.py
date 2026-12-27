@@ -141,8 +141,18 @@ def _far(out, a, b):
         ("fp8", "pp=2", 2, "dense", 1),
         ("int8", "ep=2", 2, "moe", 2),
         ("loaded-gguf", "ep=2,tp=2", 4, "moe_gguf", 2),
+        ("fp8", "ep=2,pp=2", 4, "moe", 2),
+        ("loaded-gguf", "ep=2,pp=2", 4, "moe_gguf", 2),
+        ("fp8", "ep=2,cp=2", 4, "moe", 2),
     ],
-    ids = ["load_in_fp8-pp2", "int8-ep2", "gguf-ep2_tp2"],
+    ids = [
+        "load_in_fp8-pp2",
+        "int8-ep2",
+        "gguf-ep2_tp2",
+        "load_in_fp8-ep2_pp2",
+        "gguf-ep2_pp2",
+        "load_in_fp8-ep2_cp2",
+    ],
 )
 def test_matches_one_process_and_resumes(work, mode, layout, world, family, accumulate):
     if mode == "fp8":
@@ -156,10 +166,10 @@ def test_matches_one_process_and_resumes(work, mode, layout, world, family, accu
         if not (work / family).exists():
             _write_gguf(work / "moe", work / family)
     kwargs = dict(mode = f"{mode}-noaux", family = family)
-    one = _run(work, f"{family}-one", 1, accumulate = accumulate, **kwargs)[0]
-    ranks = _run(work, f"{family}-{layout}", world, layout, **kwargs)
-    saved = work / f"{family}-{layout}" / "checkpoint-2"
-    resumed = _run(work, f"{family}-again", world, layout, resume = saved, **kwargs)
+    one = _run(work, f"{family}-{mode}-one", 1, accumulate = accumulate, **kwargs)[0]
+    ranks = _run(work, f"{family}-{mode}-{layout}", world, layout, **kwargs)
+    saved = work / f"{family}-{mode}-{layout}" / "checkpoint-2"
+    resumed = _run(work, f"{family}-{mode}-{layout}-again", world, layout, resume = saved, **kwargs)
     held = "packed" if "gguf" in mode else "low"
     assert one[held] > 0 and all(r[held] > 0 for r in ranks), "a run did not hold the format"
     if held == "low":
@@ -169,7 +179,10 @@ def test_matches_one_process_and_resumes(work, mode, layout, world, family, accu
         assert "ep" not in layout or r["experts"]
         assert r["loss"] == pytest.approx(one["loss"], abs = 5e-3)
         assert r["norm"][:1] == pytest.approx(one["norm"][:1], rel = 2e-2)
+    name = f"{family}-{mode}-{layout}"
+    cut = "cp" in layout  # shards of a sequence add up in another order
     for r, before in zip(resumed, ranks):
-        assert r["loss"][-2:] == before["loss"][-2:] and r["norm"][-2:] == before["norm"][-2:]
-    assert _far(work, f"{family}-one", f"{family}-{layout}") < 0.1
-    assert _far(work, f"{family}-{layout}", f"{family}-again") == 0.0
+        norm = pytest.approx(before["norm"][-2:], rel = 1e-6) if cut else before["norm"][-2:]
+        assert r["loss"][-2:] == before["loss"][-2:] and r["norm"][-2:] == norm
+    assert _far(work, f"{family}-{mode}-one", name) < (0.15 if cut else 0.1)
+    assert _far(work, name, f"{name}-again") <= (1e-7 if cut else 0.0)

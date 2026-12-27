@@ -141,7 +141,7 @@ export function resolveUiProviderTypeFromConfig(
   if (matchingCustomPreset) {
     return matchingCustomPreset.providerType;
   }
-  // A non-OpenAI host may proxy OpenAI: never infer custom without a legacy label.
+  // Non-OpenAI hosts may proxy OpenAI: infer custom only from a legacy label.
   return configProviderType;
 }
 
@@ -153,7 +153,7 @@ export function mergeLearnedModelCapabilities(
   supportsStudioTools: boolean | undefined,
 ): Record<string, PlanModelCapability> {
   const fromRegistry = registryCapabilities ?? {};
-  // Plan-listed slugs are learned at runtime; the registry alone cannot rebuild the map.
+  // Plan-listed slugs are learned at runtime; the registry alone can't rebuild the map.
   const capabilities: Record<string, PlanModelCapability> = {};
   for (const [modelId, capability] of Object.entries(stored ?? {})) {
     if (modelId !== PROVIDER_CAPABILITY_WILDCARD && !(modelId in fromRegistry)) {
@@ -268,7 +268,7 @@ export async function syncExternalProvidersFromBackend(
   ]);
 
   for (const entry of registryRows) {
-    // Self-hosted ids are user-supplied, so studio_tools is parked under the wildcard.
+    // Self-hosted ids are user-supplied: studio_tools sits under the wildcard.
     const capabilities = mergeLearnedModelCapabilities(
       getProviderModelCapabilities(entry.provider_type),
       entry.model_capabilities,
@@ -276,7 +276,7 @@ export async function syncExternalProvidersFromBackend(
     );
     setProviderModelCapabilities(entry.provider_type, capabilities);
   }
-  // Persisted capabilities outlive the backend, so prune providers the registry dropped.
+  // Persisted capabilities outlive the backend: prune providers the registry dropped.
   pruneProviderModelCapabilities(registryRows.map((entry) => entry.provider_type));
   const configRows = await reconcileLegacyProviderKeys(loadedConfigRows, {
     getLegacyKey: getExternalProviderApiKey,
@@ -419,7 +419,7 @@ export const suggestedBaselines = new Set<string>();
 
 type NewlyListed = { models: string[]; availableModels: string[]; added: string[] };
 
-/** null = no change; ids listed before and unticked since stay unticked. */
+/** null = no change; unticked ids stay unticked. */
 export function withNewlyListedModels(
   savedModels: string[],
   previouslyListed: string[],
@@ -581,7 +581,7 @@ export function codexCapabilitiesWithPlanModels(
   if (!listed || listed.source !== "subscription") return null;
   if (!entry) return null;
   const registryCapabilities = entry.model_capabilities ?? {};
-  // Keyed by provider type: merge, or a second connection drops what the first one learned.
+  // Keyed by provider type: merge, or a second connection drops what the first learned.
   const capabilities = mergeLearnedModelCapabilities(
     stored,
     registryCapabilities,
@@ -678,7 +678,7 @@ export async function refreshProviderModelCatalogs(
 ): Promise<void> {
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
-  // Outside the loop, where an unreachable server would stall the rest until timeout.
+  // Outside the loop, or an unreachable server stalls the rest.
   const served = Promise.all(
     providers
       .filter(reportsServedControls)
@@ -699,7 +699,7 @@ export async function refreshProviderModelCatalogs(
       if (isCurrent && !isCurrent()) return;
       if (models.length > 0) setProviderModelCatalog(catalogKey, models);
     } catch {
-      // Offline or unauthorized: the built-in tables answer until the next sync.
+      // Built-in tables answer until the next sync.
     }
   }
   await served;

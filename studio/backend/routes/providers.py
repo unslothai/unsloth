@@ -96,6 +96,7 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
+from utils.log_redaction import redact_url_logins
 from utils.paths.storage_roots import cache_root
 from utils.utils import safe_curated_detail, log_and_http_error
 
@@ -113,11 +114,10 @@ _RATE_LIMITED = "The server is rate limiting this key right now. Try again in a 
 _TIMED_OUT = "The server took too long to answer."
 # Their /models answers without auth, so only a second request can tell a bad key apart.
 _KEY_CHECKED_PROVIDERS = frozenset({"openrouter", "huggingface", "vercel"})
-_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@'\"]+@", re.IGNORECASE)
 
 
 def _redact_url_userinfo(text: str) -> str:
-    return _URL_USERINFO.sub(r"\1", text)
+    return redact_url_logins(text)
 
 
 def _unreachable_detail(base_url: str) -> str:

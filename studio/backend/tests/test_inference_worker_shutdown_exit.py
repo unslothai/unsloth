@@ -88,7 +88,7 @@ def test_shutdown_exit_still_relays_the_mirrored_stderr_tail(tmp_path):
 
 
 class _ReaderThatMissesTheLastWrites:
-    """Simulates a pump paused between an empty read and its stop check."""
+    """A pump paused between an empty read and its stop check."""
 
     def __init__(self, stop, data: bytes):
         self.stop = stop

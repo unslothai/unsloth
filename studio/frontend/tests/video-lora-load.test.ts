@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  bakedVideoLoraLabels,
   bakedVideoLoraSpecs,
   heldVideoLoraSpecs,
   MAX_VIDEO_LORAS,
@@ -34,6 +35,17 @@ function status(over: Partial<VideoStatus>): VideoStatus {
     ...over,
   };
 }
+
+test("a LoRA repo named without a file shows the file Studio took from it", () => {
+  const loaded = status({
+    baked_loras: ["Pika-H3-Flex", "style"],
+    baked_lora_specs: [{ id: "off", weight: 0 }, { id: "Pika-Labs/Pika-H3-Flex", weight: 1 }, { id: "style", weight: 1 }],
+    baked_lora_files: { "Pika-Labs/Pika-H3-Flex": "fl2va/adapter.safetensors" },
+  });
+  assert.deepEqual(bakedVideoLoraLabels(loaded), ["Pika-H3-Flex (fl2va/adapter.safetensors)", "style"]);
+  assert.deepEqual(bakedVideoLoraLabels(status({ baked_loras: ["style"] })), ["style"]);
+  assert.deepEqual(bakedVideoLoraLabels(null), []);
+});
 
 test("a plain selection sends no loras; ids are trimmed, zero weights and repeats dropped", () => {
   assert.equal(videoLoraSpecs([]), undefined);
@@ -177,7 +189,7 @@ test("the load panel shows the picker on pipeline loads, the baked set, and Relo
   const page = readSrc("features/video/video-page.tsx");
   assert.match(
     page,
-    /\{loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{status\?\.baked_loras \?\? \[\]\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
+    /\{loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
   );
   assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined\)/);
   const field = readSrc("features/video/video-lora-field.tsx");

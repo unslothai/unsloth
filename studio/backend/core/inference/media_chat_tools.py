@@ -43,7 +43,11 @@ def media_chat_status(task: str) -> Optional[dict]:
 
 
 def offered_media_chat_tools(enabled_tools) -> list[dict]:
-    from core.inference.generate_image_tool import generate_image_schema, offers_txt2img
+    from core.inference.generate_image_tool import (
+        generate_image_schema,
+        offers_txt2img,
+        swap_loras,
+    )
     from core.inference.generate_video_tool import generate_video_schema
 
     tools: list[dict] = []
@@ -53,9 +57,9 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         status = media_chat_status(task)
         if status is None:
             if name == "generate_image":
-                from core.inference.chat_media_swap import chat_can_swap
+                from core.inference.chat_media_swap import chat_can_swap, default_image_model
                 if chat_can_swap():
-                    tools.append(generate_image_schema({}))
+                    tools.append(generate_image_schema({}, swap_loras(default_image_model())))
             continue
         if name == "generate_image":
             if offers_txt2img(status):
