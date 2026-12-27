@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import json
 import sqlite3
@@ -977,25 +978,79 @@ def test_a_nudge_is_never_carried_forward():
     assert carried_forward_items(messages, max_tokens = 4096) == [INSTRUCTION]
 
 
-def test_the_tool_loops_own_notices_are_never_carried_forward_as_the_users_words():
+def _loop_notices():
     from core.inference import tool_call_parser as parser
-    from core.inference.tool_loop_controller import tool_call_limit_nudge
+    from core.inference import tool_loop_controller as loop
+    from core.inference.context_window import LoopNotice, with_content
 
-    call = {"function": {"name": "terminal", "arguments": "{}"}}
-    notices = [
-        parser.reprompt_to_act_message("terminal or python"),
-        parser.BUDGET_EXHAUSTED_NUDGE,
-        parser.continue_after_length_message(),
-        tool_call_limit_nudge([call], 8)["content"],
+    call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
+    decision = loop.ToolLoopController(tools = []).prepare_call(call)
+    refused = loop.ToolCallCompletion(decision, "Error: this tool is switched off.").model_message()
+    joined = []
+    loop.append_deferred_nudges(joined, [refused, loop.tool_call_limit_nudge([call], 8)])
+    asks = LoopNotice(role = "user", content = parser.reprompt_to_act_message("terminal or python"))
+    return [
+        asks,
+        *joined,
+        with_content(joined[0], f"{joined[0]['content']}\n\n{parser.BUDGET_EXHAUSTED_NUDGE}"),
+        {"role": "user", "content": parser.continue_after_length_message()},
+        # Copies that lost the mark.
+        dict(asks),
+        dict(loop.tool_call_limit_nudge([call], 8, final = True)),
+        {"role": "user", "content": parser.BUDGET_EXHAUSTED_NUDGE},
     ]
+
+
+def test_what_the_tool_loop_writes_is_never_kept_as_the_users_words():
+    from core.inference.tool_call_parser import BUDGET_EXHAUSTED_NUDGE
+    from core.inference.tools import _last_user_text
+
     asked = "You have access to enabled tools. Call the terminal now and list the files."
+    limit = "Why does Studio say that 3 more tool call(s) in this batch were not executed?"
+    typed = [INSTRUCTION, asked, limit]
     messages = [
-        {"role": "user", "content": text}
-        for request in (INSTRUCTION, asked)
-        for text in (request, *notices)
+        copy.deepcopy(row)
+        for text in typed
+        for row in ({"role": "user", "content": text}, *_loop_notices())
     ]
+    assert carried_forward_items(messages, max_tokens = 4096) == typed
+    assert _last_user_text(messages) == limit
+    # A strict template has the notice in the user's own message.
+    merged = {"role": "user", "content": f"{asked}\n\n{BUDGET_EXHAUSTED_NUDGE}"}
+    assert carried_forward_items([merged], max_tokens = 4096) == [asked]
 
-    assert carried_forward_items(messages, max_tokens = 4096) == [INSTRUCTION, asked]
+
+def test_work_after_a_notice_belongs_to_the_request_before_it():
+    call = {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    answered = {"role": "assistant", "content": "I will read it."}
+    work = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "text"},
+        {"role": "assistant", "content": "Done."},
+    ]
+    requests = [f"Read report {n} and tell me its number." for n in "abcdef"]
+    facts = ["The deadline is 4 May.", "The caterer is Blue Spoon.", "My name is Ada."]
+
+    def chat(*between):
+        for text in (*facts, *requests, "Thank you, that is all for today."):
+            yield {"role": "user", "content": text}
+            if text in requests:
+                yield from (*between, *work)
+            else:
+                yield {"role": "assistant", "content": "Noted."}
+
+    kept = carried_forward_items(list(chat()), max_tokens = 4096, max_items = 5)
+    assert set(facts) < set(kept)
+    for notice in _loop_notices():
+        messages = list(chat(answered, notice))
+        assert carried_forward_items(messages, max_tokens = 4096, max_items = 5) == kept
+
+
+def test_a_saved_block_loses_a_notice_it_holds():
+    notices = [row["content"] for row in _loop_notices() if type(row) is dict]
+    block = render_checkpoint([INSTRUCTION, *notices, "The caterer is Blue Spoon."])
+    assert notices[0] in block
+    assert checkpoint._block_items(block) == [INSTRUCTION, "The caterer is Blue Spoon."]
 
 
 def test_the_blocks_own_delimiters_are_defanged_in_quoted_user_text():

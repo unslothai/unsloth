@@ -226,6 +226,27 @@ def goes_on_from_notes(message: dict) -> bool:
     )
 
 
+class LoopNotice(dict):
+    """A user message that the tool loop wrote itself."""
+
+
+def with_content(message: dict, content) -> dict:
+    changed = {**message, "content": content}
+    return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
+
+
+def is_loop_notice(message: dict) -> bool:
+    if message.get("role") != "user":
+        return False
+    if isinstance(source_of(message), LoopNotice):
+        return True
+    # A copy, or read back from a saved chat.
+    from core.inference.tool_call_parser import without_loop_notice
+
+    text = message.get("content")
+    return isinstance(text, str) and bool(text) and not without_loop_notice(text)
+
+
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
     for at in range(len(groups) - 1, -1, -1):
         if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):

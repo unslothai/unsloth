@@ -35,6 +35,7 @@ from core.inference.context_window import (
     estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
+    is_loop_notice,
     newest_users_group,
     prompt_budget,
     reply_lends,
@@ -50,6 +51,7 @@ from core.inference.instruction_pin import (
 )
 from core.inference.instruction_pin import _text_of as _user_text
 from core.inference.mcp_images import is_synthetic_image_turn
+from core.inference.tool_call_parser import without_loop_notice
 
 if TYPE_CHECKING:
     from core.inference.turn_record import TurnRecord
@@ -355,7 +357,7 @@ def _select_items(
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = _user_text(head)
+        text = without_loop_notice(_user_text(head))
         attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
@@ -369,10 +371,11 @@ def _select_items(
 
     groups = group_turns(evicted)
     worked: set[int] = set()
-    request: Optional[int] = None
+    request = typed = None
     for index, group in enumerate(groups):
         if group[0].get("role") == "user":
-            request = index
+            # What follows a notice of the tool loop is work for the request before it.
+            request = typed = typed if is_loop_notice(group[0]) else index
         elif request is not None and group[0].get("tool_calls"):
             names = {(call.get("function") or {}).get("name") for call in group[0]["tool_calls"]}
             # Notes and chat search are no work: Studio adds the latter to any turn.
@@ -468,7 +471,7 @@ def _block_lines(text: str) -> list[str]:
 
 def _block_items(text: str) -> list[str]:
     lines = (line for line in _block_lines(text) if not line.startswith((_FILES, _PARTS)))
-    return [item for line in lines if (item := _said(line[2:]))]
+    return [item for line in lines if (item := without_loop_notice(_said(line[2:])))]
 
 
 def _said(item: str) -> str:
@@ -983,7 +986,7 @@ def _notes(
             said.append(_said(line[2:]))
     carried = {line for line, _ in long}
     for message in messages:
-        if message.get("role") != "user" or id(message) in alive:
+        if message.get("role") != "user" or id(message) in alive or is_loop_notice(message):
             continue
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:

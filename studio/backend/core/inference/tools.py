@@ -55,6 +55,7 @@ from .context_window import (
     _RESULT_NOTICE_RESERVE,
     _without_named_lines,
     compaction_receipt_field,
+    is_loop_notice,
 )
 from .browser_agent import (
     BROWSER_CONTENT_CLOSE,
@@ -17193,7 +17194,7 @@ def _earlier_questions(conversation: list[dict]) -> list[str]:
 
 def _last_user_text(conversation: list[dict]) -> str:
     for msg in reversed(conversation):
-        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg) or is_loop_notice(msg):
             continue
         content = _without_named_lines(msg.get("content"))
         if isinstance(content, str):

@@ -364,9 +364,6 @@ _ACT_CLOSES = (
 )
 
 
-_OVER_LIMIT = re.compile(r"\d+ more tool call\(s\) in this batch were not executed because ")
-
-
 def reprompt_to_act_message(tool_hint: str) -> str:
     return f"{_ACT_OPENS}{tool_hint}{_ACT_CLOSES}"
 
@@ -447,14 +444,17 @@ def continue_after_length_message() -> str:
     )
 
 
-def is_loop_notice(text: str) -> bool:
-    """Text the tool loop sent as a user message of its own."""
-    return (
-        text in (BUDGET_EXHAUSTED_NUDGE, continue_after_length_message())
-        or text.startswith(_ACT_OPENS)
-        and text.endswith(_ACT_CLOSES)
-        or _OVER_LIMIT.match(text) is not None
-    )
+_NOTICE = re.compile(
+    rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}[^\n]*{re.escape(_ACT_CLOSES)}"
+    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\s*\Z"
+    r"|\A\d+ more tool call\(s\) in this batch were not executed because .* you did not receive\.\Z",
+    re.DOTALL,
+)
+
+
+def without_loop_notice(text: str) -> str:
+    """A user message without what the tool loop wrote into it or after it."""
+    return _NOTICE.sub("", text)
 
 
 _TC_JSON_START_RE = re.compile(r"<tool_call>\s*\{")

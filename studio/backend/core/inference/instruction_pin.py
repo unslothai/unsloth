@@ -9,11 +9,11 @@ import re
 from core.inference.context_window import (
     _without_named_lines,
     estimate_messages_tokens_dense,
+    is_loop_notice,
     newest_users_group,
     window_groups,
 )
 from core.inference.mcp_images import _is_image_turn_note
-from core.inference.tool_call_parser import is_loop_notice
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
 INSTRUCTION_MIN_CHARS = int(os.environ.get("ROLLING_INSTRUCTION_MIN_CHARS", "80"))
@@ -110,12 +110,12 @@ def _has_non_text_part(message: dict) -> bool:
 
 
 def is_substantive(message: dict, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
-    if message.get("role") != "user":
+    if message.get("role") != "user" or is_loop_notice(message):
         return False
     if _has_non_text_part(message):
         return True
     text = _text_of(message).strip()
-    if len(text) < min_chars or is_loop_notice(text):
+    if len(text) < min_chars:
         return False
     if _MANY_WORDS.match(text):
         return True
