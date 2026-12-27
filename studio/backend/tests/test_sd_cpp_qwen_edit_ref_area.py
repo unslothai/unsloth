@@ -144,8 +144,9 @@ def test_the_area_is_384_squared_and_lands_on_diffusers_grid():
         ((1024, 768), 0, QWEN_EDIT_REF_IMAGE_ARGS),
         # The engine has one limit for all photos: several stay at 1 MP, as before.
         ((1760, 1312), 1, QWEN_EDIT_REF_IMAGE_ARGS),
-        # Another shape: Studio pads the photo to the output's first.
-        ((1536, 1536), 0, f"{QWEN_EDIT_REF_IMAGE_ARGS},vae_input_max_pixels={1536 * 1536}"),
+        # The default size, a little above 1 MP, and another shape than the photo's.
+        ((1184, 896), 0, QWEN_EDIT_REF_IMAGE_ARGS),
+        ((1536, 1536), 0, QWEN_EDIT_REF_IMAGE_ARGS),
     ],
 )
 def test_an_output_above_one_megapixel_reads_the_photo_at_its_size(monkeypatch, size, extra, want):

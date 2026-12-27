@@ -114,6 +114,32 @@ def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -
     return w, h
 
 
+def fitted_photo_size(
+    source: tuple[int, int],
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> tuple[int, int]:
+    """The output's size for a photo of its shape, else the photo's own shape at the output's area."""
+    sw, sh = source
+    scale = math.sqrt(width * height / float(sw * sh))
+    if max(abs(sw * scale - width), abs(sh * scale - height)) > multiple:
+        w, h = (max(multiple, round(side * scale / multiple) * multiple) for side in (sw, sh))
+        return w, h
+    return int(width), int(height)
+
+
+def fit_photo_to_output(
+    image: Any,
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> Any:
+    from PIL import Image, ImageOps
+    size = fitted_photo_size(image.size, width, height, multiple)
+    return image if image.size == size else ImageOps.fit(image, size, Image.LANCZOS)
+
+
 def omitted_txt2img_size(family_name: Optional[str]) -> Optional[tuple[int, int]]:
     if family_name == "minimax-h3-image":
         from .diffusion_minimax_h3_image import H3_IMAGE_DEFAULT_SIZE
@@ -276,43 +302,43 @@ EDIT_EXTRA_IMAGE_AREA = 1024 * 1024
 
 
 QWEN_EDIT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_QWEN_EDIT_REFERENCE_MATCH"
+_QWEN_EDIT_GRID = 32
 
 
-def qwen_edit_reference_matches(
-    source: tuple[int, int], width: Optional[int], height: Optional[int]
-) -> bool:
-    """Whether the first photo has the output's shape, so the two can share one grid."""
+def qwen_edit_reads_at_output(fam: Any, source: Any, width: Any, height: Any) -> bool:
+    """Only a photo of the output's shape, and not at the default size, where the pipeline already reads it so."""
     value = (os.environ.get(QWEN_EDIT_REFERENCE_MATCH_ENV) or "").strip().lower()
-    if value in ("0", "off", "false", "no") or not width or not height or not min(source):
+    if value in ("0", "off", "false", "no") or not source or not width or not height:
         return False
-    scale = math.sqrt(int(width) * int(height) / float(source[0] * source[1]))
-    return max(abs(source[0] * scale - width), abs(source[1] * scale - height)) <= 32
+    if getattr(fam, "pipeline_class", None) != "QwenImageEditPlusPipeline":
+        return False
+    size = (int(width), int(height))
+    if fitted_photo_size(source, *size, _QWEN_EDIT_GRID) != size:
+        return False
+    return size != match_source_size(fam, source, 1024)
+
+
+def qwen_edit_photo(photo: Any, width: int, height: int) -> Any:
+    """A photo of exactly the output's shape is left to the pipeline: the text encoder keeps its detail."""
+    if photo.width * height == photo.height * width:
+        return photo
+    return fit_photo_to_output(photo, width, height, _QWEN_EDIT_GRID)
 
 
 def qwen_edit_photo_pixels(fam: Any, source: Any, width: int, height: int) -> int:
     """Pixels at which the first photo is read beyond the size it is read at for a default output."""
-    if getattr(fam, "pipeline_class", None) != "QwenImageEditPlusPipeline" or not source:
-        return 0
-    if not qwen_edit_reference_matches(source, width, height):
+    if not qwen_edit_reads_at_output(fam, source, width, height):
         return 0
     default_w, default_h = match_source_size(fam, source, 1024)
     return max(0, int(width) * int(height) - default_w * default_h)
 
 
 @contextmanager
-def qwen_edit_reads_photo_at_output(pipe: Any, call: dict[str, Any]) -> Iterator[None]:
+def qwen_edit_first_photo_size(pipe: Any, size: Optional[tuple[int, int]]) -> Iterator[None]:
     """QwenImageEditPlus reads every photo at 1 MP; at another output size the scene comes back zoomed."""
     module = sys.modules.get(type(pipe).__module__)
     stock = getattr(module, "calculate_dimensions", None)
-    image, width, height = call.get("image"), call.get("width"), call.get("height")
-    first = image[0] if isinstance(image, (list, tuple)) and image else image
-    size = getattr(first, "size", None)
-    if (
-        type(pipe).__name__ != "QwenImageEditPlusPipeline"
-        or stock is None
-        or not isinstance(size, tuple)
-        or not qwen_edit_reference_matches(size, width, height)
-    ):
+    if size is None or stock is None:
         yield
         return
     condition_area = getattr(module, "CONDITION_IMAGE_SIZE", None)
@@ -324,7 +350,7 @@ def qwen_edit_reads_photo_at_output(pipe: Any, call: dict[str, Any]) -> Iterator
                 conditions[0] += 1
             elif conditions[0] == 1:
                 conditions[0] = 2  # the first photo's VAE size; later photos stay at 1 MP
-                return int(width), int(height)
+                return size
         return stock(area, ratio)
 
     module.calculate_dimensions = sized

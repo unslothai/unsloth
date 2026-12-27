@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import struct
 import types
 
 import pytest
@@ -14,6 +15,7 @@ diffusers = pytest.importorskip("diffusers")
 
 from core.inference import diffusion as d  # noqa: E402
 from core.inference import diffusion_conditioning as cond  # noqa: E402
+from core.inference import sd_cpp_backend as native  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 
 from .test_diffusion_backend import fake_runtime  # noqa: E402, F401
@@ -64,18 +66,32 @@ def _probe(seen):
     return pipe
 
 
-def _grids(sent) -> dict:
+@pytest.fixture(autouse = True)
+def _scope(monkeypatch):
+    """Records the size Studio gives the first photo with each call."""
+    stock = cond.qwen_edit_first_photo_size
+
+    def scope(pipe, size):
+        pipe.photo_size = size
+        return stock(pipe, size)
+
+    monkeypatch.setattr(d, "qwen_edit_first_photo_size", scope)
+
+
+def _grids(backend) -> dict:
     """What the real pipeline does with the arguments Studio sent."""
     import sys
 
     seen: dict = {}
     module = sys.modules[REAL.__module__]
     stock = module.calculate_dimensions
-    pipe, call = _probe(seen), {k: sent[k] for k in ("image", "width", "height")}
-    with pytest.raises(_Stop), cond.qwen_edit_reads_photo_at_output(pipe, call):
+    sent = backend._state.pipe
+    pipe, call = _probe(seen), {k: sent.last_kwargs[k] for k in ("image", "width", "height")}
+    with pytest.raises(_Stop), cond.qwen_edit_first_photo_size(pipe, sent.photo_size):
         REAL.__call__(pipe, prompt = "x", **call)
     assert module.calculate_dimensions is stock
-    return seen
+    images = call["image"] if isinstance(call["image"], list) else [call["image"]]
+    return {**seen, "sent": [im.size for im in images]}
 
 
 def _edit(
@@ -96,59 +112,60 @@ def _edit(
         reference_images = [_png(photo)] * extra or None,
         **kwargs,
     )
-    return backend._state.pipe.last_kwargs
+    return backend
 
 
 @pytest.mark.parametrize("size", [SMALL, LARGE, (512, 384)])
 def test_the_photo_is_read_at_the_size_of_the_output(qwen_edit, size):  # noqa: F811
     seen = _grids(_edit(qwen_edit, size = size))
     assert seen["output"] == size and seen["read"] == [size]
-    assert seen["condition"] == [(448, 320)]  # the text encoder's copy stays as it was
+    assert seen["condition"] == [(448, 320)]  # the text encoder's copy keeps its size
+    # Cut to the output's shape where the grid rounds it, otherwise the photo as it is.
+    assert seen["sent"] == [PHONE if size[0] * 3 == size[1] * 4 else size]
 
 
 def test_the_default_size_is_read_as_before(qwen_edit, monkeypatch):  # noqa: F811
-    sent = _edit(qwen_edit)
-    now = _grids(sent)
+    now = _grids(_edit(qwen_edit))
     monkeypatch.setenv(cond.QWEN_EDIT_REFERENCE_MATCH_ENV, "0")
-    assert now == _grids(sent) and now["output"] == DEFAULT and now["read"] == [DEFAULT]
+    assert now == _grids(_edit(qwen_edit)) == _grids(_edit(qwen_edit, size = DEFAULT))
+    assert now["output"] == DEFAULT and now["read"] == [DEFAULT] and now["sent"] == [PHONE]
 
 
 def test_later_photos_stay_at_one_megapixel(qwen_edit):  # noqa: F811
     seen = _grids(_edit(qwen_edit, size = LARGE, extra = 2))
-    assert seen["read"] == [LARGE, DEFAULT, DEFAULT]
+    assert seen["read"] == [LARGE, DEFAULT, DEFAULT] and seen["sent"] == [LARGE, PHONE, PHONE]
 
 
-def test_an_output_of_another_shape_leaves_the_photo_alone(qwen_edit):  # noqa: F811
-    assert _grids(_edit(qwen_edit, size = (1536, 1536)))["read"] == [DEFAULT]
+@pytest.mark.parametrize("size", [(1536, 1536), (672, 896), (2048, 1152)])
+def test_a_photo_of_another_shape_keeps_the_makers_reading(qwen_edit, size):  # noqa: F811
+    seen = _grids(_edit(qwen_edit, size = size))
+    assert seen["read"] == [DEFAULT] and seen["sent"] == [PHONE]
+    assert cond.qwen_edit_photo_pixels(QWEN, PHONE, *size) == 0
 
 
-def test_the_switch_brings_the_old_reading_back(qwen_edit, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("size", [SMALL, LARGE])
+def test_the_switch_brings_the_old_reading_back(qwen_edit, monkeypatch, size):  # noqa: F811
     monkeypatch.setenv(cond.QWEN_EDIT_REFERENCE_MATCH_ENV, "0")
-    assert _grids(_edit(qwen_edit, size = SMALL))["read"] == [DEFAULT]
-    assert cond.qwen_edit_photo_pixels(QWEN, PHONE, *LARGE) == 0
+    seen = _grids(_edit(qwen_edit, size = size))
+    assert seen["read"] == [DEFAULT] and seen["sent"] == [PHONE]
+    assert cond.qwen_edit_photo_pixels(QWEN, PHONE, *size) == 0
 
 
-def test_studio_draws_inside_the_scope(qwen_edit, monkeypatch):  # noqa: F811
-    from contextlib import contextmanager
-
-    inside: list = []
-
-    @contextmanager
-    def scope(pipe, call):
-        inside.append((call["width"], call["height"]))
-        yield
-
-    monkeypatch.setattr(d, "qwen_edit_reads_photo_at_output", scope)
-    _edit(qwen_edit, size = SMALL)
-    assert inside == [SMALL]
-
-
-def test_other_pipelines_are_untouched():
-    pipe = types.SimpleNamespace()
-    with cond.qwen_edit_reads_photo_at_output(pipe, {"image": None, "width": 64, "height": 64}):
-        pass
+def test_other_families_are_untouched():
     kontext = detect_family("black-forest-labs/FLUX.1-Kontext-dev")
+    assert not cond.qwen_edit_reads_at_output(kontext, PHONE, *LARGE)
     assert cond.qwen_edit_photo_pixels(kontext, PHONE, *LARGE) == 0
+
+
+def test_a_default_output_of_any_shape_is_left_alone():
+    for i in range(-300, 301):
+        photo = (round(3000 * 2 ** (i / 100)), 3000)
+        size = cond.match_source_size(QWEN, photo, 1024)
+        assert not cond.qwen_edit_reads_at_output(QWEN, photo, *size)
+        # The native engine only sees the photo Studio already scaled to the output.
+        png = struct.pack(">16xII", *size)
+        args = native._request_ref_image_args(types.SimpleNamespace(family = QWEN), [png], *size)
+        assert "vae_input_max_pixels" not in args, photo
 
 
 def test_the_memory_check_prices_only_what_is_read_beyond_the_default():
