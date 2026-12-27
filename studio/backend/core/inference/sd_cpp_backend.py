@@ -2861,6 +2861,7 @@ def _native_condition_images(
         decode_condition_images,
         match_source_size,
     )
+    from core.inference.diffusion_flux3 import is_flux3_family, match_reference, reference_matches
 
     images = decode_condition_images(fam, init_image, reference_images, localized_edit)
     if source_sized and _layer_count(fam):
@@ -2892,6 +2893,10 @@ def _native_condition_images(
     elif width is None or height is None:
         width, height = match_source_size(fam, images[0].size, 1024)
     check_output_size(fam, int(width), int(height))
+    if is_flux3_family(fam) and (len(images) == 1 or width * height <= 1024 * 1024):
+        # sd.cpp shrinks a larger photo without smoothing it, which costs detail.
+        if reference_matches(images[0].size, width, height):
+            images[0] = match_reference(images[0], width, height)
     target = float(width) / float(height)
     mask_index = 1 if getattr(localized_edit, "mode", None) == "mask" else None
     blobs: list[bytes] = []

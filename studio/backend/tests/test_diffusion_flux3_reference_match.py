@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from PIL import Image
 
 torch = pytest.importorskip("torch")
 Image = pytest.importorskip("PIL.Image")
@@ -161,6 +163,31 @@ def test_the_native_engine_reads_a_single_photo_as_large_as_the_output():
     assert bk._request_ref_image_args(state, 1, 2016, 1520) == "vae_input_max_pixels=3064320"
     for pictures, *size in ((1, 1024, 1024), (0, 2016, 1520), (2, 2016, 1520)):
         assert bk._request_ref_image_args(state, pictures, *size) is None
+
+
+def _native(
+    pictures,
+    size,
+    monkeypatch,
+    disabled = False,
+):
+    monkeypatch.setenv(f3.REFERENCE_MATCH_ENV, "0" if disabled else "1")
+    urls = [_png(p.size) for p in pictures]
+    _w, _h, blobs = bk._native_condition_images(
+        KLEIN, urls[0], urls[1:], None, *size, full_fidelity = False, pad_to_output = False
+    )
+    return [Image.open(io.BytesIO(b)).size for b in blobs]
+
+
+def test_the_native_engine_gets_the_photo_at_the_size_of_the_output(monkeypatch):
+    photo, other = Image.new("RGB", (4032, 3024)), Image.new("RGB", (800, 600))
+    for size in ((592, 448), (1184, 880), (2016, 1520)):
+        assert _native([photo], size, monkeypatch) == [size]
+        assert _native([photo], size, monkeypatch, disabled = True) == [(4032, 3024)]
+    assert _native([photo], (1024, 1024), monkeypatch) == [(4032, 3024)]
+    assert _native([photo, other], (1184, 880), monkeypatch) == [(1184, 880), (800, 600)]
+    # above 1 MP the engine reads each of several photos at 1 MP itself
+    assert _native([photo, other], (2016, 1520), monkeypatch) == [(4032, 3024), (800, 600)]
 
 
 @pytest.mark.parametrize("size", [(1024, 1024), (880, 1184)])
