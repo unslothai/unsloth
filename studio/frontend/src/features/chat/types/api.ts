@@ -688,7 +688,6 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
-  /** False: pictures a provider charges for are ordered without asking. */
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;

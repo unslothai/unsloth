@@ -1956,7 +1956,7 @@ export function ImagesPage({
     [connectedImageModels, connections, connectionsEnabled],
   );
   const [externalModelId, setExternalModelId] = useState<string | null>(null);
-  // A connected run; a run followed after a reload has no known sequence.
+  // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
@@ -3306,7 +3306,6 @@ export function ImagesPage({
     [dropFromStrip],
   );
 
-  // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
   const [paintRound, setPaintRound] = useState(0);
   const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
@@ -4078,7 +4077,6 @@ export function ImagesPage({
         const followed = connectionRun.current?.sequence;
         const p = await getGenerateProgress(followed);
         if (isMounted.current) watchFinished(p.finished);
-        // Another run took its place in the answer: this page's own is over.
         const over = !p.active || (followed !== undefined && p.run !== followed);
         if (!over) connectionRun.current = p.target ? { sequence: p.run ?? undefined } : null;
         if (over) {

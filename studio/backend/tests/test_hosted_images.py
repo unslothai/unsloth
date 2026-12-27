@@ -230,7 +230,7 @@ def test_chat_edits_a_picture_the_user_attached(chat):
     try:
         assert "edit_image" not in str(generate_image_tool.connected_image_schema("m"))
         assert "attached-1" in str(generate_image_tool.edit_picture_schema())
-        # The connection may be the owner's, so no user is told that it is their own account.
+        # The connection may be the owner's, so the schema must not say "own account".
         assert "own account" not in str(generate_image_tool.connected_image_schema("m"))
         run({"prompt": "make it night", "edit_image": "attached-2"})
         assert calls[0][0].init_image == second and calls[0][0].workflow == "edit"
@@ -552,7 +552,6 @@ def _slow_provider(
     provider,
     fail = False,
 ):
-    """Connects a stand-in that holds each order until ``answer`` is set."""
     orders, answer = [], asyncio.Event()
 
     async def handler(request):
@@ -681,7 +680,6 @@ def test_a_chat_stopped_after_the_order_still_saves_the_picture(page, monkeypatc
         drawing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await drawing
-        # What the chat's Stop asks to tell the user.
         assert page.routes._external_image_progress() == {"arriving": 1}
         answer.set()
         await asyncio.gather(*page.routes._external_image_saves)

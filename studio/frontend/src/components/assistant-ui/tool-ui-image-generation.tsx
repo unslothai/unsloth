@@ -463,7 +463,6 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   };
 
   if (isPendingImage && waitsForAnswer) {
-    // Nothing is drawn yet: a moving tile would say the opposite of the question below it.
     return (
       <div className="aui-tool-fallback-root flex w-full items-start gap-2 py-1 text-sm text-muted-foreground" data-slot="picture-asked-for">
         <ImageGlyph className="mt-0.5 size-4 shrink-0" />

@@ -145,7 +145,6 @@ def test_a_silent_video_has_no_audio_track_to_extract():
 
 
 def test_a_clip_with_a_damaged_header_gets_the_same_plain_error():
-    # It still opens, but its stream has no decoder and so no width.
     data = bytearray(_real_mp4_bytes(frames = 4, size = (64, 48), rate = 4))
     data[data.index(b"hdlr") - 4] = 0xFF
     url = f"/api/inference/video/gallery/{_clip(bytes(data))}/frame"

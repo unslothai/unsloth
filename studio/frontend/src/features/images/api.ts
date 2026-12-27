@@ -153,9 +153,7 @@ export interface DiffusionGenerateProgress {
   preview?: string | null;
   preview_seq?: number;
   target?: "connection" | null;
-  /** The connection run's X-Unsloth-Run-Sequence. */
   run?: string | null;
-  /** Images of stopped connection runs that are still coming. */
   arriving?: number;
   finished?: string[];
 }
@@ -480,7 +478,6 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-/** `run`: the X-Unsloth-Run-Sequence of a connection run, reported before any other. */
 export async function getGenerateProgress(run?: string): Promise<DiffusionGenerateProgress> {
   const query = run ? `?run=${encodeURIComponent(run)}` : "";
   return parseJson(await authFetch(withPreviewWatch(`/api/inference/images/generate-progress${query}`)));

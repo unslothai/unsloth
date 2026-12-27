@@ -31,7 +31,6 @@ export interface CreateImageState {
   enabled: boolean;
   generator: string | null;
   generatorLabel?: string | null;
-  /** Ask in the chat before the first picture of a reply that a provider charges for. */
   askBeforePaid: boolean;
   setAskBeforePaid: (ask: boolean) => void;
   setEnabled: (enabled: boolean) => void;
