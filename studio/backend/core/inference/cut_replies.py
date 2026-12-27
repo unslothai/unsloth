@@ -184,8 +184,7 @@ class CutReplies:
 
     def cap(self, asked: Optional[int]) -> Optional[int]:
         if not self.text:
-            # Without a cap the engine sizes the reply to the window.
-            return asked if not self._window or self._max_tokens is not None else None
+            return asked
         return None if self.left is None else max(1, self.left)
 
     def _more(self, cuts: int) -> bool:

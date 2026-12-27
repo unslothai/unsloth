@@ -41760,6 +41760,9 @@ async def produce_openai_chat_completions(
             and window
             and _sf_model_info.get("truncates_past_window")
             and not _sf_reply["tools"]
+            # The page goes on without the thought, which leaves room.
+            and not _sf_text_tally[0]
+            and "</think>" not in _sf_reply["visible"]
             and (_sf_continue or sum(m.role == "user" for m in payload.messages) == 1)
             and (usage.get("prompt_tokens") or 0) + spent >= window
         )
