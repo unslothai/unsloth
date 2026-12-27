@@ -713,6 +713,7 @@ export const ptBR = {
     sandboxedNoPaths: "Fica na sandbox do sistema. Os caminhos citados ficam ocultos.",
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
+    quoted: "Esta chamada aparece palavra por palavra em um arquivo, página ou mensagem deste chat.",
   },
   askUser: {
     label: "Pergunta",
@@ -874,7 +875,7 @@ export const ptBR = {
     title: "Composição de mensagens",
     draftPreview: "Prévia formatada ao digitar",
     draftPreviewDescription:
-      "Mostra seu rascunho acima da caixa de mensagem com Markdown, código e tabelas formatados. O que você envia não muda.",
+      "Mostra seu rascunho acima da caixa de mensagem com Markdown, código e tabelas formatados. O que você envia não muda. As mensagens enviadas também aparecem formatadas.",
     richPaste: "Colar texto formatado",
     richPasteDescription: "Cola links, tabelas e formatação como Markdown. {shortcut} cola texto simples. Editor de texto formatado completo em breve.",
     showContext: "Mostrar uso da janela de contexto",
@@ -1587,6 +1588,8 @@ export const ptBR = {
       askChanges: "Perguntar antes de alterações",
       askAlways: "Sempre perguntar",
       allowAlways: "Sempre permitir",
+      shareAgents: "Compartilhar com agentes",
+      shareAgentsHint: "Agentes conectados por MCP, como o Claude Code, podem usar este app sem ver o login dele. Eles não podem executar ferramentas definidas como “Perguntar”.",
       allSettings: "Todas as configurações",
       saveAnyway: "Salvar mesmo assim",
       slackAccess: "Permissões do Slack",
@@ -3147,8 +3150,6 @@ export const ptBR = {
           downloading: "Baixando: {done} de {total}",
           unfinished: "O download não foi concluído.",
           retry: "Tentar novamente",
-          loadError: "Não foi possível carregar a configuração de reordenação",
-          saveError: "Não foi possível salvar a configuração de reordenação",
         },
       },
       storage: {
@@ -4718,6 +4719,8 @@ export const ptBR = {
         exportModel: "Exportar modelo",
         listMedia: "Mídia salva",
         voices: "Vozes",
+        findAppTools: "Encontrar ferramentas de apps",
+        useAppTool: "Usar apps compartilhados",
         cancel: "Cancelar trabalho",
       },
       toolDescriptions: {
@@ -4743,6 +4746,8 @@ export const ptBR = {
         exportModel: "Exportar um modelo treinado, por exemplo para GGUF.",
         listMedia: "Ver imagens, áudios e vídeos salvos.",
         voices: "Listar, salvar, renomear ou excluir vozes.",
+        findAppTools: "Consultar o que os apps compartilhados com agentes podem fazer.",
+        useAppTool: "Executar uma ferramenta de um app compartilhado com agentes.",
         cancel: "Parar um trabalho em andamento, como um treinamento ou uma exportação.",
       },
     },

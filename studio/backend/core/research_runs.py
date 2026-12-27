@@ -617,7 +617,13 @@ def _read_chat_files(
         there, own = (
             (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
         )
-        if there:
+        there, _, folder = str(there or "").partition("@")
+        elsewhere = there == session and folder not in ("", str(project.get("folder")))
+        if (
+            there
+            and not elsewhere
+            and not content_to_text(attachment.get("content")).startswith("<document_annotations ")
+        ):
             name = own if there == session else _moved_name(thread_id, copies, there, own)
         else:
             name = copies.get(path, path)

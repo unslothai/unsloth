@@ -739,6 +739,7 @@ export const sv = {
     sandboxedNoPaths: "Stannar i OS-sandlådan. Sökvägarna den nämner förblir dolda.",
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
+    quoted: "Det här anropet står ordagrant i en fil, på en sida eller i ett meddelande i den här chatten.",
   },
   askUser: {
     label: "Fråga",
@@ -916,7 +917,7 @@ export const sv = {
     title: "Skrivfält",
     draftPreview: "Formaterad förhandsvisning medan du skriver",
     draftPreviewDescription:
-      "Visar ditt utkast ovanför meddelanderutan med Markdown, kod och tabeller formaterade. Det du skickar ändras inte.",
+      "Visar ditt utkast ovanför meddelanderutan med Markdown, kod och tabeller formaterade. Det du skickar ändras inte. Skickade meddelanden visas också formaterade.",
     richPaste: "Klistra in formaterad text",
     richPasteDescription: "Klistrar in länkar, tabeller och formatering som Markdown. {shortcut} klistrar in oformaterad text. Fullständig redigerare för formaterad text kommer snart.",
     showContext: "Användning av kontextfönstret",
@@ -1639,6 +1640,8 @@ export const sv = {
       askChanges: "Fråga före ändringar",
       askAlways: "Fråga alltid",
       allowAlways: "Tillåt alltid",
+      shareAgents: "Dela med agenter",
+      shareAgentsHint: "Agenter som är anslutna via MCP, till exempel Claude Code, kan använda appen utan att se dess inloggning. De kan inte köra verktyg som är inställda på “Fråga”.",
       allSettings: "Alla inställningar",
       saveAnyway: "Spara ändå",
       slackAccess: "Slack-behörigheter",
@@ -3274,9 +3277,6 @@ export const sv = {
           downloading: "Laddar ner: {done} av {total}",
           unfinished: "Nedladdningen slutfördes inte.",
           retry: "Försök igen",
-          loadError:
-            "Det gick inte att läsa in inställningen för omrangordning",
-          saveError: "Det gick inte att spara inställningen för omrangordning",
         },
       },
       storage: {
@@ -4881,6 +4881,8 @@ export const sv = {
         exportModel: "Exportera modell",
         listMedia: "Sparad media",
         voices: "Röster",
+        findAppTools: "Hitta appverktyg",
+        useAppTool: "Använd delade appar",
         cancel: "Avbryt arbete",
       },
       toolDescriptions: {
@@ -4906,6 +4908,8 @@ export const sv = {
         exportModel: "Exportera en tränad modell, till exempel till GGUF.",
         listMedia: "Bläddra bland sparade bilder, ljud och videor.",
         voices: "Lista, spara, byta namn på eller ta bort röster.",
+        findAppTools: "Se vad apparna som delas med agenter kan göra.",
+        useAppTool: "Köra ett verktyg i en app som delas med agenter.",
         cancel: "Stoppa pågående arbete, som en träning eller en export.",
       },
     },

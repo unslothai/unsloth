@@ -714,6 +714,7 @@ export const ja = {
     sandboxedNoPaths: "OS サンドボックス内で実行されます。指定されたパスは見えません。",
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
+    quoted: "この呼び出しは、このチャットのファイル、ページ、メッセージに一字一句そのまま書かれています。",
   },
   askUser: {
     label: "質問",
@@ -873,7 +874,7 @@ export const ja = {
     title: "入力欄",
     draftPreview: "入力中に書式付きプレビューを表示",
     draftPreviewDescription:
-      "メッセージ欄の上に、Markdown・コード・表を整形した下書きを表示します。送信される内容は変わりません。",
+      "メッセージ欄の上に、Markdown・コード・表を整形した下書きを表示します。送信される内容は変わりません。送信済みのメッセージも整形して表示します。",
     richPaste: "書式付きテキストの貼り付け",
     richPasteDescription: "リンク、表、書式を Markdown として貼り付けます。{shortcut} でプレーンテキスト。完全なリッチテキスト入力欄は近日公開。",
     showContext: "コンテキストウィンドウの使用量を表示",
@@ -1584,6 +1585,8 @@ export const ja = {
       askChanges: "変更前に確認",
       askAlways: "常に確認",
       allowAlways: "常に許可",
+      shareAgents: "エージェントと共有",
+      shareAgentsHint: "Claude Code など MCP で接続したエージェントが、ログイン情報を見ることなくこのアプリを使えます。「確認」に設定したツールは実行できません。",
       allSettings: "すべての設定",
       saveAnyway: "それでも保存",
       slackAccess: "Slack の権限",
@@ -3094,8 +3097,6 @@ export const ja = {
           downloading: "ダウンロード中: {done} / {total}",
           unfinished: "ダウンロードが完了しませんでした。",
           retry: "再試行",
-          loadError: "再ランキングの設定を読み込めませんでした",
-          saveError: "再ランキングの設定を保存できませんでした",
         },
       },
       storage: {
@@ -4653,6 +4654,8 @@ export const ja = {
         exportModel: "モデルをエクスポート",
         listMedia: "保存済みメディア",
         voices: "ボイス",
+        findAppTools: "アプリのツールを検索",
+        useAppTool: "共有アプリを使用",
         cancel: "作業をキャンセル",
       },
       toolDescriptions: {
@@ -4678,6 +4681,8 @@ export const ja = {
         exportModel: "学習済みモデルをエクスポートします（GGUF など）。",
         listMedia: "保存した画像・音声・動画を閲覧します。",
         voices: "保存した声を一覧・保存・名前変更・削除します。",
+        findAppTools: "エージェントと共有しているアプリでできることを調べます。",
+        useAppTool: "エージェントと共有しているアプリのツールを実行します。",
         cancel: "学習やエクスポートなど実行中の作業を停止します。",
       },
     },

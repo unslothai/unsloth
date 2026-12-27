@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from core.inference import mcp_client
-from core.inference.mcp_permissions import saved_permissions
+from core.inference.mcp_permissions import needs_approval, saved_permissions
 from core.inference.studio_tools_mcp import STUDIO_TOOLS_MCP_PATH
 from core.inference.tools import is_high_risk_tool_call
 from models.mcp_servers import McpServerUpdate
@@ -79,8 +79,7 @@ def test_choices_for_the_app_and_for_one_tool():
 
 def test_a_tool_marked_as_changing_something_is_shown_as_asking_and_can_be_allowed():
     listed = routes_mcp.list_mcp_server_tools("app1", current_subject = "u")
-    assert {t["name"] for t in listed if t["changes"]} >= {"respond_to_event", "completeTask"}
-    assert not {t["name"] for t in listed if t["changes"]} & {"list_events", "list_issues"}
+    assert {t["name"]: t["changes"] for t in listed} == {t: asks for t, (_, asks) in ASKS.items()}
     _update(tool_permissions = {"respond_to_event": "allow"})
     assert _asks("respond_to_event") is False and _asks("schedule_meeting") is True
 
@@ -91,6 +90,8 @@ def test_apps_with_their_own_approval_do_not_ask_twice_and_managed_ones_do_ask()
     gmail = "https://gmailmcp.googleapis.com/mcp/v1"
     db.create_server("g1", "Gmail", gmail, connector_id = "gmail", use_oauth = True)
     assert _asks("create_draft", server = "g1") is False
+    draft = ("mcp__g1__create_draft", {}, "auto", lambda: False)
+    assert needs_approval(*draft) is False and needs_approval(*draft, for_agent = True) is True
     db.create_server("b1", "Blender", "https://b.example/mcp", builtin_id = "blender")
     assert _asks("delete_object", server = "blender") is True
     _update("b1", tool_permissions = {"delete_object": "allow"})

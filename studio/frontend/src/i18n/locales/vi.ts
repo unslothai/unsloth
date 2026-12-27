@@ -776,6 +776,7 @@ export const vi = {
     sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
+    quoted: "Lệnh gọi này có nguyên văn trong một tệp, trang hoặc tin nhắn của cuộc trò chuyện này.",
   },
   askUser: {
     label: "Câu hỏi",
@@ -956,7 +957,7 @@ export const vi = {
     title: "Khung soạn thảo",
     draftPreview: "Xem trước có định dạng khi gõ",
     draftPreviewDescription:
-      "Hiển thị bản nháp phía trên ô tin nhắn với Markdown, mã và bảng đã được định dạng. Nội dung gửi đi không thay đổi.",
+      "Hiển thị bản nháp phía trên ô tin nhắn với Markdown, mã và bảng đã được định dạng. Nội dung gửi đi không thay đổi. Tin nhắn đã gửi cũng được hiển thị có định dạng.",
     richPaste: "Dán văn bản có định dạng",
     richPasteDescription: "Dán liên kết, bảng và định dạng dưới dạng Markdown. {shortcut} dán văn bản thuần. Trình soạn văn bản định dạng đầy đủ sắp ra mắt.",
     showContext: "Mức sử dụng cửa sổ ngữ cảnh",
@@ -1687,6 +1688,8 @@ export const vi = {
       askChanges: "Hỏi trước khi thay đổi",
       askAlways: "Luôn hỏi",
       allowAlways: "Luôn cho phép",
+      shareAgents: "Chia sẻ với agent",
+      shareAgentsHint: "Các agent kết nối qua MCP, như Claude Code, có thể dùng ứng dụng này mà không thấy thông tin đăng nhập. Chúng không thể chạy công cụ đặt là “Hỏi”.",
       allSettings: "Tất cả cài đặt",
       saveAnyway: "Vẫn lưu",
       slackAccess: "Quyền truy cập Slack",
@@ -3341,8 +3344,6 @@ export const vi = {
           downloading: "Đang tải xuống: {done} / {total}",
           unfinished: "Tải xuống chưa hoàn tất.",
           retry: "Thử lại",
-          loadError: "Không thể tải cài đặt xếp hạng lại",
-          saveError: "Không thể lưu cài đặt xếp hạng lại",
         },
       },
       storage: {
@@ -5199,6 +5200,8 @@ export const vi = {
         exportModel: "Xuất mô hình",
         listMedia: "Phương tiện đã lưu",
         voices: "Giọng nói",
+        findAppTools: "Tìm công cụ của ứng dụng",
+        useAppTool: "Dùng ứng dụng được chia sẻ",
         cancel: "Hủy công việc",
       },
       toolDescriptions: {
@@ -5224,6 +5227,8 @@ export const vi = {
         exportModel: "Xuất mô hình đã huấn luyện, ví dụ sang GGUF.",
         listMedia: "Duyệt ảnh, âm thanh và video đã lưu.",
         voices: "Liệt kê, lưu, đổi tên hoặc xóa giọng nói.",
+        findAppTools: "Xem các ứng dụng được chia sẻ với agent làm được gì.",
+        useAppTool: "Chạy công cụ của một ứng dụng được chia sẻ với agent.",
         cancel: "Dừng công việc đang chạy, như huấn luyện hoặc xuất.",
       },
     },

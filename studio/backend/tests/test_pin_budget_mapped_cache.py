@@ -75,7 +75,6 @@ def test_same_live_set_reads_the_same_budget_on_either_lru_list(cg):
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 0, active_file = 20 * GIB, **common)
     on_active = dm._pin_budget_mib()
     assert on_inactive == on_active == 30 * 1024 - _reserve(70)
-    # The general reader is stricter.
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
 
@@ -232,7 +231,7 @@ def test_integrated_gpu_still_never_pins(cg, monkeypatch):
 
 
 def _a_loaded_model(cg):
-    """Refused in 42.5 GB: "8.2 GB is free now" beside 16 GB of mapped weights."""
+    """Refused in 42.5 GB: 8.2 GB free beside 16 GB of mapped weights."""
     return _scope(
         cg,
         limit = 45_656_047_616,
@@ -274,7 +273,7 @@ def test_an_edit_stores_its_pictures_in_that_memory(cg, monkeypatch):
 
 
 def _mapped_linear(tmp_path, monkeypatch, name, mib):
-    """A Linear over a view of a file; ``_file_mapped_ranges`` is stated for every OS."""
+    """A Linear on a file, listed as mapped on every OS."""
     import torch
 
     from ._sparse_file import extend_sparse
@@ -306,7 +305,7 @@ def test_weights_read_in_every_step_are_not_free(cg, tmp_path, monkeypatch):
     assert keep == 64
     assert dm._allocatable_host_memory_mib(keep) == 8_396 + 16_000 - 64
     assert diffusion_vae_oom._host_free_mib(keep) == 8_396 + 16_000 - 64
-    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # never below the plain one
+    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # the floor
     monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [keep])
     monkeypatch.setattr(sys, "platform", "linux")
     assert worker._host_headroom(True)[0] >> 20 == 8_396 + 16_000 - 64
@@ -335,13 +334,57 @@ def test_whole_module_offload_reads_the_file_before_the_steps(tmp_path, monkeypa
 def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
     cg, tmp_path, monkeypatch, reserve_mib, room
 ):
-    """The backup is new memory, and a write makes the mapped page process memory: 48 MiB each."""
+    """The backup and the written mapped pages are new memory: 48 MiB each."""
     from core.inference import diffusion_lora_quant_merge as merge
 
     _a_loaded_model(cg)
     module = _mapped_linear(tmp_path, monkeypatch, "denoiser", 48)
     monkeypatch.setattr(merge, "_HOST_RESERVE", reserve_mib * MIB)
     assert merge._host_room([types.SimpleNamespace(module = module)]) is room
+
+
+@pytest.fixture
+def unread_model(cg, tmp_path, monkeypatch):
+    """A 64 MiB file cached in a 256 MiB container, mapped but not yet read."""
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    cached = dict(active_file = 0, file_mapped = 0, file_dirty = 0, file_writeback = 0)
+    _scope(cg, limit = 256 * MIB, current = 128 * MIB, anon = 64 * MIB, inactive_file = 64 * MIB, **cached)
+    assert dm._available_system_memory_mib() == 192
+    return _mapped_linear(tmp_path, monkeypatch, "denoiser", 64)
+
+
+@pytest.mark.parametrize("reserve_mib, room", [(64, True), (65, False)])
+def test_cached_weights_that_a_lora_merge_writes_are_not_free(
+    unread_model, monkeypatch, reserve_mib, room
+):
+    """192 MiB look free; backup and written pages take 64 each."""
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    monkeypatch.setattr(merge, "_HOST_RESERVE", reserve_mib * MIB)
+    assert merge._host_room([types.SimpleNamespace(module = unread_model)]) is room
+
+
+@pytest.mark.parametrize("reserve_mib, room", [(64, True), (65, False)])
+def test_cached_weights_that_a_lora_fold_writes_are_not_free(
+    unread_model, monkeypatch, reserve_mib, room
+):
+    import torch
+
+    from core.inference import diffusion_lora_fuse as fuse
+    from core.inference import diffusion_small_host
+
+    monkeypatch.setattr(diffusion_small_host, "host_reserve_mib", lambda _total: reserve_mib)
+    plan = [(unread_model, ["k"], unread_model.weight)]
+    written = fuse._mapped_mib(torch.device("cpu"), plan)
+    assert written == 64
+    assert fuse._host_backup_fits(64 * MIB, written) is room
+    # Folding on a card writes no file page.
+    assert fuse._mapped_mib(torch.device("cuda"), plan) == 0
+
+
+def test_other_systems_do_not_count_a_mapped_file_as_free(unread_model, monkeypatch):
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    assert dm._host_memory_after_writing_mib(64) == dm._available_system_memory_mib()
 
 
 @pytest.mark.parametrize("size_mib, short", [(9_000, False), (24_000, True)])
