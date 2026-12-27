@@ -16774,6 +16774,11 @@ class _PromptFreeFloor(NamedTuple):
     fit_target: Optional[int] = None
     beside: Optional[str] = None
     cuda_sms: frozenset = frozenset()
+    hip_archs: frozenset = frozenset()
+
+
+# Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
+_HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 
 
 def _prompt_free_floor_launch(
@@ -16798,8 +16803,10 @@ def _prompt_free_floor_launch(
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
         drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+        have = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+        low, high = ctx if isinstance(ctx, tuple) else (ctx, ctx)
         if (
-            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
+            not (have.isdigit() and low <= int(have) <= high)
             or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
             or _effective_main_cache_types(cmd, env) != (kv, kv)
             or drafts != ({spec} if spec else set())
@@ -16808,13 +16815,21 @@ def _prompt_free_floor_launch(
             return False
     if row.fit_target:
         target = _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"}))
-        if target not in ("512", str(row.fit_target)):
+        # 992 and 1120: what a ROCm launch that lends K/V has already.
+        lends = ("992", "1120") if row.hip_archs else ()
+        if target not in ("512", str(row.fit_target), *lends):
             return False
         if not fit_is_effectively_on(cmd, env):
             return False
         # An older build gets a higher target below: not the launch that was measured.
-        if any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
+        if not row.hip_archs and any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
             return False
+    if row.hip_archs:
+        lib_dir = _llama_lib_dir(cmd[0])
+        return all(
+            _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], name)
+            for name in (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV)
+        )
     return row.graph_reserve_mib is None or _lib_reads_env(
         _llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV
     )
@@ -17455,6 +17470,20 @@ def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
 
+def _qwen4_q4_k_xl_prompts(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    ubatch: str = "1024",
+) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith("qwen4-35b-a3b-ud-q4_k_xl")
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == ubatch
+        and _moe_cache_near_compute(cmd, env)  # not timed with a kept cache
+        and _prompts_from_ram_with_room(cmd, env)
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -17795,6 +17824,38 @@ _PROMPT_FREE_FLOORS = (
             (_KV_LEND_FREE_MIB_16, 320),
         )
     ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        416,
+        416,
+        launch = (32768, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 864,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Not 384: the ROCm driver uses up to 242 MiB that llama.cpp counts as free.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_16,
+        544,
+        384,
+        launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
+        fit_target = 1184,
+        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        544,
+        384,
+        launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
+        fit_target = 992,
+        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
 )
 
 
@@ -17803,6 +17864,7 @@ def _prompt_free_floor_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
+    rocm: bool = False,
 ) -> Optional[list[str]]:
     switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
     if switch == "off" or len(free_mib or ()) != 1:
@@ -17810,6 +17872,7 @@ def _prompt_free_floor_argv(
     for row in _PROMPT_FREE_FLOORS:
         if (
             row.fit_target
+            and rocm == bool(row.hip_archs)
             and arch in row.archs
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
@@ -18111,6 +18174,8 @@ _PIN_OPT_INS = (
             else (),
             cuda_sms = row.cuda_sms,
             markers = (row.beside.encode(),) if row.beside else (),
+            hip_archs = row.hip_archs,
+            backends = frozenset({"rocm" if row.hip_archs else "cuda"}),
         )
         for row in _PROMPT_FREE_FLOORS
     ),
@@ -18476,6 +18541,42 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN", ()),
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
         )
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_q4_k_xl_prompts,
+        host = _x86_64_linux,
+        free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
+        cuda_sms = frozenset({89}),
+    ),
+    # A 16 GB card held to 11,916 MiB free, 32K prompts 1.18x (2026-12-25).
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = functools.partial(_qwen4_q4_k_xl_prompts, ubatch = "1536"),
+        host = _x86_64_linux,
+        free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
+        cuda_sms = frozenset({89}),
+    ),
+    # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
+    _PinOptIn(
+        "GGML_CUDA_HC_UPMIX",
+        "UNSLOTH_CUDA_HC_UPMIX",
+        _GGML_GPU_LIB_GLOBS["cuda"],
+        _QWEN4_ARCHS,
+        requires = (_CUDA_HC_PROMPT_FUSE_ENV,),
+        when = _qwen4_q4_k_xl_prompts,
+        value = "3",
+        host = _x86_64_linux,
+        free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
+        cuda_sms = frozenset({89}),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
@@ -43643,8 +43744,12 @@ class LlamaCppBackend:
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
-            raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
-                cmd, env, arch
+            raised = (
+                _prompt_free_floor_argv(
+                    cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None), rocm = True
+                )
+                or _rocm_lend_fit_target_argv(cmd, env, arch)
+                or _gemma_rocm_fit_target_argv(cmd, env, arch)
             )
         if raised is None:
             return cmd
@@ -58954,29 +59059,57 @@ class LlamaCppBackend:
                         _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
                     )
                 )
-                _long_ctx = (
-                    _qwen4_long_context(
-                        cmd,
-                        os.environ,
+                _long_ctx, _long_ctx_ubatch = None, False
+                if (
+                    self._is_qwen4_model(model_path)
+                    and len(_detected_gpus or ()) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and (explicit_ctx or not args_that_plan(extra_args))
+                    and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
+                ):
+                    _plan_long_ctx = functools.partial(
+                        _qwen4_long_context,
+                        env = os.environ,
                         explicit_ctx = explicit_ctx,
                         total_mib = total_by_idx.get(_detected_gpus[0][0]),
                         free_mib = _detected_gpus[0][1],
                         available_mib = self._host_ram_budget_mib(),
                         lib_dir = _llama_lib_dir(binary),
                     )
-                    if self._is_qwen4_model(model_path)
-                    and len(_detected_gpus or ()) == 1
-                    and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and (explicit_ctx or not args_that_plan(extra_args))
-                    and _qwen4_lends(binary, total_by_idx.get(_detected_gpus[0][0]), model_path)
-                    else None
-                )
+                    _long_ctx = _plan_long_ctx(cmd)
+                    # An empty card raises to 2048, but the longer context is measured at 1536 only.
+                    if (
+                        _long_ctx is None
+                        and not explicit_ctx
+                        and not _user_named_batch
+                        and n_ubatch == _MOE_SPILL_N_UBATCH
+                    ):
+                        _long_ctx = _plan_long_ctx(
+                            _with_flag_value(cmd, "--ubatch-size", str(_QWEN4_PROMPT_GROUP_UBATCH))
+                        )
+                        _long_ctx_ubatch = _long_ctx is not None
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
                 # Lean-RAM 64K was only measured at its full context.
                 if _lean_ram and 0 < _as_auto_cap < _long_ctx[0]:
                     _long_ctx = None
+                if _long_ctx and _long_ctx_ubatch:
+                    n_ubatch = _QWEN4_PROMPT_GROUP_UBATCH
+                    cmd[cmd.index("--ubatch-size") + 1] = str(n_ubatch)
+                    if self._moe_spill_batch_tokens is not None:
+                        _tok_raised = self._moe_spill_batch_tokens[0]
+                        _tok_raised[_tok_raised.index("--ubatch-size") + 1] = str(n_ubatch)
+                    if self._moe_cache_ubatch_swap is not None:
+                        self._moe_cache_ubatch_swap = (
+                            str(n_ubatch),
+                            self._moe_cache_ubatch_swap[1],
+                        )
+                    logger.info(
+                        "Qwen4: --ubatch-size %d instead of %d, for the longer context.",
+                        n_ubatch,
+                        _MOE_SPILL_N_UBATCH,
+                    )
                 if _plain_window:
                     self._host_peak_estimate_bytes += _QWEN4_PLAIN_WINDOW_HOST
                 if self._host_peak_estimate_bytes is not None:
@@ -76172,6 +76305,9 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
+_binary_scan.register(
+    _GGML_GPU_LIB_GLOBS["hip"], *map(_env_marker, (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV))
+)
 _binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),

@@ -176,6 +176,8 @@ def _append_stream_tool_previews(
     text = "\n".join(_stream_tool_call_preview(state) for state in states)
     if entry.reply and not entry.reply.endswith("\n"):
         text = "\n" + text
+    if entry.prompt_chars is not None:
+        entry.reply_chars += len(text)
     entry.reply = _trim(entry.reply + text, _MAX_REPLY_CHARS)
 
 
@@ -206,6 +208,7 @@ class ApiMonitorEntry:
     override_claim: Optional[dict] = None
     prompt_chars: Optional[int] = None
     reply_chars: int = 0
+    hidden_chars: int = 0
     started_monotonic: float = 0.0
     finished_monotonic: Optional[float] = None
     reply: str = ""
@@ -625,6 +628,12 @@ class ApiMonitor:
             entry.reply = _trim(entry.reply + text, _MAX_REPLY_CHARS)
             _advance_updated_at(entry)
 
+    def note_hidden_output(self, entry_id: str, chars: int) -> None:
+        with self._lock:
+            entry = self._find_locked(entry_id)
+            if entry is not None and entry.prompt_chars is not None and entry.finished_at is None:
+                entry.hidden_chars += chars
+
     def accumulate_openai_tool_call(
         self,
         entry_id: Optional[str],
@@ -643,6 +652,9 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None or entry.finished_at is not None:
                 return
+            if entry.prompt_chars is not None:
+                arguments_fragment = _stream_tool_fragment(arguments_fragment, serialize_json = True)
+                entry.hidden_chars += len(arguments_fragment or "")
             same_choice = [
                 state
                 for state in entry.openai_stream_tool_calls
@@ -710,12 +722,16 @@ class ApiMonitor:
             previous_name_length = len(state.name)
             state.name = _merge_stream_tool_name(state.name, name_fragment, budget)
             budget -= len(state.name) - previous_name_length
+            previous_args = len(state.arguments)
             state.arguments = _append_stream_tool_field(
                 state.arguments,
                 arguments_fragment,
                 budget,
                 serialize_json = True,
             )
+            if entry.prompt_chars is not None:
+                # The preview itself is counted in the reply, even on a terminal flush.
+                entry.hidden_chars -= min(500, len(state.arguments)) - min(500, previous_args)
             entry.running_phase = "token_generation"
             now = time.monotonic()
             if entry.first_token_monotonic is None:
@@ -1018,7 +1034,7 @@ class ApiMonitor:
         total = entry.total_tokens or 0
         if metered and not (total and entry.total_tokens_authoritative):
             # A zero-filled placeholder with actual output isn't a usage report.
-            chars = max(entry.reply_chars, len(entry.reply))
+            chars = max(entry.reply_chars, len(entry.reply)) + entry.hidden_chars
             if chars or entry.stream_deltas or completion:
                 if entry.prompt_tokens is None or not total:
                     prompt = prompt or (entry.prompt_chars + 3) // 4

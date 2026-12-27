@@ -140,6 +140,36 @@ def test_output_without_visible_text_still_counts(receipts, delta):
     assert row.total_tokens == row.completion_tokens + 1
 
 
+@pytest.mark.parametrize("mode", ["stream", "flush", "message", "anthropic"])
+def test_tool_estimate_uses_full_arguments_but_keeps_a_short_preview(receipts, mode):
+    monitor = inference.api_monitor
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "test", subject = "owner"
+    )
+    args = json.dumps({"content": "x" * 48000})
+    if mode == "anthropic":
+        response = SimpleNamespace(
+            body = json.dumps(
+                {"content": [{"type": "tool_use", "name": "write", "input": json.loads(args)}]}
+            ).encode()
+        )
+        inference._monitor_anthropic_json_response(response, entry)
+    else:
+        stream = mode != "message"
+        fragments = [args[:4000], args[4000:]] if stream else [args]
+        for part in fragments:
+            fn = {"name": "write", "arguments": part}
+            key = "delta" if stream else "message"
+            choice = {key: {"tool_calls": [{"index": 0, "function": fn}]}}
+            inference._monitor_openai_chunk(entry, {"choices": [choice]}, streaming = stream)
+        if mode == "flush":
+            inference._flush_monitor_stream_tool_calls(entry)
+    monitor.finish(entry)
+    [row] = receipts
+    assert len(monitor._entries[0].reply) < 550
+    assert 12000 <= row.completion_tokens < 12015
+
+
 @pytest.mark.parametrize(
     "endpoint", ["/v1/audio/transcriptions", "/v1/images/generations", "/v1/videos/generations"]
 )

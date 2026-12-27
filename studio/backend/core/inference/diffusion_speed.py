@@ -1588,6 +1588,10 @@ def _compile_repeated_blocks(
             # Auto dynamic hits CantSplit on torchao stream-merging blocks and drops to eager.
             dit_kwargs["dynamic"] = False
         transformer._unsloth_auto_dynamic = dit_kwargs["dynamic"] is None
+        # Offload hooks put on later freeze these weights, and compiled code guards on the flag.
+        from .diffusion_memory import _freeze_torchao_weights
+
+        _freeze_torchao_weights(transformer)
         # Must run before the int8 swaps.
         _install_compile_patches(
             "pre_int8",

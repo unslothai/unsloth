@@ -26,7 +26,7 @@ function mapChildren(node: Nodes, map: (child: RootContent, parent: Parent) => R
   });
 }
 
-/** Shift+Enter is a line break to the person who typed it; Markdown alone would join the lines. */
+/** Markdown would join Shift+Enter lines. */
 export function remarkTypedLineBreaks() {
   return (tree: Root): void =>
     mapChildren(tree, (child) =>
@@ -45,20 +45,20 @@ function afterEdits(edits: TextEdit[]) {
       const [start, end, length] = edits[next++];
       shift += length - (end - start);
     }
-    // A replacement crossing the tag boundary cannot be split.
+    // An edit across the offset cannot be split.
     if (next < edits.length && edits[next][0] < offset) return;
     return offset + shift;
   };
 }
 
-// Classify dollars on the same text as the draft, then undo Markdown escapes inside literal HTML.
+// Dollars read as in the draft; HTML stays as typed.
 export function preprocessSentLaTeX(text: string): string {
   if (!text.includes("<")) return preprocessLaTeX(text);
   const passes: TextEdit[][] = [];
   const rendered = preprocessLaTeX(text, false, passes);
   if (rendered === text) return text;
 
-  // A tag-like comparison in bracketed math must not start an HTML block.
+  // "<" in math must not start an HTML block.
   const parts: string[] = [];
   let last = 0;
   for (const [start, end] of passes[0]) {
@@ -96,7 +96,6 @@ export function remarkLiteralHtml() {
       if (child.type !== "html") return [child];
       const { value } = child;
       if (!FLOW_PARENTS.has(parent.type)) return [{ type: "text", value }];
-      // A pasted snippet keeps its indentation.
       if (value.includes("\n")) return [{ type: "code", lang: "html", value }];
       return [{ type: "paragraph", children: [{ type: "text", value }] }];
     });
@@ -104,7 +103,7 @@ export function remarkLiteralHtml() {
 
 export const TYPED_MARKDOWN_CLASS = "typed-markdown";
 
-/** Finds a footnote's target in its own message, as names repeat across messages; ids get one extra `user-content-`. */
+/** Footnotes repeat across messages; ids get an extra `user-content-`. */
 export function scrollToFootnote(link: Element, href: string): boolean {
   if (!/^#user-content-fn(?:ref)?-/.test(href)) return false;
   const id = href.slice(1);
@@ -112,7 +111,7 @@ export function scrollToFootnote(link: Element, href: string): boolean {
   const targets = message?.querySelectorAll<HTMLElement>("[id]") ?? [];
   const element = [...targets].find((target) => target.id === `user-content-${id}`);
   if (!element) return false;
-  // Without a tabIndex, focus() does nothing on a footnote.
+  // Without the attribute, focus() does nothing.
   if (element.tabIndex < 0) element.tabIndex = -1;
   element.focus({ preventScroll: true });
   element.scrollIntoView({ block: "nearest" });

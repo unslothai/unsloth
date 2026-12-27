@@ -4344,6 +4344,104 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
               (+c ^ (randomByte() & (15 >> (+c / 4)))).toString(16));
         };
+        const installPause = () => {
+          let paused = false;
+          const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
+          // String timers need global scope, never the shell's closure. Strict previews leave them to CSP.
+          const evaluate = new URLSearchParams(location.search).get("allow_network") === "1" ? window.eval : null;
+          // This name lets canvasStack() cut it from an error's stack.
+          const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
+          // WebKit keeps drawing in a hidden frame.
+          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"], ["requestIdleCallback", "cancelIdleCallback", "idle"]]) {
+            const start = window[name], clear = window[stop];
+            if (!start) continue;
+            window[name] = (run, ...rest) => {
+              if (typeof run !== "function") {
+                if (kind !== "timer" || !evaluate) return start(run, ...rest);
+                const source = String(run);
+                run = () => evaluate(source);
+              }
+              const id = start((...args) => {
+                if (!paused) unslothRenderArtifactTimer(run, args);
+                else if (name !== "setInterval") due.set(kind + id, [run, args]);
+              }, ...rest);
+              return id;
+            };
+            window[stop] = (id) => { due.delete(kind + id); clear(id); };
+          }
+          const forget = () => { for (const item of playing) if (item.paused ?? item.state !== "running") playing.delete(item); };
+          const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
+          const hold = (item) => {
+            if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
+            item.pause ? item.pause() : item.suspend();
+            wait(item);
+          };
+          for (const [kind, go, ...stops] of [["HTMLMediaElement", "play", "pause", "load"], ["AudioContext", "resume", "suspend"], ["SpeechSynthesis", "resume", "pause"]]) {
+            const proto = window[kind]?.prototype, start = proto?.[go];
+            if (!start) continue;
+            proto[go] = function () {
+              if (paused) {
+                wait(this);
+                return Promise.resolve();
+              }
+              forget();
+              playing.add(this);
+              return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
+            };
+            for (const name of stops) {
+              const stop = proto[name];
+              proto[name] = function () {
+                stopped.delete(this);
+                return stop.call(this);
+              };
+            }
+          }
+          const started = ({ target }) => {
+            playing.add(target);
+            forget();
+            if (paused) hold(target);
+          };
+          const { connect } = window.AudioNode?.prototype ?? {}, { speak, cancel } = window.SpeechSynthesis?.prototype ?? {};
+          if (connect) AudioNode.prototype.connect = function (...to) {
+            const { context } = this;
+            if (context.close) {
+              context.addEventListener("statechange", started);
+              started({ target: context });
+            }
+            return connect.apply(this, to);
+          };
+          if (speak) {
+            SpeechSynthesis.prototype.speak = function (text) {
+              if (paused) due.set(text, [() => this.speak(text), []]);
+              else speak.call(this, text);
+            };
+            SpeechSynthesis.prototype.cancel = function () {
+              for (const key of due.keys()) if (typeof key !== "string") due.delete(key);
+              cancel.call(this);
+            };
+          }
+          const autoplay = Object.getOwnPropertyDescriptor(window.HTMLMediaElement?.prototype ?? {}, "autoplay");
+          if (autoplay) Object.defineProperty(HTMLMediaElement.prototype, "autoplay", {
+            ...autoplay,
+            set(on) {
+              this.addEventListener("play", started);
+              autoplay.set.call(this, on);
+            },
+          });
+          return (on) => {
+            if (on === paused) return;
+            paused = on;
+            if (on) {
+              window.addEventListener("play", started, true);
+              return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
+            }
+            for (const [item, [src, shown]] of stopped) {
+              if (item.src === src && (!shown || item.isConnected)) (item.play ? item.play() : item.resume())?.catch(() => {});
+            }
+            stopped.clear();
+            for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
+          };
+        };
         // Stamp the load this frame was served for. A report still in flight
         // when the canvas is swapped would otherwise be read as the new one's.
         const loadVersion = new URLSearchParams(location.search).get("v") || "";
@@ -4508,7 +4606,8 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             } else if (data.command === "annotate") {
               if (data.on === true) annotation?.start(data.color);
               else annotation?.stop();
-            } else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
+            } else if (data.command === "pause") pause(data.on === true);
+            else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
             else if (data.command === "annotateNumbers") annotation?.number(data.numbers);
             else if (data.command === "agent" && typeof data.id === "string") {
               if (!agent && typeof data.code === "string" && data.code.length <= 262144) agent = buildAgent(data.code);
@@ -4522,12 +4621,19 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.
         installRandomUUIDFallback();
+        const pause = installPause();
         window.addEventListener("message", (event) => {
           // The canvas shares this window, so it can post to itself. Only the embedder drives unslothRenderArtifact().
           if (event.source !== parent) return;
           const data = event.data;
           if (!data || data.type !== "unsloth:artifact-html" || typeof data.html !== "string") return;
+          const usage = event.ports?.[0];
           unslothRenderArtifact(data.html);
+          if (!usage) return;
+          const reportUse = (event) => {
+            if (event.isTrusted) usage.postMessage(event.type !== "pagehide");
+          };
+          for (const type of ["pointerup", "keydown", "input", "drop", "pagehide"]) window.addEventListener(type, reportUse, true);
         });
       })();
     </script>
@@ -8981,7 +9087,11 @@ async def _stall_wait_frames(
         timeout = _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S
 
 
-def _monitor_call_text(name: Any, arguments: Any = None) -> str:
+def _monitor_call_text(
+    name: Any,
+    arguments: Any = None,
+    monitor_id = None,
+) -> str:
     call_name = str(name or "tool")
     if arguments is None or arguments == "":
         return f"Tool call: {call_name}"
@@ -8990,11 +9100,13 @@ def _monitor_call_text(name: Any, arguments: Any = None) -> str:
     else:
         args_text = arguments
     if len(args_text) > 500:
+        if monitor_id and _token_limit_enabled():
+            api_monitor.note_hidden_output(monitor_id, len(args_text) - 500)
         args_text = args_text[:497] + "..."
     return f"Tool call: {call_name}({args_text})"
 
 
-def _monitor_tool_calls_text(tool_calls: Any) -> str:
+def _monitor_tool_calls_text(tool_calls: Any, monitor_id = None) -> str:
     if not isinstance(tool_calls, list):
         return ""
     parts: list[str] = []
@@ -9008,7 +9120,7 @@ def _monitor_tool_calls_text(tool_calls: Any) -> str:
         args = fn.get("arguments")
         if args is None:
             args = tool_call.get("arguments")
-        parts.append(_monitor_call_text(name, args))
+        parts.append(_monitor_call_text(name, args, monitor_id))
     return "\n".join(parts)
 
 
@@ -9176,7 +9288,7 @@ def _monitor_openai_chunk(
                 _flush_monitor_stream_tool_calls(monitor_id, choice_index)
             continue
         if not streaming and isinstance(delta, dict):
-            tool_text = _monitor_tool_calls_text(delta.get("tool_calls"))
+            tool_text = _monitor_tool_calls_text(delta.get("tool_calls"), monitor_id)
             if tool_text:
                 api_monitor.append_reply(monitor_id, tool_text)
                 continue
@@ -9187,7 +9299,7 @@ def _monitor_openai_chunk(
             if isinstance(text, str):
                 reply_parts.append((idx, text))
             else:
-                tool_text = _monitor_tool_calls_text(message.get("tool_calls"))
+                tool_text = _monitor_tool_calls_text(message.get("tool_calls"), monitor_id)
                 if tool_text:
                     reply_parts.append((idx, tool_text))
         if streaming and choice.get("finish_reason"):
@@ -9413,7 +9525,7 @@ def _monitor_anthropic_sse_line(
     return _monitor_anthropic_payload(monitor_id, data, context_length)
 
 
-def _monitor_anthropic_content_blocks(content: Any) -> str:
+def _monitor_anthropic_content_blocks(content: Any, monitor_id = None) -> str:
     if not isinstance(content, list):
         return ""
     parts: list[str] = []
@@ -9423,7 +9535,7 @@ def _monitor_anthropic_content_blocks(content: Any) -> str:
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             parts.append(block["text"])
         elif block.get("type") in ("tool_use", "server_tool_use"):
-            parts.append(_monitor_call_text(block.get("name"), block.get("input")))
+            parts.append(_monitor_call_text(block.get("name"), block.get("input"), monitor_id))
     return "".join(parts)
 
 
@@ -9446,7 +9558,7 @@ def _monitor_anthropic_json_response(
     if not isinstance(data, dict):
         api_monitor.finish(monitor_id, status)
         return
-    text = _monitor_anthropic_content_blocks(data.get("content"))
+    text = _monitor_anthropic_content_blocks(data.get("content"), monitor_id)
     if text:
         api_monitor.set_reply(monitor_id, text)
     if data.get("stop_reason"):
@@ -10635,6 +10747,36 @@ def _as_ollama_manifest_request(request):
     except Exception:
         return request
     return request.model_copy(update = {"model_path": ref})
+
+
+def _as_strata_catalog_request(request):
+    """A cached copy of a Strata catalog build loads by repo id, as the Hub picker sends it."""
+    if getattr(request, "engine", None) != "strata" or getattr(request, "native_path_lease", None):
+        return request
+    from core.inference.engine_strata import (
+        QWEN4_REPO,
+        is_cached_catalog_copy,
+        is_qwen4_catalog_selection,
+    )
+    from core.inference.model_ids import hf_cache_repo_id
+    from hub.utils.paths import normalize_path
+
+    # Strata refuses these files by path, and an auto-switch sends the snapshot path.
+    path = normalize_path((request.model_path or "").strip())
+    if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
+        return request
+    copy = re.match(r"(.*?models--[^/]+/snapshots/[^/]+)(?:/+([^/]+))?", path)
+    if copy is None:
+        return request
+    variant = copy.group(2) or request.gguf_variant
+    if request.gguf_variant and variant.lower() != request.gguf_variant.lower():
+        return request
+    if not is_qwen4_catalog_selection(QWEN4_REPO, variant) or not is_cached_catalog_copy(
+        Path(copy.group(1)), variant
+    ):
+        return request
+    logger.info("Loading the cached Strata build %s by repo id", variant)
+    return request.model_copy(update = {"model_path": QWEN4_REPO, "gguf_variant": variant})
 
 
 def _as_local_scan_folder_request(request, owner_session: bool):
@@ -22769,6 +22911,7 @@ async def _load_model_impl(
     await _require_drafter_access(request)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     _requested_model_id = request.model_path
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -24384,6 +24527,7 @@ async def validate_model(
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     # Validation runs before /load; offline, the remote probe would refuse the id.
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -48362,7 +48506,7 @@ async def _responses_non_streaming(
             max_output_tokens = payload.max_output_tokens,
             instructions = payload.instructions,
         )
-        api_monitor.set_reply(monitor_id, text or _monitor_tool_calls_text(tool_calls))
+        api_monitor.set_reply(monitor_id, text or _monitor_tool_calls_text(tool_calls, monitor_id))
         _monitor_usage(
             monitor_id,
             usage_data,
@@ -49041,7 +49185,9 @@ class _ResponsesStreamTranslator:
                         "input": custom_input,
                     },
                 }
-                api_monitor.append_reply(monitor_id, _monitor_call_text(st["name"], custom_input))
+                api_monitor.append_reply(
+                    monitor_id, _monitor_call_text(st["name"], custom_input, monitor_id)
+                )
                 yield self.sse("response.output_item.done", item_done)
                 continue
 
@@ -49095,7 +49241,9 @@ class _ResponsesStreamTranslator:
                     "arguments": st["arguments"],
                 },
             }
-            api_monitor.append_reply(monitor_id, _monitor_call_text(st["name"], st["arguments"]))
+            api_monitor.append_reply(
+                monitor_id, _monitor_call_text(st["name"], st["arguments"], monitor_id)
+            )
             yield self.sse("response.output_item.done", item_done)
 
         total_tokens = self.input_tokens + self.output_tokens
