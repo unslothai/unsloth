@@ -390,7 +390,6 @@ def test_a_reload_through_the_ring_gives_the_same_encoder(
         copied.extend(tensors)
         return [t.clone() for t in tensors]
 
-    # The CPU stands in for the card: every branch but the device check is the real one.
     monkeypatch.setattr(diffusion_fast_load, "mapped_tensors_to_device", ring)
     monkeypatch.setattr(te_release, "_on_cuda", lambda device: True)
     pipe = _pipe("cpu")

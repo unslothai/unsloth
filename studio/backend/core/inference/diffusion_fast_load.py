@@ -833,7 +833,6 @@ def mapped_upload(
 
 
 def _all_in_page_table(tensors: Sequence[Any]) -> list[bool]:
-    """Whether this process still maps every sampled page of each tensor (Linux); a stock copy is fastest then."""
     page = os.sysconf("SC_PAGE_SIZE")
     fd = os.open("/proc/self/pagemap", os.O_RDONLY)
     try:
@@ -857,18 +856,17 @@ def _all_in_page_table(tensors: Sequence[Any]) -> list[bool]:
 
 
 def mapped_tensors_to_device(tensors: Sequence[Any], device: Any) -> Optional[list[Any]]:
-    """Device copies on an RTX/DGX Spark, where a stock copy crawls over pages of a mapped file that this process does not
-    hold: those go through the ring. None: use ``.to()``."""
+    """Tensors this process does not fully hold go through the ring (stock copies crawl); None: use ``.to()``."""
     try:
         if not tensors or not _mapped_only_ring(device):
             return None
         held = [False] * len(tensors)
         if sys.platform == "linux":
-            with contextlib.suppress(OSError, IndexError):  # no pagemap in some containers
+            with contextlib.suppress(OSError, IndexError):
                 held = _all_in_page_table(tensors)
         ring = iter(_ring_copy([t for t, ok in zip(tensors, held) if not ok], device))
         return [t.to(device) if ok else next(ring) for t, ok in zip(tensors, held)]
-    except Exception:  # noqa: BLE001 - the stock copy is slow there, never wrong
+    except Exception:  # noqa: BLE001
         return None
 
 

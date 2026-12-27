@@ -467,7 +467,6 @@ class TextEncoderReleaser:
             return released
 
     def _reload(self, items: list[tuple[str, Any, str]]) -> None:
-        """``items``: key, open file, tensor name in it."""
         from .diffusion_fast_load import mapped_tensors_to_device
 
         by_device: dict[Any, list[tuple[str, Any, str]]] = {}
@@ -500,7 +499,6 @@ class TextEncoderReleaser:
                     ]
                 )
                 for shard in self._shards:
-                    # Opened anew each time, so none of its pages is held yet: read it into memory.
                     with safe_open(
                         str(shard), framework = "pt", device = "cpu", **shared_memory_backend()
                     ) as handle:
