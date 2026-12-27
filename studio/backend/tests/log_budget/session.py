@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Poll period for each path the middleware classifies; test_log_budget checks both directions."""
-
 from __future__ import annotations
 
-# path -> (period_seconds, provenance)
+# path: (period_seconds, provenance)
 IDLE_POLLS: dict[str, tuple[float, str]] = {
     "/api/auth/status": (5.0, "measured"),
     "/api/inference/monitor": (5.0, "measured"),
@@ -57,7 +55,7 @@ BUSY_POLLS: dict[str, tuple[float, str]] = {
     "/api/hub/gguf-download-progress": (1.0, "declared"),
     "/api/hub/transport-status": (1.0, "declared"),
     "/api/inference/load-progress": (1.0, "declared"),
-    # Suppressed so watching a log cannot append to it.
+    # Suppressed: watching a log can't grow it.
     "/api/settings/debug/logs": (3.0, "declared"),
     "/api/settings/debug/logs/sources": (3.0, "declared"),
     "/api/chat/threads/{id}": (0.5, "measured"),

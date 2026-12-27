@@ -140,7 +140,11 @@ class _Files:
                 raise OSError(f"{path} ends before {name}")
             done += got
 
-    def read(self, name):
+    def read(
+        self,
+        name,
+        max_rows = None,
+    ):
         import torch
 
         key, index, part, turned = self.parts.get(name, (name, None, None, False))
@@ -148,12 +152,18 @@ class _Files:
         if index is not None:
             size, shape = size // shape[0], shape[1:]
             start += index * size
+        if max_rows is not None and shape[0] and not turned:
+            first, last, _ = (part or slice(None)).indices(shape[0])
+            stride = size // shape[0]
+            start += first * stride
+            count = min(max_rows, last - first)
+            size, shape, part = count * stride, (count, *shape[1:]), None
         data = torch.empty(size, dtype = torch.uint8)
         self.read_into(name, start, memoryview(data.numpy()))
         tensor = data.view(getattr(torch, _DTYPES[dtype])).reshape(shape)
         if part is not None:
             tensor = tensor[part]
-        return tensor.t().contiguous() if turned else tensor
+        return tensor.t()[:max_rows].contiguous() if turned else tensor
 
 
 class _Writer:
@@ -472,12 +482,10 @@ def _add_experts(model, files):
     return kept
 
 
-def _scheme_on(model, scheme, ignore):
+def _scheme_on(model, modifier):
     """Attach the export's scheme to the same layers `oneshot` would quantize."""
     from compressed_tensors.quantization import apply_quantization_config
-    from llmcompressor.modifiers.quantization import QuantizationModifier
 
-    modifier = QuantizationModifier(targets = "Linear", scheme = scheme, ignore = ignore)
     if hasattr(modifier, "resolved_config"):
         config = modifier.resolved_config
     else:
@@ -666,6 +674,17 @@ def model_files(out):
     ]
 
 
+def _names_in(folder):
+    """The merge is a pickle with `safe_serialization = False`, and on machines with 2 CPUs or fewer."""
+    files = [x for x in sorted(os.listdir(folder)) if re.fullmatch(r"pytorch_model.*\.bin", x)]
+    if not files or model_files(folder):
+        return _Files(folder).where
+    import torch
+
+    read = dict(map_location = "meta", weights_only = True, mmap = True)
+    return [key for x in files for key in torch.load(_inside(folder, x), **read)]
+
+
 def names_of_the_source(model, folder, out):
     """`oneshot` always writes gate_proj, up_proj and down_proj: gives experts in `out` the source's names (w1, w3, w2)."""
     from safetensors.torch import load_file, save_file
@@ -682,7 +701,7 @@ def names_of_the_source(model, folder, out):
         leaves.update(zip(ours, stored) if len(ours) == len(stored) else ())
     if all(ours == stored for ours, stored in leaves.items()):
         return
-    source = _loaded_names(model, _Files(folder).where)
+    source = _loaded_names(model, _names_in(folder))
     new = {}
     paths = model_files(out)
     for path in paths:
@@ -714,7 +733,7 @@ def complete_ignore(model, folder, out):
     ignore = config.get("quantization_config", {}).get("ignore")
     if not isinstance(ignore, list):
         return
-    keys = _Files(folder).where
+    keys = _names_in(folder)
     names = [f"{x}.weight" for x in ignore if not x.startswith("re:")]
     more = [name.removesuffix(".weight") for name in _loaded_names(model, names)]
     names = _Names(keys, _loaded_names(model, keys))
@@ -782,9 +801,8 @@ def _write_config(model, files, folder, out, todo, more_ignore):
 def export(
     auto_model,
     folder,
-    scheme,
     out,
-    ignored,
+    recipe,
     keep_lora,
     out_of_memory,
     trust_remote_code = False,
@@ -813,7 +831,19 @@ def export(
         raise CannotStream(f"the model class cannot be built empty ({type(e).__name__}: {e})")
     # Before Transformers 5 experts are linear layers already, other than those of GPT-OSS.
     stacks = _add_experts(model, files)
-    _scheme_on(model, scheme, ignored(config, model, scheme))
+
+    def samples():
+        names = _Names(files.where, _loaded_names(model, files.where))
+        try:
+            for name, module in model.named_modules():
+                if isinstance(module, torch.nn.Linear):
+                    key = names.find(f"{name}.weight")
+                    if key and files.shapes[key] == tuple(module.weight.shape):
+                        yield name, files.read(key, max_rows = 64).bfloat16()
+        finally:
+            files.close()
+
+    _scheme_on(model, recipe(model, samples()))
     taken, todo, more_ignore = plan(model, files)
     # vLLM asks for one name per expert.
     names = _Names(files.where)

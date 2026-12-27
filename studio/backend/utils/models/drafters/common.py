@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Primitives shared by every speculative drafter kind. MTP, DSpark and DFlash all pair a sidecar with a main weight by name, resolve a launch path through a split set, and answer whether that set is complete; those rules live here, once, so a change to the pairing rule cannot reach one kind and miss another. Nothing here is DFlash specific."""
+"""Shared by every drafter kind, so a change to the pairing rule cannot reach one kind and miss another."""
 
 import os
 import re
@@ -62,7 +62,7 @@ def _drafter_stem_rank(candidate_name: str, *, kind: str) -> int:
 
 
 def _drafter_launch_path(candidate: Path) -> str:
-    """Split copies keep the snapshot path: the blob target lacks sibling shard names."""
+    """Split copies keep snapshot path: the blob target lacks sibling shard names."""
     from utils.models.model_config import _GGUF_SPLIT_FILE_RE, _local_gguf_load_path
 
     loadable = _local_gguf_load_path(candidate)

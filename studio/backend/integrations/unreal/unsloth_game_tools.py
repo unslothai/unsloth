@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unreal Editor tools adding Epic's tested Blueprint templates; hand-written games rarely play."""
+"""Unreal Editor tools for Epic's Blueprint templates."""
 
 import json
 import os
@@ -22,7 +22,7 @@ def _templates_dir() -> str:
 
 
 def _template_dirs() -> dict:
-    """Blueprint templates (TP_<Name>BP with a .uproject), keyed by lowercase name: 'vehicleadv', 'thirdperson'."""
+    """Blueprint templates by lowercase name, e.g. vehicleadv."""
     root = _templates_dir()
     out = {}
     if os.path.isdir(root):
@@ -48,7 +48,7 @@ def _read_ini_value(path: str, key: str) -> str:
 
 
 def _shared_packs(template_dir: str) -> list:
-    """(MountName, DetailLevel) of the shared content packs the template always pulls in (variants are opt-in)."""
+    """(MountName, DetailLevel) of the content packs the template always needs."""
     packs = []
     defs = os.path.join(template_dir, "Config", "TemplateDefs.ini")
     if os.path.isfile(defs):
@@ -75,7 +75,7 @@ def _required_plugins(template_dir: str) -> list:
 
 
 def _copy_tree(src: str, dst: str) -> int:
-    """Copies files the project does not have yet; never overwrites one."""
+    """Never overwrites a project file."""
     copied = 0
     for base, _dirs, files in os.walk(src):
         rel = os.path.relpath(base, src)
@@ -89,7 +89,7 @@ def _copy_tree(src: str, dst: str) -> int:
 
 
 def _enable_plugins(uproject: str, names: list) -> list:
-    """Adds the plugins to the .uproject (the editor reads it at startup); returns the ones it had to add."""
+    """Adds plugins to the .uproject; returns the ones that were missing."""
     with open(uproject, encoding = "utf-8-sig") as f:
         project = json.load(f)
     plugins = project.setdefault("Plugins", [])
@@ -109,7 +109,7 @@ def _enable_plugins(uproject: str, names: list) -> list:
 
 
 def _plugins_not_running(names: list, game_mode_loads: bool) -> list:
-    """Required plugins this session did not start with; without the plugin manager, an unloadable game mode."""
+    """Required plugins this session lacks; without the plugin manager, an unloadable game mode."""
     try:
         running = set(unreal.PluginBlueprintLibrary.get_enabled_plugin_names())
     except Exception:
@@ -118,7 +118,7 @@ def _plugins_not_running(names: list, game_mode_loads: bool) -> list:
 
 
 def _keep_always_loaded(actor) -> bool:
-    """World Partition streams actors in by distance; keep the player start out of that."""
+    """World Partition would stream the player start out."""
     try:
         actor.set_editor_property("is_spatially_loaded", False)
         return actor.get_editor_property("is_spatially_loaded") is False
@@ -128,19 +128,15 @@ def _keep_always_loaded(actor) -> bool:
 
 @unreal.uclass()
 class GameTemplateTools(unreal.ToolsetDefinition):
-    """Starts a playable game from Epic's own Blueprint templates (the New Project dialog's): a drivable car with
-    physics, input and camera ('vehicleadv'), or a walking character ('thirdperson', 'firstperson', 'topdown').
-    Use it instead of building a player pawn, input or vehicle physics by hand. Typical order: add_game_template,
-    set_level_game_mode, build the level, place_player_start, save, StartPIE, get_play_state."""
+    """Starts a playable game from Epic's templates: a car ('vehicleadv') or a character ('thirdperson', 'firstperson', 'topdown')."""
 
     @toolset_registry.tool_call
     @staticmethod
     def list_game_templates() -> str:
-        """Lists the game templates this engine ships.
+        """Lists the templates of this engine.
 
         Returns:
-            JSON: {template: {"game_mode": class path, "example_level": level, "plugins": [...]}}.
-        """
+            JSON by template: game_mode, example_level, plugins."""
         out = {}
         for key, path in _template_dirs().items():
             engine_ini = os.path.join(path, "Config", "DefaultEngine.ini")
@@ -154,17 +150,13 @@ class GameTemplateTools(unreal.ToolsetDefinition):
     @toolset_registry.tool_call
     @staticmethod
     def add_game_template(template: str) -> str:
-        """Adds a template's content (Blueprints, meshes, input, its example level) to this project; files already
-        in the project are kept. Usable at once, no editor restart, unless restart_required says otherwise.
+        """Adds a template to the project; keeps existing files.
 
         Args:
-            template: A name from list_game_templates, e.g. 'vehicleadv' (car) or 'thirdperson'.
+            template: A listed name, e.g. 'vehicleadv'.
 
         Returns:
-            JSON: game_mode (pass it to set_level_game_mode), example_level, files_copied, plugins_enabled (added to
-            the .uproject by this call), plugins_not_running and restart_required (true while a plugin the template
-            needs is not running in this editor and its game mode does not load: restart the editor first).
-        """
+            JSON with game_mode for set_level_game_mode; if restart_required, restart the editor first."""
         templates = _template_dirs()
         key = template.strip().lower().replace("_", "").replace(" ", "").replace("-", "")
         if key not in templates:
@@ -205,15 +197,13 @@ class GameTemplateTools(unreal.ToolsetDefinition):
     @toolset_registry.tool_call
     @staticmethod
     def set_level_game_mode(game_mode_class: str) -> str:
-        """Sets the open level's GameMode override (World Settings), which decides the pawn the player gets.
+        """Sets the open level's GameMode, which decides the player's pawn.
 
         Args:
-            game_mode_class: Class path from add_game_template, e.g.
-                '/Game/VehicleTemplate/Blueprints/BP_VehicleAdvGameMode.BP_VehicleAdvGameMode_C'.
+            game_mode_class: game_mode from add_game_template.
 
         Returns:
-            The game mode class path now set on the level.
-        """
+            The class now set."""
         cls = unreal.load_class(None, game_mode_class.strip())
         if cls is None:
             raise RuntimeError(
@@ -228,17 +218,15 @@ class GameTemplateTools(unreal.ToolsetDefinition):
     @toolset_registry.tool_call
     @staticmethod
     def place_player_start(x: float, y: float, yaw: float) -> str:
-        """Puts the player start on the ground at (x, y), facing yaw degrees (0 = +X), replacing any other.
-        Traces down to the real ground (roads, floors, landscape) so the player never spawns inside geometry.
+        """Puts the only player start on the ground at (x, y).
 
         Args:
             x: World X in cm.
             y: World Y in cm.
-            yaw: Facing direction in degrees.
+            yaw: Degrees, 0 = +X.
 
         Returns:
-            JSON with the start's location, the actor it stands on, and how many old starts it replaced.
-        """
+            JSON: location, ground actor, starts replaced."""
         world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
         actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         old_starts = [a for a in actors.get_all_level_actors() if isinstance(a, unreal.PlayerStart)]
@@ -281,13 +269,10 @@ class GameTemplateTools(unreal.ToolsetDefinition):
     @toolset_registry.tool_call
     @staticmethod
     def get_play_state() -> str:
-        """Reports what the player got in the running Play In Editor session: game mode, possessed pawn, its location
-        and speed, and the player starts the game mode can see. Call it after StartPIE before calling a game playable.
+        """Checks the running game after StartPIE: do this before calling it playable.
 
         Returns:
-            JSON: {"playing", "game_mode", "controller", "pawn_class", "pawn_location", "pawn_speed",
-            "player_starts", "game_mode_picks"}.
-        """
+            JSON: game mode, pawn, location, speed, player starts."""
         world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_game_world()
         if world is None:
             return json.dumps({"playing": False})
@@ -316,17 +301,15 @@ class GameTemplateTools(unreal.ToolsetDefinition):
     @toolset_registry.tool_call
     @staticmethod
     def set_vehicle_input(throttle: float, steering: float, brake: float) -> str:
-        """Drives the player's vehicle in a running Play In Editor session, for a test drive: set throttle, wait a
-        few seconds, then get_play_state to see it moved. Inputs stay until changed.
+        """Drives the player's car in a running game; stays until changed. Then get_play_state shows if it moved.
 
         Args:
             throttle: 0..1.
-            steering: -1 (left) .. 1 (right).
+            steering: -1 (left)..1.
             brake: 0..1.
 
         Returns:
-            The vehicle movement component that received the input.
-        """
+            The component driven."""
         world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_game_world()
         pawn = unreal.GameplayStatics.get_player_pawn(world, 0) if world else None
         if pawn is None:
@@ -348,7 +331,7 @@ _tick_handle = None
 
 
 def register_when_ready() -> None:
-    """init_unreal.py order across plugins is not guaranteed, so retry on tick until the registry is up."""
+    """Retries until the registry is up."""
     global _tick_handle
     if _registration.register():
         unreal.log("Unsloth: registered unsloth_game_tools.GameTemplateTools")

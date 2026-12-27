@@ -71,6 +71,7 @@ TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 ALLOC_PLANS = "GGML_ALLOC_PLANS"
 CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
 EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+CHAIN_LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"
 GRAPH_RESERVE = "GGML_CUDA_GRAPH_RESERVE_MIB"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
@@ -260,6 +261,8 @@ def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
         measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
         want = "1" if measured else None
         assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
+        if key == "q4" or not measured:
+            assert _env(plans[key], CHAIN_LAYER) is _env(plans[key], UPMIX) is None, key
 
 
 def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
@@ -468,13 +471,21 @@ def rtx50_plans(tmp_path_factory):
     H.needs_fork()
     card = {"pin_oi_lib": True, "total_mib": 32607, "wsl": True}
     profiles = {
-        "at_limit": {**card, "free_mib": 31904},
+        "at_limit": {**card, "free_mib": 31760},
         "empty": {**card, "free_mib": 32128},
         "empty_linux": {**card, "free_mib": 32128, "wsl": False},
         "user_ctx": {**card, "free_mib": 32128, "ctx": 218368},
         "text": {**card, "free_mib": 32128, "disable_vision": True},
         "text_linux": {**card, "free_mib": 32128, "disable_vision": True, "wsl": False},
         "cpu_encoder": {**card, "free_mib": 32128, "env": {"LLAMA_ARG_MMPROJ_OFFLOAD": "0"}},
+        "second_card": {
+            **card,
+            "free_mib": 32128,
+            "pin_oi_lib": False,
+            "lib_names": ["LLAMA_SHARE_ENCODER_BUFFERS"],
+            "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+            "second_gpu": "NVIDIA GeForce RTX 3060|12288|11900|8.6",
+        },
     }
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|"
     (got,) = H.plan_variants(
@@ -486,11 +497,11 @@ def rtx50_plans(tmp_path_factory):
 def test_qwen4_whole_on_rtx50_in_wsl2_shares_the_picture_buffer(rtx50_plans):
     name = "LLAMA_SHARE_ENCODER_BUFFERS"
     on = {n for n, (row, *_) in rtx50_plans.items() if _env(row, name) == "1"}
-    assert on == {"at_limit", "empty"}
+    assert on == {"at_limit", "empty", "second_card"}
 
 
 def test_qwen4_whole_on_rtx50_in_wsl2_limits_only_an_automatic_context(rtx50_plans):
     ctx = {n: int(H.flag(argv, "-c")) for n, (_row, _text, argv) in rtx50_plans.items()}
-    assert ctx["empty"] == ctx["at_limit"] < ctx["empty_linux"]
+    assert ctx["empty"] == ctx["at_limit"] == ctx["second_card"] < ctx["empty_linux"]
     assert ctx["user_ctx"] == 218368
     assert ctx["text"] == ctx["text_linux"]

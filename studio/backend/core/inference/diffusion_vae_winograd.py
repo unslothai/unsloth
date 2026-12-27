@@ -714,7 +714,9 @@ def race_one(
     need = int(
         ((d * c + (d - 2) * k) * h * w * el + workspace_for((1, c, d, h, w), k)) * _FREE_SLACK
     )
-    free, _ = torch.cuda.mem_get_info(device)
+    from .diffusion_memory import cuda_mem_get_info
+
+    free, _ = cuda_mem_get_info(device)
     if free < need:
         return {"skip": f"free {free >> 20} MiB < {need >> 20} MiB"}
     x = _input(c, d, h, w, device, dtype, 11)

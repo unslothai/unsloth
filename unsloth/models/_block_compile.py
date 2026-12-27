@@ -4966,6 +4966,10 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
+    try:
+        from ._gdn_op import valid_seq_idx
+    except ImportError:
+        valid_seq_idx = lambda *args: False
     # SiLU runs on the fp32 accumulator: rounding to fp16 first overflows past 65504.
 
     @functools.wraps(original, updated = ())
@@ -4979,6 +4983,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         # Qwen4's PLE short conv passes dilation = ngram_size; the fused op supports dilation 1 only.
         dilation = kwargs.get("dilation")
         dilation = 1 if dilation is None else dilation
+        seq_idx = kwargs.get("seq_idx")
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -4989,20 +4994,44 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and activation in (None, "silu", "swish")
             and type(dilation) is int
             and dilation >= 1
-            and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
+            and (seq_idx is None or valid_seq_idx(hidden_states, seq_idx))
+            and all(kwargs.get(key) is None for key in ("cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
-                _count_at_trace(_count_conv_op)
-                return torch.ops.unsloth.gdn_causal_conv1d(
-                    hidden_states.transpose(1, 2), weight, activation is not None
-                ).transpose(1, 2)
-            _count_at_trace(_count_conv_torch)
-            if dilation == 1:
-                out = depthwise_conv(hidden_states, weight)
+            if seq_idx is None:
+                if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d(
+                        hidden_states.transpose(1, 2), weight, activation is not None
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                if dilation == 1:
+                    out = depthwise_conv(hidden_states, weight)
+                else:
+                    out = depthwise_conv(hidden_states, weight, dilation)
             else:
-                out = depthwise_conv(hidden_states, weight, dilation)
+                if seq_idx.device != hidden_states.device:
+                    seq_idx = seq_idx.to(
+                        device = hidden_states.device,
+                        non_blocking = hidden_states.device.type != "cpu",
+                    )
+                if seq_idx.dtype not in (torch.int32, torch.int64):
+                    seq_idx = seq_idx.to(torch.int64)
+                if not seq_idx.is_contiguous():
+                    seq_idx = seq_idx.contiguous()
+                if dilation == 1 and conv_op_ready(
+                    hidden_states, weight, bias, activation, seq_idx
+                ):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d_seq_idx(
+                        hidden_states.transpose(1, 2),
+                        weight,
+                        seq_idx,
+                        activation is not None,
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                out = depthwise_conv(hidden_states, weight, dilation, seq_idx)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -5145,12 +5174,18 @@ def _route_gdn_instance(gdn):
     _route_causal_conv(gdn)
     conv = gdn.__dict__.get("causal_conv1d_fn")
     # Packing's per-instance varlen wrapper must stay outermost: it injects seq_idx the adapter reads.
-    if (
-        callable(conv)
-        and not getattr(conv, "_unsloth_block_adapter", False)
-        and not gdn.__dict__.get("_unsloth_varlen_wrapped", False)
-    ):
-        gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
+    if callable(conv) and not getattr(conv, "_unsloth_block_adapter", False):
+        if (
+            gdn.__dict__.get("_unsloth_varlen_wrapped", False)
+            and "_unsloth_varlen_orig_conv" in gdn.__dict__
+            and conv is not gdn.__dict__["_unsloth_varlen_orig_conv"]
+        ):
+            defaults = getattr(conv, "__kwdefaults__", None)
+            inner = defaults.get("_orig") if isinstance(defaults, dict) else None
+            if callable(inner) and not getattr(inner, "_unsloth_block_adapter", False):
+                defaults["_orig"] = _causal_conv1d_adapter(inner, _causal_depthwise_conv)
+        elif not gdn.__dict__.get("_unsloth_varlen_wrapped", False):
+            gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
     gdn.__dict__["_unsloth_gdn_routed"] = True
 
 
@@ -5344,29 +5379,71 @@ _FLASH_MODULE = "unsloth_zoo.temporary_patches.gemma4_flash_sliding"
 _MUSE_BAND_MODULE = "unsloth_zoo.temporary_patches.muse_glimmer_banded_attention"
 _MUSE_SLIDING_PREFIXES = ("MuseGlimmerText", "MuseSparkText")
 _MUSE_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_MUSE_SLIDING", "1").strip() != "0"
+_BLOCK_SLIDING = os.environ.get("UNSLOTH_BLOCK_SLIDING", "1").strip() != "0"
+_NON_DECODER_SLIDING_TAGS = ("Vision", "Audio", "Encoder", "Cross", "Merged", "NeoMME")
+_NOT_PLAIN_LOGITS = (
+    "attn_logit_softcapping",
+    "softcap",
+    "sinks",
+    "s_aux",
+    "rel_extent",
+    "relative_attention_bias",
+)
 # Read by unsloth/kernels/large_head_attention.py (PLAIN_CAUSAL_ATTR): keep the name in sync.
 _PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _BAND_CHECK = [None]
 
 
-def _is_muse_sliding_module(module):
+def _config_get(config, name):
+    try:
+        return getattr(config, name, None)
+    except Exception:  # a config with per-layer values refuses the global one
+        return None
+
+
+def _module_sliding_window(module):
+    """The window if this is a causal text attention that slides on its layer, else None."""
     name = type(module).__name__
-    return (
-        _MUSE_BLOCK_SLIDING
-        and bool(getattr(module, "is_local_attention", False))
-        and name.startswith(_MUSE_SLIDING_PREFIXES)
-        and name.endswith("Attention")
-    )
-
-
-def _is_sliding_module(module):
-    return bool(getattr(module, "is_sliding", False) or _is_muse_sliding_module(module))
+    muse = name.startswith(_MUSE_SLIDING_PREFIXES)
+    if not (_MUSE_BLOCK_SLIDING if muse else _BLOCK_SLIDING or name.startswith("Gemma4")):
+        return None
+    if not (name.endswith("Attention") or name.startswith("Gemma4")) or any(
+        tag in name for tag in _NON_DECODER_SLIDING_TAGS
+    ):
+        return None
+    config = getattr(module, "config", None)
+    if (
+        getattr(module, "is_causal", True) is not True
+        or any(getattr(module, n, None) is not None for n in _NOT_PLAIN_LOGITS)
+        or _config_get(config, "attn_logit_softcapping") is not None
+    ):
+        return None
+    slides = getattr(module, "is_sliding", None)
+    if slides is None:
+        slides = getattr(module, "is_local_attention", None)
+    kind = getattr(module, "layer_type", None) or getattr(module, "attention_type", None)
+    if slides is None and kind is not None and "sliding" not in str(kind):
+        return None
+    if slides is not None and not slides:
+        return None
+    window = getattr(module, "sliding_window", None)
+    # Cohere 2 sets None on its full layers; Mistral and Phi-3 keep the window on the config only.
+    if window is None and (slides or not hasattr(module, "sliding_window")):
+        types = _config_get(config, "layer_types")
+        index = getattr(module, "layer_idx", None)
+        if _config_get(config, "use_sliding_window") is False or (
+            isinstance(types, (list, tuple))
+            and isinstance(index, int)
+            and 0 <= index < len(types)
+            and "sliding" not in str(types[index])
+        ):
+            return None
+        window = _config_get(config, "sliding_window")
+    return window if type(window) is int and window > 0 else None
 
 
 def _is_block_sliding_router_module(module):
-    return (
-        bool(getattr(module, "is_sliding", False)) and type(module).__name__.startswith("Gemma4")
-    ) or _is_muse_sliding_module(module)
+    return _module_sliding_window(module) is not None
 
 
 def _gemma4_router_hook():
@@ -5426,11 +5503,22 @@ def _gemma4_router_hook():
             and query.dim() == 4
             and query.shape[-1] <= 256
         ):
-            window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
+            kw_window = kwargs.get("sliding_window", None)
+            window = (
+                kw_window
+                if (type(kw_window) is int and kw_window > 0)
+                else _module_sliding_window(module)
+            )
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
+            plain_logits = (
+                kwargs.get("softcap", None) is None
+                and kwargs.get("s_aux", None) is None
+                and kwargs.get("position_bias", None) is None
+            )
             # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
+                and plain_logits
                 and (
                     causal
                     if attention_mask is None
@@ -5453,7 +5541,7 @@ def _gemma4_router_hook():
             if (
                 segments is not None
                 and not (dropout and module.training)
-                and kwargs.get("softcap", None) is None
+                and plain_logits
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[2] == key.shape[2]
@@ -5466,7 +5554,7 @@ def _gemma4_router_hook():
                 and query.shape[2] == key.shape[2]
                 and query.shape[2] > window
                 and not (dropout and module.training)
-                and kwargs.get("softcap", None) is None
+                and plain_logits
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[-1] == key.shape[-1] == value.shape[-1]
@@ -5548,7 +5636,7 @@ def _band_kernel_ready(layer, hidden_states):
 def _band_kernel_check(layer, device):
     head_dim = None
     for module in layer.modules():
-        if _is_sliding_module(module) and getattr(module, "sliding_window", None):
+        if _module_sliding_window(module) is not None:
             head_dim = getattr(module, "head_dim", None)
             break
     if head_dim not in (64, 128, 256):
@@ -5584,8 +5672,8 @@ def _sliding_window(layer):
     if window == 0:
         window = None
         for module in layer.modules():
-            if _is_sliding_module(module) and getattr(module, "sliding_window", None):
-                window = module.sliding_window
+            window = _module_sliding_window(module)
+            if window is not None:
                 break
         layer.__dict__["_unsloth_block_window"] = window
     return window
@@ -5769,7 +5857,8 @@ def _segment_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     # The layers of a step share the mask, so they share its scan until the SDPA policy changes.
-    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    head_dim = getattr(attn, "head_dim", None)  # Dots3 Note has none
+    key = (mask._version, window, hidden_states.dtype, head_dim, _sdpa_state())
     cached = getattr(mask, _SEGMENTS_CACHE, None)
     if cached is None or cached[0] != key:
         segments = None
@@ -6425,7 +6514,7 @@ def _layer_kind(layer):
             if hasattr(attn, "is_sliding")
             else getattr(attn, "is_local_attention", None)
         ),
-        getattr(attn, "sliding_window", None),
+        getattr(attn, "sliding_window", None) or _module_sliding_window(attn),
         getattr(attn, "head_dim", None),
         # A layer with an extra part (Qwen4's n-gram layer) compiles another graph, which may fail alone.
         tuple(

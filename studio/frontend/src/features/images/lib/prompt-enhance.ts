@@ -172,7 +172,7 @@ export function shouldWarmUpsampler(
   return enabled && status !== null && status.supported && status.downloaded && !status.download.downloading;
 }
 
-/** Only transient warm outcomes retry; memory or setup ones do not. */
+/** Only transient warm outcomes retry, not memory or setup ones. */
 export const WARM_RETRY_OUTCOMES: ReadonlySet<string> = new Set([
   "generating",
   "loading",
@@ -220,7 +220,7 @@ export function readEnhanceChoices(): Record<string, boolean> {
   }
 }
 
-/** A default choice is dropped, so changed defaults reach untouched users. */
+/** Default choices are dropped so new defaults reach untouched users. */
 export function withEnhanceChoice(
   choices: Record<string, boolean>,
   familyKey: string,
@@ -234,7 +234,7 @@ export function withEnhanceChoice(
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
-    // storage can be unavailable in private browsing
+    // private browsing can block storage
   }
   return next;
 }
@@ -247,7 +247,7 @@ export function enhanceRestoreFor(
   const caption = (image.enhanced_prompt ?? "").trim();
   if (exact && applied && caption) return { prompt: caption, enhance: false };
   if (applied) return { prompt: image.prompt, enhance: true };
-  // unavailable and failed ran as typed, but the user had asked, so keep enhancing.
+  // unavailable and failed ran as typed despite the user asking: keep enhancing.
   if (image.prompt_enhancement === "off") return { prompt: image.prompt, enhance: false };
   if (image.prompt_enhancement === "unavailable" || image.prompt_enhancement === "failed") {
     return { prompt: image.prompt, enhance: true };

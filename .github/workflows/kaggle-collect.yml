@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# The kaggle-t4-notebook and kaggle-studio-gpu statuses can't be required checks: sampled commits get none.
+# kaggle-t4-notebook and kaggle-studio-gpu can't be required checks: sampled commits get no status.
 name: Kaggle collect
 
 on:
@@ -56,15 +56,15 @@ jobs:
           python-version: '3.12'
 
       - name: Install the Kaggle client
-        # kaggle 1.7.4.5 cannot read KAGGLE_API_TOKEN; kaggle imports six without declaring it.
+        # kaggle 1.7.4.5 can't read KAGGLE_API_TOKEN; kaggle imports six undeclared.
         run: python -m pip install --quiet 'kaggle==2.2.4' 'six'
 
       - name: Collect this account's kernels
         id: collect
         env:
-          # A ternary would pass the other account's token if this is empty.
+          # A ternary passes the other account's token if this is empty.
           KAGGLE_API_TOKEN: ${{ secrets[matrix.secret_name] }}
-          # Through env: the dispatch input is free text.
+          # Via env: dispatch input is free text.
           MAX_AGE_HOURS: ${{ inputs.max_age_hours || '3' }}
         # --require-auth: a broken token here must be red; an EMPTY token (single-account repo) only warns.
         run: |
@@ -79,7 +79,7 @@ jobs:
             --max-age-hours "$MAX_AGE_HOURS" \
             --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
-      # Post before deleting, so a failed post can retry.
+      # Post before deleting so failed posts can retry.
       - name: Post the commit statuses
         id: post
         if: always() && hashFiles('kaggle_collected/collect_result.json') != ''
@@ -100,7 +100,7 @@ jobs:
             --delete-collected kaggle_collected/collect_result.json \
             --posted kaggle_collected/posted.json
 
-      # One kernel per call, or chunks from two kernels get spliced.
+      # One kernel per call, else kernels' chunks get spliced.
       - name: Unpack the Playwright evidence
         if: always() && hashFiles('kaggle_collected/**/*_output.ipynb') != ''
         continue-on-error: true

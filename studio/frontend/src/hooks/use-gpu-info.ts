@@ -21,6 +21,7 @@ import {
 import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
+  largestCardMemoryGb,
   sharesHostMemory,
   sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
@@ -53,6 +54,8 @@ export interface GpuInfo {
   slowMediaRows?: Readonly<Record<string, boolean>>;
   mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
+  imageGgufVulkan?: boolean;
+  largestCardMemoryGb?: number;
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
   checkpointQuantDequantOnly?: readonly string[];
@@ -125,7 +128,7 @@ function appleUnifiedLoadBudgetGb(
     const usedGb = finiteNonNegative(device.vram_used_gb);
     freeGb = freeGb !== null && usedGb !== null ? freeGb + usedGb : null;
   }
-  // Floored to 0.25 GiB so pickers do not re-render on drift.
+  // Floored to 0.25 GiB so pickers don't re-render on drift.
   return (
     Math.floor(
       Math.min(workingSetGb, freeGb ?? workingSetGb) *
@@ -225,6 +228,7 @@ function toGpuInfo(
 ): GpuInfo {
   const base = {
     backend: data?.device_backend ?? "",
+    imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
@@ -277,7 +281,7 @@ function toGpuInfo(
       : sharedPool
         ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable, afterUnload)
         : null;
-  // Use raw rows: folding first would collapse multi-socket pools.
+  // Raw rows: folding first would collapse multi-socket pools.
   const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
   return {
     ...base,
@@ -298,6 +302,7 @@ function toGpuInfo(
       (max, d) => Math.max(max, d.memory_total_gb ?? 0),
       0,
     ),
+    largestCardMemoryGb: largestCardMemoryGb(runnable),
     loadDeviceMemoryGb: loadDevice?.memory_total_gb ?? 0,
     loadDeviceSharedMemory: loadDevice?.shared_memory === true,
     loadDeviceSharesHostMemory: sharesHostMemory({
@@ -467,7 +472,7 @@ function useGpuInfoSource(
   );
   useEffect(() => {
     if (!enabled) return;
-    // No early return on cachedSystem: a consumer mounting as the cache fills would stay default.
+    // No early return on cachedSystem: consumers mounting as it fills would stay default.
     let cancelled = false;
     const sync = (data: SystemInfoResponse) => {
       if (cancelled) return;

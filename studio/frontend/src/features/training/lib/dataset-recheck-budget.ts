@@ -6,7 +6,7 @@ export const DATASET_CACHE_RECHECK_LIMIT = 3;
 let currentKey: string | null = null;
 let attempts = 0;
 
-/** cachePath would re-arm the recheck loop. */
+/** cachePath would loop rechecks. */
 export interface DatasetRecheckSelection {
   dataset: string;
   subset: string | null;

@@ -63,6 +63,8 @@ _PP_MOE_AUX_WRAPPERS = (
 )
 _PP_MOE_AUX_FAMILIES = (
     "Qwen3MoeForCausalLM",
+    "Qwen3_5MoeForCausalLM",
+    "Qwen3NextForCausalLM",
     "Qwen4ExpForCausalLM",
     "Qwen4MoeForCausalLM",
     # OLMoE, Qwen2-MoE and GraniteMoE record router logits from transformers 5.x on.
@@ -85,6 +87,7 @@ _PP_MOE_NO_AUX_FAMILIES = (
     "Inkling2ForConditionalGeneration",
     "Inkling2LoopForCausalLM",
     "Inkling2LoopForConditionalGeneration",
+    "MuseSparkForConditionalGeneration",
     "NemoChonkForCausalLM",
 )
 _ADAPTER_COMPOSED = "Unsloth: pipeline parallelism over {} runs on a pp-only mesh; pp x dp / pp x tp is not supported yet."
@@ -105,6 +108,12 @@ _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attent
 # These layers keep state across tokens inside one layer, never across layers, so any cut is safe.
 _PP_HYBRID_FAMILIES = {
     "NemoChonkForCausalLM": {"linear_attention"},
+    "Qwen4ForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
+    "Qwen4ForConditionalGeneration": {
+        "linear_attention",
+        "qwen_sparse_attention",
+        "indexed_attention",
+    },
     "Qwen4ExpForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
     "Qwen4ExpForConditionalGeneration": {
         "linear_attention",
@@ -119,7 +128,9 @@ _PP_HYBRID_FAMILIES = {
     },
     "Qwen3_5ForCausalLM": {"linear_attention"},
     "Qwen3_5ForConditionalGeneration": {"linear_attention"},
+    "Qwen3_5MoeForCausalLM": {"linear_attention"},
     "Qwen3_5MoeForConditionalGeneration": {"linear_attention"},
+    "Qwen3NextForCausalLM": {"linear_attention"},
 }
 _MEDIA_CONFIG_KEYS = ("vision_config", "audio_config", "speech_config")
 _MEDIA_INPUTS = ("pixel", "image", "video", "audio", "input_features", "speech")
@@ -176,6 +187,8 @@ class PPConfig:
     frozen_table_memo_slots: Optional[int] = None
     # Train a multimodal checkpoint on text, without its towers; None refuses such a checkpoint.
     text_only: Optional[bool] = None
+    # The caller (pp_env.py) runs send_tied_grad before and send_tied_weight after each step.
+    sync_tied: bool = False
 
 
 class _StageOutput(BaseException):
@@ -250,6 +263,11 @@ def pipeline_stage_of(model):
         if stage is not None:
             return stage
     return None
+
+
+def tied_copy_of(model):
+    stage = pipeline_stage_of(model)
+    return None if stage is None else stage.tied_copy()
 
 
 _SHAPE_HISTORY = 64
@@ -1391,6 +1409,7 @@ def _refuse_unsupported(
     parts,
     at_load = False,
     text_only = None,
+    sync_tied = False,
 ):
     """at_load: structural checks only; text-only is decided at the split."""
     text = _text_config(model)
@@ -1489,13 +1508,16 @@ def _refuse_unsupported(
                 f"Unsloth: pipeline parallelism splits the per-layer embedding table ({parts.ple.table}) by layer "
                 "and needs it frozen; leave it out of modules_to_save / trainable_token_indices."
             )
-    if parts.tied and parts.embed.weight.requires_grad and not at_load:
+    if parts.tied and parts.embed.weight.requires_grad and not at_load and not sync_tied:
         raise ValueError(
-            "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
-            "last stage would each update their own copy). Freeze them, or untie them before splitting."
+            "Unsloth: pipeline parallelism trains tied input / output embeddings only from a trainer, without "
+            "tensor parallel stages or FSDP2 (the first and last stage would each update their own copy). Use "
+            'UNSLOTH_PARALLEL="pp=2" or "pp=2,dp=2", freeze the embeddings, or untie them before splitting.'
         )
     # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match by id.
     embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
+    if parts.tied and sync_tied:
+        embed_trainables.discard(id(parts.embed.weight))
     if (
         not at_load
         and embed_trainables
@@ -2867,6 +2889,8 @@ class PipelineParallel:
         )
         self._unsplit = []
         self._tied_keys = ()
+        self._tied_differ = False
+        self._tied_grad_sent = False
         self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
         self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
         self._tower_trainables = []
@@ -3534,6 +3558,48 @@ class PipelineParallel:
         local = getattr(grad, "_local_tensor", None)
         return grad, (grad.to_local() if local is None else local), stage_ranks // shards
 
+    def _tied_weight(self):
+        parts = self.parts
+        if not parts.tied or self.num_stages < 2 or self.is_first == self.is_last:
+            return None
+        weight = (parts.embed if self.is_first else parts.lm_head).weight
+        return weight if weight.requires_grad else None
+
+    def tied_copy(self):
+        return None if self.is_first else self._tied_weight()
+
+    def send_tied_grad(self):
+        """Last stage's grad moves to the first, which alone steps the weight (random rounding would part two copies)."""
+        import torch.distributed as dist
+
+        weight = self._tied_weight()
+        if weight is None or self._tied_grad_sent:
+            return
+        self._tied_grad_sent = True
+        if self.is_first:
+            other = torch.empty_like(weight)
+            dist.recv(other, self._global_ranks[-1], self.group)
+            weight.grad = other if weight.grad is None else weight.grad.add_(other)
+        else:
+            grad = torch.zeros_like(weight) if weight.grad is None else weight.grad
+            dist.send(grad.contiguous(), self._global_ranks[0], self.group)
+            weight.grad = None
+
+    def send_tied_weight(self):
+        import torch.distributed as dist
+
+        self._tied_grad_sent = False
+        weight = self._tied_weight()
+        if weight is None:
+            return
+        with torch.no_grad():
+            if self.is_first:
+                dist.send(weight.detach().contiguous(), self._global_ranks[-1], self.group)
+            else:
+                new = torch.empty_like(weight)
+                dist.recv(new, self._global_ranks[0], self.group)
+                weight.copy_(new)
+
     def clip_grad_norm_(
         self,
         max_norm,
@@ -3796,6 +3862,7 @@ class PipelineParallel:
                     whole.setdefault(name, tensor.cpu())
         if whole and self._tied_keys:
             embed, head = self._tied_keys
+            self._tied_differ = head in whole and not torch.equal(whole[head], whole[embed])
             whole[head] = whole[embed]  # shared again, so it is written once
         return whole if self.stage_index == 0 else None
 
@@ -3807,6 +3874,11 @@ class PipelineParallel:
 
         def write():
             if whole is not None:
+                if self._tied_differ:
+                    raise RuntimeError(
+                        "Unsloth: the first and the last pipeline stage hold different values of the tied input / "
+                        "output embedding, so the model was not saved. Please report this to Unsloth."
+                    )
                 type(self.parts.inner).save_pretrained(
                     self.parts.inner, save_directory, state_dict = whole, **kwargs
                 )
@@ -4037,7 +4109,7 @@ def apply_pipeline_parallel(
             f"Unsloth: the 1F1B schedule needs n_microbatches >= stages ({n_microbatches} < {pp})."
         )
     parts = _find_parts(model)
-    moe = _refuse_unsupported(model, parts, text_only = config.text_only)
+    moe = _refuse_unsupported(model, parts, text_only = config.text_only, sync_tied = config.sync_tied)
     aux_off_route = False
     # The aux loss is carried on a pp-only mesh only.
     composed = dist.is_initialized() and pp != dist.get_world_size() and not config.replicas

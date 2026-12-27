@@ -243,7 +243,7 @@ def test_every_other_small_host_is_refused_as_before(
 @pytest.mark.parametrize(
     "free_gb, quantised, kwargs, needs",
     [
-        (24.8, True, {}, None),  # the RTX 3090's log
+        (24.8, True, {}, None),  # RTX 3090 log
         (14.0, True, {}, "30 GB of free system RAM with the 14 GB free"),
         (
             11.0,
@@ -407,7 +407,7 @@ def _render_streamed(
     size = (864, 480, 124),
     **attrs,
 ):
-    """A clip of a load whose blocks all streamed at first; ``_Admitted`` once it passed every memory check."""
+    """A clip of a load whose blocks all streamed at first; ``_Admitted`` after every memory check."""
     residency = _Residency(on_card = 0)
     vars(residency).update({"budgeted_pins": True, **attrs})
     backend = _on_card(monkeypatch, residency, usable_gb)
@@ -451,7 +451,7 @@ def _load_on_cuda(backend, transformer_quant):
 def test_the_load_says_which_blocks_the_pins_decided(
     host, card, fake_runtime, monkeypatch, deferred
 ):
-    """The clip's RAM check reads ``budgeted_pins``: set where every block streamed, not where some never got a copy."""
+    """``budgeted_pins`` is set where every block streamed, not where some never got a copy."""
     from core.inference import diffusion_prequant as prequant
 
     host(total_gb = 67.0, available_gb = 60.0)
@@ -612,7 +612,7 @@ def test_never_above_the_limit_of_before_and_falls_with_what_the_card_keeps(host
         assert all(a <= b for a, b in zip(pins, now))
         for r in (
             released
-        ):  # a load that keeps blocks on the card from the start asks for what its clips ask for
+        ):  # a load that keeps blocks on the card from the start asks for what its clips do
             load = vmh3.h3_released_host_ram_gb(r, budgeted_pins = True)
             assert load == (29.0 if r < 4 else vmh3.h3_released_host_ram_gb(r, 0.0))
         host(total_gb = 67.4, available_gb = 29.0)  # its load pins every block first
@@ -674,7 +674,7 @@ def test_without_released_copies_the_whole_floor_stays(host, fake_runtime, monke
 
 
 def test_the_prediction_never_promises_more_than_the_render_gives_back():
-    # the RTX 3090's log: 39 of 50 blocks for the default clip
+    # RTX 3090 log: 39 of 50 blocks for the default clip
     assert 39 * 0.389 - 2.0 <= vmh3.h3_predicted_released_gb(25.77) <= 39 * 0.389
     assert vmh3.h3_predicted_released_gb(34.19) == pytest.approx(50 * 0.389, abs = 0.2)
     assert vmh3.h3_predicted_released_gb(8.6) == 0.0
@@ -695,7 +695,7 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
     rows = vmh3.h3_diffusers_fit_tiers(nvidia = True)[len(usual_nvidia) :]
     assert before == [*usual, rows[0]]
     gib = 1024**3 / GB
-    # every card of a row, as torch reads it, loads with the row's RAM: RTX 4090 to 5090, RTX 4060 to 5080
+    # every card of a row loads with the row's RAM: RTX 4090 to 5090, RTX 4060 to 5080
     small = [*range(8188, 14600, 256), *range(15849, 16400, 64)]
     for row, cards in zip(rows, (range(24564, 32700, 256), small), strict = True):
         for mib in cards:
@@ -711,7 +711,7 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
     host(total_gb = 33.4, available_gb = 29.0)
     for name in (vmh3.H3_12GB_TIER_ENV, "UNSLOTH_DIFFUSION_PREQUANT_MMAP"):
         with monkeypatch.context() as m:
-            m.setenv(name, "0")  # the row of the 16 GB cards alone
+            m.setenv(name, "0")  # only the 16 GB cards' row
             assert vmh3.h3_diffusers_fit_tiers(nvidia = True)[-1] == {**rows[1], "gpu_gb": 15.4}
     with monkeypatch.context() as m:
         m.setattr(path_utils, "_is_wsl", lambda: True)
@@ -728,7 +728,7 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
 
 
 class _Weights:
-    """Stands for the weights of the pipeline."""
+    """The pipeline's weights."""
 
 
 @pytest.fixture

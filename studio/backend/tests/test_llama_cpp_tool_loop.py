@@ -4062,13 +4062,16 @@ def _recalling_loop(
         live = None,
         branch = None,
         cancel_check = None,
+        **_kwargs,
     ):
         archived.extend([*evicted, *(live or ()), *(branch or ())])
         return 1
 
     monkeypatch.setattr(conversation_archive, "archive_turns", fake_archive)
     monkeypatch.setattr(
-        conversation_archive, "note_branch", lambda _thread, before, *_args: archived.extend(before)
+        conversation_archive,
+        "note_branch",
+        lambda _thread, before, *_args, **_kwargs: archived.extend(before),
     )
     recalls: list[str] = []
 
@@ -4535,7 +4538,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
     assert any(batch for batch in archived[1:])
 
 
-def test_the_respawn_retry_keeps_the_thread(monkeypatch):
+def test_the_respawn_retry_keeps_the_thread(monkeypatch, stub_embeddings):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -8487,6 +8490,14 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         }
 
     monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    counted = []
+    monkeypatch.setattr(
+        llama_cpp.RagSearchProgress,
+        "count_from",
+        lambda _self, messages: counted.extend(
+            m["content"] for m in messages if m["role"] == "tool"
+        ),
+    )
     audio_part = [{"type": "input_audio", "input_audio": {"data": "", "format": "wav"}}] * audio
     mcp = exchange(tools.MCP_TOOL_SEARCH_NAME, "mcp_auto_", "Matching MCP tools")
     catalog = [
@@ -8522,6 +8533,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if not isinstance(tool_choice, dict):
         expected.append("Matching MCP tools")
     assert sent == expected
+    assert counted == ([complete] if expected_passage == complete else [])
     assert payloads[0]["tool_choice"] == ("required" if isinstance(tool_choice, dict) else "auto")
     assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
     truncation = next(e for e in events if e["type"] == "context_truncated")

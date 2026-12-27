@@ -862,7 +862,11 @@ class StreamToolCallHealer:
         native: Optional[NativeToolFormat] = None,
         skip_leading_think: bool = False,
         prefilled_thought_closers: tuple[str, ...] = (),
+        only_at_end: bool = False,
     ) -> None:
+        """only_at_end: the server sends real calls, so a call with text after it is an example."""
+        self._only_at_end = only_at_end
+        self._at_end: list = []
         self._allowed = set(allowed_tools)
         self._think = LeadingThinkGate(prefilled_thought_closers) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
@@ -895,12 +899,32 @@ class StreamToolCallHealer:
         if self._think is not None:
             lead, self._think = "".join(text for _, text in self._think.flush()), None
         held, self._buffer, self._holding = lead + self._buffer, "", False
-        return [("text", held)] if held else []
+        return self._end_hold([("text", held)] if held else [])
 
     def feed(self, text: str) -> list:
         if self._think is None:
-            return self._feed_answer(text)
-        return self._feed_gated(self._think.feed(text))
+            return self._hold_calls(self._feed_answer(text))
+        return self._hold_calls(self._feed_gated(self._think.feed(text)))
+
+    def _release_calls(self) -> list:
+        held, self._at_end = self._at_end, []
+        return [
+            ("text", self._promoted_spans.pop(value["id"], "") if kind == "tool_call" else value)
+            for kind, value in held
+        ]
+
+    def _hold_calls(self, events: list) -> list:
+        if not self._only_at_end:
+            return events
+        out: list = []
+        for kind, value in events:
+            if kind == "tool_call" or (self._at_end and (kind == "markup" or not value.strip())):
+                self._at_end.append((kind, value))
+                continue
+            if kind == "text":
+                out += self._release_calls()
+            out.append(("text", value))
+        return out
 
     def separate_reasoning_seen(self) -> None:
         if self._think is not None:
@@ -942,6 +966,11 @@ class StreamToolCallHealer:
             events.append(("text", self._buffer))
             self._buffer, self._holding, self._relayed = "", False, None
         return events
+
+    def _unpromoted(self, gap: str, markup: str) -> list:
+        if not self._only_at_end:
+            return [("text", gap + markup)]
+        return [("text", gap), ("markup", markup)] if gap else [("markup", markup)]
 
     def _drain(self) -> list:
         events: list = []
@@ -1023,7 +1052,7 @@ class StreamToolCallHealer:
                     self._id_offset += 1
                 else:
                     # Undeclared/unusable name: markup is DATA, flush it (and prior text) verbatim.
-                    events.append(("text", self._buffer[pos:end]))
+                    events += self._unpromoted(self._buffer[pos:start], self._buffer[start:end])
                 pos = end
                 run_end = end
             self._buffer = self._buffer[run_end:]
@@ -1031,9 +1060,20 @@ class StreamToolCallHealer:
 
     def finalize(self, promote: bool = True) -> list:
         """Only promoted call markup is dropped; all other residue is flushed as text."""
+        events = self._finalize(promote)
+        return (
+            self._end_hold(events) if promote else self._hold_calls(events) + self._release_calls()
+        )
+
+    def _end_hold(self, events: list) -> list:
+        events = self._hold_calls(events)
+        held, self._at_end = self._at_end, []
+        return events + [("text" if kind == "markup" else kind, value) for kind, value in held]
+
+    def _finalize(self, promote: bool) -> list:
         if self._think is not None:
             lead, self._think = self._feed_gated(self._think.flush()), None
-            return lead + self.finalize(promote)
+            return lead + self._finalize(promote)
         self._strict_gate.release()
         if not self._buffer:
             return []
@@ -1083,7 +1123,7 @@ class StreamToolCallHealer:
                 self._id_offset += 1
                 any_promoted = True
             else:
-                events.append(("text", residue[pos:end]))
+                events += self._unpromoted(residue[pos:start], residue[start:end])
             pos = end
         if not any_promoted:
             return [("text", residue)]

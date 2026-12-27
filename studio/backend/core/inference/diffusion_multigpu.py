@@ -13,6 +13,7 @@ import contextvars
 import copy
 import dataclasses
 import functools
+import gc
 import math
 import os
 import queue
@@ -24,6 +25,7 @@ import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from . import diffusion_card_trial as card_trial
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
@@ -1788,11 +1790,8 @@ def replica_need_mib(
     activations: bool = True,
 ) -> int:
     """Excludes _replica_reserve_mib; activations=False for user selections, priced later on the real shape."""
-    weights = sum(
-        t.numel() * t.element_size() for t in (*module.parameters(), *module.buffers())
-    ) // (1 << 20)
     return (
-        int(weights)
+        _module_mib(module)
         + (replica_activation_mib(module, tokens) if activations else 0)
         + max(0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB)
     )
@@ -2381,6 +2380,74 @@ def _replica_over_planned_split(
     return fallback, []
 
 
+# True / False: the speed layer was set up for a denoiser cut across cards / whole on the primary. Unset: not previewed.
+SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
+
+
+# Kept whole on one card, measured on two RTX 3060; other models stay cut until a pair has run them.
+_WHOLE_FIRST_DENOISERS = (
+    "Flux3Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "ZImageTransformer2DModel",
+)
+
+
+def _whole_denoiser_plan(
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+) -> Optional[Any]:
+    """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
+    policy = getattr(plan, "offload_policy", None)
+    if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
+        return None
+    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
+        return None
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return None  # never cut: refine_plan_for_layer_split declines it
+    dit = _denoiser_mib(dict(sizes))
+    if dit <= 0 or int(getattr(plan, "resident_transformer_mib", None) or 0) < dit:
+        return None
+    if policy == "group":
+        return plan
+    return dataclasses.replace(plan, offload_policy = "group", stream_text_encoders = True)
+
+
+# A cut costs about 13% for the hop (2x RTX 3060, Z-Image); a card 1.25x as fast earns that back.
+CUT_FASTER_CARD_RATIO = 1.25
+
+
+def _cut_reaches_a_faster_card(selection: Any) -> bool:
+    """Another model of card beside the primary that is clearly faster, or whose speed is unknown."""
+    primary = int(selection.primary)
+    try:
+        torch = _torch()
+        name = str(torch.cuda.get_device_name(primary))
+        others = [
+            int(o) for o in selection.secondaries if str(torch.cuda.get_device_name(int(o))) != name
+        ]
+        if not others:
+            return False
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        from .diffusion_device import physical_gpu_id_for_ordinal
+
+        if not hw._cuda_order_matches_smi():
+            return True
+        speeds = nvidia.get_cuda_card_speeds(timeout = 5)
+        own = speeds[physical_gpu_id_for_ordinal(primary)][1]
+        return any(
+            speeds[physical_gpu_id_for_ordinal(o)][1] >= CUT_FASTER_CARD_RATIO * own for o in others
+        )
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _cut_refuses_edits(pipe: Any) -> bool:
+    """Qwen-Image-2.1 fits its large edits by keeping the pictures in system memory, which a cut denoiser cannot."""
+    denoiser = getattr(pipe, "transformer", None)
+    return type(denoiser).__name__ == "QwenImage21Transformer2DModel"
+
+
 def refine_plan_for_multigpu(
     pipe: Any,
     plan: Any,
@@ -2479,6 +2546,17 @@ def refine_plan_for_multigpu(
     sizes = _loaded_component_mib(pipe)
     if not sizes:
         return one_card_plan("component sizes are unreadable")
+    single = plan
+    # memory another process holds on the primary was not in the one-card plan's price
+    held = int((card_reserve_mib or {}).get(primary, 0) or 0)
+    set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
+    whole = (
+        _whole_denoiser_plan(pipe, plan, sizes)
+        if held <= 0 and set_up_for_cut is not True
+        else None
+    )
+    if whole is not None:
+        plan = whole
     mode = getattr(plan, "requested_mode", None)
     if plan.estimates.get("fast_fell_back_to_auto"):
         mode = "fast"
@@ -2566,6 +2644,18 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
+        if not layer_force and (
+            set_up_for_cut is False
+            or whole is not None
+            and (_cut_refuses_edits(pipe) or not _cut_reaches_a_faster_card(selection))
+        ):
+            stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
+            if whole is None:
+                stays = f"the speed layer was set up for the denoiser on cuda:{primary} alone"
+            rejected.append(PlacementCandidate("layer_split", stays))
+            if logger is not None:
+                logger.info("diffusion.multigpu: layer split not used (%s)", stays)
+            return offload_or_park(plan, stays)
 
         def split_with(primary_mib: int, card_mib: Callable[[int], Optional[int]], log: Any) -> Any:
             return refine_plan_for_layer_split(
@@ -2652,6 +2742,13 @@ def refine_plan_for_multigpu(
         if names is None:
             if park_why:
                 rejected.append(PlacementCandidate("encoder_park", park_why))
+            _record_decision(pipe, selection, "offload", summary, rejected)
+            return single if out is plan else out
+        tight = _copy_tight_beside(
+            pipe, selection, int(secondary), sum(int(sizes[n][0]) for n in names)
+        )
+        if tight is not None:
+            rejected.append(PlacementCandidate("encoder_park", tight))
             _record_decision(pipe, selection, "offload", summary, rejected)
             return out
         summary = (
@@ -2768,7 +2865,7 @@ def refine_plan_for_multigpu(
         reasons = tuple(plan.reasons) + (reason,),
         secondary_ordinal = secondary,
         secondary_components = tuple(moved),
-        fallback_plan = plan,
+        fallback_plan = single,
     )
 
 
@@ -2825,6 +2922,29 @@ def plan_encoder_park(
         encoders,
         f"{'+'.join(encoders)} {_gib(te_mib)} ({_gib(need)} of {_gib(encoders_limit_mib)})",
     )
+
+
+# Two RTX 3060: Klein's copy beside the text encoder left 263 MiB free.
+_COPY_BESIDE_ENCODER_SPARE_MIB = 1024
+
+
+def _copy_tight_beside(pipe: Any, selection: Any, card: int, parked_mib: int) -> Optional[str]:
+    denoiser = getattr(pipe, "transformer", None)
+    if type(denoiser).__name__ not in _DIT_BATCH_SPLIT_KWARGS:
+        return None
+    if cfg_parallel_mode() == "off" or _copy_partner(pipe, selection) != card:
+        return None
+    free, total = _free_total_mib(card)
+    if free is None:
+        return None
+    need = replica_need_mib(denoiser)
+    reserve = _replica_reserve_mib(free, total)
+    left = (
+        free - parked_mib - need - reserve - beside_encoder_extra_mib(pipe, denoiser, need, reserve)
+    )
+    if not 0 <= left < _COPY_BESIDE_ENCODER_SPARE_MIB:
+        return None
+    return f"a copy of the denoiser ({need} MiB) would leave cuda:{card} only {left} MiB beside the text encoder"
 
 
 def _park_card_busy(ordinal: int) -> Optional[str]:
@@ -3128,6 +3248,17 @@ def _execution_device(module: Any) -> Any:
     except Exception:  # noqa: BLE001 - unknown: the parameter device stands
         pass
     return device
+
+
+def _card_mib(device: Any) -> Optional[tuple]:
+    if getattr(device, "type", None) != "cuda" or device.index is None:
+        return None
+    try:
+        cuda = _torch().cuda
+        held = (cuda.memory_allocated(device), cuda.memory_reserved(device))
+        return (*(int(n) >> 20 for n in held), _free_total_mib(device.index)[0])
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _empty_cache_synced() -> None:
@@ -3755,7 +3886,7 @@ def _hooks_present(module: Any) -> Optional[str]:
             return f"{name or '<root>'}._hf_hook"
         for attr in ("_forward_hooks", "_forward_pre_hooks"):
             for hook in (getattr(sub, attr, None) or {}).values():
-                if _is_offload_object(hook):
+                if _is_offload_object(hook) or getattr(hook, "_unsloth_stop_hook", False):
                     continue
                 if name and not _trusted_hook(hook):
                     return f"{name}.{attr}"
@@ -3832,7 +3963,33 @@ def build_replica(module: Any, device: Any) -> Any:
     from .diffusion_attention import track_rocm_flash_replica
 
     track_rocm_flash_replica(module, replica, device)
+    _set_up_kernels(replica, device)
     return replica
+
+
+def _set_up_kernels(replica: Any, device: Any) -> None:
+    """Kernels are chosen per card; without them a copy runs slower paths that round differently."""
+    if device.type != "cuda" or device.index is None or _rocm_torch():
+        return
+    from loggers import get_logger
+
+    from .diffusion_int8_gemm import after_layer_split
+
+    logger = get_logger(__name__)
+    try:
+        with _device_context(device):
+            after_layer_split(replica, logger, copy_card = device.index)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("diffusion.multigpu: no kernels for the copy on %s (%s)", device, exc)
+
+
+def _compiled_below_hook(module: Any) -> bool:
+    ref = module.__dict__.get("_unsloth_below_hook_ref")
+    if ref is None or "_unsloth_compile_args" not in module.__dict__:
+        return False
+    from .diffusion_block_graph import _own_forward
+
+    return _own_forward(getattr(ref, "forward", None), module) is None
 
 
 def _copy_module(module: Any, device: Any) -> Any:
@@ -3884,7 +4041,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 memo[id(value)] = _DROP
         for attr in ("_forward_hooks", "_forward_pre_hooks"):
             for hook in (getattr(sub, attr, None) or {}).values():
-                if _is_offload_object(hook):
+                if _is_offload_object(hook) or getattr(hook, "_unsloth_stop_hook", False):
                     memo[id(hook)] = _DROP
         # shared, or the two CFG branches of one step run different GEMMs
         for value in _shared_state_values(sub):
@@ -3953,7 +4110,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 and value.device.type == "cuda"
             ):
                 dst.__dict__[key] = value.to(device)
-        if getattr(src, "_compiled_call_impl", None) is not None:
+        if getattr(src, "_compiled_call_impl", None) is not None or _compiled_below_hook(src):
             recorded = src.__dict__.get("_unsloth_compile_args")
             dst._compiled_call_impl = None
             if recorded is None:
@@ -3974,7 +4131,12 @@ def _copy_module(module: Any, device: Any) -> Any:
 _SHARED_STATE_TYPES = frozenset({"NVFP4StepController", "StepPolicy"})
 # Copies of source-only caches would pin source-card tensors that no render clears.
 _SOURCE_ONLY_ATTRS = frozenset(
-    {"_unsloth_cond_cache", "_unsloth_rocm_flash_replicas", "_unsloth_adaln"}
+    {
+        "_unsloth_adaln",
+        "_unsloth_below_hook_ref",
+        "_unsloth_cond_cache",
+        "_unsloth_rocm_flash_replicas",
+    }
 )
 
 
@@ -3989,11 +4151,17 @@ def _rewrap_compiled(source: Any, replica: Any) -> None:
         guard_compiled_blocks(replica)
     from . import diffusion_block_restride
 
-    if any(
-        diffusion_block_restride.is_wrapped(getattr(m, "_compiled_call_impl", None))
+    compiled = [getattr(m, "_compiled_call_impl", None) for m in source.modules()]
+    # compiled below an offload hook: the wrappers moved into the hook with the compile
+    compiled += [
+        getattr(m.__dict__.get("_unsloth_below_hook_ref"), "forward", None)
         for m in source.modules()
-    ):
+    ]
+    if any(map(diffusion_block_restride.is_wrapped, compiled)):
         diffusion_block_restride.install(replica)
+    if any(getattr(fn, "_unsloth_stg_adapter", False) for fn in compiled):
+        from .video_ltx2 import install_stg_compile_adapter
+        install_stg_compile_adapter(replica)
 
 
 _ADAPTER_ATTRS = (
@@ -4664,10 +4832,15 @@ def _eager_forced_render() -> bool:
     return bool(eager_forced() and not capture_suppressed())
 
 
+class _NoRoomForCopy(RuntimeError):
+    pass
+
+
 class CfgParallelRouter:
     """A predicted odd branch is used only if the real call passes identical tensors and equal plain values."""
 
     _unsloth_cfg_router_layer = True
+    modality = "diffusion"
 
     def __init__(
         self,
@@ -4697,6 +4870,8 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
+        self.lent = False
+        self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
         self.branch = 0
         self.cfg_seen = False
@@ -4796,6 +4971,8 @@ class CfgParallelRouter:
                 self.logger.warning(
                     "diffusion.multigpu: CFG-parallel disabled (%s); one card from here", reason
                 )
+            if self.replica is not None:
+                media_load_ids.forget_key(self.modality)
         self.drop_replica()
         if self.stats["replica_failures"] and self.secondary.type == "cuda":
             # a replica that ran out of memory leaves its blocks cached on the borrowed card
@@ -4825,6 +5002,7 @@ class CfgParallelRouter:
         self.b0_leaves = {}
 
     def end_render(self) -> None:
+        self.short_this_render = None
         self._drop_pending()
         self.prefetched.clear()
         self.kv_mirrors.clear()
@@ -5662,6 +5840,8 @@ class CfgParallelRouter:
         module = self.module_ref()
         if module is None:
             return "denoiser gone"
+        if self.short_this_render is not None:
+            return self.short_this_render
         from .diffusion_cuda_graph import OutsideWorkRefused, outside_capture
 
         t0 = time.perf_counter()
@@ -5683,17 +5863,18 @@ class CfgParallelRouter:
             )
             free, total = self._secondary_free_total_mib()
             if automatic:
-                if not _idle_card(
-                    DeviceProbe(
-                        ordinal = self.secondary.index,
-                        name = "",
-                        total_mib = total,
-                        free_mib = free,
-                        util_pct = util,
-                    ),
-                    own_mib,
-                ):
-                    raise RuntimeError(
+                probe = DeviceProbe(
+                    ordinal = self.secondary.index,
+                    name = "",
+                    total_mib = total,
+                    free_mib = free,
+                    util_pct = util,
+                )
+                if self.lent and _idle_card(dataclasses.replace(probe, util_pct = None), own_mib):
+                    settled = _settled_util_pct(self.secondary.index, util, max(1, own_mib))
+                    util, probe = settled, dataclasses.replace(probe, util_pct = settled)
+                if not _idle_card(probe, own_mib):
+                    raise _NoRoomForCopy(
                         f"{self.secondary} is no longer idle ({free} of {total} MiB free, {util}% busy)"
                     )
             reserve = _replica_reserve_mib(free, total)
@@ -5703,26 +5884,36 @@ class CfgParallelRouter:
                 encode = beside_encoder_extra_mib(ref() if ref else None, module, need_mib, reserve)
             if free is not None and need_mib + encode + reserve > free:
                 beside = f" and {encode} MiB more for the next encode beside it" if encode else ""
-                raise RuntimeError(
+                raise _NoRoomForCopy(
                     f"replica needs {need_mib} MiB{beside}, {free} MiB free on {self.secondary}"
                 )
             self.fingerprint = weights_fingerprint(module)
             # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
+                _empty_cache_synced()
+                before = _card_mib(self.secondary)
                 self.probe = weights_probe(module, self.probe_index)
                 self.replica = self.replica_factory()
+                self.stats["replica_card_mib"] = {
+                    "before": before,
+                    "after": _card_mib(self.secondary),
+                }
             self.probed_this_render = True
             self.admitted_tokens = int(tokens or _replica_tokens(module))
             self.pairs = list(zip(module.modules(), self.replica.modules()))
             self.shared_states = _shared_states(self.pairs)
             self.worker = _ReplicaWorker(self.secondary)
             weakref.finalize(self, self.worker.close)
+            self.lent = False
             self.stats["replica_build_s"] = round(time.perf_counter() - t0, 3)
             if self.logger is not None:
                 self.logger.info(
-                    "diffusion.multigpu: CFG-parallel replica on %s built in %.2fs",
+                    "diffusion.multigpu: CFG-parallel replica on %s built in %.2fs (allocated / reserved / free MiB "
+                    "there: %s before, %s after)",
                     self.secondary,
                     time.perf_counter() - t0,
+                    self.stats["replica_card_mib"]["before"],
+                    self.stats["replica_card_mib"]["after"],
                 )
         except Exception as exc:  # noqa: BLE001
             self.replica = None
@@ -5740,6 +5931,14 @@ class CfgParallelRouter:
                         exc,
                     )
                 return f"replica not built at load: {exc}"
+            if self.lent and isinstance(exc, _NoRoomForCopy):
+                self.short_this_render = f"replica unavailable: {exc}"
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.multigpu: one card for this request (%s); the next one asks again",
+                        exc,
+                    )
+                return self.short_this_render
             self.disable(f"replica unavailable: {exc}")
             return f"replica unavailable: {exc}"
         return None
@@ -6348,9 +6547,11 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
     if router is None:
         yield
         return
+    from .diffusion_zimage_cfg_split import _sliced_decode
+
     router.rows_paired = True
     try:
-        with _flux2_encodes_alone(pipe):
+        with _flux2_encodes_alone(pipe), _sliced_decode(getattr(pipe, "vae", None)):
             yield
     finally:
         router.rows_paired = False
@@ -6468,6 +6669,7 @@ def install_cfg_parallel(
     *,
     offload_policy: str,
     logger: Any = None,
+    modality: str = "diffusion",
 ) -> Optional[str]:
     """Arm CFG-parallel; the replica is built lazily. Returns the decline reason or None."""
     selection = current_selection()
@@ -6611,6 +6813,7 @@ def install_cfg_parallel(
                     denoiser, primary = primary, secondary = f"cuda:{best}", logger = logger
                 )
                 router.inner = graph
+                router.modality = modality
                 router.automatic_idle_only = automatic
                 router.load_cards = 1 + len(selection.secondaries)
                 # this load's own encoders must not count as another process's use at the build's idle check
@@ -6698,6 +6901,57 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
             router.stats.get("replica_build_s"),
         )
     return why
+
+
+def prepare_copy_while_idle(pipe: Any) -> Optional[int]:
+    if not replica_at_load_enabled():
+        return None
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return None
+    if router is None or router.disabled_reason is not None:
+        return None
+    request = default_request(pipe)
+    guided = request is not None and bool(request.guided)
+    if not guided and router.rows_pair_refusal() is not None:
+        return None
+    if router.replica is None and router._build_replica(None, at_load = True) is not None:
+        return None
+    return 1 if guided else 2
+
+
+def release_idle_copy(
+    pipe: Any,
+    reason: str,
+    wanted: Callable[[int], bool],
+    logger: Any = None,
+) -> bool:
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return False
+    if router is None or router.replica is None or not wanted(router.secondary.index):
+        return False
+    before = _card_mib(router.secondary)
+    router.drop_replica()
+    router.lent = True
+    gc.collect()  # swapped kernels refer back to their modules
+    if router.secondary.type == "cuda":
+        with contextlib.suppress(Exception):
+            from .diffusion_cuda_graph import outside_capture
+            with outside_capture(), _device_context(router.secondary):
+                _empty_cache_synced()
+    if logger is not None:
+        logger.info(
+            "diffusion.multigpu: the copy on %s made way for %s (allocated / reserved / free MiB there: %s before, "
+            "%s after)",
+            router.secondary,
+            reason,
+            before,
+            _card_mib(router.secondary),
+        )
+    return True
 
 
 def release_sequence_split_replica(

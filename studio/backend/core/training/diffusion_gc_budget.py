@@ -26,11 +26,12 @@ def gc_budget_mode() -> str:
 def _mem_get_info() -> tuple[int, int]:
     """(free, total); Studio's reading caps Windows ROCm's free over-report."""
     try:
+        from core.inference.diffusion_memory import credit_page_cache
         from utils.hardware import trusted_mem_get_info
     except ImportError:
         import torch
         return torch.cuda.mem_get_info()
-    return trusted_mem_get_info()
+    return credit_page_cache(*trusted_mem_get_info())
 
 
 def rocm_windows_discrete(device = "cuda") -> bool:

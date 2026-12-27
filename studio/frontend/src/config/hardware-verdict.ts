@@ -26,7 +26,7 @@ export function isDetectionDeferred(data: HealthVerdict): boolean {
 }
 
 
-/** /api/health cpu_training on "no_gpu": Train runs on the CPU backend while chat stays GGUF-only. */
+/** Train runs on CPU while chat stays GGUF-only. */
 export function trainsOnCpu(chatOnlyReason: string | null, cpuTraining: boolean): boolean {
   return chatOnlyReason === "no_gpu" && cpuTraining;
 }
@@ -95,7 +95,7 @@ export function noteHardwarePageOpened(now: number = Date.now()): void {
   try {
     localStorage.setItem(HARDWARE_PAGE_KEY, String(now));
   } catch {
-    // Storage blocked: the next first click waits for the check.
+    // Storage blocked: next first click awaits check.
   }
 }
 
