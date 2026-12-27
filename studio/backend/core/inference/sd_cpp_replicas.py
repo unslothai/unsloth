@@ -480,6 +480,7 @@ class ReplicaPool:
                 )
                 retried = True
                 front = True
+                primary_only = primary_only or self._retry_on_primary(exc)
             finally:
                 self._release(lane)
 
@@ -581,6 +582,9 @@ class ReplicaPool:
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
+
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        return False
 
     def _acquire(
         self,
