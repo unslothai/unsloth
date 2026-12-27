@@ -311,8 +311,15 @@ def iter_flag_values(
     for i, raw in enumerate(tokens):
         flag = _flag_name(raw)
         if flag in flags:
-            _, eq, inline = raw.partition("=")
-            yield flag, inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+            token = raw.strip()
+            _, eq, inline = token.partition("=")
+            if eq:
+                yield flag, inline
+            elif flag == "-np" and token.startswith("-np") and len(token) > 3:
+                # Attached short form: _flag_name peels -np8 to -np, value is the suffix.
+                yield flag, token[3:]
+            else:
+                yield flag, tokens[i + 1] if i + 1 < len(tokens) else ""
 
 
 _CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
