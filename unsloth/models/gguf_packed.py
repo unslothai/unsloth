@@ -844,7 +844,7 @@ class UnslothGGUFLinear(nn.Linear):
             and x.is_cuda
             and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
         ):
-            return None
+            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
