@@ -19354,6 +19354,7 @@ class DiffusionBackend:
         load_token: Any = None,
     ) -> None:
         """Must run after the DiT is placed."""
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_small_host import (
             decide_encoder_resident,
             materialize_streamed_encoder_,
@@ -19373,7 +19374,7 @@ class DiffusionBackend:
                 continue
             if need <= 0:
                 continue
-            total, available = host_ram_mib()
+            total, available = host_ram_mib(_mapped_denoiser_mib(pipe))
             ok, why = decide_encoder_resident(
                 need,
                 host_total_mib = total,
@@ -19817,13 +19818,11 @@ class DiffusionBackend:
                 single_file_fp8_stored_mib = single_file_stored_at(offloaded, True)
                 plan = _plan(model_dense_mib)
         if single_file_fp8_stored_mib is not None and model_dense_mib is not None:
-            from .diffusion_memory import _available_system_memory_mib
-
             fp8_rule = dict(
                 lora = lora,
                 offload = not plan_keeps_transformer_resident(plan) or mps_plan_tight(plan),
                 widened_mib = transformer_resident,
-                host_available_mib = _available_system_memory_mib(),
+                host_available_mib = host_ram_mib()[1],
             )
             store = fp8_storage_wanted(target, **fp8_rule)
             picks = self.__dict__.setdefault("_fp8_storage_picks", {})
