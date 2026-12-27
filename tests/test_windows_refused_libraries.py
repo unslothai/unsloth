@@ -239,7 +239,6 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times, one_start):
         with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll") as caught:
             importlib.import_module("torch")
         assert caught.value.winerror == 4551 and "torch" not in sys.modules
-        # Unsloth imports torch in several places: each one names the refused file.
         with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll"):
             importlib.import_module("torch")
     sys.modules.pop("torch", None)
