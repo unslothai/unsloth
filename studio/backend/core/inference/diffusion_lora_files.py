@@ -82,7 +82,7 @@ def read_lora_metadata(path: str, prefix: str = "transformer.") -> Optional[dict
     try:
         with safe_open(str(path), framework = "pt") as handle:
             metadata = handle.metadata()
-    except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
+    except Exception:  # unreadable header: no metadata, as diffusers treats it
         return None
     return component_lora_config(metadata, prefix)
 
@@ -114,7 +114,7 @@ def _lora_config_fields() -> Optional[frozenset]:
     try:
         from peft import LoraConfig
         return frozenset(field.name for field in dataclasses.fields(LoraConfig))
-    except Exception:  # noqa: BLE001 - no PEFT (or not a dataclass): leave the header to diffusers
+    except Exception:  # no PEFT (or not a dataclass): leave the header to diffusers
         return None
 
 
@@ -132,7 +132,7 @@ def _read_header(path: str) -> Optional[dict]:
             if length > _MAX_HEADER_BYTES or 8 + length > size:
                 return None
             header = json.loads(handle.read(length))
-    except Exception:  # noqa: BLE001 - unreadable header: the plain load reports it itself
+    except Exception:  # unreadable header: the plain load reports it itself
         return None
     return header if isinstance(header, dict) else None
 
@@ -149,7 +149,7 @@ def compatible_lora_header(path: str) -> Optional[dict]:
         return None
     try:
         metadata = json.loads(header["__metadata__"][_METADATA_KEY])
-    except Exception:  # noqa: BLE001 - no metadata: nothing for LoraConfig to reject
+    except Exception:  # no metadata: nothing for LoraConfig to reject
         return None
     if not isinstance(metadata, dict):
         return None
@@ -225,7 +225,7 @@ def _source_keys(source: Any) -> list:
         return list(source)
     try:
         return _lora_keys(str(source))
-    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it
+    except Exception:  # not a safetensors file: diffusers' loader reports it
         return []
 
 
@@ -640,7 +640,7 @@ def _qwen21_kohya_rename(pipe: Any, raw: dict) -> Optional[dict]:
         stems = {k[len("transformer.") :].rsplit(".lora_", 1)[0] for k in mapped}
         if stems <= names:
             return None
-    except Exception:  # noqa: BLE001 - its converter refuses the names: resolve them here
+    except Exception:  # its converter refuses the names: resolve them here
         pass
     flat: dict = {}
     for module in names:
@@ -998,7 +998,7 @@ def _resolve_kohya_stem(
             continue
         try:
             _lokr_targets(pipe, path, family)
-        except Exception:  # noqa: BLE001 -- this split names no layer
+        except Exception:  # this split names no layer
             continue
         found.append(path)
     if len(found) != 1:
@@ -1161,7 +1161,7 @@ def _load_zimage(pipe: Any, path: str, name: str) -> bool:
         return False
     try:
         keys = _lora_keys(path)
-    except Exception:  # noqa: BLE001 - not safetensors: diffusers reports the error
+    except Exception:  # not safetensors: diffusers reports the error
         return False
     blocks = _zimage_native_blocks(keys)
     if blocks is None:
@@ -1215,7 +1215,7 @@ def check_alphas(path: str, name: str) -> None:
 
     try:
         handle = safe_open(str(path), framework = "pt")
-    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+    except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return
     with handle:
         for key in handle.keys():
@@ -1245,7 +1245,7 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
                 for k in keys
                 if k.endswith(".alpha") and not handle.get_tensor(k).float().abs().max().item() > 0
             }
-    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+    except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return None
     present = set(keys) - zero
     fill = {}
@@ -1293,7 +1293,7 @@ def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
     try:
         with safe_open(str(path), framework = "pt") as handle:
             keys = list(getattr(handle, "offset_keys", handle.keys)())
-    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+    except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return None
     if not _diffusers_misreads(keys):
         return None
@@ -1466,7 +1466,7 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
 def _load_flux3(pipe: Any, path: str, name: str) -> None:
     try:
         raw = read_lora_file(path)
-    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+    except Exception:  # not a safetensors file: diffusers' loader reports it as before
         raw = None
     if raw is not None and _diffusers_misreads(list(raw)):
         raw = _down_up_names(raw)
