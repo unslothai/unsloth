@@ -100,10 +100,20 @@ def _launch_dot(x, dy, scale):
     return out, dot
 
 
+def kernels_fit(index):
+    """NVIDIA cards, and of the Radeon cards the measured one: R9700 / RX 9070 (gfx1201)."""
+    if triton is None:
+        return False
+    if is_rocm_torch(torch):
+        name = getattr(torch.cuda.get_device_properties(index), "gcnArchName", None)
+        return str(name).split(":")[0] == "gfx1201"
+    return torch.cuda.get_device_capability(index)[0] >= 8
+
+
 @functools.lru_cache(maxsize = None)
 def _kernel_ok(index, dtype):
     """The kernels compile on this card and give the torch reference's values."""
-    if triton is None or torch.cuda.get_device_capability(index)[0] < 8 or is_rocm_torch(torch):
+    if not kernels_fit(index):
         return False
     try:
         x = torch.linspace(-60, 60, 8193, device = f"cuda:{index}").to(dtype)

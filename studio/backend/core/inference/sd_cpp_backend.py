@@ -6351,13 +6351,16 @@ class SdCppDiffusionBackend:
         from PIL import Image
 
         from core.inference import diffusion_lora, sd_cpp_torch_vae
+        from core.inference.sd_cpp_multigpu import file_mib
 
         assert state.server is not None
         total = max(1, int(batch_size))
         # The server returns the final latent and torch decodes it (CPU-only FLUX.2 renders).
         out_w, out_h = hires_plan.target if hires_plan is not None else (int(width), int(height))
         torch_vae = {"on": sd_cpp_torch_vae.applies(state, layers = layers)}
-        if torch_vae["on"] and not sd_cpp_torch_vae.fits_host_ram(out_w, out_h):
+        if torch_vae["on"] and not sd_cpp_torch_vae.fits_host_ram(
+            out_w, out_h, file_mib(state.files.diffusion_model)
+        ):
             # Short of RAM, a retained decoder would take page cache from the model files.
             sd_cpp_torch_vae.release()
             torch_vae["on"] = False

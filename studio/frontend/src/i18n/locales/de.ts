@@ -4124,6 +4124,8 @@ export const de = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Wartet auf Speicher: Die anderen laufenden Chats füllen den gemeinsamen Kontext. Dieser Chat läuft von selbst weiter.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antworten" },

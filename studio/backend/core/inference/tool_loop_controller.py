@@ -45,6 +45,7 @@ from core.inference.tool_facts import (
 MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
+from utils.valid_unicode import valid_unicode
 from core.inference.tool_call_parser import (
     RAG_SEARCH_TOOLS,
     RAG_STALE_SEARCH_LIMIT,
@@ -1794,6 +1795,11 @@ class ToolLoopController:
         return tuple(self._history)
 
     @property
+    def finished_tools(self) -> frozenset[str]:
+        """Offered no more in this run."""
+        return frozenset(self._completed_one_shot_tools)
+
+    @property
     def force_final_answer(self) -> bool:
         return self._force_final_answer
 
@@ -2001,7 +2007,7 @@ class ToolLoopController:
         )
 
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
-        result_text = result if isinstance(result, str) else str(result)
+        result_text = valid_unicode(result if isinstance(result, str) else str(result))
         failed = is_tool_error(result_text)
         if decision.tool_name in MEDIA_CHAT_TOOLS and result_text == CANNOT_EDIT:
             self._withdrawn_tools |= PICTURE_CHAT_TOOLS | {ANSWER_QUESTION}

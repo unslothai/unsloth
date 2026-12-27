@@ -4012,6 +4012,8 @@ export const zhCN = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "正在等待内存：其他正在运行的对话占满了共享上下文。此对话会自动继续。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回复" },

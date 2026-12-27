@@ -74,8 +74,8 @@ def _kernel_decode():
     )
 
 
-# Radeon 8060S and AI PRO R9700 / RX 9070, both measured.
-_KERNEL_DECODE_ARCHS = ("gfx1151", "gfx1201")
+# Radeon 8060S, RX 9060 XT and AI PRO R9700 / RX 9070, all measured.
+_KERNEL_DECODE_ARCHS = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache

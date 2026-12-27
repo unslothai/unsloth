@@ -4134,6 +4134,8 @@ export const zhTW = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "正在等待記憶體：其他執行中的對話佔滿了共用上下文。此對話會自動繼續。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "回覆" },

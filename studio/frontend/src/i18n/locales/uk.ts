@@ -4333,6 +4333,8 @@ export const uk = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Очікування пам’яті: інші активні чати заповнили спільний контекст. Цей чат продовжиться сам.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Відповіді" },

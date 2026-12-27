@@ -4085,6 +4085,8 @@ export const hi = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "मेमोरी की प्रतीक्षा: चल रही दूसरी चैट ने साझा कॉन्टेक्स्ट भर दिया है। यह चैट अपने आप आगे बढ़ेगी।",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "उत्तर" },

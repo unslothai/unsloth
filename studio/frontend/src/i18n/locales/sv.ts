@@ -4224,6 +4224,8 @@ export const sv = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Väntar på minne: de andra pågående chattarna fyller den delade kontexten. Den här chatten fortsätter av sig själv.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Svar" },

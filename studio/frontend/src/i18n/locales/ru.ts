@@ -4093,6 +4093,8 @@ export const ru = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Ожидание памяти: другие активные чаты заполнили общий контекст. Этот чат продолжится сам.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Ответы" },

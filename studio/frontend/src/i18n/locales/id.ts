@@ -4308,6 +4308,8 @@ export const id = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Menunggu memori: obrolan lain yang berjalan memenuhi konteks bersama. Obrolan ini akan berlanjut sendiri.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Balasan" },
