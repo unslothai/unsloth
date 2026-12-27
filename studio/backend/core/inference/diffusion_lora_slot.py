@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another LoRA on a loaded quantized image model that runs its LoRAs beside the weights: its factors are written into the
-tensors of one that leaves. Shapes, names and addresses stay, so compiled code and recorded graphs stay valid."""
+"""Another LoRA takes the tensors of one that leaves; shapes, names and addresses stay, so compiled code and recorded graphs stay valid."""
 
 from __future__ import annotations
 
@@ -13,9 +12,7 @@ import os
 from typing import Any, Optional
 
 SLOT_ENV = "UNSLOTH_DIFFUSION_LORA_SLOT"
-# {adapter name in the model: name of the LoRA it holds}
 _SHOWN_ATTR = "_unsloth_lora_slot_names"
-# norms and biases that a LoRA changed besides its layers: they do not leave with its factors
 _CHANGES_ATTR = "_unsloth_lora_changes"
 _DIFFUSERS_CHANGES = ("_transformer_norm_layers", "_overwritten_params")
 SCALES_ATTR = "_unsloth_pinned_lora_scales"
@@ -31,7 +28,6 @@ def enabled() -> bool:
 
 
 def count(pipe: Any) -> int:
-    """How many loaded LoRAs others can take the place of; 0: another LoRA needs a reload."""
     from .diffusion_lora_files import kron_names
     from .diffusion_lora_quant_merge import merged
 
@@ -54,7 +50,6 @@ def shown(pipe: Any, name: str) -> str:
 
 
 def _layers(root: Any) -> dict:
-    """``{name as at the load: LoRA layer}``"""
     return {
         n.replace("_orig_mod.", "").removesuffix(".inner"): m
         for n, m in root.named_modules()
@@ -73,7 +68,7 @@ def _plain(layer: Any, name: str) -> bool:
 
 
 def _empty_copy(root: Any) -> Any:
-    """The denoiser as its class builds it. Its weights are one zero seen in every place: PEFT loads no factor onto meta ones."""
+    """The denoiser as its class builds it, each weight a zero expanded to its shape: PEFT loads no factor onto meta weights."""
     import torch
 
     root = getattr(root, "_orig_mod", root)
@@ -88,8 +83,6 @@ def _empty_copy(root: Any) -> Any:
 
 
 def _read(pipe: Any, path: str, family: Optional[str]) -> dict:
-    """``{denoiser attribute: {layer: (A, B, (alpha, divisor))}}``, made by the loader that a load uses, on empty copies of
-    the denoisers: the running model is not touched."""
     import torch
 
     from . import diffusion_lora_files as lora_files
@@ -127,7 +120,6 @@ def _read(pipe: Any, path: str, family: Optional[str]) -> dict:
 
 
 def _padded(value: Any, like: Any, dim: int) -> Any:
-    """``value`` in the shape and dtype of ``like``, with zeros past its rank."""
     import torch
 
     out = torch.zeros(like.shape, dtype = like.dtype)
@@ -136,7 +128,6 @@ def _padded(value: Any, like: Any, dim: int) -> Any:
 
 
 def _fitted(live: dict, new: dict, slot: str) -> list:
-    """``[(layer, A, B, (alpha, divisor), rank)]`` for every layer of ``slot``; one that the new LoRA leaves alone gets zeros."""
     mine = {name: layer for name, layer in live.items() if slot in layer.lora_A}
     if set(new) - set(mine):
         raise NoFit("it changes layers that the loaded one does not")
@@ -171,8 +162,6 @@ def _changed(pipe: Any) -> bool:
 def plan(
     pipe: Any, files: dict, slots: list, weights: dict, family: Optional[str], check: Any
 ) -> list:
-    """Reads ``files`` (path -> strength) and finds each a slot. ``[(slot, {denoiser attribute: fitted layers})]``, or ``NoFit``.
-    ``weights``: adapter -> strength of the ones that stay."""
     from . import diffusion_int8_lora_columns as columns
     from .diffusion_transformer_quant import denoiser_modules
 
@@ -207,7 +196,6 @@ def plan(
 
 
 def write(pipe: Any, planned: list, weights: dict) -> dict:
-    """Writes every copy of the factors, on the card and in RAM. Returns ``{(id(layer), slot): (alpha, divisor)}``."""
     import torch
 
     from . import diffusion_int8_lora_columns as columns
@@ -216,7 +204,7 @@ def write(pipe: Any, planned: list, weights: dict) -> dict:
 
     bases: dict = {}
     sync = torch.cuda.synchronize if torch.cuda.is_available() else contextlib.nullcontext
-    # inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it
+    # inference mode: host copies rebuilt during a render are inference tensors, read-only outside it
     with torch.inference_mode():
         sync()
         for attr, root in denoiser_modules(pipe):

@@ -24,7 +24,7 @@ MAX_COPIES = 4
 CAPS = ((8, 9),)
 _CODES_RMS = 40.0
 CALLS = [0]
-# a column's ``index``: its strength in the low bits, the copies its rank is split into above them
+# a column's ``index``: the position of its strength in the low bits, its rank's copies above them
 _COUNT = 16
 _OFF_CARDS: set = set()
 # widened K -> the layer's own K, whose raced tile the GEMM keeps
@@ -453,7 +453,7 @@ def make_group(
         merged_scales = merged and merged[1],
         args = (aq, beta, part, index),
         scales = scales,
-        copies = copies,  # traced: 0 turns the columns off, else as at the load
+        copies = copies,
         split = copies,
         k = k,
         width = width,
@@ -471,7 +471,6 @@ def _factors(
     a: Any = None,
     b: Any = None,
 ) -> tuple:
-    """(A in the codes' basis, B, the weight's scales) of the ``rank`` rows a LoRA file has; the rest is filled up."""
     from . import diffusion_int8_gemm as gemm
 
     rec = gemm._swapped_rec(gemm.lora_base(layer))
@@ -487,8 +486,6 @@ def _split_of(
     new: dict,
     weights: Optional[dict] = None,
 ) -> Optional[int]:
-    """The copies a load with these LoRAs would choose (``new``: (id(layer), adapter) -> (A, B, scale at strength 1, rank);
-    ``weights``: adapter -> strength, the present ones without it), or None: too wide."""
     ranks, copies = 0, 1
     for _li, layer, name, _at, room, rank in group.fits:
         a = b = None
@@ -509,7 +506,6 @@ def _split_of(
 
 
 def can_take(transformer: Any, new: dict, weights: dict) -> bool:
-    """Whether the columns of ``transformer`` hold other factors, split as a load with them would (see ``_split_of``)."""
     return all(
         _split_of(g, new, weights) is not None
         for g in _groups(transformer)
@@ -522,7 +518,6 @@ def _groups(transformer: Any) -> list:
 
 
 def _write(group: Any, split: int) -> None:
-    """Every column of ``group`` from its factors, at the places and in the ``split`` copies that a load gives them."""
     aq, beta, part, index = group.args
     for t in (aq, beta, part, *(w[:, group.k :] for w in group.wide)):
         t.zero_()
@@ -547,8 +542,7 @@ def refit(
     swapped: Optional[dict] = None,
     weights: Optional[dict] = None,
 ) -> int:
-    """Call after an in-place strength write; keeps shapes and tensors. ``swapped``: (id(layer), adapter) with new factors -> their
-    rank; ``weights``: adapter -> the strength that is written next, which a load would split for."""
+    """Call after an in-place strength write; keeps shapes and tensors."""
     import torch
 
     if transformer is None or not hasattr(transformer, "modules"):

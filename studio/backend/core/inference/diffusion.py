@@ -1505,7 +1505,6 @@ def _load_lora_specs(pipe: Any) -> list:
 
 # Adapters baked into already quantized weights; _unsloth_loras_baked also stays set after a declined quantize.
 _QUANT_FILE_LORA_BAKE_ATTR = "_unsloth_quant_file_loras_baked"
-# (module, adapter, (alpha, divisor)) per baked LoRA scale held as a device tensor; see _lora_strength.
 _PINNED_LORA_SCALES_ATTR = lora_slot.SCALES_ATTR
 # (module, adapter) for baked LoRA layers outside the denoisers; their scales stay floats.
 _PINNED_LORA_SIDE_ATTR = lora_slot.SIDE_ATTR
@@ -1595,7 +1594,7 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
                 if device.type != want:
                     return 0
                 r = module.r[adapter]
-                alpha = module.lora_alpha[adapter]  # a tensor when the file has .alpha keys
+                alpha = module.lora_alpha[adapter]
                 if isinstance(alpha, torch.Tensor):
                     alpha = alpha.detach().cpu()
                 rslora = bool(getattr(module, "use_rslora", {}).get(adapter, False))
@@ -20468,7 +20467,6 @@ class DiffusionBackend:
         wanted: dict,
         cancel: threading.Event,
     ) -> bool:
-        """LoRAs that run beside quantized weights: each new one takes the tensors of one that leaves. False: reload."""
         if (
             not any(wanted.values())
             or not lora_slot.count(pipe)

@@ -67,7 +67,6 @@ def _attn(
     size = 0.002,
     own = None,
 ):
-    """``own``: name -> (rank, targets) of a LoRA that differs from the others."""
     from peft import LoraConfig, inject_adapter_in_model
 
     torch.manual_seed(0)
@@ -287,7 +286,6 @@ def _trade(
     targets = QKV,
     name = "style",
 ):
-    """What ``diffusion_lora_slot`` hands over: the factors of ``other``, filled up to the rank that ``m`` has."""
     new = {}
     for t in QKV:
         layer, its = getattr(m, t), getattr(other, t)
@@ -333,7 +331,6 @@ def _put(
 def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
     names, had, size, targets, rank, split
 ):
-    """Bit for bit, also where the leaving LoRA had more columns, more layers or a higher rank."""
     m, x = _attn(names = names, size = size, rank = had), _x()
     linears = tuple(getattr(m, t) for t in QKV)
     with torch.no_grad():
@@ -345,7 +342,7 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
         torch.manual_seed(7)
         for t in targets:
             torch.nn.init.normal_(getattr(fresh, t).lora_B["style"].weight, std = 0.002)
-        for t in QKV:  # the one that stays
+        for t in QKV:
             for name in names[1:]:
                 for side in ("lora_A", "lora_B"):
                     its = getattr(getattr(m, t), side)[name].weight
@@ -361,7 +358,7 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
         assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
         assert not torch.equal(torch.cat(got), torch.cat(first))
         assert (group.copies, group.split) == split
-        if len(names) == 1:  # a copy on another card gets the same columns
+        if len(names) == 1:
             copy = _attn(names = names, rank = had)
             _put_factors(
                 copy,
@@ -380,7 +377,6 @@ def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
                     group.args,
                 )
             )
-        # the strength as before: nothing to make again
         assert cols.refit(m) == 0
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
 

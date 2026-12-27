@@ -299,7 +299,6 @@ def request_extra_mib(
 
 
 def resign_priced_loras(pipe: Any) -> None:
-    """Other LoRAs in the same tensors need the same room."""
     pricing = getattr(pipe, PRICED_ATTR, None)
     if isinstance(pricing, LoraPricing):
         setattr(pipe, PRICED_ATTR, replace(pricing, signature = lora_signature(pipe)))

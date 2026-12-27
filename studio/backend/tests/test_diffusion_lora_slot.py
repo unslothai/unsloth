@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another LoRA on a loaded INT8 image model whose LoRAs run beside the weights: written into the tensors of the old one."""
-
 from __future__ import annotations
 
 import sys
@@ -37,7 +35,6 @@ LAYERS = [
     SINGLE + "attn.to_q",
     SINGLE + "proj_out",
 ]
-# name: (layers, rank, extra keys)
 FILES = {
     "one": (LAYERS, 4, ()),
     "two": (LAYERS, 4, ()),
@@ -102,7 +99,6 @@ def files(tmp_path, monkeypatch):
 
 
 def _load(loras, stream = False):
-    """What ``load_pipeline`` does with the LoRAs of an INT8 build that keeps them beside the weights."""
     pipe = _flux()
     baked = diff.DiffusionBackend._resolve_lora_set(loras, family = "flux.1", hf_token = None)
     for name, path, _w in baked:
@@ -206,7 +202,6 @@ def test_one_of_two_is_traded():
 
 @pytest.mark.parametrize("beside", [[], [("two", 0.5)]])
 def test_a_smaller_lora_equals_its_file_filled_up_with_zeros(files, monkeypatch, beside):
-    """The slot adds zeros and nothing else: every factor and strength is that of a load of such a file."""
     from safetensors.torch import load_file
 
     full, small = (load_file(str(files / f"{n}.safetensors")) for n in ("one", "small"))
@@ -228,7 +223,7 @@ def test_a_smaller_lora_equals_its_file_filled_up_with_zeros(files, monkeypatch,
             for side in ("lora_A", "lora_B"):
                 a, b = getattr(got[name], side)[mine].weight, getattr(layer, side)[its].weight
                 assert torch.equal(a, b), name
-            if b.any():  # the strength of a layer of zeros has no effect
+            if b.any():
                 assert float(got[name].scaling[mine]) == float(layer.scaling[its]), name
     assert torch.equal(_picture(state), _picture(fresh))
 
@@ -286,7 +281,7 @@ def test_an_error_in_the_middle_leaves_no_half_lora(monkeypatch):
     plain = types.SimpleNamespace(pipe = _flux())
     assert torch.equal(_picture(state), _picture(plain))
     assert [w for (_n, _p, w) in state.pipe._unsloth_loras] == [0.0]
-    for loras in ([("one", 1.0)], [("two", 1.0)]):  # both are read again
+    for loras in ([("one", 1.0)], [("two", 1.0)]):
         _apply(state, loras)
         assert torch.equal(_picture(state), _picture(_load(loras)))
 
@@ -298,7 +293,7 @@ def test_an_error_with_a_lora_that_stays_reads_that_one_again_too(monkeypatch):
     with pytest.raises(dl.LoraReloadRequiredError):
         _apply(state, [("three", 1.0), ("two", 0.5)])
     assert [(p, w) for (_n, p, w) in state.pipe._unsloth_loras] == [("", 0.0)] * 2
-    with pytest.raises(dl.LoraReloadRequiredError):  # and not only a new strength
+    with pytest.raises(dl.LoraReloadRequiredError):
         _apply(state, [("two", 1.0)])
     monkeypatch.undo()
 
@@ -322,7 +317,6 @@ def test_a_strength_rounds_as_a_load_rounds_it(files, dtype):
 
 @pytest.mark.parametrize("who", ["the new one", "the loaded one"])
 def test_norms_that_diffusers_loads_ask_for_the_reload(files, who):
-    """diffusers writes the norm_q and norm_k weights of a FLUX LoRA into the model."""
     from safetensors.torch import load_file
 
     path = str(files / "two.safetensors")
@@ -400,9 +394,8 @@ def _family(name):
 
 @pytest.mark.parametrize("family", ["qwen-image-2.1", "krea-2", "flux.2-klein"])
 def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
-    """Each family turns the names of its files into layers in its own way."""
     kohya = family == "qwen-image-2.1"
-    klein = family == "flux.2-klein"  # its files have no alpha
+    klein = family == "flux.2-klein"
     down, up = ("lora_A", "lora_B") if klein else ("lora_down", "lora_up")
 
     def file(name, rank):
@@ -447,7 +440,6 @@ def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
 
 @pytest.mark.parametrize("who", ["the new one", "the loaded one"])
 def test_a_lora_that_also_changes_norms_or_biases_asks_for_the_reload(tmp_path, who):
-    """Those changes are written into the model at its load, so a trade would miss or keep them."""
     paths = {}
     for name in ("plain", "norms"):
         torch.manual_seed(5)
