@@ -353,12 +353,12 @@ _nf4_forward._unsloth_nf4_override = True
 
 # Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
 _ROCM_LORA_ADD = ("gfx1201",)
-_ROCM_ADDS = {}  # device index -> whether that card adds the LoRA term first
+_ROCM_ADDS = {}
 
 
 @torch.compiler.assume_constant_result
 def _rocm_adds(index):
-    """Read per card: graphics built into the processor keep bitsandbytes and do not stop the card beside them."""
+    """Per card: built-in graphics keep bitsandbytes and do not stop the card beside them."""
     adds = _ROCM_ADDS.get(index)
     if adds is None:
         try:

@@ -129,7 +129,6 @@ def test_detaching_the_int8_base_removes_it(tensors):
         ("gfx1201", "0", False, False),
         ("gfx1200", "auto", False, False),  # not timed
         ("", "auto", False, False),
-        # A Ryzen processor brings its own Radeon graphics (gfx1036).
         (("gfx1201", "gfx1036"), "auto", False, True),
         (("gfx1036", "gfx1201"), "auto", False, True),
         (("gfx1036", "gfx1200"), "auto", False, False),
@@ -179,7 +178,7 @@ def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward,
         (("gfx1201", "gfx1036"), 1, False),
         (("gfx1036", "gfx1201"), 0, False),
         (("gfx1036", "gfx1201"), 1, True),
-        ((None, "gfx1201"), 0, False),  # a card that cannot be read
+        ((None, "gfx1201"), 0, False),
         ((None, "gfx1201"), 1, True),
     ],
 )
@@ -233,7 +232,7 @@ def test_on_radeon_only_the_lora_sum_takes_the_kernels(monkeypatch, chips, index
     assert (BNB._nf4_lora_add(layer, x) is not None) is adds
     assert (dora._traced_nf4(layer, x) is None) is rocm
     assert bnb.nn.Linear4bit.forward(layer, x) == theirs
-    assert reads == [index] * rocm  # only this layer's own card, once
+    assert reads == [index] * rocm
 
 
 def test_the_card_is_a_constant_in_a_compiled_graph(monkeypatch):
@@ -338,10 +337,8 @@ def test_a_layer_moved_to_the_other_card_after_compiling(monkeypatch, tmp_path, 
         for cls, forward in saved:
             if forward is not None:
                 cls.forward = forward
-    assert traced == 2 and len(ran) == 4  # one graph per card, kept
-    assert (
-        "tanh" not in ran[0] and ran[0].count("addmm") == 6
-    )  # each layer: the LoRA, then the base
+    assert traced == 2 and len(ran) == 4
+    assert "tanh" not in ran[0] and ran[0].count("addmm") == 6
     assert ran[1].count("tanh") == 3 and [ran[1]] == without
     assert ran[2:] == ran[:2]
 
