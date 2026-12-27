@@ -4441,6 +4441,8 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
+# Shortest time limit for a save that competes with reading the chat again.
+_SLOT_SAVE_MIN_TIMEOUT = 5.0
 
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
@@ -22025,6 +22027,8 @@ class LlamaCppBackend:
         self._slot_ctx_checkpoints: int = 0
         # (process, {slot: bytes its context checkpoints hold}), from the server's log.
         self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
+        # Saves that got no answer: the server may still write them until it exits.
+        self._unfinished_slot_files: list[Path] = []
         self._prompt_cache_disabled: bool = False
         self._swa_full: bool = False
         self._kv_cache_unified: bool = False
@@ -65684,6 +65688,7 @@ class LlamaCppBackend:
             if stdout_thread is not None:
                 stdout_thread.join(timeout = 2)
                 self._stdout_thread = None
+            self._drop_unfinished_slot_files()
             self._close_attempt_log(
                 reason = "exited" if _exited_first else "killed", exit_code = _exit_code
             )
@@ -66781,15 +66786,19 @@ class LlamaCppBackend:
                 held = self._slot_checkpoints_held = (proc, {})
             held[1][int(found[1])] = int(found[2]) * float(found[3]) * (1 << 20)
 
-    def _slots_quicker_to_read_again(self, slot_tokens: Mapping[int, int]) -> set[int]:
+    def _slot_checkpoint_bytes(self) -> Optional[dict[int, float]]:
+        held = self._slot_checkpoints_held
+        return dict(held[1]) if held is not None and held[0] is self._process else None
+
+    def _slots_quicker_to_read_again(
+        self, slot_tokens: Mapping[int, int], rate: Optional[float]
+    ) -> set[int]:
         """Slots whose file, with its checkpoints, takes longer to write and read back than their prompt."""
-        rate = self._prompt_tokens_per_s()
         if not rate:
             return set()
         cache_type = max(self._effective_cache_types, key = _kv_bytes_per_elem)
         shape = dict(swa_full = self._swa_full, flash_attn = self._flash_attn_enabled)
-        held = self._slot_checkpoints_held
-        held = held[1] if held is not None and held[0] is self._process else None
+        held = self._slot_checkpoint_bytes()
 
         def file_bytes(slot: int, tokens: int) -> float:
             kv = self._estimate_kv_cache_bytes(tokens, cache_type, n_ubatch = self._n_ubatch, **shape)
@@ -66804,6 +66813,12 @@ class LlamaCppBackend:
             for slot, tokens in slot_tokens.items()
             if tokens <= 0 or 2 * file_bytes(slot, tokens) / _SLOT_FILE_BYTES_PER_S > tokens / rate
         }
+
+    def _drop_unfinished_slot_files(self) -> None:
+        for path in getattr(self, "_unfinished_slot_files", ()):
+            with contextlib.suppress(OSError):
+                path.unlink()
+        self._unfinished_slot_files = []
 
     def save_slots_for_resume(
         self, should_abort: Optional[Callable[[], bool]] = None
@@ -66841,12 +66856,19 @@ class LlamaCppBackend:
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
         slot_tokens = self._slot_tokens()
-        cached = None if slot_tokens is None else sum(slot_tokens.values())
         skip: set[int] = set()
+        rate = held = None
         if compact_swa and slot_tokens:
-            skip = self._slots_quicker_to_read_again(slot_tokens)
+            rate = self._prompt_tokens_per_s()
+            held = self._slot_checkpoint_bytes()
+            skip = self._slots_quicker_to_read_again(slot_tokens, rate)
             if skip:
                 logger.info("Not saving slots %s: reading them again is quicker", sorted(skip))
+        cached = (
+            None
+            if slot_tokens is None
+            else sum(tokens for slot, tokens in slot_tokens.items() if slot not in skip)
+        )
         try:
             context_total = (
                 self._kv_cache_context_total
@@ -66868,6 +66890,7 @@ class LlamaCppBackend:
                 )
 
             estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
+            estimate += int(sum(size for slot, size in (held or {}).items() if slot not in skip))
             if estimate > _SLOT_SAVE_MAX_BYTES:
                 logger.info(
                     "Skipping slot save: estimated %d bytes exceeds cap %d "
@@ -66893,18 +66916,23 @@ class LlamaCppBackend:
                 break
             filename = f"resume-{token}-slot{slot}.bin"
             path = save_dir / filename
+            timeout = _SLOT_SAVE_HTTP_TIMEOUT
+            if rate and slot_tokens.get(slot):
+                timeout = min(timeout, max(_SLOT_SAVE_MIN_TIMEOUT, slot_tokens[slot] / rate))
             try:
                 resp = httpx.post(
                     f"{self.base_url}/slots/{slot}",
                     params = {"action": "save"},
                     json = {"filename": filename},
                     headers = self._auth_headers,
-                    timeout = _SLOT_SAVE_HTTP_TIMEOUT,
+                    timeout = timeout,
                     trust_env = False,
                     verify = _local_ssl_context(),
                 )
             except Exception as e:
                 logger.debug(f"slot {slot} save failed: {e}")
+                # The server opens the file again for the checkpoints, which would undo this unlink.
+                self._unfinished_slot_files.append(path)
                 with contextlib.suppress(OSError):
                     path.unlink()
                 break

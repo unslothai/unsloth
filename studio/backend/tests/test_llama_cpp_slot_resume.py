@@ -656,6 +656,59 @@ def test_a_window_model_without_a_known_reading_speed_is_saved(monkeypatch, tmp_
     assert backend.save_slots_for_resume() is not None and posted == [0]
 
 
+def test_a_window_slot_whose_checkpoints_exceed_the_cap_is_not_written(monkeypatch, tmp_path):
+    _fake_disk(monkeypatch)
+    backend = _compact_swa_backend(tmp_path)
+    backend._prompt_tokens_per_s = lambda: 100.0
+    backend._note_slot_checkpoint(backend._process, _LOG.format(slot = 0, count = 32, mib = 800))
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 30000}])
+    posted = _fake_saves(monkeypatch, tmp_path)
+    assert backend.save_slots_for_resume() is None and posted == []
+
+
+@pytest.mark.parametrize(
+    ("tokens_per_s", "limit"),
+    [(20000.0, 5.0), (2000.0, 10.0), (100.0, 30.0), (None, 30.0)],
+)
+def test_a_window_slot_save_waits_no_longer_than_reading_it_again(
+    monkeypatch, tmp_path, tokens_per_s, limit
+):
+    _fake_disk(monkeypatch)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_HTTP_TIMEOUT", 30.0)
+    backend = _compact_swa_backend(tmp_path)
+    backend._prompt_tokens_per_s = lambda: tokens_per_s
+    backend._note_slot_checkpoint(backend._process, _LOG.format(slot = 0, count = 1, mib = 1))
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 20000}])
+    limits = []
+
+    def fake_post(url, **kwargs):
+        limits.append(kwargs["timeout"])
+        return _Resp(500)
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    backend.save_slots_for_resume()
+    assert limits == [limit]
+
+
+def test_a_file_the_server_finishes_after_a_timed_out_save_goes_with_the_server(
+    monkeypatch, tmp_path
+):
+    _fake_disk(monkeypatch)
+    backend = _resume_backend(tmp_path)
+    names = []
+
+    def fake_post(url, **kwargs):
+        names.append(kwargs["json"]["filename"])
+        raise OSError("timed out")
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    assert backend.save_slots_for_resume() is None
+    late = tmp_path / names[0]
+    late.write_bytes(b"kv")
+    backend._kill_process()
+    assert not late.exists()
+
+
 def test_window_without_kv_dims_still_saves(monkeypatch, tmp_path):
     # phi3 has a window but no key/value length and runs non-SWA in llama.cpp.
     _fake_disk(monkeypatch)
