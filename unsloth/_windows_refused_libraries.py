@@ -17,6 +17,7 @@ import time
 # Measured with Smart App Control (a load can take 14 s); each try may show a notice, so there are few.
 WAITS = (1.0, 3.0, 8.0, 15.0)
 SECONDS_PER_PROCESS = 30.0
+SECONDS_OF_THE_SAME_ANSWER = 60.0
 WAIT_FOR = frozenset("numpy pandas pyarrow regex safetensors tokenizers torch triton".split())
 # Triton builds these here; a refused cached one is rebuilt by Triton at once, so only a fresh build waits.
 COMPILED_HERE = frozenset(("cuda_utils", "hip_utils"))
@@ -43,6 +44,7 @@ _PLAIN_BY_IMPORT_ERROR = frozenset(
 _spent = 0.0
 _told_to_wait = False
 _still_refused = []
+_torch_refused = None, float("-inf")
 _absent = {}
 _refused_texts = None
 
@@ -417,6 +419,20 @@ def _execute(name, run, module):
         raise refused
 
 
+def _execute_torch(run, module):
+    """Unsloth imports torch in many places and a refused start can take 20 s, so one answer serves them all."""
+    global _torch_refused
+    refused, until = _torch_refused
+    if time.monotonic() < until:
+        raise refused.with_traceback(None)
+    try:
+        _execute("torch", run, module)
+    except (ImportError, OSError) as error:
+        if came_from_refusal(error):
+            _torch_refused = error, time.monotonic() + SECONDS_OF_THE_SAME_ANSWER
+        raise
+
+
 _HUB_RUNTIME = "huggingface_hub.utils._runtime"
 _TRITON_BUILD = "triton.runtime.build"
 _TRITON_AMD = "triton.backends.amd.driver"
@@ -463,7 +479,8 @@ class _Loader:
             self._spec.loader = self._original
         if getattr(module, "__loader__", None) is self:
             module.__loader__ = self._original
-        _execute(self._name, self._original.exec_module, module)
+        run = self._original.exec_module
+        _execute_torch(run, module) if self._name == "torch" else _execute(self._name, run, module)
 
 
 class _Finder:
