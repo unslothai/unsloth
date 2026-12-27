@@ -74,6 +74,24 @@ test("focusing a saved chat beside a draft does not reset the draft's memory cho
   assert.deepEqual(store().draftMemoryOff, []);
 });
 
+test("a document can give a parked draft its first saved ID", async () => {
+  const { changeSplit, focusPane, retainSavedDraft } = await import("../src/features/chat/stores/chat-split-store.ts");
+  const runtime = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  store().setActiveThreadId(null);
+  store().applyThreadScopedSettings(null, null);
+  store().setCodexFastMode(true);
+  store().setChatAutoCompactPercent(72);
+  changeSplit(store(), { threadId: "B", projectId: null, title: null });
+  focusPane(store(), true);
+  store().applyThreadScopedSettings("B", { autoCompactPercent: 81 });
+  const id = "__LOCALID_saved";
+  if (retainSavedDraft("B", id)) runtime.promoteParkedDraft(id);
+  changeSplit(store(), null);
+  runtime.beginThreadScopedPairing(id);
+  store().applyThreadScopedSettings(id, {});
+  assert.deepEqual([store().codexFastMode, store().chatAutoCompactPercent], [true, 72]);
+});
+
 for (const owner of [null, "__LOCALID_draft"]) {
   test(`draft-only settings survive a split visit from ${owner} without carrying over`, async () => {
     const { changeSplit, focusPane } = await import("../src/features/chat/stores/chat-split-store.ts");

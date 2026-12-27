@@ -6074,6 +6074,7 @@ export function ChatPage({
                 }
                 listThreads={false}
                 backgrounded={baseBackgrounded}
+                draftBrowserKey={unsavedChatKey}
                 syncActiveThreadId={!splitOwnsFocus}
                 onInitialHistoryReady={
                   baseView.mode === "project"

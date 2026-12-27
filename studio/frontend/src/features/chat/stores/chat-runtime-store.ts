@@ -1137,6 +1137,12 @@ let parkedPaneDraft: { owner: string | null } & Pick<ChatRuntimeStore,
   "draftEpoch" | "codexFastMode" | "chatAutoCompactPercent" | "mcpChatServerIds" | "mcpEnabledForChat"
 > | undefined;
 
+export function promoteParkedDraft(id: string) {
+  if (parkedPaneDraft?.owner === null && parkedPaneDraft.draftEpoch === useChatRuntimeStore.getState().draftEpoch) {
+    parkedPaneDraft.owner = id;
+  }
+}
+
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
@@ -6593,7 +6599,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           mcpChatServerIds: current.mcpChatServerIds,
         }
       : undefined;
-    if (restore) current.applyThreadScopedSettings(null, null);
+    if (restore) {
+      current.applyThreadScopedSettings(null, null);
+      if (activeThreadId && restore.chatAutoCompactPercent !== null) {
+        unsavedChatAutoCompact.set(activeThreadId, restore.chatAutoCompactPercent);
+      }
+    }
     set((state) => {
       const carryAutoCompact =
         options?.fromDraft &&

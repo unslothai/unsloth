@@ -147,6 +147,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       ChatRuntimeProvider: "runtime",
       baseView: view,
       projectNewThreadNonce: "draft",
+      unsavedChatKey: "single:draft",
       baseBackgrounded: false,
       splitFocused: false,
       splitOwnsFocus: false,

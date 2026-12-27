@@ -51,7 +51,9 @@ export function retainSavedDraft(active: string | null, saved: string) {
   const { split, returnTo } = useChatSplitStore.getState();
   if (returnTo === null && split?.threadId === active && saved !== active) {
     useChatSplitStore.setState({ returnTo: saved });
+    return true;
   }
+  return false;
 }
 
 export function focusPane(runtime: Runtime, right: boolean) {

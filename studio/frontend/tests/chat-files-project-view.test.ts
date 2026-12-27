@@ -85,6 +85,7 @@ function bridges(view: View): number {
     ChatRuntimeProvider: "runtime",
     baseView: view,
     projectNewThreadNonce: "draft",
+    unsavedChatKey: "single:draft",
     baseBackgrounded: false,
     splitFocused: false,
     splitOwnsFocus: false,

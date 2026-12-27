@@ -220,7 +220,11 @@ test("mirroring follows live updates without undoing a branch selection", () => 
   const local = new MessageRepository();
   const mirror = new Function("source", "local", "releaseIfIdle", stripTypeScriptTypes(code) + ";return mirror;")(
     source, {
-      import: (data: ReturnType<MessageRepository["export"]>) => local.import(data),
+      export: () => local.export(),
+      import: (data: ReturnType<MessageRepository["export"]>) => {
+        local.clear();
+        local.import(data);
+      },
       getState: () => ({ messages: local.getMessages() }),
     }, () => {},
   );
@@ -241,6 +245,19 @@ test("mirroring follows live updates without undoing a branch selection", () => 
   local.switchToBranch("live");
   add("next", "live");
   assert.equal(local.headId, "next");
+  local.switchToBranch("old");
+  local.addOrUpdateMessage("old", {
+    id: "reply", role: "user", createdAt: new Date(0), content: [{ type: "text", text: "follow-up" }],
+    metadata: { custom: {} }, attachments: [],
+  });
+  local.resetHead("reply");
+  add("delta", "next");
+  assert.equal(local.headId, "reply");
+  local.switchToBranch("live");
+  add("done", "delta");
+  assert.equal(local.headId, "done");
+  local.switchToBranch("old");
+  assert.equal(local.headId, "reply");
 });
 
 test("the focused provider owns the browser context and the only open picker", () => {

@@ -49,6 +49,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { characterModelAnswers } from "@/features/characters/answering-model";
+import { chatKeyOfThread, useBrowserStore } from "@/features/browser/store";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
@@ -172,6 +173,7 @@ import {
   commitHeldThreadScopedEditsToTheirThread,
   forgetUnsentTemporaryChat,
   ownsUnsentTemporaryChat,
+  promoteParkedDraft,
   threadScopedSettingsSnapshot,
   releaseHeldThreadScopedEdits,
   saveTemporaryChatSettings,
@@ -3938,13 +3940,15 @@ function ActiveThreadSync({
   return null;
 }
 
-function PassiveDraft(): null {
+function PassiveDraft({ browserKey }: { browserKey?: string | null }): null {
   const saved = useAuiState(({ threadListItem, threads }) =>
     threadListItem.id === threads.mainThreadId ? threadListItem.remoteId : undefined,
   );
-  useEffect(() => {
-    if (saved) retainSavedDraft(useChatRuntimeStore.getState().activeThreadId, saved);
-  }, [saved]);
+  useLayoutEffect(() => {
+    if (!saved || !retainSavedDraft(useChatRuntimeStore.getState().activeThreadId, saved)) return;
+    promoteParkedDraft(saved);
+    if (browserKey) useBrowserStore.getState().adoptChat(browserKey, chatKeyOfThread(saved));
+  }, [saved, browserKey]);
   return null;
 }
 
@@ -4613,19 +4617,31 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         }
       };
       let lastSourceHead: string | null | undefined;
+      let branched = false;
       const mirror = () => {
         const snapshot = source.export();
         const selected = local.getState().messages.at(-1)?.id;
-        const keepBranch = lastSourceHead && selected && selected !== lastSourceHead &&
-          snapshot.messages.some(({ message }) => message.id === selected);
+        const keepBranch = lastSourceHead && selected && selected !== lastSourceHead;
+        if (keepBranch || branched) {
+          const ids = new Set(snapshot.messages.map(({ message }) => message.id));
+          for (const entry of local.export().messages) {
+            if (ids.has(entry.message.id)) continue;
+            snapshot.messages.push(entry);
+            branched = true;
+          }
+        }
         lastSourceHead = snapshot.headId;
         local.import(keepBranch ? { ...snapshot, headId: selected } : snapshot);
         releaseIfIdle();
       };
       const unsubscribe = source.subscribe(mirror);
+      const unsubscribeLocal = local.subscribe(() => {
+        if (lastSourceHead && local.getState().messages.at(-1)?.id !== lastSourceHead) branched = true;
+      });
       const unsubscribeQueue = usePromptQueueUI.subscribe(releaseIfIdle);
       unsubscribeMirror = () => {
         unsubscribe();
+        unsubscribeLocal();
         unsubscribeQueue();
         unregisterStop();
       };
@@ -4937,6 +4953,7 @@ export function ChatRuntimeProvider({
   projectId,
   initialThreadId,
   newThreadNonce,
+  draftBrowserKey,
   syncActiveThreadId = true,
   listThreads = true,
   backgrounded = false,
@@ -4952,6 +4969,7 @@ export function ChatRuntimeProvider({
   projectId?: string | null;
   initialThreadId?: string;
   newThreadNonce?: string;
+  draftBrowserKey?: string | null;
   syncActiveThreadId?: boolean;
   listThreads?: boolean;
   backgrounded?: boolean;
@@ -5029,7 +5047,7 @@ export function ChatRuntimeProvider({
           <>
             {detached ? null : <NewThreadIdRegistrar />}
             <ActiveThreadSync enabled={ownsActiveChat && syncActiveThreadId && !newThreadNonce && !initialThreadId} />
-            {ownsActiveChat && !syncActiveThreadId && !!newThreadNonce && !initialThreadId && <PassiveDraft />}
+            {ownsActiveChat && !syncActiveThreadId && !!newThreadNonce && !initialThreadId && <PassiveDraft browserKey={draftBrowserKey} />}
             <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
             {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
             {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
