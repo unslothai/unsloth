@@ -139,6 +139,7 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       projectNewThreadNonce: "draft",
       baseBackgrounded: false,
       splitFocused: false,
+      splitThreadId: undefined,
       contextMeterHost: null,
       markProjectRuntimeReady: () => {},
       handleCompactionCountChange: () => {},

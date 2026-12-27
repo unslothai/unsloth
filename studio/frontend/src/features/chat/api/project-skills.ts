@@ -4,7 +4,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useChatProjectScope } from "../chat-project-scope";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { notifyChatProjectsUpdated } from "./chat-api";
@@ -58,7 +58,7 @@ export function forgetProjectSkills(projectId: string): void {
 
 export function useChatSkills(): { skills: readonly SkillRecord[]; loading: boolean; projectId: string | null } {
   const { skills, loading, initialized } = useSkillsCatalog();
-  const projectId = useChatRuntimeStore((state) => state.activeProjectId);
+  const projectId = useChatProjectScope();
   const entry = useProjectSkillsStore((state) => (projectId ? state[projectId] : undefined));
   const stale = Boolean(projectId) && initialized && entry?.from !== skills;
   useEffect(() => {

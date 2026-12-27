@@ -266,8 +266,6 @@ test("a project file is named only while the folder it was picked in is in use, 
 
 async function pickedInText(...picks: [text: string, path: string][]) {
   const known: Record<string, unknown> = {
-    "@/features/browser": { useBrowserStore: { getState: () => ({ chat: "chat" }) } },
-    "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ activeProjectId: "shop" }) } },
     "@/features/chat/api/project-file": await projectFile(),
     "@/features/chat/utils/project-files": projectFiles,
     "./skill-mention-token": await import("../src/components/assistant-ui/skill-mention-token.ts"),
@@ -281,7 +279,7 @@ async function pickedInText(...picks: [text: string, path: string][]) {
   const files: File[] = [];
   for (const [text, path] of picks) {
     input.value += text;
-    await pickProjectFile(path, { current: input as never }, (next) => void (input.value = next), async (file) => Boolean(files.push(file)), () => true);
+    await pickProjectFile("shop", "chat", path, { current: input as never }, (next) => void (input.value = next), async (file) => Boolean(files.push(file)), () => true);
   }
   return { text: input.value, attachments: await Promise.all(files.map((file) => sentAs(file))) };
 }

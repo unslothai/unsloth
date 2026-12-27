@@ -2574,6 +2574,11 @@ function useShownThreadId(): string | null {
   return detached ? own : shown;
 }
 
+function useFileLoadKey(threadId: string | null) {
+  const split = useChatSplitStore((s) => s.split?.threadId === threadId);
+  return useBrowserStore((s) => split ? `split:${threadId}` : s.chat);
+}
+
 export const Thread: FC<{
   hideComposer?: boolean;
   hideWelcome?: boolean;
@@ -3597,6 +3602,7 @@ const Composer: FC<{
   const deepResearchEnabled = useChatRuntimeStore(
     (s) => s.deepResearchEnabled,
   );
+  const chatActive = useChatActive();
   const activeThreadId = useShownThreadId();
   const researchThreadId = threadId ?? activeThreadId ?? null;
   const researchThreadClaimed = useResearchRunStore((state) =>
@@ -3629,10 +3635,10 @@ const Composer: FC<{
     if (hasResearchMessage && researchThreadId) {
       useResearchRunStore.getState().setThreadClaimed(researchThreadId, true);
     }
-    if (deepResearchEnabled) {
+    if (chatActive && deepResearchEnabled) {
       useChatRuntimeStore.getState().setDeepResearchEnabled(false, { remember: false });
     }
-  }, [deepResearchEnabled, hasResearchMessage, researchThreadId, researchUsed]);
+  }, [chatActive, deepResearchEnabled, hasResearchMessage, researchThreadId, researchUsed]);
   const isMobile = useIsMobile();
   const pillCount =
     3 +
@@ -3923,7 +3929,7 @@ const Composer: FC<{
     )?.id,
   );
   const [draftFilesRestoring, setDraftFilesRestoring] = useState(false);
-  const browserChat = useBrowserStore((state) => state.chat);
+  const browserChat = useFileLoadKey(researchThreadId);
   const projectFilesLoading = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).loading > 0);
   const projectFilesFailed = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).failed);
   const hasRunningAttachments = useAuiState(({ composer }) =>
@@ -4054,7 +4060,6 @@ const Composer: FC<{
     (identity: string) => (aui.threadListItem().getState().id ?? "") === identity,
     [aui],
   );
-  const chatActive = useChatActive();
   // assistant-ui's Escape cancels the run; yield only if decline is bound to Escape and its card is ready here.
   const declineMounted = useShortcutAvailable("declineToolRequest", true);
   const declineOwnsEscape = useKeyboardShortcutsStore((s) => {
@@ -4090,7 +4095,8 @@ const Composer: FC<{
   const draftEmpty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const requestedThread =
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
-  const inactivePane = useChatSplitStore((s) => !chatActive && s.split !== null);
+  const splitOpen = useChatSplitStore((s) => s.split !== null);
+  const inactivePane = splitOpen && !chatActive;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -4669,9 +4675,7 @@ const Composer: FC<{
     const chatStateAtQueueStart = useChatRuntimeStore.getState();
     const incognitoAtQueueStart = chatStateAtQueueStart.incognito;
     const memoryOffAtQueueStart = chatStateAtQueueStart.draftMemoryOff.includes("");
-    const projectIdAtQueueStart = incognitoAtQueueStart
-      ? null
-      : (chatStateAtQueueStart.activeProjectId ?? null);
+    const projectIdAtQueueStart = incognitoAtQueueStart ? null : projectScope;
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
@@ -4995,7 +4999,7 @@ const Composer: FC<{
       },
     };
     return target;
-  }, [aui, detached, referenceThreadId]);
+  }, [aui, detached, projectScope, referenceThreadId]);
   useEffect(() => {
     promptQueueCaptures.set(composerIdentity, createPromptQueueTarget);
     return () => {
@@ -6504,16 +6508,18 @@ const Composer: FC<{
   );
 
   // Memoized so React skips these subtrees on keystrokes; nothing in them reads the draft.
+  const settingsBlocked = inactivePane || (splitOpen && threadScopedSettingsPending);
   const toolsMenu = useMemo(
     () => (
       <ComposerToolsMenu
+        blocked={settingsBlocked}
         inputRef={inputRef}
         side={effectiveMenuSide}
         researchAvailable={!researchOff}
         audioUploadBusy={audioUpload.busy}
       />
     ),
-    [effectiveMenuSide, researchOff, audioUpload.busy],
+    [effectiveMenuSide, researchOff, audioUpload.busy, settingsBlocked],
   );
   const pills = useMemo(
     () => (
@@ -6621,11 +6627,11 @@ const Composer: FC<{
     () => (
       <ThreadDocumentsBar
         threadId={referenceThreadId}
-        besideProjectId={detached ? projectScope : undefined}
+        besideProjectId={detached || splitOpen ? projectScope : undefined}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, detached, projectScope, handleIndexingChange],
+    [referenceThreadId, detached, splitOpen, projectScope, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -6649,6 +6655,7 @@ const Composer: FC<{
       >
         <div
           ref={pillRowRef}
+          inert={settingsBlocked || undefined}
           className="unsloth-composer-left"
           data-pill-compact={pillCompact}
         >
@@ -7323,11 +7330,12 @@ const LazyLibraryAttachmentPicker = lazy(() =>
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
 
 const ComposerToolsMenu: FC<{
+  blocked: boolean;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   side?: "top" | "bottom";
   researchAvailable: boolean;
   audioUploadBusy: boolean;
-}> = ({ inputRef, side = "bottom", researchAvailable, audioUploadBusy }) => {
+}> = ({ inputRef, side = "bottom", researchAvailable, audioUploadBusy, blocked }) => {
   const t = useT();
   const navigate = useNavigate();
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
@@ -7391,6 +7399,7 @@ const ComposerToolsMenu: FC<{
   const recentProjects = sortProjectsByActivity(projects).slice(0, 3);
   const startInProject = useStartInProject();
 
+  const projectId = useChatProjectScope();
   const startCompare = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     store.setActiveThreadId(null);
@@ -7400,7 +7409,6 @@ const ComposerToolsMenu: FC<{
       typeof globalThis.crypto?.randomUUID === "function"
         ? globalThis.crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const projectId = store.activeProjectId;
     navigate({
       to: "/chat",
       search: {
@@ -7408,7 +7416,7 @@ const ComposerToolsMenu: FC<{
         ...(projectId ? { project: projectId } : {}),
       },
     });
-  }, [navigate]);
+  }, [navigate, projectId]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
@@ -7500,6 +7508,7 @@ const ComposerToolsMenu: FC<{
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = !mcpDisabled;
   const setPlusMenuOpen = (open: boolean) => {
+    if (open && blocked) return;
     setPlusOpen(open);
     if (open) {
       finishPlusMenuHint();
@@ -7809,7 +7818,7 @@ const ComposerToolsMenu: FC<{
   };
   const placement = usePlusMenuPlacement(plusRef, side, plusOpen);
   const threadIsEmpty = useAuiState(({ thread }) => thread.isEmpty);
-  const inProject = useChatRuntimeStore((s) => s.activeProjectId != null);
+  const inProject = projectId !== null;
   const isNewChat = threadIsEmpty && !inProject;
   const { query } = search;
   const searchLabel = usePlusSearchLabel();
@@ -7917,7 +7926,8 @@ const ComposerToolsMenu: FC<{
     supportsTools || !modelLoaded,
     search.pasting,
   );
-  const projectFiles = usePlusProjectFiles(search);
+  const fileLoadKey = useFileLoadKey(activeThreadId);
+  const projectFiles = usePlusProjectFiles(search, projectId);
   const projectFileRows =
     projectFiles.files.length > 0 && !search.pasting ? (
       <PlusMenuGroup>
@@ -7927,7 +7937,7 @@ const ComposerToolsMenu: FC<{
           onPick={(path) => {
             const chat = aui.threadListItem().getState().id;
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+            void pickProjectFile(projectId, fileLoadKey, path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
           }}
         />
       </PlusMenuGroup>
@@ -7972,7 +7982,7 @@ const ComposerToolsMenu: FC<{
       onUse={(text) => insertSavedPrompt(inputRef.current, text, (next) => aui.composer().setText(next))}
       onRunList={(items) => runPromptList(items, true)}
     />
-    <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
+    <DropdownMenu open={plusOpen && !blocked} onOpenChange={setPlusMenuOpen} modal={false}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
@@ -9790,13 +9800,12 @@ const AssistantActionBar: FC = () => {
   const moreMenuCollisionPadding = useWindowChromeCollisionPadding(undefined);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
-  const activeProjectId = useChatRuntimeStore((s) => s.activeProjectId);
+  const activeProjectId = useChatProjectScope();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
   // Off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   const inSideChat = useInDetachedChat();
-  const projectScope = useChatProjectScope();
   // hideWhenRunning is thread-level; keep the bar while speaking for its Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -9896,13 +9905,12 @@ const AssistantActionBar: FC = () => {
                     }
                     const state = aui.threadListItem().getState();
                     const title = state.title ? `${state.title} - reply` : "reply";
-                    // activeProjectId can lag a thread switch, so resolve the destination from this thread.
                     const remoteId =
                       state.remoteId ||
                       useChatRuntimeStore.getState().activeThreadId;
                     void (async () => {
                       const thread = inSideChat
-                        ? { projectId: projectScope }
+                        ? { projectId: activeProjectId }
                         : remoteId
                           ? await getStoredChatThread(remoteId).catch(() => null)
                           : null;

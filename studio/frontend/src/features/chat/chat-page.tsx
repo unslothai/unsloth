@@ -797,8 +797,10 @@ function markInstantLayout(surface: HTMLElement | null): void {
 
 const SingleContent = memo(function SingleContent({
   threadId,
+  splitThreadId,
 }: {
   threadId?: string;
+  splitThreadId?: string;
 }): ReactElement {
   const t = useT();
   const activeThreadId = useMainThreadId();
@@ -820,8 +822,10 @@ const SingleContent = memo(function SingleContent({
     if (!activeThreadId || !openResearchRunId) return;
     const openRun =
       useResearchRunStore.getState().sessions[openResearchRunId]?.run;
-    if (openRun && openRun.threadId !== activeThreadId) closeResearchPanel();
-  }, [activeThreadId, openResearchRunId, closeResearchPanel]);
+    if (openRun && openRun.threadId !== activeThreadId && openRun.threadId !== splitThreadId) {
+      closeResearchPanel();
+    }
+  }, [activeThreadId, splitThreadId, openResearchRunId, closeResearchPanel]);
   // A string, not the run: report deltas replace the run ~12x/s, and this owns the thread pane.
   const openResearchThreadId = useResearchRunStore((state) =>
     openResearchRunId
@@ -5643,6 +5647,12 @@ export function ChatPage({
   const sameChat = chatSplit !== null && chatSplit.threadId === mainId;
   const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
     !baseBackgrounded && !sameChat;
+  const splitThreadId = splitShown ? chatSplit.threadId : undefined;
+  const splitResearchRun = useResearchRunStore((s) =>
+    splitThreadId && s.openRunId && s.sessions[s.openRunId]?.run.threadId === splitThreadId
+      ? s.openRunId
+      : null,
+  );
   const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
   const splitFocused = useChatRuntimeStore((s) => splitShown && s.activeThreadId === chatSplit?.threadId);
   const pendingFocus = useRef<(() => void) | undefined>(undefined);
@@ -6034,7 +6044,7 @@ export function ChatPage({
                       ) : (
                         <>
                           <TemporaryChatSaveBridge />
-                          <SingleContent threadId={baseView.threadId} />
+                          <SingleContent threadId={baseView.threadId} splitThreadId={splitThreadId} />
                         </>
                       )}
                     </NativeAttachmentOwnerScopeContext.Provider>
@@ -6062,6 +6072,15 @@ export function ChatPage({
           >
             <ChatActiveContext.Provider value={splitFocused}>
               <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus} />
+              {splitResearchRun && (
+                <ResearchActivitySheet
+                  runId={splitResearchRun}
+                  open
+                  onOpenChange={(open) => {
+                    if (!open) closeResearchPanel();
+                  }}
+                />
+              )}
             </ChatActiveContext.Provider>
           </div>
         ) : null}

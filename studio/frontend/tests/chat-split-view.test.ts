@@ -145,7 +145,16 @@ test("opening the second pane never replaces the base wrapper", () => {
 
 test("a pane waiting for focus cannot send with the outgoing settings", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /!chatActive && s\.split !== null/);
+  assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
+  assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
   assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);
   assert.match(thread, /if \(inactivePane \|\| hasPendingAttachments\) return;/);
+});
+
+test("split project picks and research panels stay with the visible thread", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /const projectId = useChatProjectScope\(\);[\s\S]*usePlusProjectFiles\(search, projectId\)[\s\S]*pickProjectFile\(projectId, fileLoadKey, path,/);
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(page, /openRun\.threadId !== splitThreadId/);
+  assert.match(page, /s\.sessions\[s\.openRunId\]\?\.run\.threadId === splitThreadId[\s\S]*?<ResearchActivitySheet\s+runId=\{splitResearchRun\}/);
 });

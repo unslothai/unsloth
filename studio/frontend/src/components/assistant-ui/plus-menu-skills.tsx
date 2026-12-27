@@ -5,7 +5,7 @@ import "@/i18n/en/surfaces";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { type SkillRecord, getSkillManifest, refreshSkillsCatalog } from "@/features/chat";
 import { setChatSkillEnabled, useChatSkills } from "@/features/chat/api/project-skills";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 import { noteRecentSkills, useRecentSkills } from "@/features/chat/api/recent-skills";
 import { useSkillsSwitchStore } from "@/features/chat/stores/skills-switch-store";
 import { useT } from "@/i18n";
@@ -72,11 +72,12 @@ export function PlusSkillRows({
   pasting?: boolean;
 }) {
   const t = useT();
+  const projectId = useChatProjectScope();
   const paste = async (name: string) => {
     const input = inputRef.current;
     const before = input?.value ?? "";
     try {
-      const { instructions } = await getSkillManifest(name, useChatRuntimeStore.getState().activeProjectId);
+      const { instructions } = await getSkillManifest(name, projectId);
       if (input && input.value !== before) return;
       setText(`${before}${instructions.trim()}`);
       requestAnimationFrame(() => {
@@ -96,7 +97,7 @@ export function PlusSkillRows({
         // Off, the switch drops every skill tool, so the mention would load nothing.
         if (useSkillsSwitchStore.getState().on === false) useSkillsSwitchStore.getState().setOn(true);
         if (!skill.enabled) {
-          void setChatSkillEnabled(skill.name, true, useChatRuntimeStore.getState().activeProjectId).catch((cause: unknown) =>
+          void setChatSkillEnabled(skill.name, true, projectId).catch((cause: unknown) =>
             toast.error(cause instanceof Error ? cause.message : String(cause)),
           );
         }
