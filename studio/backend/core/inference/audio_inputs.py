@@ -286,9 +286,12 @@ _SPEECH_ENCODINGS = {
 
 
 def speech_formats() -> list[str]:
-    import av
-
     formats = ["wav"]
+    try:
+        import av
+    except ImportError as exc:  # missing, or refused by Windows: a WAV needs no encoder
+        logger.warning("Speech can only be saved as WAV, the encoders do not load: %s", exc)
+        return formats
     for fmt, (_container, codec, _media_type, _rate) in _SPEECH_ENCODINGS.items():
         try:
             av.codec.Codec(codec, "w")

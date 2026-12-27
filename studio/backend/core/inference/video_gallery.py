@@ -33,6 +33,7 @@ from core.inference.video_frames import (
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.code_integrity import refused_library_message
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -396,7 +397,10 @@ def _transcode_webm(path: Path, dest: Path) -> None:
     try:
         import av
     except Exception as exc:  # noqa: BLE001 -- no PyAV -> no transcode
-        raise RuntimeError("WebM export needs the 'av' package (PyAV).") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "WebM export")
+            or "WebM export needs the 'av' package (PyAV)."
+        ) from exc
     try:
         with (
             av.open(str(path)) as src,
