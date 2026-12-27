@@ -684,6 +684,11 @@ def admit(
         return None, None
     if host_mib + _HOST_RESERVE_MIB > free_host:
         message = verdict.message
+        if refused and memory is not (whole := dm.with_other_programs(memory)):
+            again = {k: v for k, v in guard_kwargs.items() if k != "logger"}
+            again["device_memory"] = whole
+            if dm.image_activation_verdict(**again).action != dm.ACTIVATION_REFUSE:
+                return None, None
         if not refused:
             if stack is not None:
                 return None, None

@@ -217,6 +217,7 @@ from .diffusion_memory import (
     reclaim_host_memory,
     reclaim_offload_host_memory,
     offload_after_failed_render,
+    other_programs_mib,
     refine_memory_plan_for_components,
     applied_plan,
     defer_late_expert_pins,
@@ -5385,6 +5386,7 @@ def _h3_residency_budget_bytes(
     top_gb: float = 0.0,
     pipe: Any = None,
     sink_vae_gb: Optional[float] = None,
+    others_bytes: int = 0,
 ) -> int:
     try:
         from .diffusion_memory import cuda_reusable_cache_bytes
@@ -5400,7 +5402,10 @@ def _h3_residency_budget_bytes(
         # The conditioner's device share is demotable like a resident block (and it yields first).
         held = getattr(residency, "device_bytes", None)
         available = (
-            int(free) + cached + int(held() if callable(held) else residency.resident_bytes())
+            int(free)
+            + int(others_bytes)
+            + cached
+            + int(held() if callable(held) else residency.resident_bytes())
         )
         te_gb = (
             H3_TE_STREAMED_GB
@@ -16518,6 +16523,8 @@ class VideoBackend:
             plan = _video_refine_for_multigpu(fam, pipe, plan, logger)
             vram_floor_mib = _video_offload_vram_floor_mib(pipe, plan)
             free_mib = _planned_free_less_user_reserve_mib(getattr(plan, "device_memory", None))
+            if free_mib is not None:
+                free_mib += other_programs_mib(target.torch_device)
             if vram_floor_mib is not None and free_mib is not None:
                 shortfall = video_offload_shortfall_message(
                     family = fam.name,
@@ -20530,9 +20537,10 @@ class VideoBackend:
                     if device_module is not None and hasattr(device_module, "mem_get_info"):
                         reference_volume = h3_reference_mpixel_frames(references, frames)
                         # Windows ROCm over-reports free memory and this is a hard refusal, so cap it by the allocator (#8403).
+                        others_bytes = other_programs_mib(device_obj) << 20
                         available_vram_gb = (
-                            _request_available_bytes(device_obj, device_module) / 1_000_000_000
-                        )
+                            _request_available_bytes(device_obj, device_module) + others_bytes
+                        ) / 1_000_000_000
                         sink_vae_gb = _h3_sink_decode_vae_gb(
                             state, out_fps, references = references, rows = batch_rows
                         )
@@ -20670,19 +20678,22 @@ class VideoBackend:
                                 te_scheme = state.text_encoder_quant,
                                 pipe = state.pipe,
                             )
+                            asked = (width, height, frames)
                             floor_room = _h3_residency_budget_bytes(
                                 residency,
                                 state.device,
                                 fragmentation = False,
                                 top_gb = residency.top_bytes / 1_000_000_000,
                                 sink_vae_gb = sink_vae_gb,
-                                **fit_kwargs,
+                                **{**fit_kwargs, "others_bytes": others_bytes},
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
+                            if others_bytes and host_ram_refusal(plan_clip(asked)[1], asked):
+                                # The RAM cannot take the blocks that would make room for other programs.
+                                fit_kwargs["others_bytes"] = others_bytes
                             required_vram_gb = available_vram_gb - floor_room / 1_000_000_000
                             # A refusal comes before the fit moves a block.
                             if available_vram_gb + 0.25 >= required_vram_gb:
-                                asked = (width, height, frames)
                                 unknown = not residency.released_bytes
                                 budget, planned = plan_clip(asked)
                                 if residency.released_bytes:
@@ -20747,10 +20758,9 @@ class VideoBackend:
                 ):
 
                     def _available_mib(ordinal: int) -> int:
-                        available = _request_available_bytes(
-                            torch.device("cuda", ordinal), torch.cuda
-                        )
-                        return int(available // (1024 * 1024))
+                        card = torch.device("cuda", ordinal)
+                        available = _request_available_bytes(card, torch.cuda)
+                        return int(available // (1024 * 1024)) + other_programs_mib(card)
 
                     def _split_refusal() -> Optional[str]:
                         return video_split_shortfall_message(
@@ -20946,8 +20956,10 @@ class VideoBackend:
                             denoise_mib = request_denoise_mib,
                         )
 
-                    def _reading() -> tuple:
-                        available = _request_available_bytes(device_obj, torch.cuda)
+                    def _reading(others_mib: int = 0) -> tuple:
+                        available = _request_available_bytes(device_obj, torch.cuda) + (
+                            others_mib << 20
+                        )
                         available_mib = int(available // (1024 * 1024))
                         decode_mib = _video_tiled_decode_mib(
                             state,
@@ -21044,6 +21056,8 @@ class VideoBackend:
                         logger = logger,
                     )
                     shortfall = _refusal(int(available_bytes // (1024 * 1024)), request_decode_mib)
+                    if shortfall is not None and (others_mib := other_programs_mib(device_obj)):
+                        shortfall = _reading(others_mib)[2]
                     if shortfall is not None:
                         if batch_rows > 1:
                             from .video_batch import BatchDoesNotFit

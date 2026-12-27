@@ -311,6 +311,7 @@ from .diffusion_memory import (
     apu_pool_takes,
     shared_pool_memory,
     replans_on_apu_pool,
+    other_programs_mib,
     request_device_memory,
     ApuPoolReplan,
     scoped_allow_oversized_load,
@@ -3422,7 +3423,7 @@ def _guard_layer_cards(
                         )
             except Exception:  # noqa: BLE001 - the reading above still decides
                 pass
-        if need > int(free):
+        if need > int(free) and need > int(free) + other_programs_mib(int(ordinal)):
             raise ImageActivationShortfallError(
                 f"Generating at {guard_kwargs.get('width')}x{guard_kwargs.get('height')} needs about "
                 f"{need / 1024:.2f} GB of working memory on cuda:{int(ordinal)}, which runs part of the model split "
@@ -19871,7 +19872,11 @@ class DiffusionBackend:
                 if streams or memory.is_unified
                 else None
             )
-            if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
+            if (
+                short is not None
+                and no_room
+                and (resident or (memory.free_mib or 0) + other_programs_mib() > size_mib)
+            ):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(
                 getattr(state, "kind", None), getattr(state, "transformer_quant", None)

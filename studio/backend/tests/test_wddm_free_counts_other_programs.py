@@ -191,3 +191,16 @@ def test_our_own_memory_still_coming_back_keeps_the_full_wait(card, monkeypatch)
 
 def test_nobody_else_on_the_card_waits_for_nothing(card, monkeypatch):
     assert _settle(card, monkeypatch) == (ALONE, [])
+
+
+def test_a_picture_is_refused_only_on_this_programs_own_reading(card):
+    """Windows pages the other program out: slow, but it ran before the whole card was read."""
+    card.nvml.free = 500
+    memory = dm.snapshot_device_memory(types.SimpleNamespace(device = "cuda", backend = "cuda"))
+    assert memory.free_mib == 500 + COVERED
+    large = dict(width = 1152, height = 1152)
+    assert dm.image_activation_verdict(device_memory = memory, **large).action == "refuse"
+    assert dm.raise_on_image_activation_shortfall(device_memory = memory, **large).action == "run"
+    card.cuda = 2_036
+    with pytest.raises(dm.ImageActivationShortfallError):
+        dm.raise_on_image_activation_shortfall(device_memory = memory, **large)
