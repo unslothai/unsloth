@@ -1032,7 +1032,8 @@ def evaluate(
         None,
         "--output-dir",
         "-o",
-        help = "Directory for results.json. Default: a new eval_results/<model>_<time> folder per run.",
+        help = "Directory for results.json. Uses a new subfolder if it already contains a "
+        "comparison. Default: a new eval_results/<model>_<time> folder per run.",
     ),
     confirm_run_unsafe_code: bool = typer.Option(
         False,
@@ -1281,6 +1282,10 @@ def evaluate(
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = model, **load_kwargs
                     )
+                    if compare_base:
+                        source = getattr(lmodel, "_unsloth_fp8_source", None) or {}
+                        if source.get("model_name") == effective_base and source.get("revision"):
+                            base_kwargs["revision"] = source["revision"]
                 else:
                     lmodel, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = effective_base or model, **load_kwargs
@@ -1431,6 +1436,10 @@ def evaluate(
                         stamp += 1
             else:
                 output_dir.mkdir(parents = True, exist_ok = True)
+                artifacts = ("base_results.json", "comparison.json", "comparison.csv")
+                if any((output_dir / name).exists() for name in artifacts):
+                    output_dir = Path(tempfile.mkdtemp(prefix = "run_", dir = output_dir))
+                    typer.echo(f"Keeping the previous comparison. Saving this run in {output_dir}.")
             results_path = output_dir / "results.json"
             results_path.write_text(
                 json.dumps(results, indent = 2, default = _json_default), encoding = "utf-8"

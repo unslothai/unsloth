@@ -1865,6 +1865,27 @@ def test_compare_base_scores_adapter_then_base(env, tmp_path, monkeypatch, backe
     assert "Base vs fine-tuned" in result.output
 
 
+def test_compare_base_uses_the_loaded_revision(env, tmp_path, monkeypatch):
+    adapter = str(_adapter(tmp_path))
+    flm = sys.modules["unsloth"].FastLanguageModel
+    load = flm.from_pretrained
+    revisions = []
+
+    def pinned(model_name, **kwargs):
+        revisions.append(kwargs.get("revision"))
+        model, tokenizer = load(model_name, **kwargs)
+        if model_name == adapter:
+            model._unsloth_fp8_source = {"model_name": "org/base", "revision": "v1"}
+        return model, tokenizer
+
+    monkeypatch.setattr(flm, "from_pretrained", staticmethod(pinned))
+    result = _run(
+        adapter, "-t", "gsm8k", "--compare-base", "--no-load-in-4bit", "-o", str(tmp_path)
+    )
+    assert result.exit_code == 0, result.output
+    assert revisions == [None, "v1"]
+
+
 def test_compare_base_workers_run_both_models_without_writing(env, tmp_path, monkeypatch):
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("WORLD_SIZE", "2")
@@ -1893,15 +1914,18 @@ def test_compare_base_workers_run_both_models_without_writing(env, tmp_path, mon
 
 
 def test_compare_base_keeps_adapter_results_when_base_fails(env, tmp_path, monkeypatch):
+    adapter = str(_adapter(tmp_path))
+    args = (adapter, "--tasks", "gsm8k", "--compare-base", "-o", str(tmp_path))
+    assert _run(*args).exit_code == 0
+    previous = (tmp_path / "results.json").read_bytes()
     responses = iter([{"results": {}}, None])
     monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", lambda **kw: next(responses))
-    result = _run(
-        str(_adapter(tmp_path)), "--tasks", "gsm8k", "--compare-base", "-o", str(tmp_path)
-    )
+    result = _run(*args)
     assert result.exit_code == 1
     assert "evaluation returned no results" in result.output
-    assert (tmp_path / "results.json").is_file()
-    assert not (tmp_path / "comparison.json").exists()
+    assert (tmp_path / "results.json").read_bytes() == previous
+    (new_run,) = tmp_path.glob("run_*")
+    assert {p.name for p in new_run.iterdir()} == {"results.json"}
 
 
 def test_compare_base_without_an_adapter_is_refused(env, tmp_path):
