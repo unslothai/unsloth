@@ -983,7 +983,7 @@ def _notes(
             names.update(dict.fromkeys(listed))
             older += len(listed) - len(set(listed)) + sum(map(int, _OLDER_FILES.findall(line)))
         else:
-            said.append(_said(line[2:]))
+            said.append(without_loop_notice(_said(line[2:])))
     carried = {line for line, _ in long}
     for message in messages:
         if message.get("role") != "user" or id(message) in alive or is_loop_notice(message):
@@ -991,11 +991,11 @@ def _notes(
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
             if long:
-                said.append(_user_text(message).strip())
+                said.append(without_loop_notice(_user_text(message)).strip())
             continue
         if not is_substantive(message, min_chars = 0):
             continue
-        text = _user_text(message)
+        text = without_loop_notice(_user_text(message))
         for name in _attached_names(text):
             names.pop(name, None)
             names[name] = None

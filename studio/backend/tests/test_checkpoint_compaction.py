@@ -1020,6 +1020,25 @@ def test_what_the_tool_loop_writes_is_never_kept_as_the_users_words():
     assert carried_forward_items([merged], max_tokens = 4096) == [asked]
 
 
+def test_no_rule_of_a_long_message_comes_from_a_notice():
+    from core.inference.tool_call_parser import reprompt_to_act_message
+    from core.inference.tool_loop_controller import tool_call_limit_nudge
+
+    story = " ".join(f"Section {n} tells of a river that is long and cold." for n in range(400))
+    rule = "Please always answer in Dutch."
+    ask = reprompt_to_act_message("terminal")
+    call = {"function": {"name": "terminal", "arguments": '{"command": "you must <read> it all"}'}}
+    rows = [
+        {"role": "user", "content": f"{rule} {story}"},
+        {"role": "user", "content": f"{rule} {story}\n\n{ask}"},
+        tool_call_limit_nudge([call] * 90, 8),
+    ]
+    for part in (rows[:1], rows[:2], rows):
+        made = checkpoint._notes(part, [], 1024, estimate_message_tokens)
+        text = "\n".join(line for line, _ in made)
+        assert "answer in Dutch" in text and "tool" not in text, text
+
+
 def test_work_after_a_notice_belongs_to_the_request_before_it():
     call = {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
     answered = {"role": "assistant", "content": "I will read it."}
