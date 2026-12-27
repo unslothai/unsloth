@@ -17589,10 +17589,12 @@ def _kv_lend_step_beside_others_env(
     return out
 
 
+# The larger reserve alone keeps these in the card; a shorter context gained only 2 to 7% per answer.
 _LONG_CTX_BESIDE_OTHERS_ARCHS = _INKLING2_ARCHS | {_QWEN35_MOE_ARCH}
 
 
 def _fits_beside_others_mib(arch: Optional[str], is_vulkan: bool, card_free_mib: int) -> int:
+    """Memory of other programs up to which a launch's own reserve still leaves 256 MiB."""
     low, high = _KV_LEND_FREE_MIB_16
     if not is_vulkan and low < card_free_mib <= high:
         if arch in _QWEN4_ARCHS:
@@ -35558,6 +35560,7 @@ class LlamaCppBackend:
         others_mib: int = 0,
         step: int = 256,
     ) -> tuple[int, Optional[float]]:
+        """Largest context whose projected expert cache holds min_share, else the lower bound; with its share."""
         try:
             scan = self._gguf_tensor_scan(model_path)
         except Exception:
