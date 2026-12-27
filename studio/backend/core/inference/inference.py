@@ -188,7 +188,8 @@ def _offload_kwargs_for_fit(
     try:
         if torch.cuda.device_count() != 1:
             return {}
-        free = torch.cuda.mem_get_info(0)[0]
+        from .diffusion_memory import cuda_mem_get_info
+        free = cuda_mem_get_info(0)[0]
     except Exception:
         return {}
     # mapped = False: use_exact_model_name reads `name` verbatim.

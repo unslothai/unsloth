@@ -13540,6 +13540,10 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
+# Same PC: Qwen3.6-35B-A3B prompts +24-25%; gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B under 5%.
+_SPARK_WIN_RESIDENT_UBATCH = {
+    "qwen35moe": (4096, "Qwen3.6", "UNSLOTH_QWEN36_UBATCH"),
+}
 # 4 GiB must stay free; the server takes about 2.5 GiB beyond the plan.
 _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
@@ -13865,7 +13869,11 @@ def _is_gemma4_resident_moe(architecture: Optional[str], n_experts: Optional[int
 
 
 def _has_spark_win_ubatch_default(architecture: Optional[str], n_experts: Optional[int]) -> bool:
-    return architecture == "qwen4exp" or _is_gemma4_resident_moe(architecture, n_experts)
+    return (
+        architecture == "qwen4exp"
+        or architecture in _SPARK_WIN_RESIDENT_UBATCH
+        or _is_gemma4_resident_moe(architecture, n_experts)
+    )
 
 
 def _resident_moe_ubatch_spark_win_default(
@@ -13895,6 +13903,8 @@ def _resident_moe_ubatch_entry(
 ) -> Optional[tuple[int, str, str]]:
     if ext_default and architecture == "qwen4exp":
         return (_QWEN4_SPARK_WIN_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV)
+    if ext_default and architecture in _SPARK_WIN_RESIDENT_UBATCH:
+        return _SPARK_WIN_RESIDENT_UBATCH[architecture]
     entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
     if entry is not None:
         return entry
@@ -15921,6 +15931,28 @@ _QWEN4_PROMPT_ROOM = {
 }
 
 
+_CUDA_GRAPH_RESERVE_DEFAULT_MIB = 128
+_RESERVED_GRAPH_WARMUP_TOKENS = 32
+_RESERVED_GRAPH_WARMUP_SWITCH = "UNSLOTH_MOE_CACHE_WARMUP_GRAPHS"
+
+
+def _moe_warmup_tokens(cmd: Sequence[str], env: Mapping[str, str]) -> int:
+    """Write enough tokens to record the CUDA graphs before another program takes the free memory; Radeon is not measured."""
+    try:
+        reserve = int(env.get(_CUDA_GRAPH_RESERVE_ENV) or 0)
+    except ValueError:
+        return 1
+    if (
+        reserve <= _CUDA_GRAPH_RESERVE_DEFAULT_MIB
+        or _moe_switch(_RESERVED_GRAPH_WARMUP_SWITCH) == "off"
+        or not sys.platform.startswith("linux")
+        or "GGML_CUDA_DISABLE_GRAPHS" in env
+        or not _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV)
+    ):
+        return 1
+    return _RESERVED_GRAPH_WARMUP_TOKENS
+
+
 def _qwen4_prompt_room_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -17438,6 +17470,16 @@ def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _extra_args_requests_dflash(cmd, env) and _argv_fully_gpu_resident(cmd, env)
 
 
+def _muse_tree_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The slot counts measured, each with the drafter rows and the cache Studio gives it."""
+    slots = _extra_args_n_parallel(cmd, env)
+    return (
+        slots in (1, 2, 4)
+        and _draft_n_ubatch(cmd, env) == (68 if slots == 4 else 64)
+        and _kv_unified_from_args(cmd, env = env) == (slots != 1)
+    )
+
+
 def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if "LLAMA_Q4U" in env or any(
         key.startswith(("LLAMA_SPEC_TREE_", "GGML_CUDA_U4_")) for key in env
@@ -17449,14 +17491,13 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         == "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
         and Path(last_flag_text(cmd, _LOCAL_DRAFT_FLAGS) or "").name
         == "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
-        and _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-dflash"}
+        # The launch with pictures leaves ngram-mod out on 24 GB. Measured with and without it.
+        and _accumulated_spec_types(cmd, env) in ({"draft-dflash"}, {"ngram-mod", "draft-dflash"})
         and _extra_args_spec_draft_n_max(cmd) == 7
-        and _draft_n_ubatch(cmd, env) == 68
+        and _muse_tree_slots(cmd, env)
         and last_flag_text(cmd, _SPEC_DRAFT_SAMPLING_FLAGS) == "probabilistic"
         and _extra_args_draft_gpu_layers(cmd, env) is None
         and _extra_args_draft_device(cmd) is None
-        and _extra_args_n_parallel(cmd, env) == 4
-        and _kv_unified_from_args(cmd, env = env)
         and _cpu_fa_f16_kv_on(cmd, env)
     ):
         return False
@@ -54843,11 +54884,11 @@ class LlamaCppBackend:
                             )
                             if (
                                 _res_ext_default
-                                and _res_arch == "qwen4exp"
+                                and _res_arch != "gemma4"
                                 and _res_n == 1
                                 and ctx > 0
                                 and self._can_estimate_kv()
-                                and (_res_fits or not explicit_ctx)
+                                and (_res_fits or (_res_arch == "qwen4exp" and not explicit_ctx))
                             ):
                                 # Auto gives context back further down; the micro-batch may use part of that.
                                 def _ctx_part_mib(_c: int) -> float:
@@ -54858,23 +54899,33 @@ class LlamaCppBackend:
                                     ) / 1024**2
 
                                 _part_mib = _ctx_part_mib(ctx)
-                                _left_mib = self._windows_commit_after_trim_mib(
-                                    _detected_gpus,
-                                    _res_need_mib,
-                                    short_mib = 0
+                                _short_mib = (
+                                    0
                                     if explicit_ctx
                                     else self._windows_commit_short_mib(
                                         _detected_gpus, is_vulkan_backend
-                                    ),
-                                    slack_mib = _gpu_usable(_detected_gpus[0])
+                                    )
+                                )
+                                _slack_mib = (
+                                    _gpu_usable(_detected_gpus[0])
                                     - model_size_fit / 1024**2
-                                    - _part_mib,
+                                    - _part_mib
+                                )
+                                _pays_context = _res_arch == "qwen4exp"
+                                _left_mib = self._windows_commit_after_trim_mib(
+                                    _detected_gpus,
+                                    _res_need_mib,
+                                    short_mib = _short_mib if _pays_context else 0,
+                                    slack_mib = _slack_mib,
                                     trimmable_mib = _part_mib
                                     - _ctx_part_mib(
                                         max(32768, int(ctx * _WINDOWS_INTEGRATED_CUDA_CTX_KEPT))
                                     ),
                                 )
-                                _res_fits = _left_mib >= _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB
+                                # Other archs must not make Auto give back context it keeps at 512.
+                                _res_fits = _left_mib >= _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB and (
+                                    _pays_context or _slack_mib - _res_cost_mib >= _short_mib
+                                )
                             if _res_fits and self._inkling2_hip_prompts:
                                 # What the ROCm prompt kernel frees buys context, not a larger micro-batch.
                                 with self._inkling2_hip_prompts_off():
@@ -65401,7 +65452,9 @@ class LlamaCppBackend:
                         _gpu_commit_prelaunch, getattr(self._process, "pid", None), binary
                     )
                 if not _load_cancelled():
-                    self._warm_moe_cache(_last_spawn_cmd or cmd)
+                    self._warm_moe_cache(
+                        _last_spawn_cmd or cmd, env = _last_spawn_env[1] if _last_spawn_env else env
+                    )
                 if not self._publish_healthy():
                     # Teardown began after the 200; publishing would report a model that is gone.
                     _cleanup_cancelled_load("App shut down as the load was completing")
@@ -68045,6 +68098,8 @@ class LlamaCppBackend:
         self,
         cmd: Sequence[str],
         timeout: float = 60.0,
+        *,
+        env: Optional[Mapping[str, str]] = None,
     ) -> None:
         """Pays the expert cache's one-time large-batch cost before publishing the load."""
         if os.environ.get("UNSLOTH_MOE_CACHE_WARMUP", "1").strip() == "0":
@@ -68057,7 +68112,7 @@ class LlamaCppBackend:
                 f"{self.base_url}/completion",
                 json = {
                     "prompt": self._MOE_CACHE_WARMUP_PROMPT,
-                    "n_predict": 1,
+                    "n_predict": _moe_warmup_tokens(cmd, env or {}),
                     "temperature": 0.0,
                     "cache_prompt": False,
                     "stream": False,
