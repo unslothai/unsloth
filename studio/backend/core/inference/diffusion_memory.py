@@ -2036,6 +2036,16 @@ def _allocatable_host_memory_mib(keep_mib: int = 0) -> Optional[int]:
     return max(int(free), _pin_available_mib(int(free)) - int(keep_mib))
 
 
+def _host_memory_after_writing_mib(written_mib: int) -> Optional[int]:
+    """Free system memory once ``written_mib`` of private file mappings are written: each page becomes process memory.
+
+    Linux counts such a page as free while it is clean and not marked as in use, even in the plain reading."""
+    if not sys.platform.startswith("linux"):
+        return _allocatable_host_memory_mib(written_mib)
+    free = _available_system_memory_mib()
+    return None if free is None else max(0, _pin_available_mib(int(free)) - int(written_mib))
+
+
 def _mapped_denoiser_mib(pipe: Any) -> int:
     """File-mapped weights read in every step; whole-module offload uploads its denoiser once, before the steps."""
     from .video_load_host_ram import mapped_host_mib
