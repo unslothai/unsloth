@@ -469,6 +469,7 @@ def _sanitize_config(
     if rag_scope is not None:
         allowed_rag = {
             "kb_id",
+            "kb_ids",
             "thread_id",
             "project_id",
             "default_top_k",
@@ -478,8 +479,14 @@ def _sanitize_config(
             "whole_doc",
         }
         unknown_rag = set(rag_scope) - allowed_rag
-        # Containers in ragScope can evade the sensitive-key scan.
-        non_scalar = any(isinstance(value, (dict, list, tuple)) for value in rag_scope.values())
+        kb_ids = rag_scope.get("kb_ids")
+        id_list = isinstance(kb_ids, list) and all(isinstance(i, str) for i in kb_ids)
+        # Containers in other ragScope fields can evade the sensitive-key scan.
+        non_scalar = any(
+            isinstance(value, (dict, list, tuple))
+            for key, value in rag_scope.items()
+            if not (key == "kb_ids" and id_list)
+        )
         if unknown_rag or non_scalar or _contains_sensitive_key(rag_scope):
             raise HTTPException(status_code = 400, detail = "Unsupported or sensitive ragScope field")
     mcp_sources = []

@@ -165,6 +165,50 @@ def int_grid(bits):
     return (None, 1.0, -(2.0 ** (bits - 1)), 2.0 ** (bits - 1) - 1)
 
 
+@torch.no_grad()
+def int4_scales(merged, delta, size):
+    """INT4 scale per group of `size` weights: NaN if not INT4, 0 for zeros. `delta` is the LoRA's part of `merged`, or None."""
+    want = merged.float()
+    base = want if delta is None else want - delta
+    want, base = (x.reshape(len(x), -1, size) for x in (want, base))
+    # Half a bf16 step, plus one after a chance-rounding LoRA merge; 2**-23 is two fp16 steps near 0. Other training is further off.
+    slack = want.abs() * ((0.51 if delta is None else 1.51) / 128) + 2.0**-23
+    top = base.abs().amax(2, keepdim = True)
+    scale = torch.full_like(top, math.nan)
+    for largest in (7, 8):
+        codes = (base * (largest / top)).nan_to_num_(nan = 0.0).round_()
+        low = ((base.abs() - slack) / codes.abs()).amax(2, keepdim = True)
+        high = ((base.abs() + slack) / codes.abs()).amin(2, keepdim = True)
+        found = (low <= high) & (codes.amax(2, keepdim = True) < 8)
+        squares = codes.square().sum(2, keepdim = True).clamp_(min = 1)
+        fit = (base * codes).sum(2, keepdim = True) / squares
+        scale = torch.where(found, fit.clamp(low, high), scale)
+    return scale[..., 0]
+
+
+@torch.no_grad()
+def keep_int4_scales(merged, delta_rows, scale):
+    """Base's INT4 scales put back into `scale` where they fit; None if not INT4. The quantizer's 7.5 divisor reaches no code: 7% off the grid."""
+    rows, cols = merged.shape
+    out = scale.clone()
+    low, high = int_grid(4)[2:]
+    step = max(1, (_CHUNK_ELEMENTS >> 3) // cols)
+    for start in range(0, rows, step):
+        part = slice(start, min(start + step, rows))
+        delta = delta_rows(part.start, part.stop).to(merged.device) if delta_rows else None
+        old = int4_scales(merged[part], delta, cols // scale.shape[1]).to(scale.dtype)
+        if start == 0 and old.isnan().float().mean() > 0.1:
+            return None
+        lowest, highest = merged[part].float().reshape(*old.shape, -1).aminmax(dim = 2)
+        needed = torch.maximum(lowest / low, highest / high)
+        # A fractional step past an endpoint always clips, even under stochastic rounding.
+        fits = (lowest / old).round() >= low
+        fits &= (highest / old).round() <= high
+        adjusted = torch.where(needed > old.float() * (1 + 0.51 / 128), needed, old)
+        out[part] = torch.where((old > 0) & fits, adjusted, scale[part])
+    return out
+
+
 def _step(values, grid):
     """Distance to the next value of `grid` away from zero, for float32 values."""
     if grid[0] is None:

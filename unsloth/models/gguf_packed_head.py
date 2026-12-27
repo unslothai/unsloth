@@ -4,6 +4,7 @@
 """Untied GGUF output head kept as its blocks, decoded one vocabulary chunk at a time; tied heads stay dense."""
 
 import os
+import weakref
 
 import torch
 from torch import nn
@@ -15,6 +16,7 @@ __all__ = [
     "packed_output_head_enabled",
     "densify_packed_output_head",
     "densify_packed_output_heads",
+    "share_packed_output_head",
     "patch_peft_for_packed_output_head",
 ]
 
@@ -44,10 +46,56 @@ def _vocab_step(in_features):
     return max(256, step // 256 * 256)
 
 
+# ggml 14 is Q6_K, which RTX 30 loses 30% with, so (8, 6) omits it; types not listed were not timed.
+_FAST_BLOCKS = {(8, 6): (12, 8), (8, 9): (12, 14, 8), (12, 0): (12, 14, 8)}
+_FAST_ROWS = 16
+
+
+def _rows_read_packed(packed, ggml_type, shape, dtype):
+    if not packed.is_cuda or _gp.gguf_ops().name == "reference":
+        return 0
+    try:
+        from unsloth_zoo.gguf_kernels import ops
+        x = torch.empty((0,), dtype = dtype, device = packed.device)
+        if ops._fused_ok(x, int(ggml_type)):
+            return ops._linear_fused_rows(x, int(ggml_type), shape)
+    except (ImportError, AttributeError, TypeError):
+        pass
+    return 0
+
+
+def _rows_as_fast_packed(packed, ggml_type):
+    if not packed.is_cuda or _ON_ROCM:
+        return 0
+    fast = _FAST_BLOCKS.get(tuple(torch.cuda.get_device_capability(packed.device)), ())
+    return _FAST_ROWS if int(ggml_type) in fast else 0
+
+
+def _card_is_short(model, head, rows):
+    from . import _utils
+
+    if any(
+        getattr(getattr(m, "_unsloth_block_swap", None), "indices", None)
+        for m in _utils._wrapper_chain(model)
+    ):
+        return True
+    packed = head._parameters["weight_packed"]
+    free = _utils._offload_free_bytes(model, [packed.device])[packed.device]
+    grows = head.out_features * head.in_features * head.compute_dtype.itemsize - packed.nbytes
+    return free - grows < _utils._training_reserve_bytes(model, batch_size = rows)[0]
+
+
 def _chunked_logits(head, x):
     x2 = x.reshape(-1, x.shape[-1])
     V, H = head.out_features, head.in_features
     packed = head._parameters["weight_packed"]
+    if (
+        head.__dict__.get(_SHARED_DECODE) is not None
+        and 0 < x2.shape[0] <= _rows_read_packed(packed, head.ggml_type, (V, H), x2.dtype)
+        and not torch.compiler.is_compiling()
+    ):
+        y = _gp._packed_matmul(x2, packed, head.ggml_type, (V, H), None, None, False)
+        return y.view(*x.shape[:-1], V)
     out = x2.new_empty((x2.shape[0], V))
     step = _vocab_step(H)
     for start in range(0, V, step):
@@ -99,6 +147,17 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 
     _unsloth_packed_lm_head = True
 
+    def unsloth_scoring_weight(self):
+        shared = self.__dict__.get(_SHARED_DECODE)
+        if shared is None:
+            return self.weight
+        held = shared[0]() if shared[0] is not None else None
+        if held is None:
+            from unsloth_zoo.fused_losses.packed_head import PackedHeadWeight
+            held = PackedHeadWeight(self)
+            shared[0] = weakref.ref(held)
+        return held
+
     def unsloth_decode_rows(
         self,
         start,
@@ -140,6 +199,53 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
             return _chunked_logits(self, x) if y is None else y
 
 
+_SHARED_DECODE = "_unsloth_shared_decode"
+_ON_ROCM = _gp._ON_ROCM
+
+
+def _scores_by_vocabulary_chunk(args):
+    try:
+        from unsloth_zoo.fused_losses.packed_head import _LOGPROBS, PackedHeadWeight  # noqa: F401
+    except ImportError:
+        return False
+    whole = (
+        "entropy_coef",
+        "use_adaptive_entropy",
+        "unsloth_distillation_coef",
+        "use_liger_kernel",
+    )
+    return _LOGPROBS and not any(getattr(args, name, None) for name in whole)
+
+
+def share_packed_output_head(model, args = None):
+    """True keeps the head packed for GRPO; False decodes it once, e.g. where rollouts run slower packed and the card has room."""
+    flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
+    if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
+        return False
+    dist = torch.distributed
+    if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+        return False
+    heads = [m for m in model.modules() if isinstance(m, UnslothGGUFOutputHead)]
+    if len(heads) != 1 or not _scores_by_vocabulary_chunk(args):
+        return False
+    head = heads[0]
+    rows = getattr(args, "per_device_train_batch_size", None) or 1
+    rows *= max(
+        getattr(args, "steps_per_generation", None) or 1,
+        getattr(args, "gradient_accumulation_steps", None) or 1,
+    )
+    shape = (head.out_features, head.in_features)
+    packed = head._parameters["weight_packed"]
+    if rows > _rows_read_packed(packed, head.ggml_type, shape, head.compute_dtype):
+        return False
+    if rows > _rows_as_fast_packed(packed, head.ggml_type) and not _card_is_short(
+        model, head, rows
+    ):
+        return False
+    head.__dict__.setdefault(_SHARED_DECODE, [None])
+    return True
+
+
 def keep_head_packed(model, module, name, output_embeddings, weight_scale):
     if module is not output_embeddings and not name.endswith("lm_head"):
         return False
@@ -164,6 +270,7 @@ def densify_packed_output_head(module, reason = "lm_head is trained"):
     module._buffers.pop("input_permutation", None)
     module._buffers.pop("input_inverse", None)
     module.__dict__.pop("_unsloth_packed_state", None)
+    module.__dict__.pop(_SHARED_DECODE, None)
     _gp._swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
     print(

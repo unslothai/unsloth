@@ -13,7 +13,6 @@ type ChatRuntime = Pick<
   "activeThreadId" | "activeGgufVariant" | "loadedModels" | "params"
 >;
 
-/** The character's own model when its next turn runs on it, null when the chat's model answers. */
 export function ownAnsweringModel(
   character: Pick<Character, "model" | "assistant"> | undefined,
   runtime: Pick<ChatRuntime, "activeGgufVariant" | "loadedModels"> & { params: { checkpoint: string } },

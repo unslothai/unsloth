@@ -113,6 +113,7 @@ import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
+import { kbRagScope } from "../utils/rag-source";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
@@ -1361,7 +1362,7 @@ export function toolResultModelText(
   return result;
 }
 
-/** Only unwrap our own wrapper; unwrapping another MCP result would drop its other fields. */
+/** Unwrap only our wrapper, or other MCP results lose fields. */
 function isSandboxWrapper(
   result: unknown,
   toolName?: string,
@@ -1421,7 +1422,7 @@ function serializeToolResultPart(
     content = result.length > 0 ? result : JSON.stringify({ result: "" });
   } else if (
     isMcpUiToolResult(result, tc.toolName ?? "") ||
-    // Unwrap only the exact wrapper by shape, or base64 replays as prompt text.
+    // Unwrap only the exact wrapper shape, or base64 replays as prompt text.
     (isMcpImageToolResult(result) &&
       (isImageToolName(tc.toolName) || isBareMcpImageWrapper(result))) ||
     isSearchImagesToolResult(result) ||
@@ -1959,7 +1960,7 @@ function hasReplayContent(content: OpenAIMessageContent | null): boolean {
   return Boolean(content);
 }
 
-/** status is session-only, so also read the persisted marker. */
+/** status is session-only: read the saved marker too. */
 function assistantTurnEndedEarly(message: RunMessage): boolean {
   return (
     message.status?.type === "incomplete" ||
@@ -2129,7 +2130,7 @@ function omitEarlierImages(messages: RunMessage[]): boolean {
     const content = message.content.filter(keep);
     messages[i] = {
       ...message,
-      // A dropped empty assistant would leave two user turns adjacent.
+      // Dropping an empty assistant would abut two user turns.
       content:
         content.length || !message.content.length
           ? content
@@ -2183,7 +2184,7 @@ function extractAudioPartBase64(
   return raw.startsWith("data:") ? raw.split(",")[1] : raw;
 }
 
-// Not collectImageParts: building the parts would copy the base64.
+// collectImageParts would copy the base64.
 export function messagesContainImage(messages: RunMessages): boolean {
   messages = messages.map(modelVisibleMessage);
   const isImage = (part: { type: string }) =>
@@ -2415,7 +2416,7 @@ function boundMcpImageResults(
   }: { readsImages: boolean; localMarkers: boolean; uncapped?: boolean },
 ): RunMessages {
   type Carrier = { message: number; part: number; images: McpImage[] };
-  // Split exchanges by the serializer's own rule so the two cannot drift.
+  // Reuse serializer's exchange split to avoid drift.
   const perExchange: Carrier[][] = [];
   messages.forEach((message, m) => {
     const parts = message.content;
@@ -2485,7 +2486,7 @@ function boundMcpImageResults(
   }) as RunMessages;
 }
 
-/** #18231: llama.cpp with auto-compaction keeps every tool picture. */
+/** #18231: auto-compacting llama.cpp keeps all tool pictures. */
 function compactingLlamaCppChat(
   state: Pick<
     ChatRuntimeState,
@@ -2532,7 +2533,7 @@ export async function buildLocalTokenCountHistory(
   const activeModel = runtimeState.models.find(
     (model) => model.id === runtimeState.params.checkpoint,
   );
-  // Backend limits run after parsing and cannot bound the upload body.
+  // Backend limits cannot bound the upload body.
   const messages = boundMcpImageResults(rawMessages, {
     readsImages: localTargetReadsImages(runtimeState),
     localMarkers: activeModel?.isGguf === false,
@@ -2645,7 +2646,7 @@ export async function buildLocalTokenCountExtras(
     residentCheckpoint,
   } = state;
   const codeToolsEnabled = codeToolsOn(state);
-  // Send enable_tools false explicitly, or the launcher may turn tools on.
+  // Send enable_tools false, or the launcher may enable tools.
   const threadField = {
     ...(threadId ? { thread_id: threadId } : {}),
     max_tokens: state.params.maxTokens,
@@ -2667,7 +2668,6 @@ export async function buildLocalTokenCountExtras(
   const ragOn = ragEnabled || projectRagEnabled;
   const sessionId = sandboxSessionIdFor(threadId, ragProjectId);
 
-  // Re-fetched so skills created since page load are priced.
   const skillTools = skillToolNames(
     await skillsForTools(ragProjectId, messages),
     codeToolsEnabled,
@@ -2691,7 +2691,7 @@ export async function buildLocalTokenCountExtras(
     localMediaTools.length === 0 &&
     skillTools.length === 0
   ) {
-    // Explicit false: the server defaults tools on; --enable-tools still outranks it.
+    // Server defaults tools on: send false; --enable-tools still wins.
     return {
       enable_tools: false,
       bypass_permissions: bypassPermissions,
@@ -2731,14 +2731,14 @@ export async function buildLocalTokenCountExtras(
       ? {
           rag_scope: {
             ...(ragEnabled && ragSource.type === "kb"
-              ? { kb_id: ragSource.kbId }
+              ? kbRagScope(ragSource)
               : ragEnabled && threadId
                 ? { thread_id: threadId }
                 : {}),
             ...(projectRagEnabled && ragProjectId
               ? { project_id: ragProjectId }
               : {}),
-            // A New Chat has no ids; a rag_scope of {} is falsy in Python, so the count would drop the tool and its nudge.
+            // New Chat has no ids; rag_scope {} is falsy in Python, so the count would drop the tool and nudge.
             default_top_k: ragTopK,
             mode: ragMode,
             autoinject: resolveAutoInject(ragAutoInject, residentCheckpoint ?? ""),
@@ -2827,7 +2827,7 @@ export async function resolveChatInstructions(
   systemPrompt: unknown,
   systemVariables: unknown,
   readThreadRecord?: ThreadRecordReader,
-  // AGENTS.md and the global prompt never go into copies or exports.
+  // Copies and exports never get AGENTS.md or the global prompt.
   opts?: { agentsMd?: boolean },
 ): Promise<string> {
   const clock = systemPromptClock(threadId);
@@ -2889,7 +2889,7 @@ async function instructionParts(
 ): Promise<InstructionParts> {
   const projectId = await resolveProjectId(threadId, readThreadRecord);
   const [projectInstructions, agentsMd] = await Promise.all([
-    // Copies and exports need saved instructions even when the folder is offline.
+    // Copies and exports need saved instructions even if the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
@@ -2922,7 +2922,7 @@ export async function resolveProjectId(
   readThreadRecord?: ThreadRecordReader,
   opts?: { rethrowReadFailure?: boolean; composerProjectId?: string | null },
 ): Promise<string | null> {
-  // Read before the await: a send survives navigation to another project.
+  // Read before awaiting: a send survives project navigation.
   const composerProjectId =
     opts?.composerProjectId !== undefined
       ? opts.composerProjectId
@@ -2998,7 +2998,7 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
 }
 
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
-// Refused or rejected preflights spend no load attempt, so need their own cap.
+// Preflight failures use no load attempt, so cap them too.
 const MAX_AUTO_VALIDATE_FAILURES = 12;
 const BIG_ENDIAN_GGUF_FILENAME_RE = /(^|[-_])be(?:[._-]|$)/gi;
 const GGUF_KNOWN_QUANT_RE =
@@ -3093,7 +3093,7 @@ type QueuedResolvedModelRuntime = {
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 
-// A background auto-load must restore every field describing the visible model.
+// A background auto-load must restore all visible-model fields.
 const VISIBLE_MODEL_RUNTIME_KEYS = [
   "activeLoadId",
   "activeGgufVariant",
@@ -3250,7 +3250,7 @@ function restoreVisibleModelState(snapshot: VisibleModelStateSnapshot): void {
     ...snapshot.runtime,
     ...snapshot.settings,
     params: { ...snapshot.settings.params },
-    // Keep newer per-thread totals: a provider run can finish during the load.
+    // A provider run can finish during the load; keep newer totals.
     contextUsage: liveUsage.contextUsage,
     contextUsageByThreadId: liveUsage.contextUsageByThreadId,
   });
@@ -3414,7 +3414,7 @@ const NON_CHAT_TASKS: ReadonlySet<string> = new Set([
   "speech-recognition-unsupported",
 ]);
 
-// ollama is excluded because local_model_resolver.py skips its scanner.
+// ollama is excluded: local_model_resolver.py skips its scanner.
 const AUTO_LOAD_LOCAL_SOURCES: ReadonlySet<string> = new Set([
   "models_dir",
   "lmstudio",
@@ -3434,7 +3434,7 @@ function isAutoLoadableLocalRow(
     // Absent capabilities means unclassified, not "not chat": requiring true fell through to downloading the default.
     row.capabilities?.can_chat !== false &&
     row.partial !== true &&
-    // Allowlist: an "unknown" or omitted format would let pickles through.
+    // Allowlist: an "unknown" or omitted format would admit pickles.
     (isGgufLocalRow(row) || row.model_format === "safetensors") &&
     !NON_CHAT_TASKS.has(row.task ?? "") &&
     !isTranslationOnlyRepo(row.model_id) &&
@@ -3576,7 +3576,7 @@ function rememberedMatch(
     : null;
 }
 
-/** A repo-id match only stands in for a missing exact row, never a failed one. */
+/** A repo-id match only replaces a missing exact row, never a failed one. */
 function rememberedSources(
   sources: AutoLoadSource[],
   remembered: { id: string; kind: LastLocalModelKind } | null,
@@ -3605,7 +3605,7 @@ function orderAutoLoadSources(
   };
   const size = (source: AutoLoadSource): number =>
     source.sizeBytes > 0 ? source.sizeBytes : Number.MAX_SAFE_INTEGER;
-  // Don't drop twins: a GGUF with no quant would lose its safetensors row.
+  // Keep twins: a GGUF with no quant would lose its safetensors row.
   return [...sources].sort((a, b) => rank(a) - rank(b) || size(a) - size(b));
 }
 
@@ -3689,11 +3689,11 @@ async function ensureDefaultModelDownloaded(
     if (variant?.downloaded && variant.partial !== true) return "ready";
     expectedBytes = variant?.download_size_bytes || variant?.size_bytes || 0;
   } catch {
-    // Sizing is cosmetic; the manager learns the real total from the server.
+    // Sizing is cosmetic.
   }
   abortSignal?.throwIfAborted();
 
-  // startJob sends the token raw and an expired one breaks public downloads.
+  // startJob sends the token raw; an expired one breaks public downloads.
   const prepared = await prepareHfTokenForUse(hfToken);
   abortSignal?.throwIfAborted();
   if (!prepared.proceed) return "cancelled";
@@ -3705,7 +3705,7 @@ async function ensureDefaultModelDownloaded(
     expectedBytes,
   };
   const jobKey = jobKeyOf(request.kind, request.repoId, request.variant);
-  // cancel() no-ops before the job exists, so remember the click and replay it.
+  // cancel() no-ops before the job exists, so save the click to replay.
   let cancelRequested = false;
   let cancelInFlight = false;
   let cancelEverIssued = false;
@@ -3755,7 +3755,7 @@ async function ensureDefaultModelDownloaded(
 
     cleanups.push(
       subscribeJobListeners(request.kind, request.repoId, {
-        // A cancel can fail and the transfer finish; still do not load it.
+        // A cancel can fail and the transfer finish; still don't load it.
         onComplete: (variant) =>
           isOurVariant(variant) &&
           finish(cancelRequested ? "cancelled" : "ready"),
@@ -3806,7 +3806,7 @@ async function ensureDefaultModelDownloaded(
   });
 }
 
-// The test harness slices helpers from here; keep them below MAX_AUTO_LOAD_ATTEMPTS.
+// Test harness slices helpers from here; keep them below MAX_AUTO_LOAD_ATTEMPTS.
 const CLI_LOAD_ADOPT_MAX_MS = 600_000;
 
 type ServerLoadBlocked = "still-loading" | "status-unavailable";
@@ -3816,7 +3816,7 @@ type SettledServerStatus =
   | { outcome: "stopped"; status?: undefined }
   | { outcome: ServerLoadBlocked; status?: undefined };
 
-/** `loading` statuses still name the outgoing model; never read residency off them. */
+/** `loading` statuses name the outgoing model; never read residency off them. */
 async function waitForSettledServerStatus(options: {
   abortSignal?: AbortSignal;
   stopEarly: () => boolean;
@@ -3839,7 +3839,7 @@ async function waitForSettledServerStatus(options?: {
       if (options?.stopEarly?.()) return { outcome: "stopped" };
 
       let status: InferenceStatusResponse | null = null;
-      // Capped so a half-open read cannot hold the loading lease past the deadline.
+      // Capped so a half-open read can't hold the loading lease past deadline.
       const poll = statusPollSignal(options?.abortSignal);
       try {
         status = await getInferenceStatus(poll.signal);
@@ -3941,7 +3941,7 @@ async function awaitMeasuredVerdict(signal?: AbortSignal): Promise<void> {
 async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   loaded: boolean;
   blockedByTrustRemoteCode: boolean;
-  /** True when a load failure was already toasted; callers must not replace it with generic advice. */
+  /** True once a load failure is toasted; callers must not swap in generic advice. */
   loadFailureReported?: boolean;
 }> {
   const pickedInChat =
@@ -4034,7 +4034,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   const loadFailure: {
     current: { label: string; detail: string; blamesModel: boolean } | null;
   } = { current: null };
-  // A fallback for a failed last used model must say so and not replace it (#18002).
+  // A fallback for a failed last used model must say so, not replace it (#18002).
   const rememberedMiss: { current: string | null } = { current: null };
 
   let autoLoadCancelled = false;
@@ -4044,7 +4044,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       error instanceof Error && error.message.trim()
         ? error.message.trim()
         : "";
-    // loadModel can reject before /load is sent; those must not blame the model.
+    // loadModel can reject before /load is sent; don't blame the model then.
     const marker = error as {
       unslothTransportFailure?: boolean;
       unslothUserCancelled?: boolean;
@@ -4065,12 +4065,12 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   async function canAutoLoad(request: LoadModelRequest): Promise<boolean> {
     options?.abortSignal?.throwIfAborted();
     const validation = await validateModel(request).catch((error: unknown) => {
-      // A rejected /validate never reaches loadAttempts, so count it here.
+      // A rejected /validate never reaches loadAttempts; count it here.
       validateFailures += 1;
       throw error;
     });
     options?.abortSignal?.throwIfAborted();
-    // Background auto-load never runs custom code or unsafe files; those need explicit consent.
+    // Background auto-load never runs custom code or unsafe files without consent.
     if (
       validation.requires_trust_remote_code ||
       validation.requires_security_review
@@ -4085,7 +4085,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       validateFailures += 1;
       return false;
     }
-    // Engine choice is the picker dialog's; the default engine would crawl (#8861).
+    // The picker dialog chooses the engine; the default would crawl (#8861).
     if (validation.managed_engine_offer) {
       hadNonTrustFailure = true;
       validateFailures += 1;
@@ -4202,7 +4202,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             candidate.ggufVariant ?? null,
           );
           if (stored.explicit) {
-            // An empty list clears; omitting the field lets /load carry old arguments over.
+            // An empty list clears; omitting it makes /load keep old args.
             resolvedExtraArgs = dropShadowedExtraArgs(clean(stored.tokens), config);
           }
         } else if (resolvedExtraArgs !== null && resolvedExtraArgs.length > 0) {
@@ -4227,7 +4227,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             candidate.kind === "gguf" && !diffusionUnknown,
           )
         : null;
-    // A tensor split only applies to the GPU set it was saved with.
+    // A tensor split only fits the GPU set it was saved with.
     const effectiveTensorSplit = reconcileTensorSplit(
       config.tensorSplit,
       config.selectedGpuIds,
@@ -4247,7 +4247,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       platform.chatOnlyReason,
       platform.mlxInference,
     );
-    // MLX uses the saved preference: the live store may hold another model's settings.
+    // MLX uses the saved preference; the live store may be another model's.
     const standingSpec = candidateIsMlx
       ? resolveSpeculativeSettingsForLoad({ usePersistedPreference: true })
       : specSettings;
@@ -4291,7 +4291,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         { ...config, llamaExtraArgs: resolvedExtraArgs },
         { isGguf: candidate.kind === "gguf", isDiffusion, isMlx: candidateIsMlx },
       ),
-      // A remembered manual DiffusionGemma split (0 especially) must not be refused as a full-GGUF occupant.
+      // Don't refuse a remembered DiffusionGemma split (even 0) as full-GGUF occupant.
       ...(candidate.kind === "gguf"
         ? {
             gpu_memory_mode: effectiveGpuMemoryMode,
@@ -4306,7 +4306,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       skippedAutoLoadCandidates.add(
         autoLoadCandidateKey(
           candidate.kind,
-          // A cached repo and a local row can alias the same files; block both.
+          // A cached repo and local row can alias the same files; block both.
           candidate.loadId ?? candidate.id,
           candidate.ggufVariant,
         ),
@@ -4329,10 +4329,10 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       throw error;
     });
     reportEvicted(loadResp);
-    // Still await /load after cancel so the lifecycle stays serialized.
+    // Await /load even after cancel to serialize the lifecycle.
     options?.abortSignal?.throwIfAborted();
     applyAutoLoadRuntimeState(options, () => {
-      // Save only a global-settings value, else a remembered model rewrites the default.
+      // Save only a global setting, or a remembered model rewrites the default.
       if (config.speculativeType == null && !candidateIsMlx) {
         saveSpeculativeType(effectiveSpeculativeType);
       }
@@ -4413,7 +4413,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           nUbatch: committedNUbatch,
           loadedNUbatch: committedNUbatch,
           ...committedServerTuningState(config, loadResp.is_diffusion ?? false),
-          // Seed rollback args here; the status applier cannot under the loading lease.
+          // Seed rollback args here; the loading lease blocks the status applier.
           loadedLlamaExtraArgs:
             loadResp.requested_llama_extra_args !== undefined
               ? (loadResp.requested_llama_extra_args ?? [])
@@ -4439,7 +4439,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           nUbatch,
           loadedNUbatch: nUbatch,
           ...(mlx ? committedMlxServerTuningState(config) : clearedServerTuningState()),
-          // Null so a rollback to this model does not resend a GGUF's arguments.
+          // Null so rollback to this model doesn't resend a GGUF's args.
           loadedLlamaExtraArgs: null,
           // A stale true disableVision would carry to the next model.
           disableVision: mlx ? (loadResp.disable_vision ?? false) : false,
@@ -4469,7 +4469,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     return true;
   }
   try {
-    // Fail closed: a failed listing must not look empty and trigger a download.
+    // Fail closed: a failed listing must not look empty and start a download.
     const inventory = await Promise.allSettled([
       listCachedGguf(options?.abortSignal),
       listCachedModels(hfToken, options?.abortSignal),
@@ -4484,12 +4484,12 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const localRows =
       localSettled.status === "fulfilled" ? localSettled.value.models : [];
     const inventoryIncomplete = inventory.some((r) => r.status === "rejected");
-    // Only the managed-cache lookups: /api/hub/local also reports hf_cache rows.
+    // Only managed-cache lookups: /api/hub/local also reports hf_cache rows.
     const cachedInventoryFailed =
       ggufSettled.status === "rejected" || modelsSettled.status === "rejected";
     if (inventoryIncomplete) hadNonTrustFailure = true;
 
-    // An unmeasured verdict admits non-GGUF caches that a chat-only host refuses.
+    // An unmeasured verdict admits non-GGUF caches chat-only hosts refuse.
     if (
       usePlatformStore.getState().capabilitiesUnknown() &&
       (allModelRepos.some(isChattableCachedRepo) ||
@@ -4591,7 +4591,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             options?.abortSignal?.throwIfAborted();
             noteRememberedMiss();
             hadNonTrustFailure = true;
-            // No rejection is recorded on this path; skip here or the quant loops forever.
+            // No rejection is recorded here; skip it or the quant loops forever.
             skippedAutoLoadCandidates.add(
               autoLoadCandidateKey(
                 candidate.kind,
@@ -4667,7 +4667,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         n_cpu_moe: 0,
         gpu_ids: defaultGpuIds ?? undefined,
       };
-      // Preflight before the download: training or the placement guard can refuse.
+      // Preflight before download: training or the placement guard can refuse.
       if (!(await canAutoLoad(request))) {
         toast.dismiss(toastId);
         return { loaded: false, blockedByTrustRemoteCode };
@@ -4750,7 +4750,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...loadedModelState(loadResp),
           reasoningEnabled,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          // n_parallel was omitted; a staged override would look applied and be re-sent.
+          // n_parallel was omitted; a staged override would seem applied and be resent.
           nParallel: null,
           loadedNParallel: null,
           ...committedReasoningBudget(loadResp, null),
@@ -4815,7 +4815,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
     abortSignal.throwIfAborted();
     const visibleState = useChatRuntimeStore.getState();
     if (isExternalModelId(visibleState.params.checkpoint)) {
-      // Hold the lease and fail closed: a failed read does not prove the server empty.
+      // Hold the lease: a failed read doesn't prove the server empty.
       const settled = await waitForSettledServerStatus({ abortSignal });
       abortSignal.throwIfAborted();
       if (settled.outcome !== "settled") {
@@ -5015,7 +5015,7 @@ async function deepResearchRunSettings(
     runtime.ragEnabled || projectRagEnabled
       ? {
           ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
-            ? { kb_id: runtime.ragSource.kbId }
+            ? kbRagScope(runtime.ragSource)
             : runtime.ragEnabled
               ? { thread_id: threadId }
               : {}),
@@ -5084,7 +5084,7 @@ function sideContextTokens(
         percent: localAutoCompactPercent(runtime, threadId),
       });
   if (!trigger) return 0;
-  // A strict server refuses a prompt that leaves no room for the whole reply.
+  // Strict servers refuse prompts leaving no room for the whole reply.
   if (external && window) trigger = Math.min(trigger, window - (external.replyLimit ?? 0));
   let taken = SIDE_CONTEXT_RESERVE + sentTokens(run.systemPrompt) + sentTokens(run.messages);
   if (run.usesTools) taken += trigger / 3;
@@ -5114,7 +5114,7 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
-      // Before the first await: a pick made while this send is admitted is newer than this send's model.
+      // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
@@ -5131,7 +5131,7 @@ export function createOpenAIStreamAdapter(
         ? creationClaim.projectId
         : (useChatRuntimeStore.getState().activeProjectId ?? null);
       await useChatRuntimeStore.getState().hydratePersistedSettings();
-      // The backend reads settings from SQLite; the mirror is debounced, so flush.
+      // The backend reads settings from SQLite, so flush the debounced mirror.
       await flushPendingChatSettings();
       await awaitPendingQwenDefaultsMigration();
       // Every run path reaches here, so wait for this chat's own settings (else a chat stored as "ask"
@@ -5365,7 +5365,7 @@ export function createOpenAIStreamAdapter(
         if (transitionSignal.aborted) return;
 
         const threadKey = resolvedThreadId;
-        // Background stop/archive/delete reach the run only via this map; register before creating the run.
+        // Background stop/archive/delete need this map entry: add it before creating the run.
         let researchRunId: string | null = null;
         let researchAttempt = 0;
         let researchStopRequested = false;
@@ -5416,7 +5416,7 @@ export function createOpenAIStreamAdapter(
             threadId: resolvedThreadId,
             userMessageId: userMessage.id,
             assistantMessageId: unstable_assistantMessageId,
-            // omit empty fields: old backends reject unknown fields with 422.
+            // Omit empty fields: old backends 422 on unknown fields.
             ...(researchQuestion ? { question: researchQuestion } : {}),
             ...researchSettings,
           });
@@ -5438,7 +5438,7 @@ export function createOpenAIStreamAdapter(
               try {
                 ingestResearchUpdate(await cancelResearchHandoff(createdRun.id, researchAttempt));
               } catch {
-                // The durable run remains visible and can be stopped again after recovery.
+                // The durable run stays visible and can be stopped again after recovery.
               }
             }
             return;
@@ -5495,7 +5495,7 @@ export function createOpenAIStreamAdapter(
       const computerTools = computerUseToolsForTurn();
       const stepwiseTools = browserTools.length > 0 || computerTools.length > 0;
       const toolConfirmationIdsByBackendId = new Map<string, string>();
-      // Local tool ids repeat across turns and panes; scope by pane and unstable_threadId (the reader's remoteId).
+      // Local tool ids repeat across turns and panes; scope by pane and unstable_threadId (reader's remoteId).
       const toolOutputPaneScope = toolThreadScope(
         options.toolScope ?? toolPaneScope(options.modelType, options.pairId),
         unstable_threadId,
@@ -5534,7 +5534,7 @@ export function createOpenAIStreamAdapter(
           store.clearPendingImageEditReference();
         }
       };
-      // The waits below let the user open another chat, whose settings fill the store.
+      // Waits below let the user open another chat, whose settings fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
       if (runtime.modelLoading) {
@@ -5668,7 +5668,7 @@ export function createOpenAIStreamAdapter(
       );
       if (!queuedRunSettings || options.pairId)
         runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
-      // Read before the next wait, which lets the user open another chat.
+      // Read before the next wait lets the user open another chat.
       const chatThinking = queuedRunSettings
         ? queuedRunSettings.chatThinking
         : (runChatSettingsLive ? withChatOwnedSettings(liveRuntime) : chatOwnedAtSend).reasoningEnabled;
@@ -5969,7 +5969,7 @@ export function createOpenAIStreamAdapter(
             } as unknown as RunMessage,
           ]
         : rawMessages;
-      // Bound before building the envelope so dropped content is never stringified.
+      // Bound before building the envelope to never stringify dropped content.
       const messages = boundMcpImageResults(historyMessages, {
         readsImages: targetReadsImages,
         localMarkers: mcpImagesLocalMarkers,
@@ -6129,7 +6129,7 @@ export function createOpenAIStreamAdapter(
         });
         throw new Error("A response that stopped mid-thought cannot be resumed here.");
       }
-      // Without trailing text the prompt ends at the last tool result, so the model just takes its next turn.
+      // Without trailing text the prompt ends at the last tool result, so the model takes its next turn.
       const resumesText = Boolean(
         continuation &&
           (!carriedTurn || continuation.partial || resumedThought),
@@ -6207,7 +6207,7 @@ export function createOpenAIStreamAdapter(
             { agentsMd: true },
           );
       const externalReplyLimit = () =>
-        // Claude Code's cap is shared with thinking: send only a limit saved on the connection.
+        // Claude Code's cap is shared with thinking: send only the connection's saved limit.
         externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
           ? externalProvider.maxOutputTokens || null
           : externalRequestMaxTokens(
@@ -6331,7 +6331,7 @@ export function createOpenAIStreamAdapter(
         .find((message) => message.role === "user");
       // Scan post-prune history so a refused turn's media cannot leak forward.
       const imageBase64 = findLatestUserImageBase64(survivingMessages);
-      // A newly staged clip would switch a continuation to the uncontinuable audio path.
+      // A newly staged clip would move a continuation to the uncontinuable audio path.
       const audioBase64 = findLatestUserAudioBase64(
         survivingMessages,
         !queuedRunSettings && !continuation,
@@ -6433,7 +6433,6 @@ export function createOpenAIStreamAdapter(
         runtime.loadedIsGguf === false &&
         runtime.loadedIsMlx === false;
       const isCloudForCompaction = isExternalModelId(params.checkpoint);
-      // Taken once: a retried request keeps it, the next turn does not.
       const compactNow =
         takeThreadCompactionRequest(resolvedThreadId) &&
         (isGgufForCompaction || isMlxForCompaction || isNpuForCompaction ||
@@ -6653,12 +6652,12 @@ export function createOpenAIStreamAdapter(
       let producedReplyText = false;
       const repairContinuation =
         isExternalRequest && !resumesExactly(externalProvider?.providerType);
-      // Repair once on the finished turn; per-arrival runs could shrink published text.
+      // Repair the finished turn once; per-arrival runs could shrink published text.
       const mergeContinuation = createContinuationMerger(
         continuationPartial,
         repairContinuation,
       );
-      // The final merge can rewrite the prefix, which an extend-only parse cannot follow.
+      // An extend-only parse cannot follow if the final merge rewrites the prefix.
       const trustAppends = !(continuationPartial && repairContinuation);
       let segmentedText = createSegmentedAssistantText({ trustAppends });
       const setParseThink = (next: boolean): void => {
@@ -6671,7 +6670,6 @@ export function createOpenAIStreamAdapter(
           parseThink,
         });
       };
-      // Grow cumulativeText only here, so all derived state sees the same order.
       const appendCumulative = (text: string): void => {
         if (!text) {
           return;
@@ -6726,12 +6724,12 @@ export function createOpenAIStreamAdapter(
           livePreviewBuild = false;
         }
       };
-      // Must precede liveCustom, which reads it (temporal dead zone).
+      // Must precede liveCustom, its reader (temporal dead zone).
       let contextWindowExceeded = false;
       let quoteCut = false;
       let repeating = false;
       let reasoningCheckpoint: boolean | undefined;
-      // Provisional reason on every yield, since aborts skip terminal yields; a reported window outranks it.
+      // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
         ...reasoningDurationTracker.metadata(),
@@ -6759,7 +6757,7 @@ export function createOpenAIStreamAdapter(
             contextWindowExceeded,
           ),
         },
-        // Only the last streamed yield survives a closed tab; any later yield replaces this.
+        // A closed tab keeps only the last streamed yield; any later yield replaces this.
         generationInterrupted: generationDecision !== "durable",
         ...generationCustom(),
         ...roleplayCustom,
@@ -6848,7 +6846,7 @@ export function createOpenAIStreamAdapter(
             part.argsText
           )
             continue;
-          // Move metadata to the previous call: it can hold Gemini's thought signature, which replay requires.
+          // Move metadata to the previous call: it can hold Gemini's replay-required thought signature.
           const previous = toolCallParts[at - 1] as
             | PositionedToolCallPart
             | undefined;
@@ -6862,7 +6860,7 @@ export function createOpenAIStreamAdapter(
           releaseStreamedCard(part.toolCallId);
           changed = true;
         }
-        // The backend drops nameless calls before reserving ids, so drop them here too.
+        // Drop nameless calls here too: the backend does so before reserving ids.
         for (let at = toolCallParts.length - 1; at >= 0; at -= 1) {
           const part = toolCallParts[at] as PositionedToolCallPart;
           if (part.toolName || part._delta_index === undefined) continue;
@@ -6950,7 +6948,7 @@ export function createOpenAIStreamAdapter(
         const minted = toolCallParts.filter(
           (part) =>
             !providerSentToolCallIds.has(part.toolCallId) &&
-            // This round's cards only: the backend's ledger is append-only, never renumbers.
+            // This round's cards only: the backend never renumbers earlier ones.
             (part as PositionedToolCallPart)._delta_index !== undefined,
         ) as PositionedToolCallPart[];
         const carried = minted.map((part) => ({
@@ -6974,7 +6972,7 @@ export function createOpenAIStreamAdapter(
           const at = toolCallParts.indexOf(held.part);
           if (at !== -1) toolCallParts[at] = { ...held.part, toolCallId: "" };
         }
-        // Reserve only after the loop above, which frees every minted id.
+        // Reserve only after the above loop frees every minted id.
         if (claimed !== undefined) reservedToolCallIds.add(claimed);
         for (const held of carried) {
           const to = mintStreamedCardId(held.part._delta_index);
@@ -7232,7 +7230,7 @@ export function createOpenAIStreamAdapter(
             ...localReasoningFields,
             ...localPreserveThinkingField(runtime),
           });
-      // Must precede the continuation yield, which an abort during load saves as is.
+      // Must precede the continuation yield, saved as is on abort during load.
       setParseThink(
         isExternalRequest
           ? requestParsesThinkTags({
@@ -7296,7 +7294,7 @@ export function createOpenAIStreamAdapter(
       }> = [];
       let anthropicRefusalSeen = false;
       const serverTimingState = createStreamTimingState<ServerUsage, ServerTimings>();
-      // Gate on this run's model and thread; a first turn gets a thread id mid-run, so read that adopted key.
+      // A first turn gets its thread id mid-run: gate on that adopted key and this run's model.
       const publishContextUsage = (
         reported: NonNullable<
           ReturnType<typeof useChatRuntimeStore.getState>["contextUsage"]
@@ -7344,9 +7342,9 @@ export function createOpenAIStreamAdapter(
         };
       };
 
-      // Colab-style proxies can swallow fetch aborts, so also POST the cancel.
+      // Colab-style proxies can swallow fetch aborts: also POST the cancel.
       const onAbortCancel = () => {
-        // detach=true means unmount; only an explicit Stop cancels the backend run.
+        // detach=true means unmount; only explicit Stop cancels the backend run.
         if ((runSignal.reason as { detach?: boolean } | undefined)?.detach) {
           return;
         }
@@ -7367,7 +7365,7 @@ export function createOpenAIStreamAdapter(
         if (!stopPlan.postLegacyCancel) return;
         const body: Record<string, string> = { cancel_id: cancelId };
         if (sandboxSessionId) body.session_id = sandboxSessionId;
-        // Not authFetch: its 401 redirect would kick the user out mid-stop.
+        // Not authFetch: its 401 redirect kicks the user out mid-stop.
         const token = getAuthToken();
         // apiUrl: in Tauri the webview origin is not the backend.
         void fetch(apiUrl("/api/inference/cancel"), {
@@ -7628,7 +7626,7 @@ export function createOpenAIStreamAdapter(
               ...(externalCapabilities?.presencePenalty
                 ? { presence_penalty: params.presencePenalty }
                 : {}),
-              // Not codeToolsEnabled: hosted code with this body would 400 on permission_mode.
+              // Not codeToolsEnabled: hosted code 400s on this body's permission_mode.
               ...(supportsStudioToolsForThisTurn &&
               (toolsEnabled ||
                 studioLocalCodeTools.length > 0 ||
@@ -7653,7 +7651,7 @@ export function createOpenAIStreamAdapter(
                       ...computerTools,
                       ...localMediaTools,
                       ...taskListTools(studioLocalCodeTools.length > 0 || browserTools.length > 0),
-                      // Hosted tools without a local stand-in must be listed too, or they are dropped.
+                      // Hosted tools with no local stand-in are dropped unless listed.
                       ...(imageGenerationEnabledForThisTurn
                         ? ["image_generation"]
                         : []),
@@ -7680,7 +7678,7 @@ export function createOpenAIStreamAdapter(
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
                     deduplicate_tool_calls: runtime.deduplicateToolCalls,
-                    // Required: enabled_tools ["web_search"] alone looks like an older bundle's hosted search.
+                    // Required: enabled_tools ["web_search"] alone looks like older bundles' hosted search.
                     run_tools_locally: true,
                     ...(sandboxSessionId
                       ? { session_id: sandboxSessionId }
@@ -7693,7 +7691,7 @@ export function createOpenAIStreamAdapter(
                       ? {
                           rag_scope: {
                             ...(ragEnabled && ragSource.type === "kb"
-                              ? { kb_id: ragSource.kbId }
+                              ? kbRagScope(ragSource)
                               : ragEnabled && resolvedThreadId
                                 ? { thread_id: resolvedThreadId }
                                 : {}),
@@ -7736,7 +7734,7 @@ export function createOpenAIStreamAdapter(
                           : []),
                       ],
                     }
-                  // Explicit false: omission uses the server's tools-on default and bills provider tools.
+                  // Explicit false: omission enables server tools, billing provider tools.
                   :
                     { enable_tools: false }),
               ...(deepResearchArmed ? { deep_research_armed: true } : {}),
@@ -7900,7 +7898,7 @@ export function createOpenAIStreamAdapter(
                     ? {
                         rag_scope: {
                           ...(ragEnabled && ragSource.type === "kb"
-                            ? { kb_id: ragSource.kbId }
+                            ? kbRagScope(ragSource)
                             : ragEnabled && resolvedThreadId
                               ? { thread_id: resolvedThreadId }
                               : {}),
@@ -7936,7 +7934,7 @@ export function createOpenAIStreamAdapter(
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                 }
-              : // Explicit false keeps UI-off tools disabled; --enable-tools still overrides it
+              : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),
           };
         };
@@ -8028,7 +8026,7 @@ export function createOpenAIStreamAdapter(
                     releaseLiveGenerationRun(cancelId);
                   }
                   if (!generationRun) {
-                    // Null on a Stop race or unparsable 2xx body; a bare return would settle as complete.
+                    // Null on Stop race or unparsable 2xx body; a bare return would settle as complete.
                     if (generationDecision === "durable") {
                       if (runSignal.aborted) {
                         throw runSignal.reason ??
@@ -8104,7 +8102,7 @@ export function createOpenAIStreamAdapter(
                 if (!(error instanceof ChatGenerationStalledError)) throw error;
                 generationStalled = true;
                 notifyPromptQueueRunFailed(resolvedThreadId);
-                // Without `incomplete`, assistant-ui treats the partial reply as finished.
+                // Without `incomplete`, assistant-ui deems the partial reply finished.
                 incompleteReason = "interrupted";
               }
               if (generationStatus === "failed") {
@@ -8384,7 +8382,7 @@ export function createOpenAIStreamAdapter(
                 chunk as unknown as { _toolEvent?: Record<string, unknown> }
               )._toolEvent;
               if (toolEvent !== undefined) {
-                // Unsloth tool events end the provider turn; finish_reason is not enough, as hosted tools run inside it.
+                // Unsloth tool events end the provider turn; finish_reason won't do, as hosted tools run inside it.
                 if (!chunk.choices && toolEvent.tool_name !== "studio_load_skill") {
                   endProviderTurn();
                 }
@@ -8421,7 +8419,7 @@ export function createOpenAIStreamAdapter(
                   const newContainerId = toolEvent.container_id as
                     | string
                     | undefined;
-                  // Durable Anthropic events are saved atomically with the server event.
+                  // Durable Anthropic events save atomically with the server event.
                   if (
                     newContainerId &&
                     resolvedThreadId &&
@@ -8500,7 +8498,7 @@ export function createOpenAIStreamAdapter(
                 }
                 if (toolEvent.type === "context_window_exceeded") {
                   contextWindowExceeded = true;
-                  // assistant-ui saves the last STREAMED yield, so publish why the turn ended now.
+                  // assistant-ui saves the last STREAMED yield: publish now why the turn ended.
                   canPublish.published();
                   yield {
                     content: liveAssistantContent(),
@@ -8665,7 +8663,7 @@ export function createOpenAIStreamAdapter(
                   const approvalId = (toolEvent.approval_id as string) || "";
                   const awaitingConfirmation =
                     toolEvent.awaiting_confirmation === true;
-                  // Reuse the provisional card's id, else a second card opens and the first spins forever.
+                  // Reuse the provisional card's id, or that card spins forever.
                   const openPartId = backendToolCallId
                     ? toolPartIdByBackendId.get(backendToolCallId)
                     : undefined;
@@ -8681,7 +8679,7 @@ export function createOpenAIStreamAdapter(
                   if (awaitingConfirmation && backendToolCallId) {
                     toolConfirmationIdsByBackendId.set(backendToolCallId, id);
                   }
-                  // Call ids like call_0 restart per response, so drop stale output under this key.
+                  // Call ids like call_0 restart per response: drop stale output under this key.
                   const staleKey = scopedToolOutputKey(id);
                   useChatRuntimeStore.getState().clearToolLiveOutput(staleKey);
                   useChatRuntimeStore.getState().clearToolFullOutput(staleKey);
@@ -8791,7 +8789,7 @@ export function createOpenAIStreamAdapter(
                   );
                   if (idx !== -1) {
                     const rawEvent = (toolEvent.result as string) ?? "";
-                    // Extract created files before __IMAGES__, only for tools that emit them; elsewhere that line is content.
+                    // Extract created files before __IMAGES__, only for file-emitting tools; elsewhere that line is content.
                     const { text: withUi, files: createdFiles, ...ran } =
                       SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")
                         ? extractCreatedFiles(rawEvent)
@@ -8855,7 +8853,7 @@ export function createOpenAIStreamAdapter(
                       parsedResult = mcpImages;
                     } else if (imgIdx !== -1) {
                       const text = rawResult.slice(0, imgIdx);
-                      // "_default" is the backend sandbox dir without a session_id (tools.py _get_workdir).
+                      // "_default" is the backend sandbox dir without session_id (tools.py _get_workdir).
                       const sessionId = sandboxSessionId || "_default";
                       try {
                         const images = JSON.parse(
@@ -8960,7 +8958,7 @@ export function createOpenAIStreamAdapter(
               if (chunk.usage && chunk.choices?.length === 0) continue;
 
               totalChunks += 1;
-              // Latched: a provider can send the terminal finish_reason ahead of its usage chunk.
+              // Latched: finish_reason can precede the usage chunk.
               if (chunk.choices?.[0]?.finish_reason === "length") {
                 incompleteReason = "length";
                 if (!isExternalRequest) reasoningCheckpoint = chunk.reasoning_checkpoint;
@@ -9135,7 +9133,7 @@ export function createOpenAIStreamAdapter(
                 );
                 geminiReplayStateChanged = true;
               }
-              // Metadata-only Gemini signature parts need an immediate yield, or Stop could lose them.
+              // Yield metadata-only Gemini signatures now, or Stop may lose them.
               replayStateChanged ||=
                 geminiReplayStateChanged && !delta && !reasoning;
               const rawDeltaToolCalls = (
@@ -9168,7 +9166,7 @@ export function createOpenAIStreamAdapter(
                     !providerSentToolCallIds.has(stableId) &&
                     toolCallParts.some((part) => part.toolCallId === stableId)
                   ) {
-                    // Renumber first: marking a minted card provider-sent earlier would exempt it from the move.
+                    // Renumber before marking provider-sent, which would exempt a minted card.
                     renumberMintedCards(stableId);
                     providerSentToolCallIds.add(stableId);
                     reservedToolCallIds.add(stableId);
@@ -9176,7 +9174,7 @@ export function createOpenAIStreamAdapter(
                   const stablePartId = stableId
                     ? resolveToolPartId(stableId)
                     : undefined;
-                  // Reserve before minting any card id, so a provider's own `tool_call_0` keeps its id.
+                  // Reserve before minting so a provider's `tool_call_0` keeps its id.
                   if (stableId) {
                     reservedToolCallIds.add(stableId);
                     providerSentToolCallIds.add(stableId);
@@ -9201,14 +9199,14 @@ export function createOpenAIStreamAdapter(
                   })();
                   const namesThisCall =
                     !!stablePartId && matched?.toolCallId === stablePartId;
-                  // Only a "{" opens a next call; splitting on a scalar suffix runs the tool twice.
+                  // Only "{" opens a next call; splitting on a scalar suffix runs the tool twice.
                   const bringsArgs = deltaArgs.trim().startsWith("{");
                   const closedSlot = slotIsClosed && !namesThisCall;
                   const idNamesAnotherCall =
                     !!stablePartId &&
                     !!call.function?.name &&
                     !!matched?.toolName &&
-                    // Not a prefix test: a catalog holds both "web" and "web_search".
+                    // Not a prefix test: catalogs hold both "web" and "web_search".
                     call.function.name !== matched.toolName;
                   const resendsThisCall =
                     !!stablePartId &&
@@ -9216,7 +9214,7 @@ export function createOpenAIStreamAdapter(
                     !matched._has_stable_id &&
                     call.function?.name === matched.toolName &&
                     deltaArgs === matched.argsText;
-                  // At a closed slot, the SAME name again is a resend (llama-server, vLLM), not a next call.
+                  // At a closed slot, the SAME name is a resend (llama-server, vLLM), not a new call.
                   const namesNextCall =
                     !!call.function?.name &&
                     !!matched?.toolName &&
@@ -9258,7 +9256,7 @@ export function createOpenAIStreamAdapter(
                     argsFragment.length + (call.function?.name?.length ?? 0);
                   if (existing) {
                     const prevName = existing.toolName ?? "";
-                    // llama-server resends the growing name, OpenAI streams fragments; same rule as the backend.
+                    // llama-server resends the growing name, OpenAI streams fragments; same rule as backend.
                     const nameFragment = call.function?.name ?? "";
                     const nextName =
                       !nameFragment || (closedSlot && prevName)
@@ -9325,7 +9323,7 @@ export function createOpenAIStreamAdapter(
                           ? { extra_content: prevExtra }
                           : {}),
                       ...(idx !== undefined ? { _delta_index: idx } : {}),
-                      // An arguments field, even "", means the call started, so the card survives the sweep.
+                      // Any arguments field, even "", means the call started and survives the sweep.
                       _announced_only:
                         (existing as PositionedToolCallPart)._announced_only ===
                           true && call.function?.arguments === undefined,
@@ -9372,7 +9370,7 @@ export function createOpenAIStreamAdapter(
                     const nameFragment = call.function?.name ?? "";
                     const heldName = matched?.toolName ?? "";
                     const freshName = nameFragment || heldName;
-                    // With several calls, metadata goes to the last one this delta closes, as in the backend.
+                    // The last call this delta closes gets the metadata, as in the backend.
                     const waiting = matched
                       ? pendingExtraByPartId.get(matched.toolCallId)
                       : undefined;
@@ -9465,7 +9463,7 @@ export function createOpenAIStreamAdapter(
                     stampedProvenance = true;
                   }
                 }
-                // After the deltas: finish_reason can share a chunk with the last name-only delta.
+                // After deltas: finish_reason can share the last name-only delta's chunk.
                 if (chunk.choices?.[0]?.finish_reason) {
                   replayStateChanged ||= endProviderTurn();
                 }
@@ -9559,7 +9557,7 @@ export function createOpenAIStreamAdapter(
                 );
               }
               if (parsedReasoningGroupCount > 0) {
-                // Some providers close reasoning per chunk; reopen it so the timer spans the pass.
+                // Some providers close reasoning per chunk: reopen so the timer spans the pass.
                 reasoningDurationTracker.resumeGroup(
                   parsedReasoningGroupCount - 1,
                   lastReasoningGroupTextLength(assistantContent),
@@ -9610,7 +9608,7 @@ export function createOpenAIStreamAdapter(
               retriedWithRefreshedKey = true;
               continue;
             }
-            // The tool ran, so its research run is owed even without acknowledgement, unless stopped.
+            // The tool ran, so research is owed even unacknowledged, unless stopped.
             if (deepResearchHandoff.question !== null && !runSignal.aborted) {
               try {
                 yield* startDeepResearch(deepResearchHandoff.question, runSignal);
@@ -9646,7 +9644,7 @@ export function createOpenAIStreamAdapter(
           }
           return;
         }
-        // Strip a trailing ${...} only on the finished reply: per arrival it ate real text (#9098).
+        // Strip a trailing ${...} only when finished: per arrival it ate real text (#9098).
         if (
           isExternalRequest &&
           producedReplyText &&
@@ -9732,14 +9730,14 @@ export function createOpenAIStreamAdapter(
 
         const finishedAt = Date.now();
 
-        // Never fetch unasked pictures behind approval or after private documents were retrieved.
+        // Never fetch unasked pictures behind approval or after private document retrieval.
         const answerUsedPrivateDocs =
           ragEnabled ||
           projectRagEnabled ||
           messagesUsePrivateContent(messages) ||
           sideContext.some(({ pictures }) => pictures) ||
           toolCallParts.some((part) => part.toolName === "search_knowledge_base");
-        // This run's values: a chat switch must not make it read another chat's level.
+        // This run's values: a chat switch must not let it read another chat's level.
         const toolCallsNeedApproval = confirmToolCalls && permissionMode === "ask";
         if (
           incompleteReason === null &&
@@ -9782,7 +9780,7 @@ export function createOpenAIStreamAdapter(
                   const args = { image_queries: subjects };
                   toolCallParts.push({
                     type: "tool-call" as const,
-                    // Ids must match ^[a-zA-Z0-9_-]+$; randomUUID is undefined over plain HTTP on a LAN.
+                    // Ids must match ^[a-zA-Z0-9_-]+$; randomUUID is undefined over plain LAN HTTP.
                     toolCallId: `auto-images-${
                       typeof crypto !== "undefined" && "randomUUID" in crypto
                         ? crypto.randomUUID()
@@ -9800,7 +9798,7 @@ export function createOpenAIStreamAdapter(
                 }
               }
             } catch {
-              // Pictures are a garnish: a failed lookup leaves the answer as written.
+              // Pictures are garnish: a failed lookup leaves the answer as is.
             } finally {
               clearTimeout(lookupTimer);
               runAbort.signal.removeEventListener("abort", onRunAbort);
@@ -10000,7 +9998,7 @@ export function createOpenAIStreamAdapter(
               contextTruncation?.fits === false ? contextTruncation : null;
             const budget =
               irreducible?.prompt_target ?? irreducible?.context_length ?? 0;
-            // latest_turn_tokens prices a whole prompt, so subtract the shared prompt floor first.
+            // latest_turn_tokens prices a whole prompt: first subtract the shared prompt floor.
             const oneTurnIsTheProblem = latestTurnIsTheProblem(
               irreducible,
               budget,
@@ -10102,7 +10100,7 @@ export function createOpenAIStreamAdapter(
       } finally {
         for (const review of googleReviews.values()) review.abort();
         if (!keepMinPRecovery) minPRecoveryGuard?.dispose();
-        // Release both ids unconditionally, or a claimed run with a dead stream is never recovered.
+        // Always release both ids, or a claimed run with a dead stream is never recovered.
         releaseLiveGenerationRun(cancelId);
         if (generationRunId) releaseLiveGenerationRun(generationRunId);
         if (
@@ -10115,7 +10113,7 @@ export function createOpenAIStreamAdapter(
         }
         runSignal.removeEventListener("abort", onAbortCancel);
         abortSignal.removeEventListener("abort", forwardAbort);
-        // Resolve once: the clears below drop the owner the lookup keys on.
+        // Resolve once: clears below drop the owner the lookup keys on.
         stopSandboxNotice?.();
         const cleanupKey = liveThreadKey(serverCancel);
         useChatRuntimeStore.getState().clearUnadoptedChatFullAccessRun(cancelId);
@@ -10148,7 +10146,7 @@ export function createOpenAIStreamAdapter(
             settleFirstTokenErr(new Error("No tokens received"));
           }
         }
-        // serverCancel narrows both clears: runs with no thread id share the "__default" key.
+        // serverCancel scopes both clears: runs without a thread id share "__default".
         runtime.setThreadRunning(cleanupKey, false, { owner: serverCancel });
         runtime.clearThreadServerCancel(cleanupKey, serverCancel);
         if (browserTools.length > 0) endBrowserAgentRun(cancelId);
@@ -10157,7 +10155,6 @@ export function createOpenAIStreamAdapter(
   } satisfies ChatModelAdapter;
   return {
     async *run(args) {
-      // Only runs started here may auto-continue a Max Tokens cut.
       noteRunStartedThisSession(args.unstable_assistantMessageId);
       invalidateMinPRecoveries();
       const preStreamThreadIds = preStreamRunThreadIdsForAdapter(

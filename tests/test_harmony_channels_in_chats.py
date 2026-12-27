@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Datasets of Harmony transcripts have one message per channel. gpt-oss learned the analysis as a second final answer, and
-the developer message after a system message was left out."""
-
 import copy
 
 import pytest

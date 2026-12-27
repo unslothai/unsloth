@@ -416,6 +416,7 @@ async def load_video_model_gated(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
     await _refuse_disabled_nvfp4_checkpoint(request)
+    asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
     )
@@ -456,6 +457,7 @@ async def load_video_model_gated(
     from core.inference.video import (
         assert_video_precision_available,
         get_video_backend,
+        h3_gguf_engine,
         h3_gguf_host_shortfall,
         refuse_without_guardrail_access,
         resolve_video_model_kind,
@@ -563,7 +565,23 @@ async def load_video_model_gated(
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
 
+        from core.inference.same_media_load import load_key, same_load
+
+        same_key = (
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend)
+            if user_initiated
+            else None
+        )
+
         def _start_load():
+            if same_key is not None and media_load_ids.rejoin(
+                "video",
+                backend,
+                request.load_token,
+                lambda key, state: same_load(key, same_key, state),
+            ):
+                logger.info("video.load: %s is loaded with these settings", request.model_path)
+                return backend.status()
             # Record only after every cheap refusal, before the worker gets the credential.
             for _ref in _media_repos_to_record:
                 _note_load_fetched_with_a_request_token(_ref, request.hf_token)
@@ -595,7 +613,7 @@ async def load_video_model_gated(
                 **({"loras": request.loras} if request.loras else {}),
                 **_nvfp4_route_kwarg(backend.begin_load, nvfp4_route),
             )
-            media_load_ids.admitted("video", backend, request.load_token, prior)
+            media_load_ids.admitted("video", backend, request.load_token, prior, same_key)
             return started
 
         from core.inference.chat_swap_kv import (
@@ -652,6 +670,10 @@ async def load_video_model_gated(
             and device == "mps"
             and await asyncio.to_thread(forces_cpu_backend, device)
         )
+        if device == "cpu" and is_h3_native(fam, kind):
+            device, _engine = await asyncio.to_thread(
+                h3_gguf_engine, request.model_path, request.gguf_filename, new_load = True
+            )
         if forced_cpu:
             status_dict = await asyncio.to_thread(begin)
         elif device != "cpu":
@@ -3281,7 +3303,7 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         batch_guidance = _queued_guidance(fam, defaults, request.guidance),
         batch_fps = key_fps,
         batch_shifts = _queued_batch_shifts(
-            fam, request.guidance_2, request.flow_shift, request.audio_flow_shift
+            fam, request.guidance_2, request.flow_shift, request.audio_flow_shift, defaults
         ),
     )
 
@@ -3294,9 +3316,13 @@ def _queued_frames_fps(fam: Any, frames: Any, fps: Any) -> tuple:
 
 
 def _queued_batch_shifts(
-    fam: Any, guidance_2: Any, flow_shift: Any, audio_flow_shift: Any
+    fam: Any,
+    guidance_2: Any,
+    flow_shift: Any,
+    audio_flow_shift: Any,
+    defaults: Optional[dict] = None,
 ) -> Optional[tuple]:
-    """A blank shift must key the same as its family default."""
+    """A blank shift must key the same as the default of the loaded model."""
     from core.inference import video_batch
 
     if fam is None:
@@ -3305,9 +3331,12 @@ def _queued_batch_shifts(
     def _f(value: Any) -> Optional[float]:
         return None if value is None else float(value)
 
+    default_shift = (defaults or {}).get("flow_shift")
+    if default_shift is None:
+        default_shift = getattr(fam, "default_flow_shift", None)
     return (
         _f(video_batch.batch_guidance_2(fam, guidance_2)),
-        _f(flow_shift if flow_shift is not None else getattr(fam, "default_flow_shift", None)),
+        _f(flow_shift if flow_shift is not None else default_shift),
         _f(
             audio_flow_shift
             if audio_flow_shift is not None
@@ -3540,7 +3569,7 @@ def _queued_job_display(
         _queued_guidance(fam, defaults, body.guidance),
         key_fps,
         target,
-        _queued_batch_shifts(fam, None, None, None),
+        _queued_batch_shifts(fam, None, None, None, defaults),
     )
     return model, size, seconds, clip
 

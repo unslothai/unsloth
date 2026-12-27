@@ -75,7 +75,8 @@ def test_fp8_conversion_quantizes_experts_to_block_fp8(
 ):
     count, calls = _run(monkeypatch, _model(_TORCHAO_FP8, on_text_config), load_in_fp8 = load_in_fp8)
     assert (count, calls) == (2, ["fp8_block"])
-    assert "FP8_BLOCK" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "FP8_BLOCK" in out and "UNSLOTH_MOE_EXPERTS_QUANTIZE=0 keeps them in 16 bit" in out
 
 
 @pytest.mark.parametrize("load_in_fp8", [False, None])
@@ -202,19 +203,12 @@ def test_keep_16bit_reason_by_device(monkeypatch):
     cuda = types.SimpleNamespace(type = "cuda")
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(zoo_mod, "fp8_fused_enabled", lambda device: True)
-    for capability, want in (
-        ((8, 0), "sm80"),
-        ((8, 9), "sm89"),
-        ((9, 0), "sm90"),
-        ((10, 0), "sm100"),
-        ((12, 0), "sm120"),
-    ):
+    for capability, want in (((8, 0), "sm80"), ((9, 0), "sm90"), ((10, 0), "sm100")):
         monkeypatch.setattr(
             torch.cuda, "get_device_capability", lambda device = None, c = capability: c
         )
         assert want in loader._fp8_experts_keep_16bit_reason(_stacks_on(cuda), None)
-    assert loader._FP8_EXPERTS_MEASURED == ()  # FP8 experts are opt-in on every GPU for now.
-    monkeypatch.setattr(loader, "_FP8_EXPERTS_MEASURED", ((12, 0),))
+    assert loader._FP8_EXPERTS_MEASURED == ((8, 9), (12, 0))
     for capability in loader._FP8_EXPERTS_MEASURED:
         monkeypatch.setattr(
             torch.cuda, "get_device_capability", lambda device = None, c = capability: c

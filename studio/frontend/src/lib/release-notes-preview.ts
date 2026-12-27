@@ -45,7 +45,7 @@ const SENTINELS = /[\uE000-\uE003]/g;
 const UNSAFE_HREF = /[\s<>\\]/;
 const LINK_OPEN = "\uE002";
 const LINK_CLOSE = "\uE003";
-// Marks carry their href index, so a stripped pair cannot shift the rest.
+// Marks carry the href index in case a pair is stripped.
 const MARKS = /(\uE002\d+\uE002|\uE003\d+\uE003)/;
 const EDGE_SPACE = /^(\s*)([\s\S]*?)(\s*)$/;
 const LINE_ENDINGS = /\r\n?/g;
@@ -59,7 +59,6 @@ const RAW_BLOCKS: [RegExp, RegExp][] = [
   [RAW_HTML_OPEN, RAW_HTML_CLOSE],
   [/^ {0,3}<\?/, /\?>/],
   [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
-  // Uppercase only, so `<!note` stays text.
   [/^ {0,3}<![A-Z]/, />/],
 ];
 // Type 7 HTML blocks cannot interrupt a paragraph.
@@ -766,7 +765,6 @@ interface Collector {
   prose: Bullet[];
   current: Bullet | null;
   paragraph: Bullet;
-  // A marker outside a quote opens a list rather than continuing the quoted paragraph.
   quotedParagraph: boolean;
 }
 
@@ -923,7 +921,6 @@ function collectBullets(markdown: string): {
       continue;
     }
     const bullet = BULLET.exec(line.text);
-    // Only an ordered list starting at 1 may interrupt a paragraph.
     const interrupts =
       collector.current === null &&
       collector.paragraph.text !== "" &&

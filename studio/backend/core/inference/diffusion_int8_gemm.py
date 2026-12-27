@@ -1044,6 +1044,7 @@ def cutlass_wanted(capability: Optional[tuple]) -> bool:
 
 
 # Code that decides a CUTLASS race verdict, hashed as parsed code: comment edits keep cached verdicts.
+# Any other edit drops the shipped tables and every PC's stored choices: the next INT8 load times its kernels again.
 _RACE_SOURCES = {
     "diffusion_int8_gemm": (
         "_kernels",
@@ -5538,13 +5539,10 @@ def _swap_on(
     multi = len(_split_cards(transformer)) > 1
     recs = [(m, _eligible(m)) for m in transformer.modules()]
     recs = [(m, r) for m, r in recs if r is not None and (not multi or _weight_card(m) == index)]
-    if streamed:
-        # The swapped forward would replace a Linear's own offload hook and skip its onload.
-        recs = [
-            (m, r)
-            for m, r in recs
-            if not ("_diffusers_hook" in m.__dict__ or "_hf_hook" in m.__dict__)
-        ]
+    # The swapped forward would replace a Linear's own offload hook and skip its onload.
+    recs = [
+        (m, r) for m, r in recs if not ("_diffusers_hook" in m.__dict__ or "_hf_hook" in m.__dict__)
+    ]
     if not recs:
         return 0
     from .diffusion_convrot_quant import rotquant_device_config
