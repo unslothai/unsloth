@@ -51112,6 +51112,7 @@ def _count_chat_context_tokens(
         _can_reset_epoch,
         _compaction_fit_kwargs,
         _conversation_recall_reserve,
+        _earlier_record,
         _fit_with_instruction_pins,
         _may_show_earlier_thoughts,
         _memory_tool_withheld,
@@ -51159,7 +51160,16 @@ def _count_chat_context_tokens(
             compaction_headroom_ratio = ratio,
             branch_states = branch_states,
         )
-        if sticky > 0 or recap.get("sticky_thoughts"):
+        earlier = _earlier_record(
+            backend,
+            thread_id,
+            messages,
+            tuple(
+                (template_kwargs or {}).get(name)
+                for name in ("enable_thinking", "preserve_thinking", "reasoning_effort")
+            ),
+        )
+        if sticky > 0 or recap.get("sticky_thoughts") or earlier.goes_on(messages):
             fitted, truncation = _fit_with_instruction_pins(
                 messages,
                 context_length = context_length,
@@ -51169,6 +51179,7 @@ def _count_chat_context_tokens(
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
                 **recap,
+                turn_record = earlier,
                 thoughts_first = _may_show_earlier_thoughts(
                     backend, (template_kwargs or {}).get("preserve_thinking")
                 ),
