@@ -120,7 +120,7 @@ def test_a_model_whose_server_ended_loads_again(client, engine):  # noqa: F811
     server = types.SimpleNamespace(is_alive = lambda: False, ended_for_job = True)
     engine._state.server = server
     _load(client)
-    assert engine._load_token == 1  # a Stop ended it, the next picture starts it
+    assert engine._load_token == 1
     server.ended_for_job = False
     _load(client)
     assert engine._load_token == 2

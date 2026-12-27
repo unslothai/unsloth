@@ -3455,7 +3455,7 @@ def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatc
     forgotten = []
     monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())
-    assert bool(forgotten) is moves  # the same flags are no slower
+    assert bool(forgotten) is moves
     assert len(images) == 1 and len([e for e in events if e[0] == "start"]) == 1
     assert ("--vae-on-cpu" in b._state.offload_flags) is moves
     assert moves or b._state.offload_flags == flags
