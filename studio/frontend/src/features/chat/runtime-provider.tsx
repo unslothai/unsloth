@@ -2743,6 +2743,7 @@ function useStudioRuntimeAdapters(
         return item.remoteId === threadId || item.id === threadId;
       },
       recoverCurrentThread,
+      () => ownsVisibleThread() && aui.thread().getState().isLoading,
     );
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
@@ -2761,12 +2762,7 @@ function useStudioRuntimeAdapters(
           return false;
         }
       },
-      onThreadChanged: () => {
-        // A read still in flight may predate the change, and the watcher would not ask again.
-        const { remoteId } = aui.threadListItem().getState();
-        if (remoteId) forgetThreadReads([remoteId]);
-        return recoverCurrentThread();
-      },
+      onThreadChanged: recoverCurrentThread,
     });
     return () => {
       unwatchRemote();
@@ -2972,7 +2968,6 @@ function useStudioRuntimeAdapters(
             remoteId,
             getActiveChatGenerationRuns,
             listStoredChatMessages,
-            (id) => forgetThreadReads([id]),
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
