@@ -1867,7 +1867,8 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            needs_confirm = needs_confirm or image_share is not None or quoted
+            needs_confirm = needs_confirm or image_share is not None
+            needs_confirm = needs_confirm or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,

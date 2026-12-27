@@ -72862,7 +72862,8 @@ class LlamaCppBackend:
                         thread_id = thread_id,
                         python_analyses = python_analyses,
                     )
-                    needs_confirm = needs_confirm or image_share is not None or quoted
+                    needs_confirm = needs_confirm or image_share is not None
+                    needs_confirm = needs_confirm or quoted
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
