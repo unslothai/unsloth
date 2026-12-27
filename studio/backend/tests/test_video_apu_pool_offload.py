@@ -262,7 +262,7 @@ def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
 
 
 def _before_download(*args, **kw):
-    """Asked as a load asks it: what fits beside the GPU's half plans again and has no message."""
+    """What fits beside the GPU's half plans again and has no message."""
     return V.replans_on_linux_apu_pool(lambda: _early(*args, **kw))()
 
 
@@ -299,7 +299,7 @@ def test_a_linux_pc_with_little_free_ram_hears_before_the_download(
 def test_auto_is_judged_by_the_lighter_file_it_can_take(
     monkeypatch, sizes, ram_gib, free_gib, refused
 ):
-    """Wan 2.2 5B is 19 GB in bf16, 15 GB with an int8 denoiser: that fits half of 48 GB, not of 32 GB."""
+    """Wan 2.2 5B: 19 GB in bf16, 15 GB with an int8 denoiser: fits half of 48 GB, not of 32 GB."""
     _pc(monkeypatch, ram_gib = ram_gib, pool_gib = ram_gib * 5 / 12, ram_free_gib = free_gib)
     _target(monkeypatch)
     monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
@@ -308,7 +308,7 @@ def test_auto_is_judged_by_the_lighter_file_it_can_take(
 
 
 def test_ram_the_app_holds_counts_with_no_model_listed(monkeypatch, sizes):
-    """A mask helper, an idle video server or a stopped load: the next load frees them, no list has them."""
+    """The next load frees a mask helper, idle video server or stopped load; no list has them."""
     from core.inference import gpu_arbiter
 
     _pc(monkeypatch, ram_gib = 64, pool_gib = 24, ram_free_gib = 38)

@@ -268,8 +268,10 @@ def test_a_failing_second_card_finishes_the_image_on_one(pipe, monkeypatch):
     monkeypatch.setattr(split.BlockFeeder, "take", broken)
     recorded = []
     monkeypatch.setattr(cards, "record", lambda p, _plan: recorded.append(p._unsloth_h3_split_card))
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     got = _render(pipe)
-    assert torch.equal(got[0], want[0])
+    assert torch.equal(got[0], want[0]) and forgotten == ["diffusion"]
     assert pipe._unsloth_h3_split_card is None and pipe._unsloth_h3_split is None
     assert recorded == [None]
     failures = split.STATS["failures"]
