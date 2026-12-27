@@ -3,6 +3,7 @@
 
 """merge_and_unload with a LoRA on fused expert stacks: a small change survives the rounding to 16 bit."""
 
+import sys
 import weakref
 
 import pytest
@@ -131,6 +132,9 @@ _NO_ROOM = [
 @pytest.mark.parametrize("step", ["sample", "add", "round"])
 def test_without_room_for_float32_the_merge_runs_in_16_bit(monkeypatch, step, error):
     from unsloth.models import lora_rounding
+
+    if error[0] is RuntimeError:  # the CPU backend without Triton cannot import the kernels
+        monkeypatch.setitem(sys.modules, "unsloth.kernels.gguf_reference", None)
 
     model, wrapper, base, delta = _lora("bfloat16", 1e-2)
     experts, add, float32 = wrapper.get_base_layer(), wrapper.get_delta_weight, []

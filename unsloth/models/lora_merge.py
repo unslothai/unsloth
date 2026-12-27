@@ -26,8 +26,13 @@ def _fp8():
 
 
 def _no_room(error):
-    from ..kernels.gguf_reference import _is_out_of_memory
-    return _is_out_of_memory(error)
+    # The CPU allocator raises a plain RuntimeError; `..kernels` cannot be imported there without Triton.
+    text = str(error)
+    return (
+        isinstance(error, (torch.OutOfMemoryError, MemoryError))
+        or "can't allocate memory" in text
+        or "not enough memory" in text
+    )
 
 
 def _fp8_classes():
