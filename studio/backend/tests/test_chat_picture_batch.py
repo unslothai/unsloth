@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import contextvars
 import json
 import threading
@@ -295,10 +296,96 @@ def test_an_edit_of_the_new_picture_uses_the_same_load(studio):
     assert studio.steps().count("image.load") == 1
 
 
-def test_one_picture_brings_chat_back_as_before(studio):
+def test_one_picture_is_shown_before_the_chat_model_is_back(monkeypatch, studio):
+    shown, reload = threading.Event(), FakeChat.reload
+
+    async def reload_once_shown(self, snap, kv):
+        await asyncio.to_thread(shown.wait, 5)
+        await reload(self, snap, kv)
+
+    monkeypatch.setattr(FakeChat, "reload", reload_once_shown)
+    streams = [
+        [_sse({"tool_calls": _calls("a")}), _finish("tool_calls"), _done()],
+        [_sse({"content": "Here it is."}), _finish("stop"), _done()],
+    ]
+    backend = _make_backend(monkeypatch, streams, [])
+    monkeypatch.setattr("core.inference.tools.execute_tool", studio.execute)
+    chat_was_back = {}
+    for event in backend.generate_chat_completion_with_tools(
+        messages = [{"role": "user", "content": "draw"}], tools = TOOLS, max_tool_iterations = 1
+    ):
+        chat_was_back.setdefault(event["type"], bool(studio.box) and studio.box["chat"].resident)
+        if event["type"] == "tool_end":
+            shown.set()
+    assert (chat_was_back["tool_end"], chat_was_back["content"]) == (False, True)
+    assert studio.steps() == ["chat.unload", "image.load", "image.generate", "chat.reload"]
+
+
+@pytest.mark.parametrize("prompts", [("a",), ("a", "search"), ("a", "b"), ("a", "b", "search")])
+def test_the_last_picture_does_not_wait_for_another(studio, prompts):
+    reply = Reply(studio, _calls(*prompts))
+    for index in range(len(prompts) - ("search" in prompts)):
+        assert reply.run(index) == f"Generated {prompts[index]}"
+    back = studio.back()
+    assert reply.end()
+    assert back
+    assert studio.steps().count("image.load") == 1
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_stop_of_one_picture_brings_chat_back(monkeypatch, studio, when):
+    if when == "before":
+        studio.cancel.set()
+    else:
+
+        async def render_until_stopped(self, should_abort):
+            studio.cancel.set()
+            while not should_abort():
+                await asyncio.sleep(0.01)
+            return swap.ERR_STOPPED
+
+        monkeypatch.setattr(RenderingImage, "generate", render_until_stopped)
     reply = Reply(studio, _calls("a"))
-    assert reply.run(0) == "Generated a"
+    assert reply.run(0) == swap.ERR_STOPPED
+    assert reply.end()
+
+
+def test_one_picture_whose_model_does_not_load_brings_chat_back(monkeypatch, studio):
+    async def broken(self, name, should_abort):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(RenderingImage, "load", broken)
+    reply = Reply(studio, _calls("a"))
+    assert reply.run(0) == "Error: image generation failed: out of memory"
     assert studio.box["chat"].resident
+    assert reply.end()
+
+
+def test_a_long_picture_prompt_is_counted_with_the_chat_model_back(studio):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    prompt = "a cat " * 400
+    call = f'<tool_call>{{"name": "generate_image", "arguments": {{"prompt": "{prompt}"}}}}</tool_call>'
+    texts, counted = iter([call, "Here it is."]), []
+
+    def count(_messages, _tools):
+        counted.append(not studio.box or studio.box["chat"].resident)
+        return 100
+
+    list(
+        run_safetensors_tool_loop(
+            single_turn = lambda _messages, **_kwargs: iter([next(texts)]),
+            messages = [{"role": "user", "content": "draw"}],
+            tools = TOOLS,
+            execute_tool = studio.execute,
+            context_length = 2048,
+            max_tokens = 256,
+            count_prompt = count,
+            reset_preview = count,
+        )
+    )
+    assert studio.drawn == [prompt]
+    assert counted and all(counted)
 
 
 def test_an_image_model_that_fits_beside_the_chat_is_not_held(monkeypatch, studio):
