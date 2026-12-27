@@ -937,14 +937,14 @@ def read_deltas(
     keep_zero: bool = False,
 ) -> dict:
     """{module path: [(A, B, scale * weight), ...]}"""
-    from safetensors.torch import load_file
+    from .diffusion_lora_files import read_lora_file
 
     out: dict = {}
     ltx2 = ltx2_lora_keys_enabled(family)
     for path, weight in files:
         if not float(weight) and not keep_zero:
             continue
-        state = load_file(str(path))
+        state = read_lora_file(path)
         meta = _file_metadata(str(path))
         sidecar = None if meta else _studio_sidecar_alpha(str(path))
         header = None

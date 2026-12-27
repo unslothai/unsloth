@@ -50,7 +50,9 @@ def _others_mib(ordinal: Optional[int]) -> Optional[int]:
         if not torch.cuda.is_available():
             return None
         card = 0 if ordinal is None else ordinal
-        free, total = torch.cuda.mem_get_info(card)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, total = cuda_mem_get_info(card)
         return (total - free - torch.cuda.memory_reserved(card)) // (1024 * 1024)
     except Exception:  # noqa: BLE001
         return None
