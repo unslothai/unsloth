@@ -561,3 +561,21 @@ def test_the_file_is_priced_as_it_loads(monkeypatch, tmp_path, picked):
     assert (seen["model_path"], seen["transformer_quant"]) == (BASE, "fp8")
     assert is_own_file(seen["transformer_prequant_path"])
     assert request.model_path == str(picked.parent) and request.transformer_prequant_path is None
+
+
+FLUX3 = "black-forest-labs/flux-3-image-klein"
+
+
+@pytest.mark.parametrize("base", [FLUX3, f"{FLUX3}-base"])
+def test_a_renamed_file_no_layer_name_tells_loads_as_the_model_in_its_header(
+    monkeypatch, tmp_path, base
+):
+    folder = tmp_path / "models"
+    _write(folder / "my model.safetensors", base_model_id = base, family = "flux.3-klein")
+    _, seen = _begin(monkeypatch, str(folder), gguf_filename = "my model.safetensors")
+    assert (seen["repo_id"], seen["model_kind"], seen["transformer_quant"]) == (
+        base,
+        "pipeline",
+        "fp8",
+    )
+    assert is_own_file(seen["transformer_prequant_path"])

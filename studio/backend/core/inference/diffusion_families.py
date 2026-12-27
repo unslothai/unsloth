@@ -1665,6 +1665,7 @@ def _family_from_content(
     fam: Optional[DiffusionFamily], repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
+    from .diffusion_own_files import own_prequant_file
 
     path = local_pick_file(repo_id, gguf_filename)
     if not path:
@@ -1675,9 +1676,11 @@ def _family_from_content(
     )
     if fam is None and not vetoed:
         fam = _family_from_gguf_arch(path)
-    name, _ = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
+    name, refused = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
     if name is None:
-        return None
+        # one of our own files under another name: its header states the model it was made from
+        own = None if refused or vetoed else own_prequant_file(repo_id, gguf_filename)
+        return detect_family(own.base) if own is not None else None
     if fam is not None and fam.name == name:
         return fam
     return detect_family("", override = name)
