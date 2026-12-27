@@ -4208,7 +4208,7 @@ from core.inference.external_provider import (
 )
 from core.inference import connection_api, hosted_images, remote_unsloth
 from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
-from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
+from core.inference.media_chat_tools import ANSWER_QUESTION, MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
     delta_reasoning_text,
@@ -35477,6 +35477,11 @@ async def _proxy_to_external_provider(
             mcp_allowed = bool(payload.mcp_enabled),
             ui_events = _ui_events,
         )
+        if managed is None and provider_type not in _MEMORY_SELF_HOSTED_PROVIDERS:
+            # It costs a second request, which a hosted model bills; only small open models were seen to need it.
+            external_studio_tools = [
+                t for t in external_studio_tools if t["function"]["name"] != ANSWER_QUESTION
+            ]
     elif _recall_only_loop:
         external_studio_tools = await _select_request_tools(
             payload,

@@ -10,6 +10,19 @@ from typing import Optional
 MEDIA_CHAT_TOOLS = frozenset({"generate_image", "edit_picture", "generate_video"})
 PICTURE_CHAT_TOOLS = MEDIA_CHAT_TOOLS - {"generate_video"}
 
+# A small model beside edit_picture made a changed picture of nearly every question about a photo. Calling this only says
+# "in words": ToolLoopController drops the call and asks again without the picture tools.
+ANSWER_QUESTION = "answer_question"
+_ANSWER_QUESTION_TOOL = {
+    "type": "function",
+    "function": {
+        "name": ANSWER_QUESTION,
+        "description": "Answer a question about a picture of this chat or about anything else. Use this whenever the "
+        "user asks something and does not want a picture made or changed.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+
 # Not an "Error: ..." text: the loop would tell the model to try another way, a new picture passed off as the changed
 # one. The picture tools are not offered again in that reply (ToolLoopController): a small model repeated this order.
 CANNOT_EDIT = (
@@ -75,14 +88,14 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
 
     connected = parse_generator(request_image_model.get())
     editing = edit_picture_schema()
+    beside = [editing, _ANSWER_QUESTION_TOOL] if editing else []
     tools: list[dict] = []
     for name, task in _TOOL_TASKS:
         if name not in enabled_tools:
             continue
         if name == "generate_image" and connected is not None:
             tools.append(connected_image_schema(connected[1]))
-            if editing:
-                tools.append(editing)
+            tools += beside
             continue
         status = media_chat_status(task)
         if status is None:
@@ -96,8 +109,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         if name == "generate_image":
             if offers_txt2img(status):
                 tools.append(generate_image_schema(status))
-            if editing:
-                tools.append(editing)
+            tools += beside
         elif status.get("h3_task") != "ref2va":
             # The Ref2VA partition needs a reference, which this text-only tool never sends.
             tools.append(generate_video_schema(status))

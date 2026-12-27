@@ -476,6 +476,8 @@ def test_the_picture_to_change_is_the_newest_of_the_chat():
         ChatCompletionRequest(model = "m", messages = messages)
     )
     assert newest(talk) == "image-1a2b3c4d.png"
+    changed = said.replace("Generated", "Changed the picture into")
+    assert newest([*talk[:2], {**talk[2], "content": changed}]) == "image-1a2b3c4d.png"
     assert newest(talk[:1]) is None
     assert newest([*talk, talk[0]]) is None
 
