@@ -46,6 +46,8 @@ request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", 
 attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
 # The file name of the chat's newest picture, when Studio made it after the last one the user attached.
 last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
+# One list per reply, shared with its tool threads: the file names of the pictures it made so far.
+made_in_this_reply: ContextVar[Optional[list]] = ContextVar("chat_made_in_this_reply", default = None)
 # One list per reply, shared with its tool threads: for each picture ordered from a connected model, whether it came.
 connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
 

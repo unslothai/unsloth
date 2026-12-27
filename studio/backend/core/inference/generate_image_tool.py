@@ -47,8 +47,8 @@ ENOUGH_ORDERED = (
 )
 # Nor this one: another way would be a new picture passed off as the changed one.
 CANNOT_EDIT = (
-    "No picture was made: the image model in use makes new pictures only and cannot change one. Tell the user so in "
-    "plain words, and that a model that can edit is picked on the Images page. Do not draw a new picture instead."
+    "The image model in use makes new pictures only and cannot change one. No picture was made. Do not call another "
+    "tool: tell the user this in text, and that a model that can edit is picked on the Images page."
 )
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
@@ -70,14 +70,6 @@ _CREATE_IMAGE_NOTE = (
 )
 
 
-_CREATE_IMAGE_NOTE_NEW_ONLY = (
-    " The user turned on Create image: call this whenever their message asks for or describes a new image,"
-    " and answer anything else in text."
-)
-_NEW_ONLY_NOTE = (
-    " This model makes new images only and cannot change a picture of this chat. When the user wants a picture"
-    " changed, do not call this: say so in text, and that a model that can edit is picked on the Images page."
-)
 _CREATE_IMAGE_NOTE_BESIDE_EDIT = (
     " The user turned on Create image: call this whenever their message asks for or describes a new image,"
     " edit_picture when they want a picture changed, and answer anything else in text."
@@ -88,14 +80,22 @@ class _CannotEdit(ValueError):
     pass
 
 
-def _create_image_note(edits: bool) -> str:
-    if not _newest_picture():
-        return _CREATE_IMAGE_NOTE
-    return _CREATE_IMAGE_NOTE_BESIDE_EDIT if edits else _CREATE_IMAGE_NOTE_NEW_ONLY
+def _create_image_note() -> str:
+    return _CREATE_IMAGE_NOTE_BESIDE_EDIT if _newest_picture() else _CREATE_IMAGE_NOTE
+
+
+MADE_PICTURE = re.compile(r"Generated a \d+x\d+ image[^\n]* saved it as ([\w.-]+\.png)\.")
 
 
 def _newest_picture() -> Optional[str]:
-    from core.inference.chat_media_swap import attached_pictures, last_made_picture
+    from core.inference.chat_media_swap import (
+        attached_pictures,
+        last_made_picture,
+        made_in_this_reply,
+    )
+
+    if made := made_in_this_reply.get():
+        return made[-1]
     count = len(attached_pictures.get())
     return last_made_picture.get() or (f"attached-{count}" if count else None)
 
@@ -110,6 +110,9 @@ def _edit_image_property() -> dict:
 
 
 def edit_picture_schema() -> Optional[dict]:
+    """Offered with every model: one that cannot edit refuses the call, since a small chat model told not to call
+    generate_image for a change drew a new picture every time. ``picture`` is required: left optional, the
+    original photo was never named."""
     if _newest_picture() is None:
         return None
     return {
@@ -121,14 +124,15 @@ def edit_picture_schema() -> Optional[dict]:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string", "description": "Only what to change."},
                     "picture": {
                         "type": "string",
-                        "description": "Which one: attached-1 is the first photo the user attached, attached-2 the "
-                        "second; a picture made in this chat goes by its file name. Default: the newest.",
+                        "description": "Which picture to change: newest is the last one in this chat; attached-1 is "
+                        "the user's own original photo, before any change (attached-2 the second one, and so on). "
+                        "An older picture made in this chat goes by its file name.",
                     },
+                    "prompt": {"type": "string", "description": "Only what to change."},
                 },
-                "required": ["prompt"],
+                "required": ["picture", "prompt"],
             },
         },
     }
@@ -425,9 +429,7 @@ def generate_image_schema(status: dict) -> dict:
     if not swap_enabled():
         description += _NO_SWAP_NOTE
     if request_image_model.get():
-        description += _create_image_note(edits)
-    if not edits and _newest_picture():
-        description += _NEW_ONLY_NOTE
+        description += _create_image_note()
     hint = status.get("prompt_hint")
     if hint:
         description += " " + str(hint)
@@ -450,7 +452,7 @@ def connected_image_schema(model: str) -> dict:
             "description": (
                 f"Generate one image with {model}, which the user connected. Write the full prompt yourself from "
                 "the user's request: subject, setting, style, lighting and composition."
-                + _create_image_note(True)
+                + _create_image_note()
             ),
             "parameters": {
                 "type": "object",
@@ -723,7 +725,11 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
 
     from core.inference.generation_ticket import GenerationTicket
     from core.inference.gpu_arbiter import DIFFUSION
-    from core.inference.media_chat_tools import media_chat_status, server_loop
+    from core.inference.media_chat_tools import (
+        _workflows_after_swap,
+        media_chat_status,
+        server_loop,
+    )
     from core.inference.media_keepwarm import engine_if_imported
     from utils.account_context import arun_as, current_account
 
@@ -744,8 +750,12 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     status = media_chat_status("text-to-image")
     if status is None:
         from core.inference import chat_media_swap
+
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
+        # Before the load: nobody waits for a model that then refuses.
+        if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:
+            return CANNOT_EDIT
         return _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, loop)
     pinned_resident = None
     if selected := request_image_model.get():
@@ -955,7 +965,9 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
 
 def run_edit_picture(arguments: Any, **how) -> str:
     given = arguments if isinstance(arguments, dict) else {}
-    picture = str(given.get("picture") or "").strip() or _newest_picture()
+    picture = str(given.get("picture") or "").strip()
+    if picture.lower() in ("", "newest"):
+        picture = _newest_picture()
     if picture is None:
         return "Error: there is no picture in this chat to change."
     return run_generate_image({"prompt": given.get("prompt"), "edit_image": picture}, **how)
@@ -969,10 +981,15 @@ def run_generate_image(
     timeout: Optional[float] = None,
 ) -> str:
     """Generate one image into ``workdir``; always a string, an ``Error: ...`` one on failure."""
+    from core.inference.chat_media_swap import made_in_this_reply
     try:
-        return _run(
+        text = _run(
             arguments if isinstance(arguments, dict) else {}, workdir, cancel_event, timeout
         )
+        made, name = made_in_this_reply.get(), MADE_PICTURE.match(text)
+        if made is not None and name:
+            made.append(name[1])
+        return text
     except Exception as exc:  # noqa: BLE001 - a tool result, never a crashed turn
         logger.warning("generate_image failed: %s", exc, exc_info = True)
         return f"Error: image generation failed: {exc}"
