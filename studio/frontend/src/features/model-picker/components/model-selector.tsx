@@ -244,7 +244,10 @@ function ModelSelectorTrigger({
             </span>
           )}
         </span>
-        <span className="-ml-1 flex size-4 shrink-0 items-center justify-center">
+        <span
+          data-empty={currentModel ? undefined : ""}
+          className="-ml-1 flex size-4 shrink-0 items-center justify-center"
+        >
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.75}
