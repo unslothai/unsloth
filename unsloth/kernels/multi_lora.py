@@ -733,6 +733,14 @@ class MultiLoraLinear(nn.Module):
         )
 
 
+def _keep_base_as_loaded(model: nn.Module) -> None:
+    """Drop a pending int8 / fp8 LoRA base: it would park the weights these layers read in host RAM."""
+    names = ("fp8_lora_recipe", "int8_lora_auto", "int8_lora_nf4", "int8_lora_ddp")
+    dropped = [m.__dict__.pop(f"_unsloth_{n}", None) for m in model.modules() for n in names]
+    if any(dropped):
+        print("Unsloth: adapters that train together keep the base model as it was loaded.")
+
+
 def inject_multi_lora(
     model: nn.Module,
     target_modules: str | Iterable[str],
@@ -755,6 +763,7 @@ def inject_multi_lora(
         raise ValueError(f"No linear layers named {targets} found.")
     for name, module in found:
         _refuse_int8_base(name, module)
+    _keep_base_as_loaded(model)
     _freeze_all_but_adapters(model)
     for name, module in found:
         parent_name, _, child = name.rpartition(".")

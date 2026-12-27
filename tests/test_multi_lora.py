@@ -166,6 +166,18 @@ def test_a_target_that_matches_nothing_leaves_the_model_trainable():
     assert all(p.requires_grad for p in model.parameters())
 
 
+def test_the_automatic_int8_base_leaves_adapters_that_train_together_alone():
+    from unsloth.models import float8_training as f8t
+
+    model = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16))
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    model._unsloth_int8_lora_auto = True
+    ml.inject_multi_lora(model, "0", 2, r = 4)
+    # allow_cpu stands in for a card whose int8 kernels are switched on.
+    assert f8t.enable_fp8_lora(model, allow_cpu = True) == []
+    assert "_unsloth_fp8_lora" not in model[0].base_layer.__dict__
+
+
 def test_a_single_string_target_is_one_name():
     torch.manual_seed(0)
     model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
