@@ -45,36 +45,42 @@ CASES = [
 ]
 
 
-def _is_bfloat16_supported():
+def _function(name, **namespace):
     tree = ast.parse(INIT.read_text(encoding = "utf-8"))
-    node = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef) and n.name == "is_bfloat16_supported"
-    )
-    namespace = {}
+    node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
     exec(compile(ast.Module(body = [node], type_ignores = []), str(INIT), "exec"), namespace)
-    return namespace["is_bfloat16_supported"]
+    return namespace[name]
+
+
+def _is_bfloat16_supported():
+    return _function("is_bfloat16_supported")
 
 
 def _install_mlx(
     monkeypatch,
     info,
     top_level = True,
+    default_device = "gpu",
 ):
     core = types.ModuleType("mlx.core")
+    core.gpu = "gpu"
     core.metal = types.SimpleNamespace(device_info = lambda: dict(info))
+
+    def device_info(device = default_device):
+        return dict(info) if device == core.gpu else {"architecture": "arm64", "device_name": "CPU"}
+
     if top_level:
-        core.device_info = lambda: dict(info)
+        core.device_info = device_info
     mlx = types.ModuleType("mlx")
     mlx.core = core
     monkeypatch.setitem(sys.modules, "mlx", mlx)
     monkeypatch.setitem(sys.modules, "mlx.core", core)
 
 
+@pytest.mark.parametrize("default_device", ["gpu", "cpu"])
 @pytest.mark.parametrize("info,expected", CASES)
-def test_bf16_from_gpu_family_then_name(monkeypatch, info, expected):
-    _install_mlx(monkeypatch, info)
+def test_bf16_from_gpu_family_then_name(monkeypatch, info, expected, default_device):
+    _install_mlx(monkeypatch, info, default_device = default_device)
     assert _is_bfloat16_supported()() is expected
 
 
@@ -86,13 +92,26 @@ def test_old_mlx_without_top_level_device_info(monkeypatch):
 def test_probe_failure_keeps_true(monkeypatch):
     core = types.ModuleType("mlx.core")
 
-    def boom():
+    core.gpu = "gpu"
+
+    def boom(_device):
         raise RuntimeError("no Metal")
 
     core.device_info = boom
     monkeypatch.setitem(sys.modules, "mlx", types.ModuleType("mlx"))
     monkeypatch.setitem(sys.modules, "mlx.core", core)
     assert _is_bfloat16_supported()() is True
+
+
+def test_memory_stats_describe_the_gpu(monkeypatch):
+    _install_mlx(monkeypatch, {"device_name": "Apple M4", "memory_size": 64}, default_device = "cpu")
+    stats = _function(
+        "get_gpu_memory_stats",
+        _UnslothDeviceStats = lambda name, total: (name, total),
+        _bytes_to_gb = float,
+        _mlx_peak_memory_bytes = lambda: 8,
+    )
+    assert stats() == (("Apple M4", 64), 8.0, 64.0)
 
 
 @pytest.mark.parametrize("info,_expected", CASES)
