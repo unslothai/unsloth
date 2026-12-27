@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA attached then removed leaves the denoiser exactly as it was, requires_grad included.
-
-PEFT freezes every base weight it injects into and unloading leaves them frozen. torch.matmul reads requires_grad even
-under no_grad: HiDream-I1 splits its joint attention output into image and text tokens, and the non-contiguous halves
-fold into one mm while the weight requires grad, else run as bmm. Those kernels differ in their low bits on CUDA, so
-every plain HiDream render after a LoRA differed from the one before it."""
+"""torch.matmul reads requires_grad even under no_grad, so frozen weights change CUDA output bits."""
 
 from __future__ import annotations
 
@@ -26,7 +21,7 @@ from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
 from core.inference import diffusion_lora_files as lf  # noqa: E402
 
-BATCH = 2  # the CFG pair: a batch of one stays foldable without a copy, so its kernel never changes
+BATCH = 2  # CFG pair: a batch of one stays foldable without a copy, keeping its kernel.
 
 
 def _pipe():
@@ -130,12 +125,12 @@ def test_attach_then_detach_restores_requires_grad_and_the_kernels(tmp_path):
     lf.load_adapter(pipe, path, "a", "hidream-i1")
     pipe.set_adapters(["a"], adapter_weights = [1.0])
     with_lora, _ = _forward(pipe.transformer)
-    assert not torch.equal(with_lora, out)  # the adapter really ran
+    assert not torch.equal(with_lora, out)
     lf.unload_adapters(pipe)
 
     assert _requires_grad(pipe.transformer) == flags
     after, kernels_after = _forward(pipe.transformer)
-    # The matmul each Linear dispatches to: bmm would replace mm on the attention outputs if the weights stayed frozen.
+    # Frozen weights would dispatch bmm instead of mm on attention outputs.
     assert kernels_after == kernels
     assert torch.equal(after, out)
 
@@ -145,10 +140,9 @@ def test_two_adapters_then_detach_restore_the_flags_from_before_the_first(tmp_pa
     path = _lora_file(tmp_path, pipe.transformer)
     flags = _requires_grad(pipe.transformer)
     lf.load_adapter(pipe, path, "a", "hidream-i1")
-    lf.load_adapter(pipe, path, "b", "hidream-i1")  # the base weights are already frozen here
+    lf.load_adapter(pipe, path, "b", "hidream-i1")
     lf.unload_adapters(pipe)
     assert _requires_grad(pipe.transformer) == flags
-    # A later set starts from the restored flags, not a stale record.
     lf.load_adapter(pipe, path, "c", "hidream-i1")
     lf.unload_adapters(pipe)
     assert _requires_grad(pipe.transformer) == flags
@@ -169,7 +163,6 @@ def test_the_record_does_not_keep_replaced_weights_alive(tmp_path):
     pipe = _pipe()
     path = _lora_file(tmp_path, pipe.transformer)
     lf.load_adapter(pipe, path, "a", "hidream-i1")
-    # A load-time bake then quantizes: the dense weight is swapped for a new Parameter and must be freed.
     block = pipe.transformer.double_stream_blocks[0].block.attn1.to_q.base_layer
     old = weakref.ref(block.weight)
     block.weight = torch.nn.Parameter(block.weight.detach().clone())
@@ -179,8 +172,7 @@ def test_the_record_does_not_keep_replaced_weights_alive(tmp_path):
 
 
 def test_an_attached_adapter_leaves_the_base_weights_swappable(tmp_path):
-    """Group offload moves a torchao weight with torch.utils.swap_tensors, which refuses one that has a weakref: every
-    render of a streamed fp8 single file with a LoRA failed."""
+    """Group offload's swap_tensors refuses a torchao weight that has a weakref."""
     pipe = _pipe()
     lf.load_adapter(pipe, _lora_file(tmp_path, pipe.transformer), "a", "hidream-i1")
     for param in list(pipe.transformer.parameters()):
@@ -189,7 +181,7 @@ def test_an_attached_adapter_leaves_the_base_weights_swappable(tmp_path):
             param, torch.nn.Parameter(param.detach().clone(), requires_grad = False)
         )
     lf.unload_adapters(pipe)
-    assert not any(_requires_grad(pipe.transformer).values())  # streamed weights must stay frozen
+    assert not any(_requires_grad(pipe.transformer).values())
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.int8])

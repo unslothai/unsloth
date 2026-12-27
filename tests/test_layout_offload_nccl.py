@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers under every two-card layout trains what the same layout trains without it (losses and the saved
-adapter), with the losses of one card. Two GPUs over NCCL; the script is a plain Unsloth script, the layout comes from
-UNSLOTH_PARALLEL alone."""
-
 import functools
 import json
 import os
@@ -15,7 +11,6 @@ import tempfile
 import pytest
 import torch
 
-# The ranks run this file as a script, where no conftest puts tests/_shared on sys.path.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 from real_accelerator import has_real_cuda  # noqa: E402
 
@@ -27,11 +22,10 @@ LAYOUTS = {
     "ep": "ep=2",
     "fsdp2": "dp=2,fsdp=1",
 }
-LAYERS, SWAPPED, STEPS = 8, 6, 3  # more swapped layers than GPU slots, so that they really stream
+LAYERS, SWAPPED, STEPS = 8, 6, 3
 
 
 def _model(path):
-    """A small random mixture-of-experts checkpoint and a word tokenizer."""
     import tokenizers
     import transformers
 
@@ -90,7 +84,6 @@ def _train(path, out, offload, accumulate):
     units = getattr(trainer.model, "_unsloth_fsdp2_cpu_offload_units", None)
     generated = None
     if os.environ.get("UNSLOTH_PARALLEL") == "tp=2" or "UNSLOTH_PARALLEL" not in os.environ:
-        # Whole weights are gathered for this: the swapped shards come back first, and go out again for training.
         FastLanguageModel.for_inference(model)
         ids = torch.arange(10, 22, device = "cuda").view(1, -1)
         generated = model.generate(input_ids = ids, max_new_tokens = 8, do_sample = False)[0].tolist()
@@ -129,9 +122,7 @@ def _launch(
         env.update(WORLD_SIZE = "2", LOCAL_WORLD_SIZE = "2", MASTER_ADDR = "127.0.0.1",
                    MASTER_PORT = str(free_port()), UNSLOTH_PARALLEL = layout)  # fmt: skip
         if layout.startswith("cp"):
-            env["UNSLOTH_BLOCK_COMPILE"] = (
-                "0"  # context parallel refuses compiled mixture-of-experts blocks
-            )
+            env["UNSLOTH_BLOCK_COMPILE"] = "0"
     command = [sys.executable, os.path.abspath(__file__), path, out, str(offload), str(accumulate)]
     ranks = [
         subprocess.Popen(
@@ -178,7 +169,6 @@ def _one_card(accumulate):
 )
 @pytest.mark.parametrize("axis", list(LAYOUTS))
 def test_offload_layers_matches_one_card(axis):
-    # Data parallel ranks (ep's too) read two micro-batches, which one card accumulates.
     [want], _ = _one_card(2 if axis in ("dp", "ep", "fsdp2") else 1)
     path = _workdir()
     (plain, weights), (results, got) = (
@@ -187,10 +177,9 @@ def test_offload_layers_matches_one_card(axis):
     )
     for r in results:
         assert r["loss"] == pytest.approx(plain[0]["loss"], abs = 1e-5), (r["loss"], plain[0]["loss"])
-        # The Trainer runs these cards in bf16, so another split of the matrices rounds differently.
+        # bf16: another matrix split rounds differently.
         assert r["loss"] == pytest.approx(want["loss"], abs = 5e-3), (r["loss"], want["loss"])
     if axis == "pp":
-        # The stages together swap what one process would.
         import unsloth  # noqa: F401  (first)
         from unsloth_zoo.block_swap import swap_indices
 
@@ -203,7 +192,7 @@ def test_offload_layers_matches_one_card(axis):
     assert set(got) == set(weights)
     for name, w in weights.items():
         assert got[name].shape == w.shape
-        # q_proj / k_proj gradients are rounding noise here (1e-9), and Adam scales noise up to whole steps.
+        # q_proj / k_proj gradients are rounding noise, which Adam scales up to whole steps.
         assert float((got[name] - w).norm()) <= 1e-2 * float(w.norm()) + 1e-6, name
 
 

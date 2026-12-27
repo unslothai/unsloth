@@ -25,18 +25,17 @@ export interface ProviderRegistryEntry {
   supports_streaming: boolean;
   supports_vision: boolean;
   supports_tool_calling: boolean;
-  /** Unsloth runs its own tool loop (search/code/MCP/RAG) against this provider. */
   supports_studio_tools?: boolean;
-  /** Backend-only entry, surfaced through a custom preset rather than the dropdown. */
+  /** Shown via a custom preset, not the dropdown. */
   hidden?: boolean;
-  /** remote = fetch /models; curated = huge catalogs — UI uses defaults + manual IDs only */
+  /** curated: huge catalog, so UI uses only defaults and manual IDs. */
   model_list_mode?: "remote" | "curated";
 
   auth_kind?: ProviderAuthKind;
   api_key_url?: string | null;
   base_url_editable?: boolean;
   model_ids_editable?: boolean;
-  /** Listed for the owner while Claude Agent is off, so Add connection can turn it on. */
+  /** Listed while Claude Agent is off, so the owner can enable it. */
   // biome-ignore lint/style/useNamingConvention: API schema
   available_but_off?: boolean;
 }
@@ -80,7 +79,7 @@ export interface ProviderModelInfo {
   display_name: string;
   context_length?: number | null;
   owned_by?: string | null;
-  /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
+  /** Only the ChatGPT plan catalog reports this. */
   vision?: boolean | null;
   fast?: boolean;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */
@@ -122,7 +121,6 @@ export interface ProviderTestResult {
   success: boolean;
   message: string;
   models_count?: number | null;
-  /** Absent on older backends. */
   error_kind?: ProviderTestErrorKind | null;
 }
 
@@ -143,7 +141,7 @@ export function isProviderKeyRotationError(error: unknown): boolean {
   );
 }
 
-// node-forge (~270 KB) loads with the first key encryption, not with the app.
+// node-forge loads with the first key encryption, not with the app.
 function loadForge(): Promise<typeof forge> {
   return import("node-forge").then((module) => module.default);
 }
@@ -189,7 +187,7 @@ function randomBinaryString(byteLength: number): string {
   return String.fromCharCode(...bytes);
 }
 
-/** RSA-OAEP wraps only the 32-byte content key: wrapping the API key itself caps it at 190 bytes. */
+/** RSA-OAEP wraps only the content key; wrapping the API key caps it at 190 bytes. */
 export async function encryptProviderApiKey(
   plaintextApiKey: string,
   forceRefresh = false,
@@ -201,7 +199,7 @@ export async function encryptProviderApiKey(
 
   const cipher = forge.cipher.createCipher("AES-GCM", aesKey);
   cipher.start({ iv: nonce, additionalData: ENVELOPE_AAD, tagLength: 128 });
-  // forge ciphers take bytes: without encodeUtf8 a non-ASCII key loses all but each low byte.
+  // Without encodeUtf8, forge keeps only the low byte of non-ASCII characters.
   cipher.update(forge.util.createBuffer(forge.util.encodeUtf8(plaintextApiKey)));
   if (!cipher.finish()) {
     throw new Error("Failed to encrypt API key.");
@@ -222,10 +220,8 @@ export async function encryptProviderApiKey(
 let registryRequest: Promise<ProviderRegistryEntry[]> | null = null;
 
 export async function listProviderRegistry(): Promise<ProviderRegistryEntry[]> {
-  // The settings page and the sync it starts both ask in the same tick: share that one request.
   registryRequest ??= (async () => {
-    // include_hidden returns the self-hosted presets carrying the studio-tools capability; older
-    // backends ignore it, leaving the capability unknown.
+    // Older backends ignore include_hidden; studio-tools support stays unknown.
     const response = await authFetch(
       "/api/providers/registry?include_hidden=true&include_oauth=true",
     );
@@ -318,7 +314,6 @@ export async function deleteProviderConfig(providerId: string): Promise<void> {
   const response = await authFetch(`/api/providers/${providerId}`, {
     method: "DELETE",
   });
-  // 404 means another tab deleted it; prune the cache instead of throwing.
   if (response.status === 404) {
     return;
   }
@@ -426,7 +421,6 @@ async function withApiKeyEncryptionRetry<T>(
   plaintextApiKey: string,
   call: (encryptedApiKey: string | null) => Promise<T>,
 ): Promise<T> {
-  // Empty key (local providers): skip RSA round-trip and let the backend omit auth.
   if (!plaintextApiKey) {
     return await call(null);
   }
@@ -582,11 +576,9 @@ export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWin
 
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];
-  /** Every model the plan returned, offered or not: absent from this means the account cannot reach
-   *  it, while present-but-unoffered only means it is no longer shown. */
+  /** Every model the plan returned, offered or not; others are unreachable for this account. */
   known?: ProviderModelInfo[];
-  /** "reauthorization_required" is a curated answer that also says the connection has to be
-   *  reconnected: the picker must not treat it as the plan's catalog. */
+  /** reauthorization_required means reconnect; its curated list is not the plan's catalog. */
   source: "subscription" | "curated" | "reauthorization_required";
 }
 
@@ -594,7 +586,6 @@ export async function fetchCodexSubscriptionModels(
   providerId: string,
   options?: { refresh?: boolean },
 ): Promise<CodexSubscriptionModels> {
-  // An explicit reload asks about plan changes, so it must not be served from cache.
   const query = options?.refresh ? "?refresh=true" : "";
   const response = await authFetch(`/api/providers/${providerId}/codex/models${query}`);
   return parseJsonOrThrow<CodexSubscriptionModels>(response);

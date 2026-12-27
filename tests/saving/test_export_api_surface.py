@@ -1,4 +1,4 @@
-"""Pure ast checks of export wiring, so they run on CPU-only CI without importing torch."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -108,10 +108,10 @@ def test_torchao_dispatches_both_ptq_and_qat():
 
 
 def test_export_subprocesses_are_shell_safe():
-    # Argv lists led by sys.executable, never shell=True, so a crafted save path cannot inject commands.
+    # Argv lists, never shell=True, so a crafted save path cannot inject commands.
     for fn in ("_unsloth_save_compressed_tensors", "_unsloth_save_lora_gguf"):
         node = _func(SAVE_TREE, fn)
-        # The compressed export starts its process through this helper, checked below.
+        # The compressed export starts its process through this helper.
         calls = _subprocess_calls(node) + [
             c
             for c in ast.walk(node)
@@ -147,7 +147,7 @@ def test_export_subprocesses_are_shell_safe():
             checked_argv = True
         assert checked_argv, f"{fn}: could not verify an argv-list subprocess invocation"
 
-    # The helper hands on the list it was given, with nothing but fixed flags behind it.
+    # The helper must pass on its argv list with only fixed flags appended.
     helper = _func(SAVE_TREE, "_run_compressed_quantize")
     calls = _subprocess_calls(helper)
     assert calls and helper.args.args[0].arg == "cmd"
@@ -167,8 +167,7 @@ def test_export_subprocesses_are_shell_safe():
 
 
 def test_compressed_export_propagates_variant():
-    # The variant must not land on the intermediate 16bit merge: the converter reloads it with default
-    # filenames. It is forwarded via --variant to the final checkpoint instead.
+    # The converter reloads the 16bit merge by default filenames, so it gets no variant.
     helper_src = ast.get_source_segment(
         SAVE_SRC, _func(SAVE_TREE, "_unsloth_save_compressed_tensors")
     )
@@ -186,5 +185,5 @@ def test_compressed_export_propagates_variant():
 
 
 def test_compressed_quantize_runner_parses():
-    # The runner is invoked by path in a subprocess, so catch a syntax error here.
+    # The runner is invoked by path in a subprocess.
     ast.parse(QUANT_PY.read_text(encoding = "utf-8"), filename = str(QUANT_PY))

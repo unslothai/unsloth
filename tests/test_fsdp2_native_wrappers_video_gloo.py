@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo CPU world of 2 where a process group is needed):
-
-* Trainer.save_model of a LoRA model the Trainer holds wrapped by torch.compile (`_orig_mod`) still
-  writes the adapter checkpoint;
-* a model on the CPU is sharded onto the local GPU under a gloo-only process group (CUDA without
-  NCCL), unless the CPU is asked for explicitly;
-* VideoLlava-style separate image / video towers (`pixel_values_images` / `pixel_values_videos`) get
-  the per-modality agreement: image on one rank and video on the other raises on both;
-* a prebuilt bitsandbytes optimizer instance is refused (Trainer and accelerate prepare)."""
-
 import multiprocessing
 import os
 
@@ -76,7 +66,6 @@ def _case_compiled_save(native, tmp):
             )
         res["n"] = len(saved)
         res["diff"] = worst
-    # Resume / load_best_model through the same wrapper.
     dst = native.shard_model(_lora(2), native.FSDP2Config(param_dtype = torch.float32))
     try:
         native.native_load_model_checkpoint(torch.compile(dst), ckpt)
@@ -107,8 +96,7 @@ class _LM(torch.nn.Module):
 
 
 class _VideoLlavaLike(torch.nn.Module):
-    """transformers VideoLlavaModel's layout: image_tower, video_tower, multi_modal_projector,
-    language_model; get_image_features(pixel_values_images), get_video_features(pixel_values_videos)."""
+    """Mimics the layout of transformers' VideoLlavaModel."""
 
     def __init__(self):
         super().__init__()
@@ -282,7 +270,7 @@ def test_compiled_peft_model_saves_an_adapter_checkpoint(tmp_path):
     assert "error" not in r, r
     assert "adapter_model.safetensors" in r["files"] and "model.safetensors" not in r["files"], r
     assert r["n"] > 0 and r["diff"] == 0.0, r
-    assert r["full_gathers"] == 0, r  # adapter-only gather, not the whole model
+    assert r["full_gathers"] == 0, r
     assert "load_error" not in r and r["load_diff"] == 0.0, r
 
 
@@ -305,9 +293,6 @@ def test_prebuilt_bnb_optimizer_instance_is_refused(tmp_path):
         ), (rank, r)
         assert r["torch.trainer"] == "", (rank, r)
         assert r["prepare"].startswith("ValueError") and "bitsandbytes" in r["prepare"], (rank, r)
-
-
-# ---- CPU unit checks (no process group) -------------------------------------------------------
 
 
 def test_gloo_process_group_on_a_cuda_host_shards_onto_the_gpu(monkeypatch):
@@ -334,7 +319,7 @@ def test_gloo_process_group_on_a_cuda_host_shards_onto_the_gpu(monkeypatch):
     with pytest.raises(_Stop):
         native.shard_model(model, cfg)
     assert seen["device"] == torch.device("cuda", 1), seen
-    # Explicit CPU requests still keep the CPU: ACCELERATE_USE_CPU, or config.device (use_cpu).
+    # Explicit CPU requests keep the CPU: ACCELERATE_USE_CPU or config.device.
     monkeypatch.setenv("ACCELERATE_USE_CPU", "true")
     with pytest.raises(_Stop):
         native.shard_model(_tiny_llama(), cfg)

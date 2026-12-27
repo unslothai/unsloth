@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resuming a bitsandbytes checkpoint under a different moment precision (8-bit <-> 32-bit, or a
-different min_8bit_size) must give the moments this run asked for. bitsandbytes only initialises empty
-slots and picks the update from the restored dtype, so without conversion the old precision silently
-continues. Real flow: FastLanguageModel + LoRA + SFTTrainer on CPU, save at step 2, resume."""
+"""bitsandbytes picks the update from the restored dtype, so the old precision silently continues."""
 
 from __future__ import annotations
 
@@ -190,7 +187,7 @@ def test_resume_takes_requested_precision(results, spec):
         ]
     else:
         assert set(kinds.values()) == {32 if spec == "bs" else 8}
-    # 8 -> 32 decodes exactly; 32 -> 8 stays within 8-bit blockwise error of the saved moments.
+    # 8 -> 32 decodes exactly; 32 -> 8 stays within 8-bit blockwise error.
     assert results[spec]["moment_rel_err"] < (1e-6 if spec == "bs" else 0.05), results[spec][
         "moment_rel_err"
     ]
@@ -201,4 +198,4 @@ def test_same_precision_resume_unchanged(results, spec):
     assert results["0" + spec[0]]["step2"]["bad"] == 0
     for tag in ("loaded", "step4"):
         assert results[spec][tag]["bad"] == 0 and results[spec][tag]["total"] == 4
-    assert results[spec]["moment_rel_err"] == 0.0  # untouched
+    assert results[spec]["moment_rel_err"] == 0.0

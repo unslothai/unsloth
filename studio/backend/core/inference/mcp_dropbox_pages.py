@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Short-lived, account- and grant-scoped remainders of split Dropbox pages."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,7 @@ def new_cursor():
 
 
 def remember(cursor, session, tool, page):
-    # Store only the projected results. A retry of the same cursor must be idempotent.
+    # A retry of the same cursor must be idempotent.
     raw = json.dumps(page, ensure_ascii = False, separators = (",", ":")).encode()
     if not session or len(raw) > _MAX_BYTES:
         return False

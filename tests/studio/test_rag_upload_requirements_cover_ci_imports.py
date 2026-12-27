@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""rag_upload_ci.py runs every studio/backend/tests/test_rag_*.py in a venv built only from
-rag_upload_requirements.txt. A RAG test that imports a module unconditionally under CI (treating a
-missing wheel as a packaging failure) needs that module pinned there, at studio.txt's version."""
-
 import ast
 import re
 import sys
@@ -26,7 +22,6 @@ def _pins(path):
 
 
 def _hnsw_catalog_pins():
-    # The pair is not a pip requirement: the installer's hash-pinned file is its one pin.
     return _pins(HNSW_REQS)
 
 
@@ -72,19 +67,19 @@ def test_the_hnsw_catalog_pins_are_read():
     assert _hnsw_catalog_pins() == {"usearch": "2.26.6", "numkong": "7.8.6"}
 
 
-# Import names whose wheel is published under another name.
 _DISTRIBUTIONS = {
     "PIL": "pillow",
     "bs4": "beautifulsoup4",
     "docx": "python-docx",
     "fitz": "pymupdf",
+    "jwt": "pyjwt",
+    "markdown_it": "markdown-it-py",
     "yaml": "pyyaml",
 }
 _LOCAL_ROOTS = (ROOT / "studio/backend", ROOT / "studio/backend/tests", ROOT / "tests/_shared")
 
 
 def _harness_tests():
-    # What rag_upload_ci.py hands its pytest run.
     tests = sorted((ROOT / "studio/backend/tests").glob("test_rag_*.py"))
     return [*tests, ROOT / "studio/backend/tests/test_conversation_archive.py"]
 
@@ -94,7 +89,6 @@ def _is_local(module):
 
 
 def _optional_import_nodes(tree):
-    """Imports inside `try: ... except ImportError` (or ModuleNotFoundError) are allowed to be absent."""
     optional = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Try) and any(
@@ -127,12 +121,10 @@ def _third_party_imports(path):
 
 
 def test_the_import_scan_reads_function_local_imports():
-    # Control: test_rag_extract_text.py builds its upload fixtures with PIL inside a helper.
     assert "PIL" in _third_party_imports(ROOT / "studio/backend/tests/test_rag_extract_text.py")
 
 
 def test_every_rag_harness_import_is_installed_by_the_upload_requirements():
-    """Each harness import needs its wheel in the venv; #18293 built PIL images at collection."""
     upload = _pins(UPLOAD_REQS)
     missing = sorted(
         f"{test.name}: {module}"
@@ -144,7 +136,7 @@ def test_every_rag_harness_import_is_installed_by_the_upload_requirements():
 
 
 def _harness_backend_modules():
-    """Backend code those tests run whose missing wheel reads as "no result" rather than an import error."""
+    """Backend code whose missing wheel reads as "no result", not an import error."""
     backend = ROOT / "studio/backend"
     return [
         *sorted((backend / "core/rag").rglob("*.py")),
@@ -157,12 +149,80 @@ _EMBEDDING_STACK = {"sentence_transformers", "torch", "transformers"}
 
 
 def test_every_backend_import_the_harness_runs_is_installed():
-    # #24768 classified a chat template from the captioner, which needs jinja2: the caption came back empty.
+    # #24768: without jinja2, the captioner's chat template check made the caption come back empty.
     upload = _pins(UPLOAD_REQS)
     missing = sorted(
         f"{path.relative_to(ROOT).as_posix()}: {module}"
         for path in _harness_backend_modules()
         for module in _third_party_imports(path) - _EMBEDDING_STACK
+        if re.sub(r"[-_.]+", "-", _DISTRIBUTIONS.get(module, module)).lower() not in upload
+    )
+    assert not missing, f"not in {UPLOAD_REQS.name}: {missing}"
+
+
+def _import_time_nodes(tree):
+    """Imports that run when the module loads: none inside a function, for type checkers, or optional."""
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+            todo.extend(node.orelse)
+        elif isinstance(node, ast.Try) and _optional_import_nodes(node):
+            todo.extend([*node.orelse, *node.finalbody])
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            blocks = (ast.stmt, ast.excepthandler, ast.match_case)
+            todo.extend(n for n in ast.iter_child_nodes(node) if isinstance(n, blocks))
+
+
+def _local_module(name):
+    for root in _LOCAL_ROOTS:
+        base = root.joinpath(*name.split("."))
+        for path in (base / "__init__.py", base.with_suffix(".py")):
+            if path.is_file():
+                return path
+    return None
+
+
+def _import_chain(starts):
+    """Each third-party module that loading ``starts`` needs, with the first file that asks for it."""
+    needed, seen, todo = {}, set(), [(path, "") for path in starts]
+    while todo:
+        path, package = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in _import_time_nodes(ast.parse(path.read_text(encoding = "utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                parts = package.split(".")
+                base = ".".join(parts[: len(parts) - node.level + 1]) if node.level else ""
+                base = ".".join(filter(None, (base, node.module)))
+                names = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            for name in filter(None, names):
+                top = name.split(".")[0]
+                if top not in sys.stdlib_module_names and not _is_local(top):
+                    needed.setdefault(top, path.relative_to(ROOT).as_posix())
+                    continue
+                pieces = name.split(".")
+                for end in range(1, len(pieces) + 1):
+                    module = ".".join(pieces[:end])
+                    found = _local_module(module)
+                    if found is not None:
+                        is_package = found.name == "__init__.py"
+                        todo.append((found, module if is_package else module.rpartition(".")[0]))
+    return needed
+
+
+def test_everything_the_harness_loads_is_installed():
+    upload = _pins(UPLOAD_REQS)
+    needed = _import_chain([*_harness_tests(), ROOT / "studio/backend/tests/conftest.py"])
+    assert "fastapi" in needed
+    missing = sorted(
+        f"{path}: {module}"
+        for module, path in needed.items()
         if re.sub(r"[-_.]+", "-", _DISTRIBUTIONS.get(module, module)).lower() not in upload
     )
     assert not missing, f"not in {UPLOAD_REQS.name}: {missing}"

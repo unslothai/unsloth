@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Packed GGUF on CPU: block decoders switch to an Inductor-compiled copy once their eager decodes cost more than a
-compile, with bitwise equal weights, and stay eager when switched off or when compiling fails."""
 
 import time
 
@@ -43,7 +41,7 @@ def _blocks(
 def fresh(monkeypatch):
     monkeypatch.setattr(ref, "_CPU_DECODERS", {})
     monkeypatch.setattr(ref, "_CPU_RACES", {})
-    # 64 / 16 K-quant blocks per compiled slice: full, quarter and padded slices and the small eager decode all run.
+    # 64 / 16 K-quant blocks per slice, so full, quarter, padded and small eager decodes all run.
     monkeypatch.setattr(ref, "_CPU_COMPILE_ELEMS", 16384)
     monkeypatch.delenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", raising = False)
     monkeypatch.delenv("UNSLOTH_CPU_COMPILE", raising = False)
@@ -79,8 +77,7 @@ def test_compiled_decode_is_bitwise_equal(fresh, name, dtype):
 
 
 def test_single_block_stays_eager_and_keeps_the_compiled_decoder(fresh):
-    # A one-block decode (tiny weight, chunk tail) reads fields at odd byte offsets; compiled, IQ3_XXS raised there
-    # and the type lost its compiled decoder for the rest of the process.
+    # A one-block decode reads odd byte offsets; compiled, IQ3_XXS raised and lost its decoder.
     if not _compiles():
         pytest.skip("torch.compile cannot build CPU kernels here")
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
@@ -165,7 +162,6 @@ def test_the_faster_decoder_stays(fresh, winner):
 
 
 def test_small_layers_do_not_drop_the_compiled_decoder(fresh):
-    """A chain of layers whose small weights decode faster eagerly keeps the compiled decoder for every layer."""
     clock, ran = [0.0], []
 
     def eager(
@@ -376,7 +372,7 @@ def test_packed_linear_forward_and_dx_take_the_fast_decode(fresh):
 
 
 def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
-    # A `with torch.device(...)` / set_default_device elsewhere must not move the decoded CPU weight.
+    # An ambient default device must not move the decoded CPU weight.
     fresh.setattr(ref.torch, "compile", lambda fn, **kw: fn)
     fresh.setattr(ref, "_TABLES", {})
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
@@ -389,7 +385,6 @@ def test_compiled_output_stays_on_cpu_under_an_ambient_default_device(fresh):
 
 
 def test_compiled_decoder_writes_into_the_output_slice(fresh):
-    # The compiled graph takes the destination slice: decode, cast and store fuse, no float32 tile per slice.
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
     calls = []
 
@@ -413,8 +408,7 @@ def test_compiled_decoder_writes_into_the_output_slice(fresh):
 
 
 def test_each_type_compiles_its_own_code_object():
-    # Dynamo keeps graphs per code object: one shared writer for every type hit the recompile limit (8) and sent
-    # later types back to eager decode.
+    # Dynamo caches per code object; one writer shared by all types hit the recompile limit (8).
     fn = ref._DEQUANT[ref.GGML_TYPE_IDS["Q4_K"]]
     keys = ("", "_bfloat16", "_float32", "_float16_inference")
     codes = {ref._writer(fn, t, k).__code__ for t in ref._DEQUANT for k in keys}
@@ -487,7 +481,7 @@ def test_table_types_return_the_tile_and_store_eagerly(fresh):
 
 
 def test_tables_are_built_before_the_first_compile(fresh):
-    # A table built while tracing breaks the graph (torch 2.6 then recompiles the store on every call).
+    # A table built while tracing breaks the graph (torch 2.6 then recompiles the store every call).
     fresh.setenv("UNSLOTH_CPU_GGUF_COMPILE_DEQUANT", "0.0")
     fresh.setattr(ref, "_TABLES", {})
     seen = []

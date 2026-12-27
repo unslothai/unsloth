@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto MiniMax-H3 native renders on an Apple Silicon Mac read the unified-memory room (host RAM capped at Metal's
-recommended working set) for the resident-vs-offloaded decision, instead of a CUDA-only card reading that always
-answered None there and kept every Mac render on --offload-to-cpu."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -73,7 +69,7 @@ def _mac_backend(
     backend = _resident_tests()._backend_with_files(
         monkeypatch, tmp_path, calls, memory_mode = memory_mode, flags = MAC_AUTO_FLAGS
     )
-    # The bundle is 9 + 17 + 5 + 1 GiB (see _backend_with_files); the Mac renders on "mps".
+    # The bundle is 9 + 17 + 5 + 1 GiB; the Mac renders on "mps".
     backend._state = dataclasses.replace(backend._state, device = "mps", gpu_ordinal = None)
     return backend
 
@@ -93,9 +89,9 @@ def test_auto_runs_resident_on_a_mac_whose_unified_memory_holds_the_bundle(monke
     "ram_gib, working_set_gib",
     [
         (34, 96),  # host RAM short once sd.cpp's own 3 GiB is set aside
-        (100, 30),  # Metal's working set below the bundle
-        (None, 96),  # host RAM unreadable
-        (100, 0),  # working set unreadable
+        (100, 30),
+        (None, 96),
+        (100, 0),
     ],
 )
 def test_auto_keeps_offload_when_the_mac_cannot_hold_it(

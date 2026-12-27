@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2: a micro-batch raising inside a GA window must not leak partial unsharded grads.
-Raise mid-window or in the final backward, catch, zero_grad, run a clean step; grads must equal the
-same clean step on a fresh model."""
-
 import copy
 import importlib.util
 import multiprocessing
@@ -41,7 +37,7 @@ class _Boom(torch.autograd.Function):
 
 
 def _fast_grad_params():
-    # Standalone: importing the unsloth_zoo package needs the real unsloth package, stubbed here.
+    # Importing unsloth_zoo needs the real unsloth package, so load this file alone.
     spec = importlib.util.find_spec("unsloth_zoo")
     path = os.path.join(os.path.dirname(spec.origin), "fast_grad_params.py") if spec else None
     if path is None or not os.path.exists(path):
@@ -66,7 +62,7 @@ def _model(native, layout):
             for n, p in model.named_parameters():
                 if "lora_B" in n:
                     p.normal_(0, 0.02, generator = g)
-        # The loaders flag every model they return (instance zero_grad), shadowing the class patch.
+        # The loaders give every model an instance zero_grad, shadowing the class patch.
         fast_grad = _fast_grad_params()
         if fast_grad is not None:
             assert fast_grad.enable_fast_grad_params(model)
@@ -147,7 +143,6 @@ def _run(native, layout, mode, boom_at, torch_reset):
     _step(native, fresh, rank)
     fresh_grads = _grads(fresh)
     engaged = getattr(native, "FSDP2_GA_RESETS", [0])[0] - resets[0]
-    # zero_grad after clean steps must never reset.
     for m in (model, fresh):
         m.zero_grad(set_to_none = True)
     _step(native, model, rank)
@@ -164,7 +159,7 @@ def _worker(rank, world, port, out, path):
             (layout, mode, boom_at, torch_reset): _run(native, layout, mode, boom_at, torch_reset)
             for layout in ("full", "lora")
             for mode in MODES
-            for boom_at in (1, MICRO - 1)  # inside the no_sync window, and in the final backward
+            for boom_at in (1, MICRO - 1)
             for torch_reset in (True, False)
         }
         if rank == 0:
@@ -204,8 +199,6 @@ def test_ga_exception_does_not_leak_partial_grads(tmp_path):
 
 
 def test_loader_instance_zero_grad_still_resets_an_abandoned_window(monkeypatch):
-    # unsloth_zoo's fast_grad_params binds an instance zero_grad on every model the loaders return; it shadows
-    # the class-level patch, so the abandoned-window reset has to wrap it too.
     native = _load_native()
 
     class Root(torch.nn.Linear):
@@ -223,10 +216,9 @@ def test_loader_instance_zero_grad_still_resets_an_abandoned_window(monkeypatch)
     monkeypatch.setattr(native, "_iteration_dirty", lambda m: True)
     monkeypatch.setattr(native, "_reset_native_iteration", lambda m: resets.append(m))
     native._wrap_zero_grad(model)
-    native._wrap_zero_grad(model)  # idempotent
+    native._wrap_zero_grad(model)
     model.zero_grad()
     assert resets == [model] and inner == [model]
-    # A deepcopy's zero_grad acts on the copy, never the original.
     clone = copy.deepcopy(model)
     clone.zero_grad()
     assert resets == [model, clone] and inner == [model, clone]

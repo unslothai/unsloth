@@ -65,6 +65,7 @@ def _attn(
     rank = 16,
     n = 256,
     size = 0.002,
+    own = None,
 ):
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -72,15 +73,16 @@ def _attn(
     m = torch.nn.Module()
     for name in ("to_q", "to_k", "to_v", "to_out"):
         setattr(m, name, torch.nn.Linear(K, n, bias = False))
-    for name in names:
-        inject_adapter_in_model(
-            LoraConfig(r = rank, lora_alpha = rank, target_modules = list(targets)), m, name
-        )
+    own = {name: (rank, targets) for name in names} | (own or {})
+    for name, (r, where) in own.items():
+        inject_adapter_in_model(LoraConfig(r = r, lora_alpha = r, target_modules = list(where)), m, name)
+    targets = {t for _r, where in own.values() for t in where}
     layers = {t: getattr(m, t) for t in ("to_q", "to_k", "to_v", "to_out")}
     for t, layer in layers.items():
         if t in targets:
-            layer.set_adapter(list(names))
-            for name in names:
+            mine = [n for n in own if t in own[n][1]]
+            layer.set_adapter(mine)
+            for name in mine:
                 layer.lora_A[name].to(BF)
                 layer.lora_B[name].to(BF)
                 torch.nn.init.normal_(layer.lora_B[name].weight, std = size)
@@ -218,6 +220,239 @@ def test_a_new_strength_is_read_at_run_time_and_zero_is_the_plain_layer():
         )
         < 0.1
     )
+
+
+def _close_rows(
+    m,
+    cos,
+    rank = 16,
+):
+    x = _x()[0].float()
+    x /= x.norm(dim = 1, keepdim = True)
+    for i in range(len(x)):
+        a = getattr(m, QKV[i % 3]).lora_A["style"].weight[i % rank].float()
+        x[i] = cos * a / a.norm() + (1 - cos * cos) ** 0.5 * x[i]
+    return (x[None] * K**0.5).to(BF)
+
+
+def _pinned(
+    m,
+    monkeypatch,
+    base = 1.0,
+):
+    from core.inference import diffusion
+
+    m.modules_ = [getattr(m, t) for t in QKV]
+    pipe = types.SimpleNamespace(transformer = m)
+    monkeypatch.setattr(diffusion, "denoiser_modules", lambda _pipe: (("transformer", m),))
+    setattr(
+        pipe,
+        diffusion._PINNED_LORA_SCALES_ATTR,
+        tuple((layer, "style", (base, 1)) for layer in m.modules_),
+    )
+    return lambda strength: diffusion._set_pinned_lora_scales(pipe, {"style": strength})
+
+
+@pytest.mark.parametrize("raised", [1.5, 2.0])
+@pytest.mark.parametrize("cos", [0.35, 0.45])
+def test_a_strength_raised_in_place_is_not_cut_off(monkeypatch, cos, raised):
+    m = _attn()
+    linears, x = tuple(getattr(m, t) for t in QKV), _close_rows(m, cos)
+    set_strength = _pinned(m, monkeypatch)
+    with torch.no_grad():
+        assert cols.install(m) == 3
+        group = cols.group_of(linears)
+        held = [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+        first = [y.clone() for y in gemm.shared_rotq_linears(x, linears)]
+        assert set_strength(raised)
+        up = gemm.shared_rotq_linears(x, linears)
+        assert _err(up, _exact(m, x, ("style",), raised)) < 0.003
+        fresh = _attn()
+        for t in QKV:
+            getattr(fresh, t).scaling["style"].fill_(raised)
+        cols.install(fresh)
+        assert cols.group_of(tuple(getattr(fresh, t) for t in QKV)).copies == group.copies
+        loaded = gemm.shared_rotq_linears(x, tuple(getattr(fresh, t) for t in QKV))
+        assert all(map(torch.equal, up, loaded))
+        assert set_strength(STRENGTH)
+        assert all(map(torch.equal, first, gemm.shared_rotq_linears(x, linears)))
+    assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+
+
+def _trade(
+    m,
+    other,
+    rank,
+    targets = QKV,
+    name = "style",
+):
+    new = {}
+    for t in QKV:
+        layer, its = getattr(m, t), getattr(other, t)
+        if name not in layer.lora_A:
+            continue
+        a = torch.zeros_like(layer.lora_A[name].weight)
+        b = torch.zeros_like(layer.lora_B[name].weight)
+        mine = rank if t in targets else 0
+        if mine:
+            a[:mine], b[:, :mine] = its.lora_A[name].weight, its.lora_B[name].weight
+        new[id(layer), name] = (a, b, 1.0, mine)
+    return new
+
+
+def _put_factors(m, new):
+    for (key, name), (a, b, _base, _rank) in new.items():
+        layer = next(getattr(m, t) for t in QKV if id(getattr(m, t)) == key)
+        layer.lora_A[name].weight.copy_(a)
+        layer.lora_B[name].weight.copy_(b)
+
+
+def _put(
+    m,
+    new,
+    weights = {"style": 1.0, "other": 1.0},
+):
+    _put_factors(m, new)
+    return cols.refit(m, {key: row[3] for key, row in new.items()}, weights)
+
+
+@pytest.mark.parametrize(
+    "names, had, size, targets, rank, split",
+    [
+        (("style",), 16, 0.002, QKV, 16, (1, 1)),
+        (("style",), 16, 0.002, QKV, 6, (1, 3)),
+        (("style",), 16, 0.002, ("to_q",), 16, (1, 4)),
+        (("style",), 8, 0.02, QKV, 8, (2, 2)),
+        (("style",), 8, 0.02, ("to_k",), 3, (2, 4)),
+        (("style", "other"), 16, 0.002, QKV, 6, (1, 1)),
+        (("style", "other"), 16, 0.002, ("to_k",), 6, (1, 1)),
+    ],
+)
+def test_another_lora_in_the_same_tensors_gets_the_columns_of_a_fresh_load(
+    names, had, size, targets, rank, split
+):
+    m, x = _attn(names = names, size = size, rank = had), _x()
+    linears = tuple(getattr(m, t) for t in QKV)
+    with torch.no_grad():
+        cols.install(m)
+        group = cols.group_of(linears)
+        held = [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+        first = [y.clone() for y in gemm.shared_rotq_linears(x, linears)]
+        fresh = _attn(names = names, rank = had, own = {"style": (rank, targets)})
+        torch.manual_seed(7)
+        for t in targets:
+            torch.nn.init.normal_(getattr(fresh, t).lora_B["style"].weight, std = 0.002)
+        for t in QKV:
+            for name in names[1:]:
+                for side in ("lora_A", "lora_B"):
+                    its = getattr(getattr(m, t), side)[name].weight
+                    getattr(getattr(fresh, t), side)[name].weight.copy_(its)
+        new = _trade(m, fresh, rank, targets)
+        assert cols.can_take(m, new, dict.fromkeys(names, 1.0))
+        assert _put(m, new) == 3
+        got = gemm.shared_rotq_linears(x, linears)
+        cols.install(fresh)
+        want = tuple(getattr(fresh, t) for t in QKV)
+        its = cols.group_of(want)
+        assert its is not None and its.width <= group.width and group.split == its.copies
+        assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
+        assert not torch.equal(torch.cat(got), torch.cat(first))
+        assert (group.copies, group.split) == split
+        if len(names) == 1:
+            copy = _attn(names = names, rank = had)
+            _put_factors(
+                copy,
+                {
+                    (id(getattr(copy, t)), n): row
+                    for t in QKV
+                    for (k, n), row in new.items()
+                    if k == id(getattr(m, t))
+                },
+            )
+            assert cols.rebuild_replica(m, copy) == 3
+            assert all(
+                map(
+                    torch.equal,
+                    cols.group_of(tuple(getattr(copy, t) for t in QKV)).args,
+                    group.args,
+                )
+            )
+        assert cols.refit(m) == 0
+    assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+
+
+@pytest.mark.parametrize("size, split", [(0.002, 1), (0.006, 2), (0.012, None)])
+def test_a_lora_at_a_high_strength_is_split_as_a_load_at_that_strength(monkeypatch, size, split):
+    m, x = _attn(size = 0.01), _x()
+    linears, fresh = tuple(getattr(m, t) for t in QKV), _attn(size = size)
+    set_strength = _pinned(m, monkeypatch)
+    with torch.no_grad():
+        cols.install(m)
+        group, new = cols.group_of(linears), _trade(m, fresh, 16)
+        for t in QKV:
+            getattr(fresh, t).scaling["style"].fill_(2.0)
+        cols.install(fresh)
+        want = tuple(getattr(fresh, t) for t in QKV)
+        its = cols.group_of(want)
+        assert (its and its.copies) == split
+        assert cols.can_take(m, new, {"style": 2.0}) == bool(split)
+        if split:
+            assert set_strength(0.0)
+            _put(m, new, {"style": 2.0})
+            assert set_strength(2.0) and group.split == split
+            got = gemm.shared_rotq_linears(x, linears)
+            assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
+
+
+def test_a_lora_that_needs_more_columns_than_the_loaded_one_has_does_not_fit():
+    m, strong = _attn(), _attn(size = 0.03)
+    with torch.no_grad():
+        cols.install(m)
+        assert not cols.can_take(m, _trade(m, strong, 16), {"style": 1.0})
+        for t in QKV:
+            getattr(strong, t).lora_B["style"].weight.mul_(1e4)
+        assert not cols.can_take(m, _trade(m, strong, 16), {"style": 1.0})
+
+
+def test_columns_that_cannot_be_made_again_give_way_to_the_separate_pass(monkeypatch):
+    m = _attn()
+    x, set_strength = _close_rows(m, 0.45), _pinned(m, monkeypatch)
+    real, calls = cols.quantize, []
+
+    def full(*args, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise torch.OutOfMemoryError("no memory")
+        return real(*args, **kw)
+
+    with torch.no_grad():
+        cols.install(m)
+        monkeypatch.setattr(cols, "quantize", full)
+        assert not set_strength(2.0) and len(calls) == 2
+        for t in QKV:
+            getattr(m, t).scaling["style"] = 2.0
+        linears = tuple(getattr(m, t) for t in QKV)
+        assert cols.group_of(linears) is None
+        assert _err([layer(x) for layer in linears], _exact(m, x, ("style",), 2.0)) < 0.003
+    assert not set_strength(1.0)
+
+
+@pytest.mark.parametrize("rslora", [False, True])
+def test_a_strength_up_to_the_loads_own_writes_no_column(monkeypatch, rslora):
+    m = _attn(rank = 9)
+    set_strength = _pinned(m, monkeypatch, 1 / 9**0.5 if rslora else 1.0)
+    if rslora:
+        for t in QKV:
+            layer = getattr(m, t)
+            layer.use_rslora["style"], layer.lora_alpha["style"] = True, 1
+            layer.scaling["style"].fill_(STRENGTH / 9**0.5)
+    with torch.no_grad():
+        cols.install(m)
+        group = cols.group_of(tuple(getattr(m, t) for t in QKV))
+        before = [w._version for w in group.wide]
+        for strength in (0.3, 1.0, 0.0):
+            assert set_strength(strength)
+        assert before == [w._version for w in group.wide]
 
 
 def test_every_weight_stays_readable_at_its_own_width():
@@ -395,14 +630,15 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_me
         assert block.attn.to_q.__dict__[cols.REC].merged is not None
         assert block.__dict__[step.REC] == step.LEVERS
         assert block.__dict__[step.REC_QKV][1].numel() == 3 * step.DIM
-        seen = {}
+        seen, joined = {}, []
 
         def pre(c, x, *_a):
             rows = x.shape[0] + (0 if c is None else c.shape[0])
             return torch.zeros(rows, step.DIM, dtype = torch.int8), torch.ones(rows)
 
-        def qkv(codes, _xs, w, *_a):
+        def qkv(codes, _xs, w, ws, *_a):
             seen["qkv"] = (tuple(codes.shape), tuple(w.shape), w.is_contiguous())
+            joined[:] = w, ws
             return torch.zeros(codes.shape[0], 3 * step.DIM, dtype = BF)
 
         def gate(codes, _xs, w, *_a):
@@ -429,6 +665,10 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_me
                 "gate": ((rows, wide), (512, wide), True),
             }
             seen.clear()
+
+        want = block.__dict__.pop(step.REC_QKV)
+        assert step.run(block, *args, mod, (None, None)) is not None
+        assert joined[0] is not want[0] and all(torch.equal(a, b) for a, b in zip(joined, want))
 
 
 def test_a_strength_that_is_no_longer_a_tensor_leaves_the_columns():
@@ -462,6 +702,37 @@ def test_a_copy_on_another_card_builds_its_own_columns():
         assert replica.to_q.__dict__[cols.REC] is not m.to_q.__dict__[cols.REC]
         assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
     assert cols.rebuild_replica(_attn(), _attn()) == 0
+
+
+def _size_for(strength):
+    for size in torch.linspace(0.002, 0.04, 39).tolist():
+        need = []
+        for s in (1.0, strength):
+            m = _attn(rank = 8, size = size)
+            for t in QKV:
+                getattr(m, t).scaling["style"].fill_(s)
+            cols.install(m)
+            group = m.to_q.__dict__.get(cols.REC)
+            need.append(group and group.copies)
+        if need[0] and need[0] != need[1]:
+            return size
+    raise AssertionError("no such LoRA")
+
+
+def test_a_copy_built_after_the_strength_was_raised_has_the_same_columns(monkeypatch):
+    with torch.no_grad():
+        size = _size_for(2.0)
+        m, replica = _attn(rank = 8, size = size), _attn(rank = 8, size = size)
+        set_strength, x = _pinned(m, monkeypatch), _close_rows(m, 0.45, 8)
+        cols.install(m)
+        assert set_strength(2.0)
+        for t in QKV:
+            getattr(replica, t).scaling["style"].fill_(2.0)
+        assert cols.rebuild_replica(m, replica) == 3
+        mine, its = (n.to_q.__dict__[cols.REC] for n in (m, replica))
+        assert its.copies == mine.copies and all(map(torch.equal, its.args, mine.args))
+        assert all(map(torch.equal, its.wide, mine.wide))
+        assert torch.equal(cols.forward(replica.to_q, x), cols.forward(m.to_q, x))
 
 
 def test_at_strength_zero_only_the_kernels_that_need_the_wide_weight_see_it(monkeypatch):

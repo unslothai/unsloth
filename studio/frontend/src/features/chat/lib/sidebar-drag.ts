@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure (no DOM/React) so the hover cue, hint and drop read the same answer.
-
 import {
   customSectionIdOf,
   customSectionScope,
@@ -19,9 +17,7 @@ import {
   type SidebarOrderPlacement,
 } from "../stores/sidebar-organization-store.ts";
 
-/** `page` is a pinned browser page: shown in Pinned or a custom section only. */
 export type SidebarRowKind = "chat" | "project" | "page";
-/** A built-in list, or a custom section keyed by its order scope (`section:<id>`). */
 export type SidebarSection =
   | "pinned"
   | "projects"
@@ -34,7 +30,6 @@ export interface SidebarDragItem {
   id: string;
   section: SidebarSection;
   scope: string;
-  /** For a chat, the folder it is filed in. Null outside every folder, and for a folder or page. */
   projectId: string | null;
 }
 
@@ -44,7 +39,7 @@ export interface SidebarDropZone {
   folderId?: string;
   block?: { index: number; count: number };
   blockEnd?: { scope: string; id: string };
-  /** Stands for the top of its first row and takes drops while collapsed. */
+  /** Means its first row's top; takes drops while collapsed. */
   header?: boolean;
 }
 
@@ -58,7 +53,6 @@ export interface SidebarDropContext {
   sectionByChatId: Readonly<Record<string, string>>;
   sectionByProjectId: Readonly<Record<string, string>>;
   sectionByPageId: Readonly<Record<string, string>>;
-  /** A custom section's chat sort. */
   sectionSort: (sectionId: string) => SidebarChatSort;
   orders: {
     pinned: string[];
@@ -76,7 +70,7 @@ export type SidebarDropAction =
   | { kind: "move"; projectId: string | null }
   | { kind: "section"; sectionId: string | null };
 
-/** Row keys are `scope:id`, since one chat can be drawn in two lists. */
+/** scope:id keys, as one chat can be in two lists. */
 export type SidebarDropCue =
   | {
       line: {
@@ -87,7 +81,7 @@ export type SidebarDropCue =
     }
   | { ring: string };
 
-/** Kept with the order snapshot so a late move can re-aim instead of overwriting newer order. */
+/** Lets a late move re-aim without overwriting newer order. */
 export type SidebarDropPlace = SidebarOrderPlacement;
 
 export interface SidebarDropEffects {
@@ -98,7 +92,7 @@ export interface SidebarDropEffects {
   unpinProject?: string;
   moveChat?: { chatId: string; projectId: string | null };
   fileInSection?: { kind: SidebarRowKind; id: string; sectionId: string | null };
-  /** Switch this list to Manual, or its sort undoes the drop. */
+  /** Switch to Manual, or the sort undoes the drop. */
   switchSort?: "chats" | "pinned" | "projects" | `section:${string}`;
 }
 
@@ -108,11 +102,11 @@ export interface SidebarDropPlan {
   effects: SidebarDropEffects;
 }
 
-/** Already in place: nothing painted, but the spot still claims the drag. */
+/** Paints nothing but still claims the drag. */
 export const STAY = "stay";
 export type SidebarDropOutcome = SidebarDropPlan | typeof STAY | null;
 
-/** A dedicated scope, not id: any string can be a real row id, but no real scope equals this. */
+/** No real scope equals this, though any string can be a row id. */
 export const SIDEBAR_TAIL_SCOPE = "sidebar-tail";
 
 export const rowKey = (scope: string, id: string): string => `${scope}:${id}`;
@@ -139,7 +133,7 @@ function ownSection(
   return ctx.sectionByChatId[id] ?? null;
 }
 
-/** Leaving to a non-section list unfiles the row; reorders and pins keep the section. */
+/** Moving to a non-section list unfiles; reorders and pins do not. */
 function leavingSection(
   drag: SidebarDragItem,
   outcome: SidebarDropOutcome,
@@ -206,7 +200,6 @@ export function planSidebarDrop(
   if (zone.section === "pinned") {
     return leavingSection(drag, planPinnedDrop(drag, zone, edge, ctx), ctx);
   }
-  // Pages can't go in Projects, Recents or a folder.
   if (drag.kind === "page") return null;
   return leavingSection(
     drag,
@@ -217,7 +210,7 @@ export function planSidebarDrop(
   );
 }
 
-// A pinned row dropped into a section loses its pin, or Pinned keeps drawing it.
+// Unpin when filing into a section, or Pinned keeps drawing the row.
 function planSectionDrop(
   drag: SidebarDragItem,
   zone: SidebarDropZone,
@@ -341,15 +334,12 @@ function planPinnedDrop(
   }
   if (target?.id === drag.id) return STAY;
   const resorts = ctx.pinnedSort !== "manual";
-  // No target: Pinned is empty (shown while its pages are filed elsewhere), so this is its first row.
   const next = !target
     ? [drag.id]
     : inList
       ? insertIdAt(ids, drag.id, target.id, target.edge)
       : placeIdAt(ids, drag.id, target.id, target.edge);
   if (next === ids) return STAY;
-  // folderLine is the plain line unless the zone names a block end to land below, so the section's
-  // own tail draws under the last row of the folder that ends it, not under that folder's title.
   const cue = target
     ? folderLine(PINNED_ORDER_SCOPE, target.id, target.edge, zone)
     : ring(sectionRingKey("pinned"));
@@ -359,7 +349,6 @@ function planPinnedDrop(
   };
   if (inList) return { action: { kind: "reorder" }, cue, effects };
   if (drag.kind === "page") {
-    // Back to Pinned means leaving its section.
     effects.fileInSection = { kind: "page", id: drag.id, sectionId: null };
     return { action: { kind: "pin" }, cue, effects };
   }
@@ -460,7 +449,7 @@ function planChatDrop(
     if (!sameFolder) return moveChat(drag, zone, edge, ctx, folderId, false);
     const folderScope = projectOrderScope(folderId);
     if (zone.row?.kind !== "chat") {
-      // Block tail takes a drop: Show more sits right under the last visible chat.
+      // Show more sits under the last chat, so the block tail takes drops.
       if (zone.row || zone.blockEnd?.scope !== folderScope) return STAY;
       return reorder(
         drag,
@@ -512,7 +501,7 @@ function planChatDrop(
       };
     }
     if (zone.row?.kind !== "chat") {
-      // Space beside a row stays inert so it does not send the row to the end.
+      // Space beside a row stays inert, not sending the row to the end.
       const ids = ctx.orders.recents;
       const last = ids[ids.length - 1];
       if (zone.row || zone.blockEnd?.scope !== SIDEBAR_TAIL_SCOPE || last === undefined) {
@@ -563,7 +552,6 @@ function moveChat(
   };
 }
 
-/** A sorted list switches to Manual, or the sort moves the chat again. */
 function landingIn(
   scope: string,
   ids: string[],
@@ -634,7 +622,7 @@ function reorder(
   };
 }
 
-/** A filing drop lights the folder even while a line shows the slot. */
+/** A filing drop lights the folder even with a line. */
 export function litRingKey(plan: SidebarDropPlan | null): string | null {
   if (!plan) return null;
   if ("ring" in plan.cue) return plan.cue.ring;
@@ -645,7 +633,7 @@ export function litRingKey(plan: SidebarDropPlan | null): string | null {
   return null;
 }
 
-/** `place` is ignored: it names the same slot from different neighbours. */
+/** place is ignored: different neighbours can name one slot. */
 export function equivalentDrop(a: SidebarDropPlan, b: SidebarDropPlan): boolean {
   const landing = (plan: SidebarDropPlan) =>
     JSON.stringify({

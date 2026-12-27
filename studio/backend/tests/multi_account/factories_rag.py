@@ -240,6 +240,14 @@ FACTORIES = {
         reason = _SERVER_FOLDER,
     ),
     "routes.rag:DELETE:/documents/{document_id}": Factory("rag-document"),
+    "routes.rag:POST:/documents/{document_id}/retry": Factory(
+        "rag-document",
+        {},
+        success = 409,
+        fragment = "already indexed",
+        self_expected = (409,),
+        reason = "the seeded document is complete, so its account passes ownership and is told so",
+    ),
     "routes.rag:GET:/documents/{document_id}/file-url": Factory(
         "rag-document", fragment = "file-signed"
     ),

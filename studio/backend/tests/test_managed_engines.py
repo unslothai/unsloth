@@ -311,6 +311,43 @@ def test_glibc_floor_matches_the_lock_platform(engine, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_linux_without_a_cpp_compiler_says_so_before_the_download(monkeypatch, engine):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: False)
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
+    rows = [["595.1", "8.9"]]
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
+    monkeypatch.delenv("NVCC_CCBIN", raising = False)
+    found = {"g++": None}
+    monkeypatch.setattr(install.shutil, "which", lambda name, *a, **k: found.get(name))
+    assert "sudo apt install g++" in install.support_reason(engine)
+    # The card comes first: without one a compiler would not help.
+    rows[0] = ["400.1", "8.9"]
+    assert "NVIDIA GPU" in install.support_reason(engine)
+    rows[0] = ["595.1", "8.9"]
+    found["g++"] = "/usr/bin/g++"
+    assert install.support_reason(engine) is None
+    found["g++"] = None
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
+    assert install.support_reason(engine) is None
+
+
+def test_windows_asks_for_no_compiler(monkeypatch):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(wsl_host, "support_reason", lambda: None)
+    monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: [["595.1", "8.9"]])
+    monkeypatch.setattr(install.shutil, "which", lambda *a, **k: None)
+    assert install.support_reason("sglang") is None
+
+
 def fake_dist(site, name, version, *requires):
     info = site / f"{name.replace('-', '_')}-{version}.dist-info"
     info.mkdir(parents = True)
@@ -390,6 +427,63 @@ def test_compat_file_matches_its_lock(engine):
     assert install._compat(engine), "regenerate with requirements/engines/engine_compat.py"
     assert "flashinfer-cubin" not in install._pins(engine)
     assert "flashinfer-cubin" in install.profile(engine)["omit"]
+
+
+def _security_floors():
+    from packaging.requirements import Requirement
+
+    lines = (
+        (install._REQUIREMENTS / "security-floors.constraints")
+        .read_text(encoding = "utf-8")
+        .splitlines()
+    )
+    wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
+    return {requirement.name: requirement.specifier for requirement in wanted}
+
+
+_ENGINE_LOCKS = sorted(
+    path.stem
+    for path in install._REQUIREMENTS.glob("*-linux-*.txt")
+    if not path.name.endswith(".build.txt")
+)
+
+
+@pytest.mark.parametrize("stem", _ENGINE_LOCKS)
+def test_locks_name_no_version_with_a_known_serious_flaw(monkeypatch, stem):
+    monkeypatch.setattr(
+        install, "requirements", lambda engine: install._REQUIREMENTS / f"{stem}.txt"
+    )
+    pins = {name: version for name, (version, _) in install._pins("vllm").items()}
+    floors = _security_floors()
+    assert floors["pillow"].contains("13.0.0") and not floors["pillow"].contains("12.3.0")
+    assert floors["aiohttp"].contains("3.14.4") and not floors["aiohttp"].contains("3.14.3")
+    assert {"pillow", "aiohttp", "starlette", "python-multipart"} <= pins.keys()
+    below = {n: pins[n] for n, floor in floors.items() if n in pins and not floor.contains(pins[n])}
+    assert not below, "recompile with --constraints security-floors.constraints"
+    compat = install._REQUIREMENTS / f"{stem}.compat.json"
+    compat = json.loads(compat.read_text(encoding = "utf-8"))["requires"]
+    for name in floors.keys() & pins.keys():
+        assert str(floors[name]) in compat.get(name, ()), "regenerate with engine_compat.py"
+
+
+@_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("torch", ["2.13.0", "2.14.1"])
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("pillow, reused", [("12.3.0", False), ("13.0.0", True), ("13.0.1", True)])
+def test_shared_engine_does_not_reuse_a_pillow_below_the_floor(
+    isolated, monkeypatch, tmp_path, engine, torch, pillow, reused
+):
+    site = tmp_path / "studio-site"
+    fake_dist(site, "pillow", pillow)
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: None)
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": torch})
+    assert install.profile(engine)["torch"] == torch
+    studio_with_engine_torch(monkeypatch, engine, pillow = pillow)
+    monkeypatch.setattr(install, "_studio_site", lambda: [str(site)])
+    plan = install.install_plan(engine)
+    assert plan["shared"]
+    assert ("pillow" in plan["provided"]) == reused
+    assert ("pillow==13.0.0" in plan["requirements"]) != reused
 
 
 def test_no_lock_downloads_the_cuda12_cutlass_libraries(monkeypatch):
@@ -1623,11 +1717,20 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
             "class Handler(BaseHTTPRequestHandler):\n"
             " def do_GET(self):\n"
             "  self.send_response(200); self.end_headers()\n"
-            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH')).encode())\n"
+            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH', 'CC')).encode())\n"
             " def log_message(self, *args): pass\n"
             f"HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()\n"
         )
         return [sys.executable, "-u", "-c", code]
+
+    from core import _linux_cc
+
+    monkeypatch.setenv("CC", "")
+    monkeypatch.setattr(
+        _linux_cc,
+        "ensure_linux_c_compiler",
+        lambda warn: os.environ.__setitem__("CC", "/studio/unsloth-zig-cc"),
+    )
 
     engine.adapter = SimpleNamespace(
         command = command,
@@ -1667,11 +1770,12 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         assert engine.alive()
         import httpx
 
-        visible, cache_path, flashinfer_base, library_path, path = httpx.get(
+        visible, cache_path, flashinfer_base, library_path, path, cc = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
         folders = [f for f in library_path.split(os.pathsep) if f != hidden_gpu_guard.stub_dir]
         assert folders == [str(driver)]
+        assert cc == ("/studio/unsloth-zig-cc" if sys.platform.startswith("linux") else "")
         env_dir = install.installed("vllm")["path"]
         assert flashinfer_base == env_dir
         first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
@@ -2514,6 +2618,7 @@ def test_support_probe_waits_for_a_slow_driver_and_is_cached(monkeypatch):
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(install.subprocess, "run", slow_smi)
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
     assert install.support_reason("vllm") is None
     assert install.support_reason("sglang") is None
     assert len(calls) == 1
@@ -2641,6 +2746,7 @@ def test_status_never_waits_for_a_slow_support_probe(monkeypatch):
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(install.subprocess, "run", slow_smi)
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
     started = time.monotonic()
     for _ in range(5):
         assert install.support_reason("vllm", wait = False).startswith("Checking")
@@ -2884,8 +2990,7 @@ _MAMBA_LIMIT_LINE = (
 
 
 def _scripted_engine(isolated, monkeypatch, outcomes):
-    """A vLLM ManagedEngine whose launches follow ``outcomes`` in order: "mamba" prints the
-    Mamba limit and exits, "crash" exits without it, "serve" answers /health."""
+    """Launches follow outcomes: mamba, crash or serve."""
     import sys
     from types import SimpleNamespace
     from core.inference import managed_engine

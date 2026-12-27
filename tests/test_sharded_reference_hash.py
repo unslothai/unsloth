@@ -8,7 +8,7 @@ _CHILD = multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 )
 if _CHILD:
-    # Spawned gloo ranks import the real package on the CPU (conftest refuses the CPU fallback by default).
+    # Spawned gloo ranks import the real package on CPU; conftest refuses CPU fallback by default.
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["UNSLOTH_ZOO_DISABLE_GPU_INIT"] = "1"
     os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
@@ -37,6 +37,17 @@ def _trl_hash_module(module):
             tensor = tensor.to(torch.float32)
         h.update(tensor.numpy().tobytes())
     return h.hexdigest()
+
+
+def _installed_trl_hash_module():
+    trl = pytest.importorskip("trl")
+    from packaging.version import Version
+
+    if Version(trl.__version__) < Version("0.29.0"):
+        pytest.skip("this TRL has no hash_module")
+    from trl.trainer.utils import hash_module
+
+    return hash_module
 
 
 def _free_port():
@@ -74,12 +85,79 @@ def test_float8_wrapper_weights_hash_by_inner_tensors():
     torch.manual_seed(0)
     w = base.from_hp(torch.randn(32, 64, dtype = torch.bfloat16))
     s = f8._make(shardable, w.qdata, w.scale, f8._attrs(w), w.dtype)
-    # Both raised before (reshape assertion / unimplemented aten.view.dtype).
     for t in (w, s):
         first = _digest(fn, t)
         assert len(first) == 64 and first == _digest(fn, t)
     w2 = base.from_hp(torch.randn(32, 64, dtype = torch.bfloat16))
     assert _digest(fn, w2) != _digest(fn, w)
+
+
+def _plain_model():
+    model = torch.nn.Module()
+    table = torch.randn(4097, 1031, dtype = torch.bfloat16)
+    tensors = dict(
+        table = table,
+        turned = table.T,
+        wide = torch.randn(1, 1031).expand(4097, 1031),
+        long = torch.randint(0, 9, (2, (1 << 22) + 1), dtype = torch.uint8).T[None],
+        steps = torch.arange(24).reshape(4, 6)[:, ::2],
+        fp8 = torch.randn(9, 5).to(torch.float8_e4m3fn),
+        fp8_e5m2 = torch.randn(9, 5).to(torch.float8_e5m2),
+        packed = torch.arange(200, dtype = torch.uint8),
+        f16 = torch.randn(7, 3).half(),
+        empty = torch.empty(0, 4),
+        scalar = torch.tensor(1.0),
+        flag = torch.tensor(True),
+        complex = torch.randn(3, 5, dtype = torch.complex64),
+    )
+    for name, tensor in tensors.items():
+        model.register_buffer(name, tensor)
+    return model
+
+
+def test_name_is_the_one_of_the_installed_trl():
+    from unsloth.models import rl
+
+    hash_module, model = _installed_trl_hash_module(), _plain_model()
+    assert rl._sharded_reference_hash(None, model) == hash_module(model)
+    model.table = model.table.to("meta")
+    for name in (hash_module, lambda module: rl._sharded_reference_hash(None, module)):
+        with pytest.raises(NotImplementedError, match = "meta tensor"):
+            name(model)
+
+
+def test_plain_models_hash_as_in_trl_without_whole_copies(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from unsloth.models import rl
+
+    model = _plain_model()
+    expected, real, sizes, copies = _trl_hash_module(model), hashlib.sha256(), [], []
+
+    class Digest:
+        def update(self, data):
+            sizes.append(memoryview(data).nbytes)
+            real.update(data)
+
+        def hexdigest(self):
+            return real.hexdigest()
+
+    class Copies(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            if func.overloadpacket in (torch.ops.aten.clone, torch.ops.aten._to_copy):
+                copies.append(args[0].numel())
+            return func(*args, **(kwargs or {}))
+
+    monkeypatch.setattr(hashlib, "sha256", Digest)
+    with Copies():
+        assert rl._sharded_reference_hash(_trl_hash_module, model) == expected
+    assert max(sizes) == 16 << 20 < 4 * model.table.numel()
+    assert 0 < max(copies) <= 1 << 22
 
 
 def _worker(rank, world, port, queue):
@@ -147,7 +225,6 @@ def test_sharded_hash_matches_across_ranks_and_sees_remote_shards():
     assert sorted(results) == [0, 1], results
     for r in results.values():
         assert "error" not in r, r.get("error")
-        # Unsharded models keep TRL's own key (fp32 and bf16).
         assert r["unsharded"] == [True, True]
         assert r["raised"], "TRL's hash_module is expected to fail on DTensors"
         assert len(r["first"]) == 64 and r["first"] == r["again"]

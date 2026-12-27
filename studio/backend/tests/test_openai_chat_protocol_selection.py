@@ -187,8 +187,11 @@ def test_regional_openai_hosts_keep_responses_wire_behavior(base_url):
         base_url = base_url,
         api_type = "chat_completions",
     )
-    assert [part["type"] for part in built[0]["content"]] == ["text", "reasoning"]
-    assert [part["type"] for part in built[1]["content"]] == ["text", "input_document"]
+    assistant, interrupted, user = built
+    assert [message["role"] for message in built] == ["assistant", "tool", "user"]
+    assert interrupted["tool_call_id"] == assistant["tool_calls"][0]["id"] == "call_1"
+    assert [part["type"] for part in assistant["content"]] == ["text", "reasoning"]
+    assert [part["type"] for part in user["content"]] == ["text", "input_document"]
 
 
 @pytest.mark.parametrize("suffix", ["openai.azure.com", "services.ai.azure.com"])

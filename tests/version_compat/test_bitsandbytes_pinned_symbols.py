@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Pinned-symbol compat check across bitsandbytes minor versions via GitHub raw fetch + symbol grep."""
 
 from __future__ import annotations
 
@@ -14,7 +13,7 @@ from tests.version_compat._fetch import fetch_text, first_match, function_params
 
 
 def _super_init_call(source: str, class_name: str) -> ast.Call | None:
-    """Found by AST, not grep: a substring search also matches the legacy_kwargs table's quoted names."""
+    """AST, not grep: grep also matches the legacy_kwargs table's quoted names."""
     for node in ast.walk(ast.parse(source)):
         if not (isinstance(node, ast.ClassDef) and node.name == class_name):
             continue
@@ -29,7 +28,6 @@ def _super_init_call(source: str, class_name: str) -> ast.Call | None:
 
 
 def first_match_signature(src: str, class_name: str) -> str | None:
-    """The text of ``class_name``'s __init__ parameter list, or None."""
     at = src.find(f"class {class_name}")
     if at == -1:
         return None
@@ -108,7 +106,7 @@ def test_bnb_matmul_4bit_top_level(tag: str):
 
 
 def test_bnb_functional_4bit_kernel_path(tag: str):
-    """bnb.functional must expose either the legacy `lib.c*` kernels or the new `torch.ops.bitsandbytes.*` path."""
+    """Either the legacy lib.c* kernels or torch.ops.bitsandbytes.* is accepted."""
     candidates = [
         "bitsandbytes/functional.py",
         "bitsandbytes/functional/__init__.py",
@@ -131,7 +129,6 @@ def test_bnb_functional_4bit_kernel_path(tag: str):
 
 
 def test_bnb_functional_get_ptr(tag: str):
-    """unsloth/kernels/utils.py top-level: `get_ptr = bnb.functional.get_ptr`."""
     candidates = [
         "bitsandbytes/functional.py",
         "bitsandbytes/functional/__init__.py",
@@ -147,7 +144,6 @@ def test_bnb_functional_get_ptr(tag: str):
 
 
 def test_bnb_quantstate_from_dict(tag: str):
-    """unsloth-zoo rebinds QuantState.from_dict; both class and classmethod must be present."""
     candidates = [
         "bitsandbytes/functional.py",
         "bitsandbytes/functional/__init__.py",
@@ -163,7 +159,6 @@ def test_bnb_quantstate_from_dict(tag: str):
 
 
 def test_bnb_nn_modules_fix_4bit_weight_optional(tag: str):
-    """fix_4bit_weight_quant_state_from_module is optional; unsloth getattr-fallbacks on older bnb."""
     src = fetch_text("bitsandbytes-foundation/bitsandbytes", tag, "bitsandbytes/nn/modules.py")
     if src is None:
         pytest.skip(f"{tag}: bitsandbytes/nn/modules.py missing")
@@ -172,7 +167,6 @@ def test_bnb_nn_modules_fix_4bit_weight_optional(tag: str):
 
 
 def test_bnb_nn_linear8bitlt(tag: str):
-    """unsloth/__init__ probes both Linear4bit AND Linear8bitLt."""
     candidates = [
         "bitsandbytes/nn/modules.py",
         "bitsandbytes/nn/__init__.py",
@@ -187,7 +181,6 @@ def test_bnb_nn_linear8bitlt(tag: str):
 
 
 def test_bnb_optim_optimizer2state(tag: str):
-    """PagedAdamW32bit + 8bit optimisers subclass Optimizer2State."""
     src = fetch_text(
         "bitsandbytes-foundation/bitsandbytes",
         tag,
@@ -201,7 +194,6 @@ def test_bnb_optim_optimizer2state(tag: str):
 
 
 def test_bnb_utils_pack_unpack(tag: str):
-    """4bit state-dict save/load uses these two helpers."""
     src = fetch_text("bitsandbytes-foundation/bitsandbytes", tag, "bitsandbytes/utils.py")
     if src is None:
         pytest.skip(f"{tag}: bitsandbytes/utils.py missing")
@@ -210,7 +202,7 @@ def test_bnb_utils_pack_unpack(tag: str):
 
 
 def test_bnb_cextension_rocm_warp_size_optional(tag: str):
-    """ROCM_WARP_SIZE_64 is optional (pre-ROCm bnb lacks it); unsloth probes via try/except."""
+    """Optional: pre-ROCm bnb lacks it and unsloth probes with try/except."""
     src = fetch_text("bitsandbytes-foundation/bitsandbytes", tag, "bitsandbytes/cextension.py")
     if src is None:
         pytest.skip(f"{tag}: cextension.py missing")
@@ -219,7 +211,6 @@ def test_bnb_cextension_rocm_warp_size_optional(tag: str):
 
 
 def test_bnb_autograd_functions_matmul_4bit(tag: str):
-    """bnb.autograd._functions.matmul_4bit must remain (unsloth-zoo has a dynamo-disable patch site)."""
     src = fetch_text(
         "bitsandbytes-foundation/bitsandbytes",
         tag,
@@ -231,7 +222,6 @@ def test_bnb_autograd_functions_matmul_4bit(tag: str):
 
 
 def test_bnb_version_parseable(tag: str):
-    """bnb.__version__ must be exported via at least one mechanism (unsloth feature-gates on it)."""
     src = fetch_text("bitsandbytes-foundation/bitsandbytes", tag, "bitsandbytes/__init__.py")
     if src is None:
         pytest.skip(f"{tag}: bitsandbytes/__init__.py missing")
@@ -273,7 +263,6 @@ def test_bnb_optimizer2state_options_are_not_passed_positionally(tag: str):
     call = _super_init_call(caller, "QGaLoreAdamW8bit")
     assert call is not None, "could not find QGaLoreAdamW8bit's super().__init__ call"
 
-    # Everything after 'adam' and params must be keyword: bitsandbytes reorders the signature tail.
     positional = [a for a in call.args if not isinstance(a, ast.Starred)]
     extra = positional[2:]
     assert not extra, (

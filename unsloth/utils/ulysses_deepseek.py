@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for DeepSeek attention that bypasses ALL_ATTENTION_FUNCTIONS.
-
-DeepSeek-V3.2 folds a DSA indexer's top-k selection into its mask, and DeepSeek-V4 mixes sliding,
-compressed sparse (CSA) and heavily compressed (HCA) sink attention with K == V. Both forwards are
-replaced while Ulysses is active: projections run on the local sequence shard, queries move to head
-shards, and the indexer / compressor see the full sequence. Attention runs in query chunks so the
-score matrix is [H / N, chunk, T] instead of [H / N, T, T] (UNSLOTH_CP_ATTN_CHUNK, default 1024);
-with grad each chunk is recomputed in backward by a single autograd op, so this composes with
-activation checkpointing of the decoder layer.
-"""
+"""Ulysses context parallelism for DeepSeek attention that bypasses ALL_ATTENTION_FUNCTIONS."""
 
 import functools
 import os
@@ -31,13 +22,13 @@ __all__ = [
 ]
 
 DEEPSEEK_ULYSSES_ATTENTION_CLASSES = ("DeepseekV32Attention", "DeepseekV4Attention")
-# model_type -> attention class, for configs whose model is not built yet (SFT given a model ID).
+# For configs whose model is not built yet (SFT given a model ID).
 DEEPSEEK_ULYSSES_MODEL_TYPES = {
     "deepseek_v32": "DeepseekV32Attention",
     "deepseek_v4": "DeepseekV4Attention",
 }
 
-# torch.amp.custom_fwd(device_type =) is 2.4+; older torch only has torch.cuda.amp (kernels/utils.py).
+# torch.amp.custom_fwd(device_type =) is 2.4+; older torch only has torch.cuda.amp.
 _AMP_DEVICE = DEVICE_TYPE_TORCH if DEVICE_TYPE_TORCH in ("xpu", "npu") else "cuda"
 if hasattr(torch.amp, "custom_fwd") and hasattr(torch.amp, "custom_bwd"):
     _custom_fwd = torch.amp.custom_fwd(device_type = _AMP_DEVICE)
@@ -57,9 +48,7 @@ def _gather_seq(
     group,
     dim = 1,
 ):
-    """All-gather sequence shards along dim; backward reduce-scatters the summed gradient, since
-    torch.distributed.nn.all_gather's gloo backward treats group ranks as global, failing on
-    every CP group but the first under DP x CP."""
+    """Not torch.distributed.nn.all_gather: its gloo backward treats group ranks as global and fails under DP x CP."""
     from ..context_parallel import _GatherSequence
 
     out = _GatherSequence.apply(
@@ -75,10 +64,7 @@ def _attn_chunk() -> int:
 def _sink_attention_chunk(
     q, kv, block_bias, sinks, q_start, full_seq, window, scaling, dropout_p, training
 ):
-    """Sink-softmax attention for query rows from q_start: q [B, H, rows, D], kv [B, 1, full_seq +
-    n_blocks, D] (K == V), block_bias [B, 1, rows, n_blocks]; returns [B, rows, H, D]. Only the
-    causal / sliding-window token keys [lo, hi) and the compressed block keys are scored: every
-    other token key is masked to a zero probability, so dropping it gives the same output."""
+    """q [B, H, rows, D], kv [B, 1, full_seq + n_blocks, D], block_bias [B, 1, rows, n_blocks] -> [B, rows, H, D]."""
     batch, _, rows, _ = q.shape
     dtype = q.dtype
     hi = min(full_seq, q_start + rows)
@@ -180,9 +166,7 @@ def _recompute_rows(
 
 
 class _ChunkedSinkAttention(torch.autograd.Function):
-    """Sink attention over query chunks; only the inputs are saved and each chunk is recomputed in
-    backward. Being one autograd op (no nested torch.utils.checkpoint) it composes with activation
-    checkpointing of the whole layer; custom_fwd / custom_bwd replay the forward's autocast state."""
+    """One autograd op without nested checkpointing, so it composes with activation checkpointing of the layer."""
 
     @staticmethod
     @_custom_fwd
@@ -249,8 +233,7 @@ class _ChunkedSinkAttention(torch.autograd.Function):
 
 
 def _sink_attention(q, kv, block_bias, sinks, window, scaling, dropout_p, training):
-    """Query-chunked sink attention: scores are [H/cp, chunk, S] not [H/cp, S, S]; with grad, chunks
-    are recomputed in backward (_ChunkedSinkAttention) for O(chunk * S) memory."""
+    """Scores are [H/cp, chunk, S], not [H/cp, S, S]; with grad, chunks are recomputed in backward."""
     _refuse_dropout(dropout_p, training)
     full_seq = q.shape[2]
     chunk = _attn_chunk()
@@ -284,10 +267,7 @@ def _gather_position_ids(position_ids, group):
 
 
 def _full_position_ids(position_ids, group):
-    """Full-sequence positions for the compressor. The CP manager keeps the step's unsharded
-    position_ids from before it shards the batch, so every compressor layer, and its gradient
-    checkpoint recompute, reads them with no collective. Only the shapes, which every rank in the
-    group shares, pick that route over an all-gather, so ranks never disagree on issuing one."""
+    """Only shapes, which every rank in the group shares, pick the route, so ranks never disagree on a collective."""
     from ..context_parallel import get_cp_manager
 
     manager = get_cp_manager()
@@ -316,7 +296,7 @@ def _compressor_takes_mask(forward_fn) -> bool:
 def _v4_compress(compressor, full_hidden, full_q_res, full_pos_ids, layer_idx):
     if not _compressor_takes_mask(type(compressor).forward):
         return compressor(full_hidden, full_q_res, full_pos_ids, None, layer_idx)
-    # Counts as masking_utils.create_compression_mask builds for attention_mask = None; Ulysses drops the mask (right padding only).
+    # Ulysses drops the mask (right padding only), so use create_compression_mask's counts for no mask.
     batch, full_seq = full_hidden.shape[:2]
     counts = torch.arange(full_seq + 1, device = full_hidden.device).expand(batch, -1).contiguous()
     compressed_kv, block_mask = compressor(full_hidden, full_q_res, full_pos_ids, counts, None)
@@ -336,7 +316,6 @@ def ulysses_deepseek_v4_forward(
     group,
     **kwargs,
 ):
-    """Training forward of a DeepSeek-V4 attention layer on a contiguous sequence shard."""
     cp = dist.get_world_size(group)
     if past_key_values is not None or kwargs.get("cache") is not None:
         raise RuntimeError("DeepSeek-V4 context parallel is the training path; cache is off.")
@@ -404,7 +383,7 @@ def _position_dtype(full_seq):
 
 
 def _all_gather_positions(local, group):
-    """All-gather positions; int16 travels as bytes (gloo/NCCL lack int16 collectives) and comes back as uint16."""
+    """int16 travels as bytes (gloo/NCCL lack int16 collectives) and comes back as uint16."""
     world = dist.get_world_size(group)
     if local.dtype != torch.int16:
         gathered = [torch.empty_like(local) for _ in range(world)]
@@ -420,12 +399,7 @@ def _all_gather_positions(local, group):
 
 @torch.no_grad()
 def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group, module):
-    """DSA indexer top-k for this rank's queries against the *full* key sequence, then gathered.
-
-    Indexer keys are a single 128-d vector per token, so gathering them is cheap. Scores are
-    ``[B, chunk, H_idx, S]`` in fp32, so queries are processed in chunks.
-    Returns ``[B, S_full, topk]`` positions, uint16 up to 65,536 tokens else int32, identical on every rank.
-    """
+    """Returns [B, S_full, topk] positions, uint16 up to 65,536 tokens else int32, identical on every rank."""
     cp = dist.get_world_size(group)
     rank = dist.get_rank(group)
     batch, local_seq, _ = hidden_states.shape
@@ -451,7 +425,7 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_f = k_full.float()
     k_idx = torch.arange(full_seq, device = hidden_states.device)
     topk = min(indexer.index_topk, full_seq)
-    # Invariant for the int16 wire format: every index is in [0, full_seq); the -1 fill comes later.
+    # The int16 wire format needs every index in [0, full_seq); the -1 fill comes later.
     position_dtype = _position_dtype(full_seq)
     chunk = max(1, _attn_chunk() // 4)
     q_start = rank * local_seq
@@ -472,8 +446,7 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
 
 
 def _sparse_mla_chunk(q, k, v, topk, q_start, scaling, dropout_p, training):
-    """Causal attention restricted to each query's indexer-selected keys. Returns [B, rows, H, Dv].
-    Keys past the chunk's last query are never kept, so only [0, hi) is scored."""
+    """Keys past the chunk's last query are never kept, so only [0, hi) is scored."""
     batch, _, rows, _ = q.shape
     hi = min(k.shape[2], q_start + rows)
     q_idx = torch.arange(q_start, q_start + rows, device = q.device)
@@ -492,8 +465,6 @@ def _sparse_mla_chunk(q, k, v, topk, q_start, scaling, dropout_p, training):
 
 
 class _ChunkedSparseMLA(torch.autograd.Function):
-    """Indexer-masked MLA attention over query chunks, recomputed per chunk in backward."""
-
     @staticmethod
     @_custom_fwd
     def forward(ctx, q, k, v, topk, scaling, chunk):
@@ -569,13 +540,11 @@ def _sparse_mla_kernel(q, k, v, topk, scaling):
     sparse_gqa_attn, sparse_gqa_fast_path = zoo
     if not sparse_gqa_fast_path(q, k, v):
         return None
-    # Future fill-in keys become -1 (skipped); each row keeps a visible key, so no softmax row is empty.
+    # Each row keeps a visible key, so no softmax row is empty.
     idx = _kernel_indices(topk)
     if os.environ.get("UNSLOTH_SPARSE_ATTN_BACKEND", "").strip():
         return sparse_gqa_attn(q, k, v, idx, scaling).contiguous()
-    # MLA's dk + dv (192 + 128) has no [K | V] fold kernel, so flex is the only kernel. Unforced, a flex failure
-    # would run the zoo's torch fold, which repeats the indices per head ([b * h, s, K]): far more memory than the
-    # chunked path. Force flex and fall back to chunked on its failure instead.
+    # Unforced, a flex failure would run the zoo's torch fold, which needs far more memory than the chunked path.
     try:
         return sparse_gqa_attn(q, k, v, idx, scaling, backend = "flex").contiguous()
     except torch.OutOfMemoryError:
@@ -619,7 +588,6 @@ def ulysses_deepseek_v32_forward(
     group,
     **kwargs,
 ):
-    """Training forward of DeepSeek-V3.2 MLA + DSA indexer on a contiguous sequence shard."""
     cp = dist.get_world_size(group)
     if past_key_values is not None or kwargs.get("cache") is not None:
         raise RuntimeError("DeepSeek-V3.2 context parallel is the training path; cache is off.")
@@ -656,7 +624,6 @@ def ulysses_deepseek_v32_forward(
     )
 
     # Each local Q/K/V is dropped once exchanged; all-to-all saves nothing for backward.
-    # [B, H, S_local, D] -> [B, H/cp, S_full, D]
     query_states = torch.cat((q_pass, q_rot), dim = -1)
     del q_states, q_pass, q_rot
     q = _AllToAll.apply(query_states, 1, 2, group)
@@ -703,8 +670,7 @@ def wrap_deepseek_attention_forward(module, get_cp_manager) -> None:
             raise NotImplementedError(
                 f"Unsloth: Ulysses context parallelism does not support packing for {name}."
             )
-        # Looked up per call (tests substitute it); eager even in the compiled region: traced
-        # all_gather, sequence gather or indexer top-k crashed CP (SIGSEGV on L4, torch 2.8, 2.14).
+        # Eager even in the compiled region: traced all_gather, gather or top-k crashed CP (SIGSEGV, torch 2.8, 2.14).
         ulysses_forward = ulysses_deepseek_v4_forward if v4 else ulysses_deepseek_v32_forward
         return _run_eager(ulysses_forward, module, *args, group = manager.group, **kwargs)
 

@@ -28,6 +28,7 @@ export type McpPermission = "allow" | "ask" | "changes";
 export interface McpServerConfig {
   program?: string | null;
   tool_permissions?: Record<string, McpPermission>;
+  shared_with_agents?: boolean;
   id: string;
   builtin_id: string | null;
   display_name: string;
@@ -349,6 +350,7 @@ export function updateMcpServer(
     enableTools?: string[];
     disableTools?: string[];
     toolPermissions?: Record<string, McpPermission>;
+    sharedWithAgents?: boolean;
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -371,6 +373,7 @@ export function updateMcpServer(
   if (payload.enableTools) body.enable_tools = payload.enableTools;
   if (payload.disableTools) body.disable_tools = payload.disableTools;
   if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
+  if (payload.sharedWithAgents !== undefined) body.shared_with_agents = payload.sharedWithAgents;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   const stricter = Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow");
@@ -519,8 +522,7 @@ export function readMcpUiResource(
   return mcpRequest(`/${serverId}/ui-resource?${query}`);
 }
 
-/** `serverId` comes from the tool part that drew the frame, never the widget. A 409 rejects with
- *  Error("approval_required"). */
+/** serverId must never come from the widget. A 409 rejects with Error("approval_required"). */
 export function callMcpUiTool(
   serverId: string,
   body: {

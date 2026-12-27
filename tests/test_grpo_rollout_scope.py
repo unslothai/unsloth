@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Multi-turn GRPO: every vLLM engine call of one tool-calling `_generate` runs inside one vllm_rollout_scope, so the
-adapter is folded (or the vLLM LoRA request built) once per rollout step, not once per turn. CPU only: the helpers are
-lifted from rl_replacements.py via ast, the engine is a stub."""
-
 from __future__ import annotations
 
 import ast
@@ -31,7 +27,7 @@ NAMES = (
 def _load():
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
-    # The per-rollout sleep scope has its own tests and imports the unsloth package: a no-op keeps these CPU only.
+    # The sleep scope imports the unsloth package, so a no-op keeps these tests CPU only.
     namespace = {
         "re": re,
         "os": os,
@@ -93,7 +89,7 @@ def test_every_engine_call_of_a_tool_rollout_is_inside_one_scope():
     trainer, llm = _make(ns)
     assert trainer._generate(["p"]) == "done"
     assert llm.inside == [True, True, True]
-    assert getattr(llm, "_unsloth_rollout_scope", None) is None  # closed afterwards
+    assert getattr(llm, "_unsloth_rollout_scope", None) is None
 
 
 @pytest.mark.parametrize(
@@ -128,7 +124,7 @@ def test_old_zoo_without_the_scope_is_a_no_op(monkeypatch):
 
 
 def _trl_generate_sources():
-    """`_generate` of the installed TRL (and of any TRL tree named in UNSLOTH_TEST_TRL_DIRS)."""
+    """UNSLOTH_TEST_TRL_DIRS adds more TRL trees to the installed one."""
     paths = []
     try:
         import trl
@@ -167,7 +163,6 @@ def test_real_trl_generate_is_wrapped_and_still_compiles():
             "_unsloth_rollout_scope(self)" in wrapper
             and "_unsloth_generate_in_scope(*args, **kwargs)" in wrapper
         )
-        # Idempotent: a second pass does not nest another wrapper.
         assert ns["_unsloth_wrap_generate_in_rollout_scope"](patched) == patched
 
 
@@ -177,8 +172,7 @@ async def _async_tool(x):
 
 @pytest.mark.parametrize("where", ["tools", "per_batch_dicts"])
 def test_scope_stays_off_with_an_async_tool(where):
-    # An async tool runs on TRL's event-loop thread while _generate waits on it; a held fold keeps the merged-rollout
-    # lock, so an async tool calling a vLLM engine would deadlock. Each engine call folds on its own instead.
+    # A held fold keeps the merged-rollout lock, so an async tool calling vLLM would deadlock.
     pytest.importorskip("unsloth_zoo.vllm_utils").vllm_rollout_scope
     ns = _load()
     if where == "tools":

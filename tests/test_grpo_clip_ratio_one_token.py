@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO one-token clip_ratio metrics need masking because width-1 token tensors look sequence-level."""
+"""Width-1 token tensors look sequence-level, so clip_ratio metrics need masking."""
 
 from __future__ import annotations
 

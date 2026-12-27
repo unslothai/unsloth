@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth eval --backend hf` never imports unsloth, so it must install the torch < 2.6
-adapter_model.bin refusal on PEFT's torch_load itself."""
+"""`eval --backend hf` never imports unsloth, so it must guard PEFT's torch_load itself."""
 
 from __future__ import annotations
 
@@ -63,7 +62,6 @@ def test_hf_backend_guard_is_idempotent_and_skips_plain_models(env, tmp_path, mo
     monkeypatch.setattr(torch, "__version__", "2.5.1", raising = False)
     mod, _ = _fake_peft(monkeypatch)
     original = mod.torch_load
-    # A plain model (no adapter) leaves PEFT alone; transformers guards pytorch_model.bin itself.
     result = _run("org/plain", "--tasks", "gsm8k", "--backend", "hf", "-o", str(tmp_path / "o"))
     assert result.exit_code == 0, result.output
     assert mod.torch_load is original

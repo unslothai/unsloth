@@ -59,7 +59,6 @@ test("the dense-quant class follows the backend's capability answer, not its nam
   for (const host of ["gguf-only", "unknown"] as const) {
     assert.equal(hostRunsDenseQuant(host), false, host);
   }
-  // mac + cuda means a browser-derived Mac on a remote host.
   for (const deviceBackend of ["mlx"]) {
     assert.equal(
       classifyHost({
@@ -109,10 +108,10 @@ test("a Mac is gguf-only unless its backend is a confirmed CPU", () => {
       String(deviceBackend),
     );
   }
-  // An Intel Mac (no MPS) resolves the diffusion target to cpu, where the backend refuses the dense rows.
+  // Intel Macs resolve diffusion to cpu, where dense rows are refused.
   assert.equal(classifyHost({ deviceType: "mac", deviceBackend: "cpu", budgetKnown: true }), "cpu-only");
   assert.equal(classifyHost({ deviceType: "mac", deviceBackend: "cpu", budgetKnown: false }), "gguf-only");
-  // Apple Silicon with an unusable MLX stack reports cpu, but diffusers runs dense rows on MPS there.
+  // Apple Silicon with unusable MLX reports cpu, but diffusers runs dense rows on MPS.
   assert.equal(
     classifyHost({ deviceType: "mac", deviceBackend: "cpu", budgetKnown: true, appleSilicon: true }),
     "gguf-only",
@@ -120,7 +119,7 @@ test("a Mac is gguf-only unless its backend is a confirmed CPU", () => {
 });
 
 test("a host still being discovered is unknown, not CPU-only", () => {
-  // The GPU hook opens with available:false; reading that as CPU-only flickers rows on GPU hosts.
+  // The GPU hook opens with available:false; reading it as CPU-only flickers rows.
   assert.equal(classifyHost({ budgetKnown: false }), "unknown");
   assert.equal(
     classifyHost({ deviceBackend: "cuda", budgetKnown: false }),
@@ -154,7 +153,7 @@ test("a gguf-only host drops the one pipeline the backend refuses, and nothing e
 });
 
 test("a gguf-only host keeps every non-GGUF row the backend can still load", () => {
-  // Diffusion pipelines are device-neutral and STT rows run through the whisper.cpp sidecar.
+  // Diffusion is device-neutral; STT runs through the whisper.cpp sidecar.
   for (const id of [
     "unsloth/whisper-large-v3-turbo",
     "unsloth/whisper-tiny",
@@ -270,11 +269,10 @@ test("a CPU-only host offers only the GGUF rows of a family that has a GGUF / na
   const cpu = new Set(catalogToModelOptions(IMAGE_CATALOG, "cpu-only").map((o) => o.id));
   const gpu = new Set(catalogToModelOptions(IMAGE_CATALOG, "dense-quant", ["fp8"]).map((o) => o.id));
   const mac = new Set(catalogToModelOptions(IMAGE_CATALOG, "gguf-only").map((o) => o.id));
-  // FLUX.3 Klein: the bf16 pipeline ("Fast FP8" on a GPU, 20.3 GB of bf16 on CPU) goes, the GGUF stays.
   assert.equal(gpu.has("black-forest-labs/flux-3-image-klein"), true);
   assert.equal(cpu.has("black-forest-labs/flux-3-image-klein"), false);
   assert.equal(cpu.has("unsloth/flux-3-image-klein-GGUF"), true);
-  // Every image group with a GGUF row (or a native route, Krea 2) offers nothing else on CPU.
+  // Krea 2 has a native GGUF route.
   for (const group of IMAGE_CATALOG) {
     const native = group.nativeGgufRoute || group.artifacts.some((a) => a.format === "gguf");
     for (const artifact of group.artifacts) {
@@ -282,7 +280,6 @@ test("a CPU-only host offers only the GGUF rows of a family that has a GGUF / na
       assert.equal(cpu.has(artifact.repoId), want && artifact.repoId !== "MiniMaxAI/MiniMax-H3-Image", artifact.repoId);
     }
   }
-  // Families with no GGUF route keep their rows on CPU.
   for (const id of [
     "unsloth/sdxl-turbo",
     "unsloth/stable-diffusion-xl-base-1.0",
@@ -294,7 +291,6 @@ test("a CPU-only host offers only the GGUF rows of a family that has a GGUF / na
     assert.equal(cpu.has(id), true, id);
   }
   assert.equal(cpu.has("unsloth/Krea-2-Turbo"), false);
-  // A Mac (gguf-only, not cpu-only) and a GPU keep today's rows.
   assert.equal(mac.has("black-forest-labs/flux-3-image-klein"), true);
   assert.equal(mac.has("unsloth/Krea-2-Turbo"), true);
   assert.equal(gpu.has("unsloth/Krea-2-Turbo"), true);
@@ -308,11 +304,31 @@ test("a CPU-only host offers only the GGUF rows of a video family with a GGUF ro
   for (const id of ["unsloth/LTX-2.5-GGUF", "unsloth/LTX-2.3-GGUF", "unsloth/MiniMax-H3-GGUF"]) {
     assert.equal(cpu.has(id), true, id);
   }
-  // No GGUF row: the pipeline stays.
   assert.equal(cpu.has("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), true);
 });
 
 test("the CPU-only rule needs the group: an id alone keeps today's answer", () => {
   assert.equal(curatedArtifactIsOfferable("black-forest-labs/flux-3-image-klein", "cpu-only"), true);
   assert.equal(curatedArtifactIsOfferable("MiniMaxAI/MiniMax-H3", "cpu-only"), false);
+});
+
+test("only a measured missing PyTorch makes a host torch-free, whatever its hardware", () => {
+  for (const host of [{ deviceBackend: "mlx", budgetKnown: true, deviceType: "mac" }, { budgetKnown: false }]) {
+    assert.equal(classifyHost({ ...host, torchInstalled: false }), "torch-free");
+    assert.equal(classifyHost({ ...host, torchInstalled: undefined }), classifyHost(host));
+  }
+});
+
+test("without PyTorch exactly the GGUF rows are offered, and the native-only Wan row nowhere else", () => {
+  for (const catalog of [IMAGE_CATALOG, VIDEO_CATALOG]) {
+    const ids = new Set(catalogToModelOptions(catalog, "torch-free").map((option) => option.id));
+    for (const artifact of catalog.flatMap((group) => group.artifacts)) {
+      assert.equal(ids.has(artifact.repoId), artifact.format === "gguf", artifact.repoId);
+    }
+  }
+  for (const host of ["unknown", "gguf-only", "cpu-only", "accelerated", "dense-quant"] as const) {
+    const ids = catalogToModelOptions(VIDEO_CATALOG, host).map((option) => option.id);
+    assert.equal(ids.includes("unsloth/Wan2.2-TI2V-5B-GGUF"), false, host);
+    assert.equal(ids.includes("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), true, host);
+  }
 });

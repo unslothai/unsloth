@@ -116,6 +116,25 @@ def test_a_temporary_chats_picture_shows_in_the_chat_and_is_listed_once_it_is_sa
     assert len(listed("image")) == 2
 
 
+def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkeypatch):
+    def keep(prompt, source = None):
+        meta = {"prompt": prompt, "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+        sources = {"init": {"id": source}} if source else None
+        picture = Image.new("RGB", (4, 4))
+        return image_gallery.save(picture, {**meta, "created_at": 1, "sources": sources})["id"]
+
+    public = keep("public")
+    private = in_chat(monkeypatch, lambda: keep("private", public))
+    edit = keep("edited", private)
+    keep("edited again", edit)
+    assert listed("image") == ["public"]
+    assert [record["prompt"] for record in image_gallery.versions(public)] == ["public"]
+    assert len(image_gallery.versions(edit)) == 4
+
+    save_chat()
+    assert set(listed("image")) == {"public", "private", "edited", "edited again"}
+
+
 def test_a_normal_chats_picture_is_listed_at_once(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):
@@ -483,3 +502,21 @@ def test_the_gallery_lock_can_be_taken_again_by_its_holder(tmp_path):
         assert gallery_flags._file_locked == {tmp_path}
     assert not gallery_flags._file_locked
     assert gallery_flags.is_archived(gallery_flags.read(tmp_path), "a")
+
+
+def test_a_temporary_chats_upload_is_not_kept(monkeypatch, tmp_path):
+    from core.inference import image_sources
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference as routes
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: tmp_path)
+    picture = "iVBORw0KGgo="
+    edit = {"prompt": "p", "workflow": "edit", "init_image": picture}
+    upload = DiffusionGenerateRequest(**edit, reference_images = [picture])
+    drawn = DiffusionGenerateRequest(**edit, source_image_id = "a")
+    assert in_chat(monkeypatch, lambda: routes._record_image_sources(upload)) is None
+    kept = in_chat(monkeypatch, lambda: routes._record_image_sources(drawn))
+    assert kept == {"init": {"id": "a"}}
+    assert not (tmp_path / image_sources.SOURCES_DIR).exists()
+    assert routes._record_image_sources(upload)["init"]["key"]

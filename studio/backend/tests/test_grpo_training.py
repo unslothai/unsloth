@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO training in Studio: the request model, the built-in reward library, the prompt-only dataset
-mapping, the route's refusals, the worker / trainer wiring and the RL metrics in the progress stream."""
-
 from __future__ import annotations
 
 import ast
 import asyncio
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -24,7 +22,11 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
+from core.training.training import (  # noqa: E402
+    _optimizer_overrides,
+    _tensorboard_overrides,
+    apply_save_strategy,
+)
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -205,6 +207,26 @@ def test_numeric_match_reads_scientific_notation_answers():
     assert _score({**spec, "extract": "last_number"}, latex, correct) == [1] * len(cases)
 
 
+@pytest.mark.parametrize(
+    "notation, equivalent, exponent",
+    [
+        (".5e2", "50", "2"),
+        ("-.5e-2", "-0.005", "-2"),
+        ("+.125E+3", "125", "3"),
+        ("−.25E−2", "-0.0025", "-2"),
+    ],
+)
+def test_numeric_match_leading_decimal_exponents(notation, equivalent, exponent):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, [equivalent, exponent], [notation, notation]) == [1, 0]
+    assert _score({**spec, "extract": "last_number"}, [notation], [equivalent]) == [1]
+
+
+def test_numeric_match_leading_decimal_exponents_keep_last_number_and_float_limits():
+    spec = {"type": "numeric_match", "tolerance": 0, "extract": "last_number"}
+    assert _score(spec, ["Earlier .5e2, final answer 7", ".5e400"], ["7", "400"]) == [1, 0]
+
+
 def test_numeric_match_scientific_notation_keeps_last_number_and_float_limits():
     spec = {"type": "numeric_match", "tolerance": 0}
     completions = [
@@ -249,6 +271,8 @@ def test_numeric_match_scientific_notation_fraction_limits():
     parse_number = _grpo_module().parse_number
     assert parse_number(r"1/0 \times 10^3") is None
     assert parse_number(r"\frac{0}{0} \times 10^3") is None
+    assert parse_number("4 - 3 1/0 ×10^3") is None
+    assert parse_number(r"4 - 3 \frac{1}{0} \times10^3") is None
     assert parse_number(r"1/2 \times 10^{1000000000}") is None
     assert parse_number(r"1/2 \times 10^{-1000000000}") == 0.0
     assert parse_number(r"0/2 \times 10^{1000000000}") == 0.0
@@ -376,6 +400,155 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "answer, value, exponent",
+    [
+        (r"15\mbox{ cm}^2", "15", "2"),
+        (r"864 \mbox{ inches}^2", "864", "2"),
+        (r"\boxed{36 \text{ cm}^2}", "36", "2"),
+        (r"36\,\mathrm{m}^{3}", "36", "3"),
+        (r"36\,\mathrm{m^{2}}", "36", "2"),
+        (r"36 \text{ sq. units}^{ 2 }", "36", "2"),
+        (r"9.8 \text{ m/s}^2", "9.8", "2"),
+        (r"9.8 \frac{\text{m}}{\text{s}^2}", "9.8", "2"),
+        (r"$36$ cm$^2$", "36", "2"),
+        (r"36 \text{ cm}$^2$", "36", "2"),
+        ("The area is 36 cm^2.", "36", "2"),
+        ("36cm^2", "36", "2"),
+        ("36 m**3", "36", "3"),
+        ("36 $m^2$", "36", "2"),
+        (r"36 \(m^2\)", "36", "2"),
+        (r"36 \[m^{2}\]", "36", "2"),
+        ("9.8 m/s^2", "9.8", "2"),
+        ("7.9 g/cm^3", "7.9", "3"),
+        ("5 kg·m^2", "5", "2"),
+        ("250 cm^-1", "250", "-1"),
+        ("-1/2 ft^2", "-0.5", "2"),
+        (r"\frac{3}{4} \text{ in}^2", "0.75", "2"),
+        (r"\frac1{2,\!000} cm^2", "0.0005", "2"),
+        (r"3 \times 10^{4} \text{ m}^2", "30000", "2"),
+        ("1,200 square units, or 1,200 units^2", "1200", "2"),
+    ],
+)
+def test_numeric_match_ignores_the_exponent_of_a_unit(mode, answer, value, exponent):
+    spec = {"type": "numeric_match"}
+    assert _score({**spec, "extract": mode}, [answer, answer], [value, exponent]) == [1, 0]
+    assert _score(spec, [value, exponent, answer], [answer] * 3) == [1, 0, 1]
+
+
+def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
+    spec = {"type": "numeric_match"}
+    area = r"\boxed{9\pi \text{ cm}^2}"
+    assert _score(spec, [r"9\pi", r"16\pi \text{ cm}^2"], [area, area]) == [1, 0]
+    assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"$9\pi$ cm$^2$"] * 2) == [0, 1]
+    assert _score(spec, ["9", "28.27433388"], [r"9\pi $\mathrm{cm}^{2}$"] * 2) == [0, 1]
+    assert _score(spec, [r"1\pi \text{ cm}^2", "3.14159265"], [r"\pi \text{ cm}^2"] * 2) == [1, 1]
+    assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
+    for root in (r"\sqrt{9\mathrm{cm}^2}", "sqrt(9 cm^2)"):
+        assert _score(spec, [root, root], ["3", "9"]) == [1, 0]
+    for density in (r"\pi/cm^2", r"\frac{\pi}{\text{cm}^2}"):
+        assert _score(spec, [density, "3.14159265", "2"], [density] * 3) == [1, 1, 0]
+    assert _score(spec, [r"\pi/2 cm^2", r"\pi/"], ["1.57079633", "3.14159265"]) == [1, 0]
+    tiny = r"1.6 \times 10^{-19} \text{ m}^2"
+    assert _score(spec, ["1.6e-19", "0"], [tiny, tiny]) == [1, 0]
+    assert _score(spec, ["1.6e-19", "0"], ["1.6e-19 m^2"] * 2) == [1, 0]
+    exact = {"type": "exact_match", "extract": "last_number"}
+    assert _score(exact, ["The area is 36 cm^2"], ["36"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_symbolic_values_across_tex_unit_spacing(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for unit in (
+        "cm^2/s",
+        "m^2/s^2",
+        "g/cm^3",
+        r"\frac{\mathrm{m}}{\mathrm{s}^2}",
+        r"\frac{\mathrm{m}}{\mathrm{s^2}}",
+    ):
+        rate = r"\pi " + unit
+        assert _score(spec, [rate, "3.14159265", "2", "3"], [rate] * 4) == [1, 1, 0, 0]
+    for value, expected in ((r"\pi", "3.14159265"), (r"\sqrt{9}", "3")):
+        area = "\n".join([r"\[", value, r"\mathrm{cm}^{2}", r"\]"])
+        assert _score(spec, [area, expected, "9", "2"], [area] * 4) == [1, 1, 0, 0]
+    for unit in (r"\mbox{ cm$^2$}", r"\text{ m\(^2\)}", r"\mathrm{cm}$^{2}$"):
+        assert _score(spec, ["9", "28.27433388"], [r"9\pi" + unit] * 2) == [0, 1]
+    for gap in (r"\;", r"\:", r"\ ", "~", r"\quad ", r"\,"):
+        area = r"\pi" + gap + r"\mathrm{cm}^{2}"
+        assert _score(spec, ["9", "28.27433388", area], ["9" + area] * 2 + [area]) == [0, 1, 1]
+        values = [prefix + gap + "m^2" for prefix in (r"\sqrt{9}", "pi", "9pi")]
+        assert _score(spec, values, ["3", "3.14159265", "28.27433388"]) == [1, 1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_distinguishes_secant_from_seconds(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for expr in (
+        "3 sec^2(x)",
+        r"3 $\mathrm{sec}^{2}$(x)",
+        r"3 \(sec^2\) x",
+        "3 sec^2 x",
+        r"3 \mathrm{sec}^{2}\ x",
+        r"3 sec^2 \theta",
+        "3 sec^2~x",
+        "3 sec^2 -x",
+    ):
+        assert _score(spec, ["3", expr], [expr, expr]) == [0, 1]
+    units = ["3 sec^2", r"3 \mathrm{sec}^2", "3 seconds^2", r"$3 \mathrm{sec^2}$."]
+    assert _score(spec, units, ["3"] * len(units)) == [1] * len(units)
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("x^2", 2),
+        ("3x^2", 2),
+        ("3 $x^2$", 2),
+        ("3 + $m^2$", 2),
+        ("3m^2", 2),
+        ("3*m^2", 2),
+        ("3 / m^2", 2),
+        ("3 + s^2", 2),
+        ("3·s^2", 2),
+        ("m^2", 2),
+        (r"\text{cm}^2", 2),
+        ("2^{10}", 10),
+        ("5 + 3^2", 2),
+        (r"3\mathrm{e}^2", 2),
+        (r"3\mathrm{sin}^2", 2),
+        ("cm^2: 36", 36),
+        ("36 cm^2 or 0.0036 m^2", 0.0036),
+        (r"2 \times 10^3", 2000),
+        ("36 cm^12", 12),
+    ],
+)
+def test_parse_number_keeps_exponents_that_do_not_belong_to_a_unit(text, value):
+    assert _grpo_module().parse_number(text) == value
+
+
+def test_parse_number_reads_long_unit_text_quickly():
+    parse_number = _grpo_module().parse_number
+    start = time.perf_counter()
+    for text in (r"\text{" + "a " * 50_000, r"\text{ab" * 20_000, "7 cm" + " " * 100_000):
+        parse_number(text + "^")
+    assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_tiny_e_notation_uses_the_same_tolerance_as_powers_of_ten(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [_chat("1.6e-19"), "0", "9e-31", "-1.6e-19", "1.600001e-19"]
+    for answer in ("1.6e-19", "1.6E−19", r"1.6 \times 10^{-19}"):
+        assert _score(spec, completions, [answer] * 5) == [1, 0, 0, 0, 1]
+    assert _score(spec, ["9e-31"], ["0.0000001"]) == [0]
+    for tiny in (".5e-19", "5.E−20"):
+        assert _score(spec, ["5e-20", "0", "-19"], [tiny] * 3) == [1, 0, 0]
+    assert _score(spec, ["Used 1e-9. Final: 0.0000015"], ["0.000001"]) == [1]
+    assert _score({**spec, "tolerance": 0.01}, ["0"], ["1.6e-19"]) == [1]
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}
@@ -457,9 +630,130 @@ def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, v
     assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, misread",
+    [
+        (r"\frac12", "0.5", "12"),
+        (r"$\dfrac59$", "5/9", "59"),
+        (r"-\tfrac 34", "-0.75", "34"),
+        (r"\frac3 4.", "0.75", "4"),
+        (r"\frac{3}4", "0.75", "4"),
+        (r"\frac{−13}4", "-3.25", "4"),
+        (r"\frac3{20}", "0.15", "20"),
+        (r"\frac1{2,\!000}", "0.0005", "2000"),
+        (r"\boxed{\frac12}", r"\boxed{\frac{1}{2}}", "12"),
+        (r"\frac12 \times 10^{3}", "500", "1000"),
+    ],
+)
+def test_numeric_match_reads_latex_fractions_without_braces(mode, fraction, value, misread):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, _chat(fraction), value, misread]
+    assert _score(spec, completions, [value, misread, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_leaves_unclear_latex_fraction_shorthand_alone():
+    from core.training.grpo import parse_number
+
+    assert parse_number(r"\frac10") is None
+    # TeX takes one digit per argument: these are not 1/23 or 1/2.5.
+    assert parse_number(r"\frac123") == 123
+    assert parse_number(r"\frac12.5") == 12.5
+    assert parse_number(r"\frac{x}2") == 2
+
+
 def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
     parse_number = _grpo_module().parse_number
     assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "mixed, value, fraction",
+    [
+        ("3 1/2", "3.5", "0.5"),
+        ("The total is 3 1/2.", "7/2", "1/2"),
+        (r"$3\frac{1}{2}$", "3.5", "0.5"),
+        (r"\boxed{1\,\dfrac{4}{5}}", "1.8", "0.8"),
+        ("-2 1/4", "-2.25", "0.25"),
+        ("4\n-3 1/2", "-3.5", "0.5"),
+        ("[3 1/2]", "3.5", "0.5"),
+        (r"−2\tfrac{1}{4}", "-2.25", "0.25"),
+        ("1,000 1/2", "1000.5", "0.5"),
+        (r"x \approx3\frac{1}{2}", "3.5", "0.5"),
+        (r"x \ge-3\frac{1}{2}", "-3.5", "0.5"),
+        (r"3\,1/2", "3.5", "0.5"),
+        ("-$2 1/2", "-2.5", "0.5"),
+        (r"3\frac{1}{2} \times 10^3", "3500", "500"),
+        (r"-3\frac12 \times 10^3", "-3500", "3"),
+        ("-2 1/2 × 10^-2", "-0.025", "0.005"),
+    ],
+)
+def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [mixed, _chat(mixed), value, fraction]
+    assert _score(spec, completions, [value, fraction, mixed, mixed]) == [1, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_does_not_reward_a_mixed_radicand(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    replies = [
+        "√(3 1/2)",
+        r"\sqrt{3 1/2}",
+        "∛(3 1/2)",
+        "∜(3 1/2)",
+        r"\sqrt [3]{3 1/2}",
+        r"\sqrt[ 3 ]{3 1/2}",
+        "√(3 1/2 ×10^3)",
+    ]
+    assert _score(spec, replies, ["3.5"] * 6 + ["3500"]) == [0] * 7
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("3 -1/2", -0.5),
+        ("4 -3 1/2", 0.5),
+        (r"4 +3\frac{1}{2}", 0.5),
+        ("4 −3 1/2 ×10^3", 500),
+        ("4 - [3 1/2]", 0.5),
+        ("-(3 1/2)", 0.5),
+        (r"−\left[3 1/2 \times10^3\right]", 500),
+        (r"4 - \left[3\frac{1}{2} \times10^3\right]", 3),
+        (r"4 - \left[3 1/2 \times10^3\right]", 500),
+        ("[4] +3 1/2", 0.5),
+        ("|4| -3 1/2", 0.5),
+        (r"\lvert4\rvert -3 1/2", 0.5),
+        (r"\lbrack4\rbrack -3 1/2", 0.5),
+        ("4 - [1 ×10^3]", 1000),
+        ("-$3 -1/2", -0.5),
+        ("-$3 5/2", 2.5),
+        ("-$3 5/2 ×10^3", 2500),
+        (r"3-\frac{1}{2} \times10^3", 3),
+        ("3 -1/2 ×10^3", 3),
+        ("2 / 3 1/2 ×10^3", 500),
+        (r"3-\frac{1}{2}", -0.5),
+        (r"3 + \frac{1}{2}", 0.5),
+        ("3 5/2", 2.5),
+        ("3 0/2", 0.0),
+        ("3, 1/2", 0.5),
+        ("Step 3: 1/2", 0.5),
+        ("Step 3\n1/2", 0.5),
+        ("Step 3\r1/2", 0.5),
+        ("1e-3 1/2", 0.5),
+        ("3 1/+2", 0.5),
+        ("1 / 3 1/2", 0.5),
+        ("2 ^ 3 1/2", 0.5),
+        ("x_3 1/2", 0.5),
+        ("2/3 1/2", 0.5),
+        ("2^3 1/2", 0.5),
+        ("0.3 1/2", 0.5),
+    ],
+)
+def test_numeric_match_keeps_fractions_that_only_follow_a_number(text, value):
+    from core.training.grpo import parse_number
+    assert parse_number(text) == value
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
@@ -482,11 +776,80 @@ def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_the_currency_sign_on_fractions(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for amount in ("-$1,000/2,", "−€1000 / 2", r"-$\frac{1,000}{2}"):
+        assert _score(
+            spec, [_chat(amount), amount, "-500", "500"], ["-500", "500", amount, amount]
+        ) == [1, 0, 1, 0]
+    assert _score(
+        spec,
+        ["- $1/2", "$3-$1/2", "$3 -$1/2", "$-1/2", "-$1/0"],
+        ["0.5", "0.5", "0.5", "-0.5", "0"],
+    ) == [1, 1, 1, 1, 0]
+
+
 def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     spec = {"type": "numeric_match"}
     completions = ["Answer:\n- $5", "$8 - $5", "$3 -$5", "10 -$5", "-$5", "\u2212$5"]
     answers = ["5", "5", "5", "5", "5", "5"]
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+
+
+def test_numeric_match_reads_latex_digit_group_commas():
+    answers = [
+        r"$5! \times 5! = \boxed{14,\!400}$",
+        r"$\boxed{10{,}000}$",
+        r"\boxed{\$16,\!386.16}",
+        r"\boxed{1,\!000,\!000}",
+        r"\boxed{\dfrac{2469}{20,\!000}}",
+        r"\boxed{\frac{12}{5,\!525}}",
+        r"\boxed{14,\!400}",
+        r"\boxed{1,\!000,\!000}",
+    ]
+    completions = [
+        "14400",
+        "10,000",
+        "$16,386.16",
+        r"\boxed{1{,}000{,}000}",
+        "0.12345",
+        "12/5525",
+        "400",
+        "#### 0",
+    ]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 1, 1, 0, 0]
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, [r"So there are $14,\!400$ ways."], ["14400"]) == [1]
+    for tiny in (r"1{,}000 \times 10^{-10}", r"1,\!000 \times 10^{-10}"):
+        assert _score(spec, ["1e-7", "0"], [tiny, tiny]) == [1, 0]
+        assert _score(spec, [tiny], ["0.0000002"]) == [0]
+    # A {,} that does not follow a digit is not a digit-group comma.
+    assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
+
+
+def test_numeric_match_requires_three_digits_after_a_latex_group_comma():
+    completions = [
+        r"(1{,}2)",
+        r"1,\!23",
+        r"1{,}2345",
+        r"\frac{1{,}000}{4}",
+        r"\frac{1}{2,\!000}",
+    ]
+    answers = ["12", "123", "12345", "250", "0.0005"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [0, 0, 0, 1, 1]
+
+
+def test_numeric_match_reads_latex_digit_group_commas_in_plain_fractions():
+    completions = [r"1,\!000/4", "1/20{,}000", "1,000/3", r"1,\!000/3, roughly", "4"]
+    answers = [
+        "250",
+        r"\frac{1}{20,\!000}",
+        r"\boxed{\frac{1,000}{3}}",
+        r"\frac{1000}{3}",
+        r"1,\!000/4",
+    ]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 0]
 
 
 def test_auto_answer_ignores_reasoning():
@@ -1305,7 +1668,8 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "apply_save_strategy": apply_save_strategy,
+        "math": math,
         "_optimizer_overrides": _optimizer_overrides,
         "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
@@ -1313,9 +1677,23 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
         "os": __import__("os"),
     }
-    methods = _trainer_methods("_train_grpo")
+    helpers = [
+        n
+        for n in _tree(_TRAINER).body
+        if isinstance(n, ast.FunctionDef)
+        and n.name in ("_set_wandb_env", "_warmup_args", "_base_training_args")
+    ]
+    methods = _trainer_methods(
+        "_train_grpo",
+        "_begin_run",
+        "_use_training_template",
+        "_rl_training_args",
+        "_run_trainer",
+        "_fail_run",
+    )
     module = ast.Module(
-        body = [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
+        body = helpers
+        + [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
         type_ignores = [],
     )
     exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
@@ -1467,6 +1845,7 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
     inits = []
     monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
     monkeypatch.delenv("WANDB_API_KEY", raising = False)
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
     host._train_grpo(
         {"dataset": dataset},
         grpo = _request().grpo.model_dump(),
@@ -1482,6 +1861,39 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
 
     assert os.environ["WANDB_API_KEY"] == "wb-test-token"
     assert inits == [{"project": "grpo-proj"}]
+    assert "config" in recorded
+
+
+@pytest.mark.parametrize(
+    "project, variable, opened",
+    [
+        ("grpo-proj", "from-env", "grpo-proj"),
+        ("llm-finetuning", "from-env", "from-env"),
+        ("llm-finetuning", "", "llm-finetuning"),
+        ("", "from-env", "from-env"),
+        (None, "", "unsloth-training"),
+    ],
+)
+def test_train_grpo_hands_the_wandb_project_to_the_callback_without_a_token(
+    monkeypatch, tmp_path, project, variable, opened
+):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.setenv("WANDB_API_KEY", "host-login")
+    monkeypatch.setenv("WANDB_PROJECT", variable)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        max_steps = 1,
+        enable_wandb = True,
+        wandb_token = None,
+        wandb_project = project,
+    )
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == opened
+    assert os.environ["WANDB_API_KEY"] == "host-login"
     assert "config" in recorded
 
 
@@ -1514,8 +1926,7 @@ def test_every_prompt_over_budget_is_a_clear_error():
 
 
 class _Processor:
-    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
-    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+    """Like a vision processor; typed_only skips plain-text content, as LLaVA's template does."""
 
     chat_template = "{% if content['type'] == 'text' %}"
 
@@ -1966,6 +2377,13 @@ def test_nested_ground_truth_is_the_last_choice():
         ({"ground_truth": "[0, 1]", "style": "rule"}, "[0, 1]"),
         ({"value": "first", "ground_truth": "4"}, "first"),
         ({"text": ["first"], "answer": "4"}, "first"),
+        ({"content": None, "value": "4", "text": "6"}, "4"),
+        ({"value": None, "text": "6"}, "6"),
+        ({"value": None, "text": "6", "ground_truth": "8"}, "6"),
+        ({"value": 0, "text": "6"}, "0"),
+        ({"value": False, "text": "6"}, "False"),
+        ({"value": "", "text": "6"}, ""),
+        ({"content": None, "value": None, "text": None, "target": "4"}, "4"),
     ],
 )
 def test_a_dict_answer_gives_its_answer_field(cell, answer):
@@ -2253,6 +2671,28 @@ def test_grpo_uses_correct_only_when_no_other_answer_is_there():
     for rewards in ([{"type": "numeric_match"}], [{"type": "exact_match", "weight": 0}]):
         with pytest.raises(g.GRPOConfigError, match = "answer_column"):
             g.build_prompt_dataset(rows, rewards = rewards)
+
+
+def test_grpo_context_mentions_choices_without_their_labels():
+    row = {"context": "Gold: Paris\nSilver: Rome", "question": "Who won gold?"}
+    first = {**row, "choices": ["Paris", "Rome"], "answer": "A"}
+    rows = _dataset(
+        [
+            first,
+            {**row, "choices": ["Rome", "Paris"], "answer": "B"},
+            {**first, "question": "Who won gold?\nA. Paris\nB. Rome  "},
+        ]
+    )
+    build = _grpo_module().build_prompt_dataset
+    train, selector, answer = build(rows)
+    prefix = "Gold: Paris\nSilver: Rome\n\nWho won gold?"
+    assert [p[-1]["content"] for p in train["prompt"]] == [
+        prefix + "\n\nA. Paris\nB. Rome",
+        prefix + "\n\nA. Rome\nB. Paris",
+        prefix + "\nA. Paris\nB. Rome",
+    ]
+    assert list(train["answer"]) == ["A", "B", "A"]
+    assert build(rows.select([1]), selector, answer)[0][0] == train[1]
 
 
 def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passage():

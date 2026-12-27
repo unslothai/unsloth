@@ -106,8 +106,20 @@ export const en = {
     revealFolder: "Show in folder",
     pathCopied: "Path copied",
     contentsCopied: "Contents copied",
+    versionNotKept: "This answer's version of {name} was not kept. This is the one now in the project's folder.",
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
+  },
+  paidPicture: {
+    ask: "Create pictures with {model}? {provider} charges you for each one. Your answer counts for this whole reply (at most {count} pictures).",
+    setting: "Ask before paid pictures",
+    settingDescription: "A chat asks before it orders pictures from a provider that charges for them.",
+  },
+  imageStop: {
+    oneOrdered: "Stopped. One picture was already ordered and will still be saved.",
+    manyOrdered: "Stopped. {count} pictures were already ordered and will still be saved.",
+    temporaryOrdered: "Stopped. A picture was already ordered. It is kept only if you save this chat.",
+    failed: "The picture you stopped could not be made: {reason}",
   },
   imageViewer: {
     title: "Image",
@@ -709,6 +721,7 @@ export const en = {
     sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
+    quoted: "This call stands word for word in a file, page or message of this chat.",
   },
   askUser: {
     label: "Question",
@@ -869,7 +882,7 @@ export const en = {
     title: "Composer",
     draftPreview: "Formatted preview while typing",
     draftPreviewDescription:
-      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change.",
+      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change. Sent messages are shown formatted too.",
     richPaste: "Rich text paste",
     richPasteDescription: "Pastes links, tables and formatting as Markdown. {shortcut} pastes plain text. Full rich text composer coming soon.",
     showContext: "Context window usage",
@@ -1593,6 +1606,8 @@ export const en = {
       askChanges: "Ask before changes",
       askAlways: "Always ask",
       allowAlways: "Always allow",
+      shareAgents: "Share with agents",
+      shareAgentsHint: "Agents connected over MCP, such as Claude Code, can use this app without seeing its login. They can't run tools set to Ask.",
       allSettings: "All settings",
       saveAnyway: "Save anyway",
       yours: "Your connected apps",
@@ -3137,6 +3152,7 @@ export const en = {
         moreModels: "More models",
         pinMoreModels: "Pin more models",
         defaultTag: "Default",
+        multilingualTag: "Multilingual · More accurate",
         localModel: "Local model",
         switched: "Embedding model set to {model}",
         switchedNeedsDownload: "{model} is not downloaded yet",
@@ -3154,6 +3170,17 @@ export const en = {
         deviceGpu: "GPU",
         deviceLocked: "Set by {name}.",
         deviceSaveError: "Couldn't change the embedding device",
+        rerank: {
+          label: "Rerank results",
+          description:
+            "A second small model puts the best matches first before chat reads them.",
+          hint:
+            "Helps most when your files are not in English or many passages say nearly the same thing. Adds about a second to each question on a GPU and about 10 seconds on a CPU. It loads when you search documents and unloads after a few idle minutes.",
+          downloadSize: "Downloads {size} when turned on",
+          downloading: "Downloading: {done} of {total}",
+          unfinished: "The download did not finish.",
+          retry: "Retry",
+        },
       },
       storage: {
         sectionTitle: "Storage",
@@ -3213,6 +3240,39 @@ export const en = {
         confirmDescription:
           "Clears local-only preferences and reloads Unsloth. Chats, API access, and DB-backed settings are kept.",
         confirmAction: "Reset and reload",
+      },
+      devices: {
+        label: "Signed-in devices",
+        description: "Browsers and apps signed in to this account.",
+        current: "This device",
+        desktopApp: "Unsloth Desktop",
+        browserOn: "{browser} on {system}",
+        unknown: "Unknown device",
+        lastUsed: "Last active {when}",
+        signOut: "Sign out",
+        signOutOthers: "Sign out other devices",
+        loadError: "Couldn't load your devices",
+        signOutError: "Couldn't sign out",
+        keywords: "sessions session browsers log out logout sign out",
+      },
+      network: {
+        sectionTitle: "Network",
+        proxy: "Proxy",
+        proxyDescription: "How Unsloth reaches the internet for downloads, web search and cloud models.",
+        system: "System",
+        custom: "Custom",
+        none: "No proxy",
+        overridesInherited: "Used instead of the proxy Unsloth was started with.",
+        address: "Proxy address",
+        bypass: "Skip the proxy for",
+        bypassDescription: "Separate sites with commas. This computer is always skipped.",
+        test: "Test connection",
+        testing: "Testing…",
+        okProxy: "Connected through the proxy in {ms} ms",
+        okDirect: "Connected directly in {ms} ms",
+        restart: "Restart Unsloth to apply this everywhere.",
+        saveError: "Couldn't save the network settings",
+        keywords: "http_proxy https_proxy proxy vpn firewall corporate",
       },
     },
     profile: {
@@ -3878,6 +3938,8 @@ export const en = {
             matplotlib: "Matplotlib font cache",
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
+            mlxDiffusion: "Image models converted for Mac",
+            unslothFp8: "Models converted to FP8",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",
@@ -4033,6 +4095,8 @@ export const en = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Waiting for memory: the other running chats fill the shared context. This chat continues by itself.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Replies" },
@@ -4252,6 +4316,8 @@ export const en = {
         size: "{used} / {max} KB",
         save: "Save",
         saved: "Custom instructions saved",
+        changedElsewhere: "This text was changed somewhere else, so yours wasn't saved. The saved text is below. Save again to replace it with yours, or cancel to keep it.",
+        savedText: "Saved text",
         loadError: "Failed to load custom instructions.",
         saveError: "Failed to save custom instructions.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md",
@@ -4290,6 +4356,11 @@ export const en = {
         images: "Images from web search",
         imagesDescription:
           "Include images in search results.",
+        results: "Results per search",
+        resultsDescription: "More results use more of the model's context.",
+        blocked: "Blocked sites",
+        blockedDescription: "Left out of results, and chat can't open them. One per line.",
+        saveError: "Couldn't save the web search settings",
       },
       artifacts: {
         title: "HTML pages",
@@ -4541,6 +4612,40 @@ export const en = {
       deleteChatsAndSandboxes: "Delete chats and sandboxes…",
       deleteSandboxFilesDescription: "Also delete each chat's sandbox folder and the files inside it. Files in project workspaces are kept.",
       filesSection: "Files",
+      backup: {
+        sectionTitle: "Backup & restore",
+        make: "Back up now",
+        makeDescription: "Saves chats, uploaded files, document search, your Library and settings in one file.",
+        makeHint: "Models, training outputs, project folders, passwords and sign-ins are not included.",
+        makeAction: "Back up",
+        running: "Backing up… {percent}%",
+        checking: "Checking… {percent}%",
+        schedule: "Automatic backups",
+        scheduleDescription: "Made while Unsloth is running.",
+        off: "Off",
+        daily: "Every day",
+        every3Days: "Every 3 days",
+        weekly: "Every week",
+        keep: "Automatic backups to keep",
+        keepDescription: "Older ones are deleted. Backups you make yourself always stay.",
+        media: "Include images, video and audio",
+        mediaDescription: "Media made in Unsloth. Backups get much larger.",
+        folder: "Backup folder",
+        chooseFolder: "Choose a backup folder",
+        list: "Your backups",
+        listDescription: "To restore a backup from another computer, copy its file into the backup folder.",
+        empty: "No backups yet.",
+        automatic: "Automatic",
+        restore: "Restore",
+        restoreTitle: "Restore this backup?",
+        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are.",
+        pending: "Restart Unsloth to restore {name}.",
+        cancelRestore: "Cancel restore",
+        restored: "Restored {name}. Earlier data from the default folders is in {folder}. Files in custom storage folders stayed in place.",
+        deleteTitle: "Delete this backup?",
+        deleteDescription: "This can't be undone.",
+        actionError: "That didn't work",
+      },
       uploadedFiles: "Uploaded files",
       uploadedFilesDescription:
         "View and manage files uploaded to chats, projects, and knowledge bases.",
@@ -4557,6 +4662,8 @@ export const en = {
       fineTuneExportFailed: "Failed to export training data",
       fineTuneRecipeFailed: "Failed to open chats in Recipes",
       fineTuneTrainFailed: "Failed to load dataset in the Train tab",
+      confirmDeletingMessages: "Confirm before deleting messages",
+      confirmDeletingMessagesDescription: "Ask before deleting a message in a chat.",
     },
     connections: {
       title: "Model providers",
@@ -4831,6 +4938,8 @@ export const en = {
         exportModel: "Export model",
         listMedia: "Saved media",
         voices: "Voices",
+        findAppTools: "Find app tools",
+        useAppTool: "Use shared apps",
         cancel: "Cancel work",
       },
       toolDescriptions: {
@@ -4856,6 +4965,8 @@ export const en = {
         exportModel: "Export a trained model, for example to GGUF.",
         listMedia: "Browse saved images, audio and videos.",
         voices: "List, save, rename or delete saved voices.",
+        findAppTools: "Look up what the apps you share with agents can do.",
+        useAppTool: "Run a tool of an app you share with agents.",
         cancel: "Stop running work, such as a training run or an export.",
       },
     },
@@ -4954,6 +5065,10 @@ export const en = {
         dockerCopyDataCommand: "Docker copy command",
         dockerPullThenAddVolume:
           "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",
+        dockerModelsNotKept:
+          "Downloaded models are not on a named volume or a host folder, so they are lost when this container is removed. The volume option below keeps the models you download from then on. It starts empty and does not bring back the ones you have now.",
+        dockerPullAndAddVolume:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes, adding the volume option below:",
         dockerVolumeOption: "docker run volume option",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
@@ -6264,7 +6379,7 @@ export const en = {
       presencePenalty: "Presence penalty",
       modelDefaultHint: "Off keeps the model's setting.",
       webFetch: "Read web pages",
-      webFetchHint: "Let new chats open and read links.",
+      webFetchHint: "Let new chats open and read links. Turns on Search if the model needs it.",
       deepResearch: "Deep research",
       deepResearchHint: "Turn on Deep research in new chats.",
       settings: "Settings",
@@ -7803,6 +7918,7 @@ export const en = {
     skippedUpdates: "Skipped the {components} updates for now",
     vulkanFaster: "Over 10% faster",
     noRestart: "No restart needed",
+    takenBack: "{component} {version} has a fault and was taken back. Update returns to {target}.",
     downloadSize: "{size} download",
     // {change}: "<from backend> → <to backend>".
     backendChange: "{change} backend",
@@ -7821,8 +7937,6 @@ export const en = {
     update: "Update",
     undo: "Undo",
   },
-  // The live prompt and reply figures (Settings > Chat > Display > Generation details), the reply's
-  // timing tooltip and the Run settings "Weight placement" row. Keep GPU, CPU, RAM and VRAM.
   claudeAgent: {
     title: "Claude Agent",
     experimental: "Experimental",
@@ -8220,6 +8334,10 @@ export const en = {
         "No matching DFlash sidecar was found. Place its dflash-*.gguf beside the model, then reload the model.",
       dflashNotFoundRemote:
         "The DFlash sidecar could not be downloaded, so this model is running without speculative decoding. Check network or Hugging Face access, then reload it.",
+      drafterNotPublished:
+        "This model's repository has no {drafter} drafter, so it is running without speculative decoding. Choose Auto or another method in Speculative Decoding.",
+      mtpNotInModel:
+        "This model has neither an MTP head nor an MTP drafter, so MTP is not used. Choose Auto or another method in Speculative Decoding.",
       mtpNotFoundLocal:
         "This local model supports MTP, but no matching drafter file was found. Place its mtp-*.gguf beside the model or in its MTP folder, then reload the model.",
       mtpNotFoundRemote:
@@ -8393,6 +8511,12 @@ export const en = {
       noContent: "No content to save.",
       notInProject: "This chat isn't in a project.",
     },
+    deleteConfirm: {
+      title: "Delete this message?",
+      prompt: "This deletes your message and its reply. It can't be undone.",
+      reply: "This deletes the reply. It can't be undone.",
+      dontAsk: "Don't ask again",
+    },
   },
   chatPage: {
     newChat: "New chat",
@@ -8412,8 +8536,6 @@ export const en = {
     loadingSelectedGguf: "Loading selected local GGUF model.",
     loadingDroppedGguf: "Loading dropped local GGUF model.",
     replacingWithDroppedGguf: "Replacing with dropped local GGUF model.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "New chat in {name}",
       chats: "Chats",
@@ -8758,6 +8880,7 @@ export const en = {
       mlxHint: "Chat replies this model decodes at once (--parallel). Leave blank for the default. Replies sharing a decode finish sooner together, but each one holds its own context in memory for as long as it runs, and nothing reduces the number to fit — raise it only if the memory is there.",
       label: "Parallel Slots",
       aria: "Parallel decode slots",
+      inUse: "{value} in use",
     },
     speculative: {
       label: "Speculative Decoding",
@@ -8773,6 +8896,7 @@ export const en = {
       fastVerifyHint: "Speeds up speculative decoding with faster checks of the drafter's tokens. Answers can change slightly from plain decoding, the same way on every run. Applies only when a drafter loads; changing it reloads.",
       ggufHint: "Faster generation. Auto picks the best strategy for the model and platform, or choose one to force it. DSpark and DFlash download a drafter sidecar (about 11 GB and 1.5 GB) and trade VRAM for speed; MTP and ngram do not change output.",
       ggufDraftTokensHint: "Max draft tokens per step. Leave blank for the default (2 or 3, depending on the strategy and device).",
+      noDrafter: "This model has no {drafter} drafter.",
     },
     npu: {
       powerSaver: "Power saver",
@@ -9019,6 +9143,22 @@ export const en = {
       updateBody:
         "New commits on the remote: {count}. You have new commits too, so this merges the two. If they conflict, nothing changes.",
       createPullRequest: "Create pull request",
+      signIn: "Sign in to GitHub",
+      signedIn: "Signed in to GitHub",
+      signInFailed: "The sign-in didn't finish.",
+      signInCancelled: "You cancelled on GitHub.",
+      signInExpired: "The code expired. Sign in again to get a new one.",
+      signInHints: {
+        signIn: "Git isn't signed in to GitHub yet.",
+        refused: "GitHub refused your sign-in.",
+        code: "Enter this code on GitHub to finish signing in.",
+      },
+      signInNotes: {
+        refused: "Sign in again, or use another account.",
+        install: "To sign in, install the free GitHub CLI on the computer running Unsloth.",
+      },
+      openWithCode: "Copy code and open GitHub",
+      getTool: "Get GitHub CLI",
       pushMainTitle: "Push to {branch}?",
       pushMainBody: "This is the main branch, so others may get these commits right away.",
       history: "Commit history",
@@ -9091,6 +9231,7 @@ export const en = {
         lfs: "This file needs Git LFS, which isn't set up",
         lfsPush: "This repository uses Git LFS. Push it from a terminal.",
         auth: "The remote refused your sign-in. Sign in from a terminal, then try again.",
+        signIn: "GitHub needs you to sign in",
         network: "Couldn't reach the remote",
         noRemote: "This branch has no remote yet",
         shared: "Only a commit that isn't pushed can be undone",
@@ -9320,11 +9461,13 @@ export const en = {
         contextWindow: "Response filled the model's context window.",
         empty: "The model returned an empty response.",
         quoteCut: "This response may have ended early.",
+        repeating: "Stopped because the model kept repeating the same text.",
       },
       remedy: {
         contextWindow: "Start a new chat, or shorten this one, to keep going.",
         empty: "Try again, or pick a different model.",
         quoteCut: "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again.",
+        repeating: "The reply so far is kept. Try again, or lower the reasoning effort.",
       },
     },
     infoHint: {
@@ -9792,6 +9935,27 @@ export const en = {
     newFolder: "New folder",
     folderName: "Folder name",
     confirm: "Use this folder",
+  },
+  recipePackages: {
+    title: "Setting up Data Recipes",
+    body: "Data Recipes needs a few more packages. This happens only once and takes about half a minute; then your recipe goes on.",
+    preparing: "Preparing...",
+    waiting: "Waiting for another installation to finish...",
+    downloading: "Downloading {packages}...",
+    installing: "Installing...",
+    failedTitle: "Data Recipes could not be set up",
+    offline: "Unsloth could not reach the package server. Check your internet connection.",
+    diskFull: "There is not enough free disk space.",
+    failed: "The installation did not finish. The server log has the details.",
+    retry: "Try again",
+    notInstalled: "The Data Recipes packages are not installed yet.",
+  },
+  recipeCommand: {
+    title: "Run this recipe's command?",
+    body: "This recipe was imported and starts a local MCP server: the command below runs on the computer that runs Unsloth, outside the sandbox. Run it only if you trust where the recipe came from.",
+    env: "Environment variables: {names}",
+    run: "Run",
+    refused: "The command from the imported recipe was not approved.",
   },
   projectDialog: {
     removeItem: "Remove {name}",

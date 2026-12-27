@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Flex decode over StaticCache; UNSLOTH_FLEX_DECODE auto (sm80+, MODEL_TYPES, graphed decode only;
-eager flex is slower than SDPA), 1 on, 0 off"""
-
 import inspect
 import os
 import threading
@@ -140,8 +137,7 @@ def register():
         if not hasattr(BlockMask, "contiguous"):
             BlockMask.contiguous = lambda self, *args, **kwargs: self
         try:
-            # Accelerate moves a split model's layer arguments with BlockMask.to(), which leaves mask_mod's
-            # offsets / padding on the first card; zoo's transfer rebuilds the mask on the target card.
+            # BlockMask.to() leaves mask_mod's offsets / padding on the first card of a split model.
             from unsloth_zoo.flex_attention.decode import install_block_mask_transfer
             install_block_mask_transfer()
         except Exception:

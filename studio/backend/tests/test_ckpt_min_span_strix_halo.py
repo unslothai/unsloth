@@ -130,3 +130,26 @@ def test_turning_it_off_and_a_value_of_the_user(tmp_path, monkeypatch):
     assert _span(binary, env = {ENV: "128,8"}) == "128,8"
     monkeypatch.setenv(SWITCH, "off")
     assert _span(binary) is None
+
+
+SPILLED = ["--parallel", "2", "--fit", "on", "--moe-cache-mib", "auto"]
+
+
+@pytest.mark.parametrize(
+    "arch, args, value",
+    [
+        ("inkling2", SPILLED, "64"),
+        ("inkling2_loop", SPILLED, "64"),
+        ("inkling2", WHOLE, None),
+        ("inkling2", ["--fit", "on", "--moe-cache-mib", "0"], None),
+        ("qwen35", SPILLED, None),
+        ("qwen4exp", SPILLED, None),
+    ],
+)
+def test_nvidia_on_linux_sets_it_for_a_spilled_inkling_only(
+    tmp_path, monkeypatch, arch, args, value
+):
+    binary = _build(tmp_path)
+    assert _span(binary, arch, args = args, backend = "cuda", gfx = None) == value
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _span(binary, arch, args = args, backend = "cuda", gfx = None) is None

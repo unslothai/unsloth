@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""The lean eager varlen path must match torch's varlen_attn: same aten flash kernels, outputs and grads."""
 
 import pytest
 import torch
@@ -62,7 +47,7 @@ def test_lean_matches_torch_varlen(dtype, hq, hkv, window):
     ref = _run(_torch, q, k, v, cu, max(lens), window, hq != hkv, g)
     ref2 = _run(_torch, q, k, v, cu, max(lens), window, hq != hkv, g)
     got = _run(_lean, q, k, v, cu, max(lens), window, hq != hkv, g)
-    assert torch.equal(got[0], ref[0])  # forward: identical kernel, identical bits
+    assert torch.equal(got[0], ref[0])
     for a, b, c in zip(got[1:], ref[1:], ref2[1:]):
         noise = (
             (b.float() - c.float()).abs().max().item()

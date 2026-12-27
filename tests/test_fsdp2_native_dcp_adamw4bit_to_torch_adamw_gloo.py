@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks) with UNSLOTH_FSDP2_DCP_OPTIM=1: an AdamW4bit run saves its packed
-4-bit moments into optimizer_dcp/. Resuming that checkpoint with optim = "adamw_torch" used to keep the
-packed codes as torch AdamW state, so the first optimizer step raised KeyError 'exp_avg' on every rank.
-Now each rank decodes its own rows with the saved epsilon: the restored moments equal AdamW4bit's own
-decode of the saved state bit for bit, step and lr follow the checkpoint, and training continues. An
-AdamW4bit -> AdamW4bit resume keeps reading the packed state as before."""
 
 from __future__ import annotations
 
@@ -206,5 +200,5 @@ def test_native_fsdp2_dcp_adamw4bit_resumes_into_torch_adamw(tmp_path):
             assert r["steps"] == ([3, 4] if "to" in tag else [1, 2, 3, 4]), (rank, tag, r)
         assert res["to_torch"]["optimizer"] == "AdamW" and res["to_torch"]["codes"] == 0, res
         assert res["to_torch"]["n"] == res["to_q4"]["n"] > 0, res
-        # The packed export was exercised: AdamW4bit restored 4-bit codes for some parameters.
+        # Proves the packed export ran: some parameters restored 4-bit codes.
         assert res["to_q4"]["codes"] > 0, res

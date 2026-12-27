@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Both formatters drop to zero decimals at 1000, so the trailing-zero trim must not eat digits.
+// The trailing-zero trim must not eat integer digits.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -48,7 +48,7 @@ test("padding after a decimal point is still trimmed", () => {
 test("negative zero reads as zero", () => {
   assert.equal(formatMetric(-0), "0");
   assert.equal(formatAxisMetric(-0), "0");
-  // toFixed rounds this to "-0" before the trim sees it.
+  // toFixed gives "-0" here before the trim.
   assert.equal(formatAxisMetric(-0.000001), "0");
 });
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Portable float32 momentum must load as float32 and keep momentum_8bit_step, or resumed weights drift."""
+"""Portable float32 momentum must keep momentum_8bit_step, or resumed weights drift."""
 
 import multiprocessing
 import os
@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import _free_port  # noqa: E402
 
 SAVE_AT = 3
-# 256-aligned rows (8-bit per shard on both layouts) and a float32-routed norm.
+# 256-aligned rows go 8-bit per shard; the norm is float32.
 SHAPES = {"a": (48, 256), "b": (8, 512), "c": (4, 16, 24), "d": (3, 8, 40), "norm": (48,)}
 MUON = [k for k in SHAPES if k != "norm"]
 
@@ -44,7 +44,7 @@ def _worker(rank, world, port, out, dtype_name):
     try:
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
         os.environ["UNSLOTH_MUON_8BIT_MIN_NUMEL"] = "0"
-        # The CPU fallback draws its stochastic rounding per call: round to nearest for a bitwise comparison.
+        # CPU stochastic rounding is per call: round to nearest for bitwise checks.
         os.environ["UNSLOTH_MUON_8BIT_SR"] = "0"
         torch.set_num_threads(1)
         import torch.distributed as dist

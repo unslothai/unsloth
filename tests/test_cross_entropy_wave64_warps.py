@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Cross entropy launches fit 1024 threads per block: 16 warps on wave64 AMD, 32 on NVIDIA and RDNA."""
+"""Launches must fit 1024 threads per block."""
 
 import types
 
