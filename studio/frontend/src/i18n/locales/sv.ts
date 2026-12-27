@@ -201,7 +201,7 @@ export const sv = {
     cutoutFailed: "Modellen lämnade ingen ren bakgrund att klippa bort. Försök igen eller välj en annan modell.",
     redrawn: "Modellen ritade om hela bilden, så hela bilden sparades i modellens storlek.",
     unfinished: "Inte klar",
-    unfinishedHint: "Sidan stängdes före det sista steget i redigeringen",
+    unfinishedHint: "Det sista steget i den här redigeringen gjordes inte",
     holdOriginal: "Håll ned för att se originalet",
     runningEdit: "Redigerar",
     runningCutout: "Tar bort bakgrunden",
@@ -221,6 +221,8 @@ export const sv = {
     noResult: "Modellen returnerade ingen bild. Försök igen.",
     loadFailed: "Det gick inte att läsa in {model}. Öppna den en gång på sidan Bilder och försök sedan igen.",
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
+    notExtended: "Det gick inte att utöka bilden",
+    notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
   },
   browser: {
     lanGrant: {

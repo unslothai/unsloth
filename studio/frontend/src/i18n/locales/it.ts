@@ -200,7 +200,7 @@ export const it = {
     cutoutFailed: "Il modello non ha lasciato uno sfondo pulito da ritagliare. Riprova o scegli un altro modello.",
     redrawn: "Il modello ha ridisegnato tutta l'immagine, quindi è stata salvata per intero, nelle dimensioni del modello.",
     unfinished: "Non finita",
-    unfinishedHint: "La pagina è stata chiusa prima dell'ultimo passaggio di questa modifica",
+    unfinishedHint: "L’ultimo passaggio di questa modifica non è stato eseguito",
     holdOriginal: "Tieni premuto per vedere l'originale",
     runningEdit: "Modifica in corso",
     runningCutout: "Rimozione dello sfondo",
@@ -220,6 +220,8 @@ export const it = {
     noResult: "Il modello non ha restituito un'immagine. Riprova.",
     loadFailed: "Impossibile caricare {model}. Aprilo una volta nella pagina Immagini, poi riprova.",
     cannotEdit: "{model} può solo creare nuove immagini. Scegli un altro modello per modificare questa.",
+    notExtended: "Impossibile estendere l’immagine",
+    notExtendedHint: "Il modello ha lasciato vuoti i nuovi bordi. Nulla è stato modificato.",
   },
   browser: {
     lanGrant: {

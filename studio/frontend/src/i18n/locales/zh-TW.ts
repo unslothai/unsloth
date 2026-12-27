@@ -202,7 +202,7 @@ export const zhTW = {
     cutoutFailed: "模型沒有留下可供去除的乾淨背景。請再試一次或選擇其他模型。",
     redrawn: "模型重新繪製了整張圖片，因此已依模型的尺寸儲存整張圖片。",
     unfinished: "未完成",
-    unfinishedHint: "此次編輯的最後一步之前頁面已關閉",
+    unfinishedHint: "此次編輯的最後一步尚未完成",
     holdOriginal: "按住以查看原圖",
     runningEdit: "正在編輯",
     runningCutout: "正在移除背景",
@@ -222,6 +222,8 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    notExtended: "無法擴展圖片",
+    notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
   },
   browser: {
     lanGrant: {

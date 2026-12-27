@@ -200,7 +200,7 @@ export const en = {
     cutoutFailed: "The model did not leave a clean background to cut. Try again or pick another model.",
     redrawn: "The model redrew the whole picture, so all of it was saved, at the model's own size.",
     unfinished: "Not finished",
-    unfinishedHint: "The page was closed before the last step of this edit",
+    unfinishedHint: "The last step of this edit was not done",
     holdOriginal: "Hold to see the original",
     runningEdit: "Editing",
     runningCutout: "Removing the background",
@@ -220,6 +220,8 @@ export const en = {
     noResult: "The model did not return a picture. Try again.",
     loadFailed: "Could not load {model}. Open it once on the Images page, then try again.",
     cannotEdit: "{model} can only draw new pictures. Pick another model to edit this one.",
+    notExtended: "Could not extend the picture",
+    notExtendedHint: "The model left the new edges empty. Nothing was changed.",
   },
   browser: {
     lanGrant: {

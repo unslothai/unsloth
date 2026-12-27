@@ -7,7 +7,7 @@ import { toast } from "@/lib/toast";
 import { type GalleryImage, deleteGalleryImage, fetchGalleryBlob, getUnfinishedImages } from "../api";
 import { cutKeyBackground, erasedFrom, extendedFrom, openPicture, originalUrl, toPng } from "./edit-canvas";
 import { KEY_COLORS } from "./edit-geometry";
-import { deliver, originalOf, saveCopy } from "./edit-job";
+import { NotDrawn, deliver, originalOf, saveCopy } from "./edit-job";
 import type { EditSource } from "./edit-models";
 import { type UnfinishedEdit, editsToFinish, forgetEdit } from "./edit-unfinished";
 
@@ -26,7 +26,7 @@ export async function lastStep(
       : step.tool === "extend"
         ? extendedFrom(source, drawn, step.box)
         : cutKeyBackground(source, drawn, KEY_COLORS[step.color]);
-  if (!done) throw new Error(translate("imageEdit.cutoutFailed"));
+  if (!done) throw step.tool === "extend" ? new NotDrawn() : new Error(translate("imageEdit.cutoutFailed"));
   const image = toPng(done.picture);
   await goOn();
   const kept = await saveCopy({ image, workflow: step.tool === "extend" ? "resize" : step.tool, prompt: name, from });

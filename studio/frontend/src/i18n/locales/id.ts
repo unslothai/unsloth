@@ -203,7 +203,7 @@ export const id = {
     cutoutFailed: "Model tidak menyisakan latar bersih untuk dipotong. Coba lagi atau pilih model lain.",
     redrawn: "Model menggambar ulang seluruh gambar, jadi semuanya disimpan dengan ukuran dari model.",
     unfinished: "Belum selesai",
-    unfinishedHint: "Halaman ditutup sebelum langkah terakhir suntingan ini",
+    unfinishedHint: "Langkah terakhir pengeditan ini tidak dilakukan",
     holdOriginal: "Tahan untuk melihat aslinya",
     runningEdit: "Mengedit",
     runningCutout: "Menghapus latar",
@@ -223,6 +223,8 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    notExtended: "Gambar tidak dapat diperluas",
+    notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
   },
   browser: {
     lanGrant: {

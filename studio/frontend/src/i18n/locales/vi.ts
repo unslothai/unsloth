@@ -203,7 +203,7 @@ export const vi = {
     cutoutFailed: "Mô hình không để lại nền sạch để cắt. Hãy thử lại hoặc chọn mô hình khác.",
     redrawn: "Mô hình đã vẽ lại toàn bộ ảnh nên cả ảnh được lưu theo kích thước của mô hình.",
     unfinished: "Chưa xong",
-    unfinishedHint: "Trang đã đóng trước bước cuối của lần chỉnh sửa này",
+    unfinishedHint: "Bước cuối của lần chỉnh sửa này chưa được thực hiện",
     holdOriginal: "Giữ để xem bản gốc",
     runningEdit: "Đang chỉnh sửa",
     runningCutout: "Đang xóa nền",
@@ -223,6 +223,8 @@ export const vi = {
     noResult: "Mô hình không trả về hình ảnh. Hãy thử lại.",
     loadFailed: "Không thể tải {model}. Hãy mở mô hình một lần ở trang Hình ảnh rồi thử lại.",
     cannotEdit: "{model} chỉ có thể tạo hình ảnh mới. Hãy chọn mô hình khác để chỉnh sửa hình ảnh này.",
+    notExtended: "Không thể mở rộng hình ảnh",
+    notExtendedHint: "Mô hình để trống các cạnh mới. Không có gì thay đổi.",
   },
   browser: {
     lanGrant: {

@@ -20,6 +20,8 @@ import {
   keepClear,
   linesUp,
   patchIn,
+  sideNotDrawn,
+  FILL,
 } from "./edit-geometry";
 
 /** The server caps a picture sent to a model at 32 MB. */
@@ -231,15 +233,16 @@ export function grown(picture: HTMLCanvasElement, box: Box): HTMLCanvasElement {
   const scale = grownScale(box);
   const canvas = blankCanvas(Math.round(box.width * scale), Math.round(box.height * scale));
   const ctx = context(canvas);
-  ctx.fillStyle = "#808080";
+  ctx.fillStyle = `rgb(${FILL} ${FILL} ${FILL})`;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(picture, box.left * scale, box.top * scale, picture.width * scale, picture.height * scale);
   return canvas;
 }
 
-/** The model draws at its own size: the original goes back into its place as it was, only what is around it is new. */
-export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasElement, box: Box): Finished {
+/** The model draws at its own size: the original goes back into its place as it was, only what is around it is new.
+ * Null when the model left a new side in the fill colour. */
+export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasElement, box: Box): Finished | null {
   const canvas = grown(onWhite(picture), box);
   const { width, height } = canvas;
   const scale = grownScale(box);
@@ -253,6 +256,7 @@ export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasEleme
   const { cover, ring } = grownArea(width, height, inner);
   const own = pixels(canvas);
   const made = pixelsOf(resized(edited, canvas));
+  if (sideNotDrawn(made, own.data, width, height, inner)) return null;
   const seen = pixelsOf(resized(resized(canvas, edited), canvas));
   if (!patchIn(own.data, made, cover, ring, width, seen)) return { picture: edited, redrawn: true };
   context(canvas).putImageData(own, 0, 0);

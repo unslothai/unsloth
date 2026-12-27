@@ -203,7 +203,7 @@ export const es = {
     cutoutFailed: "El modelo no dejó un fondo limpio que recortar. Inténtalo de nuevo o elige otro modelo.",
     redrawn: "El modelo volvió a dibujar toda la imagen, así que se guardó entera, con el tamaño del modelo.",
     unfinished: "Sin terminar",
-    unfinishedHint: "La página se cerró antes del último paso de esta edición",
+    unfinishedHint: "El último paso de esta edición no se hizo",
     holdOriginal: "Mantén pulsado para ver el original",
     runningEdit: "Editando",
     runningCutout: "Quitando el fondo",
@@ -223,6 +223,8 @@ export const es = {
     noResult: "El modelo no devolvió ninguna imagen. Inténtalo de nuevo.",
     loadFailed: "No se pudo cargar {model}. Ábrelo una vez en la página Imágenes y vuelve a intentarlo.",
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
+    notExtended: "No se pudo ampliar la imagen",
+    notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
   },
   browser: {
     lanGrant: {

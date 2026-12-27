@@ -203,7 +203,7 @@ export const nl = {
     cutoutFailed: "Het model liet geen schone achtergrond over om weg te snijden. Probeer het opnieuw of kies een ander model.",
     redrawn: "Het model heeft de hele afbeelding opnieuw getekend. Daarom is alles opgeslagen, op het formaat van het model.",
     unfinished: "Niet af",
-    unfinishedHint: "De pagina werd gesloten vóór de laatste stap van deze bewerking",
+    unfinishedHint: "De laatste stap van deze bewerking is niet uitgevoerd",
     holdOriginal: "Houd ingedrukt om het origineel te zien",
     runningEdit: "Bewerken",
     runningCutout: "Achtergrond verwijderen",
@@ -223,6 +223,8 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    notExtended: "Afbeelding kon niet worden uitgebreid",
+    notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
   },
   browser: {
     lanGrant: {

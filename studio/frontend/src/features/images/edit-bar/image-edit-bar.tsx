@@ -593,6 +593,7 @@ export default function ImageEditBar({
         request: (target) =>
           editRequest(target, { prompt: extendPrompt(), title: name, image, width: larger.width, height: larger.height, exact: true, from }),
         finish: finishWith(picture, from, { tool: "extend", box }),
+        again: () => stillHere() && reshapeWith(model),
       });
       if (!done && stillHere()) set({ mode: "resize" });
     });

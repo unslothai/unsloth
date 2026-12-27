@@ -203,7 +203,7 @@ export const fr = {
     cutoutFailed: "Le modèle n'a pas laissé de fond net à découper. Réessayez ou choisissez un autre modèle.",
     redrawn: "Le modèle a redessiné toute l'image. Elle a donc été enregistrée en entier, à la taille du modèle.",
     unfinished: "Pas terminée",
-    unfinishedHint: "La page a été fermée avant la dernière étape de cette modification",
+    unfinishedHint: "La dernière étape de cette modification n’a pas été faite",
     holdOriginal: "Maintenez pour voir l'original",
     runningEdit: "Modification",
     runningCutout: "Suppression du fond",
@@ -223,6 +223,8 @@ export const fr = {
     noResult: "Le modèle n'a renvoyé aucune image. Réessayez.",
     loadFailed: "Impossible de charger {model}. Ouvrez-le une fois sur la page Images, puis réessayez.",
     cannotEdit: "{model} ne peut que créer de nouvelles images. Choisissez un autre modèle pour modifier celle-ci.",
+    notExtended: "Impossible d’étendre l’image",
+    notExtendedHint: "Le modèle a laissé les nouveaux bords vides. Rien n’a été modifié.",
   },
   browser: {
     lanGrant: {

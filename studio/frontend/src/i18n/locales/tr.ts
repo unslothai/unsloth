@@ -203,7 +203,7 @@ export const tr = {
     cutoutFailed: "Model kesilecek temiz bir arka plan bırakmadı. Yeniden deneyin veya başka bir model seçin.",
     redrawn: "Model resmin tamamını yeniden çizdi, bu yüzden resmin tümü modelin boyutunda kaydedildi.",
     unfinished: "Tamamlanmadı",
-    unfinishedHint: "Sayfa, bu düzenlemenin son adımından önce kapatıldı",
+    unfinishedHint: "Bu düzenlemenin son adımı yapılmadı",
     holdOriginal: "Orijinali görmek için basılı tutun",
     runningEdit: "Düzenleniyor",
     runningCutout: "Arka plan kaldırılıyor",
@@ -223,6 +223,8 @@ export const tr = {
     noResult: "Model bir görsel döndürmedi. Yeniden deneyin.",
     loadFailed: "{model} yüklenemedi. Görseller sayfasında bir kez açıp yeniden deneyin.",
     cannotEdit: "{model} yalnızca yeni görseller oluşturabilir. Bunu düzenlemek için başka bir model seçin.",
+    notExtended: "Görsel genişletilemedi",
+    notExtendedHint: "Model yeni kenarları boş bıraktı. Hiçbir şey değiştirilmedi.",
   },
   browser: {
     lanGrant: {

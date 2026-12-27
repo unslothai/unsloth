@@ -73,7 +73,8 @@ test("an erased place in a sky fits on every side, also where the model's tones 
   const ring = area(w, h, (x, y) => x >= 30 && x < 130 && y >= 25 && y < 95);
   assert.ok(edit.patchIn(own, made, cover, ring, w));
   let worst = 0;
-  for (let i = 0; i < own.length; i++) if (i % 4 < 3) worst = Math.max(worst, Math.abs(own[i] - picture(w, h, sky)[i]));
+  const clean = picture(w, h, sky);
+  for (let i = 0; i < own.length; i++) if (i % 4 < 3) worst = Math.max(worst, Math.abs(own[i] - clean[i]));
   assert.ok(worst <= 1, `${worst} of 255`);
 });
 
@@ -87,6 +88,26 @@ test("a picture that was extended keeps its own pixels, and what is new takes th
   for (let x = 55; x < 145; x++) assert.deepEqual(pixel(own, 50 * w + x).slice(0, 3), scene(x));
   for (const x of [0, 40, 160, 199]) assert.deepEqual(pixel(own, 50 * w + x).slice(0, 3), [100, 120, 150]);
   assert.equal(cover[3 + 4 * 100], 0, "the top edge did not grow, so it is not softened");
+});
+
+test("a new side that came back in the fill colour is seen, a gray picture is not taken for one", () => {
+  const [w, h] = [160, 90];
+  const inner = { left: 35, top: 0, width: 90, height: 90 };
+  const inside = (x: number) => x >= 35 && x < 125;
+  const scene = (x: number, y: number) => [40 + x, 200 - y, 90];
+  const made = (side: (x: number, y: number) => Rgb) => picture(w, h, (x, y) => (inside(x) ? scene(x, y) : side(x, y)));
+  const own = made(() => [128, 128, 128]);
+  const seen = (data: Uint8ClampedArray, original = own) => edit.sideNotDrawn(data, original, w, h, inner);
+  assert.ok(seen(own));
+  assert.ok(seen(made((x, y) => [120 + (x % 8), 134, 128 + (y % 9)])), "the model's gray is not exact");
+  assert.ok(seen(made((x, y) => (x < 35 ? scene(x, y) : [128, 128, 128]))), "one side is enough");
+  assert.ok(!seen(made(scene)));
+  assert.ok(!seen(made((x, y) => (y % 10 === 0 ? [128, 128, 128] : scene(x, y)))), "some gray belongs to a scene");
+  const studio = picture(w, h, (x) => (x > 60 && x < 100 ? [200, 30, 30] : [128, 128, 128]));
+  assert.ok(!seen(studio, studio), "a gray backdrop goes on as gray");
+  const above = { left: 0, top: 20, width: 160, height: 50 };
+  const tall = picture(w, h, (x, y) => (y >= 20 && y < 70 ? scene(x, y) : [128, 128, 128]));
+  assert.ok(edit.sideNotDrawn(tall, tall, w, h, above));
 });
 
 test("marks reach the model as notes, plain words untouched", () => {
@@ -136,12 +157,18 @@ test("an edit goes to the picked model at the picture's size, saved under the us
 });
 
 type Job = {
+  NotDrawn: new () => Error;
   fetchEditModel: (offer: object) => Model;
   startEdit: (ask: object) => Promise<boolean>;
   stopEdit: () => void;
   setEditHost: (host: object) => void;
   keepCopy: (key: string, copy: object) => Promise<boolean>;
 };
+const connectionRun = loadWithStubs(new URL("../src/features/images/connection-run.ts", import.meta.url), {
+  "@/i18n": { translate: (key: string) => key },
+  "./api": { GenerateResponseLostError: class extends Error {} },
+});
+
 const editJob = (stubs: Record<string, unknown>) =>
   loadWithStubs<Job>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand,
@@ -149,6 +176,7 @@ const editJob = (stubs: Record<string, unknown>) =>
     "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
     "@/i18n": { translate: (key: string) => key },
     "../connection-cancel": {},
+    "../connection-run": connectionRun,
     "./edit-download": {},
     "./edit-models": models,
     "./edit-unfinished": { unfinishedKey: () => "k1", rememberEdit: () => {}, forgetEdit: () => {} },
@@ -308,6 +336,75 @@ test("Stop while the result is being finished saves nothing and removes the mode
   assert.deepEqual([removed, errors], [["raw"], []]);
   assert.equal(await job.startEdit({ ...ask, model: { kind: "connected" } }), false);
   assert.deepEqual([removed, errors], [["raw"], []], "one that was paid for stays, marked as not finished");
+});
+
+test("new sides left empty are drawn once more by a free model, and never ordered again at a provider", async () => {
+  const seen: unknown[] = [];
+  const again = () => seen.push("again");
+  let at = 0;
+  let good = 9;
+  const make = () => ({ id: `raw${++at}` });
+  const job = editJob({
+    "@/lib/toast": { toast: { success: () => {}, error: (...said: unknown[]) => seen.push(said) } },
+    "../api": {
+      generateDiffusionImage: async () => ({ images: [make()] }),
+      enqueueDiffusionImage: async (body: { seed: number }) => (seen.push(body.seed), { id: "j", status: "completed", image_ids: [make().id] }),
+      parseJson: async () => ({ images: [{ id: `raw${at}` }] }),
+      getGenerateProgress: async () => null,
+      deleteGalleryImage: async (id: string) => seen.push(`-${id}`),
+    },
+    "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+  });
+  job.setEditHost({ key: "k", onEdited: () => seen.push("shown") });
+  const run = async (picture: object) => {
+    if (at < good) throw new job.NotDrawn();
+    return picture;
+  };
+  let seed = 0;
+  const ask = { key: "k", tool: "extend", request: () => ({ seed: ++seed }), finish: { run, later: {} }, again };
+  const failed = (action: unknown) => ["imageEdit.notExtended", { description: "imageEdit.notExtendedHint", duration: 20_000, action }];
+  assert.equal(await job.startEdit({ ...ask, model: { kind: "loaded" } }), false);
+  const [first, second, third, fourth, said] = seen as [number, string, number, string, [string, { action: { onClick: () => void } }]];
+  assert.deepEqual([first, second, third, fourth], [1, "-raw1", 2, "-raw2"], "two tries with a seed of their own, neither kept");
+  assert.deepEqual(said, failed(said[1].action));
+  said[1].action.onClick();
+  assert.equal(seen.splice(0).at(-1), "again");
+  good = 4;
+  assert.equal(await job.startEdit({ ...ask, model: { kind: "loaded" } }), true);
+  assert.deepEqual(seen.splice(0), [3, "-raw3", 4, "shown"]);
+  good = 9;
+  assert.equal(await job.startEdit({ ...ask, model: { kind: "connected", source: { remote: null } } }), false);
+  assert.deepEqual([at, seen.length], [5, 1], "one order, kept in the gallery, and a notice");
+  assert.equal(await job.startEdit({ ...ask, model: { kind: "connected", source: { remote: {} } } }), false);
+  assert.deepEqual([at, seen.slice(1, 3)], [7, ["-raw6", "-raw7"]], "the user's own computer charges nothing");
+});
+
+test("Stop on an edit a provider has frees the bar at once, and says that the picture is still saved", async () => {
+  const said: unknown[] = [];
+  let ordered = 1;
+  let answer = (_: object) => {};
+  const job = editJob({
+    "@/lib/toast": { toast: { success: () => {}, info: (text: string) => said.push(text), error: (text: string) => said.push(text) } },
+    "../connection-cancel": { cancelConnectionImageGeneration: async () => ({ cancelled: true, ordered }) },
+    "../api": {
+      generateDiffusionImage: () => new Promise((resolve) => (answer = resolve)),
+      getGenerateProgress: async () => null,
+    },
+    "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+  });
+  const ask = { key: "k", tool: "describe", request: () => ({}), model: { kind: "connected", source: {} } };
+  const running = job.startEdit(ask);
+  await Promise.resolve();
+  job.stopEdit();
+  assert.equal(await running, false);
+  assert.deepEqual(said.splice(0), ["imageStop.oneOrdered"]);
+  ordered = 0;
+  const next = job.startEdit(ask);
+  await new Promise((done) => setTimeout(done, 5));
+  job.stopEdit();
+  await new Promise((done) => setTimeout(done, 1000));
+  answer({ images: [{ id: "late" }] });
+  assert.deepEqual([await next, said], [true, []], "nothing was ordered yet, or it was done already");
 });
 
 test("leaving a tool drops what was painted for it and keeps the written notes", () => {

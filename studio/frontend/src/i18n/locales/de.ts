@@ -203,7 +203,7 @@ export const de = {
     cutoutFailed: "Das Modell hat keinen sauberen Hintergrund zum Ausschneiden geliefert. Versuche es erneut oder wähle ein anderes Modell.",
     redrawn: "Das Modell hat das ganze Bild neu gezeichnet. Es wurde daher vollständig und in der Größe des Modells gespeichert.",
     unfinished: "Nicht fertig",
-    unfinishedHint: "Die Seite wurde vor dem letzten Schritt dieser Bearbeitung geschlossen",
+    unfinishedHint: "Der letzte Schritt dieser Bearbeitung wurde nicht ausgeführt",
     holdOriginal: "Gedrückt halten, um das Original zu sehen",
     runningEdit: "Wird bearbeitet",
     runningCutout: "Hintergrund wird entfernt",
@@ -223,6 +223,8 @@ export const de = {
     noResult: "Das Modell hat kein Bild geliefert. Versuche es erneut.",
     loadFailed: "{model} konnte nicht geladen werden. Öffne es einmal auf der Seite „Bilder“ und versuche es dann erneut.",
     cannotEdit: "{model} kann nur neue Bilder erstellen. Wähle ein anderes Modell, um dieses zu bearbeiten.",
+    notExtended: "Bild konnte nicht erweitert werden",
+    notExtendedHint: "Das Modell hat die neuen Ränder leer gelassen. Es wurde nichts geändert.",
   },
   browser: {
     lanGrant: {

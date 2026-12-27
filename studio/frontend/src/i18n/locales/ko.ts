@@ -203,7 +203,7 @@ export const ko = {
     cutoutFailed: "모델이 잘라낼 깨끗한 배경을 남기지 않았습니다. 다시 시도하거나 다른 모델을 선택하세요.",
     redrawn: "모델이 이미지 전체를 다시 그려서, 전체를 모델의 크기로 저장했습니다.",
     unfinished: "완료되지 않음",
-    unfinishedHint: "이 편집의 마지막 단계 전에 페이지가 닫혔습니다",
+    unfinishedHint: "이 편집의 마지막 단계가 실행되지 않았습니다",
     holdOriginal: "길게 눌러 원본 보기",
     runningEdit: "편집 중",
     runningCutout: "배경 제거 중",
@@ -223,6 +223,8 @@ export const ko = {
     noResult: "모델이 이미지를 반환하지 않았습니다. 다시 시도하세요.",
     loadFailed: "{model} 모델을 불러올 수 없습니다. 이미지 페이지에서 한 번 연 후 다시 시도하세요.",
     cannotEdit: "{model} 모델은 새 이미지만 만들 수 있습니다. 이 이미지를 편집하려면 다른 모델을 선택하세요.",
+    notExtended: "이미지를 확장하지 못했습니다",
+    notExtendedHint: "모델이 새 가장자리를 비워 두었습니다. 변경된 내용이 없습니다.",
   },
   browser: {
     lanGrant: {

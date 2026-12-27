@@ -203,7 +203,7 @@ export const pl = {
     cutoutFailed: "Model nie zostawił czystego tła do wycięcia. Spróbuj ponownie lub wybierz inny model.",
     redrawn: "Model narysował cały obraz od nowa, więc zapisano go w całości, w rozmiarze modelu.",
     unfinished: "Nieukończone",
-    unfinishedHint: "Strona została zamknięta przed ostatnim krokiem tej edycji",
+    unfinishedHint: "Ostatni krok tej edycji nie został wykonany",
     holdOriginal: "Przytrzymaj, aby zobaczyć oryginał",
     runningEdit: "Edytowanie",
     runningCutout: "Usuwanie tła",
@@ -223,6 +223,8 @@ export const pl = {
     noResult: "Model nie zwrócił obrazu. Spróbuj ponownie.",
     loadFailed: "Nie udało się wczytać {model}. Otwórz go raz na stronie Obrazy i spróbuj ponownie.",
     cannotEdit: "{model} potrafi tylko tworzyć nowe obrazy. Wybierz inny model, aby edytować ten.",
+    notExtended: "Nie udało się rozszerzyć obrazu",
+    notExtendedHint: "Model pozostawił nowe krawędzie puste. Nic nie zmieniono.",
   },
   browser: {
     lanGrant: {

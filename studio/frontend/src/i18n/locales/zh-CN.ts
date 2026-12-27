@@ -203,7 +203,7 @@ export const zhCN = {
     cutoutFailed: "模型没有留下可供抠除的干净背景。请重试或选择其他模型。",
     redrawn: "模型重新绘制了整张图片，因此已按模型的尺寸保存整张图片。",
     unfinished: "未完成",
-    unfinishedHint: "此次编辑的最后一步之前页面已关闭",
+    unfinishedHint: "此次编辑的最后一步尚未完成",
     holdOriginal: "按住查看原图",
     runningEdit: "正在编辑",
     runningCutout: "正在移除背景",
@@ -223,6 +223,8 @@ export const zhCN = {
     noResult: "模型没有返回图片。请重试。",
     loadFailed: "无法加载 {model}。请先在图像页面打开一次，然后重试。",
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
+    notExtended: "无法扩展图片",
+    notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
   },
   browser: {
     lanGrant: {

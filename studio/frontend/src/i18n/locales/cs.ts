@@ -203,7 +203,7 @@ export const cs = {
     cutoutFailed: "Model nenechal čisté pozadí k vyříznutí. Zkuste to znovu nebo vyberte jiný model.",
     redrawn: "Model překreslil celý obrázek, proto se uložil celý, ve velikosti modelu.",
     unfinished: "Nedokončeno",
-    unfinishedHint: "Stránka byla zavřena před posledním krokem této úpravy",
+    unfinishedHint: "Poslední krok této úpravy nebyl proveden",
     holdOriginal: "Podržením zobrazíte originál",
     runningEdit: "Upravuje se",
     runningCutout: "Odstraňuje se pozadí",
@@ -223,6 +223,8 @@ export const cs = {
     noResult: "Model nevrátil žádný obrázek. Zkuste to znovu.",
     loadFailed: "{model} se nepodařilo načíst. Otevřete ho jednou na stránce Obrázky a zkuste to znovu.",
     cannotEdit: "{model} umí jen vytvářet nové obrázky. K úpravě tohoto vyberte jiný model.",
+    notExtended: "Obrázek se nepodařilo rozšířit",
+    notExtendedHint: "Model nechal nové okraje prázdné. Nic se nezměnilo.",
   },
   browser: {
     lanGrant: {

@@ -203,7 +203,7 @@ export const ptBR = {
     cutoutFailed: "O modelo não deixou um fundo limpo para recortar. Tente de novo ou escolha outro modelo.",
     redrawn: "O modelo redesenhou a imagem inteira, então ela foi salva por completo, no tamanho do modelo.",
     unfinished: "Não terminada",
-    unfinishedHint: "A página foi fechada antes da última etapa desta edição",
+    unfinishedHint: "A última etapa desta edição não foi feita",
     holdOriginal: "Segure para ver o original",
     runningEdit: "Editando",
     runningCutout: "Removendo o fundo",
@@ -223,6 +223,8 @@ export const ptBR = {
     noResult: "O modelo não retornou uma imagem. Tente de novo.",
     loadFailed: "Não foi possível carregar {model}. Abra-o uma vez na página Imagens e tente de novo.",
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
+    notExtended: "Não foi possível estender a imagem",
+    notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
   },
   browser: {
     lanGrant: {

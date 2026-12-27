@@ -204,7 +204,7 @@ export const ja = {
     cutoutFailed: "切り抜けるきれいな背景をモデルが作れませんでした。もう一度試すか、別のモデルを選んでください。",
     redrawn: "モデルが画像全体を描き直したため、全体をモデルのサイズで保存しました。",
     unfinished: "未完了",
-    unfinishedHint: "この編集の最後の処理の前にページが閉じられました",
+    unfinishedHint: "この編集の最後の手順は実行されていません",
     holdOriginal: "押し続けると元の画像を表示",
     runningEdit: "編集中",
     runningCutout: "背景を削除中",
@@ -224,6 +224,8 @@ export const ja = {
     noResult: "モデルが画像を返しませんでした。もう一度お試しください。",
     loadFailed: "{model} を読み込めませんでした。画像ページで一度開いてから、もう一度お試しください。",
     cannotEdit: "{model} は新しい画像の作成のみに対応しています。この画像を編集するには別のモデルを選んでください。",
+    notExtended: "画像を拡張できませんでした",
+    notExtendedHint: "モデルが新しい端を空のまま残しました。何も変更されていません。",
   },
   browser: {
     lanGrant: {
