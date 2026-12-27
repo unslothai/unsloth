@@ -1815,6 +1815,21 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
+def _sdpa_replaces_xformers(config, context) -> bool:
+    """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
+    xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
+    return (
+        _configured_softcap(config) is None
+        and xformers_kwargs.get("scale") == sdpa_kwargs.get("scale")
+        and (xformers_kwargs.get("p") or 0.0) == (sdpa_kwargs.get("dropout_p") or 0.0)
+        and (
+            context.causal_mask is None
+            or context.seq_info is not None
+            or type(context.causal_mask).__name__ == "LowerTriangularMask"
+        )
+    )
+
+
 def resolve_prefix_seg_info(kwargs, past_key_value, attention_mask):
     """Raises under a KV cache or padding mask: the shared-prefix stream is not a plain causal sequence."""
     seg = kwargs.get("prefix_seg_info", None)
@@ -2908,6 +2923,14 @@ def _run_attention(
         FLASH_DENSE,
         FLASH_VARLEN,
         XFORMERS,
+    ):
+        backend = SDPA
+    # xformers raises unless head_dim is a multiple of 8 (4 in fp32); flash-attn pads such heads itself.
+    if (
+        backend == XFORMERS
+        and Q.shape[-1] % 8 != 0
+        and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
+        and _sdpa_replaces_xformers(config, context)
     ):
         backend = SDPA
 

@@ -14,6 +14,8 @@ HOST_GUARD_ENV = "UNSLOTH_DIFFUSION_LORA_FUSE_HOST_GUARD"
 POW2_PACK_ENV = "UNSLOTH_DIFFUSION_LORA_FUSE_POW2_PACK"
 _DEVICE_BACKUP_MIN_FREE = 8 << 30
 _FUSED_ATTR = "_unsloth_lora_fused"
+# its pages are process memory already: a later fold must not count them again
+_WRITTEN_ATTR = "_unsloth_lora_fold_written"
 _ALIGN = 64
 _CHUNK = 64 << 20  # a power of two: no rounding waste in the pinned host allocator
 _PINNED_CHUNK = 512 << 20
@@ -184,7 +186,7 @@ def fuse(
         # pinned allocator rounds every block up to a power of two: charge what it really holds
         places, sizes = _layout(nbytes_list, pow2 = True)
         total = sum(sizes)
-    if not on_device and not _host_backup_fits(total):
+    if not on_device and not _host_backup_fits(total, _mapped_mib(device, plan)):
         if logger is not None:
             logger.info(
                 "diffusion.lora_fuse: a %d MiB host backup would cut into the host RAM reserve, staying unfused",
@@ -215,6 +217,7 @@ def fuse(
                 # W + scale * (B @ A) in fp32, rounded to the weight dtype once
                 merged = weight.float() + delta
                 weight.copy_(round_merged(merged, weight, weight.dtype, names[id(layer)]))
+            setattr(weight, _WRITTEN_ATTR, True)
             layer.merged_adapters = list(active)
             entries.append((layer, weight, backup))
         _sync(device)
@@ -309,12 +312,27 @@ def _host_backup_pinned(device: Any) -> bool:
     return host_pinning_allowed(device)
 
 
-def _host_backup_fits(nbytes: int) -> bool:
+def _mapped_mib(device: Any, plan: list) -> int:
+    """Weights on the processor may still be the model file's own pages, which the first fold writes to."""
+    if device.type != "cpu":
+        return 0
+    from .video_load_host_ram import mapped_host_mib
+
+    return mapped_host_mib(
+        [layer for layer, _active, weight in plan if not getattr(weight, _WRITTEN_ATTR, False)]
+    )
+
+
+def _host_backup_fits(nbytes: int, written_mib: int = 0) -> bool:
     if not _host_guard_enabled():
         return True
     try:
         from .diffusion_small_host import host_ram_mib, host_reserve_mib
         total_mib, available_mib = host_ram_mib()
+        if written_mib and available_mib is not None:
+            from .diffusion_memory import _host_memory_after_writing_mib
+            after_mib = _host_memory_after_writing_mib(written_mib)
+            available_mib = min(after_mib, total_mib or after_mib)
     except Exception:  # noqa: BLE001 - unreadable: keep the allocation
         return True
     if available_mib is None:
