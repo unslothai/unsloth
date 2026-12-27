@@ -7813,7 +7813,6 @@ _CHECKPOINT_FILES = (
 
 
 def _write_frozen_shards(directory, shards, weight_map, name, module, dtype, nbytes, parts, limit):
-    """Write decoded tiles straight into final safetensors payloads, including across key boundaries."""
     import json
 
     rows = module.num_embeddings
@@ -7840,7 +7839,6 @@ def _write_frozen_shards(directory, shards, weight_map, name, module, dtype, nby
             offset += size
             row += length
             part += 1
-        # One little-endian header, then the contiguous row range for all keys in this file.
         header = json.dumps(
             {"__metadata__": {"format": "pt"}, **entries}, separators = (",", ":")
         ).encode()
