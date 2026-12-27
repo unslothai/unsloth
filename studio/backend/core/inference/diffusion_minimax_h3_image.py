@@ -33,6 +33,7 @@ from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
+from .diffusion_load_stop import raise_if_load_stopped
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
@@ -5780,6 +5781,7 @@ def load_hosted_prequant_transformer(
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
+        raise_if_load_stopped()
         if _is_download_cancelled(exc, cancel_event):
             raise
         if isinstance(exc, HostMemoryLoadError):
@@ -5849,8 +5851,18 @@ def apply_checkpoint_inv_freq(model: Any, checkpoint: Any) -> str:
 
 
 _LORA_PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
-_LORA_A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
-_LORA_B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
+_LORA_A_SUFFIXES = (
+    ".lora_A.weight",
+    ".lora_A.default.weight",
+    ".lora_down.weight",
+    ".lora.down.weight",
+)
+_LORA_B_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora.up.weight",
+)
 _LORA_SUFFIXES = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
 
 
@@ -5889,6 +5901,37 @@ def _lora_module(key: str) -> str:
     return next((name[: -len(s)] for s in _LORA_SUFFIXES if name.endswith(s)), name)
 
 
+def refuse_other_adapter_kinds(name: str, keys: Sequence[str]) -> None:
+    """Plain LoRA only: a DoRA would silently lose its magnitudes; LoKr/LoHa fail after the 66 GB DiT fetch."""
+    from .diffusion_lora import LoraSelectionError
+    for kind, marks in (
+        ("LoKr", (".lokr_",)),
+        ("LoHa", (".hada_",)),
+        ("DoRA", (".lora_magnitude_vector", ".dora_scale")),
+    ):
+        if any(mark in key for key in keys for mark in marks):
+            raise LoraSelectionError(
+                f"{name} is a {kind} file. Studio cannot apply {kind} to MiniMax-H3-Image. Pick a plain LoRA."
+            )
+
+
+def other_adapter_kind_refusal(
+    loras: Any,
+    family: Optional[str],
+    hf_token: Optional[str] = None,
+) -> Optional[str]:
+    from .diffusion_lora import LoraSelectionError, lora_file_keys, lora_sources
+    try:
+        for source in lora_sources(loras or (), family = family, hf_token = hf_token):
+            name = source[1] if isinstance(source, tuple) else str(source)
+            refuse_other_adapter_kinds(Path(name).name, lora_file_keys(source, hf_token))
+    except LoraSelectionError as exc:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - offline, gated or missing: the load names it
+        return None
+    return None
+
+
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
     from safetensors.torch import load_file
@@ -5900,6 +5943,7 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
         if not float(weight):
             continue
         state = load_file(str(path))
+        refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}
         for key, tensor in state.items():

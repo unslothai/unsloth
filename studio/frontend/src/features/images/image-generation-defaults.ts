@@ -13,7 +13,7 @@ const MODEL_DEFAULTS: Array<{
   guidance: number;
 }> = [
   { match: "z-image-turbo", steps: 8, guidance: 0 },
-  // FLUX.1 Krea dev is not Krea 2: keep before "krea".
+  // Keep before "krea": FLUX.1 Krea is not Krea 2.
   { match: "flux.1-krea", steps: 20, guidance: 3.5 },
   { match: "krea-2-raw", steps: 52, guidance: 3.5 },
   { match: "krea-2-base", steps: 52, guidance: 3.5 },
@@ -80,7 +80,7 @@ const MODEL_DEFAULTS: Array<{
   { match: "sdxl-turbo", steps: 1, guidance: 0 },
   { match: "stable-diffusion-xl", steps: 25, guidance: 7 },
   { match: "sdxl", steps: 25, guidance: 7 },
-  // A bare "anima" would match Animagine XL (SDXL) files.
+  // Bare "anima" would match Animagine XL (SDXL).
   { match: "circlestone-labs/anima", steps: 30, guidance: 4 },
   { match: "chroma", steps: 26, guidance: 3.5 },
 ];
@@ -99,20 +99,28 @@ export function stepsSliderMax(modelDefault: number, current: number): number {
   return Math.min(STEPS_REQUEST_MAX, Number.isFinite(wanted) ? Math.ceil(wanted) : STEPS_SLIDER_MAX);
 }
 
+const FEW_STEP_ROWS = new Set(["qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"]);
+const NAMED_STEPS = /(?:^|[^0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))/;
+
+function namedSteps(match: string, id: string): number | null {
+  const named = FEW_STEP_ROWS.has(match) ? NAMED_STEPS.exec(id) : null;
+  return named ? Number(named[1]) : null;
+}
+
 export function defaultsFor(repoId: string): {
   steps: number;
   guidance: number;
 } {
-  // Mirrors the backend's name_key_in.
+  // Mirrors backend name_key_in.
   const fold = (text: string) => text.replace(/[-_.\s]+/g, "-");
   const id = modelPathIdentity(repoId).toLowerCase();
   const folded = fold(id);
   const matched = MODEL_DEFAULTS.find(
     (entry) => id.includes(entry.match) || folded.includes(fold(entry.match)),
   );
-  return matched
-    ? { steps: matched.steps, guidance: matched.guidance }
-    : DEFAULT_GEN;
+  if (!matched) return DEFAULT_GEN;
+  const steps = namedSteps(matched.match, id);
+  return steps ? { steps, guidance: 1 } : { steps: matched.steps, guidance: matched.guidance };
 }
 
 const DEFAULT_SIZES: ReadonlyArray<{ match: string; width: number; height: number }> = [
@@ -147,7 +155,6 @@ function fileNamesOtherCheckpoint(repoId: string, ggufFilename: string): boolean
   return family !== undefined && file.includes(family);
 }
 
-/** Explicit FLUX.3 pick wins; else a GGUF name outranks its repo; other family picks key only opaque paths. */
 export function defaultsKeyFor(repoId: string, familyOverride: unknown, ggufFilename?: string | null): string {
   const family = explicitFamily(familyOverride);
   if (family && FAMILY_NAMES_THE_VARIANT.has(family)) return family;
@@ -233,7 +240,6 @@ export function resolutionFor(
   if (familySize) {
     return familySize;
   }
-  // A GGUF resident has no family substring in repo_id.
   if ((build.modelKind ?? "").toLowerCase() === "gguf") {
     return DEFAULT_RESOLUTION;
   }

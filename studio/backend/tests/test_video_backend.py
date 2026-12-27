@@ -1769,6 +1769,21 @@ def test_pipeline_load_uses_logical_identity_for_a_commit_named_snapshot(fake_ru
     assert status["defaults"]["guidance"] == 1.0
 
 
+def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
+    (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = "ltx-2.3-22b-dev-Q4_K_M.gguf",
+        base_repo = "Lightricks/LTX-2",
+        family_override = "ltx-2",
+    )
+    assert (status["defaults"]["steps"], status["defaults"]["guidance"]) == (30, 4.0)
+    backend.generate(prompt = "a fox in the snow", num_frames = 9)
+    called = backend._state.pipe.last_kwargs
+    assert (called["num_inference_steps"], called["guidance_scale"]) == (30, 4.0)
+
+
 def test_hv15_cancel_unwinds_scheduler_loop(fake_runtime):
     backend = VideoBackend()
     backend.load_pipeline(

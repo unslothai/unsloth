@@ -2327,6 +2327,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                if PROFILES[cell["profile"]].get("server_runs"):
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__(
+                        [sys.executable, "-c", "import time; time.sleep(60)"], *pa, **kw
+                    )
+                    return
                 raise SystemExit(0)
             super().__init__(args, *pa, **kw)
 
@@ -2429,7 +2435,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {
+            L._LM_GROW_FLOOR_ENV,
+            L._CUDA_GRAPH_RESERVE_ENV,
+        }
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
@@ -2555,7 +2564,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name in (
@@ -2643,6 +2651,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "cache_ram" in prof:
+        req_kw["cache_ram"] = prof["cache_ram"]
+    if "n_ubatch" in prof:
+        req_kw["n_ubatch"] = prof["n_ubatch"]
     if "n_parallel" in prof:
         req_kw["n_parallel"] = prof["n_parallel"]
     if "load_mode" in prof:
@@ -2698,8 +2710,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         pass
     except Exception as e:  # noqa: BLE001
         err = repr(e)[:600]
+    started = None
+    if prof.get("server_runs"):
+        started = dict(
+            reused = backend.adopt_load_intent_if_matched(intent),
+            requested_n_ctx = backend.requested_n_ctx,
+            cache_type_kv = backend.cache_type_kv,
+            context_length = backend.context_length,
+            max_context_length = backend.max_context_length,
+        )
+        backend.unload_model()
     return dict(
         id = cell["id"],
+        started = started,
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),

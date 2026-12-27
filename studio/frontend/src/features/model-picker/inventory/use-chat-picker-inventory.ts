@@ -60,7 +60,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
   return {
     repo_id: row.repoId,
     load_id: row.loadId,
-    // Without it the delete hits the active cache.
+    // Else the delete hits the active cache.
     cache_path: row.cachePath,
     size_bytes: row.bytes,
     opaque: taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, opaqueKind),

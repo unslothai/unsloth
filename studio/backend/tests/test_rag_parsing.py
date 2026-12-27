@@ -1735,6 +1735,36 @@ def test_html_check_boxes_keep_their_ticked_state(tmp_path):
     assert text == "☒ Ship\n☐ Docs\n1. ☒ Test\nSmoker: ☒ Yes ☐ No Age"
 
 
+def test_html_text_inputs_keep_visible_values(tmp_path):
+    text = _parse_html(
+        tmp_path,
+        '<p>Depot:<input value="Harbor &amp; Main" readonly>Open</p>'
+        '<p>Bay:<input type="TEXT" value="B&#10;12" disabled></p>'
+        '<p>Search:<input type="search" value="Spare parts"></p>'
+        '<p>Contact:<input type="email" value="dispatch@example.invalid"></p>'
+        '<p>Empty:<input placeholder="Example only" value=""></p>'
+        '<p>Masked:<input type="password" type="text" value="masked-marker"></p>'
+        '<p>Hidden:<input type="hidden" value="hidden-marker"></p>'
+        '<p><input hidden value="attribute-marker"></p>'
+        '<div hidden><input value="ancestor-marker"></div>'
+        '<p>First:<input value="first" value="second"></p>',
+    )
+    assert text == (
+        "Depot: Harbor & Main Open\nBay: B12\nSearch: Spare parts\n"
+        "Contact: dispatch@example.invalid\nEmpty:\nMasked:\nHidden:\nFirst: first"
+    )
+
+
+def test_html_inputs_with_unknown_type_are_text_fields(tmp_path):
+    text = _parse_html(
+        tmp_path,
+        '<p>Phone:<input type="phone" value="555 0100"></p>'
+        '<p>Sent:<input type="datetime" value="Friday"></p>'
+        '<p>Go:<input type="submit" value="Send"><input type="range" value="50"></p>',
+    )
+    assert text == "Phone: 555 0100\nSent: Friday\nGo:"
+
+
 def test_html_list_numbers_stay_in_their_cell(tmp_path):
     text = _parse_html(tmp_path, '<table><tr><td><ol><li><img src="x"></td><td>B</td></tr></table>')
     assert text == "1. | B"

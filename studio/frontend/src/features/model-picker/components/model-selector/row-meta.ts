@@ -9,7 +9,7 @@ import type { LoraModelOption } from "./types";
 
 export type FormatTone = "gguf" | "mlx" | "checkpoint" | "adapter" | "npu";
 
-// Matched by full token or first word: "Full finetune" uses "full".
+// Matched by full token or first word.
 export const FORMAT_TONE: Record<string, FormatTone> = {
   gguf: "gguf",
   mlx: "mlx",

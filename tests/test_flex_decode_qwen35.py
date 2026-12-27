@@ -38,7 +38,7 @@ def _torch_linear_attention(monkeypatch):
 
 
 def _native_torch_moe(monkeypatch):
-    # A CUDA host selects grouped_mm, which is half / fp32 only.
+    # CUDA hosts pick grouped_mm, which is half/fp32 only.
     import sys
     monkeypatch.setenv("UNSLOTH_MOE_BACKEND", "native_torch")
     for module in list(sys.modules.values()):

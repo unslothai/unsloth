@@ -53,7 +53,7 @@ function answerOf(value: unknown): Answer | null {
   return typeof installed === "boolean" && Array.isArray(events) ? { installed, events } : null;
 }
 
-// One queue per tab: an old channel's stop must not land after a new start.
+// One queue per tab: old channel's stop must not land after a new start.
 const tabQueues = new Map<string, Promise<void>>();
 
 export function startNativeAnnotate(
@@ -68,7 +68,7 @@ export function startNativeAnnotate(
     if (!live) return;
     if (installed === true && !answer.installed) listener({ kind: "ready" });
     installed = answer.installed;
-    // The page can write to the queue, so validate like frame messages.
+    // Page can write to the queue: validate like frame messages.
     for (const event of answer.events) {
       if (!live) return;
       const data = event && typeof event === "object" ? { ...event, source: "unsloth-browser" } : null;
@@ -110,7 +110,7 @@ export function startNativeAnnotate(
       failed.delete("install");
       void run(install);
     }
-    // Start only queued behind an install or once the code is in, so a navigating page can't loop it.
+    // Start only queued behind an install or once code is in, so a navigating page can't loop it.
     if (start && (install || installed)) {
       failed.delete("start");
       void run(start);

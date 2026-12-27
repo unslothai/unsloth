@@ -46,7 +46,6 @@ on:
       - 'unsloth/**'
       - 'unsloth_cli/**'
       - 'tests/**'
-      # Backend CI's; no shard here reads them.
       - '!tests/studio/**'
       - 'docker/**'
       - 'scripts/**'
@@ -71,7 +70,6 @@ on:
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/subprocess_compat.py'
-      # Tests here read workflows, actions and their scripts.
       - '.github/**'
   schedule:
     - cron: '23 5 * * *'
@@ -117,7 +115,7 @@ jobs:
   core-repo-tests:
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan
-    # Also when the plan was skipped (not a pull request) or failed.
+    # Also if the plan was skipped (not a pull request) or failed.
     if: ${{ !cancelled() && needs.core-plan.outputs.all != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -167,6 +165,7 @@ jobs:
               tests/python/test_fused_linear_dpo_compute_loss.py
               tests/python/test_fused_linear_grpo_scorer_parity.py
               tests/python/test_fused_linear_kto_compute_loss.py
+              tests/python/test_kto_rows_shuffled_once.py
               tests/python/test_fused_linear_online_dpo.py
               tests/python/test_fused_linear_trl_routes.py
               tests/python/test_fused_linear_xpo_nash_md.py
@@ -257,6 +256,9 @@ jobs:
               --ignore-glob=tests/test_y*.py
               --ignore-glob=tests/test_layer_major_ga*.py
               --ignore-glob=tests/test_bnb*.py
+              --ignore-glob=tests/test_bl*.py
+              --ignore-glob=tests/test_laz*.py
+              --ignore-glob=tests/test_rl*.py
               --ignore-glob=tests/test_qat*.py
               --ignore-glob=tests/test_fle*.py
               --ignore-glob=tests/test_off*.py
@@ -292,8 +294,6 @@ jobs:
               tests/test_dp*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
-              tests/test_sh*.py
-              tests/test_to*.py
               tests/test_w*.py
               tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
@@ -302,13 +302,13 @@ jobs:
               --deselect tests/kaggle/test_studio_tabs.py
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py
-              --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
-          # Gloo files starting with d, i, m, s or u run here, the rest in distributed-cpu-ci.yml (tests/test_ci_repo_cpu_shards.py).
-          # The slow multi-process gloo files go first, so light files fill the other workers meanwhile.
+          # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow first so light fill other workers.
           - shard: rest-2
             selection: >-
-              tests/test_[iu]*.py
+              tests/test_u*.py
+              tests/test_i[!n]*.py
+              tests/test_in[!t]*.py
               tests/test_d[!p]*.py
               tests/security
               tests/test_s[!h]*.py
@@ -332,19 +332,30 @@ jobs:
               --deselect tests/test_studio_root_resilience.py
               --deselect tests/test_studio_shutdown_thread_wait.py
               --deselect tests/test_unsloth_home_root_agreement.py
-          # File roots only: pytest merges a file root into an overlapping directory root and may ignore it.
+          # File roots only: pytest may ignore a file root that overlaps a directory root.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
               tests/test_layer_major_ga*.py
-              tests/test_bnb*.py
-              tests/test_qat*.py
               tests/test_fle*.py
               tests/test_off*[!o].py
               tests/test_pef*.py
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
+          # About a quarter of each of the four above.
+          - shard: rest-5
+            selection: >-
+              tests/test_int*.py
+              tests/test_bl*[!o].py
+              tests/test_bl*[!o]o.py
+              tests/test_laz*.py
+              tests/test_rl*[!o].py
+              tests/test_sh*.py
+              tests/test_to*.py
+              tests/test_bnb*.py
+              tests/test_qat*.py
+              --deselect tests/test_torch_config_guard.py
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -364,12 +375,12 @@ jobs:
 
       - name: Install deps (shared shape with backend pytest job)
         env:
-          # unsafe-best-match picks across both indexes as pip's --extra-index-url does.
+          # unsafe-best-match picks across both indexes like pip's --extra-index-url.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          # No uv.toml or user config may add an index or change how it resolves.
+          # No uv.toml or user config may add an index or change resolution.
           UV_NO_CONFIG: '1'
         run: |
           python -m pip install --upgrade pip
@@ -397,7 +408,7 @@ jobs:
           done
           uv pip install --system -e . --no-deps
 
-      # ruff-unsloth is read from .pre-commit-config.yaml so test_run_ruff_format_jobs.py does not skip.
+      # Read ruff-unsloth from .pre-commit-config.yaml so test_run_ruff_format_jobs.py does not skip.
       - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
         run: |
           python -c 'import sys; sys.path.insert(0, "scripts"); import run_ruff_format as r; print("\n".join(r.pinned_requirements(r.CONFIG.read_text(encoding = "utf-8"))))' > "$RUNNER_TEMP/ruff-unsloth.txt"
@@ -405,7 +416,7 @@ jobs:
             echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
             exit 1
           fi
-          # pip does not retry the release asset's 504s, which come in bursts lasting minutes.
+          # pip does not retry the release asset's 504s; their bursts last minutes.
           for attempt in 1 2 3 4 5 6; do
             if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
               break
@@ -424,7 +435,6 @@ jobs:
       - name: Repo tests (CPU, auto-discovered)
         if: ${{ !matrix.files }}
         env:
-          # Some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
@@ -433,11 +443,10 @@ jobs:
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
-      # Some tests depend on their neighbours, which differ here from the full shards.
+      # Some tests depend on neighbours, which differ here from full shards.
       - name: Repo tests (CPU, each file in a process of its own)
         if: matrix.files
         env:
-          # Some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
@@ -477,7 +486,7 @@ jobs:
         include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
     steps: *shard_steps
 
-  # One process per file: in a shared one, a once-per-process function is seen for the first file only.
+  # One process per file: a shared one shows a once-per-process function only for the first file.
   record-core-repo-tests:
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan

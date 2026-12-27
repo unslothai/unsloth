@@ -120,7 +120,7 @@ interface ModelSelectorProps {
   triggerDataTour?: string;
   task?: HfTaskFilter;
   catalog?: CatalogGroup[];
-  /** Also list community (non-unsloth) models for `task`; only for runtimes that load any publisher. */
+  /** Also lists non-unsloth `task` models; only for runtimes loading any publisher. */
   communityModelPolicy?: CommunityModelPolicy;
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
@@ -130,7 +130,7 @@ interface ModelSelectorProps {
     label: string;
     models: (ModelOption & { sizeBytes?: number | null })[];
   };
-  /** Hub filter the Search Hub button opens with; also shows that button on curated task pickers. */
+  /** Search Hub button's opening Hub filter; also shows the button on curated task pickers. */
   hubCapability?: HubCapabilityFilter;
   hubRepo?: string;
   placeholder?: string;
@@ -381,7 +381,7 @@ function ModelSelectorContent({
   );
   const [sectionChosenThisOpen, setSectionChosenThisOpen] = useState(false);
   const [hasDeviceModels, setHasDeviceModels] = useState<boolean | null>(null);
-  // Inventory is per task: a remembered On Device tab must not open empty because other tasks have downloads.
+  // Inventory is per task: other tasks' downloads must not open a remembered On Device tab empty.
   const effectiveHubSection = resolveHubSection({
     section: hubSection,
     hasExternal,
@@ -516,7 +516,7 @@ function ModelSelectorContent({
       className={cn(
         "unsloth-model-selector-menu menu-soft-surface ring-0 max-w-[calc(100vw-1rem)] min-w-0 gap-0",
         visibleConfigTarget
-          ? // Clips, never scrolls: an always-on scrollbar would square off the corners.
+          ? // Clips, never scrolls: an always-on scrollbar would square the corners.
             // !px-0 stops the list view's inline padding holding the scrollbar off the edge.
             cn(
               "max-h-[var(--radix-popover-content-available-height)] overflow-hidden p-0 !px-0",
@@ -594,7 +594,7 @@ function ModelSelectorContent({
               section={effectiveHubSection}
               sectionToggle={
                 <PillTabs
-                  // The panel reserves --picker-tab-pad per pill, so keep the two in step.
+                  // The panel reserves --picker-tab-pad per pill: keep both in step.
                   className="[&_[role=tab]]:px-[calc(0.75rem*var(--ui-space-scale,1)_+_var(--picker-tab-pad)/2)]"
                   ariaLabel={t("picker.hubSectionAriaLabel")}
                   tabs={hubSectionTabs}

@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
 # ``0`` keeps arch-free rdna_auto_w8a8 families on the dense at-load AUTO build.
 ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
@@ -74,7 +76,7 @@ def rocm_hosted_int8_card_measured(
 
 
 def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
-    """Uses the target's ordinal; counts user-picked int8 archs, so AUTO must ask rdna_auto_w8a8_reason first."""
+    """Counts user-picked int8 archs, so AUTO must ask rdna_auto_w8a8_reason first."""
     try:
         import torch
 
@@ -135,6 +137,7 @@ def rocm_convrot_source(source: Any) -> Any:
             filename = names[0],
             fallback_filenames = tuple(names[1:]),
             declared_filenames = declared,
+            local_file = getattr(source, "local_file", None),
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
         return None
@@ -249,7 +252,10 @@ def load_rocm_hosted_transformer(
                 scheme = TQ_INT8,
                 logger = logger,
             )
-        base_name = os.path.basename(str(path or "")).lower()
+        # A picked file may have any name; its header said which layout it is.
+        base_name = os.path.basename(
+            str(convrot.local_file and convrot.filename or path or "")
+        ).lower()
         if not _is_convrot_safetensors(base_name):
             if path is not None and logger is not None:
                 logger.info(
@@ -290,6 +296,7 @@ def load_rocm_hosted_transformer(
             pass
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_load_stopped()
         from .diffusion_native_hosted import raise_if_allocation_failure
 
         raise_if_allocation_failure(exc)

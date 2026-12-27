@@ -252,8 +252,10 @@ def _launched(
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
     backend._architecture = architecture
     if gguf_template is not None:
-        backend._read_gguf_metadata = lambda _path: _embed_template(
-            backend, gguf_template, model_identifier
+        # A silent plan runs on a copy, which has the template already; this stub would write to the original.
+        backend._read_gguf_metadata = lambda _path: (
+            llama_cpp._AS_AUTO_PLAN.silent
+            or _embed_template(backend, gguf_template, model_identifier)
         )
     monkeypatch.setattr(
         LlamaCppBackend,

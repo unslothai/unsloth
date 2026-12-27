@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 _lock = threading.Lock()
-# HF fast tokenizer is not thread-safe; separate from _lock so encode never blocks reload.
+# HF fast tokenizer isn't thread-safe; separate from _lock so encode never blocks reload.
 _compute_lock = threading.Lock()
 _model = None
 _name: str | None = None
@@ -101,7 +101,7 @@ def _device() -> str:
 
 
 class TorchDeviceUnusableError(RuntimeError):
-    """Raised when torch cannot allocate safely on the accelerator or CPU."""
+    """Torch cannot allocate safely on the accelerator or CPU."""
 
 
 def _load_device() -> str:
@@ -170,7 +170,7 @@ class EmbeddingModelDownloadRequiredError(RuntimeError):
     """The picker activated a model whose explicit transfer is still pending."""
 
 
-# Also matched in stored error text by is_download_required_error.
+# is_download_required_error also matches this in stored errors.
 DOWNLOAD_REQUIRED_HINT = "Finish its Settings download before indexing documents."
 
 
@@ -211,7 +211,7 @@ def download_required(model_name: str | None = None) -> bool:
 
 
 def _ambient_hf_token() -> str | None:
-    """The token lets gated repos be scanned instead of failing open."""
+    """The token gets gated repos scanned, not failing open."""
     if managed_account():
         return False
     try:
@@ -277,7 +277,7 @@ def _guard_model_security(
         if local_only:
             load_subdirs = ()
         else:
-            # Union of load roots, so a flagged pickle under a module dir still blocks.
+            # Union of load roots: flagged pickles in module dirs still block.
             load_subdirs = tuple(
                 dict.fromkeys(
                     (*security_load_subdirs(name, token), *_st_module_subdirs(name, token))
@@ -308,7 +308,7 @@ class _CaptureLoadReport(logging.Filter):
     """transformers >= 5 logs a multi-line ANSI LOAD REPORT; capture it."""
 
     _SERIOUS = ("MISSING", "MISMATCH", "CONVERSION")
-    # Only this legacy BERT buffer is benign; other discarded weights can change retrieval.
+    # Only this legacy BERT buffer is benign; dropping other weights can change retrieval.
     _KNOWN_BENIGN_UNEXPECTED = "embeddings.position_ids"
 
     def __init__(self) -> None:
@@ -333,7 +333,7 @@ class _CaptureLoadReport(logging.Filter):
         for report in self.reports:
             if any(tag in report for tag in self._SERIOUS):
                 return True
-            # Skip the trailing Notes: section, whose lines look like key rows.
+            # Skip the trailing Notes: section: its lines look like key rows.
             table = report.split("Notes:", 1)[0]
             for row in table.splitlines():
                 if "UNEXPECTED" not in row:
@@ -450,7 +450,7 @@ def _refuse_custom_module(
 
 
 def _gate_st_custom_modules() -> None:
-    """Backports sentence-transformers 6.0's trust gate for repo-hosted classes."""
+    """Backports ST 6.0's trust gate for repo-hosted classes."""
     try:
         import inspect
         import sentence_transformers as st
@@ -622,7 +622,7 @@ def _load(name: str):
     except Exception:  # noqa: BLE001 - old/unavailable settings store
         download_pending = False
     offline = hf_env_offline()
-    # The security gate gets offline, not local_only, or it rejects .bin-only repos online.
+    # Security gate gets offline, not local_only, else it rejects .bin-only repos online.
     local_only = offline or download_pending
     with _lock:
         if _model is None or _name != name:
@@ -657,7 +657,7 @@ def _load(name: str):
             # A local folder with a Hub-like name must not load Hub weights.
             st_source = None if is_local_path(name) else cached_st_source(name)
             if not local_only and st_source is not None:
-                # Load the cached snapshot path so ST cannot fetch a newer revision.
+                # Load the cached snapshot so ST cannot fetch a newer revision.
                 load_target = str(st_source[1])
             if local_only:
                 if download_pending and st_source is None:
@@ -669,14 +669,14 @@ def _load(name: str):
                     raise EmbeddingModelDownloadRequiredError(download_required_message(name))
                 elif _st_accepts_local_files_only(SentenceTransformer):
                     st_kwargs["local_files_only"] = True
-            # Scan after load_target is settled, so the scanned commit is the loaded one.
+            # Scan once load_target is final, so the loaded commit is scanned.
             _guard_model_security(load_target, offline, display = name)
             with _quiet_transformers_load() as report:
                 try:
                     try:
                         _model = SentenceTransformer(load_target, **st_kwargs)
                     except Exception as exc:  # noqa: BLE001 - e.g. CUDA OOM beside a resident chat model
-                        # Retry on CPU first: the llama-server fallback changes the embedding space.
+                        # Retry on CPU first: llama-server fallback changes the embedding space.
                         if device == "cpu" or config.embed_device_requires_gpu():
                             raise
                         logger.warning(
@@ -695,7 +695,7 @@ def _load(name: str):
             _let_forks_wait(_model)
             _name = name
             if download_pending:
-                # Clear only after construction: a failed load must not free the fallback to fetch the GGUF.
+                # Clear after construction only: a failed load must not let the fallback fetch the GGUF.
                 try:
                     from utils.embedding_model_settings import clear_stored_download_pending
                     clear_stored_download_pending(name)
@@ -743,7 +743,7 @@ def _st_encode(
     normalize: bool = True,
 ):
     with _compute_lock:
-        # ST encode failed after load: switch to llama-server so later encodes share one vector space.
+        # ST encode failed after load: use llama-server so later encodes share one vector space.
         out = _on_torch_thread(_encode_with, _get(model_name), texts, normalize)
     if hasattr(out, "astype"):
         out = out.astype("float32", copy = False)
@@ -775,7 +775,7 @@ _ST_COUNT_CACHE_SIZE = 4096
 
 
 def _st_token_counter(model_name: str | None = None) -> Callable[[str], int]:
-    """Read the tokenizer per call under _compute_lock; never cache it past an unload."""
+    """Read the tokenizer per call under _compute_lock; never cache it past unload."""
     counts: dict[str, int] = {}
     counted_by: list = [None]
 
@@ -857,7 +857,7 @@ def _release_st_model() -> bool:
             _model = None
             _name = None
     if released:
-        # Gated because clear_gpu_cache() runs hardware detection if none has happened yet.
+        # Gated: clear_gpu_cache() runs hardware detection if none ran yet.
         try:
             from utils import hardware
             if hardware.hardware.DEVICE is not None:
@@ -902,7 +902,7 @@ class _SentenceTransformersBackend:
 _backend_lock = threading.Lock()
 _backend = None
 _backend_key: str | None = None
-# Read without _backend_lock, which is held across model loads.
+# Read without _backend_lock: model loads hold it.
 _forced_backends: dict[str, str] = {}
 
 _ST_ALIASES = frozenset({"sentence-transformers", "sentence_transformers", "st"})
@@ -989,11 +989,11 @@ def _model_names_gguf_repo(model: str | None) -> bool:
             return False
     except Exception:  # noqa: BLE001 - unparseable path is not a repo id either
         return False
-    # Must agree with config's predicate used by gguf_repo_candidates.
+    # Must match config's predicate used by gguf_repo_candidates.
     return config._names_gguf(model.strip().rstrip("/").rsplit("/", 1)[-1])
 
 
-# Exact ids, because fine-tunes may lack GGUF.
+# Exact ids: fine-tunes may lack GGUF.
 _LLAMA_SERVER_PREFERRED_MODELS = frozenset(
     {"unsloth/embeddinggemma-300m", "unsloth/embeddinggemma-2"}
 )
@@ -1121,7 +1121,7 @@ def _st_load_preflight(model_name: str, token: str | bool | None = None) -> bool
         for model_config in model_configs.values():
             model_type = (model_config or {}).get("model_type")
             if isinstance(model_type, str):
-                # CONFIG_MAPPING has runtime-registered types; auto_map is no help without trust_remote_code.
+                # CONFIG_MAPPING has runtime-registered types; auto_map needs trust_remote_code.
                 from transformers import CONFIG_MAPPING
                 if model_type not in CONFIG_MAPPING:
                     return False
@@ -1233,7 +1233,7 @@ def _dispose_replaced_backend(old, new = None) -> None:
     if old is None or old is new:
         return
     if isinstance(old, _SentenceTransformersBackend):
-        # ST wrappers share one model; clearing here would drop the warmed replacement's model.
+        # ST wrappers share one model; clearing it would drop the warmed replacement's.
         if not isinstance(new, _SentenceTransformersBackend):
             _release_st_model()
         return
@@ -1272,7 +1272,7 @@ def _get_backend(model_name: str | None = None):
     with _backend_lock:
         model = model_name or config.effective_embedding_model()
         forced = _forced_backends.get(model)
-        # Load-bearing: other probes resolve auto outside this lock and would keep a stale answer.
+        # Required: other probes resolve auto outside this lock and would keep a stale answer.
         _hardware_probe.choice = None
         key = _backend_choice(raw, model, forced)
         if _backend is not None and _backend_key == _backend_cache_key(raw, key):
@@ -1298,7 +1298,7 @@ def _get_backend(model_name: str | None = None):
             key = "llama-server"
             _forced_backends[model] = key
         _backend_key = _backend_cache_key(raw, key)
-    # A llama shutdown can wait on an encode, so dispose outside the publication lock.
+    # A llama shutdown can wait on an encode, so dispose outside the lock.
     _dispose_replaced_backend(old, new)
     return new
 
@@ -1314,7 +1314,7 @@ def _reset_backend() -> None:
 
 
 def backend_is_loaded(model_name: str | None = None) -> bool:
-    """Lock-free: load locks are held across whole model loads, which would stall status."""
+    """Lock-free: load locks span whole model loads and would stall status."""
     backend = _backend
     if backend is None:
         if model_name is None:
@@ -1372,7 +1372,7 @@ def active_backend_is_llama(model_name: str | None = None) -> bool:
 
 
 def batches_across_documents(model_name: str | None = None) -> bool:
-    """Whether documents should share encode calls; not for CPU sentence-transformers (padding cost, #16715)."""
+    """Whether documents should share encode calls; not on CPU sentence-transformers (padding, #16715)."""
     if active_backend_is_llama(model_name) or config.is_connection_model(
         model_name or config.effective_embedding_model()
     ):
@@ -1470,7 +1470,7 @@ def encode_with_identity(
     model_name: str | None = None,
     normalize: bool = True,
 ):
-    """Identity comes from the encode that made the vectors; a concurrent swap could mislabel them."""
+    """Take identity from the vectors' own encode: a concurrent swap could mislabel them."""
     _served_by.backend = None
     _served_by.llama_identity = None
     vectors = encode(texts, model_name = model_name, normalize = normalize)
@@ -1545,18 +1545,18 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
         files = [path for path in folder.rglob("*") if is_st_weight_name(path.name)]
         if not files:
             return False
-    # Twice the files: a half-precision checkpoint is widened to float32 on CPU.
+    # Twice the files: CPU widens a half-precision checkpoint to float32.
     needed = _CHEAP_LOAD_FREE_MIB + 2 * (sum(path.stat().st_size for path in files) >> 20)
     readings = [host_memory.system_available_mib(), host_memory.usable_host_ram_mib()]
     if sys.platform == "win32":
-        # Windows refuses an allocation past the commit limit, whatever RAM is free.
+        # Windows refuses allocations past the commit limit, despite free RAM.
         commit = host_memory.windows_commit_mib()
         readings.append(commit[0] if commit else None)
     return all(free is not None and free >= needed for free in readings)
 
 
 def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
-    """Imports sentence-transformers in the media window, so media loads wait only for the step in flight. A lost import race ends here instead of pinning the llama-server fallback."""
+    """Imports ST in the media window so media loads wait only for the step in flight; import races can't pin llama."""
     from utils import torch_warmup
 
     torch_warmup.join_background_warm()

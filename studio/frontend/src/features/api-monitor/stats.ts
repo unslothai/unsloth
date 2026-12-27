@@ -83,7 +83,6 @@ export function computeStats(entries: ApiMonitorEntry[]): MonitorStats {
       // Rate over decode time only: duration_ms also counts queue wait and prefill.
       const decodeMs = entry.decode_ms;
       if (decodeMs != null && decodeMs > 0 && generated != null) {
-        // Tool rounds each have an untimed first token; tok_per_sec accounts for them.
         const rate = entry.tok_per_sec;
         const decoded = rate != null ? (rate * decodeMs) / 1000 : generated - 1;
         if (decoded > 0) {

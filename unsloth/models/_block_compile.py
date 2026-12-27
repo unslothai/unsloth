@@ -127,10 +127,7 @@ def _count_layer(
 
 
 def _runs_in_parts(function):
-    """Whether Dynamo tried `function` and holds no graph for it: it met something it cannot trace, runs the function
-    eagerly and compiles only what that calls. A decorator's own frame says nothing (it may keep a call to the
-    function): the innermost one tried decides, and one traced inside its decorator was never tried by itself.
-    False when this torch cannot tell."""
+    """True if Dynamo tried `function` (innermost tried wrapper) but holds no graph; False if torch can't tell."""
     try:
         from torch._dynamo import eval_frame
         from torch._dynamo.convert_frame import input_codes
@@ -739,8 +736,7 @@ _CPP_WRAPPER_PROBE_OOM_RETRIES = 3
 
 
 def _install_cpp_wrapper_param_fix():
-    """Inductor's lazy C++ launch (torch >= 2.14) looks up by kernel name only and may get another graph's kernel.
-    A kernel that already ran saves nothing by itself, so each lookup must follow a save by that kernel object."""
+    """torch >= 2.14 lazy C++ launch looks up kernels by name only: each lookup must follow that kernel's own save."""
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
         from torch._inductor.codecache import CudaKernelParamCache
@@ -2256,8 +2252,7 @@ def _nonreentrant_refuses(layer):
     )
 
 
-# 16-bit and NF4 MoE layers take graphs only on grad-mode calls: graphed no-grad calls returned NaN.
-# Auto mode needs zoo's Triton grouped GEMM for every expert GEMM: torch._grouped_mm copies offsets to the host.
+# 16-bit/NF4 MoE: graph grad-mode only (no-grad gave NaN). Auto needs zoo's GEMM; torch's copies to host.
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
@@ -3097,8 +3092,7 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# UNSLOTH_BLOCK_CUDAGRAPHS_DDP must match on every rank and be set before import.
-# Every rank joins each scheduled all_reduce(MIN): a local refusal votes 0, it never skips the vote.
+# UNSLOTH_BLOCK_CUDAGRAPHS_DDP: same on all ranks, set before import. A refusing rank votes 0, never skips.
 _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
@@ -3335,8 +3329,7 @@ def _auto_ddp_step(ddp, compiling):
     auto = session["auto"]
     live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
     if _join_enabled(ddp):
-        # No vote under join (a joined rank shadows only DDP's own collectives) and no count, so the schedule stays
-        # the same on every rank afterwards.
+        # No vote or count under join: joined ranks shadow only DDP's collectives, and schedules must stay aligned.
         if live:
             _auto_ddp_veto(auto, "DDP join (uneven inputs)")
         return
@@ -4973,6 +4966,10 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
+    try:
+        from ._gdn_op import valid_seq_idx
+    except ImportError:
+        valid_seq_idx = lambda *args: False
     # SiLU runs on the fp32 accumulator: rounding to fp16 first overflows past 65504.
 
     @functools.wraps(original, updated = ())
@@ -4986,6 +4983,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         # Qwen4's PLE short conv passes dilation = ngram_size; the fused op supports dilation 1 only.
         dilation = kwargs.get("dilation")
         dilation = 1 if dilation is None else dilation
+        seq_idx = kwargs.get("seq_idx")
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -4996,20 +4994,44 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and activation in (None, "silu", "swish")
             and type(dilation) is int
             and dilation >= 1
-            and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
+            and (seq_idx is None or valid_seq_idx(hidden_states, seq_idx))
+            and all(kwargs.get(key) is None for key in ("cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
-                _count_at_trace(_count_conv_op)
-                return torch.ops.unsloth.gdn_causal_conv1d(
-                    hidden_states.transpose(1, 2), weight, activation is not None
-                ).transpose(1, 2)
-            _count_at_trace(_count_conv_torch)
-            if dilation == 1:
-                out = depthwise_conv(hidden_states, weight)
+            if seq_idx is None:
+                if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d(
+                        hidden_states.transpose(1, 2), weight, activation is not None
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                if dilation == 1:
+                    out = depthwise_conv(hidden_states, weight)
+                else:
+                    out = depthwise_conv(hidden_states, weight, dilation)
             else:
-                out = depthwise_conv(hidden_states, weight, dilation)
+                if seq_idx.device != hidden_states.device:
+                    seq_idx = seq_idx.to(
+                        device = hidden_states.device,
+                        non_blocking = hidden_states.device.type != "cpu",
+                    )
+                if seq_idx.dtype not in (torch.int32, torch.int64):
+                    seq_idx = seq_idx.to(torch.int64)
+                if not seq_idx.is_contiguous():
+                    seq_idx = seq_idx.contiguous()
+                if dilation == 1 and conv_op_ready(
+                    hidden_states, weight, bias, activation, seq_idx
+                ):
+                    _count_at_trace(_count_conv_op)
+                    return torch.ops.unsloth.gdn_causal_conv1d_seq_idx(
+                        hidden_states.transpose(1, 2),
+                        weight,
+                        seq_idx,
+                        activation is not None,
+                    ).transpose(1, 2)
+                _count_at_trace(_count_conv_torch)
+                out = depthwise_conv(hidden_states, weight, dilation, seq_idx)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -5136,8 +5158,7 @@ def _route_gdn_instance(gdn):
     if callable(scan) and not getattr(scan, "_unsloth_block_adapter", False):
         _route_fla_kernel()
         scan = gdn.__dict__.get("chunk_gated_delta_rule")
-        # Packing's scan wrapper (@wraps copies fla's __module__) injects cu_seqlens, so it stays outermost; route its
-        # `_orig` kernel.
+        # Packing's scan wrapper injects cu_seqlens, so it stays outermost: route its `_orig` kernel instead.
         packed = (
             gdn.__dict__.get("_unsloth_varlen_wrapped", False)
             and "_unsloth_varlen_orig_scan" in gdn.__dict__
@@ -5153,12 +5174,18 @@ def _route_gdn_instance(gdn):
     _route_causal_conv(gdn)
     conv = gdn.__dict__.get("causal_conv1d_fn")
     # Packing's per-instance varlen wrapper must stay outermost: it injects seq_idx the adapter reads.
-    if (
-        callable(conv)
-        and not getattr(conv, "_unsloth_block_adapter", False)
-        and not gdn.__dict__.get("_unsloth_varlen_wrapped", False)
-    ):
-        gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
+    if callable(conv) and not getattr(conv, "_unsloth_block_adapter", False):
+        if (
+            gdn.__dict__.get("_unsloth_varlen_wrapped", False)
+            and "_unsloth_varlen_orig_conv" in gdn.__dict__
+            and conv is not gdn.__dict__["_unsloth_varlen_orig_conv"]
+        ):
+            defaults = getattr(conv, "__kwdefaults__", None)
+            inner = defaults.get("_orig") if isinstance(defaults, dict) else None
+            if callable(inner) and not getattr(inner, "_unsloth_block_adapter", False):
+                defaults["_orig"] = _causal_conv1d_adapter(inner, _causal_depthwise_conv)
+        elif not gdn.__dict__.get("_unsloth_varlen_wrapped", False):
+            gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
     gdn.__dict__["_unsloth_gdn_routed"] = True
 
 
@@ -6710,8 +6737,6 @@ def _wrap(
     # Failures are kept per layer: a recompute must not switch graph.
     state = {"reported": set(), "start": {}, "cause": {}}
     ran_stock = [False]  # a call ran the stock forward on purpose, so no graph says nothing
-    # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
-    # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
     if auto:
         _watch_compile_time()
@@ -6728,8 +6753,7 @@ def _wrap(
         plain = compiled
     # One region per caller kind: its own backward, or a plain recompute before it.
     graphed_box = [compiled if graphs else None, None]
-    # C++ wrapper region: never for CUDA graphs; its slow build waits for _CPP_WRAPPER_AFTER calls per layer.
-    # Not before auto mode stops timing launches: its thresholds were measured on the Python wrapper.
+    # C++ wrapper: not with CUDA graphs, nor while auto mode times launches (thresholds assume Python wrapper).
     cpp = {
         "on": _CPP_WRAPPER_REASON is None and not graphs,
         "region": None,
@@ -7273,8 +7297,7 @@ def _wrap(
             trial_due = trial_due or packed_sig not in trials
             trials.add(packed_sig)
         if trial_due:
-            # The grad-mode trial runs first: recomputes must not demote below it.
-            # Detaching hooks keep the trial out of non-reentrant checkpoint frames; the RNG is forked.
+            # Grad-mode trial first, so recomputes can't demote below it; detach hooks avoid non-reentrant checkpoint frames.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
             hooks = (
                 torch.autograd.graph.saved_tensors_hooks(_detached, _same)
@@ -7897,8 +7920,7 @@ def _raise_cache_limit(kinds):
 
 
 def _install_router_capture_hooks(model):
-    """Dynamo does not guard on module hooks: install transformers' capture hooks before any block compiles.
-    Needs the zoo collector mirror: the stock ContextVar.get graph-breaks every compiled block."""
+    """Install capture hooks before blocks compile (Dynamo doesn't guard them); needs zoo's collector mirror."""
     try:
         from transformers.utils import output_capturing
     except Exception:
@@ -7979,8 +8001,7 @@ def disable_block_compile(model):
 
 
 def pin_compile_on_one_rank():
-    """Inductor's first compile sets compile_on_one_rank in the main thread only: backward guards would fail.
-    Never pin True: torch patches the option to False while it traces patterns."""
+    """Pin False or backward guards fail; never pin True, as torch patches it to False while tracing patterns."""
     try:
         from torch.compiler import config
         entry = config._config["compile_on_one_rank"]

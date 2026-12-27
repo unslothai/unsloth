@@ -28,7 +28,6 @@ type PersistRecipeFn = (input: {
   name: string;
   payload: RecipePayloadResult["payload"];
   keepalive?: boolean;
-  // Exit saves get no later chance, so they may retry a write whose answer was lost.
   recover?: boolean;
 }) => Promise<{
   id: string;
@@ -63,10 +62,10 @@ type UseRecipePersistenceResult = {
   importRecipe: (value: string) => string | null;
 };
 
-// Delete queued upload dirs only once the saved recipe no longer references them.
+// Delete upload dirs only after the saved recipe drops them.
 function drainQueuedUploadCleanups(
   savedPayload: RecipePayloadResult["payload"],
-  // A save settling after close may drain only what was queued before it closed.
+  // A late save drains only what was queued before close.
   pending: readonly string[] = useRecipeStudioStore.getState().pendingUploadCleanups,
 ): void {
   if (pending.length === 0) {
@@ -225,7 +224,7 @@ export function useRecipePersistence({
             setFailedSignature(null);
             savedRef.current.saved = signature;
             setSavedSignature(signature);
-            // A newer unsettled save may reference uploads this older payload dropped.
+            // A newer pending save may still reference these uploads.
             if (seq === savedRef.current.seq) {
               drainQueuedUploadCleanups(payload, closedQueue.current ?? undefined);
             }
@@ -322,7 +321,7 @@ export function useRecipePersistence({
     };
   }, [runSave]);
 
-  // Drain even when not dirty, else a net-zero edit inside the debounce leaks the upload dir.
+  // Drain even when clean, or a net-zero edit leaks the upload dir.
   useEffect(() => {
     if (!initialRecipeReady || isDirty || saveLoading) {
       return;
