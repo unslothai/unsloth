@@ -117,7 +117,7 @@ export function useStagedDownload({
   useEffect(() => {
     if (!queue) return;
     let live = true;
-    void getDownloadTransportCapabilities().then((caps) => {
+    void getDownloadTransportCapabilities({ force: true }).then((caps) => {
       if (live) setAllowed({ queue, files: caps.speed_limited === false ? STAGED_PARALLEL : 1 });
     }, () => undefined);
     return () => {

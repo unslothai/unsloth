@@ -248,7 +248,6 @@ test("a speed limit that is set between two plans or during one holds", async ()
   stage([MODEL, DECODER]);
   await until("two downloads", () => active().length === 2);
   server.limited = true;
-  clearDownloadTransportCapabilitiesCache();
   for (const entry of [MODEL, DECODER]) jobOf(entry).state = "complete";
   await until("the first plan to finish", () => events.length === 1);
   stage([ENCODER, { ...MODEL, repoId: "org/second" }]);
