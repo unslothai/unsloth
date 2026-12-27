@@ -153,6 +153,44 @@ def _untouched(model, layers, params, key, actives):
         return False
 
 
+def _flag_shards(model):
+    """A forward swaps FSDP2's shards for gathered copies, so PEFT sets requires_grad on the copies only. The optimizer
+    and the next gather read the shards."""
+    if (
+        not torch.distributed.is_available()
+        or not torch.distributed.is_initialized()
+        or os.environ.get("UNSLOTH_FSDP2_ADAPTER_FLAGS", "1") == "0"
+    ):
+        return
+    for module in walk_modules(model):
+        state = getattr(module, "_get_fsdp_state", None)
+        if not callable(state):
+            continue
+        state = state()
+        groups = getattr(state, "_fsdp_param_groups", None) or [
+            getattr(state, "_fsdp_param_group", None)
+        ]
+        for group in groups:
+            for x in getattr(group, "fsdp_params", ()):
+                shard, info = x.sharded_param, x._module_info
+                live = info.module._parameters.get(info.param_name)
+                if live is not None and live.requires_grad != shard.requires_grad:
+                    shard.requires_grad_(live.requires_grad)
+
+
+def _patch_set_adapter(PeftModel):
+    original = PeftModel.set_adapter
+
+    @functools.wraps(original)
+    def set_adapter(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            _flag_shards(self)
+
+    PeftModel.set_adapter = set_adapter
+
+
 def patch_peft_disable_adapter():
     try:
         from peft import PeftModel
@@ -168,12 +206,15 @@ def patch_peft_disable_adapter():
         plan = _replay_plan(self)
         if plan is None:
             STATS["peft"] += 1
-            with original(self):
-                if _initial.wanted():
-                    with _initial.swap_in_initial_lora(self):
+            try:
+                with original(self):
+                    if _initial.wanted():
+                        with _initial.swap_in_initial_lora(self):
+                            yield
+                    else:
                         yield
-                else:
-                    yield
+            finally:
+                _flag_shards(self)
             # Normal exit only: record the state PEFT's re-enable produced.
             _snapshot(self)
             return
@@ -214,4 +255,5 @@ def patch_peft_disable_adapter():
     disable_adapter._unsloth_fast = True
     disable_adapter._unsloth_original = original
     PeftModel.disable_adapter = disable_adapter
+    _patch_set_adapter(PeftModel)
     return True
