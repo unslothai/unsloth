@@ -1018,7 +1018,7 @@ def test_a_cut_list_of_code_calls_without_a_marker_is_one_card_and_answered(
     )
     assert ran == [] and shown == ["1. item-1"] and len(writer.prompts) == 2
     start, end = _cards(writer)
-    assert start["tool_name"] == end["tool_name"]
+    assert start["tool_name"] == end["tool_name"] == "terminal"
     assert start["tool_call_id"] == end["tool_call_id"]
     assert {start["provenance"]["approval_outcome"], end["provenance"]["approval_outcome"]} == {
         "not_run"
