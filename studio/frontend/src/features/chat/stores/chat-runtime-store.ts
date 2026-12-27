@@ -36,7 +36,11 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in React.
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  localReasoningEffort,
+  persistLocalReasoningEffort,
+  persistReasoningEnabled,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
@@ -6725,8 +6729,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const applied: Record<string, unknown> = {};
       const paramsPatch: Record<string, unknown> = {};
       const { checkpoint } = state.params;
-      const unpickedEffort =
-        !globalReasoningEffortSaved && isExternalModelId(checkpoint) ? state.reasoningEffortDefault : null;
+      const effortOfModel = !isExternalModelId(checkpoint)
+        ? localReasoningEffort([checkpoint], state.reasoningEffortLevels, state.reasoningEffortDefault)
+        : globalReasoningEffortSaved
+          ? null
+          : state.reasoningEffortDefault;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
         if (heldFields.has(key)) {
           if (isClampedPillKey(key) && heldPills[key] !== undefined) {
@@ -6775,8 +6782,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           continue;
         }
         const value =
-          key === "reasoningEffort" && stored?.[key] === undefined && unpickedEffort
-            ? unpickedEffort
+          key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
+            ? effortOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
                 npuPillDefault(checkpoint, key),
@@ -7112,6 +7119,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     const pinned = checkpoint ? effortByModel[checkpoint] : undefined;
     if (checkpoint && pinned !== undefined && pinned !== reasoningEffort) {
       setModelReasoningEffort(checkpoint, null);
+    }
+    if (checkpoint && !isExternalModelId(checkpoint)) {
+      persistLocalReasoningEffort(checkpoint, reasoningEffort);
     }
     set((state) => {
       if (pinned !== reasoningEffort) effortDisplacedByPin = null;
