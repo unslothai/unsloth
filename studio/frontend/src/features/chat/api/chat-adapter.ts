@@ -626,14 +626,18 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = true): string[] {
-  if (!interactive || !useChatPreferencesStore.getState().followUpQuestions) return [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role !== "user") continue;
-    if (askUserSkipped(messageText(messages[i].content), translate("askUser.skipMessage"))) return [];
-    break;
-  }
-  return [ASK_USER_TOOL_NAME];
+function askUserTool(interactive = true): string[] {
+  return interactive && useChatPreferencesStore.getState().followUpQuestions ? [ASK_USER_TOOL_NAME] : [];
+}
+
+// The tool stays listed: without it the server would read the whole chat again.
+function noQuestionsField(
+  messages: Parameters<typeof userTexts>[0],
+  queued: boolean,
+): { no_questions?: "skipped" | "queued" } {
+  const last = [...messages].reverse().find((message) => message.role === "user");
+  if (last && askUserSkipped(messageText(last.content), translate("askUser.skipMessage"))) return { no_questions: "skipped" };
+  return queued ? { no_questions: "queued" } : {};
 }
 
 if (typeof window !== "undefined") {
@@ -2638,7 +2642,6 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
-  rawMessages = messages,
 ): Promise<Record<string, unknown>> {
   const state = withChatMaxTokens(useChatRuntimeStore.getState(), threadId);
   const {
@@ -2731,7 +2734,7 @@ export async function buildLocalTokenCountExtras(
       ...computerTools,
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-      ...askUserTool(rawMessages),
+      ...askUserTool(),
       ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
@@ -7675,7 +7678,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                      ...askUserTool(!options.pairId),
                       ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
@@ -7692,6 +7695,7 @@ export function createOpenAIStreamAdapter(
                         ? 9999
                         : runtime.toolCallTimeout * 60,
                     background_tool_calls: offersBackgroundTasks(resolvedThreadId),
+                    ...noQuestionsField(messages, !!queuedRunSettings),
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
@@ -7907,7 +7911,7 @@ export function createOpenAIStreamAdapter(
                     ...computerTools,
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-                    ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                    ...askUserTool(!options.pairId),
                     ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,
@@ -7951,6 +7955,7 @@ export function createOpenAIStreamAdapter(
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
+                  ...noQuestionsField(messages, !!queuedRunSettings),
                 }
               : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),

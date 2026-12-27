@@ -390,7 +390,7 @@ def _tool_result():
     return {"role": "tool", "tool_call_id": "c", "content": "Asked the user: Which?"}
 
 
-def test_two_questions_in_a_row_withdraw_the_tool():
+def test_two_questions_in_a_row_keep_the_tool_and_show_no_third():
     from models.inference import ChatCompletionRequest
     from routes.inference import _ask_user_streak, _select_request_tools
 
@@ -413,19 +413,23 @@ def test_two_questions_in_a_row_withdraw_the_tool():
         {"role": "user", "content": "Thanks"},
     ]
 
-    def offered(messages):
+    def shows(messages):
         payload = ChatCompletionRequest(
             model = "local-model", messages = messages, enabled_tools = ["web_search", "ask_user"]
         )
-        tools = asyncio.run(_select_request_tools(payload, tools_on = True, mcp_allowed = False))
-        return "ask_user" in [tool["function"]["name"] for tool in tools]
+        return asyncio.run(_ask(payload))
+
+    async def _ask(payload):
+        tools = await _select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        assert ASK_USER_TOOL in tools
+        return tools_mod._ask_user_result(QUESTION).startswith("Asked the user:")
 
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = one).messages) == 1
-    assert offered(one)
+    assert shows(one)
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = two).messages) == 2
-    assert not offered(two)
+    assert not shows(two)
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = answered).messages) == 0
-    assert offered(answered)
+    assert shows(answered)
 
 
 def test_only_shown_unanswered_questions_count_toward_the_streak():
@@ -477,3 +481,66 @@ def test_a_long_or_multi_part_question_is_not_shown(question):
     from core.inference.tool_loop_controller import is_tool_error
     result = tools_mod._ask_user_result({"question": question, "options": ["A", "B"]})
     assert is_tool_error(result)
+
+
+@pytest.fixture
+def no_question():
+    yield tools_mod.set_no_question_now
+    tools_mod.set_no_question_now(None)
+
+
+def test_a_question_that_was_not_shown_ends_nothing(no_question):
+    no_question("skipped")
+    controller = ToolLoopController(tools = [ASK_USER_TOOL])
+    for index in range(2):
+        question = {**QUESTION, "question": f"Which {index}?"}
+        call = {
+            "id": str(index),
+            "function": {"name": "ask_user", "arguments": json.dumps(question)},
+        }
+        decision = controller.prepare_call(call)
+        assert decision.should_execute
+        controller.record_result(decision, tools_mod._ask_user_result(question))
+    assert not controller.asked_user and not controller.force_final_answer
+    assert controller.active_tools() == [ASK_USER_TOOL]
+
+
+@pytest.mark.parametrize("why", ["skipped", "queued", "asked"])
+def test_the_gguf_loop_goes_on_with_the_same_tools(monkeypatch, no_question, why):
+    import test_llama_cpp_tool_loop as harness
+
+    call = harness._structured_tool_call("ask_user", QUESTION, "c1")
+    answer = [harness._sse({"content": "I chose React."}), harness._done()]
+    backend, payloads = harness._backend_and_payloads(monkeypatch, [call, answer])
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+    no_question(why)
+
+    events = harness._run_tool_loop(
+        backend, [{"role": "user", "content": "hi"}], [ASK_USER_TOOL], max_tool_iterations = 5
+    )
+
+    assert payloads[0]["tools"] == payloads[1]["tools"]
+    (result,) = [e["result"] for e in events if e.get("type") == "tool_end"]
+    assert result.startswith("This question was not shown")
+    assert "I chose React." in "".join(e.get("text", "") for e in events if e["type"] == "content")
+
+
+@pytest.mark.parametrize("why", [None, "skipped", "queued"])
+def test_a_message_without_questions_sends_the_same_tools_and_tip(no_question, why):
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _build_tool_action_nudge, _select_request_tools
+
+    async def sent(**fields):
+        payload = ChatCompletionRequest(
+            model = "m",
+            messages = [{"role": "user", "content": "hi"}],
+            enabled_tools = ["web_search", "ask_user"],
+            **fields,
+        )
+        tools = await _select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        shown = tools_mod._ask_user_result(QUESTION).startswith("Asked the user:")
+        return tools, _build_tool_action_nudge(tools = tools, model_name = "m"), shown
+
+    plain, held = asyncio.run(sent()), asyncio.run(sent(no_questions = why))
+    assert plain[:2] == held[:2]
+    assert plain[2] and held[2] is (why is None)

@@ -89,18 +89,18 @@ test("only interactive chats can opt into follow-up questions", () => {
     "utf8",
   );
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(rawMessages\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(\),/g)?.length,
     1,
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(messages, !options\.pairId && !queuedRunSettings\),/g,
+      /\.\.\.askUserTool\(!options\.pairId\),/g,
     )?.length,
     2,
   );
   assert.match(
     adapter,
-    /!interactive \|\| !useChatPreferencesStore\.getState\(\)\.followUpQuestions/,
+    /interactive && useChatPreferencesStore\.getState\(\)\.followUpQuestions \?/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
 });

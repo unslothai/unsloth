@@ -28,6 +28,7 @@ from core.inference.mcp_images import (
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
+    ASK_USER_SHOWN,
     ASK_USER_TOOL_NAME,
     REPEATABLE,
     awaits_user,
@@ -2089,9 +2090,11 @@ class ToolLoopController:
             elif decision.tool_name.startswith(MCP_TOOL_PREFIX):
                 # Also while the catalog is listed in full, for a later turn that defers it.
                 self._remember_mcp_tools([decision.tool_name])
-            if decision.tool_name in self._one_shot_tools:
+            asks = decision.tool_name == ASK_USER_TOOL_NAME
+            shown = not asks or result_text.startswith(ASK_USER_SHOWN)
+            if shown and decision.tool_name in self._one_shot_tools:
                 self._completed_one_shot_tools.add(decision.tool_name)
-            if decision.tool_name == ASK_USER_TOOL_NAME:
+            if shown and asks:
                 self._asked_user = True
         return completion
 
