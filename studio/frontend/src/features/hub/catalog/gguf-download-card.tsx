@@ -423,7 +423,6 @@ export function QuantOptionsMenu({
   quant?: string;
   label: string;
   downloaded: boolean;
-  /** Why Delete is greyed out, or null when it works. */
   deleteBlocked: string | null;
   onDelete: (quant?: string) => void;
   showPin?: boolean;
@@ -561,7 +560,6 @@ export function QuantOptionsMenu({
         <DropdownMenuItem
           variant="destructive"
           disabled={deleteBlocked !== null}
-          // Dim the action, not the reason it is off.
           className="data-[disabled]:opacity-100"
           onSelect={(e) => {
             e.stopPropagation();

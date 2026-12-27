@@ -13,7 +13,6 @@ test("a quant that cannot be deleted says why (#25508)", () => {
   assert.equal(deleteBlocker({ ...idle, inUse: true }), "Unload the model first");
   assert.equal(deleteBlocker({ ...idle, loading: true }), "Wait for the model to load");
   assert.equal(deleteBlocker({ ...idle, downloading: true }), "Cancel the download first");
-  // The step the user can take now comes first.
   assert.equal(deleteBlocker({ inUse: true, downloading: true, loading: true }), "Cancel the download first");
 });
 
