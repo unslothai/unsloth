@@ -2561,7 +2561,6 @@ def _select_local_mmproj(
     *,
     snapshot_only: bool = False,
 ) -> Optional[str]:
-    # Rank by snapshot filenames, not by the hashes of the blobs they point to.
     candidates: dict[Path, Path] = {}
     for d in scan_order:
         try:
