@@ -17963,6 +17963,7 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _lends_kv(env: Mapping[str, str]) -> bool:
+    """llama.cpp lends for a positive number only, so 0 is the same as unset."""
     try:
         return int(str(env.get("LLAMA_KV_LEND") or "0").strip()) > 0
     except ValueError:
@@ -19778,6 +19779,7 @@ def _pin_opt_in_env(
         first.setdefault(row.env, i)
     in_order = sorted(rows, key = lambda r: (first[r.env], not _card_fits(r)))
     switches = {row.switch: _moe_switch(row.switch) for row in rows}
+    # Auto's own rows first: =on only adds to them.
     as_auto = {name: "auto" if switch == "on" else switch for name, switch in switches.items()}
     passes = [as_auto, switches] if "on" in switches.values() else [switches]
     for row, switch in ((row, by_name[row.switch]) for by_name in passes for row in in_order):
