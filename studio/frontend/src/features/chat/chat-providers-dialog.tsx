@@ -177,6 +177,7 @@ import {
   AUTO_COMPACT_PERCENT_MIN,
   AUTO_COMPACT_PERCENT_STEP,
   formatAutoCompactPercent,
+  compactingProviderName,
   normalizeCompactionMode,
   parseAutoCompactPercent,
   parseAutoCompactPercentByModel,
@@ -484,7 +485,7 @@ export function ChatProvidersSettings({
   >({});
   // Which model the slider edits; "" is the setting for all models.
   const [autoCompactScope, setAutoCompactScope] = useState("");
-  const [compactionModeDraft, setCompactionModeDraft] =
+  const [chosenCompactionMode, setCompactionModeDraft] =
     useState<ProviderCompactionMode>("summary");
   const [extraHeadersDraft, setExtraHeadersDraft] = useState("");
   const [editingBackendProviderType, setEditingBackendProviderType] = useState<
@@ -567,6 +568,11 @@ export function ChatProvidersSettings({
   ) && !decisionsOnly;
   const supportsAutoCompactTokens =
     Boolean(providerType) && providerType !== "github_copilot" && !decisionsOnly;
+  const compactingProvider = compactingProviderName(providerType);
+  const compactionModeDraft =
+    chosenCompactionMode === "provider" && !compactingProvider
+      ? "summary"
+      : chosenCompactionMode;
   const supportsFirstTokenWait =
     supportsAutoCompactTokens &&
     providerType !== "openai_codex" &&
@@ -3132,7 +3138,8 @@ export function ChatProvidersSettings({
                   id="provider-auto-compact-tokens-help"
                   className="text-xs leading-snug text-muted-foreground"
                 >
-                  {compactionModeDraft !== "summary"
+                  {compactionModeDraft === "rolling" ||
+                  compactionModeDraft === "checkpoint"
                     ? "How full the model's context window gets before the oldest messages are dropped."
                     : "How full the model's context window gets before older messages are summarized."}{" "}
                   Default {AUTO_COMPACT_PERCENT_DEFAULT}%.
@@ -3251,7 +3258,11 @@ export function ChatProvidersSettings({
                     ? "Just enough of the oldest turns leave the model's context on each message, with no summary call. Search conversation brings them back word for word."
                     : compactionModeDraft === "checkpoint"
                       ? "Everything before the latest turn leaves the model's context at once, as on a local model, with no summary call. Search conversation brings it back word for word."
-                      : "The same model writes a summary of the older turns; the recent ones stay as they are."}
+                      : compactionModeDraft === "provider"
+                        ? compactingProvider === "OpenAI"
+                          ? "OpenAI compacts older turns for this model and connection. If you switch, Studio uses the saved chat to start again. If compaction fails, Unsloth writes a summary."
+                          : "Claude compacts the older turns itself. Unsloth writes a summary instead if this fails or the model can't do it."
+                        : "The same model writes a summary of the older turns; the recent ones stay as they are."}
                 </p>
               </div>
               <Select
@@ -3271,6 +3282,11 @@ export function ChatProvidersSettings({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="summary">Summarize older turns</SelectItem>
+                  {compactingProvider ? (
+                    <SelectItem value="provider">
+                      {`Use ${compactingProvider}'s compaction (beta)`}
+                    </SelectItem>
+                  ) : null}
                   <SelectItem value="rolling">Drop oldest turns</SelectItem>
                   <SelectItem value="checkpoint">Reset to latest turn</SelectItem>
                 </SelectContent>
