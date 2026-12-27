@@ -91,7 +91,9 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
             return {"prompt": prompt, "completion": completion, "label": label}
         if labelled:
             missing = "completion" if completion is None else "label"
-            raise PreferenceConfigError(f"KTO needs a {missing} column. Set preference.{missing}_column.")
+            raise PreferenceConfigError(
+                f"KTO needs a {missing} column. Set preference.{missing}_column."
+            )
 
     chosen = _pick(columns, settings.get("chosen_column"), CHOSEN_COLUMN_CANDIDATES, "chosen")
     rejected = _pick(
@@ -102,7 +104,9 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
             return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
         if paired:
             missing = "chosen" if chosen is None else "rejected"
-            raise PreferenceConfigError(f"KTO needs a {missing} column. Set preference.{missing}_column.")
+            raise PreferenceConfigError(
+                f"KTO needs a {missing} column. Set preference.{missing}_column."
+            )
         raise PreferenceConfigError(
             "KTO needs a completion column and a true / false label column (set preference.completion_column "
             "and preference.label_column), or paired chosen / rejected columns. Columns: "

@@ -1355,7 +1355,10 @@ def test_kto_completion_and_label_columns():
 @pytest.mark.parametrize(
     "settings, expected",
     [
-        ({"chosen_column": "chosen", "rejected_column": "rejected"}, [("win", True), ("lose", False)]),
+        (
+            {"chosen_column": "chosen", "rejected_column": "rejected"},
+            [("win", True), ("lose", False)],
+        ),
         ({"rejected_column": "rejected"}, [("win", True), ("lose", False)]),
         ({"completion_column": "answer", "label_column": "label"}, [("metadata", True)]),
         ({}, [("metadata", True)]),
