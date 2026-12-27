@@ -724,3 +724,47 @@ def test_a_change_in_a_later_message_reaches_the_quoted_rule(saved):
     assert line in fit([out[0], *_history("Be short.")[1:]])[0]["content"]
     broken = out[0]["content"].replace(line, "- Parts of a longer message of the user: x")
     fit([{"role": "system", "content": broken}, *_history("Be short.")[1:]])
+
+
+def test_a_change_inside_the_newest_long_message_reaches_the_quoted_rule():
+    first = _history("Always answer in French. " + "The hall is old and wide. " * 300)[:3]
+    change = "Correction: always answer in German, not French."
+    rules = [f"You must keep {i} trains." for i in range(100)]
+    text = " ".join(["Some notes.", *rules, change, *rules[::-1], "Bye."])
+    out, _ = fit_checkpoint_context(
+        [*first, {"role": "user", "content": text}, *_history("x")[2:]],
+        context_length = 8000,
+        max_tokens = 2000,
+        count_tokens = _count,
+        can_reset = True,
+    )
+    assert f"later about it: “{change}”" in out[0]["content"]
+
+
+def test_no_message_leaves_when_a_new_reply_limit_makes_the_notes_longer(monkeypatch):
+    from core.inference import checkpoint
+
+    def fit(messages, reply, **saved):
+        return fit_checkpoint_context(
+            messages,
+            context_length = 8000,
+            max_tokens = reply,
+            count_tokens = _count,
+            can_reset = True,
+            **saved,
+        )
+
+    rules = " ".join(f"You must keep rule {i} always." for i in range(500))
+    messages = _history("Never stop. " + rules + "\n" + _files(0, 8))
+    _, info = fit(messages, 2000)
+    # The new limit lets them grow by this much.
+    long = _count(fit(messages, 400)[0]) - _count(without_notes(fit(messages, 400)[0]))
+    size = info["boundary_notes"] - 60
+    assert long > size
+    left = prompt_budget(8000, 400) - _count(without_notes(fit(messages, 400)[0]))
+    for spare in range(0, 80, 10):
+        asked = {"role": "user", "content": "q" * 4 * (left - spare)}
+        turns = [*messages, {"role": "assistant", "content": "ok"}, asked]
+        saved = dict(sticky_dropped = info["dropped_messages"], sticky_notes = size)
+        out, truncation = fit(turns, 400, **saved)
+        assert not truncation["checkpoint_started"] and truncation["fits"], spare

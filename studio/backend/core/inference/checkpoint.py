@@ -995,13 +995,12 @@ def _notes(
         typed = (text[: attachment.start()] if attachment else text).strip()
         item = _neutralise(typed)
         if not typed and attachment and attachment.group(1) == "pasted_text":
-            typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
+            item = typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
         elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
             said.append(item)
             continue
-        for skipped, at in long[1:]:
-            # It may change what the first one says.
-            said.insert(at, skipped)
+        # It may change what the first one says.
+        said.append(item)
         long = [*long[:1], (typed, len(said))]
     limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
     lines = []
@@ -1545,29 +1544,28 @@ def fit_checkpoint_context(
         notes = _notes_of(fitted) if dropped and sticky_notes > 0 else []
         notes_size = sticky_notes if notes else 0
         # A look-up that left keeps its place empty, but no turn leaves for it.
-        for line in dict.fromkeys((prompt_target - empty, prompt_target)):
-            projected, block, current_tokens, turns, retained = _settle(
-                fitted,
-                line + notes_size,
-                restate = restate,
-                exchanges = sticky_exchanges,
-                most = restated,
-            )
-            if turns >= (restated or 0) and (retained or not sticky_exchanges):
+        while True:
+            for line in dict.fromkeys((prompt_target - empty, prompt_target)):
+                projected, block, current_tokens, turns, retained = _settle(
+                    fitted,
+                    line + notes_size,
+                    restate = restate,
+                    exchanges = sticky_exchanges,
+                    most = restated,
+                )
+                whole = turns >= (restated or 0) and (retained or not sticky_exchanges)
+                if whole:
+                    break
+            if not notes or whole and current_tokens <= _most():
                 break
-        if (
-            dropped
-            and _plain(block)
-            and current_tokens > prompt_target + notes_size
-            and _opening_overflows(fitted, _plain(block))
-        ):
+            # They leave, and nothing else does for them.
+            notes, notes_size = [], 0
+        if dropped and block and current_tokens > _most() and _opening_overflows(fitted, block):
             bare = _settle(
                 fitted, prompt_target, restate = restate, with_block = False, exchanges = sticky_exchanges
             )
             if bare[2] <= prompt_target:
                 projected, block, current_tokens, turns, retained = bare
-                notes, notes_size = [], 0
-        projected, block, current_tokens = _within(projected, block, current_tokens)
 
     if replay_only:
         if retain_tool_receipts and dropped and not sticky_manual:
