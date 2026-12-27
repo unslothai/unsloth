@@ -114,9 +114,9 @@ export function VideoLoraField({
             data-testid="video-suggested-lora"
           >
             <span>
-              With Lightricks' distilled LoRA, this full model draws a clip about 4 times as fast (16
-              instead of 65 minutes at 1280x704 on a Ryzen AI Max). It is an 8.9 GB download, and you
-              accept its terms on Hugging Face first.
+              With Lightricks' distilled LoRA, this full model draws a clip 2 to 4 times as fast (16
+              instead of 65 minutes at 1280x704 on a Ryzen AI Max). It is an 8.9 GB download, takes up
+              to as much memory, and you accept its terms on Hugging Face first.
             </span>
             <Button
               type="button"
