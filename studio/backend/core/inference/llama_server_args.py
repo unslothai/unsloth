@@ -408,7 +408,6 @@ _FREE_SWITCHES: frozenset[str] = frozenset({"--offline", "--warmup", "--no-warmu
 
 
 def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
-    """``args`` without the neutral ones. Where nothing is left, Auto plans as if no argument was given."""
     return split_neutral_args(args)[0]
 
 
@@ -417,7 +416,6 @@ def split_neutral_args(
     switches: frozenset[str] = _NEUTRAL_SWITCHES,
     value_flags: frozenset[str] = _NEUTRAL_VALUE_FLAGS,
 ) -> tuple[list[str], list[str]]:
-    """The arguments that may change a plan, and the neutral ones."""
     tokens = [str(a) for a in args or ()]
     left: list[str] = []
     neutral: list[str] = []
@@ -443,7 +441,6 @@ def split_neutral_args(
     return left, neutral
 
 
-# Spellings that llama-server reads as one argument: value flags, and switches as (on, off).
 _SAME_VALUE_FLAGS: tuple[frozenset[str], ...] = tuple(
     frozenset(group)
     for group in (
@@ -488,12 +485,10 @@ _SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
         ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
     )
 )
-# Each one adds to the ones before it.
 _ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
 
 
 def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
-    """Every value each argument gets, under one key for all its spellings."""
     values: dict[Any, list[str]] = {}
     tokens = [str(a) for a in args]
     for i, token in enumerate(tokens):
@@ -518,7 +513,6 @@ def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
 
 
 def last_arguments(command: Iterable[str]) -> dict[Any, str]:
-    """What each argument ends up with; two commands with the same answer start the same server."""
     return {
         key: "\n".join(sorted(set(values))) if key in _ADDING_FLAGS else values[-1]
         for key, values in _argument_values(command).items()
@@ -533,7 +527,6 @@ def _same_value(a: str, b: str) -> bool:
 
 
 def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
-    """Whether every argument set by hand has the value that ``command`` ends up with."""
     has = _argument_values(command)
     by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
     for key, typed in _argument_values(by_hand).items():
@@ -554,7 +547,6 @@ def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:
 
 
 def args_beside_auto(args: Optional[Iterable[str]]) -> tuple[list[str], list[str]]:
-    """What Auto's own command does not have already: the neutral arguments, and the free switches."""
     neutral = split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[1]
     return neutral, split_neutral_args(args_that_plan(args), _FREE_SWITCHES)[1]
 

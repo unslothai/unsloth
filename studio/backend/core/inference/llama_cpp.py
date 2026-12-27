@@ -6470,7 +6470,6 @@ class _LaunchFacts(NamedTuple):
         )
 
     def same_server(self, own: "_LaunchFacts") -> bool:
-        """An argument given twice changes nothing."""
         ours, theirs = (
             (last_arguments(f.launch[0]), f.launch[1:], f.kv_types, f.prompt_cache_mib)
             for f in (self, own)
@@ -6505,9 +6504,7 @@ class _LaunchFacts(NamedTuple):
         own: "_LaunchFacts",
         any_slots: bool = False,
     ) -> bool:
-        """Whether this launch is worth a less exact K/V type, a shorter draft or a smaller micro-batch than ``own`` has.
-        Context, slots, a drafter and the expert cache are never the price. ``any_slots``: only extra arguments were set,
-        and a larger prompt cache than Auto's is then no gain: Auto gives it the memory that is left."""
+        """``any_slots``: only extra arguments were set, and a larger prompt cache than Auto's is then no gain: Auto gives it the memory that is left."""
         return self.costs_nothing(own, any_slots) and (
             self.drafter > own.drafter
             or self.resident > own.resident
@@ -6658,7 +6655,6 @@ def _drafter_set_by_user(intent: GgufLoadIntent) -> bool:
 
 
 def _settings_as_auto(intent: GgufLoadIntent) -> bool:
-    """Whether the model settings hold a value that can be Auto's own."""
     return bool(
         (
             int(intent.n_ctx or 0) > 0
@@ -6681,15 +6677,12 @@ def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]]
         intent.gpu_memory_mode == "auto"
         and not intent.cpu_fallback
         and not getattr(_AUTO_RECOVERY_LOAD, "active", False)
-        # A device set by hand also keeps the trial from asking the others.
         and _explicit_device_ordinals_needed(intent.extra_args or ()) == 0
         and (_settings_as_auto(intent) or args_set_by_hand(intent.extra_args))
     )
 
 
 def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
-    """What to leave open, everything that was set first."""
-
     def _tries(asked: GgufLoadIntent, **both) -> tuple[_AsAutoTry, ...]:
         by_hand = tuple(
             _AsAutoTry(
@@ -6725,7 +6718,6 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
 def _drafters_named_in(
     args: Iterable[str], found: tuple[Optional[str], Optional[str], Optional[str]]
 ) -> tuple[Optional[str], ...]:
-    """``found`` (MTP, DSpark, DFlash) with the file that ``args`` name: beside an own --spec-type none was looked for."""
     kind = _last_flag_value(args, frozenset({"--spec-type"}))
     path = _last_flag_value(args, frozenset({"-md", "--model-draft", "--spec-draft-model"}))
     kinds = ("draft-mtp", "draft-dspark", "draft-dflash")
@@ -43920,7 +43912,6 @@ class LlamaCppBackend:
             # Auto without a projector is Vision off, which alone would keep one that only hears.
             _as_auto_no_projector = extra_args_disable_mmproj(extra_args)
             disable_vision = disable_vision or _as_auto_no_projector
-            # The others are in Auto's command already, or it is not started.
             extra_args, _as_auto_switches = args_beside_auto(extra_args)
         if n_threads is None:
             n_threads = _restricted_cpu_default_threads(extra_args)
@@ -63713,7 +63704,6 @@ class LlamaCppBackend:
                         and self._effective_cache_type_kv is not None
                     )
                 if _as_auto_trial and _as_auto_try.extra_args:
-                    # What the user asked for, not what this plan left out.
                     extra_args = _extra_args_as_requested = list(intent.extra_args)
                 # Launch rewrites can reset quantized V to f16; the matcher needs the requested pair or rejects repeat loads.
                 self._requested_cache_types = (

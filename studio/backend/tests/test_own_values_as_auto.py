@@ -540,7 +540,6 @@ def test_when_it_does_not_apply(monkeypatch):
     assert not applies(n_ctx = 0)
     assert applies(n_ctx = 0, n_parallel = 2, n_parallel_from_default = False)
     assert applies(n_ctx = 0, n_ubatch = 1024)
-    # An argument that plans something is compared with Auto's own, a neutral one leaves Auto alone.
     assert applies(n_ctx = 0, n_ubatch = 1024, extra_args = ("-ub", "512"))
     assert applies(n_ctx = 0, extra_args = ("--video-fps", "1"))
     assert not applies(n_ctx = 0, extra_args = ("--top-k", "20"))
@@ -608,7 +607,6 @@ NO_PROJECTOR = ("--no-mmproj", "--no-mmproj-auto")
 OTHERS = {
     "half": ("-c", "16384"),
     "one_other": ("--video-fps", "1", "--threads", "3"),
-    # Today's launch with it has the longer context.
     "cache": ("--moe-cache-mib", "auto"),
 }
 
@@ -704,7 +702,6 @@ def test_what_is_left_open_beside_extra_arguments():
         L._AsAutoTry(extra_args = fps),
         L._AsAutoTry(),
     )
-    # Its own context, K/V type or device in the arguments: the settings alone are not compared.
     for own in (("-c", "8192"), ("--cache-type-k", "f16")):
         assert _tries(n_ctx = 4096, extra_args = own) == (L._AsAutoTry(extra_args = own),)
     named = ("--spec-type", "draft-mtp")
@@ -757,7 +754,6 @@ COMMAND = (
         ("--no-mmproj --mmproj-auto", False),
         ("--no-mmproj --mmproj p.gguf", False),
         ("-otd b=CPU", False),
-        # The last one counts.
         ("--load-mode none", False),
     ],
 )
@@ -770,7 +766,6 @@ def test_the_arguments_that_stay_beside_autos_plan():
     assert args_that_plan(args) == ["-c", "8192", "-fa", "auto", "--offline"]
     assert args_beside_auto(args) == (["-fa", "on", "--top-k", "20"], ["--offline"])
     assert args_beside_auto(None) == ([], [])
-    # Neutral for the plan, yet Auto leaves a prompt cache size that was set as it is.
     ram = ["--cache-ram", "900", "--metrics"]
     assert (args_that_plan(ram), args_set_by_hand(ram)) == ([], ram[:2])
     assert args_beside_auto(ram) == (["--metrics"], [])
@@ -798,7 +793,6 @@ def test_arguments_that_repeat_auto_give_autos_launch_or_todays():
         less, more = own._replace(slots = slots), auto._replace(slots = slots)
         assert _verdict(L._AsAutoPlan(less, only), more, 0) == "auto"
         assert L._AsAutoPlan(less, only).starts(more, 0, None)
-    # Never less context, slots, drafter or expert cache than today, whatever else Auto gives.
     for today in (
         {"ctx": 65536},
         {"slots": 2},
@@ -806,24 +800,19 @@ def test_arguments_that_repeat_auto_give_autos_launch_or_todays():
         {"drafter_declined": True},
     ):
         assert _verdict(L._AsAutoPlan(own._replace(**today), only), auto, 0) == "own", today
-    # Auto leaves the drafter out for experts in RAM, by a measured choice: only then, and with the same slots.
     drafts = own._replace(drafter = True)
     left_out = auto._replace(drafter = False, drafter_declined = True)
     assert _verdict(L._AsAutoPlan(drafts, only), left_out, 0) == "auto"
     for no in ({"ctx": 16384}, {"slots": 2}, {"drafter_declined": False}):
         assert _verdict(L._AsAutoPlan(drafts, only), left_out._replace(**no), 0) == "own", no
-    # Auto's smaller prompt cache leaves memory for the rest: here it is taken, beside own settings it is not.
     same = auto._replace(launch = (("own",),), prompt_cache_mib = 8192)
     assert _verdict(L._AsAutoPlan(same, only), auto, 0) == "auto"
     assert not auto.gives_back(same)
-    # A smaller micro-batch or a less exact K/V type is no price for nothing.
     wider = auto._replace(ubatch = 2048, launch = (("own",),))
     assert _verdict(L._AsAutoPlan(wider, only), auto, 0) == "own"
-    # Another value than Auto's, also when the plan is made again for its start.
     other = auto._replace(argv = ("llama-server", "--video-fps", "2"))
     assert _verdict(L._AsAutoPlan(own, only), other, 0) == "own"
     assert not L._AsAutoPlan(own, only).starts(other, 0, None)
-    # With settings beside it: a shorter context keeps the arguments, other values leave only the settings.
     tries = (L._AsAutoTry(extra_args = fps), L._AsAutoTry())
     with pytest.raises(L._AsAutoPlan) as again:
         L._AsAutoPlan(own, tries).settle(auto, 16384, None)
