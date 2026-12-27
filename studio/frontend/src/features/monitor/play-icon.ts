@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// 480 Design, CC BY 4.0
+// 480Design CC BY4
 export const PlayIcon: IconSvgElement = [
   [
     "path",

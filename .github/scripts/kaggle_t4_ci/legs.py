@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The payloads this CI can run, and what each one is FOR.
-
-A Kaggle session is 2xT4 and the account allows 2 concurrent batch kernels, so four payloads at once is the ceiling. Each entry is a *leg*: an install recipe, a script and its arguments; `build_kernel.py` turns a list of legs into kernel notebooks.
-
-**control** and **canary** are a matched pair: the SAME payload, seed, dataset and step count on the same card, differing only in the transformers/trl/peft/accelerate/bitsandbytes versions. Control pins them (tests/kaggle/t4_smoke/pins/control.txt); canary takes the newest release Unsloth's declared constraints allow. Canary red with control green means a library RELEASE broke Unsloth, and the canary's report names every resolved version; both red means the base image, the model download, Kaggle or Unsloth's own code; control red with canary green means the pins no longer resolve. All three readings break at once if the legs differ in anything but versions, which is why `--smoke-args` and the reference are shared rather than per leg.
-
-**gptoss** covers `torch.compile` and the forced-float32 path (gpt-oss is in FORCE_FLOAT32 precisely because this card has no bf16). **grpo** covers vLLM, which `fast_inference=True` puts on the same 16GB card as the training loop.
-
-To add a leg, append an entry and name it in a `KERNELS` kernel. tests/kaggle/test_t4_smoke_harness.py builds every leg and parses every generated cell, so a leg that cannot produce valid Python never reaches Kaggle.
+"""The payloads (legs) this CI can run. Kaggle allows 2 concurrent batch kernels of 2xT4. control
+and canary differ only in library versions: canary red with control green means a library
+release broke Unsloth. To add a leg, append an entry and name it in a `KERNELS` kernel.
 """
 
 from __future__ import annotations
@@ -430,7 +424,7 @@ PREFETCH_REPOS: tuple[str, ...] = (
 
 LOAD_REDIRECTS: dict[str, str] = {
     "unsloth/gpt-oss-20b": "unsloth/gpt-oss-20b-unsloth-bnb-4bit",
-    # Case matters: the HF cache keys on the literal string (measured: unsloth/Qwen3-0.6B-unsloth-bnb-4bit).
+    # Case matters to the HF cache (measured: unsloth/Qwen3-0.6B-unsloth-bnb-4bit).
     "unsloth/Qwen3-0.6B": "unsloth/Qwen3-0.6B-unsloth-bnb-4bit",
 }
 

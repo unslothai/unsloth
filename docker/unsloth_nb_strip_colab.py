@@ -38,7 +38,7 @@ def _is_intro_line(line):
 
 
 def _stage_metadata(staged, dest):
-    """Without dest's mode and owner, os.replace can leave it root-owned."""
+    """Else os.replace can leave dest root-owned."""
     try:
         st = os.stat(dest)
     except OSError:
@@ -218,7 +218,7 @@ def _sha256(path):
 
 
 def _clean_marker(state_path):
-    """Key covers state and these rules: changing either rechecks."""
+    """Changing state or these rules rechecks."""
     key = hashlib.sha256(_read(state_path) + b"\0" + _read(__file__)).hexdigest()
     return os.path.join(os.path.dirname(state_path), ".unsloth_sync_clean"), key.encode()
 
@@ -287,7 +287,7 @@ def populate(
     dest,
     keep_intro = False,
 ):
-    """A stop midway leaves no state; the next start adopts files by bytes."""
+    """A stop midway leaves no state; next start adopts files by bytes."""
     try:
         _unlink(state_path + ".tmp")
         open(state_path + ".tmp", "w").close()
@@ -394,7 +394,7 @@ def migrate(state_path, dest):
     out = list(lines)
     changed = 0
     stopped = False
-    settled = True  # False on I/O failure: retry next start
+    settled = True  # False: retry at next start
     for i, line in enumerate(lines):
         parts = line.split("  ", 1)
         if len(parts) != 2:

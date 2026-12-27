@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Message-aware rolling context helpers for local chat inference."""
-
 from __future__ import annotations
 
 import json
@@ -585,7 +583,7 @@ _REFUSED_PHRASE = (
 )
 # Must not read as tool OUTPUT: the model concluded its file was mangled.
 _COMPLETED_PHRASE = "of arguments you sent, already written{where}; elided to save room. Not tool output; the file on disk holds it."
-# Neutral receipt for python, terminal, search, MCP; file wording said code arg was on disk.
+# Neutral, for non-file tools: file wording said code arg was on disk.
 _COMPLETED_NEUTRAL_PHRASE = (
     "of arguments you sent, elided to save room; the call already ran. Not tool output"
 )
@@ -682,7 +680,7 @@ def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[d
 
 
 def _last_index_with_call(messages: list[dict], call_id: str) -> int:
-    """Call ids repeat across turns, so take only the last match."""
+    """Call ids repeat across turns."""
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.get("role") != "assistant":
@@ -742,7 +740,7 @@ def _compact_one_call(
     return out
 
 
-# A `role=tool` reply proves an ANSWER, not an execution: the approval gate answers a declined call with one.
+# A `role=tool` reply proves an ANSWER, not an execution: the approval gate answers declined calls too.
 _DECLINED_MARKERS = (
     "the user declined to run this tool call",
     "this tool call was not run",
@@ -1311,7 +1309,7 @@ _MAX_CHARS_PER_TOKEN = 16
 
 
 def _sandbox_attachment_notes(text: str):
-    """Linear, unlike ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer``, which retries from every ``[``."""
+    """Linear, unlike the regex's ``finditer``, which retries from every ``[``."""
     found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY)
     while found >= 0:
         end = text.find("\n", found)

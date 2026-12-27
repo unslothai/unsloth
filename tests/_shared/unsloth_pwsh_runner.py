@@ -10,7 +10,7 @@ import signal
 import subprocess
 import tempfile
 
-# pwsh may crash yet exit normally, stdout empty.
+# pwsh may crash yet exit normally.
 PWSH_CRASH_BANNER = "The PowerShell process will exit"
 
 PWSH = shutil.which("pwsh") or shutil.which("powershell")
@@ -37,7 +37,7 @@ def pwsh_env(env: dict | None = None) -> dict:
 
 
 class PwshInterpreterCrash(AssertionError):
-    """The interpreter died before producing a verdict. Says nothing about the script."""
+    """Says nothing about the script."""
 
 
 def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:
@@ -60,7 +60,7 @@ def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:
     return None
 
 
-# [Text.Encoding]::UTF8 would add a BOM.
+# [Text.Encoding]::UTF8 adds a BOM.
 _UTF8_PROLOGUE = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
 
 
@@ -74,7 +74,7 @@ def _agree_on_utf8(argv: list[str], kwargs: dict) -> list[str]:
     if named is not None and named.lower().replace("_", "-") not in _UTF8_ALIASES:
         return argv
     kwargs["encoding"] = "utf-8"
-    # Only -Command's script takes the prologue.
+    # Only -Command takes the prologue.
     try:
         script = argv.index("-Command") + 1
     except ValueError:

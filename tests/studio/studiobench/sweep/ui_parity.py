@@ -128,15 +128,7 @@ def _keys(results: list[tuple]) -> frozenset[tuple[str, str, str]]:
 
 
 def coverage_shortfall(scored: int, of_pairs: int, min_compared: int) -> str:
-    """The TOO LITTLE COMPARED message, or `""`. One rule, one wording, three call sites.
-
-    NOT a detection threshold. This is the "did the film actually run" floor, and it is the
-    thing that replaces a slot-budget liveness gate for a job that reads no timings: a
-    missed slot costs COVERAGE, and coverage is what has to be defended, not punctuality.
-    Healthy runs measured here compared 22, 25 and 26 of 32 scheduled pairs; a payload
-    mutated until 24 slots were missed compared 9 and still produced a correct verdict, so
-    the floor sits between "lost some to a slow machine" and "did not run the film".
-    """
+    """Coverage floor, not a detection threshold."""
     if not min_compared or scored >= min_compared:
         return ""
     return (
@@ -1689,7 +1681,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{len(select) + len(entry['windowed'])})"
             )
         scored_structural += len(select) if select is not None else 0
-        # No `min_compared`: per-report floors would split the coverage count.
+        # No `min_compared`: per-report floors split coverage.
         struct = report(
             paths,
             label,

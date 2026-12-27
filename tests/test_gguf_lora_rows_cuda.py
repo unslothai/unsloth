@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed GGUF weight (+ LoRA) in one launch on NVIDIA (unsloth/kernels/gguf_lora_rows_cuda.py): which calls it takes
-(anywhere), its products against the reference decoder in float64, and PEFT's layers, plain and compiled (on a card)."""
+"""A packed GGUF weight (+ LoRA) in one launch on NVIDIA (unsloth/kernels/gguf_lora_rows_cuda.py)."""
 
 import contextlib
 import gc
@@ -361,7 +360,6 @@ def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
 
 
 def _python_calls(run):
-    """Every Python function `run` calls, in order, and its result."""
     import sys
 
     calls = []

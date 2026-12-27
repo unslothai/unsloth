@@ -24,7 +24,7 @@ export const SEARCH_ENGINES: Record<SearchEngineId, { label: string; searchUrl: 
 
 const SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 const HOST_LIKE = /^(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|xn--[a-z\d-]+)(?::\d+)?(?:[/?#]\S*)?$/iu;
-// These extensions mean search, not host; omits real TLDs .py, .md, .rs.
+// Search, not host; omits real TLDs .py, .md, .rs.
 const FILE_NAME = /^[^/?#:]+\.(?:cpp|jsx?|tsx?|jsonl?|html?|css|txt|csv|ya?ml|toml|ipynb|gguf|safetensors|bin|pdf|png|jpe?g)$/i;
 const IPV4_LIKE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?$/;
 const IPV6_LIKE = /^\[[\da-f:.]+\](?::\d+)?(?:[/?#]\S*)?$/i;
@@ -42,7 +42,7 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
 
 export function unwrapRedirect(url: string): string {
   const target = redirectTarget(url);
-  // Page-supplied target: web URLs only.
+  // Page-supplied: web URLs only.
   return target && isWebUrl(target) ? target : url;
 }
 
@@ -53,7 +53,7 @@ function redirectTarget(url: string): string | null {
     if ((host === "duckduckgo.com" || host.endsWith(".duckduckgo.com")) && parsed.pathname === "/l/") {
       return parsed.searchParams.get("uddg");
     }
-    // Google host check must match core/inference/browser_agent.py.
+    // Must match core/inference/browser_agent.py.
     if (/^google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host) && parsed.pathname === "/url") {
       return parsed.searchParams.get("q") ?? parsed.searchParams.get("url");
     }
