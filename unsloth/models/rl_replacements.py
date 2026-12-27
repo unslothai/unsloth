@@ -11361,20 +11361,16 @@ def _unsloth_gkd_jsd_counts(self, device):
 
 
 def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
-    """Factor for a GKD loss when tokens are counted: TRL skips Trainer.compute_loss, which would apply it."""
     labels = inputs["labels"] if "labels" in inputs else None
     if labels is None or num_items_in_batch is None or getattr(self.args, "n_gpu", 1) > 1:
         return inputs, None
     processes = 1
     if getattr(self.args, "average_tokens_across_devices", False):
-        # The count spans all processes; DDP averages their gradients.
         processes = getattr(self.accelerator, "num_processes", 1)
-        # TP ranks share a batch; only newer Trainers count it once.
         counter = getattr(getattr(self, "_get_num_items_in_batch", None), "__code__", None)
         if "get_tp_size" in getattr(counter, "co_names", ()):
             processes = processes // max(int(self.get_tp_size() or 1), 1)
     if layout["num_items_in_batch"]:
-        # TRL >= 1.7 already divides by the count.
         if processes == 1 or not (
             getattr(self, "use_liger_gkd_loss", False)
             or _unsloth_gkd_jsd_supported(type(self))
@@ -11388,7 +11384,6 @@ def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
         or bool((labels[:, 0] != -100).any())  # a collator that leaves the prompts in the labels
     ):
         return inputs, None
-    # TRL < 1.7 returns per-batch means, which the Trainer sums undivided.
     if layout["shift"] == "prompt" and labels.shape[0] > 1:
         # TRL cuts every row at the longest prompt and loses the first answer tokens of the others.
         inputs = dict(inputs, prompts = inputs["input_ids"][:, :1])
