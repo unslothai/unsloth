@@ -36,7 +36,7 @@ def test_full_shard_is_written_before_the_next_weight_reaches_the_host(monkeypat
     _Decoded.log = log
     weights = {f"w{i}": torch.full((4, 64), float(i), dtype = torch.bfloat16) for i in range(3)}
 
-    def items(model, dtype):
+    def items(model, dtype, *_):
         for name, value in weights.items():
             value = value.as_subclass(_Decoded)
             value._name = name

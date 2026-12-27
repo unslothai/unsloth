@@ -71,6 +71,7 @@ TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 ALLOC_PLANS = "GGML_ALLOC_PLANS"
 CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
 EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+CHAIN_LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"
 GRAPH_RESERVE = "GGML_CUDA_GRAPH_RESERVE_MIB"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
@@ -260,6 +261,8 @@ def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
         measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
         want = "1" if measured else None
         assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
+        if key == "q4" or not measured:
+            assert _env(plans[key], CHAIN_LAYER) is _env(plans[key], UPMIX) is None, key
 
 
 def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):

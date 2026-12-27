@@ -352,6 +352,35 @@ def test_32gb_pcs_plan_64k_and_go_back_when_it_does_not_start(tmp_path, profile)
         assert retry[retry.index("-c") + 1] == "32768"
 
 
+def _flag(argv, name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+def test_a_32gb_pc_keeps_64k_when_nothing_else_is_on_the_card(tmp_path):
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "total_mib": 12282}
+    profiles = {
+        "desktop": {**card, "free_mib": 11916},
+        "empty": {**card, "free_mib": 12050},
+        "picked": {**card, "free_mib": 12050, "ctx": 32768, "kv": "q8_0"},
+        "named": {**card, "free_mib": 12050, "extra_args": ("--ubatch-size", "2048")},
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [([cell + p for p in profiles], {}, release), ([cell + "empty"], {ENV: "0"}, release)],
+        profiles,
+    )
+    desktop, empty = (on[cell + p] for p in ("desktop", "empty"))
+    assert _flag(empty[2], "-c") == "65536" and _flag(empty[2], "--ubatch-size") == "1536"
+    assert empty[2] == desktop[2]
+    assert empty[0]["env_added"] == desktop[0]["env_added"]
+    # Without the longer context the larger micro-batch stays.
+    for argv in (off[cell + "empty"][2], on[cell + "picked"][2]):
+        assert _flag(argv, "-c") == "32768" and _flag(argv, "--ubatch-size") == "2048"
+    assert _flag(on[cell + "named"][2], "--ubatch-size") == "2048"
+
+
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
     release = {"LAUNCH_PLAN_RELEASE": "1"}

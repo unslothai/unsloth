@@ -26,7 +26,7 @@ def shared_mapping_wanted(torch: Any = None) -> bool:
     if torch is None:
         try:
             import torch  # noqa: F811
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
     from .rocm_bf16 import is_rocm_torch
 
@@ -218,7 +218,7 @@ def share_mapped_weights(
             dirty = _dirty_ranges()
             if dirty is None:
                 return 0, 0
-    except Exception:  # noqa: BLE001
+    except Exception:
         return 0, 0
     try:
         seen: set = set()
@@ -249,7 +249,7 @@ def share_mapped_weights(
                                 seen.add(id(view))
                             moved += 1
                             moved_bytes += view.numel() * view.element_size()
-                        except Exception:  # noqa: BLE001 - that tensor keeps its private view
+                        except Exception:  # that tensor keeps its private view
                             continue
     finally:
         if fd is not None:
@@ -263,7 +263,7 @@ def share_mapped_weights(
                 moved,
                 moved_bytes >> 20,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return moved, moved_bytes
 
@@ -290,7 +290,7 @@ class SharedCopySources:
                     except OSError:
                         self._dirty = _dirty_ranges()
                     self._ready = self._pagemap or self._dirty is not None
-            except Exception:  # noqa: BLE001
+            except Exception:
                 self._ready = False
         return bool(self._ready)
 
@@ -305,7 +305,7 @@ class SharedCopySources:
             if self._pagemap:
                 fd = os.open("/proc/self/pagemap", os.O_RDONLY)
             got = _shared_view(_plain(tensor), maps, fd, self._cache, self._dirty)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         finally:
             if fd is not None:

@@ -4595,7 +4595,8 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
         if weight.dtype == torch.float32 != dtype:
             exact[name] = weight.data
             modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
-    block.to(device)
+    with mapped_upload([block], device):
+        block.to(device)
     rotatable = []
     if scheme == "int8":
         from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
@@ -6251,14 +6252,16 @@ def load_h3_image_transformer(
             del state, local
             if scheme in QUANT_SCHEMES:
                 stats["quantized_linears"] += quantize_block_(block, scheme, device = target)
-            block.to(park)
+            with mapped_upload([block], park):
+                block.to(park)
             check()
         if grid is not None:
             install_grid_time_embedding(model, grid)
         model.eval()
         model.requires_grad_(False)
         if keep_on_device:
-            model.to(target)
+            with mapped_upload([model], target):
+                model.to(target)
         else:
             for name, child in model.named_children():
                 if name != "transformer_blocks":
