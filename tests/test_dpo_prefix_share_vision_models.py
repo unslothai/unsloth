@@ -3,6 +3,7 @@
 
 """DPO on text rows reads a shared prompt once on vision models too."""
 
+import inspect
 import random
 import sys
 from pathlib import Path
@@ -36,7 +37,7 @@ def _small_batches_share(monkeypatch):
         yield
 
 
-def _logits(model, ids, mask, shared):
+def _logits(model, ids, mask, shared, **pictures):
     backbone = dps._rows_backbone_of(model)
     setattr(backbone, dps._STATE, dps._HookState(model) if shared else None)
     hooks = [
@@ -44,7 +45,8 @@ def _logits(model, ids, mask, shared):
         backbone.register_forward_hook(dps._post_hook, with_kwargs = True),
     ]
     try:
-        return model(input_ids = ids, attention_mask = mask, use_cache = False).logits[mask.bool()]
+        out = model(input_ids = ids, attention_mask = mask, use_cache = False, **pictures)
+        return out.logits[mask.bool()]
     finally:
         setattr(backbone, dps._STATE, None)
         for hook in hooks:
@@ -89,6 +91,30 @@ def test_a_qwen4_pair_past_its_attention_budget_is_read_alone():
     assert dps._shared_segment_cap(pairs.types.SimpleNamespace(config = config)) == 2051
     config.sliding_window = 512
     assert dps._shared_segment_cap(pairs.types.SimpleNamespace(config = config)) == 512
+
+
+def test_a_batch_with_a_picture_is_read_alone_and_the_next_text_batch_is_shared():
+    model = vision._model("qwen3_vl")
+    image = 120
+    model.config.image_token_id = image
+    ids, mask = _pairs()
+    seen = ids.clone()
+    seen[[0, 3], 3:7] = image  # rows 0 and 3 are one pair, the other two pairs are text
+    pictures = dict(
+        pixel_values = torch.randn(16, 3 * 2 * 16 * 16).repeat(2, 1).to(ids.device),
+        image_grid_thw = torch.tensor([[1, 4, 4]] * 2, device = ids.device),
+    )
+    if "mm_token_type_ids" in inspect.signature(type(model.model).forward).parameters:
+        pictures["mm_token_type_ids"] = (seen == image).long()
+    with torch.no_grad():
+        text = _logits(model, ids, mask, False)
+        alone = _logits(model, seen, mask, False, **pictures)
+        assert not torch.equal(alone, _logits(model, seen, mask, False))
+        engaged = dps.ENGAGED_COUNT
+        assert torch.equal(_logits(model, seen, mask, True, **pictures), alone)
+        assert dps.ENGAGED_COUNT == engaged
+        assert (_logits(model, ids, mask, True) - text).abs().max() < 1e-3
+        assert dps.ENGAGED_COUNT == engaged + 1
 
 
 def test_pictures_are_not_shared():
