@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA trained on a GGUF resumes: its repo has no safetensors, the GGUF pins it (#27113)."""
-
 import importlib.util
 import os
 import shutil
@@ -50,7 +48,6 @@ def _gguf_snapshot(
 
 
 def _symlink_to_blobs(snapshot: Path) -> None:
-    """The Hub cache's layout on Linux and macOS: each file links to an extensionless blob."""
     blobs = snapshot.parent.parent / "blobs"
     blobs.mkdir()
     for index, path in enumerate(sorted(p for p in snapshot.rglob("*") if p.is_file())):
@@ -84,7 +81,6 @@ def _gguf_run(
         "model_name": REPO,
         "model_format": "gguf",
         "gguf_file": str(model / gguf_name),
-        # A GGUF snapshot has no config.json, so the start leaves the model unpinned.
         "model_snapshot_path": None,
         "actual_model_repo_id": None,
         "hf_dataset": "org/dataset",
@@ -261,7 +257,6 @@ def _legacy_gguf_run(
     reasons = None,
     *names: str,
 ) -> dict:
-    """How a GGUF run was stored before GGUF attestation, as the issue reports it."""
     config, _model = _gguf_run(tmp_path, *names)
     return {
         **config,
@@ -320,7 +315,6 @@ def test_resume_trains_the_stored_gguf_not_the_folder_default(tmp_path, legacy):
         config, _model = _gguf_run(tmp_path)
         stored = _attest(config)
     snapshot = Path(stored["gguf_file"]).parent
-    # A newer quant in the same snapshot must not replace the one the checkpoint trained on.
     (snapshot / "Qwen4-35B-A3B-UD-Q2_K_XL.gguf").write_bytes(b"GGUF")
     request = TrainingStartRequest(
         model_name = REPO,
@@ -339,7 +333,6 @@ def test_resume_trains_the_stored_gguf_not_the_folder_default(tmp_path, legacy):
     assert overrides["gguf_file"] == stored["gguf_file"]
     assert request.model_snapshot_path == str(snapshot.resolve())
     assert request.model_format == "gguf"
-    # The start's GGUF checks must run on that file too.
     from utils.models.gguf_training import resolve_training_gguf
 
     picked = resolve_training_gguf(REPO, request.gguf_variant, str(snapshot))
@@ -347,7 +340,6 @@ def test_resume_trains_the_stored_gguf_not_the_folder_default(tmp_path, legacy):
 
 
 def _other_drive(tmp_path_factory, tmp_path: Path) -> Path:
-    """On Windows a folder on a drive other than the temp one, when the machine has it."""
     if os.name == "nt":
         for letter in "DCE":
             if tmp_path.drive.upper() == f"{letter}:":
@@ -376,7 +368,6 @@ def test_a_split_dynamic_quant_in_a_custom_cache_on_another_drive_resumes(
             _symlink_to_blobs(Path(stored["gguf_file"]).parents[1])
         monkeypatch.setattr(hf_cache_state, "hf_cache_roots", _real_cache_roots)
         monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [hub])
-        # An API start may leave the format out, and the resume may be offline.
         stored["model_format"] = None
         monkeypatch.setenv("HF_HUB_OFFLINE", "1")
         if os.name == "nt":
@@ -394,7 +385,6 @@ def test_a_split_dynamic_quant_in_a_custom_cache_on_another_drive_resumes(
             request, {"model_name": REPO, "config_json": stored}
         )
         assert request.gguf_variant == shards[0]
-        # The active cache is another one, so the start's checks must look at the run's own file.
         request.resume_from_checkpoint = "/outputs/run/checkpoint-4"
         monkeypatch.setattr(route, "cached_read_refused", lambda *a, **kw: False)
         monkeypatch.setattr(

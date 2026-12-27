@@ -1855,7 +1855,6 @@ def _restore_multi_process_layout(request: TrainingStartRequest, stored: dict) -
 
 
 def _stored_local_gguf_variant(model_name: str, gguf_file: Any) -> Optional[str]:
-    """The run's GGUF as a path inside its picked folder, or None when it is no longer there."""
     if not isinstance(gguf_file, str) or not is_local_path(model_name):
         return None
     try:
@@ -1992,7 +1991,6 @@ def _prepare_resume_resource_provenance(
         else None
     )
     if model_load_mode == "gguf_packed":
-        # The GGUF the checkpoint trained on, not whichever quant the folder now defaults to.
         from utils.models.gguf_training import hf_cache_origin
 
         overrides["gguf_file"] = stored["gguf_file"]

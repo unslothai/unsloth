@@ -23,7 +23,6 @@ _MODEL_LOAD_UNQUANTIZED = "unquantized"
 # `prequantized_{sorted unique widths joined by _}bit`; the {4} case keeps v1 markers valid.
 _MODEL_LOAD_PREQUANTIZED_4BIT = "prequantized_4bit"
 _MODEL_LOAD_RUNTIME_4BIT = "runtime_4bit"
-# A LoRA on a GGUF's packed blocks: its repo has no safetensors to attest, the GGUF file pins it.
 _MODEL_LOAD_GGUF_PACKED = "gguf_packed"
 _PREQUANTIZED_MODE_RE = re.compile(r"prequantized_(?:1[0-6]|[1-9])(?:_(?:1[0-6]|[1-9])){0,7}bit")
 _REASON_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -89,7 +88,7 @@ _DATASET_METADATA_FILENAMES = frozenset(
 def initialize_resource_provenance(config: dict[str, Any]) -> None:
     marker = {"version": RESOURCE_PROVENANCE_VERSION, "status": "pending"}
     if config.get("resume_from_checkpoint"):
-        # These pins were just checked, so a resume that dies while loading can be resumed again.
+        # Pins were just checked, so a resume that dies while loading can be resumed again.
         exact = config.get("require_exact_resume_resources")
         if exact or config.get("require_exact_model_resource"):
             marker["model_status"] = _ATTESTED
@@ -329,7 +328,6 @@ def exact_model_snapshot_path(path_value: Any, repo_id: Any) -> Optional[str]:
 
 
 def exact_gguf_snapshot_path(gguf_file: Any, repo_id: Any) -> Optional[str]:
-    """The cached snapshot of repo_id holding this GGUF and every shard of its split, else None."""
     repo_id = _normalized_repo_id(repo_id)
     if repo_id is None or not isinstance(gguf_file, str) or not gguf_file.strip():
         return None
@@ -667,7 +665,6 @@ def attest_loaded_model(
         from utils.utils import canonical_model_repo_id
         selected_repo = canonical_model_repo_id(str(config.get("model_name") or ""))
     if config.get("gguf_file"):
-        # The trainer loads exactly this file (trainer.gguf_file), so it is what gets attested.
         snapshot = exact_gguf_snapshot_path(config["gguf_file"], selected_repo)
         if snapshot is None:
             return None, None, None, "model_gguf_unattested"
@@ -1002,12 +999,10 @@ def _provenance_awaiting_attestation(marker: dict[str, Any], config: dict[str, A
     return True
 
 
-# What a GGUF run recorded before GGUF attestation reports for its model (#27113).
 _LEGACY_GGUF_MODEL_REASONS = frozenset({"model_snapshot_unattested", "model_event_invalid"})
 
 
 def with_gguf_run_attestation(config: dict[str, Any]) -> dict[str, Any]:
-    """A GGUF run recorded before GGUF attestation, attested by the GGUF it stored and loaded."""
     marker = config.get(RESOURCE_PROVENANCE_KEY)
     gguf_file = config.get("gguf_file")
     if (
