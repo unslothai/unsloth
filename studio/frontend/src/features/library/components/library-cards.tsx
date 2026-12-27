@@ -123,6 +123,9 @@ function ImageThumb({
   );
 }
 
+/** The three dots on a card without a picture. */
+const PLAIN_MENU = "size-7 [&_svg]:size-4";
+
 function CardFrame({
   selectKey,
   onOpen,
@@ -156,7 +159,8 @@ function CardFrame({
         }
         className={cn(
           "block w-full overflow-hidden rounded-2xl text-left outline-none transition focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-          selected && "ring-2 ring-foreground",
+          // A plain card shows it by its tint and tick alone.
+          selected && glass && "ring-2 ring-foreground",
           className,
           selected && SELECTED_TINT,
         )}
@@ -186,7 +190,7 @@ function CardFrame({
         />
       )}
       {control}
-      <div className="absolute right-2 top-2">{menu}</div>
+      <div className={cn("absolute", glass ? "right-2 top-2" : "right-2.5 top-2.5")}>{menu}</div>
     </div>
   );
 }
@@ -258,7 +262,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
           <LibraryActionsMenu
             target={target}
             variant="overlay"
-            className={thumb ? GLASS_CONTROL : undefined}
+            className={thumb ? GLASS_CONTROL : PLAIN_MENU}
           />
         ) : null
       }
@@ -335,7 +339,7 @@ const FolderCard = memo(function FolderCard({
         selectKey={selectKey}
         label={folder.name}
         onOpen={() => actions.openFolder(folder.id)}
-        menu={<LibraryActionsMenu target={{ kind: "folder", folder }} variant="overlay" />}
+        menu={<LibraryActionsMenu target={{ kind: "folder", folder }} variant="overlay" className={PLAIN_MENU} />}
         className={CARD_SURFACE}
       >
         <div
