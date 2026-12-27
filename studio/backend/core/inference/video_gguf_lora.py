@@ -97,7 +97,7 @@ def attach_(module: Any, deltas: dict) -> None:
     config._register_custom_module({torch.nn.Linear: layer_class()})
     inject_adapter_in_model(config, module, adapter_name = adapter, low_cpu_mem_usage = True)
     layers = dict(module.named_modules())
-    # ROCm turns such pages into read-only views, and a new strength writes the factors.
+    # On ROCm the LoRA file's pages are read-only views, and a new strength writes the factors.
     as_read = not shared_mapping_wanted()
     for name in list(deltas):
         layer, terms = layers[name], deltas.pop(name)
@@ -105,7 +105,6 @@ def attach_(module: Any, deltas: dict) -> None:
         dtype = getattr(base, "compute_dtype", None) or base.weight.dtype
         a, b, scale = terms[0]
         if as_read and len(terms) == 1 and float(scale) == 1.0:
-            # The factors stay pages of the LoRA file, which the system can drop when RAM runs short.
             a, b = a.to(dtype), b.to(dtype)
         else:
             a = torch.cat([t[0].to(dtype) for t in terms], dim = 0)

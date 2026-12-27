@@ -3028,11 +3028,9 @@ def _ltx25_dev_load(
 
 
 def _ltx25_refines(fam: Any, kind: Optional[str], loras: Any) -> bool:
-    """A dev GGUF with only the distilled LoRA draws in two passes, so the load also needs the latent upscaler."""
     if getattr(fam, "name", None) != "ltx-2.5" or kind != "gguf" or not loras:
         return False
     from .video_ltx25 import dev_refine_lora
-
     return dev_refine_lora(loras)
 
 
@@ -8386,8 +8384,6 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
             "" if video_lora.baked_lora_names(pipe) else "|off"
         )
         from .video_ltx25 import dev_two_pass
-
-        # The one pass is guided at full size, so its peak is higher.
         if dev_two_pass(pipe):
             key["passes"] = "2"
     return key
@@ -13045,7 +13041,6 @@ class VideoBackend:
             return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
-        # A dev LTX-2.5 load is single stage and never opens the latent upsampler, unless its distilled LoRA refines.
         ltx25_dev = _ltx25_dev_load(
             fam, kind, gguf_filename, repo_id, display_repo_id
         ) and not _ltx25_refines(fam, kind, video_lora.active_specs(loras))

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The full LTX-2.5 model with Lightricks' distilled LoRA: a guided pass at half size, then three unguided steps."""
-
 from __future__ import annotations
 
 import functools
@@ -80,7 +78,6 @@ def _dev(
     files = (),
     calls = None,
 ):
-    """A dev GGUF load as ``load_pipeline`` leaves it, with these LoRA files at strength 1."""
     backend = ltx._backend(monkeypatch, [] if calls is None else calls)
     pipe = backend._state.pipe
     pipe._unsloth_ltx25_dev = True
@@ -121,7 +118,6 @@ def _render(backend, saved, video_id, **changed):
 
 
 def _by_hand(monkeypatch, path):
-    """diffusers' "Stage 2 with the distilled LoRA" for LTX-2.5: one pipeline without the LoRA, one with it."""
     from core.inference.video_ltx2 import ltx23_verbatim_sigmas
 
     first = _dev(monkeypatch)._state.pipe
@@ -181,7 +177,6 @@ def test_a_clip_is_the_makers_two_passes(monkeypatch, saved, tmp_path):  # noqa:
         lambda state, **k: guided.append((k["width"], k["height"])) or decide(state, **k),
     )
     frames, audio = _render(backend, saved, "studio")
-    # A speed verdict for the guided pass belongs to the size it is drawn at.
     assert guided == [(SHAPE["width"] // 2, SHAPE["height"] // 2)]
     half = [(tokens, on) for _rows, tokens, on in seen[:-3]]
     full = [(rows, tokens, on) for rows, tokens, on in seen[-3:]]
@@ -196,7 +191,6 @@ def test_a_clip_is_the_makers_two_passes(monkeypatch, saved, tmp_path):  # noqa:
     )
     assert np.abs(np.asarray(frames).astype(np.int16) - want).max() <= 1
     assert np.allclose(np.asarray(audio).squeeze(), np.asarray(sound).squeeze(), atol = 1e-4)
-    # The LoRA is on again for the next clip's second pass.
     seen.clear()
     _render(backend, saved, "again")
     assert [on for *_x, on in seen] == [False] * (len(seen) - 3) + [True] * 3
@@ -244,7 +238,6 @@ def test_other_dev_loads_keep_one_pass(monkeypatch, saved, tmp_path, case):  # n
     dit = ltx._tiny_ltx25([]).transformer
     distilled = _write(tmp_path / DISTILLED, dit)
     style = _write(tmp_path / "ltx-2.5-paper-cut.safetensors", dit, output_layer = False)
-    # A style LoRA trained on the distilled model leaves the output layer alone.
     named = _write(
         tmp_path / "paper-cut-ltx-2.5-distilled-lora.safetensors", dit, output_layer = False
     )
@@ -289,7 +282,6 @@ def test_the_load_brings_the_upscaler_with_the_distilled_lora(
     path = str(tmp_path / (name or "none.safetensors"))
     Path(path).write_bytes(b"factors")
     layer = "proj_out" if name == DISTILLED else "transformer_blocks.0.attn1.to_q"
-    # The runtime's stand-in torch reads no safetensors header.
     monkeypatch.setattr(
         "core.inference.diffusion_lora.lora_file_keys",
         lambda source, *a: [f"diffusion_model.{layer}.lora_A.weight"],
@@ -363,11 +355,9 @@ def test_the_page_names_the_lora_only_where_it_helps(monkeypatch, tmp_path):
     plain = state(_dev(monkeypatch))
     name = video_ltx25.LTX25_DISTILLED_LORA
     assert video_ltx25.suggested_lora(plain) == name
-    # The LoRA is large: a PC with 48 GB or less, or of unknown size, does not get the offer.
     for ram[0] in (47_000, 31_000, None):
         assert video_ltx25.suggested_lora(plain) is None
     ram[0] = 62_000
-    # What the page adds is what the load refines with.
     assert video_mod._ltx25_refines(plain.family, "gguf", [(name, 1.0)])
     held = _write(tmp_path / "ltx-2.5-paper-cut.safetensors", ltx._tiny_ltx25([]).transformer)
     assert video_ltx25.suggested_lora(state(_dev(monkeypatch, [held]))) is None
@@ -389,7 +379,6 @@ def test_a_peak_of_two_passes_is_not_used_for_one(monkeypatch, tmp_path):
     path = _write(tmp_path / DISTILLED, ltx._tiny_ltx25([]).transformer)
     state = types.SimpleNamespace(kind = "gguf", pipe = _dev(monkeypatch, [path])._state.pipe)
     two = video_mod._memory_levers_key(state)
-    # The next load may not find the upscaler.
     state.pipe._unsloth_ltx25_upsampler = None
     one = video_mod._memory_levers_key(state)
     assert one["loras"] == two["loras"] and one != two

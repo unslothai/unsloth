@@ -211,7 +211,6 @@ def two_stage_enabled() -> bool:
 
 
 def dev_refine_lora(loras: Any) -> bool:
-    """Whether these LoRAs, ``(id, weight)`` or resolved ``(name, path, weight)``, are the distilled one alone."""
     if not two_stage_enabled() or (os.environ.get(DEV_TWO_STAGE_ENV) or "").strip().lower() in _OFF:
         return False
     loras = [tuple(entry) for entry in loras or ()]
@@ -229,7 +228,6 @@ def dev_refine_lora(loras: Any) -> bool:
 
 
 def dev_two_pass(pipe: Any) -> bool:
-    """A dev load whose distilled LoRA is on and can be switched between the passes."""
     from .video_lora import LORAS_ATTR, SIDE_BRANCH_SOURCE_ATTR
     return bool(
         getattr(pipe, "_unsloth_ltx25_dev", False)
@@ -249,7 +247,6 @@ def _ram_for_suggestion() -> bool:
 
 
 def suggested_lora(state: Any) -> Optional[str]:
-    """The LoRA that lets this loaded dev GGUF draw in two passes, None when it holds a LoRA or cannot."""
     from .diffusion_layer_split_plan import is_layer_split
     from .video_lora import held_loras, load_refusal
 
@@ -2525,7 +2522,7 @@ def attach_to_pipeline(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-    except Exception as exc:  # noqa: BLE001 -- a dev load also renders in one pass
+    except Exception as exc:  # noqa: BLE001
         if not dev:
             raise
         logger.warning(
@@ -2703,7 +2700,6 @@ def _lora_off(pipe: Any):
 
 @contextlib.contextmanager
 def _guided_encode(runner: Any, guided: bool):
-    """Serves an unguided pass from the guided pass's encode, so the text encoder does not run again."""
     if not guided:
         yield
         return
