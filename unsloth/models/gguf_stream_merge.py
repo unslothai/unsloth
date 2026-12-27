@@ -4,6 +4,7 @@
 import contextlib
 import math
 import os
+import shutil
 import struct
 
 import torch
@@ -1448,11 +1449,35 @@ def _unsplit_header(
     return head + b"".join(kvs) + b"".join(infos), offsets
 
 
+def _check_stream_merge_disk(output_path, required):
+    # The old GGUF stays until the new one is complete. An existing partial file gives its space back, so skip that case.
+    if os.environ.get("UNSLOTH_DISK_PREFLIGHT", "1").strip().lower() in ("0", "false", "off", "no"):
+        return
+    if os.path.lexists(output_path):
+        return
+    directory = os.path.dirname(os.fspath(output_path)) or "."
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError:
+        return
+    if free < required:
+        # StreamMergeFallback would retry via a much larger dense checkpoint.
+        raise RuntimeError(
+            f"Unsloth: the merged GGUF needs {required / 2**30:.1f} GiB in {directory}, and {free / 2**30:.1f} GiB are free. "
+            "Save the LoRA adapter instead, or save to a larger disk. UNSLOTH_DISK_PREFLIGHT=0 skips this check."
+        )
+
+
 def _write_split_source(plan, output_path, chat_template):
     layout = plan["layout"]
     shards = layout["shards"]
     alignment = layout["alignment"]
     header, offsets = _unsplit_header(layout, chat_template, plan.get("header_flags"))
+    required = _pad(len(header), alignment)
+    if offsets:
+        last = layout["tensors"][-1]
+        required += offsets[-1] + _pad(_tensor_nbytes(last, _out_type(last)), alignment)
+    _check_stream_merge_disk(output_path, required)
     targets = {
         info["name"]: (info, layer, adapters, name)
         for info, name, layer, adapters in plan["targets"]
@@ -1519,6 +1544,7 @@ def write_stream_merged_gguf(
     header = _rewritten_header(layout, chat_template, plan.get("header_flags"))
     alignment = layout["alignment"]
     data_start = -(-len(header) // alignment) * alignment
+    _check_stream_merge_disk(output_path, data_start + layout["file_size"] - layout["data_start"])
     identity = plan.get("source_identity")
     resident = _resident_layers(plan)
     with contextlib.ExitStack() as stack:

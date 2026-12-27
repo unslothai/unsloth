@@ -1507,3 +1507,58 @@ def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch)
     save.unsloth_generic_save(model, None, str(fresh), save_method = "lora")
     assert (fresh / "adapter_config.json").is_file()
     assert not (fresh / "lora_adapter_before_merge").exists()
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("wide", [False, True])
+def test_stream_merge_disk_counts_final_header_and_payload(tmp_path, monkeypatch, split, wide):
+    import shutil
+
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
+    model = _packed_lora(tmp_path, split = split, experts = wide)
+    if wide:
+        monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    assert (plan["added_bytes"] is not None) == wide
+    template = "é" * 201
+    dest = tmp_path / "export"
+    dest.mkdir()
+    final = dest / "model.gguf"
+    sm.write_stream_merged_gguf(plan, final, chat_template = template)
+    need = final.stat().st_size
+    scratch = dest / "model.gguf.tmp"
+    usage = shutil.disk_usage(dest)
+    free = need - 1
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: usage._replace(free = free) if os.fspath(path) == str(dest) else usage,
+    )
+    with pytest.raises(RuntimeError, match = "merged GGUF needs"):
+        sm.write_stream_merged_gguf(plan, scratch, chat_template = template)
+    assert not scratch.exists()
+    free = need
+    sm.write_stream_merged_gguf(plan, scratch, chat_template = template)
+    assert scratch.read_bytes() == final.read_bytes()
+
+
+def test_stream_merge_disk_unknown_space_and_opt_out(tmp_path, monkeypatch):
+    import shutil
+
+    scratch = tmp_path / "model.gguf.tmp"
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage._replace(free = 0))
+    monkeypatch.setenv("UNSLOTH_DISK_PREFLIGHT", "0")
+    sm._check_stream_merge_disk(scratch, 1)
+    monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT")
+    with pytest.raises(RuntimeError, match = "merged GGUF needs"):
+        sm._check_stream_merge_disk(scratch, 1)
+    scratch.write_bytes(b"old")
+    sm._check_stream_merge_disk(scratch, 1)
+
+    def unavailable(path):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(shutil, "disk_usage", unavailable)
+    sm._check_stream_merge_disk(tmp_path / "new.tmp", 1)
