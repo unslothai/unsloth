@@ -31,7 +31,6 @@ def _watched(device):
 
 
 def plan_margin(device = None):
-    """Bytes an offload plan leaves free on Windows, where a plan that is too tight slows training down silently."""
     try:
         return _PLAN_MARGIN if _watched(device) else 0
     except Exception:

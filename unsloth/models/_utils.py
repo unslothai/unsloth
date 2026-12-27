@@ -243,7 +243,7 @@ except ImportError:  # unsloth_zoo predates growing an "auto" plan for the train
     training_step_bytes = None
 try:
     from unsloth_zoo.block_swap import decoded_layer_bytes
-except ImportError:  # unsloth_zoo predates room for a packed GGUF layer's decoded weights
+except ImportError:
     decoded_layer_bytes = None
 try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
@@ -13755,7 +13755,6 @@ def _outgrows_load_plan(model, rows, seq_len):
 
 
 def _kept_decoded_bytes(model):
-    """A packed GGUF layer's recompute keeps its decoded weights for the backward; 0 for other models."""
     if decoded_layer_bytes is None:
         return 0
     try:
@@ -13806,7 +13805,6 @@ def _training_reserve_bytes(
     reserve = estimate(model.config, seq_len, **known)
     margin = 0 if step_only or training_step_bytes is None else plan_margin()
     if margin:
-        # On top of the step alone: the reserve already holds more than that for many models.
         step = estimate(model.config, seq_len, **{**known, "known_batch": True})
         reserve = max(reserve, step + margin)
     return reserve, seq_len

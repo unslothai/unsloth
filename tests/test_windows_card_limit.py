@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The reserve of offload_layers = "auto": the decoded layer of a packed GGUF, and more room on Windows."""
-
 import types
 
 import pytest
@@ -92,7 +90,6 @@ def test_a_plan_leaves_room_on_windows_only(monkeypatch):
     reserve = lambda: _utils._training_reserve_bytes(model, trainable = False)[0]
     monkeypatch.setattr(wcl, "_watched", lambda device: False)
     assert reserve() == 5 * GIB and calls == [False]
-    # Already more than a step and the margin take: nothing on top.
     monkeypatch.setattr(wcl, "_watched", lambda device: True)
     assert reserve() == 5 * GIB
     monkeypatch.setattr(wcl, "_PLAN_MARGIN", 3 * GIB)
