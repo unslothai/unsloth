@@ -4,7 +4,7 @@
 import { cn } from "@/lib/utils";
 import type { ComponentProps, ReactNode } from "react";
 
-/** Scrollbars escape border-radius clips: pad via className, never scrollerClassName. */
+/** Pad via className. */
 export function ScrollPane({
   className,
   scrollerClassName,

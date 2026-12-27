@@ -103,7 +103,7 @@ function endOfScriptBody(html: string, start: number): number {
 
 const TAG_NAME_START = /[a-z]/i;
 
-// Escaped `<!-- <script` bodies may over-count a chunk, never miss one.
+// Escaped `<!-- <script` may over-count chunks, never miss one.
 function* startTags(html: string): Generator<StartTag> {
   let i = 0;
   while (i < html.length) {
@@ -267,7 +267,6 @@ export function unlistedImports(distDir: string, chunks: string[]): string[] {
 
 type Measured = { name: string; raw: number; transfer: number };
 
-/** Only the `/assets` mount is gzipped. */
 function transferBytes(name: string, bytes: Buffer): number {
   return name.startsWith("assets/")
     ? gzipSync(bytes, { level: 6 }).byteLength

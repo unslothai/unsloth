@@ -70,6 +70,7 @@ import {
   providerModelSupportsStudioTools,
 } from "../external-providers";
 import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
+import { type RagSource, parseRagSource } from "../utils/rag-source";
 import {
   type ChatPresetSource,
   type Preset,
@@ -261,7 +262,7 @@ export const CHAT_RAG_CAPTION_KEY = "unsloth_chat_rag_caption_figures";
 // Only model-agnostic modes persist: saved drafter modes no-op without a drafter.
 const PERSISTED_SPEC_MODES = new Set(["auto", "ngram", "off"]);
 
-export type RagSource = { type: "thread" } | { type: "kb"; kbId: string };
+export type { RagSource } from "../utils/rag-source";
 
 export const PENDING_CHAT_ATTACHMENT_KEY = "__pending__";
 
@@ -356,12 +357,7 @@ function loadRagSource(): RagSource {
   try {
     const raw = window.localStorage.getItem(CHAT_RAG_SOURCE_KEY);
     if (!raw) return DEFAULT_RAG_SOURCE;
-    const parsed = JSON.parse(raw) as RagSource;
-    if (parsed?.type === "kb" && typeof parsed.kbId === "string") {
-      return { type: "kb", kbId: parsed.kbId };
-    }
-    if (parsed?.type === "thread") return { type: "thread" };
-    return DEFAULT_RAG_SOURCE;
+    return parseRagSource(JSON.parse(raw)) ?? DEFAULT_RAG_SOURCE;
   } catch {
     return DEFAULT_RAG_SOURCE;
   }
@@ -464,7 +460,7 @@ function saveLastExternalCheckpoint(value: string | null): void {
       window.localStorage.removeItem(LAST_EXTERNAL_CHECKPOINT_KEY);
     }
   } catch {
-    // Storage failures are non-fatal; the selection just will not survive a refresh.
+    // Non-fatal: selection won't survive a refresh.
   }
 }
 
@@ -808,7 +804,7 @@ function writeStorageValue(key: string, raw: string): void {
   try {
     localStorage.setItem(key, raw);
   } catch {
-    // Keep the in-memory setting when storage is unavailable.
+    // Keep the in-memory setting.
   }
 }
 
@@ -1807,7 +1803,8 @@ function noteThreadScopedDefaults(shared: PersistedInferenceParams): void {
 function isSameThreadScopedValue(next: unknown, current: unknown): boolean {
   if (Object.is(next, current)) return true;
   if (isPlainObject(next) && isPlainObject(current)) {
-    return next.type === current.type && next.kbId === current.kbId;
+    const same = (key: string) => String(next[key] ?? "") === String(current[key] ?? "");
+    return same("type") && same("kbId") && same("moreKbIds");
   }
   return false;
 }
@@ -3495,10 +3492,11 @@ type ChatRuntimeStore = {
   sandboxLevel: SandboxLevel;
   bypassConfirmOpen: boolean;
   alwaysAllowToolsBySession: Map<string, Map<string, string>>;
-  /** Calls paused for allow/deny, keyed by scoped frontend tool-call id. Each carries the
-   *  backend `approvalId` and the run's `sessionId` so the exact call resolves;
-   *  `autoAllowKey` scopes "Always allow" per chat; `threadId` names the asking chat ("" for a
-   *  run with no saved chat yet). Backend-gated local calls only. */
+  /**
+   * Calls paused for allow/deny, keyed by scoped frontend tool-call id. `approvalId` and
+   * `sessionId` resolve the exact call; `autoAllowKey` scopes "Always allow" per chat; `threadId`
+   * names the asking chat ("" for a run with no saved chat yet). Backend-gated local calls only.
+   */
   toolConfirmations: Record<
     string,
     {
@@ -3571,9 +3569,11 @@ type ChatRuntimeStore = {
   loadedSpecDraftNMax: number | null;
   specDraftModel: string | null;
   loadedSpecDraftModel: string | null;
-  /** User reply-width override, for either backend (null = server default). GGUF spends it
-   *  on llama-server's --parallel slots; MLX on how many replies decode together.
-   *  Never re-seeded from an echo: the resolved count would pin a blank control. */
+  /**
+   * User reply-width override, for either backend (null = server default): llama-server's
+   * --parallel slots on GGUF, replies decoded together on MLX. Never re-seeded from an echo: the
+   * resolved count would pin a blank control.
+   */
   nParallel: number | null;
   loadedNParallel: number | null;
   reasoningBudget: number;
@@ -5985,8 +5985,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ? rememberOutgoingModel(state, state.params)
         : null;
       notePresetOnLoad(state, params.checkpoint, checkpointChanged, fromModelDefaults);
-      // An interactive local load arrives with the destination checkpoint and recommended params, reaching
-      // setCheckpoint only later, so replay here or the switch never restores the model's own settings.
+      // An interactive local load reaches setCheckpoint only later, so replay here or the switch never restores the model's own settings.
       noteLoadedContext(params.checkpoint, options?.maxTokensCap);
       const replayed = checkpointChanged || fromModelDefaults;
       const incomingParams = fromModelDefaults
@@ -8466,7 +8465,7 @@ function adoptParamsFromAnotherWindow(
   if (hasKeys(patch)) useChatRuntimeStore.setState(patch);
 }
 
-function applyRememberedModelPills(state: ChatRuntimeStore): void {
+function applyRememberedModelPills(state: ChatRuntimeStore, keepConnectionTools = false): void {
   const checkpoint = state.params.checkpoint;
   if (threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) return;
   if (state.modelLoading || !checkpoint) return;
@@ -8481,6 +8480,8 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    // The connection already resolved its own tool defaults. Only Apps still needs replay.
+    if (keepConnectionTools && key !== "mcpEnabledForChat") continue;
     if (appSelectionOwnsPill(state, key) || temporaryChatHoldsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
@@ -8547,7 +8548,11 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
     (state.settingsHydrated && !prev.settingsHydrated) ||
     CLAMPED_PILL_KEYS.some((key) => isPillClampedOff(state, key) !== isPillClampedOff(prev, key))
   ) {
-    applyRememberedModelPills(state);
+    const keepConnectionTools =
+      prev.modelLoading && !state.modelLoading &&
+      state.params.checkpoint === prev.params.checkpoint &&
+      isExternalModelId(state.params.checkpoint);
+    applyRememberedModelPills(state, keepConnectionTools);
   }
 }
 

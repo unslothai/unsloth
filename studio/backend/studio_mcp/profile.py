@@ -34,7 +34,7 @@ class CallerProfile:
     host_files: bool = True
     prompts: bool = True
     load_kinds: Optional[frozenset[str]] = None
-    # Loads/downloads only Studio catalog models: a prompt cannot pick any Hub repo.
+    # Catalog models only: a prompt cannot pick any Hub repo.
     catalog_only: bool = False
 
     def withheld(self, facts: Mapping[str, Collection[str]]) -> dict[str, str]:
@@ -53,7 +53,7 @@ CHAT = CallerProfile(
     "chat",
     refused = frozenset(REASONS),
     call_scoped = True,
-    # A prompt-injected model must not reach host files.
+    # Prompt injection must not reach host files.
     host_files = False,
     prompts = False,
     load_kinds = frozenset({"image", "video", "stt"}),

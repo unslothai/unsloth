@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Message-aware rolling context helpers for local chat inference."""
-
 from __future__ import annotations
 
 import json
@@ -589,7 +587,7 @@ _REFUSED_PHRASE = (
 )
 # Must not read as tool OUTPUT: the model concluded its file was mangled.
 _COMPLETED_PHRASE = "of arguments you sent, already written{where}; elided to save room. Not tool output; the file on disk holds it."
-# Neutral receipt for python, terminal, search, MCP; file wording said code arg was on disk.
+# Neutral, for non-file tools: file wording said code arg was on disk.
 _COMPLETED_NEUTRAL_PHRASE = (
     "of arguments you sent, elided to save room; the call already ran. Not tool output"
 )
@@ -686,7 +684,7 @@ def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[d
 
 
 def _last_index_with_call(messages: list[dict], call_id: str) -> int:
-    """Call ids repeat across turns, so take only the last match."""
+    """Call ids repeat across turns."""
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.get("role") != "assistant":
@@ -746,9 +744,15 @@ def _compact_one_call(
     return out
 
 
-# A `role=tool` reply proves an ANSWER, not an execution: the approval gate answers a declined call with one.
-_DID_NOT_RUN_MARKERS = (
+# A `role=tool` reply proves an ANSWER, not an execution: the approval gate answers declined calls too.
+_DECLINED_MARKERS = (
     "the user declined to run this tool call",
+    "this tool call was not run",
+    "this call needs approval",
+    "this tool call was cancelled",
+)
+_DID_NOT_RUN_MARKERS = (
+    *_DECLINED_MARKERS,
     "could not be read",
     "nothing ran",
     "nothing was run",
@@ -764,7 +768,13 @@ def _reply_shows_execution(content: object) -> bool:
     return not any(marker in head for marker in _DID_NOT_RUN_MARKERS)
 
 
-def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]":
+def _reply_shows_a_decline(content: object) -> bool:
+    return isinstance(content, str) and content.strip().lower().startswith(_DECLINED_MARKERS)
+
+
+def _executed_call_sites(
+    messages: list[dict], shows: Callable[[object], bool] = _reply_shows_execution
+) -> "dict[tuple[int, str], object]":
     """Keyed by site, not id: ids restart each turn."""
     pending: dict[str, list[int]] = {}
     executed: dict[tuple[int, str], object] = {}
@@ -785,35 +795,51 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
             continue
         # Newest pending: an older site under the same id may be stale.
         site = sites.pop()
-        if _reply_shows_execution(message.get("content")):
+        if shows(message.get("content")):
             executed[(site, str(call_id))] = message.get("content")
     return executed
 
 
-def _compactable_calls(messages: list[dict], protect_last: int) -> list[tuple[int, int, str, int]]:
-    """(message index, call position, receipt, chars saved) per answered call, oldest first."""
+def _compactable_calls(
+    messages: list[dict],
+    protect_last: int,
+    declined: bool = False,
+) -> list[tuple[int, int, str, int]]:
+    """(message index, call position, receipt, chars saved) per finished call, oldest first, after any declined ones."""
     answered = _executed_call_sites(messages)
-    if not answered:
+    refused = _executed_call_sites(messages, _reply_shows_a_decline) if declined else {}
+    if not answered and not refused:
         return []
     limit = max(0, len(messages) - int(protect_last or 0))
     found: list[tuple[int, int, str, int]] = []
+    found_refused: list[tuple[int, int, str, int]] = []
     for index, message in enumerate(messages[:limit]):
         calls = message.get("tool_calls")
         if message.get("role") != "assistant" or not isinstance(calls, list):
             continue
         for position, call in enumerate(calls):
             function = call.get("function") if isinstance(call, dict) else None
-            if not isinstance(function, dict) or (index, str(call.get("id") or "")) not in answered:
+            if not isinstance(function, dict):
+                continue
+            site = (index, str(call.get("id") or ""))
+            was_refused = site in refused
+            if was_refused:
+                if len(str(function.get("arguments") or "")) < _ARG_COMPACTION_TOTAL_FLOOR_CHARS:
+                    continue
+            elif site not in answered:
                 continue
             replacement = _compacted_arguments(
                 str(function.get("name") or ""),
                 function.get("arguments"),
-                reply = answered[(index, str(call.get("id") or ""))],
+                _REFUSED_PHRASE if was_refused else None,
+                reply = answered.get(site),
             )
             if replacement is not None:
                 saved = len(str(function.get("arguments") or "")) - len(replacement)
-                found.append((index, position, replacement, saved))
-    return found
+                (found_refused if was_refused else found).append(
+                    (index, position, replacement, saved)
+                )
+    return found_refused + found
 
 
 def _newest_freeing(calls: list[tuple[int, int, str, int]], free_chars: int) -> int:
@@ -854,9 +880,10 @@ def compact_completed_tool_arguments(
     *,
     protect_last: int = 0,
     free_chars: Optional[int] = None,
+    declined: bool = False,
 ) -> tuple[list[dict], int]:
     """Rewrites only the replayed copy; `free_chars` compacts newest first to keep the cached prefix (#21522)."""
-    calls = _compactable_calls(messages, protect_last)
+    calls = _compactable_calls(messages, protect_last, declined)
     if free_chars is not None:
         calls = calls[len(calls) - _newest_freeing(calls, free_chars) :]
     return _with_receipts(messages, calls)
@@ -873,7 +900,7 @@ def compact_newest_tool_arguments(
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
     """No headroom: it would move the change back past checkpoints a hybrid model resumes from."""
-    calls = _compactable_calls(messages, protect_last)
+    calls = _compactable_calls(messages, protect_last, declined = True)
     if not calls:
         return messages, 0
 
@@ -1286,7 +1313,7 @@ _MAX_CHARS_PER_TOKEN = 16
 
 
 def _sandbox_attachment_notes(text: str):
-    """Linear, unlike ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer``, which retries from every ``[``."""
+    """Linear, unlike the regex's ``finditer``, which retries from every ``[``."""
     found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY)
     while found >= 0:
         end = text.find("\n", found)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirrors backend preload token boundaries, with at most one trailing sentence mark.
+// Mirrors backend preload
 export const SKILL_MENTION_PATTERN =
   /(^|\s)@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(?=$|\s|[.,;:!?)](?:$|\s))/g;
 
@@ -37,7 +37,7 @@ export function skillToolNames(
       .map((skill) => skill.name),
   );
   if (otherToolsOn && usable.size > 0) return ["read_skill"];
-  // SKILL.md isn't replayed, so scan earlier turns too; don't mask code or quotes: backend matches literally.
+  // SKILL.md isn't replayed: scan history
   const mentioned = userTexts.some((text) =>
     Array.from(text.matchAll(SKILL_MENTION_PATTERN)).some((match) =>
       usable.has(match[2] ?? ""),

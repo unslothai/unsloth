@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in GGUF embedder on its own llama-server; never LlamaCppBackend(), which reaps servers when built."""
+"""Opt-in GGUF embedder; never LlamaCppBackend(): it reaps servers when built."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import atexit
 import logging
 import os
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -54,56 +53,11 @@ _TRANSPORT_ERRORS = (
 )
 
 
-_GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
 # llama.cpp's -ub default; a longer embedding prompt gets a 500.
 _UBATCH_SIZE = 512
 _TOKEN_COUNT_CACHE_SIZE = 4096
 _TOKENIZE_BATCH = 256
 _TOKENIZE_BATCH_CHARS = 262144
-
-
-def _skip_gguf_value(f, vtype: int) -> None:
-    if vtype == 8:
-        f.seek(struct.unpack("<Q", f.read(8))[0], 1)
-    elif vtype == 9:
-        elem_type, count = struct.unpack("<IQ", f.read(12))
-        if elem_type in _GGUF_SCALAR_WIDTHS:
-            f.seek(_GGUF_SCALAR_WIDTHS[elem_type] * count, 1)
-        else:
-            for _ in range(count):
-                _skip_gguf_value(f, elem_type)
-    else:
-        f.seek(_GGUF_SCALAR_WIDTHS[vtype], 1)
-
-
-def _gguf_arch_uint(path: str, field: str) -> tuple[str | None, int | None]:
-    try:
-        with open(path, "rb") as f:
-            if f.read(4) != b"GGUF":
-                return None, None
-            f.read(4)
-            _, kv_count = struct.unpack("<QQ", f.read(16))
-            arch = None
-            values: dict[str, int] = {}
-            for _ in range(kv_count):
-                key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8")
-                vtype = struct.unpack("<I", f.read(4))[0]
-                if key == "general.architecture" and vtype == 8:
-                    arch = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8")
-                elif key.endswith(f".{field}") and vtype in (4, 10):
-                    values[key] = int.from_bytes(f.read(_GGUF_SCALAR_WIDTHS[vtype]), "little")
-                else:
-                    _skip_gguf_value(f, vtype)
-                if arch is not None and f"{arch}.{field}" in values:
-                    return arch, values[f"{arch}.{field}"]
-    except (OSError, struct.error, UnicodeDecodeError, KeyError, ValueError):
-        return None, None
-    return arch, None
-
-
-def _gguf_context_length(path: str) -> int | None:
-    return _gguf_arch_uint(path, "context_length")[1] or None
 
 
 _GGUF_POOLING = {1: "mean", 2: "cls", 3: "last"}
@@ -121,23 +75,14 @@ def _embed_host(host: str) -> str:
     return (v4 or ips or [host])[0]
 
 
-@lru_cache(maxsize = 32)
-def _gguf_pooling_at(path: str, mtime_ns: int, size: int) -> str:
-    arch, value = _gguf_arch_uint(path, "pooling_type")
-    if value in _GGUF_POOLING:
-        return _GGUF_POOLING[value]
-    if value is None:
-        # Older Nomic embedders omit pooling metadata: mean-pool that family; unknown archs keep legacy CLS.
-        return _GGUF_POOLING_DEFAULT.get((arch or "").lower(), "cls")
-    return "cls"
-
-
 def _gguf_pooling(path: str) -> str:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return "cls"
-    return _gguf_pooling_at(path, st.st_mtime_ns, st.st_size)
+    from utils.models.gguf_metadata import read_gguf_arch_uint, read_gguf_architecture
+
+    value = read_gguf_arch_uint(path, "pooling_type")
+    if value is None:
+        # Older Nomic embedders omit pooling metadata; unknown archs keep legacy CLS.
+        return _GGUF_POOLING_DEFAULT.get((read_gguf_architecture(path) or "").lower(), "cls")
+    return _GGUF_POOLING.get(value, "cls")
 
 
 def _resolve_entrypoint(binary: str) -> str:
@@ -180,7 +125,7 @@ class LlamaServerBackend:
         self._operation_condition = threading.Condition()
         self._active_operations = 0
         self._operation_local = threading.local()
-        # Repo/pooling of this thread's last encode; the shared backend may switch models meanwhile.
+        # This thread's last encode: the shared backend may switch models.
         self._served_identity_local = threading.local()
         self._closed = False
         self._process: subprocess.Popen | None = None
@@ -188,7 +133,7 @@ class LlamaServerBackend:
         self._port: int | None = None
         self._stdout_lines: list[str] = []
         self._stdout_thread: threading.Thread | None = None
-        # _serve_lock is reentrant because dim() holds it while calling encode().
+        # _serve_lock is reentrant: dim() holds it while calling encode().
         self._dim: int | None = None
         self._max_tokens: int | None = None
         # Readiness and request must be atomic, or a model swap misroutes the POST.
@@ -469,7 +414,7 @@ class LlamaServerBackend:
 
     @staticmethod
     def cached_pooling(model: str) -> str | None:
-        """Cached GGUF's pooling, found offline; None until known. Loader's lookup order, so never another family's."""
+        """None until known. Loader's lookup order, so never another family's."""
         try:
             path = LlamaServerBackend.cached_model_path(model)
             if path is None:
@@ -486,10 +431,10 @@ class LlamaServerBackend:
         return None if path is None else _gguf_pooling(path)
 
     def _resolve_model_path(self, model_name: str | None = None) -> str:
-        """Uses the caller's pinned model: the live setting could resolve other weights."""
+        """The caller's pinned model: the live setting could resolve other weights."""
         account_path(model_name, reference = True)
         model = model_name or config.effective_embedding_model()
-        # Captured once and tagged with its repo, so a mid-download setting change reads as stale.
+        # Captured once, so a mid-download setting change reads as stale.
         desired = config.effective_gguf_repo_for_embedding_model(model)
         if self._model_path is not None and self._model_repo == desired:
             if Path(self._model_path).is_file():
@@ -501,7 +446,7 @@ class LlamaServerBackend:
         local = self._resolve_local_gguf(model)
         if local is not None:
             return self._adopt_model_path(local, desired)
-        # Identity lacks the file: a preferred variant cached later would swap weights under the same tag.
+        # Identity lacks the file: a variant cached later would swap weights under the same tag.
         planned = self._planned_family_path(model, desired)
         if planned is not None:
             try:
@@ -515,7 +460,7 @@ class LlamaServerBackend:
         # Preferred repo only: a fallback-cached file must not beat a resolvable companion.
         cached = self._resolve_cached_gguf(desired)
         if cached is not None:
-            # Retire the pending marker, or the model stays cache-only and an eviction reads as "never downloaded".
+            # Retire the pending marker, or an eviction reads as "never downloaded".
             try:
                 from utils.embedding_model_settings import clear_stored_download_pending
                 clear_stored_download_pending(model)
@@ -528,7 +473,7 @@ class LlamaServerBackend:
         except Exception:  # noqa: BLE001 - old/unavailable settings store
             download_pending = False
         if download_pending:
-            # A published repo may not carry the configured quant, so accept any complete cached quant; never
+            # A repo may lack the configured quant, so accept any complete cached quant; never
             # fall through to the online loader while the transfer is pending or cancelled.
             cached = self._resolve_cached_gguf(desired, require_variant = False)
             if cached is not None:
@@ -538,9 +483,9 @@ class LlamaServerBackend:
                         clear_stored_download_pending(model)
                     except Exception:  # noqa: BLE001 - a settings write must not fail a load
                         pass
-                # Serve a stand-in; retiring the marker would pin the model to the wrong quant.
+                # Stand-in: retiring the marker would pin the wrong quant.
                 return self._adopt_model_path(cached, desired)
-            # Typed so /v1/embeddings answers 409, not a catch-all 502.
+            # Typed: /v1/embeddings answers 409, not 502.
             from .embeddings import EmbeddingModelDownloadRequiredError, download_required_message
 
             raise EmbeddingModelDownloadRequiredError(download_required_message(model))
@@ -573,7 +518,7 @@ class LlamaServerBackend:
 
     @staticmethod
     def _is_planned_family(model: str, repo_id: str, path: str) -> bool:
-        """Compare snapshot-relative paths; base names collide when quants have own folders."""
+        """Base names collide when quants have own folders."""
         try:
             from pathlib import PurePosixPath
             from utils.embedding_model_settings import get_stored_gguf_files
@@ -601,7 +546,7 @@ class LlamaServerBackend:
     _LIST_DEADLINE_S = 20.0
 
     def _resolve_uncached_model_path(self, desired: str, candidates: list[str]) -> str:
-        """list_repo_files has no timeout, so the listing needs a deadline."""
+        """list_repo_files has no timeout, so it needs a deadline."""
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
         from utils.utils import call_with_deadline
@@ -656,7 +601,7 @@ class LlamaServerBackend:
                     downloaded = fetched
         return self._adopt_model_path(downloaded, desired)
 
-    # Min free VRAM in MiB; below this, auto stays on CPU.
+    # Below this, auto stays on CPU.
     _MIN_GPU_FREE_MIB = 1024
 
     def _use_gpu(self) -> bool:
@@ -678,7 +623,6 @@ class LlamaServerBackend:
         # A SYCL build is unsized by design (#17787), so an empty probe is not "no GPU".
         if LlamaCppBackend._is_sycl_only_backend():
             return True
-        # [(idx, free_mib)], honors CVD
         gpus = LlamaCppBackend._get_gpu_free_memory(for_llama_server = True)
         return any(free >= LlamaServerBackend._MIN_GPU_FREE_MIB for _, free in gpus)
 
@@ -697,7 +641,7 @@ class LlamaServerBackend:
         pooling: str | None = None,
         mmproj: str | None = None,
     ) -> list[str]:
-        # No --embd-normalize (missing in some builds; Python normalizes); --fit off keeps ctx fixed.
+        # No --embd-normalize (some builds lack it; Python normalizes); --fit off keeps ctx fixed.
         cmd = [
             binary,
             "-m",
@@ -745,7 +689,7 @@ class LlamaServerBackend:
                 )
                 env["PATH"] = ";".join(path_dirs) + ";" + env.get("PATH", "")
             else:
-                # Path(binary).parent stays unresolved, or symlinked installs' first LD_LIBRARY_PATH entry would move.
+                # Unresolved parent: keeps symlinked installs' first LD_LIBRARY_PATH entry.
                 from utils.prebuilt.runtime_libs import oneapi_lib_dirs
                 self._add_linux_cuda_libs(
                     env, str(Path(binary).parent), oneapi_lib_dirs(_binary_lib_dir(binary))
@@ -754,7 +698,7 @@ class LlamaServerBackend:
             if _pinned:
                 from core.inference.llama_cpp import LlamaCppBackend
 
-                # prefer_rocr: a HIP-only mask still lets HSA enumerate, and die on, the unsupported agent.
+                # prefer_rocr: a HIP-only mask lets HSA enumerate, and die on, the unsupported agent.
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )
@@ -829,12 +773,12 @@ class LlamaServerBackend:
 
     @_invalidates_gpu_memory("embedding server start")
     def _spawn(self, model_name: str | None = None) -> None:
-        """Caller holds the lock. A failed GPU start falls back to CPU once, unless RAG_EMBED_DEVICE is `gpu`."""
+        """Caller holds the lock."""
         use_gpu = self._use_gpu()
         try:
             self._spawn_once(use_gpu, model_name)
         except RuntimeError:
-            # Shutdown refusal is terminal: a CPU fallback would hit the same latch.
+            # A CPU fallback would hit the same latch.
             if is_process_shutting_down():
                 raise
             if self._mmproj_path is not None:
@@ -856,13 +800,13 @@ class LlamaServerBackend:
     ) -> None:
         binary = self._resolve_binary()
         model_path = self._resolve_model_path(model_name)
-        # Read pooling once per spawn: the GGUF may change, and flag and identity must agree.
+        # Read once per spawn: flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling
         self._mmproj_path = (
             self._resolve_mmproj(model_path, fetch = False) if self._media_wanted else None
         )
-        port = config.EMBED_PORT or self._find_free_port()
+        port = self._pick_port()
         env = self._build_env(binary, use_gpu = use_gpu)
         cmd = self._build_cmd(
             binary, model_path, port, use_gpu = use_gpu, pooling = pooling, mmproj = self._mmproj_path
@@ -890,7 +834,7 @@ class LlamaServerBackend:
             cmd[1:1] = key_argv
             env.update(key_env)
         self._stdout_lines = []
-        # No graceful-shutdown step covers this backend, so gate spawns on the shutdown latch.
+        # No graceful-shutdown step covers this backend: gate spawns on the latch.
         if is_process_shutting_down():
             raise RuntimeError("Unsloth is shutting down; not starting the embed server")
         proc = spawn_on_lifetime_thread(
@@ -911,7 +855,7 @@ class LlamaServerBackend:
         full_speed_without_window(proc)
         # On macOS only the crash record reaps a force-quit child.
         adopt_pid(proc.pid)
-        # Recheck after recording the pid: the latch may have been set after the gate above.
+        # Recheck: the latch may have been set after the gate above.
         if is_process_shutting_down():
             logger.info("shutdown began during the spawn; killing the new embed server")
             self._kill_process()
@@ -938,6 +882,9 @@ class LlamaServerBackend:
             raise RuntimeError(
                 f"llama-server embedder failed to become healthy. Last output:\n{tail[:2000]}"
             )
+
+    def _pick_port(self) -> int:
+        return config.EMBED_PORT or self._find_free_port()
 
     @staticmethod
     def _find_free_port() -> int:
@@ -1317,7 +1264,7 @@ class LlamaServerBackend:
         prefetched, prefetch_error = None, None
         path = self._model_path
         if self._mmproj_path is None and path is not None and path not in self._no_projector:
-            # First projector download runs outside _serve_lock; text search stays live.
+            # Download outside _serve_lock: text search stays live.
             prefetched = path
             try:
                 self._resolve_mmproj(prefetched)
@@ -1328,7 +1275,7 @@ class LlamaServerBackend:
             if self._mmproj_path is None and self._mmproj_broken == self._model_path:
                 raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
-                # Fetch first: spawn only looks locally, and a refusal skips the restart.
+                # Fetch first: spawn only looks locally.
                 try:
                     if self._model_path in self._no_projector:
                         raise MediaEmbeddingUnsupported()
@@ -1450,7 +1397,7 @@ class LlamaServerBackend:
             return width
 
     def _server_props(self) -> dict | None:
-        """Advisory: failures return None, even a bad base URL before server start."""
+        """Failures return None, even a bad base URL before server start."""
         try:
             data = httpx.get(
                 f"{self._base_url}/props",
@@ -1475,8 +1422,7 @@ class LlamaServerBackend:
         return self._positive(self._server_props(), "n_ctx")
 
     def _server_batch(self) -> int | None:
-        """Caps advertised input to the physical batch; larger non-causal prompts are refused."""
-        # Effective physical batch is min(n_batch, n_ubatch): only n_ubatch can limit us.
+        # Physical batch is min(n_batch, n_ubatch): only n_ubatch can limit us.
         found = self._positive(self._server_props(), "n_ubatch")
         return min(found, _UBATCH_SIZE) if found else _UBATCH_SIZE
 
@@ -1484,7 +1430,9 @@ class LlamaServerBackend:
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             if self._max_tokens is None and self._model_path:
-                limit = _gguf_context_length(self._model_path)
+                from utils.models.gguf_metadata import read_gguf_arch_uint
+
+                limit = read_gguf_arch_uint(self._model_path, "context_length")
                 running = self._server_context()
                 if limit and running:
                     limit = min(limit, running)
@@ -1502,7 +1450,7 @@ class LlamaServerBackend:
                     )
                     answer = max(1, limit - len(data.get("tokens", [])))
                     if running is None or batch is None:
-                        # Do not cache the guess: a too-large limit would outlive a later /props read.
+                        # Not cached: a too-large guess would outlive a later /props read.
                         return answer
                     self._max_tokens = answer
             return self._max_tokens
@@ -1513,7 +1461,7 @@ class LlamaServerBackend:
             self.dim(model_name = model_name)
 
     def token_counter(self, *, model_name = None):
-        """Cached /tokenize counts; ``many`` sends an array tokenized per string, so -1 markers split texts."""
+        """``many`` sends an array tokenized per string, so -1 markers split texts."""
         memo: OrderedDict[str, int] = OrderedDict()
         memo_lock = threading.Lock()
         batching = True
@@ -1582,7 +1530,7 @@ class LlamaServerBackend:
             keys = list(misses)
             start = 0
             while start < len(keys):
-                # Bounded batches: no query encode waits on _serve_lock for a whole document.
+                # Bounded: no query encode waits on _serve_lock for a whole document.
                 end, chars = start, 0
                 while (
                     end < len(keys)

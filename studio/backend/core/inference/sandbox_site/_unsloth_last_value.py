@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# Only built-in or always-loaded modules: a file beside the script could shadow any other.
+# Built-in or always-loaded only: a file beside the script could shadow others.
 import _ast
 import builtins
 import sys
@@ -44,7 +44,6 @@ try:
     target = _ast.Name(id = _NAME, ctx = _ast.Store(), **place)
     tree.body[-1] = _ast.Assign(targets = [target], value = last.value, type_comment = None, **place)
     code = compile(tree, path, "exec", 0, True)
-    # Named like the place above a script, which a warning with stacklevel 2 shows.
     exec(compile("exec(code, space)", "<sys>", "exec"), {"code": code, "space": main.__dict__})
 except SystemExit:
     raise
@@ -55,7 +54,7 @@ except BaseException as error:
     sys.exit(1)
 
 value = main.__dict__.pop(_NAME, None)
-# Studio drops a printed script's value; repr may print or be slow, and a forked child must not write.
+# repr may print or be slow; a forked child must not write.
 if quiet and value is not None and getpid() == pid:
     try:
         text = value if isinstance(value, str) else repr(value)
