@@ -99,6 +99,7 @@ def test_a_call_in_any_spelling_is_a_quote(text):
         _CALL.replace("one", "three"),
         _CALL.replace("'two'", "'two' && echo three"),
         _CALL.replace("terminal", "my_terminals"),
+        _CALL.replace("terminal", "mcp__box__terminal"),
     ],
 )
 def test_a_plain_command_or_another_call_is_no_quote(text):

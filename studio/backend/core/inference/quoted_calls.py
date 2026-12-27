@@ -164,8 +164,8 @@ class _Call:
         name = "|".join(map(re.escape, names))
         heads = "|".join(map(re.escape, sorted(self._heads, key = len, reverse = True)))
         words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
-        # Without white space the name touches the words around it.
-        self._items = re.compile(f"{_OPENS}({heads})|{name}")
+        # Without white space the name touches the words around it; after an underscore it ends a longer one.
+        self._items = re.compile(f"{_OPENS}({heads})|(?<!_)(?:{name})")
         self._syntax = re.compile("|".join([_ID] * ("id" not in keys) + [_MARK, _OTHER, words]))
 
     def _is_syntax(self, text: str) -> bool:
