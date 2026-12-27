@@ -58,6 +58,7 @@ _oauth_token_store = None
 _account_oauth_token_stores: dict[str, Any] = {}
 _oauth_refresh_locks: dict[Any, threading.Lock] = {}
 _oauth_refresh_locks_guard = threading.Lock()
+_oauth_callback_ports: set[int] = set()
 
 
 def _managed_mcp_restricted() -> bool:
@@ -1422,22 +1423,32 @@ def _reuse_registered_redirect_port(auth, host: str) -> None:
         # Some servers match the entire registered URI, including the loopback port.
         saved = getattr(auth.context.client_info, "redirect_uris", None)
         port = saved[0].port if saved else None
-        if (
-            port
-            and port != auth.redirect_port
-            and str(saved[0]) == f"http://{host}:{port}/callback"
-        ):
+        if not port or str(saved[0]) != f"http://{host}:{port}/callback":
+            return await authorize()
+        # FastMCP awaits the authorization server before starting its own listener.
+        with _oauth_refresh_locks_guard:
+            claimed = port not in _oauth_callback_ports
+            if claimed:
+                _oauth_callback_ports.add(port)
+        if not claimed:
+            return await authorize()
+        metadata = auth.context.client_metadata
+        fresh_port, fresh_uris = auth.redirect_port, metadata.redirect_uris
+        try:
             try:
                 probe = await asyncio.get_running_loop().create_server(
                     asyncio.Protocol, host, port, start_serving = False
                 )
             except OSError:
-                pass
-            else:
-                probe.close()
-                auth.context.client_metadata.redirect_uris = [saved[0]]
-                auth.redirect_port = port
-        return await authorize()
+                return await authorize()
+            probe.close()
+            metadata.redirect_uris = [saved[0]]
+            auth.redirect_port = port
+            return await authorize()
+        finally:
+            auth.redirect_port, metadata.redirect_uris = fresh_port, fresh_uris
+            with _oauth_refresh_locks_guard:
+                _oauth_callback_ports.remove(port)
 
     auth._perform_authorization = _perform_authorization
 

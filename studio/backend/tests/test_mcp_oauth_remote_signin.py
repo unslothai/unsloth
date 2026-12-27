@@ -180,6 +180,41 @@ def test_reauthorization_reuses_the_registered_callback(oauth_server, monkeypatc
     asyncio.run(run())
 
 
+def test_concurrent_signins_do_not_claim_the_same_callback(oauth_server, monkeypatch):
+    from fastmcp.client.auth import OAuth
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def before_listener(auth):
+            if auth is first:
+                started.set()
+                await release.wait()
+            return auth.redirect_port
+
+        monkeypatch.setattr(OAuth, "_perform_authorization", before_listener)
+        with socket.create_server(("127.0.0.1", 0)) as sock:
+            port = sock.getsockname()[1]
+            first, second = (mcp_client._oauth(oauth_server) for _ in range(2))
+        await first.token_storage_adapter.set_client_info(
+            OAuthClientInformationFull(
+                client_id = "client", redirect_uris = [f"http://127.0.0.1:{port}/callback"]
+            )
+        )
+        await first._initialize()
+        await second._initialize()
+        task = asyncio.create_task(first._perform_authorization())
+        await asyncio.wait_for(started.wait(), 5)
+        other = await second._perform_authorization()
+        release.set()
+        assert await task == port
+        assert other != port
+
+    asyncio.run(run())
+
+
 def test_only_the_sign_in_callback_is_accepted(oauth_server):
     from fastapi import HTTPException
 
