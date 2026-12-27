@@ -13497,10 +13497,14 @@ class RequestAdvice:
     entered: Optional[tuple[int, int]] = None
     # size set by the user -> size rendered; None = the same
     renders: Optional[Callable[[int, int], tuple[int, int]]] = None
+    # the family's dimension_multiple
+    multiple: int = 16
 
 
 def _refusal_remedies(request: dict, advice: Optional[RequestAdvice]) -> list[str]:
     """Only picks that pass the same check: a refused edit was told to shrink to a size that is refused too."""
+    from .diffusion_conditioning import MIN_OUTPUT_SIDE
+
     advice = advice or RequestAdvice()
     memory = request["device_memory"]
     free = int(memory.free_mib) + max(0, int(advice.streamable_mib))
@@ -13533,7 +13537,12 @@ def _refusal_remedies(request: dict, advice: Optional[RequestAdvice]) -> list[st
     for side in (*_ADVICE_SIDES, 384, 256):
         if side >= max(entered):
             continue
-        smaller = tuple(max(64, int(x * side / max(entered)) // 16 * 16) for x in entered)
+        smaller = tuple(
+            max(64, int(x * side / max(entered)) // advice.multiple * advice.multiple)
+            for x in entered
+        )
+        if not request["source_driven"] and min(smaller) < MIN_OUTPUT_SIDE:
+            break
         rendered = renders(*smaller)
         if max(rendered) >= _ADVICE_SIDES[-1] and fits(*rendered):
             size = smaller

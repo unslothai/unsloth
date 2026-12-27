@@ -21799,6 +21799,7 @@ class DiffusionBackend:
                                 streamable_mib = resident_group_mib(state.pipe)
                                 if guard_streams_enabled()
                                 else 0,
+                                multiple = int(getattr(fam, "dimension_multiple", 16) or 16),
                                 **advice_size,
                             ),
                             logger = logger,

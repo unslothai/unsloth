@@ -238,3 +238,30 @@ def test_a_canvas_that_ignores_the_upload_size_names_no_size():
     free = next(f for f in range(3_000, 12_000, 50) if _made(f, 768, **asked))
     assert "smaller source image" in _edit(free, 1024, **asked).message
     assert "smaller source image" not in _edit(free, 1024, advice = fixed, **asked).message
+
+
+@pytest.mark.parametrize(
+    "family, size, named",
+    [("qwen-image-2.1", (1536, 1100), True), (KLEIN, (2048, 1008), False)],
+)
+def test_the_named_size_is_one_the_family_takes(monkeypatch, family, size, named):
+    from core.inference.diffusion_conditioning import check_output_size
+
+    fam = detect_family("", override = family)
+    request = dict(device_memory = _memory(8_000), width = size[0], height = size[1], batch_size = 1)
+    request.update(source_driven = False, controlnet = False, calibrated_placement = False)
+    fits_up_to = [0]
+
+    def verdict(**asked):
+        fits = asked["width"] <= fits_up_to[0]
+        return dm.ImageActivationVerdict(dm.ACTIVATION_RUN if fits else dm.ACTIVATION_REFUSE)
+
+    monkeypatch.setattr(dm, "image_activation_verdict", verdict)
+    advice = dm.RequestAdvice(multiple = fam.dimension_multiple)
+    for fits_up_to[0] in (1024, 768, 512):
+        text = " ".join(dm._refusal_remedies(request, advice))
+        found = re.search(r"such as (\d+)x(\d+)", text)
+        # 512x240 is below the smallest side a request may ask for
+        assert bool(found) == (named or fits_up_to[0] > 512)
+        if found:
+            check_output_size(fam, *map(int, found.groups()))
