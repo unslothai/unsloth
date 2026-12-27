@@ -31,7 +31,7 @@ export async function onRemote<T>(
   kind: "push" | "read",
   run: () => Promise<T>,
 ): Promise<T> {
-  // Reads never clear a refused push.
+  // Public reads need no login, so they never clear a refused push.
   const record = (refused: typeof kind | undefined) => {
     const previous = useSignInRefused.getState()[projectId];
     if (previous !== refused && (kind === "push" || previous !== "push"))
