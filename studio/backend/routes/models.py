@@ -167,7 +167,9 @@ def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
         "ggml-org/models",
         "stories260k.gguf",
     ]
-    exact_ids = sorted(decision_api_repo_ids() | _cached_decision_repo_ids())
+    exact_ids = sorted(
+        decision_api_repo_ids() | _cached_decision_repo_ids() | {rag_config.RERANK_REPO.lower()}
+    )
     exact_paths: list[str] = []
     for model in (
         rag_config.effective_embedding_model(),

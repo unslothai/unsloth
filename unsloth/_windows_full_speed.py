@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows puts windowless processes on slow cores; ask for fast ones. UNSLOTH_WIN_NO_POWER_THROTTLE=0 opts out."""
+"""Windows puts windowless processes on slow cores. UNSLOTH_WIN_NO_POWER_THROTTLE=0 opts out."""
 
 import importlib
 import importlib.util
@@ -12,7 +12,7 @@ _MARK = "_unsloth_full_speed"
 
 
 def _cover_workers(package, ask):
-    """A worker never inherits it. datasets' map() uses `multiprocess`, a copy of multiprocessing."""
+    """Workers never inherit it."""
     try:
         popen = importlib.import_module(package + ".popen_spawn_win32").Popen
     except ImportError:
@@ -30,7 +30,7 @@ def _cover_workers(package, ask):
 
 
 def _load_helper():
-    """By its path: `import studio` would run a user's own studio.py."""
+    """By path: `import studio` would run a user's studio.py."""
     path = Path(__file__).resolve().parents[1] / "studio" / "backend" / "utils" / "windows_power.py"
     spec = importlib.util.spec_from_file_location("_unsloth_windows_power", path)
     module = importlib.util.module_from_spec(spec)

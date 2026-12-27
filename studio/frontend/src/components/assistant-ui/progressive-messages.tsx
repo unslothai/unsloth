@@ -109,7 +109,7 @@ export function subscribeMountedRows(listener: () => void): () => void {
   };
 }
 
-/** DOM readers must await this, or they see a short conversation. */
+/** DOM readers must await this, or see a short conversation. */
 export const PROGRESSIVE_MOUNT_SEARCH_MS = 400;
 
 export async function completeProgressiveMounts(
@@ -119,7 +119,7 @@ export async function completeProgressiveMounts(
   const wanted = () =>
     [...activeWindows].filter((entry) =>
       wants === undefined || wants(entry.viewportRef.current));
-  // A never-filled set counts as empty only after the deadline: threads loading history look empty too.
+  // A never-filled set counts as empty only past the deadline: threads loading history look empty.
   const deadline = Date.now() + PROGRESSIVE_MOUNT_SEARCH_MS;
   let observed = false;
   for (;;) {
@@ -956,7 +956,7 @@ function useThreadWindow(
     const beforePrint = () => {
       printingRef.current = true;
       modeRef.current = "fill";
-      // Print lays out only mounted rows, so mount all now, even over a commit in flight.
+      // Print lays out only mounted rows: mount all now, even mid-commit.
       if (winRef.current != null && viewport.clientHeight > 0) commit(null, true);
     };
     const afterPrint = () => {

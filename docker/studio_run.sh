@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# supervisord's studio program. Applies the initial admin password only while none
-# is stored: `unsloth studio` exits 1 when handed one afterwards, so a restart of the
-# program (crash, unsloth-studio-update, docker restart) would park Studio in FATAL.
-# The launcher leaves the value in a root-only file, never in supervisord's
-# environment, and this decides at every spawn.
-#
-#   unsloth-studio-run                start Studio
-#   unsloth-studio-run --stored       exit 0 when an admin password is stored
-#   unsloth-studio-run --initialized  exit 0 when the admin row is committed
+# Initial password only while none is stored: else `unsloth studio` exits 1.
 set -euo pipefail
 
 STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
@@ -30,7 +22,7 @@ PY
 }
 
 password_stored() {
-    # Stored = admin row with must_change_password=0; a pre-column row counts as stored.
+    # Stored: must_change_password=0, or a row predating that column.
     python3 - "${STUDIO_HOME}/auth/auth.db" <<'PY'
 import sqlite3, sys
 from urllib.parse import quote
@@ -59,15 +51,15 @@ case "${1:-}" in
 esac
 
 unset UNSLOTH_STUDIO_PASSWORD
-# Managed accounts' tools run as uid 0: delete the plaintext once stored.
+# Accounts' tools run as uid 0: delete plaintext once stored.
 if [[ -e "$INITIAL" ]] && password_stored; then
     rm -f "$INITIAL"
 fi
 if [[ -s "$INITIAL" ]] && ! password_stored; then
-    # Byte for byte: $(<file) would drop a trailing newline.
+    # $(<file) would drop a trailing newline.
     IFS= read -r -d '' UNSLOTH_STUDIO_PASSWORD < "$INITIAL" || true
     export UNSLOTH_STUDIO_PASSWORD
-    # $$ becomes the CLI via exec; remove the file only once the password is stored.
+    # $$ execs the CLI; rm only once stored.
     _wait="${UNSLOTH_STUDIO_PASSWORD_WAIT:-600}"
     [[ "$_wait" =~ ^[0-9]+$ ]] || _wait=600
     (

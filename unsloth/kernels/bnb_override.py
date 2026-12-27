@@ -47,7 +47,7 @@ import torch.utils.checkpoint  # noqa: E402
 
 
 def _apply(function, *args):
-    # Dynamo special-cases Function.apply by name, so route through a plain function.
+    # Dynamo special-cases Function.apply by name: call it via a plain function.
     return function.apply(*args)
 
 
@@ -224,7 +224,7 @@ def _bnb_fused_takes(self, x, quant_state):
     if n <= K or n > _BNB_FUSED_MAX_ROWS * K:
         return False
     if _BNB_PICK is None or torch.compiler.is_compiling():
-        # No heuristic to ask, or traced (symbolic sizes): leave the whole range to bitsandbytes.
+        # No heuristic, or traced (symbolic sizes): leave the whole range to bitsandbytes.
         return True
     picks = self.__dict__.get(_PICKS)
     take = None if picks is None else picks.get(n)
@@ -259,7 +259,7 @@ def _forward(self, x):
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     if weight.dtype is not torch.uint8:
-        # Gated on the weight itself: a process-global flag would become a Dynamo guard.
+        # Gated on the weight: a process-global flag would become a Dynamo guard.
         weight = _float_packed_as_uint8(weight)
     if (
         _BNB_FUSED
@@ -290,12 +290,12 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
-# Below this, bitsandbytes' faster fused GEMM is kept, although it rounds before the LoRA term is added.
+# Below this, keep bitsandbytes' faster fused GEMM, although it rounds before adding the LoRA term.
 _LORA_ADD_MIN_ROWS = 128
 
 
 def _nf4_lora_add(self, x):
-    """Returns add(delta): delta + this layer's output without its bias, rounded once; None if ineligible."""
+    """Returns add(delta): delta + this layer's output without bias, rounded once; None if ineligible."""
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     compiling = torch.compiler.is_compiling()
@@ -307,7 +307,7 @@ def _nf4_lora_add(self, x):
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
-            and not compiling  # compiled blocks never run it (_block_compile.py), and a limit would be one more guard
+            and not compiling  # compiled blocks never run it (_block_compile.py); a limit would add a guard
             and x.shape[0] < _LORA_ADD_MIN_ROWS
             and _bnb_fused_takes(self, x, quant_state)
         )

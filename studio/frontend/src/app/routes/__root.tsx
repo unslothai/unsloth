@@ -29,7 +29,7 @@ import {
   hasSettledAuthSession,
   useIsAccountOwner,
 } from "@/features/auth";
-import type { ChatSearch } from "@/features/chat/chat-search";
+import { type ChatSearch, queryParam } from "@/features/chat/chat-search";
 import type { ChatSurface } from "@/features/claw";
 // eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
 import {
@@ -517,6 +517,7 @@ function RootLayout() {
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
   const rawLive = rawSearch?.live === true ? true : undefined;
+  const rawQuery = queryParam(rawSearch ?? {});
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
@@ -524,8 +525,9 @@ function RootLayout() {
       new: rawNew,
       project: rawProject,
       live: rawLive,
+      q: rawQuery,
     }),
-    [rawThread, rawCompare, rawNew, rawProject, rawLive],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive, rawQuery],
   );
   // Seed only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});

@@ -669,7 +669,7 @@ const CONTROL_TYPE_LABELS: Record<string, string> = {
   pose: "Pose (map)",
 };
 
-// The number box accepts higher typed values on purpose.
+// The number box purposely allows higher typed values.
 const RUNS_SLIDER_MAX = 128;
 const DIM_OPTIONS = [
   256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1152, 1280,
@@ -757,7 +757,7 @@ async function encodeExport(
     throw new Error(`could not encode ${format}`);
   }
   if (blob.type !== `image/${format}`) {
-    // WebKit can silently return PNG bytes when an encoder is unavailable.
+    // WebKit can silently return PNG bytes when an encoder is missing.
     throw new Error(`${format} encoding is unavailable`);
   }
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -1727,7 +1727,7 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
         value={
           engagedAttentionBackend(status)
             ? formatResolvedValue("attention_backend", engagedAttentionBackend(status))
-            // sd.cpp reports no attention backend, so "Native SDPA" would be wrong there.
+            // sd.cpp reports no attention backend, so "Native SDPA" would be wrong.
             :
               isNativeEngineStatus(status)
               ? "sd.cpp built-in"
@@ -2023,7 +2023,7 @@ export function ImagesPage({
     formSize.current = { width, height };
     if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
   }, [width, height]);
-  // Choosing the size already shown changes no state, so the effect above cannot see it.
+  // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
   const chooseSize = useCallback(() => {
     pageSize.current = null;
@@ -2241,7 +2241,7 @@ export function ImagesPage({
     },
     [rememberedModel, pickComponentFiles, initialLoadProbe],
   );
-  // Persisted because status does not say which card; a stale id is dropped on send.
+  // Persisted as status does not say which card; a stale id is dropped on send.
   const [selectedGpu, setSelectedGpu] = usePersistedChoice(
     "unsloth_image_gpu_choice",
     "auto",
@@ -2582,7 +2582,7 @@ export function ImagesPage({
   const pickToast = useDiffusionPickToast();
 
   const cancelSeq = useRef(0);
-  // The compensating unload carries no identity, so it must not fire once a newer load owns the page.
+  // The compensating unload has no identity, so it must not fire once a newer load owns the page.
   const loadSeq = useRef(0);
   // Settles only after handleLoad finishes: begin_load refuses a second load while one is live.
   const pendingStart = useRef<Promise<unknown> | null>(null);
@@ -2595,7 +2595,7 @@ export function ImagesPage({
     pendingConsent.current?.abort();
     pickGuard.cancel();
     pickToast.dismissAll();
-    // Clearing the poll timer does not stop requests already awaiting a response.
+    // Clearing the poll timer does not stop requests awaiting a response.
     cancelSeq.current += 1;
     pendingDeploy.current = null;
     if (pollTimer.current) clearTimeout(pollTimer.current);
@@ -2675,7 +2675,7 @@ export function ImagesPage({
     };
   }, [loraCapable, status?.family, loraRefreshKey]);
 
-  // torchao int8/fp8 builds take adapters only at load time, so drop the selection rather than 400.
+  // torchao int8/fp8 builds take adapters only at load, so drop the selection rather than 400.
   const residentBuildKey = `${status?.repo_id ?? ""}|${String(
     status?.resolved?.transformer_quant?.value ?? "",
   )}`;
@@ -2853,7 +2853,7 @@ export function ImagesPage({
   const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? null) : null;
   const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;
   if (viewerId && (!active || !viewerImage)) setViewerId(null);
-  // Without our tile menu, the webview's image menu appears, and it cannot act on blob: URLs.
+  // Without our tile menu, the webview's image menu appears, which cannot act on blob: URLs.
   const [tileMenuId, setTileMenuId] = useState<string | null>(null);
   if (tileMenuId && (!active || !images.some((image) => image.id === tileMenuId))) setTileMenuId(null);
   // Pruning must not revoke the image on screen.
@@ -3152,7 +3152,7 @@ export function ImagesPage({
         return next;
       });
       try {
-        // The server stamps pinned_at on PATCH, so requests are serialized to follow click order.
+        // The server stamps pinned_at on PATCH: serialize requests to follow click order.
         await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Failed to pin image");
@@ -3175,7 +3175,7 @@ export function ImagesPage({
         try {
           await resyncWindow(loadedCount, () => stripEpoch.current === epoch);
         } catch {
-          // Best-effort: the strip is still usable, just possibly short one image until a reload.
+          // Best-effort: the strip stays usable, maybe one image short until a reload.
         }
       }
     },
@@ -3700,7 +3700,7 @@ export function ImagesPage({
     try {
       setStatusIfNewest(ticket, ownDiffusionStatus(await getDiffusionStatus()));
     } catch {
-      // Status is best-effort; a failed poll should not surface an error toast.
+      // Status is best-effort: no error toast for a failed poll.
     }
   }, [setStatusIfNewest]);
 
@@ -3945,7 +3945,7 @@ export function ImagesPage({
     pollTimer.current = setTimeout(() => void pollLoadProgress(), 1000);
   }, [dismissLoadToast, refreshStatus, loadToast, offerLoadAnywayFor, rememberFinishedLoad]);
 
-  // refreshStatus cannot restore tracking because a first load is not yet resident.
+  // refreshStatus cannot restore tracking: a first load is not yet resident.
   const restoreLoadTracking = useCallback(() => {
     loadTrackingRestored.current = true;
     setBusy("loading");
@@ -4083,7 +4083,7 @@ export function ImagesPage({
           }
         }
       } catch {
-        // Resume is best-effort; a failed probe just leaves the idle view.
+        // Resume is best-effort; a failed probe leaves the idle view.
       }
       if (!inFlight) clearPendingImageLoad();
       setInitialLoadProbe(inFlight ? "loading" : "idle");
@@ -4096,7 +4096,7 @@ export function ImagesPage({
           resumeGeneratePoll();
         }
       } catch {
-        // Resume is best-effort; a failed probe just leaves the idle view.
+        // Resume is best-effort; a failed probe leaves the idle view.
       }
       setGenerateProbed(true);
     })();
@@ -4499,7 +4499,7 @@ export function ImagesPage({
   }, []);
   const applyEditSource = useCallback(
     (dataUrl: string) => {
-      // FLUX.2 klein edits through Reference; without this fallback the source lands hidden on Create.
+      // FLUX.2 klein edits through Reference; without this fallback the source hides on Create.
       const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
         ? "edit"
         : isWorkflowEnabled("transform", supported)
@@ -4658,7 +4658,7 @@ export function ImagesPage({
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
       setPlannedPrecisionOptions(null);
-      // Staging starts no load, so revert the optimistic label here, for this job's pick only.
+      // Staging starts no load, so revert the optimistic label, only for this job's pick.
       if (quantRevert.current && quantRevert.current === stagedQuantRevert.current) {
         revertPick(quantRevert.current);
         quantRevert.current = null;
@@ -4737,7 +4737,7 @@ export function ImagesPage({
       );
       return getDiffusionDownloadPlan({
         model_path: repoId,
-        // The display id lets the plan redirect a retired copy's snapshot as the load will.
+        // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
         gguf_filename: opts.filename,
         base_repo: opts.baseRepo,
@@ -4779,7 +4779,7 @@ export function ImagesPage({
         downloadSnapshot !== undefined || (!forceLoad && modelSelectionAction === "download");
       // Read before the first await: a Load anyway retry sets it only around this call.
       const oversizedRetry = oversizedLoadOnce.current && !downloadOnly;
-      // Not bumped for download-only picks, or the interrupted load fails its stale check silently.
+      // Not bumped for download-only picks, or the interrupted load silently fails as stale.
       const pick = downloadOnly ? pickSeq.current : ++pickSeq.current;
       if (!downloadOnly) dismissLoadAnyway();
       // A pick that stages nothing must still drop the previous staged load.
@@ -5297,7 +5297,7 @@ export function ImagesPage({
     setEngineChoice("sd_cpp");
     // Now, not on the next render: the plan and the staged snapshot read the select through this ref.
     engineSelection.current = { ...engineSelection.current, choice: "sd_cpp" };
-    // Goes through the plan to stage native companions the diffusers load never fetched.
+    // Plan first to stage native companions the diffusers load never fetched.
     void loadOrStage(
       l.repoId,
       { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo },
@@ -5684,7 +5684,7 @@ export function ImagesPage({
     fittedHeight = fitted.height;
   }
 
-  // Width / Height are shared with Create, so leaving Reference restores them unless they were changed.
+  // Create shares Width / Height, so leaving Reference restores them unless changed.
   const referenceKey = workflow === "reference" && buildKey ? buildKey : null;
   if (referenceKey !== null && referenceKey !== referenceRaise?.key) {
     const raised = raiseToEditResolution(
@@ -6707,7 +6707,7 @@ export function ImagesPage({
         options={withNvfp4Option(
           [
             ["auto", "Default"],
-            // Omitting the field does not mean dense: a family default can pick a scheme.
+            // Omitting the field doesn't mean dense: a family default can pick a scheme.
             ["none", "Dense (bf16)"],
             ["fp8", "FP8 (storage)"],
             ["fp8_dynamic", "FP8 (compute)"],
@@ -7725,7 +7725,7 @@ export function ImagesPage({
                         <Input
                           value={sel.id}
                           autoFocus={i === focusLoraRow}
-                          // One-shot, so a recipe restore mounting a row at this index stays unfocused.
+                          // One-shot, so a recipe restore mounting a row here stays unfocused.
                           onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
                           list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                           placeholder="owner/name or owner/name:file.safetensors"

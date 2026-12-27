@@ -156,7 +156,7 @@ class MappedFileReader:
             with self._lock:
                 self.read_bytes += size
             return True
-        except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
+        except Exception:  # the copy out of the mapping still works
             return False
 
     def close(self) -> None:
@@ -165,6 +165,37 @@ class MappedFileReader:
             self._maps = []
         for handle in files:
             handle.close()
+
+
+class _LinuxFileMappings:
+    """Which tensors lie in a mapped file, by address: their memory may differ from the file (private changes)."""
+
+    def __init__(self) -> None:
+        self._maps: list[tuple[int, int]] = []
+        with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as lines:
+            for line in lines:
+                fields = line.split(None, 5)
+                if len(fields) == 6 and fields[4] != "0":
+                    start, end = fields[0].split("-")
+                    self._maps.append((int(start, 16), int(end, 16)))
+        self._maps.sort()
+
+    def holds(self, tensor: Any) -> bool:
+        address = int(tensor.data_ptr())
+        at = bisect_right(self._maps, (address, sys.maxsize)) - 1
+        return at >= 0 and address < self._maps[at][1]
+
+    def close(self) -> None:
+        self._maps = []
+
+
+def file_mappings(sources: Iterable[Any]) -> Any:
+    if not sys.platform.startswith("linux"):
+        return mapped_file_reader(sources)
+    try:
+        return _LinuxFileMappings()
+    except Exception:
+        return None
 
 
 def mapped_file_reader(sources: Iterable[Any]) -> Optional[MappedFileReader]:

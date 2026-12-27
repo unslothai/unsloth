@@ -267,6 +267,22 @@ def test_a_host_backup_that_cuts_into_the_ram_reserve_stays_unfused(engine, monk
     assert _merged_layers(engine.unet) > 0
 
 
+def test_a_second_fold_does_not_pay_again_for_pages_the_first_one_wrote(engine, monkeypatch):
+    from core.inference import diffusion_lora_fuse as lf
+    from core.inference import video_load_host_ram as host_ram
+
+    counted, charged = [], []
+    monkeypatch.setattr(
+        host_ram, "mapped_host_mib", lambda mods: counted.append(len(mods)) or len(mods)
+    )
+    monkeypatch.setattr(lf, "_host_backup_fits", lambda _n, mib: charged.append(mib) or True)
+    for _ in range(2):
+        assert lf.fuse(engine.pipe, [engine.unet])
+        lf.unfuse(engine.pipe)
+    assert counted[0] > 0 and counted[1:] == [0]
+    assert charged == counted
+
+
 @pytest.mark.parametrize(
     "available_mib, nbytes_mib, fits",
     [
@@ -314,7 +330,9 @@ def _pinned_backup_charge(monkeypatch, shapes):
     monkeypatch.setattr(lf, "_backup_on_device", lambda device, nbytes: False)
     monkeypatch.setattr(lf, "_host_backup_pinned", lambda device: True)
     charged, pinned = [], []
-    monkeypatch.setattr(lf, "_host_backup_fits", lambda nbytes: charged.append(nbytes) or True)
+    monkeypatch.setattr(
+        lf, "_host_backup_fits", lambda nbytes, _written: charged.append(nbytes) or True
+    )
     real_empty = torch.empty
 
     def empty(

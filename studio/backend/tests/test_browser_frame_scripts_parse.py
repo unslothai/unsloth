@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The browser panel's frame shell is one script assembled from several Python strings (BROWSER_NETWORK_JS and
-_PAGE_STORAGE_JS are pasted into _FRAME_HTML's boot function). Each piece can parse on its own while the assembled
-script does not, for example a `const route` in the network code beside the history code's `let route`. Then no
-page renders in the panel at all. Parse every inline script exactly as it is served."""
+"""Each inline script of the browser panel parses as served: pieces that parse alone can clash (`const` / `let route`)."""
 
 import os
 import re

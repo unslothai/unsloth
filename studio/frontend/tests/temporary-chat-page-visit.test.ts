@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-type Search = { thread?: string; compare?: string; new?: string; project?: string; live?: true };
+type Search = { q?: string; thread?: string; compare?: string; new?: string; project?: string; live?: true };
 
 const page = readSrc("features/chat/chat-page.tsx");
 const between = (from: string, to: string, source = page) => {
@@ -194,6 +194,20 @@ test("a new chat opened from a temporary one is ordinary, also while the last id
   chat.leave();
   chat.newChat("n3");
   assert.equal(chat.read(), false);
+});
+
+test("a question from a link stays in a temporary chat, and Back finds the chat it was opened from", () => {
+  for (const temporary of [true, false]) {
+    const chat = openChat({ new: "n" }, []);
+    chat.set(temporary);
+    chat.render();
+    chat.show(null, { q: "question" });
+    assert.equal(chat.read(), temporary);
+    chat.show(null, { new: "query-1" });
+    assert.equal(chat.read(), temporary);
+    chat.show(null, { new: "n" });
+    assert.equal(chat.read(), temporary);
+  }
 });
 
 test("a chat Studio opens as temporary gets an address to come back to, and a saved chat keeps its own", () => {

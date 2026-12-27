@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The hosted file is W8A8 only, so only loads whose runtime build is W8A8 qualify."""
+"""The hosted file is W8A8, so only loads whose runtime build is W8A8 qualify."""
 
 from __future__ import annotations
 
@@ -19,10 +19,10 @@ ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
 _QWEN21_FAMILY_NAME = "qwen-image-2.1"
 ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
     _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
-    # Not the 32 GB gfx1201 (R9700): its first image after a start was slower than with bf16.
+    # Not the 32 GB gfx1201 (R9700): its first image was slower than with bf16.
     "flux.3-klein": frozenset({"gfx1200"}),
 }
-# On 16 GB cards the bf16 DiT cannot stay resident, so AUTO would build the slower weight-only int8.
+# On 16 GB cards the bf16 DiT cannot stay resident, so AUTO would build slow weight-only int8.
 ROCM_HOSTED_INT8_SMALL_CARD_ARCHS: dict[str, frozenset[str]] = {
     "flux.3-klein": frozenset({"gfx1201"}),
 }
@@ -137,6 +137,7 @@ def rocm_convrot_source(source: Any) -> Any:
             filename = names[0],
             fallback_filenames = tuple(names[1:]),
             declared_filenames = declared,
+            local_file = getattr(source, "local_file", None),
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
         return None
@@ -188,7 +189,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         name = getattr(fam, "name", None)
         if not rocm_image_hosted_int8_family_ok(fam):
             return None
-        # On an unprobed card ask the eager tier first: the compiled one would run the compile probe.
+        # Unprobed card: ask the eager tier first, the compiled one runs the compile probe.
         known = _compile_answer_known(target)
         compiled = known and rdna_explicit_int8_reason(target, name) is not None
         eager = None if compiled else rdna_eager_w8a8_reason(target, name)
@@ -251,7 +252,10 @@ def load_rocm_hosted_transformer(
                 scheme = TQ_INT8,
                 logger = logger,
             )
-        base_name = os.path.basename(str(path or "")).lower()
+        # A picked file may have any name; its header said which layout it is.
+        base_name = os.path.basename(
+            str(convrot.local_file and convrot.filename or path or "")
+        ).lower()
         if not _is_convrot_safetensors(base_name):
             if path is not None and logger is not None:
                 logger.info(

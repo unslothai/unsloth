@@ -502,11 +502,14 @@ def test_running_out_of_memory_renders_the_pair_one_after_the_other(monkeypatch,
     want = [_images(engine, seed = s)[0] for s in (7, 8)]
     _images(engine, seed = 7, batch_size = 2)
     state = _out_of_memory_once(monkeypatch, engine, model, where)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     before = tp2.status(model)["pair_calls"]
     got = _images(engine, seed = 7, batch_size = 2)
     assert len(got) == 2 and all(_same(a, b) for a, b in zip(got, want))
     assert state.blocks is None
     assert "ran out of memory" in rows.pair_refusal(engine._state.pipe)
+    assert forgotten == ["diffusion"]
     pairs = tp2.status(model)["pair_calls"]
     assert pairs - before <= STEPS
     assert len(_images(engine, seed = 7, batch_size = 2)) == 2
