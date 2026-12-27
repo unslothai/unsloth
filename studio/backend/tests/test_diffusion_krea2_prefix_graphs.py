@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 with prefix-K/V attention and the text trim is never armed for CUDA graphs: the per-prompt key start would
-decline every whole-step call, while arming still sized an offloaded placement (every block streamed)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

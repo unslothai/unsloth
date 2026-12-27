@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Without a GPU the holiday decorations are stepped by Chromium's compositor thread, on one 15 fps grid. Stepping them
-// from the page, or redrawing a window-wide canvas for ten flakes, cost 3 to 4x an idle page (Composer gate, idle).
+// Without a GPU, decorations must step on Chromium's compositor; page-driven steps cost far more.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -193,7 +192,6 @@ const TWINKLE = [
 const endless = (name: string, duration: number, delay = 0) =>
   new FakeAnimation(name, new FakeElement("span"), { duration, delay, iterations: Number.POSITIVE_INFINITY }, TWINKLE);
 
-/** The progress an animation shows at time `t`, as the browser computes it from start time, duration and steps(). */
 function shown(a: FakeAnimation, t: number): number {
   const n = Number(/^steps\((\d+)\)$/.exec(String(a.timing.easing))?.[1]);
   assert.ok(n > 0, `not stepped: ${a.timing.easing}`);
@@ -285,7 +283,6 @@ test("a palette, motion or mount change moves the copies with their CSS animatio
     flush();
     const [copy] = edge.target.made;
     assert.equal(copy.playState, "running");
-    // A second look changes nothing.
     classChanged();
     flush();
     assert.equal(edge.target.made.length, 1);
@@ -295,7 +292,6 @@ test("a palette, motion or mount change moves the copies with their CSS animatio
     flush();
     assert.equal(copy.playState, "idle");
     assert.equal(edge.playState, "running");
-    // Back on, then cancelled by another palette.
     edge.timing = { ...edge.timing, iterations: Number.POSITIVE_INFINITY, duration: 4000 };
     classChanged();
     flush();
@@ -394,7 +390,6 @@ test("sparse snow without a GPU is one small layer per flake moved by the compos
     time += 19_000;
     flush();
     for (const e of moved) assert.deepEqual(e.made.map((a) => a.playState), ["idle", "running"]);
-    // Hidden, nothing is rebuilt; shown again, it flies on.
     (g.document as { hidden: boolean }).hidden = true;
     flush();
     assert.equal(moved[0].made.length, 2);

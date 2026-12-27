@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import contextlib
 import math
@@ -557,8 +547,7 @@ def _tokenizer_mismatch(
     for key in ("bos", "eos"):
         source = values.get(f"tokenizer.ggml.add_{key}_token")
         if source is None:
-            # Without the key llama.cpp picks a per-vocabulary default (BOS on for SentencePiece). A tokenizer
-            # adding nothing gets the key written as false (`_header_flags`); one adding the token falls back.
+            # Without the key llama.cpp picks a per-vocabulary default, so a tokenizer adding the token falls back.
             if adds[key]:
                 return f"the tokenizer adds {key.upper()} and the source GGUF does not say so"
         elif bool(source) != adds[key]:
@@ -864,6 +853,27 @@ def plan_stream_merge(
         if getattr(module, "_unsloth_initial_lora", None):
             return None, "LoRA relative to a rewritten base"
     infos = {info["name"]: info for info in layout["tensors"]}
+    # Qwen4's loader exposes two packed linears over consecutive rows of one GGUF tensor.
+    pairs = {}
+    if values.get("general.architecture") == "qwen4exp":
+        from .gguf_packed import _FUSED_ROW_SPLITS, _block_leaf
+        identity = getattr(base, "_unsloth_gguf_base", None) or {}
+        for source, rows in identity.get("fused", {}).items():
+            index, leaf = _block_leaf(source)
+            if leaf != "attn_qkv_gate.weight" or source not in infos:
+                continue
+            info = infos[source]
+            stem = source.removesuffix(".weight")
+            if f"{stem}.scale" in infos or f"{stem}.input_scale" in infos:
+                continue
+            if len(rows) != 2 or min(rows) <= 0 or info["ne"][1:] != [sum(rows)]:
+                continue
+            halves = tuple(f"blk.{index}.{key}" for key in _FUSED_ROW_SPLITS[leaf][:2])
+            if any(key in infos for key in halves):
+                return None, f"{source} overlaps an unfused tensor"
+            for key, count in zip(halves, rows):
+                infos[key] = dict(info, name = key, ne = [info["ne"][0], count])
+            pairs[source] = halves
     header = type("H", (), {})()
     header.architecture = values.get("general.architecture")
     header.tensors = [type("T", (), {"name": name})() for name in infos]
@@ -908,6 +918,19 @@ def plan_stream_merge(
         return None, "no LoRA layer to merge"
     if len({info["name"] for info, *_ in targets}) != len(targets):
         return None, "two LoRA layers share one GGUF tensor"
+    if pairs:
+        by_name = {t[0]["name"]: t for t in targets}
+        for source, (first, second) in pairs.items():
+            if first not in by_name and second not in by_name:
+                continue
+            if first not in by_name or second not in by_name:
+                return None, f"only one half of {source} is adapted"
+            parts = (by_name.pop(first), by_name.pop(second))
+            info = dict(infos[source], parts = parts)
+            if sum(_tensor_nbytes(t[0]) for t in parts) != _tensor_nbytes(info):
+                return None, f"{source} is not split on block boundaries"
+            by_name[source] = (info, *parts[0][1:])
+        targets = list(by_name.values())
     embed = infos.get("token_embd.weight")
     embedding = base.get_input_embeddings() if hasattr(base, "get_input_embeddings") else None
     if embed is not None and embedding is not None and getattr(embedding, "num_embeddings", None):
@@ -1000,11 +1023,7 @@ def _lora_delta(
     rows = None,
     cols = None,
 ):
-    """Float32 LoRA delta for `rows` (and `cols`) of the weight: each adapter's term in float64, rounded once to
-    float32, then summed in adapter order. A float32 matmul picks its kernel (and so its summation order) by shape:
-    one row (gemv) or a few rows round differently from the whole matrix (up to ~80% of elements on MKL's AVX2 path).
-    Float32 products are exact in float64, so the block only moves the last float64 bit; after the rounding about 1
-    element in 1e8 still differs by 1 ulp, which practically never flips a requantized byte."""
+    """Float64 terms: a float32 matmul rounds differently by shape, so a few rows would not match the whole matrix."""
     dtype = _delta_dtype(device)
     delta = None
     for adapter in adapters:
@@ -1031,8 +1050,7 @@ def _add_lora_delta(
     tile_rows = None,
     columns = None,
 ):
-    """`weight += _lora_delta(...)` for `rows` in float64 blocks; an adapter whose blocks outgrow the tile uses float32,
-    which can round differently across tile sizes; `tile_rows` (the full tile) sets the precision per tensor."""
+    """Adds the LoRA delta in float64; an adapter whose blocks outgrow `tile_rows` (the full tile) uses float32."""
     n, cols = weight.shape
     budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
     # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
@@ -1078,9 +1096,7 @@ def _float32_math(device):
 
 
 _MERGE_CHUNK_ELEMENTS = 1 << 24
-# Largest merged |weight| each requantized type stores without an infinity. The block types keep their scales and
-# minimums in float16, each bounded by the block's largest |weight|, so float16's maximum is a safe bound for them;
-# float32 holds any finite value and bfloat16 shares float32's exponent range (its largest finite value is below).
+# Block types keep scales and minimums in float16, so its maximum bounds |weight|; 30 is bfloat16.
 _FP16_MAX = 65504.0
 _ENCODABLE_MAGNITUDE = {0: math.inf, 30: 3.3895313892515355e38}
 
@@ -1146,8 +1162,7 @@ def _rounds_by_chance(
     adapters,
     columns = None,
 ):
-    """Whether base + LoRA is rounded on the base's own scales by chance. A base in its own type sits on the grid: round
-    to nearest would drop a LoRA below half a step. A LoRA large enough to survive that is quantized as any weight."""
+    """A base in its own type sits on the grid, so round to nearest would drop a LoRA below half a step."""
     from . import lora_rounding
 
     ggml_type = info["type"]
@@ -1293,6 +1308,16 @@ def _write_merged_tensor(
     resident = None,
     owner = None,
 ):
+    if "parts" in info:
+        offset, written = info["offset"], 0
+        for part, name, sublayer, active in info["parts"]:
+            # Input offsets advance by the packed size even when out_type is widened.
+            piece = dict(part, offset = offset, out_type = _out_type(info))
+            written += _write_merged_tensor(
+                dst, src, piece, sublayer, active, config, resident, f"{name}.base_layer"
+            )
+            offset += _tensor_nbytes(part)
+        return written
     nbytes = _tensor_nbytes(info)
     if info["name"].endswith(_ROTARY_TENSORS) or info.get("model_rows") is not None:
         if layer.get_base_layer().input_permutation is not None:
@@ -1363,9 +1388,7 @@ def _out_type(info):
 
 
 def _widen_targets(layout, targets):
-    """(layout, targets, added bytes) with adapted tensors in F16, or None for a dense model or too much growth.
-    Base weights lie on their quant type's grid, so requantizing base + LoRA rounds a small LoRA away. A mixture of
-    experts adapts only a small part of its bytes (its attention), so 16 bit costs little there."""
+    """Requantizing base + LoRA rounds a small LoRA away; 16 bit costs little in a mixture of experts."""
     if not any("_exps." in info["name"] for info in layout["tensors"]):
         return None
     adapted = {info["name"] for info, *_ in targets if info["type"] not in (0, 1, 30)}

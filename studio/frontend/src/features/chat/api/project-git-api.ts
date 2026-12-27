@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import { onRemote } from "../lib/sign-in-refused";
 import type { ProjectRecord } from "../types";
 
 export type GitState = {
@@ -79,6 +80,16 @@ export type GitBranch = {
   remote?: string;
 };
 
+export type GithubAccount = {
+  github: boolean;
+  completed?: boolean;
+  signedIn?: boolean;
+  tool?: boolean;
+  install?: string | null;
+  code?: string | null;
+  error?: string | null;
+};
+
 export class GitError extends Error {
   readonly code: string;
   readonly paths: string[];
@@ -137,9 +148,11 @@ export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
   );
 
 export const getPullTarget = (projectId: string) =>
-  request<{ defaultBranch: string; repository: string | null }>(
-    projectId,
-    "/pulls/target",
+  onRemote(projectId, "read", () =>
+    request<{ defaultBranch: string; repository: string | null }>(
+      projectId,
+      "/pulls/target",
+    ),
   );
 
 export const createPullRequest = (
@@ -172,15 +185,26 @@ export const gitUndoCommit = (projectId: string, head: string) =>
 export const gitPush = (
   projectId: string,
   body: { branch: string; head: string; url: string },
-) => request<{ remote: string }>(projectId, "/push", { body });
+) => onRemote(projectId, "push", () => request<{ remote: string }>(projectId, "/push", { body }));
+
+export const gitAccount = (projectId: string, signal?: AbortSignal, read = false) =>
+  request<GithubAccount>(projectId, read ? "/account?read=true" : "/account", { signal });
+
+export const gitSignIn = (projectId: string, read = false) =>
+  request<GithubAccount>(projectId, read ? "/sign-in?read=true" : "/sign-in", { method: "POST" });
+
+export const gitCancelSignIn = (projectId: string, read = false) =>
+  request<GithubAccount>(projectId, read ? "/sign-in?read=true" : "/sign-in", { method: "DELETE" });
 
 export const gitPull = (projectId: string, branch: string) =>
-  request<{ commits: number }>(projectId, "/pull", { body: { branch } });
+  onRemote(projectId, "read", () =>
+    request<{ commits: number }>(projectId, "/pull", { body: { branch } }),
+  );
 
 export const gitUpdate = (projectId: string, branch: string, head: string) =>
-  request<{ commits: number }>(projectId, "/update", {
-    body: { branch, head },
-  });
+  onRemote(projectId, "read", () =>
+    request<{ commits: number }>(projectId, "/update", { body: { branch, head } }),
+  );
 
 export const gitDiscard = (
   projectId: string,
@@ -224,7 +248,9 @@ export const gitLog = (
   );
 
 export const gitFetch = (projectId: string) =>
-  request<{ remotes: number }>(projectId, "/fetch", { method: "POST" });
+  onRemote(projectId, "read", () =>
+    request<{ remotes: number }>(projectId, "/fetch", { method: "POST" }),
+  );
 
 export const gitDraft = (
   projectId: string,

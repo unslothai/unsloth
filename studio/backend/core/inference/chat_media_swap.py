@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in chat image swap: save chat KV, evict chat, load and render an image, unload, reload chat
-and KV; runs between two rounds of a turn, so nothing streams from llama-server meanwhile, and
-any failure after the eviction still restores chat."""
-
 from __future__ import annotations
 
 import asyncio
@@ -242,8 +238,7 @@ class RoundTrip:
     render_started: Optional[float] = None
     # Keep new requests out through swap cleanup and Transformers restore.
     hold_requests: Optional[Callable[[], Any]] = None
-    # True while this turn is the only generation; re-read under the gate, which stops new admissions but does not
-    # drain a chat admitted before it.
+    # True while this turn is the only generation; re-read under the gate, which does not drain earlier chats.
     still_alone: Optional[Callable[[], bool]] = None
     # True while an image or video load or render is running: the swap never evicts around one.
     media_busy: Optional[Callable[[], bool]] = None
@@ -365,7 +360,9 @@ class RoundTrip:
             error = exc
         finally:
             # A stopped beside load may still be loading in the background: only a finished render keeps it.
-            if beside and error is None and result != ERR_STOPPED:
+            # A load with adapters is not kept: later images without them would still get them.
+            adapters = getattr(self.media, "loras", None)
+            if beside and error is None and result != ERR_STOPPED and not adapters:
                 media_touched = False
                 self._note("image_kept_beside_chat")
             if media_touched:
@@ -598,9 +595,33 @@ def _in_process_request():
     return Request(scope, receive)
 
 
+def resolve_swap_pick(name: str):
+    from core.inference.chat_image_models import resolve_chat_image_model
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+    from core.inference.media_model_index import IMAGE_TASK, MediaModelPick
+    from utils.paths.path_utils import is_network_or_device_path
+
+    pick = _resolve_pick(DIFFUSION, name, IMAGE_TASK) or resolve_chat_image_model(name)
+    # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
+    if (
+        pick is None
+        and not is_network_or_device_path(name)
+        and os.path.isfile(os.path.join(name, "model_index.json"))
+    ):
+        pick = MediaModelPick(name, name, None, "pipeline")
+    return None if pick is None else _retired_copy_as_base(pick)
+
+
 class StudioImage:
-    def __init__(self, subject: str, render: Callable[[Callable[[], bool]], Awaitable[str]]):
+    def __init__(
+        self,
+        subject: str,
+        render: Callable[[Callable[[], bool]], Awaitable[str]],
+        loras: Optional[list[dict]] = None,
+    ):
         self.subject = subject
+        self.loras = loras
         self._render = render
         self.load_timeout_s = 600.0
         # Only this swap's admitted load is ever unloaded.
@@ -608,27 +629,11 @@ class StudioImage:
         self._prepared: Optional[tuple[str, Any]] = None
 
     async def prepare(self, name: str) -> None:
-        from core.inference.gpu_arbiter import DIFFUSION
-        from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
-        from core.inference.chat_image_models import resolve_chat_image_model
         from core.inference.media_locality import is_edit_only
-        from core.inference.media_model_index import IMAGE_TASK
-        from utils.paths.path_utils import is_network_or_device_path
 
-        pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
-        if pick is None:
-            pick = await asyncio.to_thread(resolve_chat_image_model, name)
-        # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
-        if (
-            pick is None
-            and not is_network_or_device_path(name)
-            and os.path.isfile(os.path.join(name, "model_index.json"))
-        ):
-            from core.inference.media_model_index import MediaModelPick
-            pick = MediaModelPick(name, name, None, "pipeline")
+        pick = await asyncio.to_thread(resolve_swap_pick, name)
         if pick is None:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
-        pick = _retired_copy_as_base(pick)
         if await asyncio.to_thread(is_edit_only, pick):
             raise SwapUnavailable(f"Error: '{pick.model_id}' only edits images.")
         self._prepared = (name, pick)
@@ -642,7 +647,9 @@ class StudioImage:
         if self._prepared is None or self._prepared[0] != name:
             await self.prepare(name)
         pick = self._prepared[1]
-        await _start_load(DIFFUSION, pick, self.subject)
+        await _start_load(
+            DIFFUSION, pick, self.subject, **({"loras": self.loras} if self.loras else {})
+        )
         self._admitted = (name, pick)
         backend = backend_for(DIFFUSION)
         deadline = time.monotonic() + self.load_timeout_s
@@ -769,6 +776,7 @@ def run_in_tool(
     render_limit_s: float,
     stop_render: Callable[[], None],
     swap_budget_s: float = SWAP_BUDGET_S,
+    loras: Optional[list[dict]] = None,
 ) -> str:
     """``render_limit_s`` counts from the render's start; the loads get ``swap_budget_s`` on top."""
     import concurrent.futures
@@ -788,8 +796,7 @@ def run_in_tool(
         load_policy = LoadPolicy(getattr(account, "load_policy", LoadPolicy.NEVER))
     except ValueError:
         load_policy = LoadPolicy.NEVER
-    # Only a credential allowed any load: a torch "cpu" device does not prove the image load stays off
-    # the GPU (MLX, a Vulkan / CUDA sd.cpp build), so a beside-only key could still evict chat.
+    # Needs any-load rights: a torch "cpu" device does not prove the load stays off the GPU (MLX, sd.cpp).
     if load_policy is not LoadPolicy.ANY:
         return ERR_LOAD_POLICY
     # Keyless API access (no key row) may be barred from loading models; it never swaps.
@@ -803,7 +810,7 @@ def run_in_tool(
     policy = current_policy()
     trip = RoundTrip(
         chat = StudioChat(subject),
-        media = StudioImage(subject, render),
+        media = StudioImage(subject, render, **({"loras": loras} if loras else {})),
         image_model = name,
         on_cancel = stop_render,
         hold_requests = _hold_swap_requests,

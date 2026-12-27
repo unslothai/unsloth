@@ -15,8 +15,7 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 
 import { MAX_VIDEO_LORAS } from "./video-lora";
 
-/** The Video page's load-time LoRA picker. Adapters are merged into the denoiser when the model loads, so
- * the rows are a pending selection: `reloadNeeded` flags one that differs from what the resident build baked. */
+/** LoRAs merge at model load, so rows are a pending selection. */
 export function VideoLoraField({
   catalog,
   selection,
@@ -66,7 +65,7 @@ export function VideoLoraField({
         )}
         {selection.map((sel, i) => (
           <div
-            // Index key: sel.id is the editable value, so keying on it drops focus.
+            // Index key: sel.id is editable, so keying on it drops focus.
             // biome-ignore lint/suspicious/noArrayIndexKey: the row position is its identity while editing
             key={i}
             className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2"
@@ -120,7 +119,7 @@ export function VideoLoraField({
           </div>
         )}
         {baked.length > 0 && (
-          <p className="text-ui-11 leading-snug text-muted-foreground" data-testid="video-baked-loras">
+          <p className="text-ui-11 leading-snug text-muted-foreground [overflow-wrap:anywhere]" data-testid="video-baked-loras">
             Baked into the loaded model: {baked.join(", ")}
           </p>
         )}

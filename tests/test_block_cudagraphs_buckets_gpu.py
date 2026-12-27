@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graph length buckets on a real GPU with real cudagraph trees: bucketed lengths keep
-graphs on past the 2-shape cap, each bucket records once and then replays, weights match eager over
-gradient accumulation; an unbucketed third length still turns graphs off."""
-
 import importlib.util
 import os
 import sys
@@ -134,8 +130,7 @@ def test_bucketed_lengths_keep_graphs_on_and_replay(monkeypatch, checkpoint):
     lengths = [128, 160, 192, 224, 128, 160, 192, 224, 128, 224]
     seen = []
     _train(lengths, checkpoint, after = lambda s: seen.append(dict(count)))
-    assert bc._CUDAGRAPH_STATE["off"] is None  # four bucket shapes, past the 2-shape cap
-    # The second pass over the same four buckets records nothing new, only replays.
+    assert bc._CUDAGRAPH_STATE["off"] is None
     assert seen[-1]["record"] == seen[3]["record"], seen
     assert seen[-1]["replay"] > seen[3]["replay"], seen
 

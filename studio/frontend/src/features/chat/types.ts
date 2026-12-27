@@ -23,7 +23,7 @@ export interface ProjectRecord {
   name: string;
   instructions?: string;
   mcpServerIds?: string[] | null;
-  /** name -> on. A skill that is not listed follows its global switch. */
+  /** A skill not listed follows its global switch. */
   skillChoices?: Record<string, boolean>;
   folderSkills?: boolean;
   rootPath?: string | null;
@@ -42,10 +42,9 @@ export interface ProjectRecord {
   lastActivityAt?: number | null;
 }
 
-/** A skill's null puts it back to its switch in Settings; the names left out stay as they are. */
+/** null resets a skill to its Settings switch; omitted stay unchanged. */
 export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   skillChoices?: Record<string, boolean | null>;
-  /** The folder a `folderSkills` yes was given for. */
   folderSkillsFor?: string | null;
 };
 
@@ -66,22 +65,17 @@ export interface ThreadRecord {
   archived: boolean;
   createdAt: number;
   updatedAt?: number;
-  /** OpenAI shell container from a prior response; cleared on `container_invalidated`. */
   openaiCodeExecContainerId?: string | null;
-  /** Anthropic code_execution container from a prior response; cleared on `container_invalidated`. */
   anthropicCodeExecContainerId?: string | null;
   forkedFromThreadId?: string | null;
   forkedFromMessageId?: string | null;
-  /** Null on forks made before the column existed, which show no divider. */
   forkBoundaryMessageId?: string | null;
   forkTitleBase?: string | null;
   modifiedAt?: number | null;
-  /** The scheduled task whose run made this chat (server-set). */
   scheduledTaskId?: string | null;
   sleepUntil?: number | null;
   sleepEvent?: "run" | null;
   memoryOff?: boolean;
-  /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings
     | null;

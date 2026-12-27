@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the Linux sandbox argv and its seccomp program actually say."""
-
 from __future__ import annotations
 
 import ast
@@ -54,7 +52,7 @@ def _plan(
 
 @pytest.fixture
 def bwrap():
-    """Skip without bubblewrap, as ``prepared`` does: the test calls the real ``prepare()``, which resolves bwrap first."""
+    """Skip without bubblewrap: the test calls the real prepare(), which resolves bwrap first."""
     if sandbox_linux.shutil.which("bwrap") is None:
         pytest.skip("bubblewrap is not installed on this host")
 
@@ -470,7 +468,6 @@ def _fake_tree(
     groups = (1000,),
     acl_dirs = (),
 ):
-    """Point the trust check at `found` over `entries` ({path: (mode, uid[, gid])}), in a namespace if `overflow`."""
     real_stat, real_access, real_listxattr = os.stat, os.access, os.listxattr
 
     def fake_stat(path, *args, **kwargs):
@@ -515,7 +512,7 @@ def _nix_tree(
 
 
 def test_a_nix_store_bwrap_is_trusted(monkeypatch):
-    # /nix/store is root:nixbld 1775: the sticky bit stops build users from replacing root's entries.
+    # /nix/store is root:nixbld 1775; the sticky bit stops build users replacing root's entries.
     _fake_tree(monkeypatch, _nix_tree())
     assert sandbox_linux._trusted_bwrap_path() == _NIX_BWRAP
 
@@ -584,7 +581,7 @@ def test_a_usr_writable_beyond_group_root_is_refused(monkeypatch, usr_mode, usr_
 
 
 def _fhs_tree():
-    """An FHS env (appimageTools, nixpkgs wrappers): / is the user's tmpfs, host files show as the overflow uid."""
+    """An FHS env: / is the user's tmpfs, and host files show as the overflow uid."""
     tree = _nix_tree(owner = _OVERFLOW, store_owner = _OVERFLOW)
     tree["/"] = (stat.S_IFDIR | 0o755, 1000)
     return tree
@@ -1055,7 +1052,6 @@ def _evaluate(
 
 
 def _share_cache(monkeypatch, cache):
-    """Share every subdirectory of *cache* that exists, as the real resolver would."""
     monkeypatch.setattr(
         sandbox_linux,
         "_model_cache_binds",
@@ -1069,7 +1065,6 @@ def _share_cache(monkeypatch, cache):
 
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
-    """A host cache with one populated subdirectory, shared into the jail."""
     directory = tmp_path / "hostcache"
     (directory / "hub").mkdir(parents = True)
     _share_cache(monkeypatch, directory)
@@ -1152,7 +1147,6 @@ class _SockFprog(ctypes.Structure):
 
 
 def _kernel_verdicts(block_userns):
-    """Each probe's errno from a fork child, 0 meaning allowed."""
     clone3_nr, unshare_nr = 435, sandbox_seccomp._USERNS_SYSCALLS[platform.machine().lower()][1]
     keyctl_nr = sandbox_seccomp._KEYRING_SYSCALLS[platform.machine().lower()][2]
     read_fd, write_fd = os.pipe()
@@ -1258,7 +1252,7 @@ def test_a_runtime_path_symlinked_out_of_the_workdir_is_not_bound(tmp_path, monk
 
 
 def test_a_symlinked_cache_ancestor_is_refused_rather_than_written_through(bwrap, tmp_path, cache):
-    """Refused rather than unlinked: symlinking a cache leaf at another volume is a legitimate layout."""
+    """Refused, not unlinked: symlinking a cache leaf to another volume is legitimate."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     outside = tmp_path / "outside"
@@ -1565,7 +1559,7 @@ def _share_cache_paths(monkeypatch, cache):
     module.get_hf_cache_paths = lambda: _Paths()
     module.effective_cache_home = lambda: cache
     monkeypatch.setitem(sys.modules, "utils.hf_cache_settings", module)
-    # The resolver prefers these over cache_home; a caller's own settings must not leak in.
+    # The resolver prefers these over cache_home; the caller's settings must not leak in.
     monkeypatch.delenv("HF_DATASETS_CACHE", raising = False)
     monkeypatch.delenv("HF_ASSETS_CACHE", raising = False)
 
@@ -1605,7 +1599,7 @@ def test_a_wedged_cache_path_is_not_re_scanned_by_every_later_launch(tmp_path, m
     session = str(tmp_path / "session")
     assert sandbox_linux._model_cache_binds(session) == {}
     assert sandbox_linux._model_cache_binds(session) == {}
-    # Scan workers may run late, so wait for each launched worker to reach the scan before counting.
+    # Scan workers may run late, so wait for each to reach the scan before counting.
     workers = [
         t
         for t in threading.enumerate()
@@ -1630,7 +1624,7 @@ def test_a_wedged_cache_scan_is_waited_on_twice_then_skipped_at_once(monkeypatch
     )
     monkeypatch.setattr(sandbox_linux, "_CACHE_INSPECT_SECONDS", 0.4)
     monkeypatch.setattr(sandbox_linux, "_cache_scan_pending", {})
-    # A fake clock that a join advances by its timeout: the waits are read off the joins, not timed.
+    # The fake clock advances by each join's timeout, so waits are read off joins, not timed.
     now = [100.0]
     joins = []
     real_thread = threading.Thread
@@ -1653,7 +1647,6 @@ def test_a_wedged_cache_scan_is_waited_on_twice_then_skipped_at_once(monkeypatch
 
 
 def test_revalidating_a_cached_verdict_on_a_wedged_mount_is_bounded_too(monkeypatch, tmp_path):
-    """A memo hit re-stats every directory the walk saw, which blocks on a stalled NFS/FUSE cache just like the walk."""
     component = tmp_path / "hub"
     component.mkdir()
     monkeypatch.setattr(sandbox_linux, "_cache_scan_pending", {})
@@ -1787,7 +1780,6 @@ def test_a_cache_leaf_left_behind_as_a_file_is_refused_at_preparation(bwrap, tmp
     reason = "root reads and writes regardless of the mode bits, so the premise is void",
 )
 def test_an_unreadable_directory_is_refused(tmp_path):
-    """A mode-000 directory hides a link out from the scan, and the process that owns it can chmod it back."""
     locked = tmp_path / "locked"
     locked.mkdir()
     (locked / "inside").write_text("x")
@@ -1800,7 +1792,7 @@ def test_an_unreadable_directory_is_refused(tmp_path):
 
 
 def test_the_cache_studio_actually_uses_is_the_one_shared(tmp_path, monkeypatch):
-    """HF_HUB_CACHE=/mnt/models is NOT /mnt/models/hub, so each component is bound where it actually is."""
+    """HF_HUB_CACHE=/mnt/models is not /mnt/models/hub, so bind each component where it is."""
     hub = tmp_path / "mnt" / "models"
     xet = tmp_path / "fast" / "xet"
     home = tmp_path / "cachehome"
@@ -1828,7 +1820,6 @@ def test_the_cache_studio_actually_uses_is_the_one_shared(tmp_path, monkeypatch)
 
 
 def _real_cache(monkeypatch, home):
-    """Point the settings layer at *home* and let the REAL _model_cache_binds run."""
     import types
 
     paths = types.SimpleNamespace(cache_home = home, hub_cache = home / "hub", xet_cache = home / "xet")
@@ -1854,7 +1845,6 @@ def test_a_cache_component_holding_an_ipc_node_is_not_shared(tmp_path, monkeypat
 
 
 def test_a_cache_component_holding_an_external_hard_link_is_not_shared(tmp_path, monkeypatch):
-    """Same inode under two names, one of them outside the cache."""
     host = tmp_path / "hostcache"
     (host / "hub").mkdir(parents = True)
     outside = tmp_path / "private.txt"
@@ -1865,7 +1855,6 @@ def test_a_cache_component_holding_an_external_hard_link_is_not_shared(tmp_path,
 
 
 def test_a_clean_cache_component_is_still_shared(tmp_path, monkeypatch):
-    """The negative control: the check above must not simply drop everything."""
     host = tmp_path / "hostcache"
     (host / "hub" / "models--x").mkdir(parents = True)
     (host / "hub" / "models--x" / "weights.bin").write_text("w")
@@ -1924,7 +1913,6 @@ def test_a_runtime_under_the_workdir_is_re_bound_read_only(bwrap, tmp_path, monk
 
 
 def test_a_runtime_symlinked_out_of_the_workdir_is_not_re_bound(bwrap, tmp_path, monkeypatch):
-    """The negative control for the rule above."""
     workdir = tmp_path / "session"
     (workdir / "venv").mkdir(parents = True)
     secret = tmp_path / "home" / ".ssh"
@@ -1952,7 +1940,6 @@ def test_a_nested_bind_mount_in_the_cache_is_caught_by_the_mount_table(tmp_path,
 
 
 def test_a_nested_bind_mount_is_caught_through_a_symlinked_cache(tmp_path, monkeypatch):
-    """The mount table lists canonical paths, so a cache reached through a symlinked ~/.cache must be compared in its resolved form."""
     real = tmp_path / "volume" / "huggingface"
     (real / "hub" / "nested").mkdir(parents = True)
     (tmp_path / "cache-link").symlink_to(tmp_path / "volume")
@@ -1969,7 +1956,6 @@ def _fake_editable(
     source: str,
     top_level: str | None = None,
 ):
-    """A dist-info recording an editable install, the way an installer writes it."""
     site_dir = tmp_path / "sitepkgs"
     info = site_dir / "demo-1.0.dist-info"
     info.mkdir(parents = True)
@@ -1982,8 +1968,7 @@ def _fake_editable(
         encoding = "utf-8",
     )
     monkeypatch.syspath_prepend(str(site_dir))
-    # Only the fake: an editable install in the environment running the suite (pip install -e)
-    # would otherwise be granted too, and the expected roots would depend on the host.
+    # Only the fake: a real editable install on the host would change the expected roots.
     from importlib import metadata
 
     real_distributions = metadata.distributions
@@ -2052,7 +2037,6 @@ def test_a_declared_package_symlinked_out_of_the_checkout_is_refused(tmp_path, m
 
 
 def test_an_editable_root_at_the_filesystem_root_is_refused(tmp_path, monkeypatch):
-    """The negative control."""
     _fake_editable(tmp_path, monkeypatch, "/usr")
     try:
         assert os_sandbox.editable_source_roots() == ()
@@ -2141,7 +2125,6 @@ def test_an_editable_namespace_package_is_granted_without_an_init(tmp_path, monk
 
 
 def test_the_cache_verdict_is_memoized_between_launches(tmp_path, monkeypatch):
-    """The walk is O(entries) and was re-paid on every launch."""
     calls = []
     real = sandbox_linux._inspect_cache_component
     monkeypatch.setattr(
@@ -2163,7 +2146,6 @@ def test_the_cache_verdict_is_memoized_between_launches(tmp_path, monkeypatch):
 
 
 def test_a_changed_cache_is_re_inspected_rather_than_trusted(tmp_path, monkeypatch):
-    """The memo key is the component root's identity and mtime, so a change made through the root must invalidate it."""
     calls = []
     real = sandbox_linux._inspect_cache_component
     monkeypatch.setattr(
@@ -2177,7 +2159,7 @@ def test_a_changed_cache_is_re_inspected_rather_than_trusted(tmp_path, monkeypat
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
     before = len(calls)
 
-    # mkdir first: on a coarse-timestamp kernel (5.15) it can land in the first call's mtime tick.
+    # mkdir first: on a coarse-timestamp kernel (5.15) it can share the first call's mtime tick.
     (component / "models--org--new").mkdir()
     os.utime(component, (0, 0))
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
@@ -2186,7 +2168,6 @@ def test_a_changed_cache_is_re_inspected_rather_than_trusted(tmp_path, monkeypat
 
 
 def test_a_failed_launch_drops_every_cache_verdict(tmp_path, monkeypatch):
-    """tools.py calls this when a launch dies, for the same reason it drops the capability probe: a failed launch is the one signal that something the planner believed about this host has changed."""
     calls = []
     real = sandbox_linux._inspect_cache_component
     monkeypatch.setattr(
@@ -2207,7 +2188,6 @@ def test_a_failed_launch_drops_every_cache_verdict(tmp_path, monkeypatch):
 
 
 def test_the_studio_state_directory_is_never_a_system_bind(monkeypatch, tmp_path):
-    """/opt is a system root and the Docker layout puts Studio's state in it."""
     from core.inference import sandbox_linux
 
     opt = tmp_path / "opt"
@@ -2229,7 +2209,6 @@ def test_the_studio_state_directory_is_never_a_system_bind(monkeypatch, tmp_path
 
 
 def test_a_system_root_without_studio_state_is_still_bound_whole(monkeypatch, tmp_path):
-    """The descent must only happen where it is needed, or every launch pays a listdir of /usr and binds hundreds of paths."""
     from core.inference import sandbox_linux
 
     opt = tmp_path / "opt"
@@ -2243,7 +2222,6 @@ def test_a_system_root_without_studio_state_is_still_bound_whole(monkeypatch, tm
 
 
 def test_a_deeply_nested_studio_state_root_is_refused_not_restored(monkeypatch, tmp_path):
-    """The descent is bounded, and the bound must fail CLOSED."""
     from core.inference import sandbox_linux
 
     opt = tmp_path / "opt"
@@ -2257,7 +2235,6 @@ def test_a_deeply_nested_studio_state_root_is_refused_not_restored(monkeypatch, 
 
 
 def test_a_symlinked_sibling_is_not_promoted_to_a_bind_source(monkeypatch, tmp_path):
-    """Splitting a system root must not mount what the whole-root bind did not."""
     from core.inference import sandbox_linux
 
     opt = tmp_path / "opt"
@@ -2279,7 +2256,6 @@ def test_a_symlinked_sibling_is_not_promoted_to_a_bind_source(monkeypatch, tmp_p
 
 
 def test_a_cache_holding_studio_state_is_not_shared_writable(monkeypatch, tmp_path):
-    """HF_HUB_CACHE at or above the Studio root would bind auth/auth.db in WRITABLE, and the hazard scan would not object: an ordinary file is not a host channel."""
     from core.inference import sandbox_linux
 
     state = tmp_path / "studio"
@@ -2294,7 +2270,6 @@ def test_a_cache_holding_studio_state_is_not_shared_writable(monkeypatch, tmp_pa
 
 
 def test_the_cache_bind_itself_drops_a_component_holding_studio_state(monkeypatch, tmp_path):
-    """Through _model_cache_binds, not just the predicate: the guard is only worth anything if the bind list is what changes."""
     import types
 
     from core.inference import sandbox_linux
@@ -2323,7 +2298,6 @@ def test_the_cache_bind_itself_drops_a_component_holding_studio_state(monkeypatc
 
 
 def test_a_cache_configured_as_a_home_directory_is_not_shared(monkeypatch, tmp_path):
-    """HF_HUB_CACHE pointed at a home is a misconfiguration; the consequence is not."""
     import types
 
     from core.inference import sandbox_linux
@@ -2353,7 +2327,6 @@ def test_a_cache_configured_as_a_home_directory_is_not_shared(monkeypatch, tmp_p
 
 
 def test_a_filesystem_root_is_never_a_cache(monkeypatch, tmp_path):
-    """Cheap, and the worst case of the same mistake."""
     from core.inference import sandbox_linux
 
     monkeypatch.setenv("HOME", str(tmp_path / "somewhere-else"))
@@ -2364,7 +2337,6 @@ def test_a_filesystem_root_is_never_a_cache(monkeypatch, tmp_path):
 
 
 def _stub_capable_backend(monkeypatch, limitations):
-    """An available capability and a backend that builds, so the test is about prepare_tool_launch's decision rather than about this host's bwrap."""
     from core.inference import os_sandbox, sandbox_linux
 
     capability = os_sandbox.SandboxCapability(
@@ -2392,7 +2364,6 @@ def _stub_capable_backend(monkeypatch, limitations):
 
 
 def test_required_refuses_a_workdir_it_could_not_finish_checking(monkeypatch, tmp_path):
-    """`auto` degrades here on purpose, and `required` must not."""
     from core.inference import os_sandbox
 
     workdir = tmp_path / "work"
@@ -2421,7 +2392,6 @@ def test_required_refuses_a_workdir_it_could_not_finish_checking(monkeypatch, tm
 
 
 def test_auto_still_launches_on_the_same_workdir(monkeypatch, tmp_path):
-    """The other half of the same decision: the brick fix must survive."""
     from core.inference import os_sandbox
 
     workdir = tmp_path / "work"
@@ -2449,7 +2419,6 @@ def test_auto_still_launches_on_the_same_workdir(monkeypatch, tmp_path):
 
 
 def test_a_registered_model_folder_is_bound_read_only(monkeypatch, tmp_path):
-    """The same disagreement on Linux: silent at the approval gate, absent from the binds, so the read fails inside the jail."""
     from core.inference import os_sandbox
 
     library = tmp_path / "library" / "models"
@@ -2474,7 +2443,6 @@ def test_a_registered_model_folder_is_bound_read_only(monkeypatch, tmp_path):
 
 
 def test_a_model_folder_that_is_a_system_directory_is_refused(monkeypatch):
-    """A registered folder that is really /etc or a home is a misconfiguration, and binding it would undo the rest of the profile."""
     from core.inference import os_sandbox, tool_path_approval
 
     monkeypatch.setattr(tool_path_approval, "_scan_folder_roots", lambda: ("/etc", "/"))
@@ -2488,7 +2456,6 @@ def test_a_model_folder_that_is_a_system_directory_is_refused(monkeypatch):
 
 
 def test_a_model_folder_that_is_a_credential_directory_is_refused(monkeypatch, tmp_path):
-    """OLLAMA_MODELS=~/.ssh would otherwise grant the keys the approval gate still asks about."""
     from core.inference import os_sandbox, tool_path_approval
 
     keys = tmp_path / ".ssh"
@@ -2506,7 +2473,6 @@ def test_a_model_folder_that_is_a_credential_directory_is_refused(monkeypatch, t
 
 
 def _bind_unix_socket(path):
-    """Create a bound AF_UNIX socket at *path*."""
     import socket
 
     here = os.getcwd()
@@ -2522,7 +2488,6 @@ def _bind_unix_socket(path):
 
 
 def test_a_stale_tool_socket_does_not_brick_the_session(tmp_path):
-    """A crashed tool's leftover listener must not end the chat."""
     from core.inference import os_sandbox
 
     workdir = tmp_path / "work"
@@ -2537,7 +2502,6 @@ def test_a_stale_tool_socket_does_not_brick_the_session(tmp_path):
 
 
 def test_a_socket_outside_the_scratch_directory_still_fails_the_call(tmp_path):
-    """The sweep is an exemption for one Studio-owned directory, not a way past the check: a socket anywhere else in the workdir is still fatal."""
     from core.inference import os_sandbox
 
     workdir = tmp_path / "work"
@@ -2549,7 +2513,6 @@ def test_a_socket_outside_the_scratch_directory_still_fails_the_call(tmp_path):
 
 
 def test_a_scratch_entry_that_cannot_be_removed_still_fails_the_call(tmp_path):
-    """Fails closed: what the sweep could not unlink is still a finding."""
     from core.inference import os_sandbox
 
     if os.geteuid() == 0:
@@ -2570,7 +2533,6 @@ def test_a_scratch_entry_that_cannot_be_removed_still_fails_the_call(tmp_path):
 
 
 def test_concurrent_launches_share_one_workdir_scan(monkeypatch, tmp_path):
-    """A second launch used to see the first one's walk in flight and report the workdir unchecked, which required refuses."""
     import threading
     import time
 
@@ -2608,7 +2570,6 @@ def test_concurrent_launches_share_one_workdir_scan(monkeypatch, tmp_path):
 
 
 def test_a_workdir_scan_that_blocks_is_given_up_on_rather_than_waited_out(monkeypatch, tmp_path):
-    """The budget is checked between entries, which is only a deadline while the walk is running."""
     import threading
     import time
 
@@ -2637,7 +2598,6 @@ def test_a_workdir_scan_that_blocks_is_given_up_on_rather_than_waited_out(monkey
 
 
 def test_a_windows_drive_root_is_not_a_model_library():
-    """`C:\\` is not os.sep, so the filesystem-root check missed it and a folder registered as the whole system drive was granted read access."""
     import ntpath
     import posixpath
 
@@ -2651,7 +2611,6 @@ def test_a_windows_drive_root_is_not_a_model_library():
 
 
 def test_a_windows_system_directory_is_not_a_model_library(monkeypatch, tmp_path):
-    """The Windows system directories are not fixed paths, so they are read from the environment rather than spelled in a POSIX-only table."""
     from core.inference import os_sandbox, tool_path_approval
 
     windows = tmp_path / "Windows"
@@ -2668,7 +2627,6 @@ def test_a_windows_system_directory_is_not_a_model_library(monkeypatch, tmp_path
 
 
 def test_the_directory_holding_every_home_is_not_a_model_library(monkeypatch, tmp_path):
-    """/home and /Users were listed literally; the Windows equivalent is C:\\Users under whichever drive Windows was installed on."""
     from core.inference import os_sandbox, tool_path_approval
 
     homes = tmp_path / "homes"
@@ -2685,7 +2643,6 @@ def test_the_directory_holding_every_home_is_not_a_model_library(monkeypatch, tm
 
 
 def test_a_live_listener_in_the_scratch_directory_is_not_removed(tmp_path):
-    """Two tool calls can share the scratch directory, so "left behind" has to be proved: a listener the other call is still using must survive."""
     import socket
 
     from core.inference import os_sandbox
@@ -2710,7 +2667,6 @@ def test_a_live_listener_in_the_scratch_directory_is_not_removed(tmp_path):
 
 
 def test_a_scratch_directory_studio_did_not_create_is_left_alone(tmp_path):
-    """_sandbox_temp_dir adopts an existing unsloth-tmp rather than failing, so a project that already had one must not have its own endpoints swept."""
     from core.inference import os_sandbox
 
     workdir = tmp_path / "work"
@@ -2724,7 +2680,6 @@ def test_a_scratch_directory_studio_did_not_create_is_left_alone(tmp_path):
 
 
 def test_a_dormant_fifo_is_never_swept(tmp_path):
-    """A FIFO with no reader is at rest, not abandoned: it is meant to outlive the processes at its ends, and 0700 plus ownership is evidence of who made the directory rather than proof."""
     from core.inference import os_sandbox
 
     workdir = tmp_path / "work"
@@ -2740,7 +2695,6 @@ def test_a_dormant_fifo_is_never_swept(tmp_path):
 
 
 def test_the_stale_ipc_sweep_runs_inside_the_scan_budget(monkeypatch, tmp_path):
-    """The sweep walks the same workdir, so it can block on the same wedged mount."""
     import threading
     import time
 
@@ -2769,7 +2723,6 @@ def test_the_stale_ipc_sweep_runs_inside_the_scan_budget(monkeypatch, tmp_path):
 
 
 def test_the_sweep_stops_at_its_deadline(tmp_path):
-    """Past the deadline it leaves the rest for the walk to refuse rather than spending the call's time on a directory it may never finish."""
     import time
 
     from core.inference import os_sandbox
@@ -2788,7 +2741,7 @@ def test_the_sweep_stops_at_its_deadline(tmp_path):
 def test_a_channel_planted_deep_inside_a_cached_component_invalidates_its_verdict(
     monkeypatch, tmp_path
 ):
-    """The memo made the walk cheap and made invalidation wrong: a socket created inside an existing nested directory leaves the component root's mtime alone, so a clean verdict could be reused over exactly the channel the scan exists to reject."""
+    """A nested socket leaves the component root's mtime unchanged, so that mtime cannot revalidate."""
     from core.inference import sandbox_linux
 
     cache = tmp_path / "hostcache"
@@ -2808,7 +2761,6 @@ def test_a_channel_planted_deep_inside_a_cached_component_invalidates_its_verdic
 
 
 def test_an_unchanged_cache_is_not_walked_again(monkeypatch, tmp_path):
-    """The other half: revalidation has to stay cheaper than the walk it replaces, or the memo is pointless."""
     from core.inference import sandbox_linux
 
     cache = tmp_path / "hostcache"
@@ -2837,7 +2789,7 @@ def test_an_unchanged_cache_is_not_walked_again(monkeypatch, tmp_path):
 
 
 def test_a_bwrap_planted_on_path_is_refused_before_it_runs(monkeypatch, tmp_path):
-    """bwrap runs on the host before any isolation exists, so a user-writable one must never be executed."""
+    """bwrap runs on the host before isolation, so a user-writable one must never run."""
     planted = tmp_path / "bin"
     planted.mkdir()
     marker = tmp_path / "ran"
@@ -2861,7 +2813,6 @@ def test_a_bwrap_planted_on_path_is_refused_before_it_runs(monkeypatch, tmp_path
 
 
 def test_studio_state_inside_a_runtime_path_is_carved_out(monkeypatch, tmp_path):
-    """A runtime root bound whole would hand over a Studio home that lives inside it, auth.db included."""
     lib = tmp_path / "venv" / "lib"
     state = lib / "studio-state"
     (state / "auth").mkdir(parents = True)
@@ -2902,7 +2853,6 @@ def _fake_bwrap(
     fresh_proc,
     without_proc = 0,
 ):
-    """A bwrap whose fresh /proc fails with `fresh_proc` (stderr) and whose other runs exit `without_proc`."""
     record = tmp_path / "bwrap_calls"
     fake = tmp_path / "bwrap"
     fake.write_text(
@@ -2957,13 +2907,13 @@ def test_the_preflight_reads_bwrap_errors_in_the_c_locale(
 @pytest.mark.parametrize(
     "fresh_proc,without_proc",
     [
-        ("", 0),  # a fresh procfs works: the normal layout
-        ("bwrap: setting up uid map: Permission denied", 1),  # bwrap is broken for another reason
+        ("", 0),
+        ("bwrap: setting up uid map: Permission denied", 1),
         ("bwrap: Can't mount proc on /newroot/proc: No such file or directory", 0),
         (
             "bwrap: Can't mount proc on /proc: Permission denied",
             1,
-        ),  # nothing works without /proc either
+        ),
     ],
 )
 def test_any_other_outcome_keeps_the_fresh_proc(
@@ -3036,7 +2986,7 @@ def test_the_two_proc_layouts_never_share_a_profile_or_a_cached_verdict(monkeypa
 def test_a_launch_binds_the_store_when_system_files_link_into_it(tmp_path, monkeypatch, linked):
     if sandbox_linux.shutil.which("bwrap") is None:
         pytest.skip("bubblewrap is not installed on this host")
-    # The interpreter is not a store path, as with Studio's own Python inside an FHS env.
+    # The interpreter is not a store path, like Studio's own Python inside an FHS env.
     nix_true = "/nix/store/abc-coreutils/bin/true" if linked else "/usr/bin/true"
     real_isdir = os.path.isdir
     monkeypatch.setattr(sandbox_linux, "_system_true", lambda: nix_true)
@@ -3044,7 +2994,7 @@ def test_a_launch_binds_the_store_when_system_files_link_into_it(tmp_path, monke
     monkeypatch.setattr(
         sandbox_linux, "_nixos_current_system", lambda: "/nix/store/xyz-nixos-system"
     )
-    # A NixOS interpreter's spelling: binding it would turn /run/current-system into a directory.
+    # Binding this NixOS interpreter path would turn /run/current-system into a directory.
     nixos_python = "/run/current-system/sw/bin/python3"
     real_runtime = sandbox_linux._runtime_read_paths
     monkeypatch.setattr(
@@ -3113,7 +3063,6 @@ def test_an_inconclusive_preflight_backs_off_then_retries(monkeypatch, _no_proc_
 def test_a_failure_before_proc_is_retried_once_the_host_is_fixed(
     monkeypatch, _no_proc_layout_left_behind
 ):
-    """An AppArmor uid-map denial says nothing about /proc; repaired by hand, a masked /proc must still be found."""
     uid_map = subprocess.CompletedProcess([], 1, "", "bwrap: setting up uid map: Permission denied")
     refused = subprocess.CompletedProcess(
         [], 1, "", "bwrap: Can't mount proc on /newroot/proc: Permission denied"
@@ -3297,7 +3246,6 @@ def test_a_launch_finding_a_check_in_progress_waits_for_its_answer(
 
 
 def test_every_real_prepare_call_skips_without_bubblewrap():
-    """A test that runs the real prepare() errors on a host without bwrap unless it asks for the skip or fakes which()."""
     import ast
 
     tree = ast.parse(open(__file__, encoding = "utf-8").read())
@@ -3316,7 +3264,7 @@ def test_every_real_prepare_call_skips_without_bubblewrap():
             and isinstance(c.func.value, ast.Name)
             and c.func.value.id == "sandbox_linux"
         ]
-        # Guarded too: an inline skip, a faked which(), or a PATH the test sets to its own bwrap.
+        # An inline skip, a faked which(), or a test-set PATH also counts as guarded.
         guarded = any(
             isinstance(c, ast.Call)
             and isinstance(c.func, ast.Attribute)

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip with a gradient wanted at a nested input: transformers takes `attention_mask` as a
-{layer type: mask} mapping, and a mask that requires grad inside it must get the same gradient as with
-the skip off (the skip used to check only top-level inputs and detached it below the cut). CPU, Qwen3."""
+"""A mask that requires grad inside the attention_mask mapping must still get its gradient."""
 
 import importlib.util
 import pathlib

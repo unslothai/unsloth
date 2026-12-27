@@ -94,8 +94,7 @@ class _FrontmatterLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep = deep)
 
     def expanded_pairs(self, node):
-        # Counted on the composed nodes, not on what flatten_mapping leaves: PyYAML 6.0.4
-        # de-duplicates repeated merges, and the same frontmatter must be refused on every version.
+        # PyYAML 6.0.4 de-duplicates repeated merges, so count on the composed nodes.
         if id(node) in self._expanded:
             return self._expanded[id(node)]
         total = len(node.value)
@@ -264,8 +263,7 @@ def _write_new_skill_manifest(
 
 
 def _open_within(root: Path, identity, parts: tuple[str, ...]) -> int:
-    """Open ``root/parts`` one component at a time relative to the previous directory
-    descriptor, so a root or ancestor swapped for a link mid-walk cannot redirect the read."""
+    """Walks per descriptor, so an ancestor swapped for a link cannot redirect the read."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(root, flags | os.O_DIRECTORY)
     try:
@@ -371,8 +369,7 @@ def _load_frontmatter(text: str):
             frontmatter = yaml.load(text, Loader = _FrontmatterLoader)
             break
         except (yaml.scanner.ScannerError, yaml.composer.ComposerError) as exc:
-            # Agent skill loaders accept unquoted values such as `description: Use when: ...`.
-            # Parser errors are structural, such as a colon inside a flow collection.
+            # Agent skill loaders accept unquoted `description: Use when: ...`.
             repair = (
                 _quote_frontmatter_value(text, exc.problem_mark.line) if exc.problem_mark else None
             )
@@ -480,8 +477,7 @@ def _parse_skill_markdown(
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
-    # Claude Code extensions, outside the Agent Skills spec: an unreadable value falls
-    # back to the default rather than invalidating the skill.
+    # Claude Code extensions: an unreadable value falls back to the default.
     flags = {}
     for key in ("user-invocable", "disable-model-invocation"):
         value = frontmatter.get(key)
@@ -528,8 +524,7 @@ def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict
 
 
 def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
-    """Metadata plus the real directory. A linked entry (npx skills, Zed, dotfiles) is
-    followed once here; every later read is pinned to the resolved directory, not the link."""
+    """A link is followed once here, not by later reads."""
     target = skill_dir
     if _is_linked_path(skill_dir):
         try:
@@ -748,8 +743,6 @@ def _candidate_dirs(root: Path) -> list[Path]:
 
 
 def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional[os.stat_result]]]:
-    """Every record with, for a valid skill, the directory it was read from and that
-    directory's identity at discovery time, so a later read can refuse a swapped tree."""
     overrides = _load_overrides()
     found: list[tuple[dict, Optional[Path], Optional[os.stat_result]]] = []
     selected: dict[str, dict] = {}
@@ -1499,8 +1492,6 @@ def format_skill_catalog(
                 size += cost
         return fitted
 
-    # A skill the model can't name can't be read, so every name that fits is placed
-    # before any description.
     named = fit_names(budget)
     if len(named) < len(names):
         # Reserve the count marker at each width it could print; the fit is not monotonic.
@@ -1543,8 +1534,7 @@ def format_skill_catalog(
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
-    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    # Whitespace can be part of a filename, so it is not trimmed.
     normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Figure captioning and scanned-page OCR for ingestion; no-op (never raises) without a loaded
-GGUF or MLX vision model; the GGUF chat endpoint needs --ubatch-size >= the tokens of one image."""
+"""No-op without a loaded vision model; the GGUF endpoint needs --ubatch-size >= one image's tokens."""
 
 from __future__ import annotations
 
@@ -41,7 +40,6 @@ def _collapse_runaway(
     max_repeat: int = 3,
     max_total: int = 8,
 ) -> str:
-    """Caps repeated lines: ``max_repeat`` in a row, ``max_total`` per line; blank runs collapsed."""
     out: list[str] = []
     seen: dict[str, int] = {}
     prev: str | None = None
@@ -83,8 +81,20 @@ def vision_endpoint() -> tuple[str, str] | None:
     return None
 
 
+def vision_slots() -> int:
+    """Images read at once: one in process, where a lock serializes replies."""
+    endpoint = vision_endpoint()
+    if endpoint is None or endpoint[0] == _IN_PROCESS:
+        return 1
+    try:
+        from routes.inference import get_llama_cpp_backend
+        return max(1, int(get_llama_cpp_backend().effective_parallel_slots))
+    except Exception:  # noqa: BLE001
+        return 1
+
+
 def _vision_auth_headers() -> dict | None:
-    """Bearer header or None. Vision calls need that key under direct-stream (--api-key) mode."""
+    """Vision calls need the llama.cpp API key under direct-stream (--api-key) mode."""
     try:
         from routes.inference import get_llama_cpp_backend
         return get_llama_cpp_backend()._auth_headers or None
@@ -132,7 +142,6 @@ def _vision_complete(
     max_tokens: int,
     temperature: float = 0.0,
 ) -> str | None:
-    """Vision call (image in, text out); returns stripped text, or None on empty or failure."""
     if base_url == _IN_PROCESS:
         return _mlx_vision_complete(
             model,
@@ -160,7 +169,7 @@ def _vision_complete(
         # Deterministic by default: transcription must not randomly drop labels.
         "temperature": temperature,
         "stream": False,
-        # Off, or its lowest effort: thinking models would spend the budget reasoning, returning "".
+        # Off or lowest effort, else thinking models may spend the budget reasoning and return "".
         "chat_template_kwargs": _thinking_off_kwargs(),
     }
     try:
@@ -300,9 +309,7 @@ def caption_images(
     on_progress: Callable[[int, int], None] | None = None,
     on_caption: Callable[[object], None] | None = None,
 ) -> dict[int, list[str]]:
-    """Caption ``ParsedImage`` objects, keyed by 1-based page number; ``{}`` when there
-    are no images or no vision model. The caller (`ingestion._run`) owns the on/off
-    policy. Bounded by ``CAPTION_MAX_IMAGES``; each caption passes ``_collapse_runaway``."""
+    """Returns {} without images or a vision model; the caller owns the on/off policy."""
     if not images:
         return {}
     ep = endpoint or vision_endpoint()
@@ -332,7 +339,7 @@ def ocr_pages(
     endpoint: tuple[str, str] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[int, str]:
-    """OCR via vision model; 1-based page keys; {} if none; caller gates; cap at OCR_MAX_PAGES."""
+    """Returns {} without page images or a vision model; the caller gates OCR."""
     if not page_pngs:
         return {}
     ep = endpoint or vision_endpoint()
@@ -352,7 +359,6 @@ def ocr_pages(
 
 
 def merge_page_captions(captions: dict[int, list[str]]) -> dict[int, list[str]]:
-    """Dedupes overlapping tile captions per page, keeping first occurrences, then collapses runaways."""
     out: dict[int, list[str]] = {}
     for page, caps in captions.items():
         seen: set[str] = set()
@@ -372,7 +378,6 @@ def merge_page_captions(captions: dict[int, list[str]]) -> dict[int, list[str]]:
 
 
 def splice_captions(pages: list, captions: dict[int, list[str]]) -> list:
-    """Appends captions to page text so chunks keep figures attributable; returns new Pages."""
     if not captions:
         return pages
     from .parsers import Page

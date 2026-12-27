@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shipped prebuilds (b12588 and later) size a borrowed DSpark / DFlash draft in their own
-fitter (common_fit_draft_target in libllama-common.so.1), so Studio must not keep a second
-reserve for it in --fit-target. Read through the same layout the bundles ship: llama-server
-links libllama-server-impl.so, which links libllama-common.so.1."""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +15,7 @@ if _TESTS_DIR not in sys.path:
 import _sidecar_fit_helpers as h  # noqa: E402
 from core.inference import llama_cpp as lc  # noqa: E402
 
-# How the symbol sits in an unstripped libllama-common.so.1 (mangled constructor name).
+# Mangled constructor name, as in an unstripped libllama-common.so.1.
 SYMBOL = b"\0_ZN23common_fit_draft_targetC2ERKSt6vectorINSt7__cxx1112basic_stringIcEEE\0"
 
 

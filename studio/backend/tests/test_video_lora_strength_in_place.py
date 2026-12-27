@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: a load that only changes LoRA strengths rewrites them in the resident model and ends bit for bit
-where a fresh load would."""
-
 from __future__ import annotations
 
 import os
@@ -60,7 +57,6 @@ def _pipe(
 
 
 def _asked(files):
-    """What a load gets: every LoRA with its strength, and the ones above 0 resolved."""
     specs = [(f"id{i}", w) for i, (_path, w) in enumerate(files)]
     return specs, tuple((f"l{i}", path, w, None) for i, (path, w) in enumerate(files) if w)
 
@@ -82,7 +78,7 @@ def test_the_new_strength_equals_a_fresh_load(files, weights):
     want = _fresh(new)
     assert all(torch.equal(a, b) for a, b in zip(_b(net), _b(want)))
     assert all(torch.equal(a, b) for a, b in zip(_out(net), _out(want)))
-    # Same parameters in the same storage: nothing compiled or pinned goes stale.
+    # Same parameters and storage, so nothing compiled or pinned goes stale.
     assert all(a is b for a, b in zip(_b(net), params))
     assert [p.data_ptr() for p in _b(net)] == where
 
@@ -103,7 +99,7 @@ def test_the_ram_copy_of_a_streamed_block_changes_too(files, monkeypatch):
     net = _fresh([(files[0], 1.0)])
     q, k, v = _b(net)
     waited = []
-    # q sits on the card with a RAM copy, k streams (it reads its RAM copy), v is resident with its copy given back.
+    # q: on card with RAM copy; k: streams from RAM; v: resident, copy freed.
     streamed = types.SimpleNamespace(
         cpu_param_dict = {q: q.data.clone(), k: k.data},
         _unsloth_background_pin = types.SimpleNamespace(wait = waited.append),
@@ -129,6 +125,39 @@ def test_a_ram_copy_made_during_a_render_changes_too(files, monkeypatch):
     video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
     want = _b(_fresh([(files[0], 0.4)]))
     assert all(torch.equal(copies[p], w) and torch.equal(p, w) for p, w in zip(_b(net), want))
+
+
+@pytest.mark.parametrize("policy", ["model", "top"])
+def test_a_denoiser_a_stopped_clip_left_on_the_card(files, policy):
+    from core.inference import diffusion_memory as dm
+
+    net = _fresh([(files[0], 1.0)])
+    if policy == "model":
+        hook = types.SimpleNamespace(init_hook = lambda m: m, pre_forward = lambda m, *a, **k: (a, k))
+        dm._wrap_cpu_offload_hook(hook, net)
+        host = net.__dict__[dm._KEEP_ATTR]["host"]
+    else:
+        group = types.SimpleNamespace(
+            cpu_param_dict = {},
+            stream = None,
+            onload_device = torch.device("cuda"),
+            modules = [net],
+            parameters = [],
+            buffers = [],
+        )
+        hook = types.SimpleNamespace(group = group)
+        net._diffusers_hook = types.SimpleNamespace(get_hook = lambda name: hook)
+        assert dm._skip_top_level_copy_back(net)
+        host = getattr(group, dm.TOP_GROUP_HOST_ATTR)
+    kept = [v for k, v in host.items() if any(v.data_ptr() == p.data_ptr() for p in _b(net))]
+    assert len(kept) == 3
+    for p in _b(net):
+        p.data = p.data.clone()
+    video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
+    want = _b(_fresh([(files[0], 0.4)]))
+    assert all(torch.equal(p, w) for p, w in zip(_b(net), want))
+    assert all(any(torch.equal(k, w) for w in want) for k in kept)
+    assert not any(k.data_ptr() == p.data_ptr() for k in kept for p in _b(net))
 
 
 def test_strength_0_is_the_model_without_the_lora_and_comes_back(files):
@@ -158,7 +187,6 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
 
     new = [(files[0], 0.5), (files[1], 0.0)]
     assert change(new) == new
-    # An unchanged load is a real reload; so is another setting, LoRA, order or file.
     assert change(held) is None
     assert change(new, ("MiniMaxAI/MiniMax-H3", "low_vram")) is None
     assert change([*new, (files[0], 0.4)]) is None
@@ -175,7 +203,6 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     # A merged LoRA has no side branch to change.
     merged = types.SimpleNamespace(transformer = _net())
     assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
-    # Nor has a GGUF's branch a recorded source: the page must offer a reload.
     gguf = types.SimpleNamespace(transformer = _fresh(held))
     video_lora.mark_baked(gguf, baked, specs)
     assert video_lora.lora_fuse_status(gguf) == video_lora.LORA_FUSE_SIDE_BRANCH
@@ -190,7 +217,6 @@ class _Fam:
 
 @pytest.fixture
 def ask(monkeypatch, files):
-    """``backend._change_lora_strength`` for a load of ``[(file, strength), ...]``."""
     paths = {f"id{i}": path for i, path in enumerate(files)}
     monkeypatch.setattr(
         video_lora,
@@ -230,7 +256,6 @@ def test_the_backend_changes_it_after_the_running_clip(files, ask):
         worker = threading.Thread(target = lambda: done.append(ask(backend, new)))
         worker.start()
         assert cancel.wait(10)
-        # The clip still on the card keeps its strength.
         assert all(torch.equal(a, b) for a, b in zip(_b(pipe.transformer), before))
         assert not done
     worker.join(10)
@@ -244,17 +269,16 @@ def test_the_status_keeps_a_lora_at_0(files, ask):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
     backend = _backend(pipe)
-    # Only the build that has the LoRA attached takes a load with nothing above 0.
+    # Only the build with the LoRA attached takes an all-zero load.
     assert backend._keeps_loras([{"id": "id0", "weight": 0}])
     assert not backend._keeps_loras([{"id": "other", "weight": 0}])
     assert not vid.VideoBackend()._keeps_loras([{"id": "id0", "weight": 0}])
-    # Leaving it out switches it off there; without such a build it is a plain load.
     assert backend._keeps_loras([]) and backend._keeps_loras(None)
     assert not vid.VideoBackend()._keeps_loras([])
     assert ask(backend, [(files[0], 0.0)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.0}]
     assert video_lora.lora_fuse_status(pipe) == video_lora.LORA_FUSE_SIDE_BRANCH
-    # A clip made now had no LoRA, and the cache writers still see an adapted denoiser.
+    # No LoRA applies, but cache writers must still see an adapted denoiser.
     assert video_lora.baked_lora_names(pipe) == []
     assert getattr(pipe.transformer, video_lora.LORAS_BAKED_ATTR) is True
     assert ask(backend, held)
@@ -293,7 +317,7 @@ def test_a_lora_left_out_is_a_strength_of_0(files, monkeypatch):
     pipe = _pipe(_fresh(held), held)
 
     def change(picked):
-        """``picked``: {position: strength}; the others are not in the request at all."""
+        """picked: {position: strength}; the others are absent from the request."""
         specs = [(f"id{i}", w) for i, w in picked.items()]
         baked = tuple((f"l{i}", files[i], w, None) for i, w in picked.items() if w)
         return video_lora.strength_change_files(pipe, REQUEST, specs, baked)
@@ -302,7 +326,7 @@ def test_a_lora_left_out_is_a_strength_of_0(files, monkeypatch):
     assert change({1: 0.5}) == [(files[0], 0.0), (files[1], 0.5)]
     assert change({0: 0.5}) == [(files[0], 0.5), (files[1], 0.0)]
     assert change({1: 0.5, 0: 0.5}) is None
-    # Off already and asked for again: the user wants the model without its LoRA layers.
+    # Already off and asked again: the user wants no LoRA layers.
     video_lora.mark_baked(pipe, (), [])
     assert change({}) is None
     video_lora.mark_baked(pipe, (), _asked(held)[0])
@@ -310,7 +334,7 @@ def test_a_lora_left_out_is_a_strength_of_0(files, monkeypatch):
         m.setenv(video_lora.OFF_IN_PLACE_ENV, "0")
         assert change({}) is None and change({1: 0.5}) is None
         assert change({0: 0.0, 1: 0.5}) == [(files[0], 0.0), (files[1], 0.5)]
-    # The first one adapts the modulation, so its load took the released denoiser; one without it takes the INT8 one.
+    # The first LoRA adapts modulation: its load took the released, not INT8, denoiser.
     monkeypatch.setattr(
         video_lora,
         "h3_curve_replaced_target",
@@ -318,7 +342,6 @@ def test_a_lora_left_out_is_a_strength_of_0(files, monkeypatch):
     )
     assert change({}) is None and change({1: 0.5}) is None
     assert change({0: 0.5}) == [(files[0], 0.5), (files[1], 0.0)]
-    # What the page is told, read once per build.
     assert video_lora.switchable_loras(pipe) == []
     monkeypatch.setattr(video_lora, "h3_curve_replaced_target", lambda paths: None)
     assert video_lora.switchable_loras(pipe) == []
@@ -356,14 +379,13 @@ def test_a_lora_at_0_is_not_computed_and_compiles_once(files, ask):
             assert torch.equal(run(compiled), run(plain))
             assert ask(backend, held) and not any(_off(net))
             assert torch.equal(run(compiled), with_lora)
-        # One graph with the LoRA and a smaller one without it, each compiled once.
         assert len(graphs) == 2 and graphs[1] < graphs[0]
     finally:
         torch._dynamo.reset()
 
 
 def test_a_padded_layer_switches_too(files, ask):
-    """On NVIDIA cards small INT8 layers sit in a wrapper that hands out the attributes of the layer inside it."""
+    """On NVIDIA, a wrapper around small INT8 layers exposes the inner attributes."""
     from core.inference.diffusion_quant_pad import PadToMinM
 
     def padded():
@@ -406,7 +428,6 @@ def test_captured_graphs_are_dropped_when_the_lora_goes_or_comes(files, ask):
 
 
 def test_a_load_from_the_start(files, ask, monkeypatch):
-    """``begin_load`` and its worker, with the resident build they ask for again."""
     backend = vid.VideoBackend()
     planned = []
     asked = {}
@@ -429,7 +450,7 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     monkeypatch.setattr(vid, "refuse_without_guardrail_access", lambda *a, **k: None)
     monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
     monkeypatch.setattr(vid, "_assert_pick_is_not_speech", lambda *a, **k: None)
-    # The automatic card moves with the free memory, and a LoRA on the modulation pins an unset precision.
+    # The auto card moves with free memory; a modulation LoRA pins unset precision.
     monkeypatch.setattr(vid, "auto_cuda_ordinal_for_load", lambda: next(cards))
     monkeypatch.setattr(video_lora, "planned_side_branch_quant", lambda *a, **k: "none")
     monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", plan)
@@ -463,7 +484,6 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     assert not in_place([(files[0], 0.2)], memory_mode = "low_vram")
     assert not in_place([(files[0], 0.7)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.7}]
-    # Taken out of the picker: no load, no LoRA layer computed, and the page sees a model without one.
     for back in (0.7, 0.2):
         assert in_place([])
         assert all(_off(pipe.transformer))
@@ -475,7 +495,6 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
             torch.equal(a, b)
             for a, b in zip(_out(pipe.transformer), _out(_fresh([(files[0], back)])))
         )
-    # Asked for once more without it, or with other settings: a real load.
     assert in_place([])
     assert not in_place([])
     assert in_place([(files[0], 0.7)])

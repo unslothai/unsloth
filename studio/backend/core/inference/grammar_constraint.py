@@ -533,8 +533,7 @@ def make_grammar_logits_processor(constraint: GrammarConstraint):
             import mlx.core as mx
 
             unseen = None if seen is None else tokens[seen:]
-            # Queued apart, so reading the new tokens waits for the last sample but not for this forward,
-            # which then runs on the GPU while the host advances the matcher and fills the mask.
+            # Queued apart so reading tokens does not wait for this forward.
             if unseen is not None:
                 mx.async_eval(unseen)
             mx.async_eval(logits)

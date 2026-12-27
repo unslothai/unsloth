@@ -1,22 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# The Windows installer unit checks, one box per image: setup.ps1 Pester units, the prebuilt
-# resolver with no Visual Studio, real-VS detection and the VC++ round-trip. Moved from
-# studio-windows-inference-smoke.yml so they run when what they read changes, not on every
-# backend or frontend edit. no-vs-cpu stays there: it builds the frontend and boots the backend.
-
 name: Windows Unsloth Installer CI
 
 on:
   pull_request:
-    # ready_for_review: the jobs below skip draft pull requests, so marking one ready has to
-    # start the run that tests it.
+    # ready_for_review: jobs skip draft PRs, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      # Exactly what small-checks reads: the Pester suite and what it dot-sources (setup.ps1,
-      # install.ps1), the pytest guard with its conftest and config, and the prebuilt resolver
-      # with its import closure (truststore is imported on Windows only).
+      # Exactly what small-checks reads, including the prebuilt resolver's import closure.
       - 'install.ps1'
       - 'studio/setup.ps1'
       - 'tests/studio_setup_ps1/**'
@@ -66,20 +58,13 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
-  # ── One box per Windows IMAGE, instead of one box per check ──────────────
-  # One job per Windows image (the image is what is tested), to save scarce Windows slots.
-  # The VC++ round-trip uninstalls the runtime, so it runs LAST in each box.
+  # The VC++ round-trip uninstalls the runtime, so it runs last in each box.
   small-checks:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: ${{ matrix.name }}
@@ -329,7 +314,6 @@ jobs:
           $env:ProgramFiles = $env:NO_BUILD_TOOLS_PROGRAMFILES
           ${env:ProgramFiles(x86)} = $env:NO_BUILD_TOOLS_PROGRAMFILES_X86
           $env:Path = $env:NO_BUILD_TOOLS_PATH
-          # Resolver-only: the point is that resolution needs no compiler.
           python -m pip install --upgrade huggingface_hub
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::pip install huggingface_hub failed"; exit 1 }
           python studio/install_llama_prebuilt.py --resolve-prebuilt latest --output-format json > resolve.json
@@ -346,9 +330,6 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'no-build-tools') -Recurse -Force -ErrorAction SilentlyContinue
-
-  # ── folded from studio-setup-ps1-vs2026.yml: setup.ps1 unit tests + real-VS detection + vcredist ──
-  # setup.ps1 unit tests, real-VS detection and vcredist round-trip.
 
       - name: Detect present, fire on a clean box, and round-trip the install
         if: ${{ !cancelled() && contains(matrix.phases, ' vcredist ') }}

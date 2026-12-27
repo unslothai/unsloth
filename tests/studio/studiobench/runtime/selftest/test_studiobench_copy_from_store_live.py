@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A windowed thread's select-all copy must yield the whole conversation, not only the mounted rows."""
-
 from __future__ import annotations
 
 import sys
@@ -43,7 +41,7 @@ def context():
         except Exception as exc:  # noqa: BLE001
             pytest.skip(f"chromium could not be launched: {exc}")
         ctx = b.new_context(permissions = ["clipboard-read", "clipboard-write"])
-        # navigator.clipboard needs a secure context and about:blank is not one, so serve from a route.
+        # navigator.clipboard needs a secure context, which about:blank is not, so serve from a route.
         ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin = ORIGIN)
         yield ctx
         ctx.close()
@@ -122,7 +120,6 @@ def test_a_full_mount_copies_the_whole_thread(context):
 
 
 def test_a_windowed_thread_without_the_handler_loses_most_of_the_conversation(context):
-    """Regression reproduced: the read-back clipboard lacks most of the conversation."""
     page = _page(context, "windowed", copy_from_store = False)
     try:
         got = _select_all_copy(page)
@@ -136,7 +133,6 @@ def test_a_windowed_thread_without_the_handler_loses_most_of_the_conversation(co
 
 
 def test_the_handler_puts_the_whole_conversation_on_the_clipboard(context):
-    """Asserts the clipboard is whole while the DOM stays windowed, so un-virtualising cannot pass it."""
     page = _page(context, "windowed", copy_from_store = True)
     try:
         got = _select_all_copy(page)
@@ -148,7 +144,6 @@ def test_the_handler_puts_the_whole_conversation_on_the_clipboard(context):
 
 
 def test_a_partial_selection_is_not_replaced_by_the_whole_conversation(context):
-    """A partial selection must not silently copy the whole conversation; a sentinel is written first."""
     page = _page(context, "windowed", copy_from_store = True)
     try:
         page.evaluate("async () => await navigator.clipboard.writeText('SENTINEL')")

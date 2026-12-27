@@ -62,8 +62,7 @@ _CUSTOM_PROMPT_TEMPLATE_ERROR = (
 
 
 def _map_with_pickle_fallback(dataset, function, map_kwargs):
-    """Retries dataset.map in one process when workers cannot pickle the function: a remote-code
-    tokenizer pickled by value can drag in unpicklable state, e.g. an SSLContext."""
+    """Retry in one process if workers cannot pickle the function, e.g. over a remote-code tokenizer's state."""
     try:
         return dataset.map(function, **map_kwargs)
     except Exception as exc:
@@ -98,7 +97,6 @@ def _chat_template_kwargs() -> dict:
 
 
 def get_tokenizer_chat_template(tokenizer, model_name):
-    """Apply a chat template to ``tokenizer``, using Unsloth's get_chat_template when ``model_name`` (a model class name such as "Gemma3ForCausalLM") is in the mapper. Returns the tokenizer with the template applied."""
     try:
         from unsloth.chat_templates import get_chat_template
     except ImportError:
@@ -221,8 +219,7 @@ def _row_tools(tools):
 
 
 def _sharegpt_tool_turns(conversation, content = "", probe = False,):
-    """Maps ShareGPT function_call/observation turns to OpenAI tool turns; with probe, arguments and
-    results become markers. Returns the conversation as is without either role."""
+    """Map ShareGPT function_call/observation turns to OpenAI tool turns; probe swaps args and results for markers."""
     if not any(
         isinstance(message, dict) and message.get("role") in ("observation", "function_call")
         for message in conversation
@@ -976,8 +973,7 @@ def apply_chat_template_to_dataset(
             return _render_messages(tokenizer, turns)
 
         def _probe_content_parts():
-            # A list-only template given strings renders empty turns.
-            # Strings first: a string template on a processor prints a parts list as its repr.
+            # Try strings first: a string template on a processor prints a parts list as its repr.
             probe = "unsloth-studio-alpaca-probe"
             for parts in (False, True):
                 try:

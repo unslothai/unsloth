@@ -1,27 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""WebKit leg of the long-chat gate: open/close time and longest frame per surface, short vs long chat.
-
-The Chromium area matrix (_area_matrix.py) counts restyled elements and CPU from a trace, which WebKit
-cannot give. Here each surface is timed in the page itself: from just before the trigger to the first
-frame after the surface is visible (and back for closing), with the longest rAF frame inside that
-window. Playwright's WebKit runs twice: with a macOS Safari user agent and platform, so the app takes
-the macOS paths (the WebKitGTK long-thread windowing of #16854 stays off, as on a Mac), and with its
-own Linux user agent (the Linux desktop app's WebKitGTK paths). Same seeded chat as the matrix, served
-from the same production build with the API answered in-process.
-
-Per (engine, appearance, surface): the median of REPS runs on one page at SHORT and at LONG turns.
-The thread scroll's short arm is SCROLL_SHORT turns instead: a 1-turn chat has about 340 px to scroll,
-so it would time 20 idle frames against 1200 px of real scrolling at LONG. Both arms must scroll the
-same distance, or the cell fails. Fails when the long chat is over RATIO x the short one AND over
-FLOOR_MS, or when its longest frame is over FRAME_MS AND over FRAME_GROWTH x the short chat's (WebKit
-on a CI runner already draws 300-600 ms frames mounting Settings at 1 turn: a mount cost, not a
-long-chat one); a failing cell is measured again on fresh pages and the lower reading kept. The two
-engines run in parallel, one browser each. A cost the gate has to tolerate goes in KNOWN with the
-measurement and the fix work it waits on; today there is none.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,17 +16,15 @@ import _area_matrix as am
 
 SHORT = int(os.environ.get("LONG_THREAD_WEBKIT_SHORT", "1"))
 LONG = int(os.environ.get("LONG_THREAD_WEBKIT_LONG", "150"))
-# The thread scroll's short arm: 10 turns have about 11,000 px to scroll (1 turn: about 340 px against
-# the 1200 px scroll), every row mounted and none of the long-chat windowing engaged.
+# Thread scroll's short arm: a 1-turn chat barely scrolls, so it would time idle frames.
 SCROLL_SHORT = int(os.environ.get("LONG_THREAD_WEBKIT_SCROLL_SHORT", "10"))
-# Two arms of one scroll may differ by sub-pixel rounding, never more.
 DISTANCE_SLACK_PX = 1
 REPS = int(os.environ.get("LONG_THREAD_WEBKIT_REPS", "3"))
 RATIO = float(os.environ.get("LONG_THREAD_WEBKIT_RATIO", "2.5"))
 FLOOR_MS = float(os.environ.get("LONG_THREAD_WEBKIT_FLOOR_MS", "200"))
 FRAME_MS = float(os.environ.get("LONG_THREAD_WEBKIT_FRAME_MS", "250"))
 FRAME_GROWTH = float(os.environ.get("LONG_THREAD_WEBKIT_FRAME_GROWTH", "2.5"))
-# A short-chat time below this counts as this, so a near-instant surface cannot make a large ratio.
+# Floor for short-chat times, so a near-instant surface cannot make a large ratio.
 SHORT_FLOOR_MS = 100.0
 TIMEOUT_MS = 8_000
 SETTLE_MS = 150
@@ -61,7 +38,6 @@ ENGINES = {
     "webkit_linux": {},
 }
 MODES = ("default", am.GLASS)
-# The surfaces Round 11 measured on real runners (plans/xplat_lag_status3.md), as _area_matrix AREAS.
 SURFACES = [
     "browser_pane",
     "settings",
@@ -72,11 +48,7 @@ SURFACES = [
     "thread_scroll",
 ]
 
-# engine:mode:surface:metric; open/close: long/short ratio; frame: longest ms; lower on fix. Each entry
-# names its measurement and its fix work. Empty: the browser pane read <= 1.9x on six Frontend CI runs
-# in 2026-12 (its five ceilings were stale), and the thread scroll's 1.3-2.7x was its 1-turn short arm
-# timing idle frames (SCROLL_SHORT) next to the Linux windowing's per-scroll scan of every row, which
-# message-window-controller.ts now limits to the rows around the viewport.
+# engine:mode:surface:metric; open/close are long/short ratios, frame is longest ms.
 KNOWN_DEFAULT: dict[str, float] = {}
 KNOWN = {
     **KNOWN_DEFAULT,
@@ -93,15 +65,13 @@ KNOWN = {
 
 @dataclass
 class Leg:
-    """One browser engine's leg; WEBKIT is here, _firefox_leg.py builds FIREFOX the same way."""
-
-    name: str  # in reports: "WebKit"
-    browser: str  # Playwright browser type: "webkit", "firefox"
-    env: str  # environment prefix: LONG_THREAD_WEBKIT (=1 runs it, _KNOWN, _REPS, ...)
-    engines: dict  # engine name -> {"user_agent": ..., "platform": ...} (empty: the browser's own)
+    name: str
+    browser: str
+    env: str  # env var prefix; =1 runs the leg
+    engines: dict  # engine name -> {user_agent, platform}; empty keeps the browser's own
     surfaces: list
     known: dict
-    who: str  # who pays a failure: "WebKit (Safari, the macOS app, the Linux desktop app)"
+    who: str
     modes: tuple = MODES
     short: int = SHORT
     long: int = LONG
@@ -110,14 +80,12 @@ class Leg:
     floor_ms: float = FLOOR_MS
     frame_ms: float = FRAME_MS
     frame_growth: float = FRAME_GROWTH
-    # surface -> its short arm's turns where `short` would not exercise it (the thread scroll).
     short_for: dict = field(default_factory = dict)
 
     def short_of(self, surface: str) -> int:
         return self.short_for.get(surface, self.short)
 
     def pages(self, surfaces) -> dict[int, list]:
-        """turns -> the surfaces measured on that page: every one at LONG, each at its short arm."""
         plan: dict[int, list] = {}
         for name in surfaces:
             plan.setdefault(self.short_of(name), []).append(name)
@@ -126,7 +94,6 @@ class Leg:
 
 
 def leg_known(env: str, default: dict) -> dict:
-    """KNOWN ceilings: the pinned defaults plus <env>_KNOWN=engine:mode:surface:metric=value,..."""
     return {
         **default,
         **{
@@ -156,7 +123,6 @@ ARM = """() => {
   const tick = (t) => { w.frames.push([t, t - w.last]); w.last = t; if (!w.stop) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
 }"""
-# Waits (rAF steps) for pred, then one frame that paints; returns [ms, longest frame] or null.
 UNTIL = """async ([pred, timeoutMs]) => {
   const w = window.__wk; const test = (0, eval)(pred);
   const frame = () => new Promise((r) => requestAnimationFrame(r));
@@ -165,8 +131,7 @@ UNTIL = """async ([pred, timeoutMs]) => {
   const long = w.frames.filter(([ts]) => ts <= t + 1).reduce((m, [, d]) => Math.max(m, d), 0);
   return [t - w.t0, long];
 }"""
-# Settle-judged: frame clock plus a MutationObserver armed pre-action, ignoring autoscroll and Glass
-# motion flags (state, not content); time is the last content change once quiet for QUIET_MS.
+# Time is the last content change; autoscroll and Glass motion flags are state, not content.
 QUIET_MS = 300
 SETTLE_IGNORED = ["data-aui-following", "data-glass-moving", "data-glass-settling"]
 ARM_SETTLE = """(ignored) => {
@@ -188,8 +153,6 @@ SETTLED = """async ([quietMs, timeoutMs]) => {
   const long = w.frames.filter(([ts, d]) => ts - d <= end + 20).reduce((m, [, d]) => Math.max(m, d), 0);
   return [end - w.t0, long];
 }"""
-# Thread scroll: the matrix's 20-step scroll; the time is the whole scroll, the frame its longest, and
-# the distance it moved (page.scrolled) is compared between the arms.
 SCROLLED = """() => { const w = window.__wk; w.stop = true; const t = performance.now();
   return [t - w.t0, w.frames.reduce((m, [, d]) => Math.max(m, d), 0)]; }"""
 
@@ -215,8 +178,6 @@ def pred_js(pred, base_overlays: int, attr_before) -> str:
 
 
 class WebKitPage(am.Page):
-    """The matrix's page (same thread, API and controls) in a non-Chromium browser, without tracing."""
-
     full_scroll = False  # judge() compares both arms' distance instead
 
     def __init__(
@@ -287,12 +248,11 @@ class WebKitPage(am.Page):
         )
 
     def surface(self, name: str) -> dict:
-        """One open (and close) of a surface: {open_ms, open_frame, close_ms, close_frame} or {error}."""
         spec = am.AREAS[name]
         page = self.page
         self.reset()
         page.wait_for_timeout(SETTLE_MS)
-        if spec.get("setup"):  # typing: focus the composer first, untimed
+        if spec.get("setup"):
             if not self.act(spec["setup"]):
                 return {"error": "setup did not run"}
             page.wait_for_timeout(SETTLE_MS)
@@ -405,7 +365,7 @@ def measure(
     server, base = am.serve_app(dist)
     out: dict = {}
     try:
-        # One browser per engine (a browser per appearance as well doubles the frames on a 4-core runner).
+        # One browser per engine: one per appearance too doubles the frames on a 4-core runner.
         crashed: dict = {}
 
         def work(engine):
@@ -422,7 +382,7 @@ def measure(
             t.join()
     finally:
         server.shutdown()
-    # Every planned page gets a result: one a worker never recorded is a load failure.
+    # A page a worker never recorded counts as a load failure.
     for e in engines:
         for m in chosen:
             for turns in leg.pages(surfaces):
@@ -470,7 +430,7 @@ def judge(
                 continue  # its load failure is reported above
             lc, sc = page["cells"].get(name, {}), short_page["cells"].get(name, {})
             if lc.get("status") != "OK" or sc.get("status") != "OK":
-                # A surface missing at either length is a gap in the gate, never a silent pass.
+                # A surface missing at either length is a failure, never a silent pass.
                 out.append(
                     {
                         "engine": engine,
@@ -483,7 +443,7 @@ def judge(
                 )
                 continue
             if "scrolled" in lc or "scrolled" in sc:
-                # Times of unequal scrolls are not comparable: a chat too short to scroll times idle frames.
+                # Times of unequal scrolls are not comparable.
                 ld, sd = lc.get("scrolled") or 0, sc.get("scrolled") or 0
                 unequal = abs(ld - sd) > DISTANCE_SLACK_PX or ld <= 0
                 out.append(
@@ -543,7 +503,6 @@ def judge(
 
 
 def lower(first: dict, again: dict) -> dict:
-    """Merge a recheck: per cell, the lower of each reading (a recheck only ever lowers a reading)."""
     merged = dict(first)
     for key, page in again.items():
         if "cells" not in page:
@@ -560,7 +519,7 @@ def lower(first: dict, again: dict) -> dict:
                 cells[name] = cell
                 continue
             if "scrolled" in old or "scrolled" in cell:
-                # A shorter scroll times less work, never a lower reading; a longer one replaces a short one.
+                # A shorter scroll is less work, not a lower reading; a longer one replaces a short one.
                 od, nd = old.get("scrolled") or 0, cell.get("scrolled") or 0
                 if nd < od - DISTANCE_SLACK_PX:
                     continue
@@ -584,7 +543,6 @@ def run(
     log = print,
     leg = None,
 ) -> tuple[list[str], list[str], dict]:
-    """(report lines, failures, result)."""
     leg = leg or WEBKIT
     SHORT, LONG = leg.short, leg.long  # noqa: N806 - the leg's lengths
     started = time.time()
@@ -680,7 +638,6 @@ def table(
 
 
 def main(leg = None) -> int:
-    """Frontend CI's WebKit (or Firefox) job: the leg alone, on the long-thread production build."""
     leg = leg or WEBKIT
     if os.environ.get(leg.env, "0") != "1":
         print(f"{leg.name} leg: off (set {leg.env}=1)")

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat-only (no ROCm torch) HIP install names the GPU arch from the --list-devices run it already makes."""
-
 from __future__ import annotations
 
 import sys
@@ -76,7 +74,7 @@ def chat_only(monkeypatch):
 
 def test_load_reuses_the_inventory_listing(chat_only):
     with lc._load_probe_memo_scope():
-        # The APU is dropped from the inventory (blind plan) but its arch is kept for the launch env.
+        # The APU is dropped from the inventory, but its arch is kept for the launch env.
         assert lc.LlamaCppBackend.hip_device_inventory("server") == []
         assert lc._hip_listed_arch_for_load("server", {}) == "gfx1151"
         assert lc._hip_listed_arch_for_load("server", {}) == "gfx1151"

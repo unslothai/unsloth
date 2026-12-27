@@ -677,6 +677,25 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("with_notes", [True, False])
+def test_pptx_identifies_speaker_notes_by_relationship_type(tmp_path, with_notes):
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    notes = members.pop("ppt/notesSlides/notesSlide1.xml")
+    members["ppt/media/notesSlide-preview.png"] = b"\x89PNG\r\n\x1a\n"
+    rels = f'<Relationship Id="rId1" Type="{kind}/image" Target="../media/notesSlide-preview.png"/>'
+    if with_notes:
+        members["ppt/remarks/speaker.xml"] = notes
+        rels += (
+            f'<Relationship Id="rId2" Type="{kind}/notesSlide" Target="../remarks/speaker.xml"/>'
+        )
+    members["ppt/slides/_rels/slide1.xml.rels"] = f"<Relationships {REL}>{rels}</Relationships>"
+    text = _text(_zip(tmp_path / "deck.pptx", members))
+    assert "Quarterly review" in text
+    assert ("Speaker notes zebramarker" in text) == with_notes
+
+
 def _equation_deck(path):
     ns = (
         f'{P} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
@@ -857,6 +876,17 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (1234567, '#,##0.0,"K"', "1,234.6K"),
         (123456789, "0.00,,", "123.46"),
         (1234.5, "General", "1234.5"),
+        ("0.30000000000000004", "General", "0.3"),
+        ("110.00000000000001", "General", "110"),
+        ("0.99499999999999988", "0.00", "1.00"),
+        ("0.90499999999999992", "#,##0.00", "0.91"),
+        ("1.2449999999999999", "$#,##0.00", "$1.25"),
+        ("0.66666666666666663", "0.0000000000000000", "0.6666666666666670"),
+        (1234567890123.125, "0.00", "1234567890123.13"),
+        (-1234567890123.125, "General", "-1234567890123.13"),
+        (1234567890123456, "General", "1234567890123456.0"),
+        (-1234567890123456, "#,##0", "-1,234,567,890,123,456"),
+        (1.7976931348623157e308, "General", "1.7976931348623157e+308"),
         (5, "[>100]0;0.0", "5"),
         pytest.param(1234.5, "0" * 5000, "1234.5", id = "oversized-format-left-as-stored"),
     ],
@@ -1000,10 +1030,16 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
             "</a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>",
             "ppt/slides/_rels/slide1.xml.rels": f'<Relationships {REL}><Relationship Id="rId3" Target="../charts/chart1.xml"/></Relationships>',
             "ppt/charts/chart1.xml": f"<c:chartSpace {C}><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Sales zebramarker</a:t></a:r></a:p></c:rich></c:tx></c:title>"
-            f"<c:plotArea><c:barChart>{series('Q1', (1200, 900))}{series('Q2', (1300, 950))}</c:barChart></c:plotArea></c:chart></c:chartSpace>",
+            f"<c:plotArea><c:barChart>{series('Q1', (1200, 900))}{series('Q2', (1300, 950))}</c:barChart>"
+            "<c:valAx><c:title><c:tx><c:strRef><c:f>Sheet1!$E$2</c:f>"
+            f"<c:strCache>{pt(0, 'USD thousands')}</c:strCache></c:strRef></c:tx></c:title></c:valAx>"
+            "</c:plotArea></c:chart></c:chartSpace>",
         },
     )
-    assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
+    assert (
+        _text(path)
+        == "Sales zebramarker\nUSD thousands\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
+    )
 
 
 @pytest.mark.parametrize(
@@ -2237,6 +2273,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
     [
         (rb"2024\u8211\endash 2026", "2024\u20132026"),
         (rb"\u8364{\b 5000}", "\u20ac5000"),
+        (rb"\u8364\bin3 {x}5000", "\u20ac5000"),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
         (
@@ -2247,6 +2284,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
     ids = [
         "control-word-fallback",
         "fallback-ends-at-group",
+        "binary-fallback",
         "index-entries",
         "nested-cells",
         "deleted-footnote",

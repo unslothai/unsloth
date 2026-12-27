@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""S3 dataset download to a local temp dir; boto3 is optional and installed on first S3 load if
-missing; audio paths in JSON/JSONL/CSV/Parquet manifests rewritten to local; credentials never
-logged or persisted"""
+"""boto3 is optional and installed on first S3 load; credentials must never be logged or persisted."""
 
 from __future__ import annotations
 
@@ -66,7 +64,6 @@ class S3DatasetDownload:
 
 
 def boto3_available() -> bool:
-    """True if boto3 can be imported (without importing it)."""
     return find_spec("boto3") is not None
 
 
@@ -87,12 +84,10 @@ def _build_s3_client(s3_config: dict):
             aws_access_key_id = access_key_id,
             aws_secret_access_key = secret_access_key,
         )
-    # IAM role / instance profile / ambient credentials
     return boto3.client("s3", region_name = region)
 
 
 def _list_dataset_keys(client, bucket: str, prefix: Optional[str]) -> list[str]:
-    """Supported dataset keys under ``prefix``: manifests and the audio files beside them."""
     paginator = client.get_paginator("list_objects_v2")
     list_kwargs = {"Bucket": bucket}
     if prefix:
@@ -144,7 +139,7 @@ def _contained_local_path(
     parts: list[str],
     pathmod = os.path,
 ) -> str:
-    """Join S3 key ``parts`` under ``target_dir``; refuse absolute, drive or escaping keys (Windows joins honour them)."""
+    """Refuse absolute, drive or escaping keys, which Windows path joins honour."""
     if any(pathmod.isabs(part) or pathmod.splitdrive(part)[0] for part in parts):
         raise ValueError(
             "S3 key is an absolute path and cannot be downloaded into the dataset directory."
@@ -169,7 +164,6 @@ def _local_path_key(path: str) -> str:
 
 
 def _unique_local_path(target_dir: str, filename: str, used_paths: set[str]) -> str:
-    """Return an unused local path for an S3 object basename."""
     stem, ext = os.path.splitext(filename)
     candidate = _contained_local_path(target_dir, [filename])
     suffix = 1
@@ -211,7 +205,6 @@ def _key_relative_to_prefix(key: str, prefix: Optional[str]) -> str:
 def _structured_local_paths(
     prefix: Optional[str], keys: list[str], target_dir: str
 ) -> dict[str, str]:
-    """Map keys to distinct local paths under their prefix-relative directories."""
     local_by_key: dict[str, str] = {}
     used_paths: set[str] = set()
     for key in keys:
@@ -288,8 +281,7 @@ def _rewrite_audio_references(
     bucket: str,
     prefix: Optional[str],
 ) -> None:
-    """Rewrite audio values naming a key (prefix-relative, s3:// URI, manifest-relative) to local
-    paths; others left as written; a value whose prefix and manifest readings differ is refused."""
+    """Rewrite audio values naming a key to local paths; refuse one whose prefix and manifest readings differ."""
     lookup: dict[str, str] = {}
     for key, local_path in audio_local_by_key.items():
         lookup[_key_relative_to_prefix(key, prefix)] = local_path
@@ -359,8 +351,7 @@ def _rewrite_json_manifest(manifest_path: str, resolve) -> None:
             for row in rows:
                 f.write(json.dumps(row, ensure_ascii = False) + "\n")
         return
-    # A single JSON Lines record also parses as a complete JSON object.
-    # Keep its object shape while applying the same rewrite as multi-row manifests.
+    # A single JSON Lines record also parses as a complete JSON object, so keep its object shape.
     if not isinstance(data, (dict, list)):
         return
     for row in [data] if isinstance(data, dict) else data:
@@ -478,14 +469,7 @@ def prepare_s3_dataset_download(
     dest_dir: Optional[str] = None,
     cancel_callback: Optional[Callable[[], bool]] = None,
 ) -> S3DatasetDownload:
-    """Download supported dataset files from S3 to a local directory.
-
-    Returns the local files plus the owned temporary directory, when one was
-    created. Call ``cleanup()`` after the dataset loader has materialized data.
-
-    Raises ``RuntimeError`` if boto3 cannot be installed, and ``ValueError`` if the
-    bucket/prefix contains no supported dataset files.
-    """
+    """Call ``cleanup()`` on the result after the dataset loader has materialized the data."""
     bucket = s3_config.get("bucket")
     if not bucket:
         raise ValueError("s3_config.bucket is required")

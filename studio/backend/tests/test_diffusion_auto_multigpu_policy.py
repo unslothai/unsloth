@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic multi-GPU policy: which card a load borrows (pure decision table over 2-8 cards) and the batch split of
-distilled DiTs (FLUX.1 / FLUX.2) across the pair."""
-
 import pytest
 from utils.paths import path_utils
 
@@ -41,21 +38,13 @@ NEED = 6000
 @pytest.mark.parametrize(
     "cards, expect, why",
     [
-        # two identical idle cards: the other one
         ([card(0), card(1)], 1, "idle card"),
-        # four cards: the idle one with the most free memory; the rest stay free for other loads
         ([card(0), card(1, used = 900), card(2, used = 500), card(3, used = 700)], 2, "idle card"),
-        # busy by memory (another process holds 2 GiB) or by compute (util above 5%): skipped
         ([card(0), card(1, used = 2048), card(2, util = 40.0), card(3)], 3, "idle card"),
-        # a different model (4090 + 3060 style) is never paired automatically
         ([card(0, name = "RTX 4090"), card(1, name = "RTX 3060")], None, "a different card model"),
-        # same model but every other card busy
         ([card(0), card(1, used = 3000), card(2, util = 90.0)], None, "busy"),
-        # same model, idle, but the replica does not fit
         ([card(0, total = 6144), card(1, total = 6144, used = 400)], None, "short of the"),
-        # only the primary
         ([card(0)], None, "no other card"),
-        # unknown utilisation counts as idle (memory still decides)
         ([card(0), card(1, util = None)], 1, "idle card"),
     ],
 )
@@ -74,9 +63,7 @@ def test_automatic_partner_prefers_a_peer_link_on_a_tie_then_the_lowest_ordinal(
 def test_automatic_partner_eight_cards_lends_exactly_one():
     cards = [card(o, used = 400 + 10 * o) for o in range(8)]
     pick, _ = mg.automatic_partner(cards[3], cards, NEED)
-    assert (
-        pick == 0
-    )  # most free among the other seven; one replica per load whatever the card count
+    assert pick == 0
 
 
 def test_idle_card_requires_low_memory_and_low_utilisation():
@@ -232,7 +219,7 @@ def test_distilled_flux_batch_splits_from_the_second_step_and_matches_one_card()
     router, built = _router(model)
     out = _flux_loop(model, 4, 5)
     torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-6)
-    # step 1 learns there is one call per step (no guidance branch); steps 2-5 split 4 -> 2 + 2
+    # Step 1 is unsplit: the router first learns how many calls each step makes.
     assert router.stats["batch_splits"] == 4
     assert len(built) == 1
     assert model.calls[0] == 4
@@ -274,7 +261,6 @@ def test_odd_batch_unknown_class_unknown_input_and_kill_switch_stay_whole(monkey
 
 
 def test_guided_render_keeps_cfg_routing_and_does_not_batch_split():
-    """True CFG (two calls per step, same latent): the odd branch goes to the replica as before."""
     torch.manual_seed(0)
     model = FluxTransformer2DModel()
     router, _ = _router(model)
@@ -314,8 +300,6 @@ def test_replica_failure_during_a_batch_split_recomputes_on_the_source():
 
 
 def test_batch_split_skips_are_recorded_and_stay_exact():
-    """A foreign root hook cannot be mirrored onto a replica, and an unknown input cannot be split: both renders stay
-    on the source, match one card, and say why."""
     ref_model, ref = _reference(FluxTransformer2DModel, 2, 3)
     torch.manual_seed(0)
     model = FluxTransformer2DModel()
@@ -366,7 +350,7 @@ def _lumina_loop(model, batch, steps, **extra):
     emb = torch.randn(batch, 7, 6, generator = g)
     mask = torch.zeros(batch, 7, dtype = torch.bool)
     for i in range(batch):
-        mask[i, : 3 + i % 4] = True  # a different caption length per sample
+        mask[i, : 3 + i % 4] = True
     for i in range(steps):
         t = torch.full((batch,), 1.0 - i / steps)
         out = model(
@@ -406,9 +390,6 @@ def test_lumina2_attention_kwargs_and_kill_switch_stay_whole(monkeypatch):
     router, built = _router(model)
     _lumina_loop(model, 2, 3)
     assert router.stats["batch_splits"] == 0 and not built
-
-
-# --- LoRA weight-only change: mirror the scales onto the replica instead of dropping it ---------------------------
 
 
 class _Pipe:
@@ -484,7 +465,6 @@ def test_weight_only_lora_change_mirrors_scales_onto_the_replica_bitwise():
         _set_scale(fresh, 0.5)
         with torch.no_grad():
             assert torch.equal(_one_call(fresh), _one_call(router.replica))
-        # a guided render after the change keeps the same replica (no rebuild) and matches a one-card fresh load
         with torch.no_grad():
             out = _cfg_steps(model)
             fresh_out = _cfg_steps(fresh)
@@ -506,12 +486,9 @@ def test_a_changed_adapter_set_is_not_mirrored():
         cfg = peft.LoraConfig(r = 4, lora_alpha = 4, target_modules = ["x"], init_lora_weights = False)
         peft.inject_adapter_in_model(cfg, model, adapter_name = "second")
         assert not mg.mirror_cfg_replica_adapter_scales(pipe)
-        assert not mg.mirror_cfg_replica_adapter_scales(_Pipe())  # no router: nothing to mirror
+        assert not mg.mirror_cfg_replica_adapter_scales(_Pipe())
     finally:
         mg._CFG_ROUTERS.pop(pipe, None)
-
-
-# --- replica failure at render time: CFG batching takes over from the next render --------------------------------
 
 
 def _cfg_steps(model, steps = 3):
@@ -549,19 +526,14 @@ def test_render_time_replica_failure_hands_over_to_cfg_batching_between_renders(
     calls = []
     assert mg.set_cfg_parallel_fallback(pipe, lambda p: calls.append("cfg_batch") or None)
     out = _cfg_steps(model)
-    torch.testing.assert_close(
-        out, ref, rtol = 1e-5, atol = 1e-6
-    )  # the failing render finishes on the source
+    torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-6)
     assert router.disabled_reason.startswith("replica unavailable")
-    assert calls == []  # never swapped inside a render
+    assert calls == []
     mg.end_cfg_render(pipe)
     assert calls == ["cfg_batch"]
-    assert (
-        pipe not in mg._CFG_ROUTERS and "forward" not in model.__dict__
-    )  # router gone, cfg_batch can wrap it
+    assert pipe not in mg._CFG_ROUTERS and "forward" not in model.__dict__
     mg.end_cfg_render(pipe)
-    assert calls == ["cfg_batch"]  # once
-    # the fallback stays visible where the placement is reported (2x T4: the router was gone and status was silent)
+    assert calls == ["cfg_batch"]
     status = mg.placement_status(pipe)
     assert status["cfg_parallel"]["armed"] is False
     assert status["cfg_parallel"]["declined"].startswith(
@@ -597,19 +569,12 @@ def test_weight_only_lora_path_mirrors_before_it_would_drop_the_replica():
     )
 
 
-# --- layer split only where streaming is exposed ------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "streamed_mib, params, h2d, tflops, side, expect_hidden",
     [
-        # FLUX.1-dev int8 on a T4: about 7 GiB streamed per step at ~11 GiB/s against 12B params of compute at 1024px
         (7 * 1024, 12e9, 11.0, 40.0, 1024, True),
-        # the same model at 512px: still hidden (about 3% exposed)
         (7 * 1024, 12e9, 11.0, 40.0, 512, True),
-        # a small DiT streaming most of its weights (Z-Image-Turbo at 512px): exposed
         (10 * 1024, 6e9, 11.0, 40.0, 512, False),
-        # nothing streamed: hidden
         (0, 9e9, 11.0, 40.0, 1024, True),
     ],
 )
@@ -647,14 +612,11 @@ def test_split_gate_applies_only_to_automatic_group_plans(monkeypatch):
     monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: (11.0, 10.0))
     monkeypatch.setattr(mg, "_copy_partner", lambda pipe, sel: 1)
     monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: 1e-9)
-    # a family whose copy cannot serve its requests (no batch split): the split stays
     assert mg._hidden_stream_reason(Other(), Plan(), sizes, Sel()) is None
-    monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: 1e-9)  # compute dominates: hidden
+    monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: 1e-9)
     pipe = Pipe()
     assert "hidden behind compute" in mg._hidden_stream_reason(pipe, Plan(), sizes, Sel())
-    monkeypatch.setattr(
-        mg, "_copy_partner", lambda pipe, sel: None
-    )  # the copy does not fit: the split stays
+    monkeypatch.setattr(mg, "_copy_partner", lambda pipe, sel: None)
     assert mg._hidden_stream_reason(pipe, Plan(), sizes, Sel()) is None
     monkeypatch.setattr(mg, "_copy_partner", lambda pipe, sel: 1)
     assert mg._hidden_stream_reason(pipe, Plan(), sizes, Explicit()) is None
@@ -665,20 +627,15 @@ def test_split_gate_applies_only_to_automatic_group_plans(monkeypatch):
     assert mg._hidden_stream_reason(pipe, Plan(), sizes, Sel()) is None
     monkeypatch.delenv(mg.STREAM_GATE_ENV)
     streaming = Plan()
-    streaming.resident_transformer_mib = (
-        1024  # 7 GiB of the denoiser streams on the primary: main's split stays
-    )
+    streaming.resident_transformer_mib = 1024
     assert mg._hidden_stream_reason(pipe, streaming, sizes, Sel()) is None
-    monkeypatch.setattr(
-        mg, "_gemm_tflops", lambda o, d: 1e9
-    )  # compute negligible: exposed, split tried
+    monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: 1e9)
     assert mg._hidden_stream_reason(pipe, streaming, sizes, Sel()) is None
     assert mg._STREAM_ESTIMATES[pipe]["exposed"] > 0.9
 
 
 def test_dynamic_nvfp4_layers_keep_the_batch_whole():
-    """A layer that takes its activation scale from each call's amax (ComfyUI's dynamic NVFP4) would quantise each half
-    against its own maximum: the split is refused and the render matches one card."""
+    """Stands in for ComfyUI's dynamic NVFP4 linear: a per-call amax scale makes splitting unsafe."""
 
     class ComfyNVFP4DynamicLinear(torch.nn.Linear):
         pass
@@ -695,8 +652,7 @@ def test_dynamic_nvfp4_layers_keep_the_batch_whole():
 
 
 def test_mirroring_lora_scales_resets_the_warm_state():
-    """Python-valued scales guard a compiled region, so after a mirror both sides may recompile: the next calls warm
-    one at a time again instead of overlapping."""
+    """Python-valued scales guard a compiled region, so a mirror may make both sides recompile."""
     model = _lora_model()
     router, _ = _router(model)
     pipe = _Pipe()
@@ -713,8 +669,7 @@ def test_mirroring_lora_scales_resets_the_warm_state():
 
 
 def test_the_registered_fallback_does_not_keep_the_pipeline_alive():
-    """The router is the value of a weak-keyed map on the pipeline: a fallback that captured the pipeline would keep a
-    load rolled back before publication (and its weights) alive. It is handed the pipeline when it runs instead."""
+    """The fallback must not capture the pipeline, or a rolled-back load stays alive."""
     import functools
 
     model = FluxTransformer2DModel()
@@ -728,7 +683,6 @@ def test_the_registered_fallback_does_not_keep_the_pipeline_alive():
     router.fallback_pending = True
     mg.end_cfg_render(pipe)
     assert seen == [(pipe, "batch")]
-    # the image and video loads register a partial that leaves the pipeline to the call
     import ast
     from pathlib import Path
 

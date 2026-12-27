@@ -98,6 +98,7 @@ test("the model cache clear does not promise that models are untouched", () => {
     SAFETY,
   ]);
   assert.deepEqual(singleClearDescriptionKeys("unsloth_compiled"), [SAFETY]);
+  assert.deepEqual(singleClearDescriptionKeys("mlx_diffusion"), [SAFETY]);
 });
 
 test("the bulk clear keeps the assurance, because it excludes the model cache", () => {

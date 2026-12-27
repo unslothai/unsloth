@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for preserving the eval split on the Whisper and audio-VLM paths."""
-
 from __future__ import annotations
 
 import sys
@@ -81,7 +79,6 @@ def _texts(dataset):
 
 
 def test_whisper_uses_the_uploaded_eval_split(audio_trainer, tmp_path, monkeypatch):
-    """eval_split is None for a local upload, so nothing used to reach Whisper."""
     audio_trainer._audio_type = "whisper"
     seen = {}
 
@@ -150,7 +147,7 @@ class _FakeWhisperTokenizer:
 
 
 class _FakeAudioDataset:
-    """Dataset stand-in: real Audio() casting needs torchcodec, absent on CPU runners."""
+    """Real Audio() casting needs torchcodec, absent on CPU runners."""
 
     def __init__(
         self,
@@ -167,7 +164,7 @@ class _FakeAudioDataset:
         return base + list(getattr(self, "_phantom_columns", []))
 
     def cast_column(self, column, feature):
-        """Real cast_column silently adds a missing column as all-null for Audio features."""
+        """Real cast_column silently adds a missing Audio column as all-null."""
         if column not in self.column_names:
             phantom = _FakeAudioDataset(self._texts, with_audio = False)
             phantom._phantom_columns = list(getattr(self, "_phantom_columns", [])) + [column]
@@ -432,7 +429,6 @@ def _drive_whisper_branch(
     eval_rows,
     eval_steps = 0.25,
 ):
-    """Runs the real Whisper _train_worker; only train() is stubbed, so args are real objects."""
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
     use_muon_stand_in(monkeypatch)
@@ -521,7 +517,6 @@ def test_whisper_trainer_branch_omits_eval_for_an_empty_split(audio_trainer, tmp
 def test_whisper_trainer_branch_refuses_an_unusable_cadence(
     audio_trainer, tmp_path, monkeypatch, bad
 ):
-    """inf raised inside Seq2SeqTrainingArguments, NaN and 0 never ran, True ran every step."""
     trainer = _drive_whisper_branch(
         audio_trainer,
         tmp_path,
@@ -552,7 +547,6 @@ def test_whisper_trainer_branch_normalises_a_numeric_string_cadence(
 
 
 def test_whisper_carve_out_is_skipped_when_the_cadence_is_unusable(audio_trainer, monkeypatch):
-    """The 6% carve-out keys off eval_split, so no rows are extracted for a refused eval."""
     seen = {}
 
     def fake(
@@ -599,7 +593,65 @@ def test_whisper_eval_split_whose_rows_are_all_skipped_warns(audio_trainer):
 
     assert len(train_data) == 2
     assert not eval_data
-    assert any("No usable rows" in w for w in audio_trainer.training_progress.warnings)
+    assert any("No valid examples" in w for w in audio_trainer.training_progress.warnings)
+
+
+class _DamagedClips(_FakeAudioDataset):
+    def __init__(self, texts, damaged):
+        super().__init__(texts)
+        self._damaged = damaged
+
+    def __getitem__(self, idx):
+        if idx in self._damaged:
+            raise RuntimeError("could not decode clip")
+        return super().__getitem__(idx)
+
+
+@pytest.mark.parametrize("damaged, kept", [((0,), [2, 3]), ((1,), [1, 3])])
+def test_whisper_skips_a_damaged_clip_in_either_split(audio_trainer, damaged, kept):
+    audio_trainer.tokenizer = _FakeWhisperTokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _DamagedClips(["a", "bb", "ccc"], damaged = damaged),
+        eval_dataset = _DamagedClips(["dddd", "eeeee"], damaged = (0,)),
+    )
+
+    assert [row["labels"] for row in train_data] == [[n] for n in kept]
+    assert [row["labels"] for row in eval_data] == [[5]]
+    assert not audio_trainer.training_progress.warnings
+
+
+def test_whisper_eval_split_of_damaged_clips_warns_with_the_cause(audio_trainer):
+    audio_trainer.tokenizer = _FakeWhisperTokenizer()
+
+    train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
+        _audio_rows(["tr-1", "tr-2"]),
+        eval_dataset = _DamagedClips(["ev-1"], damaged = (0,)),
+    )
+
+    assert len(train_data) == 2
+    assert eval_data is None
+    (warning,) = audio_trainer.training_progress.warnings
+    assert "no evaluation" in warning and "could not decode clip" in warning
+
+
+def test_whisper_rows_stay_on_disk_and_read_back_as_float32(audio_trainer):
+    np = pytest.importorskip("numpy")
+    features = np.arange(80 * 3000, dtype = np.float32).reshape(80, 3000)
+    audio_trainer.tokenizer = types.SimpleNamespace(
+        feature_extractor = lambda array, sampling_rate: types.SimpleNamespace(
+            input_features = features[None]
+        ),
+        tokenizer = lambda text: types.SimpleNamespace(input_ids = [len(text)]),
+    )
+
+    train_data, _ = audio_trainer._preprocess_whisper_dataset(_audio_rows(["a", "bb"]))
+
+    assert train_data.cache_files[0]["filename"].startswith(audio_trainer._audio_rows_dir.name)
+    row = train_data[1]
+    assert row["input_features"].dtype == np.float32
+    assert np.array_equal(row["input_features"], features)
+    assert row["labels"] == [2]
 
 
 def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
@@ -624,11 +676,10 @@ def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
     )
 
     assert not eval_data
-    assert not any("No usable rows" in w for w in audio_trainer.training_progress.warnings)
+    assert not any("no evaluation" in w for w in audio_trainer.training_progress.warnings)
 
 
 def test_cast_column_really_does_not_validate_the_column_name():
-    """Pins the datasets behaviour the explicit column check guards, so the fake cannot drift."""
     datasets = pytest.importorskip("datasets")
 
     ds = datasets.Dataset.from_dict({"path": ["/a.wav"], "text": ["x"]})

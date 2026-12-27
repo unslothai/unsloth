@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The automatic int8 LoRA base under DDP: two gloo ranks train on the same base, whatever differs between them, and a
-resumed run keeps it. In int8 they compute what one process with the int8 base computes."""
 
 from __future__ import annotations
 
@@ -119,9 +117,33 @@ def test_int8_under_ddp_matches_int8_in_one_process(ranks, one):
     ddp = ranks[0]["int8"]
     assert ddp["losses"] == pytest.approx(one["int8"]["losses"], rel = 1e-5)
     assert _far(ddp["grads"], one["int8"]["grads"]) < 1e-4
-    # The int8 base is told apart from the 16-bit one.
     assert _far(ddp["grads"], one["bf16"]["grads"]) > 1e-3
     assert _far(ranks[0]["no_room"]["grads"], one["bf16"]["grads"]) < 1e-4
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
+@pytest.mark.parametrize("no_room_on", [None, 1])
+def test_context_parallel_trains_on_int8_like_one_process(no_room_on):
+    """16 tokens per GPU reach the floor, and one GPU without room keeps both out."""
+    from test_parallel_cp_compose_gloo import _spawn
+
+    env = dict(UNSLOTH_INT8_LORA_MIN_HIDDEN = "0", UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "16")
+    run = lambda world, **kwargs: _spawn(
+        "train", world, env, bs = 2, arch = "llama_wide", dtype = "bfloat16", fp32 = True, **kwargs
+    )
+    (one,) = run(1, int8 = {} if no_room_on is None else None)
+    assert "error" not in one, (one.get("error"), one.get("trace"))
+    for rank, res in enumerate(run(2, cp = 2, int8 = dict(no_room_on = no_room_on))):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["cp_backend"] == "ulysses" and res["ulysses_calls"] > 0
+        layers = one["int8"]["layers"] if no_room_on is None else 0
+        assert layers or no_room_on is not None
+        assert res["int8"]["layers"] == layers and bool(res["int8"]["forwards"]) == bool(layers)
+        assert res["int8"]["record"] == {"int8_layers": layers}
+        assert res["losses"][0] == pytest.approx(one["losses"][0], rel = 1e-5), rank
+        # bfloat16 attention rounds on half a row, hence the loose bound.
+        far = _far(*({k: v.tolist() for k, v in side["grads"].items()} for side in (res, one)))
+        assert far < 5e-2, (rank, far)
 
 
 LAYERS = 10
@@ -129,7 +151,7 @@ LAYERS = 10
 
 @pytest.fixture
 def packed(monkeypatch):
-    """A 4-bit model of 10 layers, two Linear each, that fits whole on this rank; `other` is what rank 1 votes."""
+    """`other` is what rank 1 votes."""
     import torch
 
     from tests.test_int8_lora_nf4_auto import _Lora, _nf4_linear
@@ -208,7 +230,7 @@ def test_4bit_resume_keeps_the_recorded_layers(packed):
 
 @pytest.mark.parametrize("theirs, base", [((0, 512), "int8"), ((0, 4096), "off"), ((1, 0), "off")])
 def test_mixed_cards_follow_the_strictest_one(packed, monkeypatch, theirs, base):
-    """2,048 tokens here. The other card: (int8 not possible, tokens int8 needs to win on it)."""
+    """The other card: (int8 not possible, tokens int8 needs to win on it)."""
     from unsloth.models import int8_lora_ddp
 
     def highest(ddp, values):
@@ -236,7 +258,35 @@ def test_a_backend_other_than_ddp_keeps_the_loaded_base(packed):
     assert f8t.settle_int8_lora_auto(packed.model, inputs) is None
 
 
-def test_context_parallel_from_the_config_keeps_the_loaded_base(monkeypatch):
+@pytest.mark.parametrize("sharded", [True, False])
+def test_context_parallel_counts_the_tokens_of_one_gpu(packed, monkeypatch, sharded):
+    """SFT cuts rows before the vote, DPO and GRPO after it, where a GPU trains half of them."""
+    from unsloth.models import float8_training as f8t
+
+    seen = []
+    monkeypatch.setattr(
+        f8t,
+        "_plan_int8_lora_nf4",
+        lambda model, bases, inputs: (
+            seen.append(inputs["input_ids"].shape),
+            (bases, 1 << 30, None),
+        )[1],
+    )
+
+    def note(trainer):
+        trainer.model._unsloth_int8_lora_longest = (4, 4097)
+
+    monkeypatch.setattr(f8t, "note_longest_int8_batch", note)
+    packed.trainer._context_parallel_manager = types.SimpleNamespace(
+        size = 2, backend = "ulysses", in_training_step = sharded
+    )
+    assert packed.settle() == "int8"
+    assert seen == [(2, 1024 if sharded else 512)]
+    assert packed.model._unsloth_int8_lora_longest == (4, 2049)
+
+
+@pytest.mark.parametrize("backend", ["ulysses", "ring"])
+def test_ring_attention_keeps_the_loaded_base(monkeypatch, backend):
     from unsloth.models import int8_lora_ddp
 
     class Wrapped:
@@ -244,10 +294,11 @@ def test_context_parallel_from_the_config_keeps_the_loaded_base(monkeypatch):
 
     monkeypatch.setattr("torch.nn.parallel.DistributedDataParallel", Wrapped)
     monkeypatch.setattr("torch.distributed.get_world_size", lambda group = None: 2)
-    ddp, trainer = Wrapped(), types.SimpleNamespace(_context_parallel_manager = None)
-    assert int8_lora_ddp.ddp_module(ddp, trainer) is ddp
-    trainer._context_parallel_manager = object()
-    assert int8_lora_ddp.ddp_module(ddp, trainer) is None
+    ddp = Wrapped()
+    trainer = types.SimpleNamespace(
+        _context_parallel_manager = types.SimpleNamespace(backend = backend)
+    )
+    assert int8_lora_ddp.ddp_module(ddp, trainer) is (ddp if backend == "ulysses" else None)
 
 
 def test_frozen_weights_that_ddp_reads_stay_as_loaded(packed):

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DPO and KTO under expert parallel with gradient checkpointing and no router loss (gloo, two CPU ranks): DDP stopped in
-the first backward with "marked as ready twice". Losses and gradient norms match FSDP2 over the same ranks."""
+"""DDP must not stop with "marked as ready twice" under checkpointing."""
 
 from __future__ import annotations
 

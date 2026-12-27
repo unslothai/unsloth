@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GKD counts num_items_in_batch from the generated labels the loss sees, not the dataset answers."""
 
 from __future__ import annotations
 
@@ -151,11 +150,9 @@ def test_generated_labels_set_the_count(source, lmbda, seq_kd):
     rewritten, trainer = _build(source, lmbda, seq_kd)
     assert rewritten != source
     _train_window(trainer, [40, 7, 19])
-    # Each microbatch generated once; the shared count is the generated tokens, whatever the dataset answers were.
     assert len(trainer.generated) == len(set(trainer.generated)) == 3
     assert [n for n, _ in trainer.seen] == [3 * GENERATED_LEN] * 3
     assert all(not any(k.startswith("_unsloth") for k in keys) for _, keys in trainer.seen)
-    # A short final window and a second window recount on their own.
     trainer.seen.clear()
     _train_window(trainer, [11])
     assert [n for n, _ in trainer.seen] == [GENERATED_LEN]
@@ -194,7 +191,7 @@ def test_unrecognised_training_step_is_left_alone():
 
 
 def test_installed_trl_training_step_is_rewritten():
-    """Read TRL's file, not the class: importing unsloth may have rebound the class to the patched one."""
+    """Read TRL's file because importing unsloth may have rebound the class."""
     import ast
 
     for name in ("trl.experimental.gkd.gkd_trainer", "trl.trainer.gkd_trainer"):
@@ -221,7 +218,7 @@ def test_installed_trl_training_step_is_rewritten():
 
 @pytest.mark.parametrize("tensor_count", [False, True])
 def test_all_masked_generations_count_one_not_zero(tensor_count):
-    # TRL 1.7-1.8 mask a pad == eos completion entirely; a zero count would make the JSD sum / 0 NaN.
+    # TRL 1.7-1.8 mask a pad == eos completion entirely; a zero count would make the loss NaN.
     _, trainer = _build(LMBDA_FIRST, 1.0, False)
     trainer.mask_generated = True
     if tensor_count:

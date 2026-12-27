@@ -41,7 +41,7 @@ function chat(search: Search, detached = false) {
   const threads = { isLoading: false, mainThreadId: "local" };
   const aui = {
     composer: () => ({ clearAttachments: async () => void (files = 0) }),
-    threads: () => ({ switchToNewThread: async () => undefined }),
+    threads: () => ({ getState: () => threads, switchToNewThread: async () => undefined }),
   };
   const Switch = new Function(
     "useAui",
@@ -49,6 +49,7 @@ function chat(search: Search, detached = false) {
     "useChatRuntimeStore",
     "useEffect",
     "requestTemporaryPromptQueueStop",
+    "endTemporaryChat",
     "isChatThreadDeleted",
     "takeCarriedDraft",
     "openTemporaryCharacterChat",
@@ -58,6 +59,7 @@ function chat(search: Search, detached = false) {
     (select: (state: object) => unknown) => select({ threads }),
     store,
     run,
+    () => {},
     () => {},
     () => false,
     draftPick.takeCarriedDraft,

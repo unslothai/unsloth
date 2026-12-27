@@ -7,6 +7,5 @@ export function pythonToolImagePath(
   sessionId: string,
   filename: string,
 ): string {
-  // Encode per segment: an encoded "/" in the URL is refused by proxies.
   return sandboxFilePath(sessionId, filename);
 }

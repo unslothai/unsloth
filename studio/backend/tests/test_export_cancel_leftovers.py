@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cancelled or crashed export leaves none of its temporary model copies on disk (a real killed child process)."""
-
 from __future__ import annotations
 
 import multiprocessing
@@ -164,7 +162,7 @@ def test_a_gguf_kept_on_purpose_survives_the_workers_exit(tmp_path, monkeypatch)
     success, message, _ = backend.export_gguf(str(save_dir), "q4_k_m")
     assert not success and "move failed" in message
     reap.sweep_reap_staging(dead_pid = os.getpid())
-    kept = list(save_dir.glob("_tmp_model_*/model/*"))
+    kept = list(save_dir.glob("_tmp_model_*/*/*"))
     assert [p.name for p in kept] == ["Model.Q4_K_M.gguf"]
 
 

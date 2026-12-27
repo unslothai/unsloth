@@ -346,8 +346,7 @@ def test_messages_without_tool_calls_pass_through_unchanged():
 
 
 class _RaiseExceptionTemplateTokenizer:
-    """Mimics the bundled gemma-4.jinja: rejects string tool_call arguments via
-    ``raise_exception(...)``, which surfaces as a Jinja error, NOT a TypeError."""
+    """gemma-4.jinja raises a Jinja error, not TypeError."""
 
     def apply_chat_template(
         self,

@@ -1,21 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""gpt-oss fused bnb 4-bit checkpoints: the layout probe reads the file transformers loads, and a
-full save of fused 4-bit experts keeps their quantization state so the probe accepts it."""
 
 import json
 import os
@@ -135,7 +119,6 @@ def test_full_save_keeps_fused_params4bit_quant_state(tmp_path):
             bnb.functional.dequantize_4bit(restored.data, restored.quant_state),
             bnb.functional.dequantize_4bit(want.data, want.quant_state),
         )
-    # The hooks live only for the save.
     assert not any(k.endswith(".absmax") or ".quant_state." in k for k in model.state_dict())
     cfg = SimpleNamespace(quantization_config = BNB_QC)
     assert loader_utils.gpt_oss_checkpoint_has_fused_experts(cfg, out) is True
@@ -157,8 +140,7 @@ def test_full_save_without_bare_params4bit_is_unchanged(tmp_path):
 
 @pytest.mark.parametrize("positional", [False, True])
 def test_full_save_with_a_supplied_state_dict_keeps_fused_quant_state(tmp_path, positional):
-    """`save_pretrained(path, state_dict = model.state_dict())` (and the Trainer's saves) pass a dict
-    built before the save installs its hooks, and transformers writes it as given."""
+    """A caller-supplied state_dict is built before the save installs its hooks."""
     bnb = pytest.importorskip("bitsandbytes")
     from unsloth.save import patch_saving_functions
 
@@ -220,12 +202,11 @@ def test_supplied_foreign_packed_bytes_without_quant_state_are_refused(tmp_path)
 
 
 def test_supplied_quant_state_and_cloned_live_bytes_are_kept(tmp_path):
-    """A supplied dict carrying its own quant state keeps it; cloned (equal) live bytes get the live one."""
     bnb = pytest.importorskip("bitsandbytes")
     model, experts = _quantized_tiny_gpt_oss()
     shape = experts.gate_up_proj.quant_state.shape
     other = _quantize_cpu(torch.randn(shape, dtype = torch.bfloat16).mul_(0.05))
-    supplied = {k: v.clone() for k, v in model.state_dict().items()}  # copies, not the live storage
+    supplied = {k: v.clone() for k, v in model.state_dict().items()}
     key = f"{P}.experts.gate_up_proj"
     supplied[key] = other.data.clone()
     for entry, value in other.quant_state.as_dict(packed = True).items():
@@ -247,7 +228,6 @@ def test_supplied_quant_state_and_cloned_live_bytes_are_kept(tmp_path):
 
 
 def test_live_bytes_check_compares_in_bounded_chunks(monkeypatch):
-    """Copied packed bytes are compared in bounded chunks, never moved whole to the device."""
     from unsloth import save as unsloth_save
 
     monkeypatch.setattr(unsloth_save, "_PARAMS4BIT_COMPARE_CHUNK_BYTES", 1024)
@@ -261,7 +241,7 @@ def test_live_bytes_check_compares_in_bounded_chunks(monkeypatch):
         return real_equal(a, b)
 
     monkeypatch.setattr(unsloth_save.torch, "equal", spy_equal)
-    assert unsloth_save._is_live_params4bit_data(param, live)  # same storage: no comparison
+    assert unsloth_save._is_live_params4bit_data(param, live)
     assert sizes == []
     assert unsloth_save._is_live_params4bit_data(param, live.clone())
     assert sizes and max(sizes) <= 1024 and len(sizes) == 10
@@ -269,7 +249,7 @@ def test_live_bytes_check_compares_in_bounded_chunks(monkeypatch):
     other = live.clone()
     other[5] ^= 1
     assert not unsloth_save._is_live_params4bit_data(param, other)
-    assert len(sizes) == 1  # first chunk differs: stops
+    assert len(sizes) == 1
     sizes.clear()
     noncontig = torch.randint(0, 255, (100, 100), dtype = torch.uint8).t()
     assert not noncontig.is_contiguous()
@@ -281,7 +261,6 @@ def test_live_bytes_check_compares_in_bounded_chunks(monkeypatch):
 
 
 def test_live_bytes_check_errors_are_not_reported_as_foreign(monkeypatch):
-    """Errors while comparing (e.g. an OOM) propagate, never as a foreign-weights ValueError."""
     from unsloth import save as unsloth_save
 
     live = torch.zeros(64, 1, dtype = torch.uint8)
