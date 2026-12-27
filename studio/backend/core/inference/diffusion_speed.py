@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TF32 and cudnn.benchmark are process-wide: callers must restore them at unload."""
+"""Callers must restore process-wide TF32 and cudnn.benchmark at unload."""
 
 from __future__ import annotations
 
@@ -409,7 +409,7 @@ def rocm_compile_probe_passes(target: Any, *, probe: bool = True) -> bool:
 
 
 def rocm_probe_load_scoped(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """A ROCm probe OOM is remembered for that load only, so the next load retries."""
+    """A ROCm probe OOM is remembered for that load only: the next one retries."""
     from .diffusion_rocm_compile import load_scoped
     return load_scoped(fn)
 
@@ -673,7 +673,7 @@ def apply_speed_optims(
             rocm_miopen_db.start_conv_warmup(getattr(target, "device", None), logger)
         except Exception as exc:  # noqa: BLE001 - keep MIOpen's own solver pick
             _warn(logger, "rocm miopen db", exc)
-    # TF32 and cudnn.benchmark are process-global; the caller must restore them.
+    # The caller must restore process-global TF32 and cudnn.benchmark.
     if mode == SPEED_OFF:
         if getattr(target, "backend", None) == "rocm" and keep_rocm_tables:
             applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
@@ -742,7 +742,7 @@ def apply_speed_optims(
             if _denoiser_unet(pipe) is not None:
                 applied["fused_qkv"] = _fuse_qkv(pipe, logger)
                 if applied["fused_qkv"] and getattr(target, "backend", None) == "rocm":
-                    # Fused projections are new, contiguous weights, so they need padding again.
+                    # Fused projections are new, contiguous weights, so pad them again.
                     _pad_rocm_weights(pipe, family, logger, rearm = True)
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
@@ -850,7 +850,7 @@ def apply_speed_optims(
                 ok, reason = False, "armed after placement"
                 try:
                     pipe._unsloth_cuda_graph_after_placement = True
-                    # A family that opts in only offloaded must not get a resident graph if the denoiser stays put.
+                    # A family opting in only offloaded must not get a resident graph if the denoiser stays put.
                     pipe._unsloth_cuda_graph_offload_only = not bool(
                         getattr(family, "supports_cuda_graph", cuda_graph_default)
                     )
@@ -1236,7 +1236,7 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
     original = getattr(vae, "decode", None)
     if decoder is None or not callable(original):
         return False
-    # A dual-DiT family calls apply_speed_optims once per expert over the same VAE.
+    # A dual-DiT family calls apply_speed_optims once per expert on the same VAE.
     if getattr(vae, "_unsloth_half_decode", False):
         return True
     if not mps and (
@@ -1380,7 +1380,7 @@ def compiled_shapes_are_static(pipe: Any, speed_mode: Optional[str]) -> bool:
 
 
 def _denoiser_dits(pipe: Any) -> list:
-    """Includes a second expert DiT, which would otherwise run eager while status says engaged."""
+    """Includes a second expert DiT, else it runs eager while status says engaged."""
     return _targets.denoiser_dits(pipe)
 
 
@@ -1546,7 +1546,7 @@ def _compile_repeated_blocks(
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "compile_repeated_blocks", exc)
         return False
-    # Blocks running attention inside sdpa_kernel otherwise bypass AOTAutogradCache on every start.
+    # Blocks running attention in sdpa_kernel otherwise bypass AOTAutogradCache every start.
     try:
         from . import diffusion_aot_cache
 
@@ -1569,7 +1569,7 @@ def _compile_repeated_blocks(
             _warn(logger, "unet whole-module compile", exc)
             return False
         try:
-            # The skip must run before the compiled call: torch 2.13+ raises if it is inside the fullgraph trace.
+            # The skip must run before the compiled call: torch 2.13+ raises if it is in the fullgraph trace.
             from .diffusion_step_skip import front_compiled_call
             front_compiled_call(unet)
         except Exception as exc:  # noqa: BLE001 - the compile stands; only the skip placement failed
@@ -1618,7 +1618,7 @@ def _compile_repeated_blocks(
                 )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "int8 fused-dequant gemm", exc)
-        # Probe fused rotation + act quant on the denoiser's compute card, before the compile traces the Linears.
+        # Probe fused rotation + act quant on the denoiser's compute card before the compile traces the Linears.
         try:
             from .diffusion_native_w8a8_cuda import install as install_native_rotq
             moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
@@ -1668,7 +1668,7 @@ def _compile_repeated_blocks(
             _warn(logger, "dynamic text dims", exc)
         # Compile is lazy (first forward): guard blocks so failures drop to eager.
         guard_compiled_blocks(transformer, logger)
-        # After the guard, whose call it wraps: FLUX.1's first single block otherwise compiles a second graph.
+        # After the guard, whose call it wraps: else FLUX.1's first single block compiles a second graph.
         try:
             from . import diffusion_block_restride
             diffusion_block_restride.install(transformer, logger)
@@ -1680,7 +1680,7 @@ def _compile_repeated_blocks(
             install_prefix_kv_compaction(transformer, logger)
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "prefix kv compaction", exc)
-        # A step cache engaged earlier wrapped block forwards; re-point them at compiled wrappers.
+        # Step cache engaged earlier wrapped block forwards; re-point them at compiled wrappers.
         try:
             from .diffusion_cache import _compile_hooked_block_inners
             _compile_hooked_block_inners(transformer, logger)
@@ -1806,7 +1806,7 @@ def _install_inductor_backports(logger: Any) -> bool:
         return False
 
 
-# Only DiTs whose prompt-length sources in diffusion_dynamic_text cover every length change.
+# Only DiTs whose prompt-length sources in diffusion_dynamic_text cover all length changes.
 _AUTO_DYNAMIC_DENSE: frozenset[str] = frozenset({"QwenImage21Transformer2DModel"})
 AUTO_DYNAMIC_DENSE_ENV = "UNSLOTH_DIFFUSION_BF16_AUTO_DYNAMIC"
 
@@ -1908,7 +1908,7 @@ def _drop_tracebacks(exc: BaseException) -> None:
 
 
 class _CompileGuard:
-    """The first failure flips every guarded block of the DiT to eager, so blocks do not each retry it."""
+    """The first failure flips every guarded block of the DiT to eager, so blocks do not each retry."""
 
     def __init__(self, logger: Any) -> None:
         self.logger = logger
@@ -1936,7 +1936,7 @@ class _CompileGuard:
         guard = self
 
         def guarded(*args: Any, **kwargs: Any) -> Any:
-            # Compile still in flight in the background: entering it here would compile inline.
+            # Compile still in flight in the background: entering here would compile inline.
             if guard.error is None and not _bg_eager_forced():
                 _bg_yield_point()
                 compile_config.apply()
@@ -1986,7 +1986,7 @@ def guard_compiled_blocks(transformer: Any, logger: Any = None) -> int:
 
 
 def _guarded_dits(pipe: Any) -> list:
-    """MiniMax-H3's transformer_ref compiles through a view, so _denoiser_dits misses it."""
+    """MiniMax-H3's transformer_ref compiles via a view, so _denoiser_dits misses it."""
     dits = _denoiser_dits(pipe)
     for attr in _targets.PARTITION_ATTRS:
         extra = getattr(pipe, attr, None)
@@ -2075,7 +2075,7 @@ _VAE_FALSE_TOKENS = ("0", "false", "no", "off")
 # Not worth compiling. Keyed by class: the marker comes after fingerprinting.
 _VAE_COMPILE_DENY: frozenset[str] = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLWan"})
 
-# auto compiles only measured VAEs: video DiTs also pass through apply_speed_optims.
+# auto compiles only measured VAEs: video DiTs also use apply_speed_optims.
 _VAE_COMPILE_ALLOW: frozenset[str] = frozenset({"AutoencoderKL", "AutoencoderKLFlux2"})
 
 
@@ -2278,7 +2278,7 @@ def _compile_vae_decode(
     # A regional block guard's fallback does not clear _unsloth_compiled_decode, so read the error first.
     if _vae_compile_error(vae):
         return False
-    # A dual-DiT family calls apply_speed_optims twice over the same pipe.
+    # A dual-DiT family calls apply_speed_optims twice on the same pipe.
     if getattr(vae, "_unsloth_compiled_decode", False):
         return True
     if getattr(vae, "_unsloth_compile_decode_error", None):
@@ -2289,7 +2289,7 @@ def _compile_vae_decode(
     try:
         import torch
 
-        # Automatic dynamic would pay a second compile on the next resolution for no steady-state gain.
+        # Automatic dynamic pays a second compile on the next resolution for no steady-state gain.
         kwargs: dict[str, Any] = {"fullgraph": False, "dynamic": True}
         if max_autotune:
             kwargs["mode"] = "max-autotune-no-cudagraphs"
@@ -2614,7 +2614,7 @@ def _droppable_projection(module: Any, name: str) -> bool:
 
 
 def _drop_plan(unet: Any) -> list:
-    """Empty if a PEFT adapter (it targets to_q / to_k / to_v) or any projection that is not a plain Linear is found."""
+    """Empty on a PEFT adapter (targets to_q / to_k / to_v) or any projection that is not a plain Linear."""
     if unet is None or not _drop_unfused_enabled():
         return []
     if any(hasattr(m, "lora_A") for m in unet.modules()):
@@ -2658,7 +2658,7 @@ def unfused_projections_will_drop(unet: Any) -> bool:
 
 
 def drop_unfused_projections(unet: Any, logger: Any = None) -> int:
-    """restore_unfused_projections rebuilds the deleted projections bit-exactly from the fused weights."""
+    """restore_unfused_projections rebuilds deleted projections bit-exactly from the fused weights."""
     try:
         import torch
 

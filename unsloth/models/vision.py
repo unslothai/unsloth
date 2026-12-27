@@ -192,6 +192,7 @@ def _generation_padding_side(config):
 from ..kernels import (
     post_patch_loss_function,
 )
+from ..kernels import gguf_generic_decode
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
@@ -1906,7 +1907,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     def _forward(self, *args, **kwargs):
         # zoo picks its graph-safe decode kernels in this scope, so warm-up, capture and eager steps agree.
         if _zoo_graph_decode_step is not None and _one_token_step(kwargs):
-            with _zoo_graph_decode_step():
+            with _zoo_graph_decode_step(), gguf_generic_decode.recorded_step(self.model):
                 return self._graph_forward(*args, **kwargs)
         return self._graph_forward(*args, **kwargs)
 
@@ -1933,6 +1934,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
+        gguf_generic_decode.prepare(self.model)
         _generic_decode_graphs.begin(self.model, self.caller_mask, self.attentions)
         try:
             if self.rows is not None:
@@ -2391,7 +2393,7 @@ def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
         kwargs.get("cache") is not None
         or kwargs.get("past_key_values") is not None
         or kwargs.get("cache_implementation") is not None
-        or kwargs.get("synced_gpus")
+        or _uses_synced_gpus(model, kwargs)
         or _wants_attentions(model, kwargs)
         or getattr(model, "_unsloth_bfloat16_mixed_precision", False)
     ):
@@ -2614,6 +2616,23 @@ def _dynamic_cache_choice(kwargs):
     if requested is None or requested in _STATIC_CACHE_IMPLEMENTATIONS:
         return "dynamic"
     return requested
+
+
+def _uses_synced_gpus(model, kwargs):
+    """transformers' generate() turns synced_gpus on by itself for FSDP and ZeRO-3 with several processes."""
+    synced = kwargs.get("synced_gpus")
+    if synced is not None:
+        return bool(synced)
+    if model.__dict__.get("_unsloth_fsdp2_generate", False):
+        return True
+    dist = torch.distributed
+    if not dist.is_available() or not dist.is_initialized() or dist.get_world_size() <= 1:
+        return False
+    from transformers.generation import utils
+
+    zero3 = getattr(utils, "is_deepspeed_zero3_enabled", None)
+    managed = getattr(utils, "is_fsdp_managed_module", None)
+    return bool((zero3 and zero3()) or (managed and managed(model)))
 
 
 @functools.lru_cache(maxsize = None)
@@ -2851,8 +2870,42 @@ def _clear_generation_caches(model):
                 pass
 
 
+def _fsdp2_generate_scope(model):
+    """FSDP2: gather every unit and decode eagerly, since a captured graph would replay storage the reshard frees."""
+    _fsdp2 = sys.modules.get(__package__ + ".fsdp2")
+    dist = torch.distributed
+    if (
+        _fsdp2 is None
+        or not dist.is_available()
+        or not dist.is_initialized()
+        or model.__dict__.get("_unsloth_fsdp2_generate", False)
+    ):
+        return None
+
+    @contextlib.contextmanager
+    def _scope():
+        with _fsdp2.fsdp2_full_params_for_generate(model) as gathered:
+            if not gathered:
+                yield False
+                return
+            model.__dict__["_unsloth_fsdp2_generate"] = True
+            try:
+                with _decode_graphs.eager_scope():
+                    yield True
+            finally:
+                model.__dict__.pop("_unsloth_fsdp2_generate", None)
+
+    return _scope()
+
+
 def unsloth_base_fast_generate(self, *args, **kwargs):
     # Guarded: tests exec this function alone.
+    _fsdp2_scope = globals().get("_fsdp2_generate_scope")
+    _fsdp2_scope = _fsdp2_scope and _fsdp2_scope(self)
+    if _fsdp2_scope is not None:
+        with _fsdp2_scope as _fsdp2_gathered:
+            if _fsdp2_gathered:
+                return unsloth_base_fast_generate(self, *args, **kwargs)
     _turn = globals().get("_flash_generate_turn")
     _turn = _turn and _turn(self)
     if _turn:
@@ -3077,7 +3130,16 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     if not force_dynamic_cache and cache_implementation is not None:
         force_dynamic_cache = _static_cache_does_not_fit(self, input_ids, kwargs)
     # With synced_gpus a finished rank keeps running forwards, past the end of its static cache.
-    if not force_dynamic_cache and cache_implementation is not None and kwargs.get("synced_gpus"):
+    _synced_gpus_check = globals().get("_uses_synced_gpus")
+    if (
+        not force_dynamic_cache
+        and cache_implementation is not None
+        and (
+            _synced_gpus_check(self, kwargs)
+            if _synced_gpus_check is not None
+            else kwargs.get("synced_gpus")
+        )
+    ):
         force_dynamic_cache = True
     if force_dynamic_cache:
         cache_implementation = None
@@ -3235,6 +3297,12 @@ def _generate_restoring_training_mode(generate):
 
 def unsloth_nested_fast_generate(self, *args, **kwargs):
     """Per-step sub-model generate() (CSM depth decoder); relies on the parent's inference mode and autocast."""
+    _fsdp2_scope = globals().get("_fsdp2_generate_scope")
+    _fsdp2_scope = _fsdp2_scope and _fsdp2_scope(self)
+    if _fsdp2_scope is not None:
+        with _fsdp2_scope as _fsdp2_gathered:
+            if _fsdp2_gathered:
+                return unsloth_nested_fast_generate(self, *args, **kwargs)
     if (
         not torch.is_inference_mode_enabled()
         or get_cache_kwarg(kwargs) is not None

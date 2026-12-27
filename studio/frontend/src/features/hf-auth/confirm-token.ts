@@ -83,7 +83,7 @@ if (typeof window !== "undefined") {
 let lastKnownStoredToken: string | null = null;
 let tokenChangeSubscribed = false;
 
-// Subscribe lazily: module-scope reads throw if the import cycle re-enters.
+// Lazy: import cycles throw
 function ensureTokenChangeSubscription(): void {
   if (tokenChangeSubscribed || typeof useHfTokenStore.subscribe !== "function") {
     return;

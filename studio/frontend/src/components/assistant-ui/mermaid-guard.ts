@@ -11,7 +11,7 @@ const FETCHING_TAG =
 const STYLE_START = /(^|[;\s])[^\S\n]*(?:classDef|style|linkStyle)\b/gi;
 const STYLE_FETCH = /\\|url\s*\(|image(?:-set)?\s*\(|cross-fade\s*\(|element\s*\(|@import/i;
 const STYLE_FETCHES = new RegExp(STYLE_FETCH.source, "gi");
-// These lexers allow mid-line styles and brackets in ids, so every keyword counts.
+// These lexers allow mid-line styles and brackets in ids: all keywords count.
 const MIDLINE_STYLE = /^[^\S\n]*(?:stateDiagram|erDiagram|block(?:-beta)?|requirementDiagram)\b/im;
 const STATE_DIAGRAM = /^\s*stateDiagram/;
 const STATE_LABEL = /^[^\S\n]*state[^\S\n]+"[^"\n{}]*"/;
@@ -20,7 +20,7 @@ const STATE_CONTEXT = /"|accDescr\s*\{|\b(?:style|classDef)(?:[^\S\n]+[\w,]+)?[^
 
 const STYLED_TAG = /<([a-z][^<>]*\bstyle\s*=[^<>]*)/gi;
 const CHAR_REF = /(?:&#|#)(x[0-9a-f]+|\d+);?/gi;
-// Named references can hide CSS escapes after numeric decoding.
+// Named references can hide CSS escapes after numeric decode.
 const CSS_FETCH = /url|image|cross-fade|element\s*\(|@import|\\|&/i;
 
 const COMMENT_LINE = /^[^\S\n]*%%(?!\{).*$/gm;
@@ -56,7 +56,7 @@ function shapeDataBlocks(source: string): { start: number; end: number; body: st
   const hintEnd = new Int32Array(source.length + 1).fill(-1);
   for (let index = source.length - 1; index >= 0; index--) {
     if (source[index] === "\\" || source[index] === "#") hintEnd[index] = index + 1;
-    // Mermaid strips %%{...}%% anywhere, so a directive can split the img key.
+    // Mermaid strips %%{...}%% anywhere, even inside the img key.
     else if (/^img|^%%\{/i.test(source.slice(index, index + 3))) hintEnd[index] = index + 3;
     else hintEnd[index] = hintEnd[index + 1];
   }
@@ -75,7 +75,7 @@ const INERT_OPENER = "#64;{";
 // Overlapping blocks can parse quadratically; cap total body bytes.
 const PARSE_BUDGET = 1 << 20;
 
-// One lazy body per row: a repeated group doubles the time per directive.
+// One lazy body per row: repeated groups double time per directive.
 const DIRECTIVE_OPENER = /@[^\S\n]*%%\{[\s\S]*?\}%%[^\S\n]*(?=\{)/g;
 
 function withoutRemoteShapeImages(source: string): string {
@@ -138,7 +138,7 @@ function withoutRemoteImage(rawBody: string): string | null {
     (doc) => isRecord(doc) && "img" in doc && !(typeof doc.img === "string" && INLINE_IMAGE.test(doc.img)),
   );
   if (fetching === undefined) {
-    // A quoted img key or value may still hide a fetch: fail closed.
+    // A quoted img key or value may hide a fetch: fail closed.
     const keyed = readings.some((doc) => isRecord(doc) && "img" in doc);
     return !keyed && /["']\s*img\s*["']?\s*:|img\s*:\s*["']?\s*(?!data:)[a-z/\\]/i.test(body) ? "" : null;
   }

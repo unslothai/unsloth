@@ -943,7 +943,7 @@ _FP8_PROBE_OK: dict[str, bool] = {}
 
 
 def _auto_fp8_probe_ok(device) -> bool:
-    """Probed before Auto picks fp8, since a later bf16 fallback may not fit."""
+    """Probed before Auto picks fp8: a later bf16 fallback may not fit."""
     key = str(device)
     if key not in _FP8_PROBE_OK:
         try:
@@ -1242,7 +1242,7 @@ def _resolve_base_precision(cfg, spec, device) -> str:
         except Exception:  # noqa: BLE001 -- probe failure -> the safe mode
             pass
     dense_gb = _dense_bf16_gb(spec, cfg.base_model)
-    # fp8 loads the bf16 base on the host, unlike nf4, which streams to the card.
+    # fp8 loads the bf16 base on the host; nf4 streams it to the card.
     fp8_host_ok = True
     if has_fp8 and free_gb and dense_gb and free_gb <= dense_gb * 1.15:
         fp8_host_ok = _auto_swap_host_ram_ok(spec, cfg)
@@ -1934,7 +1934,7 @@ def _qwen21_decode_latents(vae, latents):
 
 
 def _qwen21_training_mu(scheduler_config, cfg) -> Optional[float]:
-    """The mu that QwenImage21Pipeline uses at the training resolution."""
+    """The mu QwenImage21Pipeline uses at the training resolution."""
     sc = scheduler_config
     if not getattr(sc, "use_dynamic_shifting", False):
         return None
@@ -2870,7 +2870,7 @@ def _ltx25_te_quant(cfg):
 
 
 def _ltx25_conditioning_key(cfg) -> str:
-    """int8 and bf16 captions differ, and so do captions with and without a leading <bos>."""
+    """int8 and bf16 captions differ, as do captions with and without a leading <bos>."""
     from core.inference.video_ltx25 import (
         LTX25_TE_HOSTED_FILE,
         LTX25_TE_HOSTED_FORMAT,
@@ -5311,7 +5311,7 @@ def _train_dit(
         save_adapter = _adapter_saver(spec, transformer)
         save_adapter(pipe, str(out_dir), layers)
         lora_path = str(out_dir / DEFAULT_LORA_FILENAME)
-        # done, not cfg.train_steps: a run stopped early must not advertise the full count.
+        # done, not cfg.train_steps: a run stopped early must not claim the full count.
         catalog_path = _publish_to_lora_catalog(lora_path, cfg, done)
         if ema is not None and ema.updates > 0:
             try:

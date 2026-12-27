@@ -7,7 +7,7 @@ import math
 import time
 from typing import Any, Callable, Optional
 
-# seconds of work, without a break over GAP_S, after which every clock is up
+# seconds of work, with no break over GAP_S, until every clock is up
 AWAKE_S = 0.4
 GAP_S = 0.5
 BURST_S = 0.08
@@ -78,7 +78,7 @@ def time_arms(
         b.synchronize()
         end = time.perf_counter()
         ms = a.elapsed_time(b) / calls
-        # a first call may compile, and a stalled host leaves the card idle: neither is work
+        # a first call may compile, a stalled host idles the card: neither is work
         best[name], worked = min(ms, best.get(name, ms)), 0.0
         if passes:
             worked = min(end - begin, 2.0 * calls * best[name] / 1000.0)

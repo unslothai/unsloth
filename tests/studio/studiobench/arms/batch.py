@@ -30,7 +30,7 @@ from .recovery import RecoveryResult
 
 
 class BatchPlanError(AssertionError):
-    """Raised when a batch plan cannot answer the question it is being run to answer."""
+    """Raised when a batch plan cannot answer the question it is run to answer."""
 
 
 @dataclass(frozen = True)

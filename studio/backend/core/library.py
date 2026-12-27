@@ -2066,6 +2066,11 @@ def _refuse_overlap(target: Path, key: str, final: bool) -> None:
         raise ValueError("That folder is inside Unsloth's own folder. Choose one outside it.")
     if final and any(_inside(root, target) for root in (*others, current, home)):
         raise ValueError("That folder holds Unsloth's own folders. Choose another folder.")
+    if final:
+        from utils import backup_settings
+        backup = backup_settings.load()["folder"]
+        if backup and _inside(Path(backup), target):
+            raise ValueError("Choose a folder that does not contain your backups.")
 
 
 def _readable_size(size: int) -> str:

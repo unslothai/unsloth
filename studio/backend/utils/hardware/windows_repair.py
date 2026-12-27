@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import functools
 import os
 import platform as _platform
 import re
@@ -23,7 +22,7 @@ def _dist_version(name: str) -> Optional[str]:
     try:
         from importlib.metadata import version
         return version(name)
-    except Exception:  # noqa: BLE001 -- not installed or unreadable
+    except Exception:  # missing or unreadable
         return None
 
 
@@ -36,32 +35,13 @@ def _capabilities() -> dict:
     try:
         from utils.hardware.nvidia import get_compute_capabilities
         return get_compute_capabilities()
-    except Exception:  # noqa: BLE001 -- unreadable counts as no card
+    except Exception:  # unreadable counts as no card
         return {}
 
 
-@functools.lru_cache(maxsize = 1)
-def _driver_cuda_version() -> Optional[tuple[int, int]]:
-    try:
-        from utils.hardware import gpu_query
-        from utils.hardware.nvidia import _nvidia_smi_executable
-        from utils.native_path_leases import child_env_without_native_path_secret
-        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable()],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **windows_hidden_subprocess_kwargs(),
-        )
-        match = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", result.stdout or "")
-        return (int(match.group(1)), int(match.group(2))) if match else None
-    except Exception:  # noqa: BLE001 -- unknown driver
-        return None
+def _driver_cuda_version() -> Optional[tuple[int, ...]]:
+    from utils.hardware.nvidia import driver_versions
+    return _release(driver_versions()[1])
 
 
 def _repair_python_minor(environ = os.environ) -> str:
@@ -83,6 +63,19 @@ _UV_INDEX_LINE = re.compile(
     r"^\s*(\[\[(tool\.uv\.)?index\]\]|(pip\.)?(index|index-url|default-index|extra-index-url|no-index)\s*=)",
     re.M,
 )
+
+
+# The installers' own mirror; _UNSLOTH_MIRROR_PROBED is "1", or "user" for the user's.
+_INSTALLER_PYPI_MIRROR = "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
+
+
+def _user_index_in_env(environ) -> bool:
+    default = environ.get("UV_DEFAULT_INDEX")
+    if default == _INSTALLER_PYPI_MIRROR and environ.get("_UNSLOTH_MIRROR_PROBED") == "1":
+        default = None
+    return bool(default) or any(
+        environ.get(name) for name in ("UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
+    )
 
 
 def _uv_config_files(environ) -> list[str]:
@@ -128,10 +121,7 @@ def _installer_admits_managed_torch(environ = os.environ) -> bool:
         return False
     if environ.get("UV_EXCLUDE_NEWER") or environ.get("UV_EXCLUDE_NEWER_PACKAGE"):
         return False
-    if any(
-        environ.get(name)
-        for name in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
-    ):
+    if _user_index_in_env(environ):
         return False
     for path in _uv_config_files(environ):
         try:
@@ -159,7 +149,7 @@ def windows_repair_recommendation(
     dist_version: Callable[[str], Optional[str]] = _dist_version,
     capabilities: Callable[[], dict] = _capabilities,
     managed_route_host: Callable[[], bool] = _managed_route_host,
-    driver_cuda_version: Callable[[], Optional[tuple[int, int]]] = _driver_cuda_version,
+    driver_cuda_version: Callable[[], Optional[tuple[int, ...]]] = _driver_cuda_version,
 ) -> Optional[dict]:
     """Never repair for xFormers: managed 0.0.35 cu130 cutlass kernels stop at sm_90."""
     if platform != "win32":

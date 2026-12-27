@@ -23,6 +23,17 @@ def _bf16_weights(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_segmenter_timer_outlives_its_test():
+    """A park timer left here runs gc.collect() minutes later, inside another test that measures time."""
+    yield
+    for timer in threading.enumerate():
+        if isinstance(timer, threading.Timer) and isinstance(
+            getattr(timer.function, "__self__", None), seg.MaskSegmenter
+        ):
+            timer.cancel()
+
+
+@pytest.fixture(autouse = True)
 def _no_other_gpu_owner(monkeypatch):
     """A CHAT owner left by another test in the xdist worker would force choose_device() to the CPU."""
     from core.inference import gpu_arbiter

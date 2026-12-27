@@ -54,6 +54,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
+import { pickedKbIds } from "@/features/chat/utils/rag-source";
 import type { ProjectAttachmentTarget } from "@/features/chat/utils/project-attachment-target";
 import {
   chatHistoryClearBoundary,
@@ -123,15 +124,15 @@ import {
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
 import { groupByLinkedFolder, useLinkedFolderNames } from "./linked-folder-groups";
-import { linkedFolderDocumentsSummary } from "./source-folder-copy";
+import { linkedFolderDocumentsSummary, unreadPagesNote } from "./source-folder-copy";
 
-function useKnowledgeBaseName(kbId: string | null): string | null {
+function useKnowledgeBaseNames(kbIds: string): string[] {
   // Keyed by id: a drop during a switch must not name one KB and add to another.
-  const [known, setKnown] = useState<{ kbId: string; name: string | null } | null>(
+  const [known, setKnown] = useState<{ kbIds: string; names: string[] } | null>(
     null,
   );
   useEffect(() => {
-    if (!kbId) return;
+    if (!kbIds) return;
     let cancelled = false;
     let latest = 0;
     const load = () => {
@@ -139,7 +140,10 @@ function useKnowledgeBaseName(kbId: string | null): string | null {
       listKnowledgeBases()
         .then((rows) => {
           if (cancelled || request !== latest) return;
-          setKnown({ kbId, name: rows.find((kb) => kb.id === kbId)?.name ?? null });
+          const names = kbIds
+            .split(" ")
+            .flatMap((id) => rows.find((kb) => kb.id === id)?.name ?? []);
+          setKnown({ kbIds, names });
         })
         .catch(() => {
           // A failed refetch says nothing about the KB.
@@ -151,8 +155,26 @@ function useKnowledgeBaseName(kbId: string | null): string | null {
       cancelled = true;
       unsubscribe();
     };
-  }, [kbId]);
-  return known !== null && known.kbId === kbId ? known.name : null;
+  }, [kbIds]);
+  return known?.kbIds === kbIds ? known.names : NO_NAMES;
+}
+const NO_NAMES: string[] = [];
+
+function KnowledgeBaseIndexingWatch({
+  kbId,
+  onChange,
+}: {
+  kbId: string;
+  onChange: (kbId: string, active: boolean) => void;
+}) {
+  const lister = useCallback(() => listKnowledgeBaseDocuments(kbId), [kbId]);
+  const { hasIndexing, loading } = useRagDocuments({ type: "kb", kbId }, lister);
+  const active = hasIndexing || loading;
+  useEffect(() => {
+    onChange(kbId, active);
+  }, [kbId, active, onChange]);
+  useEffect(() => () => onChange(kbId, false), [kbId, onChange]);
+  return null;
 }
 
 /** The thread id can precede its row write, and upload_thread_document does not check the thread. */
@@ -504,6 +526,9 @@ function DocumentCard({
     disabled: !canOpen,
     title:
       doc.error ??
+      (doc.unreadPages?.length
+        ? `${doc.filename}: ${unreadPagesNote(doc.unreadPages)}`
+        : null) ??
       (shared
         ? `${doc.filename}: shared with every chat in this project`
         : doc.filename),
@@ -1060,10 +1085,21 @@ export function ThreadDocumentsBar({
     projectLister,
   );
 
-  const watchedKbId =
-    !ragUnavailable && ragEnabled && ragSource.type === "kb"
-      ? ragSource.kbId
-      : null;
+  const kbIds = useMemo(
+    () => (ragEnabled ? pickedKbIds(ragSource) : []),
+    [ragEnabled, ragSource],
+  );
+  const watchedKbId = ragUnavailable ? null : (kbIds[0] ?? null);
+  const [busyKbs, setBusyKbs] = useState<string[]>([]);
+  const noteKbIndexing = useCallback((kbId: string, active: boolean) => {
+    setBusyKbs((busy) =>
+      busy.includes(kbId) === active
+        ? busy
+        : active
+          ? [...busy, kbId]
+          : busy.filter((id) => id !== kbId),
+    );
+  }, []);
   const kbLister = useCallback(
     () =>
       watchedKbId
@@ -1083,7 +1119,8 @@ export function ThreadDocumentsBar({
     projectIndexing ||
     projectListLoading ||
     kbIndexing ||
-    kbListLoading;
+    kbListLoading ||
+    busyKbs.length > 0;
   useEffect(() => {
     onIndexingChange?.(hasIndexing);
   }, [hasIndexing, onIndexingChange]);
@@ -1211,9 +1248,7 @@ export function ThreadDocumentsBar({
       offers.clear();
     };
   }, []);
-  const activeKbName = useKnowledgeBaseName(
-    ragEnabled && ragSource.type === "kb" ? ragSource.kbId : null,
-  );
+  const kbNames = useKnowledgeBaseNames(kbIds.join(" "));
   const hasPendingAttachments = useNativeIntentStore((s) =>
     Boolean(
       nativeAttachmentTargetKey &&
@@ -1232,19 +1267,21 @@ export function ThreadDocumentsBar({
     if (intents.length === 0) {
       return;
     }
-    if (ragEnabled && ragSource.type === "kb") {
-      const kbId = ragSource.kbId;
+    if (kbIds.length > 0) {
+      const kbId = kbIds.length === 1 ? (kbIds[0] ?? null) : null;
       const files =
         intents.length === 1
           ? `"${intents[0].displayLabel}"`
           : `${intents.length} files`;
-      const target = activeKbName
-        ? `"${activeKbName}"`
-        : "this chat's knowledge base";
+      const target = !kbId
+        ? "one of this chat's knowledge bases"
+        : kbNames.length
+          ? `"${kbNames[0]}"`
+          : "this chat's knowledge base";
       const expiresAt = Math.min(...intents.map((intent) => intent.path.expiresAtMs));
       const offer = toast(`Add ${files} to ${target}?`, {
         description:
-          "This chat retrieves from that knowledge base, not from files dropped in the chat.",
+          "This chat retrieves from its knowledge bases, not from files dropped in the chat.",
         duration: Number.isFinite(expiresAt)
           ? Math.max(8_000, expiresAt - EXPIRY_GRACE_MS - Date.now())
           : Infinity,
@@ -1271,8 +1308,8 @@ export function ThreadDocumentsBar({
     nativeAttachmentTargetKey,
     attach,
     ragEnabled,
-    ragSource,
-    activeKbName,
+    kbIds,
+    kbNames,
     setRagSource,
     setRagEnabled,
   ]);
@@ -1318,26 +1355,41 @@ export function ThreadDocumentsBar({
     />
   );
 
-  if (ragEnabled && ragSource.type === "kb") {
-    const kbId = ragSource.kbId;
+  if (kbIds.length > 0) {
+    const watchers = (ragUnavailable ? [] : kbIds.slice(1)).map((id) => (
+      <KnowledgeBaseIndexingWatch key={id} kbId={id} onChange={noteKbIndexing} />
+    ));
     if (ragPanelHidden) {
-      return kbDialog;
+      return (
+        <>
+          {kbDialog}
+          {watchers}
+        </>
+      );
     }
     return (
       <>
         {kbDialog}
+        {watchers}
         {/* Keyed per mode: the strip's observers attach on mount, and this one has no strip. */}
         <ChatFilesPanel
           key="kb"
           icon={FileSearchIcon}
-          title={activeKbName ? `Knowledge base: ${activeKbName}` : "Knowledge base"}
+          title={[
+            kbIds.length > 1 ? `${kbIds.length} knowledge bases` : "Knowledge base",
+            kbNames.join(", "),
+          ]
+            .filter(Boolean)
+            .join(": ")}
           onClose={() => setRagPanelHidden(true)}
           closeLabel="Hide files"
           headerControls={
             <button
               ref={kbChipRef}
               type="button"
-              onClick={() => setKbDialogFocus({ kbId })}
+              onClick={() =>
+                setKbDialogFocus({ kbId: kbIds.length === 1 ? (kbIds[0] ?? null) : null })
+              }
               className="unsloth-files-panel-action"
             >
               Manage files

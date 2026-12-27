@@ -52,6 +52,8 @@ export async function ejectEmbeddingModel(): Promise<void> {
   await useEmbeddingModelStore.getState().applyResidency(unloadEmbeddingModel);
 }
 
+export const MULTILINGUAL_EMBEDDING_MODEL = "unsloth/embeddinggemma-2";
+
 export function embeddingModelName(model: string): string {
   const id = model.trim().replace(/[\\/]+$/, "");
   return id.slice(Math.max(id.lastIndexOf("/"), id.lastIndexOf("\\")) + 1) || id;

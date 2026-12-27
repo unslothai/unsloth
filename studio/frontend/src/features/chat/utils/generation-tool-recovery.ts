@@ -155,7 +155,7 @@ export function createGenerationToolRecovery(
   const pending = new Map<string, CarriedPart>();
   /** The store is shared: only resolve cards armed here. */
   const armed = new Set<string>();
-  /** Approved calls are never re-armed: a seeded check can predate the frame. */
+  /** Never re-arm approved calls: a seeded check can predate the frame. */
   const approved = new Set<string>();
   const armApproval = (
     entry: CarriedPart,
@@ -195,7 +195,7 @@ export function createGenerationToolRecovery(
     armed.clear();
   };
   const researchHandoff = newDeepResearchHandoff();
-  /** `apply` replaces cards, so object identity implies same sources. */
+  /** `apply` replaces cards, so same object means same sources. */
   const parsedSources = new WeakMap<
     object,
     { result: unknown; sources: ReturnType<typeof parseSourcesFromResult> }
@@ -215,7 +215,7 @@ export function createGenerationToolRecovery(
     parsedSources.set(card, { result: card.result, sources });
     return sources;
   };
-  // Drop rebuildable sources; withSources re-appends them.
+  // withSources re-adds dropped sources.
   const rebuildableSourceIds = new Set(
     carried.flatMap(({ part }) => {
       const card = searchCard(part);
@@ -244,7 +244,7 @@ export function createGenerationToolRecovery(
     const part = record(entry.part);
     return part?.type === "tool-call" && part.result === undefined;
   });
-  // Id-less cards need one slot each, else all but the last stay running forever.
+  // Id-less cards need one slot each, or all but the last run forever.
   let savedIdless = 0;
   for (const entry of savedPending) {
     const id = record(entry.part)?.backendToolCallId;
@@ -269,7 +269,7 @@ export function createGenerationToolRecovery(
         }
         if (!pending) continue;
       }
-      // Re-read: tool_end can fold this card during the await.
+      // tool_end can fold this card during the await.
       if (record(entry.part)?.result !== undefined) continue;
       armApproval(entry, approvalId, session);
     }
@@ -539,7 +539,7 @@ export function createGenerationToolRecovery(
         event,
         part.toolName,
         sessionId,
-        // A card replayed after it was saved has its row already.
+        // A card replayed after being saved already has its row.
         [...history, { content: carried.filter((card) => card !== entry).map((card) => card.part) }],
         unmarkedFolder,
       ),
@@ -561,7 +561,7 @@ export function createGenerationToolRecovery(
     if (backendId) completed.set(backendId, entry);
     else lastIdless = entry;
   };
-  // Rebuild sources per occurrence, not per url; recovery misses the live yield.
+  // Rebuild sources per occurrence, not url; recovery misses the live yield.
   const withSources = <TPart>(parts: TPart[]): TPart[] => {
     const out: TPart[] = [...parts];
     for (const { part } of carried) {

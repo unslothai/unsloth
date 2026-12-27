@@ -235,7 +235,6 @@ test("the one-time backfill now uploads a tuning-only config", async () => {
       JSON.stringify({
         overrides: {
           [`${MODEL.toLowerCase()}:${VARIANT.toLowerCase()}`]: {
-            // biome-ignore lint/style/useNamingConvention: API schema
             max_seq_length: 4096,
           },
         },
@@ -405,31 +404,23 @@ test("eviction takes the readable records and leaves the future ones", () => {
 
 test("a non-GGUF panel reads a row without its llama-server arguments", () => {
   const row = {
-    // biome-ignore lint/style/useNamingConvention: API schema
     chat_template_override: "{{ messages }}",
-    // biome-ignore lint/style/useNamingConvention: API schema
     llama_extra_args: ["--no-mmap"],
   };
   assert.deepEqual(panelOverrideRow(row, true), row);
   assert.deepEqual(panelOverrideRow(row, false), {
-    // biome-ignore lint/style/useNamingConvention: API schema
     chat_template_override: "{{ messages }}",
   });
-  // biome-ignore lint/style/useNamingConvention: API schema
   assert.equal(panelOverrideRow({ llama_extra_args: [] }, false), null);
 });
 
 test("a row that carries no tuning leaves this browser's tuning standing", () => {
   const local = fromApiOverride({
-    // biome-ignore lint/style/useNamingConvention: API schema
     load_mode: "mmap",
-    // biome-ignore lint/style/useNamingConvention: API schema
     ctx_checkpoints: 0,
-    // biome-ignore lint/style/useNamingConvention: API schema
     cache_ram: -1,
   });
   const hydrated = fromApiOverride(
-    // biome-ignore lint/style/useNamingConvention: API schema
     { custom_context_length: 32768 },
     local,
   );
@@ -442,16 +433,12 @@ test("a row that carries no tuning leaves this browser's tuning standing", () =>
 
 test("a row's tuning outranks this browser's for the fields it does carry", () => {
   const local = fromApiOverride({
-    // biome-ignore lint/style/useNamingConvention: API schema
     load_mode: "mmap",
-    // biome-ignore lint/style/useNamingConvention: API schema
     cache_ram: 4096,
   });
   const hydrated = fromApiOverride(
     {
-      // biome-ignore lint/style/useNamingConvention: API schema
       load_mode: "mlock",
-      // biome-ignore lint/style/useNamingConvention: API schema
       cache_ram: 0,
     },
     local,
@@ -463,14 +450,11 @@ test("a row's tuning outranks this browser's for the fields it does carry", () =
 
 test("a server value this build refuses falls to the app default, not the local one", () => {
   const local = fromApiOverride({
-    // biome-ignore lint/style/useNamingConvention: API schema
     speculative_type: "dspark",
-    // biome-ignore lint/style/useNamingConvention: API schema
     spec_draft_cache_type: "q8_0",
   });
   assert.equal(local.specDraftCacheDtype, "q8_0");
 
-  // biome-ignore lint/style/useNamingConvention: API schema
   const hydrated = fromApiOverride({ speculative_type: "ngram" }, local);
   assert.equal(hydrated.speculativeType, "ngram");
   assert.equal(
@@ -480,32 +464,26 @@ test("a server value this build refuses falls to the app default, not the local 
   );
 
   const pinned = fromApiOverride({
-    // biome-ignore lint/style/useNamingConvention: API schema
     load_mode: "mmap",
   });
-  // biome-ignore lint/style/useNamingConvention: API schema
   const refused = fromApiOverride({ load_mode: "swap" }, pinned);
   assert.equal(refused.loadMode, null);
 });
 
 test("an out-of-range server value clamps rather than falling through", () => {
   const local = fromApiOverride({
-    // biome-ignore lint/style/useNamingConvention: API schema
     ctx_checkpoints: 64,
   });
-  // biome-ignore lint/style/useNamingConvention: API schema
   const hydrated = fromApiOverride({ ctx_checkpoints: 1_000_000 }, local);
   assert.equal(hydrated.ctxCheckpoints, 256);
 });
 
 test("an empty server argument list clears a local list rather than being ignored", () => {
   const local = fromApiOverride({
-    // biome-ignore lint/style/useNamingConvention: API schema
     llama_extra_args: ["--numa", "distribute"],
   });
   assert.deepEqual(local.llamaExtraArgs, ["--numa", "distribute"]);
 
-  // biome-ignore lint/style/useNamingConvention: API schema
   const hydrated = fromApiOverride({ llama_extra_args: [] }, local);
   assert.deepEqual(hydrated.llamaExtraArgs, []);
   assert.notEqual(hydrated.llamaExtraArgs, undefined);
@@ -516,7 +494,6 @@ test("an empty server GPU list does not clear a local pin", () => {
   local.selectedGpuIds = [1];
   local.selectedGpuIndexKind = "vulkan";
 
-  // biome-ignore lint/style/useNamingConvention: API schema
   const hydrated = fromApiOverride({ gpu_ids: [] }, local);
   assert.deepEqual(hydrated.selectedGpuIds, [1]);
   assert.equal(hydrated.selectedGpuIndexKind, "vulkan");
@@ -545,7 +522,6 @@ const OVERRIDE_KEY_FOLDS: [string, string, boolean][] = [
 for (const [storedKey, lookupKey, sameModel] of OVERRIDE_KEY_FOLDS) {
   const reach = sameModel ? "is reached from" : "is not reached from";
   test(`${JSON.stringify(storedKey)} ${reach} ${JSON.stringify(lookupKey)}`, () => {
-    // biome-ignore lint/style/useNamingConvention: API schema
     const row = { cache_ram: -1 };
     assert.equal(
       resolveStoredOverride({ [storedKey]: row }, [lookupKey]),
@@ -618,7 +594,6 @@ test("a localStorage that throws degrades on every path instead of propagating",
 test("the MLX drafter mirrors to the server and back", () => {
   const config = normalizePerModelConfig({ speculativeType: "eagle3", specDraftModel: "o/d" });
   assert.equal(toApiOverride(config).spec_draft_model, "o/d");
-  // biome-ignore lint/style/useNamingConvention: API schema
   const row = { speculative_type: "auto", spec_draft_model: "o/d" };
   assert.equal(fromApiOverride(row).specDraftModel, "o/d");
   const overrides = path.join(
