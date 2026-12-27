@@ -98,8 +98,13 @@ def test_the_faster_card_runs_a_model_both_hold(plans):
 
 
 def test_a_shorter_context_keeps_the_roomier_card(plans):
-    assert _plan(plans, "on", GEMMA12).card == "1"
-    assert _plan(plans, "on", GEMMA12).argv == _plan(plans, "off", GEMMA12).argv
+    today, now = (_plan(plans, arm, GEMMA12) for arm in ("off", "on"))
+    assert today.card == now.card == "1"
+    # A plan for one card gives Gemma-4-12B the memory its drafter leaves; nothing else differs.
+    ctx = [int(H.flag(plan.argv, "-c")) for plan in (today, now)]
+    assert ctx[0] < ctx[1]
+    same = [[a for a in plan.argv if a != str(c)] for plan, c in zip((today, now), ctx)]
+    assert same[0] == same[1]
 
 
 @pytest.mark.parametrize("model", [GEMMA, MUSE])

@@ -8,7 +8,7 @@ export const FLOATING_PANEL_POSITION_KEYS = {
   liveMonitorScale: "unsloth_live_monitor_scale",
 } as const;
 
-/** The user's drop spot; a null axis stays anchored to the far edge. */
+/** User's drop spot; null axes hug the far edge. */
 export type PanelIntent = { left: number | null; top: number | null };
 
 function axis(value: unknown): number | null | undefined {
@@ -35,7 +35,7 @@ export function storePanelIntent(key: string | undefined, intent: PanelIntent): 
   try {
     localStorage.setItem(key, JSON.stringify(intent));
   } catch {
-    // storage unavailable
+    // no storage
   }
 }
 
@@ -43,7 +43,7 @@ export function placeAxis(intent: number | null, max: number): number {
   return intent === null ? max : Math.max(0, Math.min(max, intent));
 }
 
-/** A minimized Windows Desktop reports a 0x0 page. */
+/** Minimized Windows Desktop reports 0x0 pages. */
 export function isDegenerateBox(box: { width: number; height: number }): boolean {
   return !(box.width > 0 && box.height > 0);
 }
@@ -53,7 +53,7 @@ export function clearPanelIntent(key: string | undefined): void {
   try {
     localStorage.removeItem(key);
   } catch {
-    // storage unavailable
+    // no storage
   }
 }
 
@@ -86,7 +86,7 @@ export function liftAboveObstacle(
   if (!obstacle) return null;
   const overlapsX =
     panel.left < obstacle.right && panel.left + panel.width > obstacle.left;
-  // Not only on collision: a panel under a lifted card would cover the composer.
+  // Not only on collision: a panel under a lifted card covers the composer.
   const reaches = panel.top + panel.height > obstacle.top - gap;
   return overlapsX && reaches ? obstacle.top - gap - panel.height : null;
 }

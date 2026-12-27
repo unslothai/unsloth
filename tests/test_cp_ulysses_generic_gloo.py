@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses on Hugging Face attention must preserve scaling, softcap, sliding window and sinks."""
+"""Ulysses HF attention keeps scaling, softcap, sliding window and sinks."""
 
 import os
 import tempfile
@@ -105,7 +105,7 @@ def _config(kind):
     config.use_cache = False
     config.pad_token_id = 0
     if kind in ("gemma3", "gemma2"):
-        # The kv head is replicated over cp 2, and head_dim 8 gives a non-default scale.
+        # head_dim 8 gives a non-default scale.
         config.layer_types = ["sliding_attention", "full_attention"]
         config.sliding_window = WINDOW
         config.attn_logit_softcapping = 0.05  # small enough to bend the random tiny logits
@@ -208,7 +208,7 @@ def _parity_worker(
         fn = kwargs["attention_fn"]
 
         def seen(shard, q, *a, **k):
-            lengths_seen.add(int(q.shape[2]))  # the model's own function sees the whole sequence
+            lengths_seen.add(int(q.shape[2]))
             return fn(shard, q, *a, **k)
 
         kwargs["attention_fn"] = seen
@@ -254,7 +254,7 @@ def _parity_worker(
     if chunk_rows is None:
         assert lengths_seen == {SEQ}, lengths_seen
     else:
-        # Unpacked Gemma3 global layers take sdpa's is_causal path over the whole sequence.
+        # Unpacked Gemma3 global layers see the whole sequence (sdpa is_causal).
         assert chunk_rows in lengths_seen and lengths_seen <= {chunk_rows, SEQ}, lengths_seen
     assert inputs["input_ids"].shape[1] == SEQ // world
     worst = 0.0
@@ -323,9 +323,9 @@ _OUT = os.environ.get("UNSLOTH_TEST_PARITY_OUT", "")
 @pytest.mark.parametrize(
     "kind, implementation, packed",
     [
-        ("gemma3", "eager", False),  # sliding window, non-default scale, replicated kv head
+        ("gemma3", "eager", False),  # sliding window, scale, replicated kv
         ("gemma2", "eager", False),  # softcapping + sliding window
-        ("gemma3", "sdpa", False),  # sliding window via sdpa's mask
+        ("gemma3", "sdpa", False),  # sliding window
         ("gemma3", "eager", True),
         ("qwen3", "sdpa", False),
         ("qwen3", "sdpa", True),
@@ -340,7 +340,7 @@ def test_generic_ulysses_matches_one_process(kind, implementation, packed):
     if kind in BUILT and int(transformers.__version__.split(".")[0]) < 5:
         model = _model(kind, implementation)
         if not cp._supports_context_parallel(model, "ulysses"):
-            # Generic Ulysses declines transformers 4.x per-expert DeepSeek-V2 modules.
+            # Generic Ulysses declines 4.x per-expert DeepSeek-V2.
             pytest.skip(
                 f"{kind}: generic Ulysses is declined on transformers {transformers.__version__}: "
                 f"{cp._hybrid_config_blocker(model)}"
@@ -352,7 +352,7 @@ def test_generic_ulysses_matches_one_process(kind, implementation, packed):
 @pytest.mark.parametrize(
     "kind, packed",
     [
-        ("gemma3", False),  # sliding window across chunks and seam
+        ("gemma3", False),  # sliding window over the seam
         ("gemma3", True),
         ("qwen3", True),
     ],
@@ -400,14 +400,14 @@ def _fullgraph_packed_worker(rank, world, kind, implementation, out_dir):
         )
 
 
-# Qwen3's decoder layer traces whole in one process; Gemma3's own forward breaks the graph.
+# Gemma3's own forward breaks the graph; Qwen3's layer traces whole.
 @pytest.mark.parametrize("kind, implementation", [("qwen3", "sdpa"), ("qwen3", "eager")])
 def test_compiled_packed_ulysses_has_no_graph_break(kind, implementation):
     _config(kind)
     try:
         _spawn(_fullgraph_packed_worker, 2, kind, implementation, _OUT)
     except mp.ProcessRaisedException as error:
-        # Before torch 2.13, dynamo can fail on transformers' sdpa path before any CP code runs.
+        # torch < 2.13 dynamo can fail on transformers' sdpa path without CP.
         text = str(error)
         if (
             tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13)
@@ -523,7 +523,6 @@ def test_unsloth_fast_forwards_are_not_generic():
 
 
 def test_ulysses_scope_restores_the_manager_when_packed_metadata_raises():
-    # Empty lengths raise while packed metadata is built; the manager must not stay active.
     from unsloth.utils.packing import get_packed_info_from_kwargs
 
     manager = _manager(1, 0)

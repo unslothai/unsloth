@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import functools
 import threading
 import time
 import weakref
@@ -68,6 +69,28 @@ def _in_checkpoint_saved_tensors_hooks():
             ("_checkpoint_hook.", "_recomputation_hook.")
         )
     return getattr(_CHECKPOINT_DEPTH, "n", 0) > 0
+
+
+def _dense_weight(B, quant_state, dtype):
+    if B.device.type != "cpu" or torch.compiler.is_compiling():
+        return F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
+    key = (id(quant_state), dtype)
+    F._cpu_dense_limit()  # gives memory back when free RAM got short
+    entry = F._CPU_DENSE.get(key)
+    if entry is not None:
+        if F._still_made_from(entry, B, quant_state):
+            return entry[3]
+        F._forget_cpu_dense(key)
+    if not F._cpu_dense_fits(2 * B.nbytes * dtype.itemsize):
+        reuse = not torch.is_grad_enabled()  # else a graph may hold it
+        return F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state, reuse = reuse).to(dtype)
+    # Not an inference tensor: training may read the kept weight later.
+    with torch.inference_mode(False), torch.no_grad():
+        W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(dtype)
+        made_from = (F._dense_made_from(B, quant_state), F._own_scales(quant_state))
+    ref = weakref.ref(quant_state, functools.partial(F._forget_cpu_dense, key))
+    F._keep_cpu_dense(key, ref, made_from, B, W)
+    return W
 
 
 # torch 2.6 and 2.7 cannot trace into a Params4bit: MatMul4Bit runs between their graphs and keeps nothing.
@@ -192,19 +215,6 @@ def _room_to_keep(W):
     return left >= size
 
 
-_RADEON = []
-
-
-def _radeon_kernels():
-    if not _RADEON:
-        try:
-            from unsloth.kernels import nf4_rows_hip
-        except Exception:
-            nf4_rows_hip = None
-        _RADEON.append(nf4_rows_hip)
-    return _RADEON[0]
-
-
 LAYERS = weakref.WeakSet()
 _FITS = {}
 
@@ -288,8 +298,9 @@ class MatMul4Bit(torch.autograd.Function):
             bias = None if bias is None else bias.to(A.dtype)
             output, ctx.W = _nf4_matmul(A, B, *tensors, bias, *sizes)
             return output
-        W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype)
-        output = F_nn.linear(A, W, bias)
+        output = _radeon_rows(A, B, quant_state, bias)
+        if output is None:
+            output = F_nn.linear(A, _dense_weight(B, quant_state, A.dtype), bias)
         if out is not None:
             out.copy_(output)
             output = out
@@ -311,8 +322,7 @@ class MatMul4Bit(torch.autograd.Function):
                 tensors, sizes = _operands(ctx.state)
                 grad_A = _nf4_matmul_backward(grad_output, ctx.W, B, *tensors, *sizes)
             else:
-                W = F._dequantize_4bit_impl(B.reshape(-1, 1), ctx.state).to(grad_output.dtype)
-                grad_A = torch.matmul(grad_output, W)
+                grad_A = torch.matmul(grad_output, _dense_weight(B, ctx.state, grad_output.dtype))
         return grad_A, None, None, grad_bias, None
 
 
@@ -322,7 +332,7 @@ _KERNELS = []
 def _unsloth_kernels():
     # unsloth.kernels.utils binds itself here at import; a stand-in loaded without it imports on an eager call.
     if not _KERNELS:
-        if torch.compiler.is_compiling():
+        if torch.compiler.is_compiling() or F._Q.light():
             return None
         try:
             from unsloth.kernels import utils
@@ -332,8 +342,72 @@ def _unsloth_kernels():
     return _KERNELS[0]
 
 
+def _radeon_kernels():
+    if not _RADEON:
+        module = None
+        if _is_rocm_torch(torch):
+            try:
+                module = F._Q.kernel_module("nf4_rows_hip")
+            except Exception:
+                module = None
+        _RADEON.append(module)
+    return _RADEON[0]
+
+
+_RADEON = []
+
+
+def _raw_pointers_declined(A, B):
+    """What kernels/utils.py `_shim_autocast_mismatch` and `_shim_rows_declined` ask, where Unsloth is not imported."""
+    from torch.overrides import _get_current_function_mode_stack
+    from torch.utils._python_dispatch import _get_current_dispatch_mode_stack
+
+    wrapped = torch._C._functorch.is_functorch_wrapped_tensor
+    return (
+        (torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") != A.dtype)
+        or bool(_get_current_dispatch_mode_stack())
+        or bool(_get_current_function_mode_stack())
+        or torch.jit.is_tracing()
+        or torch.autograd.forward_ad._current_level >= 0
+        or type(A) is not torch.Tensor
+        or not (type(B) is torch.Tensor or isinstance(B, torch.nn.Parameter))
+        or type(B).__torch_dispatch__ is not torch.Tensor.__torch_dispatch__
+        or wrapped(A)
+        or wrapped(B)
+    )
+
+
+def _radeon_rows(A, B, quant_state, bias):
+    """1 to 512 rows on a Radeon, in one pass over the packed weight; None where that does not apply."""
+    if not _is_rocm_torch(torch) or torch.compiler.is_compiling():
+        return None
+    if not A.is_cuda or B.device != A.device:
+        return None
+    H = _radeon_kernels()
+    if H is None or not H.applies(A, quant_state):
+        return None
+    U = _unsloth_kernels()
+    if (
+        _raw_pointers_declined(A, B)
+        if U is None
+        else (U._shim_autocast_mismatch(A) or U._shim_rows_declined(A, B))
+    ):
+        return None
+    N, K = (int(x) for x in quant_state.shape)
+    if B.numel() * B.element_size() * 2 != N * K or not (
+        B.is_contiguous() or B.t().is_contiguous()
+    ):
+        return None
+    result = H.nf4_linear(
+        A.reshape(-1, K), B, quant_state, None if bias is None else bias.to(A.dtype)
+    )
+    return None if result is None else result.reshape(*A.shape[:-1], N)
+
+
 def _decode_rows(A, B, quant_state, bias):
     """Inference with up to 16 rows on Unsloth's NF4 kernels; None = dequantize the whole weight."""
+    if _is_rocm_torch(torch):
+        return _radeon_rows(A, B, quant_state, bias)
     if (
         not A.is_cuda
         or A.dtype not in (torch.float16, torch.bfloat16)
@@ -408,9 +482,118 @@ def matmul_4bit(
             out.copy_(result)
             return out
         return result
-    W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype)
+    W = _dense_weight(B, quant_state, A.dtype)
     result = F_nn.linear(A, W, bias)
     if out is not None:
         out.copy_(result)
         return out
     return result
+
+
+class MatmulLtState:
+    """What PEFT, accelerate and transformers read off a Linear8bitLt: the int8 codes (CB) and row absmax (SCB)."""
+
+    CB = None
+    SCB = None
+    SB = None
+    SBt = None
+    CBt = None
+    subB = None
+    idx = None
+    CxB = None
+    CxBt = None
+    formatB = None
+    force_no_igemmlt = False
+    has_accumulated_gradients = False
+    has_fp16_weights = True
+    is_training = True
+    memory_efficient_backward = False
+    outlier_pool = None
+    threshold = 0.0
+    use_pool = False
+
+    def reset_grads(self):
+        self.CB = self.SCB = self.SB = self.SBt = self.CBt = None
+
+
+def _compute_dtype(A):
+    if torch.is_autocast_enabled(A.device.type):
+        return torch.get_autocast_dtype(A.device.type)
+    return A.dtype
+
+
+class MatMul8bitLt(torch.autograd.Function):
+    """An LLM.int8 weight times a 16-bit activation. bitsandbytes also rounds the activation to int8 (except above
+    the outlier threshold) on CUDA, and multiplies like this when it trains on a CPU or an Intel GPU."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        A,
+        B,
+        out = None,
+        bias = None,
+        state = None,
+    ):
+        if state.has_fp16_weights or state.CB is None or state.SCB is None:
+            state.CB, state.SCB, _ = F.int8_vectorwise_quant(B.detach().to(torch.float16))
+        ctx.CB, ctx.SCB = state.CB, state.SCB
+        ctx.dtype_A, ctx.dtype_B = A.dtype, B.dtype
+        ctx.dtype_bias = None if bias is None else bias.dtype
+        if ctx.needs_input_grad[1]:
+            ctx.save_for_backward(A)
+        dtype = ctx.dtype = _compute_dtype(A)
+        W = F.int8_dequant_as(ctx.CB, ctx.SCB, dtype)
+        output = F_nn.linear(A.to(dtype), W, None if bias is None else bias.to(dtype)).to(A.dtype)
+        if out is not None:
+            out.copy_(output)
+            output = out
+        return output
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        req_A, req_B, _, req_bias, _ = ctx.needs_input_grad
+        grad_A = grad_B = grad_bias = None
+        rows = grad_output.reshape(-1, grad_output.shape[-1])
+        if req_bias:
+            grad_bias = rows.sum(0, dtype = ctx.dtype_bias)
+        if req_B:
+            (A,) = ctx.saved_tensors
+            grad_B = (rows.t() @ A.reshape(-1, A.shape[-1]).to(rows.dtype)).to(ctx.dtype_B)
+        if req_A:
+            W = F.int8_dequant_as(ctx.CB, ctx.SCB, ctx.dtype)
+            grad_A = torch.matmul(grad_output.to(ctx.dtype), W).to(ctx.dtype_A)
+        return grad_A, grad_B, None, grad_bias, None
+
+
+def matmul(
+    A,
+    B,
+    out = None,
+    state = None,
+    threshold = 0.0,
+    bias = None,
+):
+    """bitsandbytes.matmul; `threshold` has nothing to do here, activations stay in 16 bit."""
+    state = state or MatmulLtState()
+    if A.numel() == 0:
+        N, K = B.shape
+        return F_nn.linear(A, A.new_zeros(N, K), bias)
+    if (
+        out is None
+        and torch.compiler.is_compiling()
+        and torch.is_grad_enabled()
+        and not B.requires_grad
+        and not state.has_fp16_weights
+        and state.CB is not None
+        and state.SCB is not None
+    ):
+        dtype = _compute_dtype(A)
+        CB, SCB = state.CB, state.SCB
+        return _traced_linear(
+            A.to(dtype),
+            lambda CB: F.int8_dequant_as(CB, SCB, dtype),
+            CB,
+            None if bias is None else bias.to(dtype),
+        ).to(A.dtype)
+    return MatMul8bitLt.apply(A, B, out, bias, state)

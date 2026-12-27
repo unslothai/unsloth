@@ -241,6 +241,39 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+# True during a one-token step that generate() records as a CUDA graph (kernels/gguf_generic_decode.py).
+IN_RECORDED_STEP = [False]
+
+
+_ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+
+def _token_in_one_launch(module, x, bias):
+    """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
+    if not _ON_ROCM:
+        return None
+    if (
+        x.dim() != 3
+        or x.shape[1] != 1
+        or x.shape[0] > 128
+        or module.training
+        or x.device.type != "cuda"
+    ):
+        return None
+    if torch.is_grad_enabled() or _compiling():
+        return None
+    from ..kernels import utils as kernels
+
+    if kernels._gguf_lora_linear is None:
+        return None
+    state = module.mxfp4_quant_state()
+    if not getattr(type(state), "_unsloth_gguf_blocks", False):
+        return None
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    return kernels._gguf_lora_linear(x, state, None, None, 1.0, bias)
+
+
 def _gguf_route(packed):
     return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
 
@@ -642,6 +675,7 @@ class _GGUFLinearFunction(torch.autograd.Function):
         keeps = False,
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
+        ctx.bias_rows = bias is not None and bias.dim() == 2
         keep_weight = not keeps and (keep_weight or _reuse_torch_checkpoint_weight(x))
         with torch.no_grad():
             if not keep_weight and (keeps or inverse is None or _gguf_route(packed)):
@@ -664,7 +698,9 @@ class _GGUFLinearFunction(torch.autograd.Function):
                         grad_output, packed, ctx.ggml_type, ctx.shape, inverse, None, True
                     )
         if ctx.needs_input_grad[2]:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = grad_output
+            if not ctx.bias_rows:
+                grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
         return grad_x, None, grad_bias, None, None, None, None, None
 
 
@@ -784,12 +820,45 @@ class UnslothGGUFLinear(nn.Linear):
             y = self._int8_forward(x, bias)
             if y is not None:
                 return y
-        packed = self.weight_packed
+        if "_unsloth_gguf_packed_home" not in self.__dict__:
+            y = _token_in_one_launch(self, x, bias)
+            if y is not None:
+                return y
+        return self._packed_forward(x, bias)
+
+    def _unsloth_lora_add(self, x):
+        """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+        if not self.training or x.shape[-1] != self.in_features:
+            return None  # outside training the packed kernels for few rows take no delta
+        if _gguf_int8_wanted(self):
+            state = self.mxfp4_quant_state()
+            if isinstance(state, GgufInt8PackedState) and state._int8(x):
+                wq, ws = state._codes()
+                return lambda delta: _GGUFInt8LinearFunction.apply(x, wq, ws, delta)
+        if self.weight_packed.device != x.device:
+            return None  # blocks in host RAM next to int8 codes
+        return lambda delta: self._packed_forward(x, delta)
+
+    def _packed_forward(self, x, bias):
+        """x @ W.T + bias on the blocks. `bias` is the layer's [N], or for x [M, K] one row per row of x."""
+        dtype = x.dtype
         offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        packed = self.weight_packed
         if offloaded:
             # Blocks are in host RAM: use a device copy, which backward keeps.
             packed = _resident_packed(self)
         inverse = self._inverse_permutation()
+        if (
+            IN_RECORDED_STEP[0]
+            and inverse is not None
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not _gguf_route(packed)
+        ):
+            # Reorder the inputs, not the weight, so the packed blocks are never unpacked. Not in training, where a
+            # checkpoint's first forward has no gradients either: it must equal the recompute. Not outside a recorded
+            # step, where the extra launch costs more than it saves.
+            x, inverse = x.index_select(-1, self.input_permutation), None
         if _compiling() and not offloaded:
             shared = _shared_graph_args(self, inverse)
             if shared is not None:
@@ -2022,21 +2091,35 @@ def _no_storage(t):
 
 
 class _GGUFInt8LinearFunction(torch.autograd.Function):
-    """Frozen GGUF base on its int8 codes, x [M, K]: int8 forward and input gradient, no weight gradient."""
+    """Frozen GGUF base on its int8 codes, x [M, K]; `delta` [M, N], a LoRA term, is added before the only rounding."""
 
     @staticmethod
-    def forward(ctx, x, wq, ws):
+    def forward(
+        ctx,
+        x,
+        wq,
+        ws,
+        delta = None,
+    ):
         ctx.save_for_backward(wq, ws)
-        return _int8_kernels().int8_lora_fwd(x, wq, ws)
+        return _int8_kernels().int8_lora_fwd(x, wq, ws, delta)
 
     @staticmethod
     def backward(ctx, dy):
         wq, ws = ctx.saved_tensors
         i8 = _int8_kernels()
+        grad_delta = dy if len(ctx.needs_input_grad) > 3 else None
+        if not ctx.needs_input_grad[0]:
+            return None, None, None, grad_delta
         if not _compiling() and (_int8_kernels_utils()._shim_rows_declined(dy) or _no_storage(dy)):
             # A batched grad (is_grads_batched) has no storage for raw pointers.
-            return dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True), None, None
-        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None
+            return (
+                dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True),
+                None,
+                None,
+                grad_delta,
+            )
+        return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None, grad_delta
 
 
 class GgufInt8PackedState(GgufPackedState):
@@ -4133,8 +4216,7 @@ def _gguf_tokenizer_mapping():
 
 
 def _with_raw_special_tokens(add_gguf_special_tokens):
-    """Keep whole the byte-level special tokens transformers skips when written outside the byte alphabet: each gets its
-    raw spelling back at its own id, no id is added."""
+    """Restore raw spelling, at the same id, of byte-level special tokens transformers skips; adds no ids."""
 
     @functools.wraps(add_gguf_special_tokens)
     def wrapper(tokenizer, tokenizer_dict):
@@ -4689,8 +4771,7 @@ def fuse_hf_lora_gguf_halves(
 
 
 def _lora_tensors_on_fused_base(reader, fused, gguf):
-    """Merge LoRA halves of fused tensors (llama.cpp refuses unknown names): A stacked, B block-diagonal times
-    (r1 + r2) / r_i for the same scaling."""
+    """Merge fused LoRA halves (llama.cpp refuses unknown names): stack A; B block-diagonal times (r1 + r2) / r_i."""
     import numpy as np
 
     out = [(t.name, t.data, t.tensor_type) for t in reader.tensors]
@@ -6435,8 +6516,7 @@ def _gguf_packed_patches():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
         def read_header(self, gguf_file):
-            # Record file identities before the first byte is read: the streamed export checks its source files against them.
-            # Unreadable: [], which matches no file, not None, which would skip the check.
+            # Record file identities before reading, for the export's source check; [] matches none, None would skip it.
             self._unsloth_identities_before_load = _gguf_file_identities(gguf_file) or []
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
             config = self.quantization_config
@@ -7437,22 +7517,55 @@ def _refuse_densify_offloaded(model):
         )
 
 
-def _base_state_items(model, dtype):
+def _base_state_items(
+    model,
+    dtype,
+    stream_to = None,
+):
     """(checkpoint name, tensor) of every base weight: LoRA wrappers stripped, GGUF blocks dequantized."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     resident = _ResidentLayers(base)
     try:
-        yield from _base_state_items_of(base, dtype, resident)
+        yield from _base_state_items_of(base, dtype, resident, stream_to)
     finally:
         resident.close()
 
 
 _FROZEN_EXPORT_TILE_BYTES = 4 << 20
+_FROZEN_STREAM_BYTES = 256 << 20
+_STREAM_DTYPES = {torch.bfloat16: "BF16", torch.float16: "F16", torch.float32: "F32"}
 
 
-def _base_state_items_of(base, dtype, resident):
+def _frozen_tiles(module, dtype, row_bytes, start, stop):
+    chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
+    for lo in range(start, stop, chunk):
+        ids = torch.arange(lo, min(lo + chunk, stop))
+        yield lo, module.frozen_table_store.gather(ids, dtype = dtype).detach().cpu()
+
+
+def _base_state_items_of(
+    base,
+    dtype,
+    resident,
+    stream_to = None,
+):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
+    direct, buffered = set(), []
+    for name, module, out_dtype, nbytes in tables:
+        if stream_to is not None and nbytes > _FROZEN_STREAM_BYTES and out_dtype in _STREAM_DTYPES:
+            direct.add(name)
+        else:
+            _check_host_room(name, out_dtype, nbytes)
+            buffered.append(nbytes)
+    if direct:
+        need, free = sum(nbytes for *_, nbytes in tables), shutil.disk_usage(stream_to[0]).free
+        if free < need:
+            raise RuntimeError(
+                f"Unsloth: the decoded lookup tables of the 16-bit base need {need / 2**30:.1f} GiB of free disk space in "
+                f"{stream_to[0]}, and {free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
+            )
+    _check_disk_room(buffered)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
@@ -7529,15 +7642,15 @@ def _base_state_items_of(base, dtype, resident):
         if name in seen:
             continue
         seen.add(name)
+        if name in direct:
+            stream_to[1].append((name, module, out_dtype, nbytes))
+            continue
         _check_host_room(name, out_dtype, nbytes)
         value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
         row_bytes = math.prod(module.row_shape) * value.element_size()
-        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
-        for lo in range(0, module.num_embeddings, chunk):
-            ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
-            value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
-                ids, dtype = out_dtype
-            ).cpu()
+        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
+            value[lo : lo + len(tile)] = tile
+            del tile
         # A tensor over a mapped file cannot be resized, one in RAM can.
         value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
@@ -7566,9 +7679,7 @@ def _frozen_tables(base, dtype):
             * math.prod(module.row_shape)
             * torch.empty((), dtype = out_dtype).element_size()
         )
-        _check_host_room(name, out_dtype, nbytes)
         tables.append((name, module, out_dtype, nbytes))
-    _check_disk_room([nbytes for *_, nbytes in tables])
     return tables
 
 
@@ -7701,6 +7812,52 @@ _CHECKPOINT_FILES = (
 )
 
 
+def _write_frozen_shards(directory, shards, weight_map, name, module, dtype, nbytes, parts, limit):
+    import json
+
+    rows = module.num_embeddings
+    row_bytes = nbytes // rows
+    split = name.endswith(_NGRAM_TABLE_SUFFIX)
+    prefix = name.removesuffix("weight")
+    # torch.chunk uses ceil division and can return fewer than the requested number of pieces.
+    count = max(1, int(parts)) if split else 1
+    step = (rows + count - 1) // count
+    part = row = 0
+    while row < rows:
+        start, offset, entries = row, 0, {}
+        while row < rows:
+            length = min(step, rows - row)
+            size = length * row_bytes
+            if offset and offset + size > limit:
+                break
+            key = f"{prefix}shard_{part}.weight" if split else name
+            entries[key] = dict(
+                dtype = _STREAM_DTYPES[dtype],
+                shape = [length, *module.row_shape],
+                data_offsets = [offset, offset + size],
+            )
+            offset += size
+            row += length
+            part += 1
+        header = json.dumps(
+            {"__metadata__": {"format": "pt"}, **entries}, separators = (",", ":")
+        ).encode()
+        header += b" " * (-len(header) % 8)
+        file = f"model-{len(shards) + 1:05d}.safetensors"
+        path = os.path.join(directory, file)
+        with open(path, "xb") as out:
+            out.write(len(header).to_bytes(8, "little"))
+            out.write(header)
+            for _, tile in _frozen_tiles(module, dtype, row_bytes, start, row):
+                out.write(memoryview(tile.contiguous().view(torch.uint8).numpy()).cast("B"))
+                del tile
+            if out.tell() != 8 + len(header) + offset:
+                raise RuntimeError(f"Unsloth: decoded size mismatch for {name}")
+        shards.append(file)
+        weight_map.update(dict.fromkeys(entries, file))
+    return part
+
+
 def write_gguf_dense_base(
     model,
     directory,
@@ -7774,7 +7931,15 @@ def _write_gguf_dense_base(
                 weight_map[name] = file
         shard, size = {}, 0
 
-    for name, value in _base_state_items(model, dtype):
+    deferred = []
+    stream_to = None
+    if (
+        not release_dtypes
+        and sys.byteorder == "little"
+        and os.environ.get("UNSLOTH_GGUF_STREAM_TABLES", "1") != "0"
+    ):
+        stream_to = (directory, deferred)
+    for name, value in _base_state_items(model, dtype, stream_to):
         if tied and name == "lm_head.weight":
             continue
         if release_dtypes and value.is_floating_point():
@@ -7801,6 +7966,21 @@ def _write_gguf_dense_base(
         if piece != name:
             ngram_written = written
     flush()
+    for name, module, out_dtype, nbytes in deferred:
+        written = _write_frozen_shards(
+            directory,
+            shards,
+            weight_map,
+            name,
+            module,
+            out_dtype,
+            nbytes,
+            ngram_parts,
+            max_shard_bytes,
+        )
+        if name.endswith(_NGRAM_TABLE_SUFFIX):
+            ngram_written = written
+        total += nbytes
     count = len(shards)
     renamed = {}
     for index, _ in enumerate(shards, start = 1):
@@ -7857,6 +8037,8 @@ def gguf_dense_base_for_merge(
         ):
             return directory
 
+        # unsloth_zoo then asks for disk space for one shard when it merges into this folder.
+        resolver.is_temporary_copy = True
         yield resolver
     finally:
         shutil.rmtree(directory, ignore_errors = True)

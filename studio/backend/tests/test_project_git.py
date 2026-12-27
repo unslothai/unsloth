@@ -289,6 +289,7 @@ def test_a_push_address_shows_the_host_git_will_contact(repo):
     repo.git("remote set-url --push --add origin c.test:o/r")
     assert repo.sees("remoteUrl") == ["b.test/o/r, c.test/o/r"]
     assert project_git._redact("fatal: https://me:s@h/x denied") == "fatal: https://h/x denied"
+    assert project_git._redact("fatal: https://me:s@t@h/x denied") == "fatal: https://h/x denied"
 
 
 @posix_only
@@ -444,6 +445,9 @@ def test_a_refusal_names_the_real_cause():
         ("fatal: Unable to create '/x/index.lock': Permission denied", "unreadable", None),
         ("fatal: Unable to create '/x/index.lock': File exists.", "busy", None),
         ("git@github.com: Permission denied (publickey).", "auth", None),
+        ("fatal: Authentication failed for 'https://github.com/o/r/'", "sign_in", None),
+        ("fatal: Authentication failed for 'https://GitHub.com/o/r/'", "sign_in", None),
+        ("fatal: Authentication failed for 'https://github.com.evil.test/'", "auth", None),
         ("cannot lock ref 'a/b': 'a' exists; cannot create 'a/b'", "taken", None),
         ("fatal: unable to access 'https://h/': Failed to connect", "network", None),
         (rules, "remote_rules", "GH013: No.\n- Use a pull request."),

@@ -27,6 +27,14 @@ except Exception as _unsloth_exc:
     _IS_MLX = False
     _UNSLOTH_IMPORT_ERROR = _unsloth_exc
 
+try:
+    from unsloth.disk_utils import gguf_folder_name
+except Exception:
+
+    def gguf_folder_name(name):
+        return "model"
+
+
 from huggingface_hub import HfApi, ModelCard
 from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymous, normalize_token
 from utils.hardware import clear_gpu_cache
@@ -1641,6 +1649,13 @@ class ExportBackend:
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
+                    if self._merge_refusal:
+                        # Windows pages other programs off the card, so they alone never refuse an export.
+                        from core.inference.diffusion_memory import other_programs_mib
+                        free_vram, free_ram = budget
+                        _offload_kw, self._merge_refusal = _adapter_base_fit(
+                            weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
+                        )
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -2290,6 +2305,11 @@ class ExportBackend:
                 torchao_info = None
         is_torchao = torchao_info is not None
         is_compressed = compressed_alias is not None and not is_torchao
+        # Merged by Unsloth into the folder itself, without llm-compressor.
+        gpt_oss_mxfp4 = False
+        if compressed_alias == "mxfp4" and self.is_peft and not _IS_MLX:
+            from unsloth.save import _is_gpt_oss
+            gpt_oss_mxfp4 = _is_gpt_oss(self.current_model)
         try:
             if _IS_MLX and (is_compressed or is_torchao):
                 return (
@@ -2331,7 +2351,7 @@ class ExportBackend:
                     # Same rule as the consent probe: the dialog names the shadow whenever it can be provisioned.
                     _shadow_offered = not _llmcompressor_main_disabled() and not hf_env_offline()
                     _shadow_pp = llmcompressor_shadow_pythonpath(
-                        allow_provision = install_missing_dependencies,
+                        allow_provision = install_missing_dependencies and not gpt_oss_mxfp4,
                     )
                 except Exception as e:
                     logger.warning(f"llm-compressor-main shadow unavailable: {e}")
@@ -2344,7 +2364,7 @@ class ExportBackend:
                     # The workspace llm-compressor has a transformers ceiling, so fail fast for models that exceed it.
                     os.environ.pop(_us._COMPRESSED_QUANTIZE_PYTHONPATH_ENV, None)
                     _exceeds, _tf_ver = _us._transformers_exceeds_llm_compressor_ceiling()
-                    if _exceeds:
+                    if _exceeds and not gpt_oss_mxfp4:
                         return (
                             False,
                             "FP8/FP4 compressed-tensors export is not available for this model: it "
@@ -2443,7 +2463,11 @@ class ExportBackend:
                             **consent_kw,
                             **merged_token_kw,
                         )
-                        compressed = staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        compressed = (
+                            staged
+                            if gpt_oss_mxfp4
+                            else staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        )
                         if not compressed.is_dir():
                             raise RuntimeError(
                                 "Compressed export did not produce its output folder"
@@ -2549,7 +2573,9 @@ class ExportBackend:
                                     **consent_kw,
                                     **merged_token_kw,
                                 )
-                                upload_dir = f"{rebuilt}-{compressed_suffix}"
+                                upload_dir = (
+                                    rebuilt if gpt_oss_mxfp4 else f"{rebuilt}-{compressed_suffix}"
+                                )
                                 self._package_drafter_merged(upload_dir, repo_id, allow_mtp = False)
                                 self._sync_reap_report(upload_dir)
                             # Without weights, fall through to the merging push below.
@@ -2840,7 +2866,9 @@ class ExportBackend:
                 model_tmp_root = tempfile.mkdtemp(prefix = "_tmp_model_", dir = abs_save_dir)
                 _own_staging(model_tmp_root)
                 model_tmp_path = Path(model_tmp_root)
-                _model_tmp = os.path.join(model_tmp_root, "model")
+                # llama.cpp's converter takes general.name from this folder.
+                named_after = repo_id if push_to_hub and repo_id else os.path.basename(abs_save_dir)
+                _model_tmp = os.path.join(model_tmp_root, gguf_folder_name(named_after))
                 # Resolve before anything can raise; the cleanup needs it too.
                 imatrix_path = _materialized_imatrix_path(_model_tmp, imatrix_file)
                 try:
@@ -3300,7 +3328,7 @@ class ExportBackend:
         parent = Path(destination).parent
         ensure_dir(parent)
         with tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent) as tmp_dir:
-            staged = os.path.join(tmp_dir, "adapter")
+            staged = os.path.join(tmp_dir, gguf_folder_name(Path(destination).name))
             saver(staged, adapter_format = "peft")
             self.current_tokenizer.save_pretrained(staged)
             if gguf_outtype:

@@ -3,57 +3,26 @@
 
 """BYTE-FOR-BYTE, over every construct and over many partial selections.
 
-studio/frontend/src/components/assistant-ui/thread-fast-copy.ts writes the thread's `text/plain`
-clipboard payload itself instead of letting the browser build the styled flavour. That is only
-safe if the string it writes is the string the browser would have written, and no unit test can
-show that: the unit tests run against a hand-rolled DOM stub, so they check the patch's own
-bookkeeping and cannot see how a real engine serialises anything. This file is the part that
-needs a real browser and a real clipboard.
+thread-fast-copy.ts writes the thread's `text/plain` clipboard payload itself. In a real browser:
 
-Three claims are under test and they are different claims:
+  1. where it ANSWERS, the string is what the engine puts on the clipboard;
+  2. where the gate REFUSES, the engine really does differ;
+  3. a formula is copied once, although the engine would copy it twice.
 
-  1. where the serialiser ANSWERS, the string is identical to what the engine puts on the
-     clipboard for the same selection;
-  2. where the gate REFUSES, the refusal is not gratuitous -- a form control is refused because
-     the engine really does emit its value, and an unmapped engine is refused because its own
-     `toString()` really does disagree with its clipboard;
-  3. a formula is the one exception: it is copied once, although the engine would copy it twice.
-
-A refusal that happens to be right by accident is not a pass, so the refusals are checked
-separately rather than counted as successes.
-
-WHAT IS BUILT, AND WHY IT IS BUILT. The bundle comes from the TypeScript in this tree, compiled
-by studio/frontend/scripts/build-fast-copy-bundle.mjs. Proving a hand-kept reference implementation would
-only prove the reference implementation; the thing that reaches a user is the module, so the
-module is what is loaded into the page.
-
-WHAT THIS DOES NOT COVER. `decideThreadCopy`'s branches that need no DOM -- an already-handled
-event, a missing `clipboardData`, a copy originating in a text control -- are unit tested in
-studio/frontend/tests/thread-fast-copy.test.ts and are not re-driven here. This file drives the
-two halves that are only true of a real engine: `faithfulSelectionText` and
-`engineClipboardIsMapped`. The gate itself is called for real, so a construct's verdict comes
-from the shipped decision function rather than from a re-statement of it; only `scopeElement`,
-which the module does not export, is restated in the page shim.
+build-fast-copy-bundle.mjs builds the shipped module. thread-fast-copy.test.ts covers the branches
+that need no DOM.
 
 Prerequisites:
 
-    (cd studio/frontend && npm ci)      # the bundle is built with the frontend's own vite
+    (cd studio/frontend && npm ci)
     python3 -m playwright install chromium webkit
 
 Run:
 
-    python3 tests/studio/playwright_thread_fast_copy.py                # chromium, then webkit
-    python3 tests/studio/playwright_thread_fast_copy.py chromium
+    python3 tests/studio/playwright_thread_fast_copy.py [chromium]     # default: chromium, webkit
 
-Exit codes:
-
-    0  every claim above held, OR a prerequisite is missing and the run was SKIPPED
-    1  at least one divergence was proven
-    2  the harness itself could not run (the bundle would not build)
-
-It is deliberately not wired into Frontend CI, and is listed with its reason in
-tests/studio/test_playwright_suites_run_in_ci.py. The short version: that job installs Chromium
-only, and half of what is asserted here is about the engine that is NOT Chromium.
+Exit codes: 0 all claims held, or SKIPPED without a prerequisite; 1 a divergence; 2 no bundle.
+Not in Frontend CI: test_playwright_suites_run_in_ci.py says why.
 """
 
 from __future__ import annotations

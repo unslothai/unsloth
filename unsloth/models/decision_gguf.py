@@ -791,7 +791,11 @@ def _save_pretrained_gguf(
     output = Path(save_directory)
     output.mkdir(parents = True, exist_ok = True)
     _remove_abandoned_temp(output)
-    with tempfile.TemporaryDirectory(prefix = _temp_prefix(".unsloth-merged-"), dir = output) as merged:
+    from unsloth.disk_utils import gguf_folder_name
+
+    with tempfile.TemporaryDirectory(prefix = _temp_prefix(".unsloth-merged-"), dir = output) as temp:
+        merged = os.path.join(temp, gguf_folder_name(output.resolve().name))
+        os.mkdir(merged)
         self.save_pretrained_merged(
             merged, tokenizer, **({} if token is None else {"token": token})
         )
@@ -823,8 +827,11 @@ def push_to_hub_gguf(
 ) -> dict:
     from huggingface_hub import HfApi
 
+    from unsloth.disk_utils import gguf_folder_name
+
     api = HfApi(token = token)
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as temp:
+        folder = os.path.join(temp, gguf_folder_name(repo_id))
         data = self.save_pretrained_gguf(
             folder,
             tokenizer,

@@ -2183,6 +2183,41 @@ def test_load_forwards_loras_for_the_loaded_family(client, monkeypatch, tmp_path
     assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_ltx", 1.0)]
 
 
+@pytest.mark.parametrize("on_card", [True, False])
+def test_an_h3_gguf_beside_cpu_torch_claims_the_card_it_renders_on(client, monkeypatch, on_card):
+    import types
+
+    import core.inference.diffusion_device as devmod
+
+    _real_family_validation(monkeypatch, "minimax-h3")
+    cpu = types.SimpleNamespace(device = "cpu", backend = "cpu")
+    for module in (devmod, video_module):
+        monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda **_k: cpu)
+    monkeypatch.setattr(
+        video_module, "h3_gguf_takes_vulkan_card", lambda *_a, **_k: on_card, raising = False
+    )
+    acquired: list = []
+
+    def _fake_acquire(
+        role,
+        register = None,
+        admit = None,
+    ):
+        acquired.append(role)
+        return register()
+
+    monkeypatch.setattr(gpu_arbiter, "acquire_for", _fake_acquire)
+    resp = client.post(
+        "/api/inference/video/load",
+        json = {
+            "model_path": "unsloth/MiniMax-H3-GGUF",
+            "gguf_filename": "minimax_h3_fl2va_pruned-Q4_K.gguf",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert acquired == ([gpu_arbiter.VIDEO] if on_card else [])
+
+
 def test_load_without_loras_passes_no_loras(client, monkeypatch):
     backend = _real_family_validation(monkeypatch, "ltx-2")
     resp = client.post("/api/inference/video/load", json = {"model_path": "Lightricks/LTX-2"})

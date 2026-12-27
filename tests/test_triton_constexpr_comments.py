@@ -78,7 +78,7 @@ def _files():
 
 
 def test_finds_kernels():
-    # Guards the walk: hiding every kernel would pass the other checks vacuously.
+    # Guards the walk: with no kernels found, other checks pass vacuously.
     params = [p for path in _files() for p in _constexpr_params(path)]
     assert len(params) > 300
     assert {path.name for path in _files()} >= {

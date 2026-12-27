@@ -123,6 +123,11 @@ def test_names_in_keeps_variables_and_markers_only():
     assert M.names_in(data, wanted) == {"LLAMA_KV_LEND", "libllama.so.1", "%s: fit ladder v1 (x)"}
 
 
+def test_a_printable_byte_before_a_name_does_not_hide_it():
+    """b13683-mix-c46bd51: a float constant that ends in "?" stands right before this name."""
+    assert "LLAMA_KVU_RSROWS" in M.names_in(b"\0\xb0?LLAMA_KVU_RSROWS\0llama_kvu\0", [])
+
+
 def test_a_name_a_dll_holds_in_utf_16_only_reaches_the_table(tmp_path, monkeypatch):
     name = "GGML_VK_KERNEL_CACHE_DIR"
     names = M.names_in(b"b\0\0\0" + name.encode("utf-16-le") + b"\0\0*\0\0\0ba", [])

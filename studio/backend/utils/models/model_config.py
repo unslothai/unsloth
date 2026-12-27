@@ -2316,13 +2316,16 @@ def _is_gguf_filename(filename: str) -> bool:
 
 
 def _iter_gguf_files(directory: Path, recursive: bool = False):
-    if not directory.is_dir():
+    if not scan_is_dir(directory):
         return
 
-    iterator = directory.rglob("*") if recursive else directory.iterdir()
-    for f in iterator:
-        if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
-            yield f
+    for entry in tree_entries(directory) if recursive else folder_entries(directory):
+        if (
+            _is_gguf_filename(entry.name)
+            and entry.is_file()
+            and not is_appledouble_metadata(entry.path)
+        ):
+            yield entry.path
 
 
 _GGUF_SPLIT_FILE_RE = re.compile(
@@ -2639,6 +2642,7 @@ from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -2915,7 +2919,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False
         if not is_dir:
             return str(_local_gguf_load_path(p))
-    if p.is_dir():
+    if scan_is_dir(p):
         gguf_files = []
         for f in _iter_gguf_files(p):
             context_rel = f"{f.parent.name}/{f.name}"
@@ -2928,7 +2932,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             ):
                 continue
             gguf_files.append(f)
-        gguf_files.sort(key = lambda f: f.stat().st_size, reverse = True)
+        gguf_files.sort(key = lambda f: scan_stat(f).st_size, reverse = True)
 
         # A torn split's lone shard can sort largest but cannot load.
         def _split_is_whole(f: Path) -> bool:
@@ -3475,10 +3479,55 @@ def _direct_gguf_for_variant(
     return detect_gguf_model(str(f), model_root)
 
 
+def is_hf_gguf_folder(name: str) -> bool:
+    if name.count("/") != 1 or "gguf" not in name.partition("/")[2].lower():
+        return False
+    from hub.utils.paths import is_valid_repo_id
+    from utils.account_context import is_owner_context
+    from utils.utils import _LOADABLE_WEIGHT_SUFFIXES
+
+    if not is_owner_context() or not is_valid_repo_id(name):
+        return False
+    folder = Path(name)
+    try:
+        if not (folder / ".cache" / "huggingface").is_dir():
+            return False
+        other = _LOADABLE_WEIGHT_SUFFIXES - {".gguf"}
+        if any(os.path.splitext(file)[1].lower() in other for file in os.listdir(folder)):
+            return False
+    except OSError:
+        return False
+    from hub.services.models.catalog_classification import _gguf_path_task
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS
+
+    return _gguf_path_task(folder, (name,)) in CHAT_GGUF_TASKS
+
+
+def _hf_folder_gguf(name: str, gguf_variant: Optional[str]):
+    """False keeps normal routing; None selects the repo; a filename selects the folder."""
+    if not is_hf_gguf_folder(name):
+        return False
+    from hub.services.models.gguf_variants import _will_serve
+
+    found = (
+        _find_local_gguf_by_variant(name, gguf_variant, exact_key = True)
+        if gguf_variant
+        else detect_gguf_model(name)
+    )
+    return found if _will_serve(found) else None
+
+
+def gguf_source_name(name: str, gguf_variant: Optional[str]) -> Optional[str]:
+    # None asks the offline guard to probe the Hub even though the directory exists.
+    return None if _hf_folder_gguf(name, gguf_variant) is None else name
+
+
 def _find_local_gguf_by_variant(
     directory: str,
     variant: str,
     model_root: Optional[str] = None,
+    *,
+    exact_key: bool = False,
 ) -> Optional[str]:
     p = _resolve_gguf_dir(Path(directory))
     if p is None:
@@ -3508,6 +3557,10 @@ def _find_local_gguf_by_variant(
             continue
         quant = _extract_quant_label(rel)
         fallback_variant = re.sub(r"-\d{3,}-of-\d{3,}$", "", rel.rsplit(".", 1)[0])
+        if exact_key and not _variant_matches(
+            path_selector, rel, fallback_variant, _gguf_variant_key(rel)
+        ):
+            continue
         # Stem tokens come from the basename, never a parent folder's quant.
         stripped = re.sub(r"-[0-9]+(?:\.[0-9]+)?bpw$", "", quant, flags = re.IGNORECASE)
         basename_stem = fallback_variant.rsplit("/", 1)[-1]
@@ -3555,7 +3608,7 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
 def _main_gguf_rel_files(folder: Path) -> list[str]:
     rel_files = []
     for f in _iter_gguf_files(folder, recursive = True):
-        rel = f.relative_to(folder).as_posix()
+        rel = relative_name(f, folder)
         if (
             _is_mmproj(f.name)
             or _is_mtp_drafter(rel)
@@ -4783,7 +4836,8 @@ class ModelConfig:
         audio_cpp_config = cls._from_audio_cpp_identifier(identifier, gguf_variant, hf_token)
         if audio_cpp_config is not None:
             return audio_cpp_config
-        is_local = is_local_path(identifier)
+        held = _hf_folder_gguf(identifier, gguf_variant)
+        is_local = is_local_path(identifier) and held is not None
         path = normalize_path(identifier) if is_local else identifier
         if is_local:
             _refuse_missing_local_model(identifier)
@@ -4818,9 +4872,9 @@ class ModelConfig:
                 return gguf_lora_config
             # Variant lookup is directory-only: a loose GGUF echoing its quant would fall to Transformers.
             if gguf_variant and Path(path).is_dir():
-                gguf_file = _find_local_gguf_by_variant(path, gguf_variant)
+                gguf_file = held or _find_local_gguf_by_variant(path, gguf_variant)
             else:
-                gguf_file = detect_gguf_model(path)
+                gguf_file = held or detect_gguf_model(path)
             if gguf_file:
                 gguf_lora_config = cls._from_gguf_lora(
                     identifier,

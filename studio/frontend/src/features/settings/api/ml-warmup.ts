@@ -22,9 +22,7 @@ export type MlWarmupSettings = {
 
 type ApiMlWarmupSettings = {
   features: MlWarmupFeature[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   effective_features: MlWarmupFeature[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   disabled_by_env: boolean;
 };
 

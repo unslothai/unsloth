@@ -80,7 +80,7 @@ def _messages(capture: dict) -> dict[int, dict]:
 
 
 def in_flight(base: Optional[dict], treat: Optional[dict]) -> set[int]:
-    """Union: a message still being written on either arm has no moment to compare."""
+    """Union: a message mid-write on either arm cannot be compared."""
     out: set[int] = set()
     for side in (base, treat):
         if isinstance(side, dict):
@@ -367,7 +367,7 @@ def _any_moved(
     skip: Optional[set[int]] = None,
 ) -> bool:
     skip = skip or set()
-    # The whole-thread digest differs on essentially every in-flight pair, so use the scaffold.
+    # The whole-thread digest differs on nearly every in-flight pair; use the scaffold.
     if _scaffold(base)[0] != _scaffold(treat)[0]:
         return True
     bo, to = _overlays(base), _overlays(treat)

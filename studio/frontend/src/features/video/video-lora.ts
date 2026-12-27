@@ -7,7 +7,7 @@ import type { VideoStatus } from "./api";
 
 export const MAX_VIDEO_LORAS = 8;
 
-/** Trims ids, drops weight 0, keeps the first duplicate; undefined means a plain load. */
+/** Undefined means a plain load. */
 export function videoLoraSpecs(
   selection: readonly LoraSpecInput[] | null | undefined,
   keepZero = false,
@@ -31,6 +31,16 @@ export function heldVideoLoraSpecs(status: VideoStatus | null | undefined): Lora
 
 export function bakedVideoLoraSpecs(status: VideoStatus | null | undefined): LoraSpecInput[] {
   return videoLoraSpecs(heldVideoLoraSpecs(status)) ?? [];
+}
+
+/** With the file where Studio picked one. */
+export function bakedVideoLoraLabels(status: VideoStatus | null | undefined): string[] {
+  const files = status?.baked_lora_files ?? {};
+  const specs = bakedVideoLoraSpecs(status);
+  return (status?.baked_loras ?? []).map((name, i) => {
+    const file = specs[i] && files[specs[i].id];
+    return file ? `${name} (${file})` : name;
+  });
 }
 
 function specKey(specs: readonly LoraSpecInput[] | undefined): string {
@@ -75,7 +85,6 @@ export function videoLoraCapable(status: VideoStatus | null | undefined): boolea
   return Boolean(status?.loaded && videoLoraKind(status.model_kind) && !status.lora_refusal);
 }
 
-/** A trained adapter's catalog id is its file stem. */
 export function trainedLoraId(catalogPath: string): string {
   const base = catalogPath.replace(/\\/g, "/").split("/").pop() ?? "";
   return base.replace(/\.(safetensors|gguf)$/i, "");

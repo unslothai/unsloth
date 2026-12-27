@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CPU stands in for the Radeon; RDNA kernels are replaced by reference maths."""
+"""CPU stands in for the Radeon; reference maths replaces RDNA kernels."""
 
 from __future__ import annotations
 
@@ -209,7 +209,7 @@ def test_a_small_ltx25_clip_rendered_by_the_backend_multiplies_in_int8(
     backend = ltx._backend(monkeypatch, [])
     pipe = backend._state.pipe
     dit = pipe.transformer.to(torch.bfloat16)
-    # the tiny pipe around it stays float32
+    # the tiny outer pipe stays float32
     half = lambda k, v: v.to(torch.bfloat16) if k.endswith("hidden_states") else v  # noqa: E731
     dit.register_forward_pre_hook(
         lambda _m, args, kwargs: (args, {k: half(k, v) for k, v in kwargs.items()}),

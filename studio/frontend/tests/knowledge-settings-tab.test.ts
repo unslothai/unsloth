@@ -28,7 +28,7 @@ test("Settings and the chat dialog render the same manager", () => {
   assert.match(readSrc("features/settings/tabs/knowledge-tab.tsx"), /<KnowledgeBaseManager\s/);
   const kbDialog = readSrc("features/rag/components/knowledge-base-dialog.tsx");
   assert.match(kbDialog, /<Dialog open=\{open\} onOpenChange=\{onOpenChange\}>\s*<KnowledgeBaseManager\s/);
-  assert.match(kbDialog, /frame=\{\(content\) => \(\s*<DialogContent className="max-w-2xl"/);
+  assert.match(kbDialog, /frame=\{\(content\) => \(\s*<DialogContent className="max-w-2xl sm:max-w-2xl"/);
 });
 
 test("the chat bar's retrieval menu opens Knowledge in Settings", () => {

@@ -248,7 +248,6 @@ def _unseed(
 
 
 def _power_ok(ckey: str, doc: dict) -> bool:
-    """An unknown power limit on either side does not match."""
     mine = next((f.split("=", 1)[1] for f in ckey.split("|") if f.startswith("power_w=")), "")
     theirs = str((doc.get("card") or {}).get("power_w") or "")
     try:
@@ -592,7 +591,6 @@ def export(
             "key": seed_key(ckey, mem_gib),
             "card": dict(card, name = fields[0], capability = fields[1], mem_gib = int(mem_gib)),
             "source": dict(source or {}),
-            # the race code alone, without library bytes
             "race_code": _sources_digest(None),
             "key_code": key_code(),
             "library": I8GEMM_VERSION,
@@ -617,7 +615,7 @@ def file_name(doc: dict) -> str:
 
 
 def key_code() -> str:
-    """Digest of the key-building code: an edit there can orphan shipped tables without moving the race code digest."""
+    """Digest of the key-building code: an edit there can orphan shipped tables, race code digest unmoved."""
     import hashlib
     import sys
 
@@ -691,7 +689,6 @@ def _main(argv: Optional[list] = None) -> int:
             return 2
     dups = sorted({n for n in names if names.count(n) > 1})
     if dups:
-        # one build raced under another driver or power limit: the exporter picks which to ship
         print(
             f"refused {', '.join(dups)}: several race cache entries give one table (export one entry per build)"
         )

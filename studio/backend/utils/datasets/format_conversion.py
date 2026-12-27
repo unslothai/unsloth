@@ -107,6 +107,7 @@ def standardize_chat_format(
             yield example
 
     uniques = collections.defaultdict(list)
+    has_sharegpt_parts = has_chatml_parts = False
     for example in _iter_probe_rows():
         chat_data = example.get(chat_column)
         if not isinstance(chat_data, list) or len(chat_data) == 0:
@@ -114,6 +115,12 @@ def standardize_chat_format(
         for message in chat_data:
             if not isinstance(message, dict):
                 continue
+            has_sharegpt_parts = has_sharegpt_parts or (
+                isinstance(message.get("from"), str) and isinstance(message.get("value"), list)
+            )
+            has_chatml_parts = has_chatml_parts or (
+                isinstance(message.get("role"), str) and isinstance(message.get("content"), list)
+            )
             for key, value in message.items():
                 if type(value) is not str:
                     continue
@@ -123,6 +130,12 @@ def standardize_chat_format(
         role_key = "from"
         content_key = "value"
     elif "role" in uniques and "content" in uniques:
+        role_key = "role"
+        content_key = "content"
+    elif has_sharegpt_parts:
+        role_key = "from"
+        content_key = "value"
+    elif has_chatml_parts:
         role_key = "role"
         content_key = "content"
     elif len(uniques.keys()) == 2:
@@ -191,7 +204,11 @@ def standardize_chat_format(
                     else "user"
                 )
 
-                if is_vlm and original_content is not None:
+                if (
+                    is_vlm
+                    and original_content is not None
+                    and not isinstance(original_content, list)
+                ):
                     original_content = [{"type": "text", "text": original_content}]
 
                 new_message = {
@@ -1339,8 +1356,12 @@ def _opened_paths(text, audio = False):
         _refuse_media(text)
     yield path
     # ffmpeg opens the rest of the URI undecoded.
-    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
-        yield text[7:]
+    if audio and path != text:
+        if not re.match(r"/+[A-Za-z][:|]", text[7:]):
+            yield text[7:]
+        # Windows folds the text as written, so it can open another file.
+        elif re.search(r"[\\/]\.\.[. ]*[\\/]", text):
+            _refuse_media(text)
 
 
 def _refuse_inline_playlist(uri):

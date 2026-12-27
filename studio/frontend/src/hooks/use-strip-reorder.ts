@@ -9,10 +9,10 @@ export interface StripDropCue {
   edge: "before" | "after";
 }
 
-// A custom type keeps drop targets from seeing a file or link.
+// Custom type: drop targets see no file or link.
 export const GALLERY_ITEM_DRAG_TYPE = "application/x-unsloth-gallery-item";
 
-/** Ignore events from portalled menus or dialogs */
+/** Skips portalled menu and dialog events */
 function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
   return event.currentTarget.contains(event.target as Node);
 }
