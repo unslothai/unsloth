@@ -36,8 +36,8 @@ test("the walk is the same: order, ancestors, skip, exit, jumps, edits", async (
   const visitParents = await load();
   let seed = 11;
   const random = (n: number) => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed % n;
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed >>> 16) % n; // the low bits repeat after a few calls
   };
   const grow = (depth: number): Node =>
     depth === 0 || random(3) === 0
