@@ -112,7 +112,6 @@ def test_a_resident_load_frees_pages_again_once_its_files_are_read(h3i, release,
     plan = pipe._unsloth_h3_plan
     mib = lambda gb: round(gb * 1e9 / 2**20)  # noqa: E731
     assert plan.placement == h3i.PLACE_RESIDENT
-    # the transformer goes up block by block while its files are read, and never the way made for a Radeon
     dit = {
         (type(m).__name__, False)
         for m in (pipe.transformer, pipe.transformer.transformer_blocks[0])
