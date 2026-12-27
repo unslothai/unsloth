@@ -58110,6 +58110,9 @@ def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         )
 
 
+_LORA_CHECK_SECONDS = 20.0
+
+
 def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     # Loading anyway would drop the adapter from every request that omits ``loras`` and render the plain model.
     from core.inference.diffusion_lora import lora_unavailable_reason
@@ -58133,6 +58136,16 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         reason = native_lora_refusal(request.loras, name, token, width)
     if reason:
         raise HTTPException(status_code = 400, detail = reason)
+
+
+async def _refuse_sd_cpp_loras_in_time(request: DiffusionLoadRequest, fam: Any) -> None:
+    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(_refuse_sd_cpp_loras, request, fam), _LORA_CHECK_SECONDS
+        )
+    except asyncio.TimeoutError:
+        logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
 
 class MediaLoadCardsRequest(BaseModel):
@@ -58271,7 +58284,7 @@ async def diffusion_download_plan(
         refuse_diffusers_without_torch(fam, kind, predicted)
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
-            await asyncio.to_thread(_refuse_sd_cpp_loras, request, fam)
+            await _refuse_sd_cpp_loras_in_time(request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
 
             planner = get_sd_cpp_backend()
@@ -58787,7 +58800,7 @@ async def load_diffusion_model_gated(
             if pending_name == ENGINE_MLX:
                 _refuse_mlx_loras(request, fam)
             else:
-                await asyncio.to_thread(_refuse_sd_cpp_loras, request, fam)
+                await _refuse_sd_cpp_loras_in_time(request, fam)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -58880,7 +58893,7 @@ async def load_diffusion_model_gated(
                 if activated == ENGINE_MLX:
                     _refuse_mlx_loras(request, fam)
                 else:
-                    await asyncio.to_thread(_refuse_sd_cpp_loras, request, fam)
+                    await _refuse_sd_cpp_loras_in_time(request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,

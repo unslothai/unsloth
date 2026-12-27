@@ -139,7 +139,7 @@ def test_the_native_engine_offers_loras(family):
             "transformer.single_blocks.19.linear1",
         ),
         (
-            "flux.2-dev",
+            "flux.2-klein",
             "single_transformer_blocks.47.attn.to_out",
             "transformer.single_blocks.47.linear2",
         ),
@@ -845,6 +845,77 @@ def test_a_lokr_on_norm_out_is_refused_only_where_its_halves_must_swap(key):
     with pytest.raises(dl.LoraSelectionError, match = "adapts norm_out"):
         dl._check_native_lora(header, "flux.2-klein", "a.safetensors")
     dl._check_native_lora(header, "qwen-image-2.1", "a.safetensors")
+
+
+def test_a_flux2_block_is_not_taken_for_a_qwen21_one():
+    header = {
+        "img_in.lora_A.weight": {"shape": [4, 128]},
+        "transformer_blocks.0.attn.add_q_proj.lora_A.weight": {"shape": [4, 4096]},
+    }
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        dl._check_native_lora(header, "qwen-image-2.1", "a.safetensors")
+
+
+@pytest.mark.parametrize(
+    "family, shared, foreign",
+    [
+        ("z-image", "x_embedder", "transformer.single_transformer_blocks.0.attn.to_out"),
+        ("z-image", "final_layer.linear", "lora_unet_double_blocks_0_img_attn_qkv"),
+        ("flux.2-klein", "final_layer.linear", "diffusion_model.layers.0.attention.qkv"),
+        ("flux.2-klein", "transformer_blocks.0.attn.to_q", "single_transformer_blocks.0.proj_mlp"),
+        ("flux.2-klein", "transformer_blocks.0.attn.to_q", "transformer_blocks.0.img_mlp.out"),
+        ("flux.2-klein", "transformer_blocks.7.attn.to_q", "transformer_blocks.8.attn.to_q"),
+        ("z-image", "final_layer.linear", "base_model.model.double_blocks.0.img_attn.qkv"),
+    ],
+)
+def test_a_layer_name_both_models_share_does_not_let_a_file_through(family, shared, foreign):
+    shape = {"shape": [4, 3072]}
+    header = {f"{shared}.lora_A.weight": shape, f"{foreign}.lora_A.weight": shape}
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        dl._check_native_lora(header, family, "a.safetensors")
+    header = {f"{shared}.lora_A.weight": shape, "extra_projector.0.lora_A.weight": shape}
+    dl._check_native_lora(header, family, "a.safetensors")
+
+
+def test_a_flux1_lora_is_told_from_a_klein_4b_one_by_its_single_blocks():
+    q = "lora_unet_double_blocks_0_img_attn_qkv.lora_down.weight"
+    last = "lora_unet_single_blocks_0_linear2.lora_down.weight"
+    header = {q: {"shape": [4, 3072]}, last: {"shape": [4, 15360]}}
+    with pytest.raises(dl.LoraSelectionError, match = "made for another model"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    header[last] = {"shape": [4, 12288]}
+    dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
+    with pytest.raises(dl.LoraSelectionError, match = "made for FLUX.2-klein-4B"):
+        dl._check_native_lora({last: header[last]}, "flux.2-klein", "a.safetensors", 4096)
+
+
+def test_a_silent_hub_does_not_hold_up_the_load(monkeypatch):
+    import asyncio
+    import threading
+
+    from fastapi import HTTPException
+
+    from routes import inference
+
+    release = threading.Event()
+
+    async def ask():
+        try:
+            await inference._refuse_sd_cpp_loras_in_time(None, None)
+        finally:
+            release.set()
+
+    monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", lambda *_a: release.wait(30))
+    asyncio.run(ask())
+
+    def refuse(*_a):
+        raise HTTPException(status_code = 400, detail = "no")
+
+    monkeypatch.setattr(inference, "_LORA_CHECK_SECONDS", 30)
+    monkeypatch.setattr(inference, "_refuse_sd_cpp_loras", refuse)
+    with pytest.raises(HTTPException, match = "no"):
+        asyncio.run(ask())
 
 
 def test_the_size_of_the_loaded_model_reaches_the_check(tmp_path):

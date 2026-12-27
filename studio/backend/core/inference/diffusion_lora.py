@@ -1136,11 +1136,12 @@ _KREA2_UNNAMED_PARAM_RE = re.compile(
 # A file adapting none of these layers would render the plain model without an error.
 _NATIVE_LORA_LAYER_RE = {
     "flux.2": re.compile(
-        r"(?:double_blocks|single_blocks|transformer_blocks|(?:double|single)_stream_modulation\w*|img_in|txt_in"
+        r"(?:double_blocks|single_blocks|transformer_blocks\.[0-7]\.attn|(?:double|single)_stream_modulation\w*|img_in|txt_in"
         r"|time_in|guidance_in|final_layer)\."
     ),
     "qwen-image-2.1": re.compile(
-        r"(?:transformer_blocks\.\d+\.(?:attn|img_mlp)|img_in|txt_in|modulation|time_text_embed|norm_out|proj_out)\."
+        r"(?:transformer_blocks\.\d+\.(?:attn\.(?:to_(?:[qkv]|out)|norm_[qk])|img_mlp\.\w+)|img_in|txt_in|modulation"
+        r"|time_text_embed|norm_out|proj_out)\."
     ),
     "z-image": re.compile(
         r"(?:(?:layers|noise_refiner|context_refiner)\.\d+\.(?:attention|feed_forward|adaLN_modulation)|cap_embedder"
@@ -1170,8 +1171,11 @@ _ATTENTION_INPUT_RE = re.compile(
     r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
 )
 _FLUX2_HIDDEN_INPUT_RE = re.compile(
-    r"(?:double_blocks\.\d+\.(?:img|txt)_attn\.qkv|single_blocks\.\d+\.linear1"
+    r"(?:double_blocks\.\d+\.(?:img|txt)_attn\.qkv|single_blocks\.\d+\.linear[12]"
     r"|transformer_blocks\.\d+\.attn\.(?:to_[qkv]|add_[qkv]_proj))"
+)
+_BLOCK_KEY_RE = re.compile(
+    r"(?:base_model\.model\.(?:transformer\.|diffusion_model\.)?)?(?:\w*blocks|layers)[._]\d+[._]"
 )
 _ADAPTER_KEY_RE = re.compile(r"\.(?:lora[._]|(?:lokr|hada|loha|oft)_)")
 _TEXT_ENCODER_KEY_RE = re.compile(r"(?:lora_te|text_encoder|te\d?\.)")
@@ -1257,15 +1261,17 @@ def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
 
     fam = _native_lora_family(family)
     width = _NATIVE_LORA_WIDTH.get(fam)
-    if width is None:
+    if width is None and fam not in _KOHYA_LAYER_NAMES:
         return False
     for key, info in header.items():
         name = _strip(native_lora_key(key, family))
         if not _ADAPTER_KEY_RE.search(name) or _TEXT_ENCODER_KEY_RE.match(name):
             continue
         if not _NATIVE_LORA_LAYER_RE[fam].match(name):
-            return True
-        down = _LORA_DOWN_KEY_RE.match(name)
+            if width or _BLOCK_KEY_RE.match(name):
+                return True
+            continue
+        down = width and _LORA_DOWN_KEY_RE.match(name)
         if down and _ATTENTION_INPUT_RE.fullmatch(down[1]) and info["shape"][1] != width:
             return True
     return False
@@ -1286,6 +1292,8 @@ def _check_flux2_size(header: dict, family: Optional[str], name: str, inner_dim:
             layer, made_for = down[1], info["shape"][1]
         if not (other or down) or not _FLUX2_HIDDEN_INPUT_RE.fullmatch(layer):
             continue
+        if layer.endswith(".linear2"):
+            made_for /= 4  # FLUX.1's is five times as wide as the model
         if made_for != inner_dim:
             made_for = _FLUX2_INNER_DIMS.get(made_for, "another model")
             loaded = _FLUX2_INNER_DIMS.get(inner_dim, family)
