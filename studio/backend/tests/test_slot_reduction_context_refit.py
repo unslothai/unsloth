@@ -97,8 +97,9 @@ def _plan(
     metadata = HYBRID,
     gpus = 1,
     slot_scaled_compute = True,
+    from_default = True,
 ):
-    """vram_mib may be per card; slot_scaled_compute False uses the real compute estimator."""
+    """vram_mib may be per card; slot_scaled_compute False uses the real compute estimator. Only default slots are cut."""
     cards = list(vram_mib) if isinstance(vram_mib, (tuple, list)) else [vram_mib] * gpus
     memory = [(i, mib, mib) for i, mib in enumerate(cards)]
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
@@ -119,7 +120,14 @@ def _plan(
         "supports_kv_unified": True,
         "supports_fit_ctx": True,
     }
-    launched = _launch(backend, gguf, speculative_type = spec, n_ctx = n_ctx, n_parallel = n_parallel)
+    launched = _launch(
+        backend,
+        gguf,
+        speculative_type = spec,
+        n_ctx = n_ctx,
+        n_parallel = n_parallel,
+        n_parallel_from_default = from_default,
+    )
     cmd = launched["cmd"]
 
     def flag(name, default = None):

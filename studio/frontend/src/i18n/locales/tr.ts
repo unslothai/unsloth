@@ -9122,6 +9122,7 @@ export const tr = {
       mlxHint: "Bu modelin aynı anda çözdüğü sohbet yanıtları (--parallel). Varsayılan için boş bırakın. Bir kod çözmeyi paylaşan yanıtlar birlikte daha erken biter, ancak her biri çalıştığı sürece kendi bağlamını bellekte tutar ve hiçbir şey sayıyı sığacak şekilde azaltmaz; yalnızca bellek yeterliyse artırın.",
       label: "Paralel Yuvalar",
       aria: "Paralel kod çözme yuvaları",
+      inUse: "{value} kullanımda",
     },
     speculative: {
       label: "Spekülatif Kod Çözme",
