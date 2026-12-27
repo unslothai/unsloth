@@ -17,6 +17,7 @@ export type AgentCommand =
   | { op: "press"; key: string; ref?: string }
   | { op: "evaluate"; id: string; doc: string; script: string }
   | { op: "evaluated"; id: string }
+  | { op: "captureView"; top?: number; doc?: string }
   | { op: "status" };
 
 export type ElementInfo = {
@@ -53,6 +54,7 @@ export type AgentAnswer = {
   height?: number;
   scrollX?: number;
   scrollY?: number;
+  documentHeight?: number;
   scrolls?: number;
   pending?: boolean;
   hit?: string;
@@ -1962,7 +1964,19 @@ export function installPageAgent(): PageAgent {
           return scrollPage(String(command.direction ?? "down"), ref || undefined, command.within === true);
         case "press":
           return answering(command, () => inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined)));
+        case "captureView": {
+          const page = scroller();
+          if (command.top !== undefined) {
+            if (!owns(command.doc) || typeof command.top !== "number" || !Number.isSafeInteger(command.top) || command.top < 0) {
+              return { ok: false };
+            }
+            window.scrollTo({ top: command.top, behavior: "instant" });
+          }
+          if (page.scrollWidth > page.clientWidth || scrolled() !== page) return { ok: false };
+          return { ok: true, ...view(), documentHeight: Math.max(window.innerHeight, page.scrollHeight) };
+        }
         case "mask":
+          if (command.doc !== undefined && !owns(command.doc)) return { ok: false };
           return mask(command.on === true);
         default:
           return { ok: false, error: "unknown command" };

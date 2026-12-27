@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { captureFullPage } from "../src/features/browser/agent/full-page.ts";
+
+const TOO_LONG = /7 tiles/;
+const RETAKE = /take a new one/;
+const RESTORE_FAILED = /could not restore/;
+
+function page(height = 180, start = 24) {
+  let top = start;
+  const captured: number[] = [];
+  const view = (y?: number, doc?: string) => {
+    if (y !== undefined) {
+      if (doc !== "r1") {
+        throw new Error("Missing document guard");
+      }
+      top = y;
+    }
+    return Promise.resolve({
+      ok: true,
+      width: 96,
+      height: 80,
+      scrollX: 0,
+      scrollY: top,
+      doc: "r1",
+      documentHeight: height,
+    });
+  };
+  const capture = () => {
+    captured.push(top);
+    return Promise.resolve(`data:image/png;base64,${top}`);
+  };
+  return { view, capture, captured, top: () => top };
+}
+
+test("overlapping CSS ranges reach the bottom in order and restore the original position", async () => {
+  for (const [height, expected] of [
+    [80, [0]],
+    [81, [0, 1]],
+    [150, [0, 70]],
+    [180, [0, 70, 100]],
+    [290, [0, 70, 140, 210]],
+  ] as const) {
+    const start = Math.min(height - 80, 24);
+    const p = page(height, start);
+    const result = await captureFullPage(p.view, p.capture);
+    assert.deepEqual(
+      result.tiles.map((t) => t.y),
+      expected,
+    );
+    assert.deepEqual(p.captured, expected);
+    assert.equal(p.top(), start);
+  }
+});
+
+test("an oversized page can be read one tile at a time", async () => {
+  const p = page(480);
+  await assert.rejects(captureFullPage(p.view, p.capture), TOO_LONG);
+  await assert.rejects(captureFullPage(p.view, p.capture, 8), TOO_LONG);
+  assert.deepEqual(p.captured, []);
+  const result = await captureFullPage(p.view, p.capture, 6);
+  assert.deepEqual(
+    result.tiles.map((t) => t.y),
+    [350],
+  );
+  assert.deepEqual(p.captured, [350]);
+  assert.equal(p.top(), 24);
+});
+
+test("failed, cancelled or incomplete captures never return a prefix of the page", async () => {
+  for (const fault of [
+    "snap",
+    "resize",
+    "height",
+    "capture",
+    "cancel",
+    "bytes",
+  ]) {
+    const p = page();
+    const stop = new AbortController();
+    const view = async (y?: number, doc?: string) => {
+      const at = await p.view(y, doc);
+      if (at.scrollY === 70) {
+        if (fault === "snap") {
+          at.scrollY = 72;
+        }
+        if (fault === "resize") {
+          at.width = 90;
+        }
+        if (fault === "height") {
+          at.documentHeight = 200;
+        }
+      }
+      return at;
+    };
+    const capture = () => {
+      if (p.top() === 70) {
+        if (fault === "capture") {
+          throw new Error("failed");
+        }
+        if (fault === "cancel") {
+          stop.abort();
+        }
+        if (fault === "bytes") {
+          return Promise.resolve("x".repeat(12_000_000));
+        }
+      }
+      return p.capture();
+    };
+    await assert.rejects(
+      captureFullPage(view, capture, undefined, stop.signal),
+      Error,
+      fault,
+    );
+    assert.equal(p.top(), 24, fault);
+    assert.ok(p.captured.length < 3, fault);
+  }
+});
+
+test("an aborted request never scrolls and late cancellation restores the view", async () => {
+  const p = page();
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(
+    captureFullPage(p.view, p.capture, undefined, stop.signal),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(p.captured, []);
+  assert.equal(p.top(), 24);
+  const late = new AbortController();
+  const capture = async () => {
+    const image = await p.capture();
+    if (p.top() === 100) {
+      late.abort();
+    }
+    return image;
+  };
+  await assert.rejects(
+    captureFullPage(p.view, capture, undefined, late.signal),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(p.captured, [0, 70, 100]);
+  assert.equal(p.top(), 24);
+});
+
+test("withhold even complete captures when restoring the original view fails", async () => {
+  const p = page();
+  const view = (y?: number, doc?: string) =>
+    y === 24 ? Promise.reject(new Error("tab closed")) : p.view(y, doc);
+  await assert.rejects(captureFullPage(view, p.capture), RESTORE_FAILED);
+  assert.deepEqual(p.captured, [0, 70, 100]);
+});
+
+test("the executor masks each tile, restores the view and invalidates screenshot coordinates", async () => {
+  const { register } = await import("node:module");
+  register("./helpers/browser-executor-resolver.mjs", import.meta.url);
+  const globals = globalThis as Record<string, unknown>;
+  globals.window = { __TAURI__: true };
+  await import("../src/lib/api-base.ts");
+  Reflect.deleteProperty(globals, "window");
+  const { parseBrowserAction, runBrowserAction } = await import(
+    "../src/features/browser/agent/executor.ts"
+  );
+  const { useBrowserAgentStore } = await import(
+    "../src/features/browser/agent/agent-store.ts"
+  );
+  const { useBrowserStore } = await import("../src/features/browser/store.ts");
+  useBrowserAgentStore.setState({ showCursor: false });
+  const url = "https://example.com/long";
+  const ctx = { runKey: "r", userText: `open ${url}` };
+  const posted: {
+    ok: boolean;
+    error?: string;
+    tiles?: { y: number }[];
+    image?: string;
+  }[] = [];
+  globals.__authFetch = (_url: string, init: { body: string }) => {
+    posted.push(JSON.parse(init.body).result);
+    return Promise.resolve(new Response(null, { status: 200 }));
+  };
+  const p = page();
+  const events: string[] = [];
+  globals.__frameAgent = async (_id: string, op: Record<string, unknown>) => {
+    if (op.op === "mask") {
+      events.push(op.on ? "mask" : "unmask");
+    }
+    const view = await p.view(
+      op.top as number | undefined,
+      op.doc as string | undefined,
+    );
+    return {
+      installed: true,
+      result: {
+        ...view,
+        text: "article",
+        links: [],
+        requests: 0,
+        quietMs: 500,
+      },
+    };
+  };
+  globals.__capture = () => {
+    events.push(`capture ${p.top()}`);
+    return new Blob(["test"], { type: "image/png" });
+  };
+  const act = async (op: string, args = {}) => {
+    const action = parseBrowserAction({
+      id: String(posted.length),
+      session_id: "s",
+      op,
+      ...args,
+    });
+    assert.ok(action);
+    await runBrowserAction(action, ctx);
+    const reply = posted.at(-1);
+    assert.ok(reply);
+    return reply;
+  };
+  const stop = useBrowserStore.subscribe((state) => {
+    for (const tab of state.tabs) {
+      if (tab.loading) {
+        useBrowserStore.getState().updateTab(tab.id, { loading: false });
+      }
+    }
+  });
+  try {
+    assert.equal((await act("navigate", { url })).ok, true);
+    globals.document = { querySelectorAll: () => [{ isConnected: true }] };
+    globals.FileReader = class {
+      result = "data:image/png;base64,dGVzdA==";
+      onload?: () => void;
+      readAsDataURL() {
+        this.onload?.();
+      }
+    };
+    const full = await act("screenshot", { full_page: true });
+    assert.ok(full.ok, full.error);
+    assert.deepEqual(
+      full.tiles?.map((item) => item.y),
+      [0, 70, 100],
+    );
+    assert.deepEqual(events, [
+      "mask",
+      "capture 0",
+      "unmask",
+      "mask",
+      "capture 70",
+      "unmask",
+      "mask",
+      "capture 100",
+      "unmask",
+    ]);
+    assert.equal(p.top(), 24);
+    const move = await act("move", { x: 4, y: 5 });
+    assert.match(move.error ?? "", RETAKE);
+    const tile = await act("screenshot", { full_page: true, tile: 2 });
+    assert.deepEqual(
+      tile.tiles?.map((item) => item.y),
+      [70],
+    );
+    const viewport = await act("screenshot");
+    assert.ok(viewport.image && !viewport.tiles);
+  } finally {
+    stop();
+    for (const key of [
+      "__authFetch",
+      "__capture",
+      "__frameAgent",
+      "document",
+      "FileReader",
+    ]) {
+      Reflect.deleteProperty(globals, key);
+    }
+  }
+});
