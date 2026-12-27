@@ -945,8 +945,7 @@ def test_install_gates_skip_kinds_the_dense_quant_path_cannot_reach():
 
     img = inspect.getsource(diffusion.DiffusionBackend)
     gate = img[: img.index("ensure_flashinfer_for_nvfp4(")].rsplit("if ", 1)[-1]
-    # One exception, by kind: a ComfyUI nvfp4 single file (it never reaches the dense quant path, but its own codes
-    # run on the FlashInfer Linear). Every other kind still has to pass the dense-quant clause.
+    # Only a ComfyUI nvfp4 single file bypasses the dense-quant clause.
     comfy, dense = gate.split(") or (", 1)
     assert comfy.lstrip("( \n").startswith('kind == "single_file"')
     assert "_comfy_single_file_holds_nvfp4(" in comfy
@@ -1544,8 +1543,7 @@ def test_an_unreported_failure_does_not_revert_a_concurrent_upgrade(env):
 
 
 def test_cutlass_dsl_is_held_to_the_flash4_range_when_absent_on_the_fallback(env):
-    # An unconstrained resolve lands cutlass-dsl 4.8.0, which the hub FA4 build cannot load. Only the fallback
-    # release accepts the FA4 range; a cu128 torch has no newer prebuilt jit-cache, so it takes the fallback.
+    # The hub FA4 build cannot load cutlass-dsl 4.8.0.
     env.cuda = "12.8"
     ok, reason = _ensure(env)
     assert ok, reason

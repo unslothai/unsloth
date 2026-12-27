@@ -43,7 +43,6 @@ export interface PromptQueueUIState {
   total: number;
   items: PromptQueueUIItem[];
   isRunning: boolean;
-  /** saved by a reload, not opened since. */
   savedThreadIds: string[];
 }
 

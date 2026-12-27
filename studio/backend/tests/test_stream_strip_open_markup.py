@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streaming display strips stay output-identical to the full strip on every prefix, without re-stripping
-the whole turn per token once an open call or a markup mention is in it.
-
-Three per-token strips are covered: the generator's ``StreamingMarkupStripper`` (its open-call gate now also
-takes ``<function=NAME>`` bodies and non-JSON ``<tool_call>`` bodies), the route's ``_StreamingDisplayStrip``
-(holds ``P + <tool_call>|<function=NAME> + B`` at P), and ``_ReasoningSpanGuard`` (the Messages API strip, which
-used to run the full strip on every content event)."""
-
 import random
 import sys
 from pathlib import Path
@@ -33,7 +25,7 @@ NAME_GATES = (ENABLED, None, set())
 
 
 class _FullStripEveryToken(StreamingMarkupStripper):
-    """The generator stripper with its open-call gate off: every token strips the open tail."""
+    """Open-call gate off: every token strips the open tail."""
 
     __slots__ = ()
 
@@ -350,7 +342,7 @@ def test_route_hold_releases_on_the_close_split_at_every_offset():
     ],
 )
 def test_route_hold_does_not_arm_on_a_backticked_tag(text):
-    # A tag closed by backticks is a mention a mention-aware strip keeps, so the hold must not pin the display.
+    # A backticked tag is a mention the strip keeps, so the hold must not pin the display.
     for names in NAME_GATES:
         strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
         for cut in range(1, len(text) + 1):
@@ -379,8 +371,6 @@ def test_a_seed_envelope_streams_as_it_strips():
 
 
 def test_gemma_scan_finds_what_finditer_finds():
-    """Literal-anchored scan used by ``_needs_whole_buffer``; same first promotable match as the regex sweep."""
-
     def _reference(text, start, names):
         start = text.find(parser._GEMMA_BARE_SENTINEL, start)
         if start < 0:

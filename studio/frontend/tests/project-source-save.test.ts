@@ -12,7 +12,6 @@ import { setAuthFetchHandler } from "./helpers/store-stubs/auth.ts";
 import { recordedToasts } from "./helpers/store-stubs/toast.ts";
 
 const { storage } = installLocalStorageFake();
-// The sources panel only learns about a save through a window event.
 const events = new EventTarget();
 Object.assign(globalThis, {
   window: Object.assign(events, {
@@ -28,7 +27,7 @@ const {
   invalidateProjectSources,
   subscribeProjectSourcesUpdated,
 } = await import("../src/features/rag/api/rag-api.ts");
-const { saveMarkdownAsProjectSource } = await import(
+const { failedIngestions, saveMarkdownAsProjectSource } = await import(
   "../src/features/rag/api/save-markdown-source.ts"
 );
 
@@ -49,7 +48,7 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** Ingest watchers poll up to 300s across tests, so only answer this test's job. */
+/** Ingest watchers poll across tests, so only answer this test's job. */
 function jobFor(jobId: string, input: string, body: unknown): Response {
   return input.includes(`/jobs/${jobId}`)
     ? json(body)
@@ -134,7 +133,6 @@ test("a quiet save still reports its own failure", async () => {
 
 test("an ingest that fails after the upload is not left silent", async () => {
   const seen = collectUpdates();
-  // A unique filename so toasts are attributable to this save.
   setAuthFetchHandler((input) => {
     if (input.includes("/jobs/")) {
       return jobFor("j4", input, {
@@ -147,7 +145,7 @@ test("an ingest that fails after the upload is not left silent", async () => {
     return json({ documentId: "d4", jobId: "j4", filename: "Unparsable.md" });
   });
   await saveMarkdownAsProjectSource("p4", "# Chat\n", "Unparsable");
-  // Wait on the announce, not the toast: the watcher toasts then announces with no await between.
+  // The watcher toasts then announces with no await between, so wait on the announce.
   const announcedTwice = await waitFor(() =>
     seen.filter((id) => id === "p4").length >= 2 || undefined,
   );
@@ -155,13 +153,31 @@ test("an ingest that fails after the upload is not left silent", async () => {
     announcedTwice,
     `the failed ingest never re-announced p4, so a chip left "pending" never resolves; saw ${JSON.stringify(seen)}`,
   );
-  // The panel hides failed documents, so the toast is the only failure signal.
   const failure = recordedToasts.find(
     (t) => t.message === "Couldn't index Unparsable.md",
   );
   assert.equal(failure?.kind, "error");
   assert.equal(failure?.description, "Could not parse the document");
   assert.equal(seen.filter((id) => id === "p4").length, 2);
+});
+
+test("imported documents that cannot be indexed are named, through a restart", async () => {
+  const answers: Record<string, Response[]> = {
+    i1: [json({ status: "completed" })],
+    i2: [
+      json({ status: "running" }),
+      json({ detail: "Restarting" }, 503),
+      json({ status: "failed", error: "Not a PDF" }),
+    ],
+  };
+  setAuthFetchHandler((input) => {
+    const next = answers[input.split("/jobs/")[1] ?? ""]?.shift();
+    return next ?? json({ detail: "Job not found" }, 404);
+  });
+  assert.deepEqual(
+    await failedIngestions({ i1: "a.pdf", i2: "b.pdf", gone: "c.pdf" }),
+    ["b.pdf: Not a PDF"],
+  );
 });
 
 /** Only assert things the code does before what is polled, or the wait races it. */
@@ -174,10 +190,7 @@ async function waitFor<T>(read: () => T | undefined): Promise<T | undefined> {
   return undefined;
 }
 
-// The panel is .tsx, so its rag-api subscription is exercised directly.
-
 test("a mounted sources list refetches when a chat is saved into its project", async () => {
-  // The list only polls while a known row indexes, so an empty panel needs the event.
   const listed: string[][] = [];
   let rows: string[] = [];
   const unsubscribe = subscribeProjectSourcesUpdated("p5", () => {
@@ -228,7 +241,6 @@ test("unsubscribing stops the refetch, so an unmounted panel cannot set state", 
 test("the panel's list refetches once per change, and does not resurrect a row it just deleted", async () => {
   const src = await readSrcAsync("features/rag/components/project-sources-panel.tsx");
   const hook = await readSrcAsync("features/rag/components/use-rag-documents.ts");
-  // Only the hook listens: a panel subscription on top doubled every refetch.
   assert.match(
     hook,
     /window\.addEventListener\(PROJECT_SOURCES_CHANGED_EVENT, onChanged\)/,
@@ -239,7 +251,7 @@ test("the panel's list refetches once per change, and does not resurrect a row i
       !/void refresh\(/.test(src),
     "the panel refetches on top of the hook's own listener again",
   );
-  // The row is dropped optimistically before DELETE, and there is no request sequencing.
+  // The row is dropped before DELETE and requests are not sequenced.
   assert.match(
     src,
     /invalidateProjectSources\(projectId\);\n\s*await remove\(documentId\);/,

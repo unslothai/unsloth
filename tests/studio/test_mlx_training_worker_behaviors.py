@@ -39,7 +39,7 @@ def test_run_mlx_training_passes_token_to_from_pretrained():
 
 
 def test_mlx_dora_decided_before_load_and_merged_into_peft_kwargs():
-    """Wiring only: dropping the merge would silently train plain LoRA, and deciding after the load would make an unsupported unsloth-zoo cost a multi-gigabyte download first. One shape is asserted, so an equivalent rewrite is meant to fail here and be re-expressed."""
+    """One AST shape is asserted, so an equivalent rewrite should fail here and be re-expressed."""
     tree = ast.parse(WORKER.read_text(encoding = "utf-8"))
     fn = _find_func(tree, "_run_mlx_training")
     assert fn is not None
@@ -132,8 +132,6 @@ def test_send_aliases_status_message_to_message():
 
 
 class _Rows:
-    """The slice of `datasets.Dataset` the helper uses: len() and select()."""
-
     def __init__(self, n):
         self.rows = list(range(n))
 
@@ -156,7 +154,6 @@ def _slice_dataset_rows(monkeypatch):
 
 
 def test_mlx_slice_goes_through_the_shared_helper():
-    """Since #17303 the MLX path slices through dataset_bounds.slice_dataset_rows."""
     tree = ast.parse(WORKER.read_text(encoding = "utf-8"))
     fn = _find_func(tree, "_run_mlx_training")
     assert fn is not None
@@ -179,11 +176,9 @@ def test_slice_uses_inclusive_end_and_handles_zero(monkeypatch):
     assert slice_rows(ds, 1, 3)[0].rows == [1, 2, 3]
     assert slice_rows(ds, 0, 0)[0].rows == [0]
     assert slice_rows(ds, None, 0)[0].rows == [0]
-    # Unset bounds cover the dataset; an end past the last row clamps to it.
     assert slice_rows(ds, None, None)[0].rows == [0, 1, 2, 3, 4]
     assert slice_rows(ds, 2, None)[0].rows == [2, 3, 4]
     assert slice_rows(ds, 3, 99)[0].rows == [3, 4]
-    # A start past the last row is refused instead of training on nothing.
     with pytest.raises(ValueError, match = "past the last row"):
         slice_rows(ds, 5, None)
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto downloads the DFlash sidecar (1.9 GB) only where the plan of that launch keeps it, and never misses one it keeps."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +24,6 @@ pytestmark = [
 Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
 # name: (group, VRAM GB, base profile, free MiB, launch settings, fetched)
 CASES = {
-    # A shared NVIDIA pool: the context grows into what the drafter would need.
     "spark_win_34": ("cuda-win", 48, "spark_win_48g", 34000, {}, False),
     "spark_win_35": ("cuda-win", 48, "spark_win_48g", 35500, {}, False),
     "spark_win_37": ("cuda-win", 48, "spark_win_48g", 36800, {}, True),
@@ -34,10 +31,8 @@ CASES = {
     "spark_linux_33": ("cuda-linux", 48, "spark_linux_48g", 33000, {}, False),
     "spark_linux_39": ("cuda-linux", 48, "spark_linux_48g", 39000, {}, False),
     "spark_linux_42": ("cuda-linux", 48, "spark_linux_48g", 42000, {}, True),
-    # A context the user set leaves room, or does not.
     "spark_linux_ctx128k": ("cuda-linux", 48, "spark_linux_48g", 34000, {"ctx": 131072}, True),
     "spark_linux_ctx1m": ("cuda-linux", 48, "spark_linux_48g", 40000, {"ctx": 1048576}, False),
-    # On this pool the plan keeps the drafter by moving to a smaller projector.
     "spark_linux_ctx1m_small_mmproj": (
         "cuda-linux",
         48,
@@ -56,7 +51,6 @@ CASES = {
     ),
     "spark_linux_ctk_q8": ("cuda-linux", 48, "spark_linux_48g", 39000, {"extra_args": Q8}, True),
     "card_32_1m_ctk_q8": ("cuda-linux", 32, None, 30600, {"ctx": 1048576, "extra_args": Q8}, True),
-    # Layers the user placed: the plan does not drop the drafter for context.
     "card_32_1m_ngl": (
         "cuda-linux",
         32,
@@ -76,7 +70,7 @@ CASES = {
     "strix_vulkan_26": ("vulkan-linux", 100, "gfx1151_vk", 25000, {}, False),
     "strix_vulkan_30": ("vulkan-linux", 100, "gfx1151_vk", 30000, {}, True),
 }
-# On a card of its own the plan first tries the target with every slot: where that overflows, --fit keeps the drafter.
+# Alone on a card, the plan first tries every slot; where that overflows, --fit keeps the drafter.
 _LONG = {"ctx": 458752, "disable_vision": True}
 for _group in ("cuda-linux", "rocm-linux", "vulkan-linux"):
     CASES[f"{_group}_24_448k"] = (_group, 24, None, 22000, _LONG, True)
@@ -90,7 +84,7 @@ CASES |= {
         True,
     ),
     "card_24_512k": ("cuda-linux", 24, None, 22900, {**_LONG, "ctx": 524288}, True),
-    # Eight slots the user set are never given up for the drafter, four nobody set are.
+    # User-set slot counts are never given up for the drafter; default slots may be.
     "card_24_384k_8_slots": (
         "cuda-linux",
         24,
@@ -155,7 +149,6 @@ def test_the_sidecar_is_fetched_only_where_the_plan_keeps_it(plans, name):
     (row, summary, argv), (_row, without, _argv), (_r, kept, kept_argv) = plans[name]
     assert row["dflash_fetched"] is CASES[name][-1], summary
     assert ("--model-draft" in argv) is row["dflash_fetched"], summary
-    # The plan that was handed the drafter agrees.
     assert ("--model-draft" in kept_argv) is row["dflash_fetched"], kept
     if not row["dflash_fetched"]:
         assert summary == without

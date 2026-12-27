@@ -96,7 +96,8 @@ FIXTURE = """(() => {
         } else if (url.pathname === '/api/chat/threads') {
             if (fixture.listFail) { status = 503; body = { detail: 'Chat list unavailable' }; }
             else body = { threads: fixture.rows };
-        } else if (url.pathname === '/api/library') body = { items: [], disk: null };
+        } else if (url.pathname.startsWith('/api/backup')) { status = 404; body = { detail: 'Not found' }; }
+        else if (url.pathname === '/api/library') body = { items: [], disk: null };
         else if (url.pathname === '/api/chat/projects') body = { projects: fixture.projects.filter(project => url.searchParams.get('include_archived') !== 'false' || !project.archived) };
         else if (url.pathname === '/api/chat/export') {
             if (fixture.holdExport) await new Promise(resolve => { fixture.releaseExport = resolve; });
@@ -312,8 +313,6 @@ def run(page):
         checks.append(f"archive-request-after-search-{shelf}")
 
     reset(holdExport = True)
-    # Export chat history lives on the Import & export page since #21956: a search to another row of that
-    # page keeps the export in flight and the row saying so.
     search_to(page, "Export chat history")
     expect_search_hit(page, "Export chat history")
     export_row = page.locator('[data-settings-label="Export chat history"]')
@@ -942,8 +941,7 @@ def main():
             browser = getattr(p, engine).launch(**options)
             page = browser.new_page(viewport = {"width": 1280, "height": 1000})
             page.add_init_script(FIXTURE)
-            # The first load runs Vite's optimizer on a cold cache, two drivers at once on Windows
-            # CI, so allow 120s; the default 30s timed out there.
+            # A cold Vite optimizer run on Windows CI can exceed 30s.
             page.goto(url, wait_until = "domcontentloaded", timeout = 120_000)
             page.wait_for_function("!!window.__settingsSmoke", timeout = 120000)
             output.parent.mkdir(parents = True, exist_ok = True)

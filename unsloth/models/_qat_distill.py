@@ -1,26 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Quantization-aware distillation (QAD) for QAT + LoRA, with the student's own weights as the teacher.
-
-`get_peft_model(..., qat_scheme = ..., qat_distill = coef)` (or `UNSLOTH_QAT_DISTILL=coef`) trains on
-
-    loss = (1 - coef) * CE(student) + coef * KD(teacher || student)
-
-where the student is the fake-quantized LoRA model and the teacher is the same model with its adapters off and every
-fake quantizer off: the unquantized 16-bit base, scored under `torch.no_grad()`, with no second copy of any weight.
-KD is TRL GKD's generalized JSD over `logits / temperature`: beta 0 is forward KL(teacher || student) (the default),
-1 reverse KL, in between the JSD with mixture `(1 - beta) p_student + beta p_teacher`. Both terms are summed over the
-tokens whose shifted label is not -100 and divided by `num_items_in_batch` when the Trainer passes it (gradient
-accumulation exact), else by the local token count. Student and teacher run their decoders once each and return the
-head input (UNSLOTH_RETURN_HIDDEN_STATES=1); the head projection, CE and KD then go through the zoo's chunked fused
-linear losses, so no full logits tensor is built.
-
-`qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`
-and the opt-in `candidate_k` (KD over the teacher's top-k ids, renormalized over them; a different objective, CE
-stays full).
-Rounding frozen base weights onto the QAT grid in place (`_qat_round`) would turn the teacher into the quantized
-base, so a model that distills keeps its 16-bit base weights and is never rounded."""
+"""Quantization-aware distillation (QAD): the teacher is the student's own 16-bit base, adapters and QAT off."""
 
 import contextlib
 import math
@@ -121,7 +102,6 @@ def _unwrap(model):
 
 
 def qat_distill_config(model):
-    """The QAD config stored on `model` (or a wrapper of it), else None."""
     return getattr(_unwrap(model), _ATTR, None)
 
 
@@ -212,8 +192,7 @@ def _pass_through(x):
 
 @contextlib.contextmanager
 def qat_teacher(model):
-    """Run `model` as its own QAD teacher: adapters off, every torchao fake quantizer off (weight, activation,
-    embedding, NVFP4 / MX linears), restored on exit. No weight is copied or written."""
+    """Run `model` as its own QAD teacher: adapters and fake quantizers off, restored on exit, no weight written."""
     from ._on_policy_distillation import _adapter_off, _peft_student
 
     student = _peft_student(model, "qat_distill")
@@ -353,9 +332,7 @@ def _dense_chunks(rows, vocab):
 
 
 class _ChunkedDenseQAD(torch.autograd.Function):
-    """Dense CE / KD sums over row chunks. The forward stores each chunk's CE and KD gradients (the unchunked graph
-    kept several float32 [tokens, V] copies); the backward only scales and adds them. ce_grad=False (pure KD) skips
-    the CE gradient and returns a non-differentiable CE."""
+    """Forward stores each chunk's CE / KD gradients, so no float32 [tokens, V] graph is kept; backward scales them."""
 
     @staticmethod
     def forward(
@@ -369,9 +346,7 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         g_dtype = torch.bfloat16 if student.dtype == torch.bfloat16 else torch.float32
         g_ce = g_kd = kd_ids = None
         if need_grad:
-            # In the Trainer fallback the logits are already transformed. Off the
-            # selected support dKD/dlogit is zero. Keep full storage for other
-            # transforms, extreme divisors and wide candidate sets.
+            # Off the top-k dKD/dlogit is 0: store k columns unless k is wide, logits transformed or divisor extreme.
             width = vocab
             if (
                 candidate_k is not None
@@ -484,7 +459,7 @@ def qat_distill_compute_loss(
     return_outputs = False,
     config = None,
 ):
-    """The QAD training loss for one micro batch (see the module docstring), as Trainer.compute_loss returns it."""
+    """The loss (1 - coef) * CE + coef * KD for one micro batch, as Trainer.compute_loss returns it."""
     config = config or qat_distill_config(model)
     coef, beta, temperature = config["coef"], config["beta"], config["temperature"]
     candidate_k = config.get("candidate_k")
@@ -494,8 +469,7 @@ def qat_distill_compute_loss(
     except Exception:
         pass
     shift_labels = _shifted_labels(inputs)
-    # Without labels the forward may slice to the last logits_to_keep positions; the losses score every shifted
-    # label, so drop the slicing arguments too (a labelled training forward ignores them anyway).
+    # Without labels the forward may slice to logits_to_keep, but the losses score every shifted label.
     forward_inputs = {
         k: v
         for k, v in inputs.items()
@@ -509,7 +483,7 @@ def qat_distill_compute_loss(
         )
     }
     forward_inputs.setdefault("use_cache", False)
-    # Structured outputs for both forwards: a config with return_dict = False would hand back tuples.
+    # A config with return_dict = False would hand back tuples.
     forward_inputs["return_dict"] = True
 
     from .rl_replacements import (
@@ -539,7 +513,7 @@ def qat_distill_compute_loss(
         reason = "UNSLOTH_FUSED_LINEAR=0"
 
     prior = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
-    # Set either way: a caller's UNSLOTH_RETURN_HIDDEN_STATES=1 would hand the dense path hidden states as logits.
+    # Set either way: a caller's value of 1 would hand the dense path hidden states as logits.
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if reason is None else "0"
     try:
         outputs = model(**forward_inputs)

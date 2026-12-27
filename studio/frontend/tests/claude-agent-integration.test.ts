@@ -19,7 +19,7 @@ Object.assign((globalThis.window as { location: object }).location, {
 });
 
 const providers = await import("../src/features/chat/external-providers.ts");
-const { buildShortRequest, buildTitleRefreshRequest, buildTitleRequest } = await import(
+const { buildShortRequest, buildTitleRefreshRequest, buildTitleRequest, isClaudeAgentCheckpoint } = await import(
   "../src/features/chat/utils/chat-title.ts"
 );
 const claudeAgent = await import("../src/features/chat/claude-agent.ts");
@@ -100,6 +100,8 @@ test("a Claude Agent chat is titled locally, never by another Claude Code run", 
   assert.equal(await buildTitleRequest(claude, "User: hi"), null);
   assert.equal(await buildTitleRefreshRequest(claude, "User: hi"), null);
   assert.notEqual(await buildTitleRequest(anthropic, "User: hi"), null);
+  // The refresh skips the request on this, and names the chat locally instead of failing.
+  assert.deepEqual([claude, anthropic, "local/model"].map(isClaudeAgentCheckpoint), [true, false, false]);
   assert.equal((await buildShortRequest(claude, "hola", ""))?.model, claude);
 });
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 keeps its fp32 layers (patch projections, timestep MLP, output heads) in strict fp32: the default
-speed tier does not turn TF32 on for it, while the compile stays."""
-
 import inspect
 
 import pytest

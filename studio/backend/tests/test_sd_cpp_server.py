@@ -492,9 +492,7 @@ def test_start_aborted_by_concurrent_stop(patched):
 
 
 def test_diagnostic_tail_keeps_the_reason_not_just_the_backtrace():
-    """What a Metal host produces: the abort prints its cause, then ggml_print_backtrace fills the
-    buffer with stack frames. Taking the last N lines reported addresses and no cause, so the
-    failure was undiagnosable from the message alone."""
+    """ggml prints the cause before a backtrace long enough to fill the tail."""
     lines = [
         "loading model from flux-2-klein-4b-Q2_K.gguf",
         "ggml_metal_op_encode: error: unsupported op 'SOME_OP'",

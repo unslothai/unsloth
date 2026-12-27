@@ -631,9 +631,7 @@ def test_prefetch_caches_every_arch_a_rank_can_build(monkeypatch):
 
 
 def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():
-    """A carried MoE family (Qwen3-MoE) with its router aux loss off used to be refused under pp x dp (the stage kept
-    its aux carry context). Split for pp x dp it now carries nothing, trains like one process, and refuses once the
-    aux loss is turned on after the split."""
+    """Split for pp x dp, an aux-off MoE carries nothing and refuses aux being turned on later."""
     dims = {"pp": 2, "dp": 2}
     results = _spawn("compose", arch = "qwen3_moe_aux_off", dims = dims)
     _check(results, dims)

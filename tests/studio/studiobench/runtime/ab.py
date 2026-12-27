@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Builds share one session: cross-session drift can exceed the wins measured, and order alternates."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,23 +13,20 @@ from .types import Cell
 
 @dataclass
 class Target:
-    """One side of the comparison: an Unsloth to drive and everything needed to drive it."""
-
-    label: str  # "base" or "treatment"
+    label: str
     ref: str
     base_url: str
     seeder: Any
-    runner: Any  # a CellRunner bound to this target's base_url and seeder
+    runner: Any
     install: Any = None
     owns_studio: bool = False
 
 
-# Default ports are omitted by window.location.origin, so an explicit one is the same origin.
+# window.location.origin omits default ports.
 DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 
 
 def browser_origin(url: str) -> str:
-    """Canonical origin as window.location.origin spells it; localhost and 127.0.0.1 stay distinct."""
     from urllib.parse import urlsplit
 
     try:
@@ -43,7 +38,7 @@ def browser_origin(url: str) -> str:
     if not scheme or not host:
         return url.rstrip("/")
     host = host.lower()
-    if ":" in host:  # IPv6, which serialises with its brackets
+    if ":" in host:
         host = f"[{host}]"
     if port is None or port == DEFAULT_PORTS.get(scheme):
         return f"{scheme}://{host}"
@@ -51,7 +46,7 @@ def browser_origin(url: str) -> str:
 
 
 def origin_scoped(base_url: str, script: str) -> str:
-    """Seeds the page only on its own build's origin, since both builds share localStorage key names."""
+    """Builds share localStorage key names, so seed only on the build's own origin."""
     import json as _json
     return (
         "(() => { if (window.location.origin !== "
@@ -65,7 +60,6 @@ def origin_scoped(base_url: str, script: str) -> str:
 def interleave(
     cells: list[tuple[Cell, RungPlan]], targets: list[Target]
 ) -> list[tuple[Target, Cell, RungPlan]]:
-    """Sides of a pair run adjacent in time, not in halves, so machine drift between them is minimized."""
     out: list[tuple[Target, Cell, RungPlan]] = []
     for cell, plan in cells:
         order = list(targets) if cell.rep % 2 == 0 else list(reversed(targets))
@@ -75,7 +69,6 @@ def interleave(
 
 
 def skippable_cells(work: list[tuple[Any, Cell, RungPlan]], done: set) -> set:
-    """Skips a (rung, rep) pair only if all its arms are complete; a lone completed arm has no partner."""
     by_pair: dict[tuple[str, int], list[str]] = {}
     for _target, cell, _plan in work:
         by_pair.setdefault((str(cell.rung), int(cell.rep)), []).append(str(cell.cell_id))
@@ -91,7 +84,6 @@ def skippable_cells(work: list[tuple[Any, Cell, RungPlan]], done: set) -> set:
 
 
 def order_is_balanced(plan: list[tuple[Target, Cell, RungPlan]]) -> bool:
-    """Reported, not enforced: an unbalanced order still runs, but its drift term must be disclosed."""
     labels = {target.label for target, _cell, _plan in plan}
     first_counts: dict[str, int] = {label: 0 for label in labels}
     seen: set[str] = set()
@@ -101,18 +93,15 @@ def order_is_balanced(plan: list[tuple[Target, Cell, RungPlan]]) -> bool:
             continue
         seen.add(key)
         first_counts[target.label] += 1
-    # Labels are seeded at zero first, so a single-rep plan is not reported as balanced.
+    # Zero-seeded labels keep a single-rep plan from reading as balanced.
     return len(labels) > 1 and len(set(first_counts.values())) == 1
 
 
-# Gates whose failure invalidates the whole cell; other gates (e.g. timer_clamp) only null a column.
+# Other gates, such as timer_clamp, only null a column.
 INVALIDATING_CELL_GATES: frozenset[str] = frozenset({"thread_complete", "follows_the_stream"})
 
 
 def gate_detail_is_unmeasured(detail: Mapping[str, Any]) -> bool:
-    """Absent instruments are waived; no thread viewport is a defect in the arm, not an absent
-    instrument."""
-
     unmeasured = (
         detail.get("follow_attempted") is False
         or detail.get("probe_attempted") is False
@@ -122,7 +111,6 @@ def gate_detail_is_unmeasured(detail: Mapping[str, Any]) -> bool:
 
 
 def failed_invalidating_gates(records: Sequence[Mapping[str, Any]]) -> dict[str, str]:
-    """Only per-cell gates disqualify; a resumed retry must not inherit a dead attempt's failed gate row."""
     winning: dict[str, Any] = {}
     for row in records:
         if row.get("row_type") == "cell" and row.get("cell_id") is not None:
@@ -140,7 +128,7 @@ def failed_invalidating_gates(records: Sequence[Mapping[str, Any]]) -> dict[str,
         if keep is not None and row.get("session_id") not in (None, keep):
             continue
         detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
-        # Not measured is not failed; gate_detail_is_unmeasured is shared with sweep/ui_parity.py.
+        # gate_detail_is_unmeasured is shared with sweep/ui_parity.py.
         if gate_detail_is_unmeasured(detail):
             continue
         why = detail.get("reason") or detail.get("coverage_reason") or "the cell's own self-check"
@@ -153,10 +141,9 @@ def unmeasured_planned_cells(
     planned: Sequence[str],
     session_id: Optional[str] = None,
 ) -> list[str]:
-    """An incomplete plan voids the table; a failed cell also drops its healthy partner."""
     from ..scoring.from_payload import latest_attempt_rows
 
-    # Apply the same two filters as readings_by_arm, so gate-failed cells also void the plan.
+    # Must apply the same two filters as readings_by_arm.
     failed = failed_invalidating_gates(records)
     complete: set = set()
     for row in latest_attempt_rows(records):
@@ -173,10 +160,9 @@ def unmeasured_planned_cells(
 def readings_by_arm(
     records: list[dict], session_id: Optional[str] = None
 ) -> dict[str, dict[int, dict]]:
-    """Incomplete or gate-failed cells are excluded from ratios, or a crash reads as a win."""
     from ..scoring.from_payload import latest_attempt_rows, measures_by_cell
 
-    # Resumed retries reuse the dead attempt's cell_id, so filter to the latest attempt first.
+    # Resumed retries reuse the dead attempt's cell_id.
     records = list(latest_attempt_rows(records))
     failed_gates = failed_invalidating_gates(records)
 
@@ -218,7 +204,6 @@ def compare_arms(
     noise_floor_source: str = "declared default",
     is_null_control: bool = False,
 ) -> Any:
-    """Build the A/B result for one pair of arms out of an already-recorded payload."""
     from ..scoring.ab import DEFAULT_NOISE_FLOOR_PCT, Pair, RunIdentity, compare
     from ..scoring.anchors import METRIC_BY_KEY, weights_id
 
@@ -234,7 +219,6 @@ def compare_arms(
         weights_id = weights_id() if callable(weights_id) else str(weights_id),
         session_id = session_id,
     )
-    # Pair per (rung, rep): reps of both arms ran adjacent in time, and the bootstrap needs them all.
     pairs = []
     for key in sorted(set(base) & set(treatment)):
         rung, _rep = key
@@ -288,7 +272,6 @@ def make_target(
     username: str,
     password: str,
 ) -> Target:
-    """Both sides share one pacer, so wire bytes are identical by construction, not by matching settings."""
     from .lifecycle import authenticate, external_checkpoint_id, pacer_provider, register_provider
     from .seeder import Seeder
     from .session import CellRunner

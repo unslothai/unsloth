@@ -3,7 +3,6 @@
 
 import { ggufRepoParams } from "../../../lib/model-size.ts";
 
-/** Who uploaded a model: the unsloth org, any other organization, or a personal account. */
 export type HubUploader = "unsloth" | "organization" | "personal";
 
 export const HUB_UPLOADERS: readonly HubUploader[] = [
@@ -19,7 +18,7 @@ export interface ModelSearchFilters {
   maxContext?: number;
   /** Absent lists every uploader. */
   uploaders?: HubUploader[];
-  /** Dataset rows; the dataset list filters on these, the model search ignores them. */
+  /** Only the dataset list uses these; model search ignores them. */
   minRows?: number;
   maxRows?: number;
 }
@@ -195,7 +194,7 @@ export async function* filterModelListing(
         }
         batch.push(next.value);
       }
-      // preserve rejected rows so pagination's scan limit still bounds sparse searches.
+      // Preserve rejected rows so the pagination scan limit bounds sparse searches.
       for (const model of await Promise.all(
         batch.map((raw) =>
           pinnedName && (raw as ListingModel | null)?.name === pinnedName

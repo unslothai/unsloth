@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Update status for browser-served Studio: no network at import or from /api/health; the PyPI check
-is lazy, cached, and only for PyPI-managed installs."""
+"""No network at import or from /api/health."""
 
 from __future__ import annotations
 
@@ -15,12 +14,13 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, distribution
+from itertools import count
 from pathlib import Path
 from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
-from utils.docker_data import lost_with_container
+from utils.docker_data import lost_with_container, volume_is_mounted
 
 PACKAGE_NAME = "unsloth"
 PYPI_JSON_URL = "https://pypi.org/pypi/unsloth/json"
@@ -54,15 +54,6 @@ class _LatestVersionCacheEntry:
 _cache_condition = threading.Condition()
 _latest_version_cache: _LatestVersionCacheEntry | None = None
 _latest_version_fetching = False
-
-
-def reset_update_status_cache() -> None:
-    """Clear the in-process PyPI cache. Intended for tests."""
-    global _latest_version_cache, _latest_version_fetching
-    with _cache_condition:
-        _latest_version_cache = None
-        _latest_version_fetching = False
-        _cache_condition.notify_all()
 
 
 _INSTALL_SOURCE_METADATA_FILES = (
@@ -182,6 +173,7 @@ def _project_folders() -> list[Path]:
 
 
 def _docker_ephemeral_data() -> dict[str, Any]:
+    from hub.services.models.local_inventory import run_custom_folder_bounded_sync
     from utils.paths import studio_root
 
     home = studio_root()
@@ -197,7 +189,37 @@ def _docker_ephemeral_data() -> dict[str, Any]:
         # A container of an image from before these moved into the home still has them outside.
         "docker_ephemeral_projects": list(filter(None, map(outside, _project_folders()))),
         "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
+        "docker_model_volumes": run_custom_folder_bounded_sync(
+            "docker-model-volumes", docker_model_volumes
+        )
+        or [],
     }
+
+
+def docker_model_volumes() -> list[str]:
+    from utils.account_context import is_owner_context
+    from utils.hf_cache_settings import get_hf_cache_paths, known_hf_hub_caches
+    from utils.paths import studio_root
+
+    home = studio_root().resolve()
+    home_lost = lost_with_container(str(home))
+    active = get_hf_cache_paths().hub_cache
+    hubs = [active]
+    if is_owner_context():
+        for hub in known_hf_hub_caches():
+            try:
+                if hub != active and any(hub.glob("models--*")):
+                    hubs.append(hub)
+            except OSError:
+                continue
+    lost = [
+        hub
+        for hub in hubs
+        if lost_with_container(str(hub)) and not (home_lost and hub.resolve().is_relative_to(home))
+    ]
+    names = (f"unsloth-models-{n}" if n > 1 else "unsloth-models" for n in count(1))
+    free = (name for name in names if not volume_is_mounted(name))
+    return [f"{name}:{hub}" for hub, name in zip(lost, free)]
 
 
 def _docker_image() -> str | None:

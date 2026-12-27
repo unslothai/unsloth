@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton launches on the current device and stream, so every INT8 attention Triton launch runs under the card of
-its operands (``quantise``, ``attend``, ``int8_attention``, ``half_attention``; fused and per-quantiser grids), and a
-call on the current card does not switch at all. CPU only: fake CUDA tensors on cuda:1, a recorded current device,
-and launchers that record the device they were launched under."""
-
 from __future__ import annotations
 
 import contextlib
@@ -47,7 +42,7 @@ def card(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "current_device", lambda: state["device"])
     monkeypatch.setattr(torch.cuda, "device", device)
-    # Stub init_gpu_context: a fake tensor's first use allocates a real one (fails on cuda:1).
+    # A fake tensor's first use would init a real GPU (fails on cuda:1).
     monkeypatch.setattr(fake_tensor, "init_gpu_context", lambda device: None, raising = False)
     names = ("stats", "quant_rows", "quant_v", "transpose_v", "prep", "kv", "attn")
     kk = types.SimpleNamespace(**{n: _Launcher(log, n, state) for n in names})
@@ -67,7 +62,7 @@ def _qkv(index, D = 128):
 def test_int8_attention_launches_on_the_operands_card(card, monkeypatch, pv, fused):
     state, log = card
     if pv == "half" and (not torch.backends.cuda.is_built() or 0 < torch.cuda.device_count() < 2):
-        # Half-V fake reaches CUDA: needs a CUDA build, and cuda:1 when any GPU is present.
+        # The fake half V copy reaches CUDA: needs a CUDA build and cuda:1 if GPUs exist.
         pytest.skip("the fake half V copy needs a CUDA build and, with GPUs present, a second card")
     if not fused:
         monkeypatch.setattr(T, "GRID_LIMIT", 0)
@@ -110,7 +105,6 @@ def test_same_card_does_not_switch(card):
 
 
 def test_dispatcher_runs_the_triton_path_on_the_operands_card(card, monkeypatch):
-    # Studio's dispatcher holds torch.cuda.device(q.device) and calls the unchecked entry point
     from core.inference import diffusion_int8_attention as I
 
     state, log = card
@@ -126,7 +120,7 @@ def test_dispatcher_runs_the_triton_path_on_the_operands_card(card, monkeypatch)
 
 
 def test_fast_launch_is_off_without_triton(monkeypatch):
-    # The direct launch reads triton.runtime; a host without Triton (the CPU CI legs) must take the regular launch.
+    # Hosts without Triton must take the regular launch.
     monkeypatch.setattr(T, "triton", None)
     monkeypatch.setitem(T._FAST_LAUNCH, "ok", True)
     assert T._fast_launch_ok() is False

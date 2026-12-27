@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted tool results must survive into the next prompt; the loop rebuilt messages without them."""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +34,6 @@ WEB = {
 
 
 def _hosted_event(payload: dict) -> str:
-    """A provider-side tool frame, shaped as external_provider emits it."""
     return "data: " + json.dumps(
         {
             "id": "chatcmpl-x",
@@ -113,7 +110,6 @@ def _tool_end(
     tool_call_id = "hosted-1",
     tool_name = "web_search",
 ):
-    """The hosted tool_end frame the replay cases send."""
     return _hosted_event(
         {
             "type": "tool_end",
@@ -125,7 +121,6 @@ def _tool_end(
 
 
 def _one_turn_transport(*events):
-    """One assistant turn of `events`, then the tool call, the finish and the close-out."""
     return FakeTransport([[*events, _call_line(), _finish()], [_finish("stop")], [_DONE]])
 
 
@@ -173,13 +168,11 @@ def _run(transport, *, nudge_tool_calls: bool | None = None):
 
 
 def _replayed(transport) -> str:
-    """Everything the second request carried, as one searchable blob."""
     assert len(transport.requests) > 1, "the loop never made a follow-up request"
     return json.dumps(transport.requests[1]["messages"])
 
 
 def test_a_hosted_result_reaches_the_follow_up_request(executed):
-    """The provider searched, then asked us to run a tool. Both must survive."""
     transport = FakeTransport(
         [
             [
@@ -207,7 +200,6 @@ def test_a_hosted_result_reaches_the_follow_up_request(executed):
 
 
 def test_the_hosted_result_still_reaches_the_client(executed):
-    """Capturing it for the replay must not stop it rendering."""
     transport = FakeTransport(
         [
             [
@@ -244,7 +236,6 @@ def test_a_repeated_end_event_is_recorded_once(executed):
 
 
 def test_a_start_event_alone_adds_nothing(executed):
-    """A hosted tool that never reported a result has nothing to replay."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -264,7 +255,6 @@ def test_a_start_event_alone_adds_nothing(executed):
 
 @pytest.mark.parametrize("result", [None, 42, {"a": 1}])
 def test_a_malformed_result_is_ignored(executed, result):
-    """A non-string result is a malformed frame and records nothing; an empty string still counts."""
     transport = _one_turn_transport(
         _tool_end(result),
         _text("hello"),
@@ -283,7 +273,7 @@ def test_an_event_without_a_call_id_is_ignored(executed):
 
 
 def test_a_frontend_image_sentinel_is_not_replayed(executed):
-    """__IMAGES__ carries a data URI for the card, not the model; replaying it floods the next request."""
+    """__IMAGES__ carries a data URI for the UI card, not for the model."""
     huge = "data:image/png;base64," + ("A" * 20000)
     transport = _one_turn_transport(
         _tool_end(
@@ -298,7 +288,7 @@ def test_a_frontend_image_sentinel_is_not_replayed(executed):
 
 
 def test_the_start_events_operation_labels_the_result(executed):
-    """The label comes from tool_start: tool_end omits tool_name and Gemini code is only in the start."""
+    """tool_end omits tool_name, and Gemini code is only in tool_start."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -320,7 +310,7 @@ def test_the_start_events_operation_labels_the_result(executed):
 
 
 def test_a_generated_image_is_noted_without_its_bytes(executed):
-    """An image_generation result is empty text, so record only that it happened, never the base64."""
+    """An image_generation result is empty text."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -348,7 +338,6 @@ def test_a_generated_image_is_noted_without_its_bytes(executed):
 
 
 def test_a_turn_with_no_hosted_tool_replays_exactly_as_before(executed):
-    """The common case must be untouched by any of this."""
     transport = FakeTransport(
         [[_text("plain answer"), _call_line(), _finish()], [_finish("stop")], [_DONE]]
     )
@@ -359,7 +348,7 @@ def test_a_turn_with_no_hosted_tool_replays_exactly_as_before(executed):
 
 
 def test_a_plot_with_no_stdout_is_still_reported(executed):
-    """A plot with no stdout strips to an empty string and must still be reported, not skipped."""
+    """A plot with no stdout strips to an empty string."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -384,7 +373,6 @@ def test_a_plot_with_no_stdout_is_still_reported(executed):
 
 
 def test_a_large_hosted_result_is_capped(executed):
-    """Local execution caps what the model sees; the hosted copy must too."""
     transport = _one_turn_transport(
         _tool_end("D" * 60000, tool_call_id = "hosted-1", tool_name = "code_execution"),
     )
@@ -395,7 +383,7 @@ def test_a_large_hosted_result_is_capped(executed):
 
 
 def test_a_stalled_turn_keeps_its_hosted_result(executed):
-    """The stall reprompt skips the main replay, so it must carry the hosted search result too."""
+    """The stall reprompt skips the main replay."""
     transport = FakeTransport(
         [
             [
@@ -413,7 +401,7 @@ def test_a_stalled_turn_keeps_its_hosted_result(executed):
 
 
 def test_a_stalled_continuation_stays_one_assistant_turn(executed):
-    """A resumed stall merges into the partial as one assistant turn, since two in a row get rejected."""
+    """Two assistant turns in a row get rejected."""
     transport = FakeTransport(
         [
             [
@@ -467,7 +455,7 @@ def test_a_stalled_continuation_stays_one_assistant_turn(executed):
 
 
 def test_gemini_code_execution_replays_the_code_not_its_thought_signature(executed):
-    """Replay shows the Gemini code, not the thoughtSignature that shares its arguments with the header."""
+    """Gemini's thoughtSignature shares the arguments with the code header."""
     signature = "SIG" + ("X" * 3000)
     transport = FakeTransport(
         [
@@ -524,7 +512,7 @@ def test_gemini_code_execution_replays_the_code_not_its_thought_signature(execut
 
 
 def test_openai_image_generation_replays_the_prompt_it_actually_used(executed):
-    """The image prompt arrives only on the end event; reading the start alone replays an empty prompt."""
+    """The image prompt arrives only on the end event."""
     plumbing = {
         "openai_image_generation_call_id": "ig_abc",
         "openai_response_id": "resp_123",
@@ -568,7 +556,6 @@ def test_openai_image_generation_replays_the_prompt_it_actually_used(executed):
 
 
 def test_the_hosted_cap_follows_the_configured_local_one(executed, monkeypatch):
-    """Hosted results obey the configured local cap, so UNSLOTH_TOOL_RESULT_MAX_CHARS governs both."""
     monkeypatch.setattr(loop_mod.tools_module, "_MAX_OUTPUT_CHARS", 500)
     transport = _one_turn_transport(
         _tool_end("D" * 4000, tool_call_id = "hosted-1", tool_name = "code_execution"),
@@ -580,7 +567,7 @@ def test_the_hosted_cap_follows_the_configured_local_one(executed, monkeypatch):
 
 
 def test_a_hosted_page_keeps_a_files_line_of_its_own(executed):
-    """Only sandbox tools emit __FILES__, so a fetched page that ends with one keeps its tail."""
+    """Only sandbox tools emit __FILES__."""
     page = 'How the envelope looks\n__FILES__:[{"name": "plot.png", "size": 12}]'
     transport = _one_turn_transport(
         _hosted_event(
@@ -606,7 +593,7 @@ def test_a_hosted_page_keeps_a_files_line_of_its_own(executed):
 
 
 def test_a_silent_hosted_execution_still_reaches_the_next_turn(executed):
-    """An empty Gemini output is still an execution, since its code exists only on tool_start."""
+    """Gemini code exists only on tool_start."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -625,7 +612,6 @@ def test_a_silent_hosted_execution_still_reaches_the_next_turn(executed):
 
 
 def test_a_start_with_no_end_is_still_left_out(executed):
-    """A tool_start with no matching end is left out, or the next turn would think it completed."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -643,7 +629,7 @@ def test_a_start_with_no_end_is_still_left_out(executed):
 
 
 def test_a_long_hosted_argument_says_it_was_cut(executed):
-    """Anthropic tool input carries the whole file body, so a cut argument must say it was truncated."""
+    """Anthropic tool input carries the whole file body."""
     body = "# line\n" * 600
     transport = _one_turn_transport(
         _hosted_event(
@@ -668,7 +654,7 @@ def test_a_long_hosted_argument_says_it_was_cut(executed):
 
 
 def test_a_stalled_turn_keeps_its_thought_signature(executed):
-    """Gemini 3 will not take a turn back without thoughtSignature, so the stall reprompt must carry it."""
+    """Gemini 3 will not take a turn back without its thoughtSignature."""
     signature = "SIGNATURE-abc123"
     transport = FakeTransport(
         [
@@ -706,7 +692,7 @@ def test_a_stalled_turn_keeps_its_thought_signature(executed):
 
 
 def test_an_empty_argument_the_model_meant_survives(executed):
-    """An empty str_replace new_str is a real deletion, so dropping the empty key would hide it."""
+    """An empty str_replace new_str is a real deletion."""
     transport = FakeTransport(
         [
             [
@@ -739,7 +725,6 @@ def test_an_empty_argument_the_model_meant_survives(executed):
 
 
 def test_a_page_that_writes_the_image_marker_is_not_an_image(executed):
-    """The image sentinel is an envelope, so a fetched page that quotes the marker is not an image."""
     transport = _one_turn_transport(
         _hosted_event(
             {
@@ -763,7 +748,7 @@ def test_a_page_that_writes_the_image_marker_is_not_an_image(executed):
 
 
 def test_a_stalled_gemini_turn_keeps_its_hosted_result_in_the_answer_parts(executed):
-    """Gemini replays the native answer parts instead of content, so the hosted result must be among them."""
+    """Gemini replays the native answer parts instead of content."""
     transport = FakeTransport(
         [
             [

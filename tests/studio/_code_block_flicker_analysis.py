@@ -1,21 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Computes flicker verdicts from frame logs without playwright, so the CPU contract test can run."""
-
 from __future__ import annotations
 
-# Only blocks this tall count, so a genuinely short fence is never read as collapsed.
+# Ignore short blocks so a genuinely short fence never reads as collapsed.
 TALL_PX = 400
-# Streamdown's inline fallback is 200px plus the wrapper's padding and header row.
+# Streamdown's 200px inline fallback plus wrapper padding and header row.
 PLACEHOLDER_LO, PLACEHOLDER_HI = 150, 300
-# Frames a drop may take to recover; staying short is a different bug.
 RECOVERY_FRAMES = 240
 SHIFT_PX = 8
 
 
 def analyse_stream(frames: list[dict]) -> dict:
-    """A flicker is a block at least TALL_PX tall that drops to half TALL_PX or less, then recovers."""
     collapses = 0
     placeholder_frames = 0
     detail: list[dict] = []
@@ -38,7 +34,6 @@ def analyse_stream(frames: list[dict]) -> dict:
                         placeholder_frames += 1
                 continue
             start_frame, before = open_drop
-            # A collapse can deepen after it opens, so track the worst drop while it stays open.
             worst_drop_px = max(worst_drop_px, before - height)
             if PLACEHOLDER_LO <= height <= PLACEHOLDER_HI:
                 placeholder_frames += 1
@@ -70,7 +65,7 @@ def analyse_stream(frames: list[dict]) -> dict:
                 )
                 open_drop = None
 
-        # The log tail is shorter than RECOVERY_FRAMES, so record a drop still open at the end.
+        # The log tail is shorter than RECOVERY_FRAMES, so record drops still open.
         if open_drop is not None:
             start_frame, before = open_drop
             detail.append(
@@ -118,7 +113,6 @@ def analyse_stream(frames: list[dict]) -> dict:
 
 
 def analyse_sweep(frames: list[dict]) -> dict:
-    """Tops are measured from thread content, so a scroll cannot move them; only a resize above can."""
     shift_frames = 0
     worst_shift = 0.0
     for i in range(1, len(frames)):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.19 AsyncDistillation: float32 per-teacher stats on an empty rank; warn on beta = 1 without tail."""
-
 import importlib.util
 import logging
 import types
@@ -12,7 +10,7 @@ import torch
 
 import unsloth.models.rl as rl
 
-# trl 1.19 experimental/async_distillation/async_distillation_trainer.py, the n_valid == 0 branch of _compute_loss.
+# trl 1.19 async_distillation_trainer.py, the n_valid == 0 branch of _compute_loss.
 _TRL_SOURCE = """
 import torch
 
@@ -86,7 +84,7 @@ def test_installed_trl_source_is_patched():
     )
 
 
-# trl 1.19's empty-teacher loss: kept connected to every trainable tensor with `(sum) * 0.0`.
+# trl 1.19's empty-teacher loss
 _TRL_LOSS_SOURCE = """
 import torch
 
@@ -113,6 +111,6 @@ def test_empty_teacher_loss_is_zero_not_nan_in_fp16(tmp_path):
     rl._patch_async_distill_teacher_stats(cls)
     loss = cls()._compute_loss(hidden, weight, bias, hidden[:0], 1)[0]
     assert loss.dtype == torch.float16 and loss.item() == 0.0
-    loss.backward()  # still connected: every trainable tensor gets a (zero) gradient
+    loss.backward()
     for t in (hidden, weight, bias):
         assert t.grad is not None and t.grad.abs().max().item() == 0.0
