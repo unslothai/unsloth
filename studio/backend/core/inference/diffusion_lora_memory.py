@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 LORA_MEASURED_ENV = "UNSLOTH_DIFFUSION_LORA_MEASURED"
@@ -296,3 +296,9 @@ def request_extra_mib(
         extra_pixels,
     )
     return max(0, int(need) - int(pricing.mib))
+
+
+def resign_priced_loras(pipe: Any) -> None:
+    pricing = getattr(pipe, PRICED_ATTR, None)
+    if isinstance(pricing, LoraPricing):
+        setattr(pipe, PRICED_ATTR, replace(pricing, signature = lora_signature(pipe)))
