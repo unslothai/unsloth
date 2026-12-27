@@ -169,8 +169,11 @@ export const useNativeIntentStore = create<NativeIntentState>((set, get) => {
     claimAudioAttachments: claim("audioDropOwners", "pendingAudioAttachments"),
     claimVideoAttachments: claim("videoDropOwners", "pendingVideoAttachments"),
     countReading: (owner, change) => {
-      const { readingDrops } = get();
-      set({ readingDrops: { ...readingDrops, [owner]: (readingDrops[owner] ?? 0) + change } });
+      const readingDrops = { ...get().readingDrops };
+      const count = (readingDrops[owner] ?? 0) + change;
+      if (count > 0) readingDrops[owner] = count;
+      else delete readingDrops[owner];
+      set({ readingDrops });
     },
     addIntent: (intent) => {
       if (intent.kind !== "model") {

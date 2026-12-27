@@ -427,6 +427,21 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
   });
 }
 
+test("overlapping reads release the owner's counter only after the last file", async () => {
+  const h = harness("Image");
+  await h.suspended;
+  const { countReading, readingDrops } = h.store.getState();
+  const [key] = Object.keys(readingDrops);
+  assert.ok(key);
+  countReading(key, 1);
+  await h.finishRead();
+  assert.equal(h.render(), true);
+  countReading(key, -1);
+  assert.equal(h.render(), false);
+  assert.deepEqual(h.store.getState().readingDrops, {});
+  h.cleanup();
+});
+
 test("a sent chat keeps the drop owner its draft had, and the next draft on its thread has another", () => {
   const { owner } = harness("Image", "no delay");
   const draft = owner("thread", 1, false);

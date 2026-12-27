@@ -52,7 +52,9 @@ const sentOwners = new Map<string, string>();
 
 /** Unsent chats share one thread id, so the draft's epoch tells them apart. Once sent, a chat keeps its owner. */
 export function nativeAttachmentOwner(threadId: string, draftEpoch: number, sent: boolean): string {
-  const owner = sentOwners.get(threadId) ?? `${threadId}:${draftEpoch}`;
+  const saved = sentOwners.get(threadId);
+  if (saved !== undefined) return saved;
+  const owner = `${threadId}:${draftEpoch}`;
   if (sent) sentOwners.set(threadId, owner);
   return owner;
 }
