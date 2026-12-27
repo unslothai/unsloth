@@ -1015,7 +1015,9 @@ def _notes(
             text = _parts(text, limit, tuple(later))
         elif quotes := re.findall("“([^”]*)”", text):
             made = _parts(quotes[0], limit, (*quotes[1:], *later))
-            if made != _parts(quotes[0], limit, tuple(quotes[1:])):
+            if _tokens(text) > limit + 2 * len(quotes) or made != _parts(
+                quotes[0], limit, tuple(quotes[1:])
+            ):
                 text = made
         lines.append((text, later))
     newest = [_shortened(name) for name in list(names)[-_MAX_FILES:]]
@@ -1499,10 +1501,20 @@ def fit_checkpoint_context(
     def _with_receipts(
         projected: list[dict], block: str, tokens: int, line: int
     ) -> tuple[list[dict], str, int]:
+        nonlocal notes_size
         from core.inference.completed_tools import with_tool_receipts
+
         fitted, cost = with_tool_receipts(
             messages, projected, tokens, line + notes_size, count_tokens
         )
+        if notes and cost > _most():
+            # The recorded size can be another block's.
+            size = tokens - count_tokens(without_notes(projected))
+            if size < notes_size:
+                notes_size = size
+                fitted, cost = with_tool_receipts(
+                    messages, projected, tokens, line + size, count_tokens
+                )
         return _within(fitted, block, cost)
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:

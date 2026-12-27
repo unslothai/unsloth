@@ -780,3 +780,54 @@ def test_a_later_message_is_indexed_once_for_all_sentences(monkeypatch):
     later = tuple(f"The {thing} stays{', ' * 200}." for _ in range(10) for thing in things)
     _parts(rules, 200, later)
     assert len(calls) <= 200
+
+
+def test_tool_results_spend_only_the_room_that_the_notes_really_take():
+    question = {"role": "user", "content": "Never forget the task."}
+    call = {"id": "c", "type": "function", "function": {"name": "python", "arguments": "{}"}}
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "See this.\n" + _files(0, 1)},
+        {"role": "assistant", "content": "ok"},
+        question,
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "name": "python", "content": "r" * 380},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "more"},
+        {"role": "assistant", "content": "a " * 16000},
+    ]
+    results = 0
+    for size in range(28400, 30800, 40):
+        # The size was recorded before a file was deleted from the chat.
+        out, info = fit_checkpoint_context(
+            [*messages, {"role": "user", "content": "q" * size}],
+            context_length = 8000,
+            max_tokens = 100,
+            count_tokens = _count,
+            sticky_dropped = 8,
+            sticky_notes = 296,
+            retain_tool_receipts = True,
+        )
+        if info["fits"]:
+            assert _count(out) <= prompt_budget(8000, 100) + 25
+            results += any(message["role"] == "tool" for message in out)
+    assert results
+
+
+def test_a_carried_line_shrinks_when_a_second_long_message_joins_it():
+    from core.inference.checkpoint import _tokens
+
+    def fit(messages):
+        return fit_checkpoint_context(
+            messages, context_length = 8000, max_tokens = 2000, count_tokens = _count, can_reset = True
+        )[0][0]["content"]
+
+    def line(system):
+        return next(row for row in system.split("\n") if row.startswith("- Parts of"))
+
+    rules = " ".join(f"You must keep {i} of the trains." for i in range(900))
+    first = fit(_history(rules))
+    second = _history("Never stop. " + "The river is long. " * 500)[1:]
+    again = fit([{"role": "system", "content": first}, *second])
+    assert again.count("- Parts of") == 2
+    assert _tokens(line(again)) <= 152 < _tokens(line(first))
