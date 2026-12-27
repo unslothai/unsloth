@@ -1463,15 +1463,16 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
-    if not (strength_in_place(pipe) and lora_off_in_place(pipe)):
+    # One read of each: the status asks while a load puts another LoRA in place.
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
+    if source is None or not (strength_in_place(pipe) and lora_off_in_place(pipe)):
         return []
     held = getattr(pipe, SWITCHABLE_ATTR, None)
-    if held is None:
-        marks = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
-        pinned = h3_curve_replaced_target(m[1] for m in marks) is not None
-        held = [] if pinned else [m[0] for m in marks]
+    if held is None or held[0] is not source:
+        pinned = h3_curve_replaced_target(m[1] for m in source[1]) is not None
+        held = (source, [] if pinned else [m[0] for m in source[1]])
         setattr(pipe, SWITCHABLE_ATTR, held)
-    return list(held)
+    return list(held[1])
 
 
 def names_side_branch(pipe: Any, loras: Any) -> bool:

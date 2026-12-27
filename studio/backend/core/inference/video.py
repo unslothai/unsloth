@@ -345,7 +345,7 @@ from .diffusion_batched import (
     raise_if_host_memory_error,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
-from .diffusion_load_stop import raise_if_load_stopped, stops_between_layers
+from .diffusion_load_stop import load_stop_scope, raise_if_load_stopped, stops_between_layers
 from .diffusion_offload_prefetch import (
     cross_forward_render,
     cross_forward_step,
@@ -17539,21 +17539,22 @@ class VideoBackend:
                 return False
             start = time.monotonic()
             try:
-                write = video_lora_swap.prepare(
-                    denoiser,
-                    [(e[1], e[2]) for e in baked],
-                    family = state.family.name,
-                    component = component,
-                    residency = state.h3_residency,
-                    fits = lambda more: _h3_lora_fits(state, component, more),
-                )
+                with load_stop_scope(lambda: self._raise_if_video_load_superseded(token)):
+                    write = video_lora_swap.prepare(
+                        denoiser,
+                        [(e[1], e[2]) for e in baked],
+                        family = state.family.name,
+                        component = component,
+                        residency = state.h3_residency,
+                        fits = lambda more: _h3_lora_fits(state, component, more),
+                    )
             except Exception as exc:  # noqa: BLE001 -- nothing was changed
+                self._raise_if_video_load_superseded(token)
                 logger.info("video.lora_swap: loading the model instead: %s", exc)
                 return False
             # Off until every tensor is written: after an error in the middle no clip can run half a LoRA.
             video_lora.skip_side_branch_(denoiser, off = True)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
-            setattr(pipe, video_lora.SWITCHABLE_ATTR, None)
             video_lora.mark_baked(pipe, (), ())
             try:
                 layers = write()

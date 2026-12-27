@@ -228,15 +228,37 @@ def test_stop_before_the_first_write_keeps_the_old_lora(lora, loaded, monkeypatc
     from core.inference import video_lora_swap
 
     held = [(lora("one", 4), 1.0)]
-    _backend_, pipe, ask = loaded(held)
+    backend, pipe, _ask = loaded(held)
+    backend._load_token, real = 7, video_lora_swap._plan
 
-    def stopped():
-        raise RuntimeError("stopped")
+    def stopped_meanwhile(*args):
+        backend._load_token += 1
+        return real(*args)
 
-    monkeypatch.setattr(video_lora_swap, "raise_if_load_stopped", stopped)
-    assert not ask([(lora("two", 9), 1.0)])
+    monkeypatch.setattr(video_lora_swap, "_plan", stopped_meanwhile)
+    asked = {"loras": [(lora("two", 9), 1.0)], "_lora_request": REQUEST}
+    with pytest.raises(vid.VideoLoadStopped):
+        backend._change_lora_strength(_Fam, asked, 7)
+    assert backend._teardown_waiters == 0
     assert _same(pipe.transformer, held)
     assert video_lora.baked_lora_specs(pipe) == [{"id": held[0][0], "weight": 1.0}]
+
+
+def test_the_status_during_a_change_names_no_old_lora(lora, loaded, monkeypatch):
+    one, two = [(lora("one", 4), 1.0)], [(lora("two", 9), 1.0)]
+    _backend_, pipe, ask = loaded(one)
+    real, asking = video_lora.h3_curve_replaced_target, []
+
+    def slow(paths):
+        # The LoRA changes while the status reads the files of the old one.
+        if not asking:
+            asking.append(1)
+            assert ask(two)
+        return real(paths)
+
+    monkeypatch.setattr(video_lora, "h3_curve_replaced_target", slow)
+    video_lora.switchable_loras(pipe)
+    assert video_lora.switchable_loras(pipe) == [two[0][0]]
 
 
 def test_copies_in_ram_change_with_their_size(lora, loaded, monkeypatch):
