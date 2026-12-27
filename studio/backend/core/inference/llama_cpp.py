@@ -15858,6 +15858,8 @@ _QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
 # (min MiB, max MiB, Auto context, start cells); smaller cards cannot hold old and new KV cache.
 _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
 _QWEN4_LONG_CTX_PICKED = 131072
+# Contexts set by hand that were timed with Auto's prompt settings: prompts 1.30x to 1.39x at both 64K and 96K.
+_QWEN4_LONG_CTX_BY_HAND = 65536
 _QWEN4_LONG_CTX_QUANTS = ("qwen4-35b-a3b-ud-q4_k_xl", "qwen4-35b-a3b-ud-iq3_xxs")
 # A 48 MiB reserve was too small: UD-IQ3_XXS ran low on free VRAM on a 12 GB card.
 _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
@@ -16015,6 +16017,11 @@ def _qwen4_lean_ram_launch(
     )
 
 
+def _qwen4_long_ctx_as_auto(cmd: Sequence[str]) -> bool:
+    ctx = _int_or_zero(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})))
+    return _QWEN4_LONG_CTX_BY_HAND <= ctx <= _QWEN4_LONG_CTX_PICKED
+
+
 def _qwen4_keep_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -16089,8 +16096,11 @@ def _qwen4_prompt_room_env(
         _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) == "off"
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
-        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
-        != str(_QWEN4_LEAN_RAM_CTX if lean_ram else _QWEN4_LONG_CTX_PICKED)
+        or not (
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LEAN_RAM_CTX)
+            if lean_ram
+            else _qwen4_long_ctx_as_auto(cmd)
+        )
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in ("1536", "2048")
         or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
@@ -18114,7 +18124,7 @@ def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str
 def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
-        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LONG_CTX_PICKED)
+        and _qwen4_long_ctx_as_auto(cmd)
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
         and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
