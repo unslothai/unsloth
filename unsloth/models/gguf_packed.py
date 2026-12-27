@@ -252,7 +252,7 @@ _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
 
 # Radeon chips that were timed: outside training the LoRA joins the base product before it is rounded.
-_EVAL_LORA_ARCHS = ("gfx1201",)
+_EVAL_LORA_ARCHS = ("gfx1151", "gfx1201")
 
 
 @functools.cache
