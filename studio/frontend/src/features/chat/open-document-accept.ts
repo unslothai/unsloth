@@ -19,7 +19,7 @@ export function isRtfAttachmentName(filename: string): boolean {
   return filename.toLowerCase().endsWith(RTF_ATTACHMENT_EXTENSIONS);
 }
 
-// RAG upload types not browser-read or listed above; spelled out to stay a chat-barrel leaf.
+// Other RAG types; spelled out to stay a chat-barrel leaf.
 export const SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS = [
   ".doc,.docm,.dotx,.dotm,.xls,.xlt,.xltx,.xltm,.ppt,.pps,.pptm,.potx,.potm,.ppsx,.ppsm",
   ".odp,.ott,.ots,.otp,.msg,.eml,.mht,.mhtml,.epub,.xhtml,.xht",
@@ -40,7 +40,7 @@ export function isServerReadAttachmentName(name: string): boolean {
   );
 }
 
-// Sync with native_path_policy.rs TOOL_ONLY_ATTACHMENT_EXTS.
+// Sync with native_path_policy.rs.
 export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
   ".parquet,.feather,.arrow,.orc,.dta,.sas7bdat,.xpt,.mat,.npy,.npz,.safetensors",
   ".sqlite,.sqlite3,.db,.gpkg,.mbtiles,.duckdb",

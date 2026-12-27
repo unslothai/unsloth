@@ -330,6 +330,7 @@ class EncoderResidency:
     def _release_plain(self, reason: str) -> int:
         import torch
 
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_vae_oom import _empty_cache, _host_free_mib, _return_to
 
         if not self._still_plain():
@@ -337,7 +338,7 @@ class EncoderResidency:
                 action = "keep", why = "the encoders are no longer whole on the card", reason = reason
             )
             return 0
-        host = _host_free_mib()
+        host = _host_free_mib(_mapped_denoiser_mib(self._pipe()))
         if host is not None and self.mib + HOST_MARGIN_MIB > host:
             self._record(action = "keep", why = f"host RAM is short ({host} MiB free)", reason = reason)
             _note(self.logger, "warning", "diffusion.te_residency: %d MiB of text encoders stay on the card for %s: "

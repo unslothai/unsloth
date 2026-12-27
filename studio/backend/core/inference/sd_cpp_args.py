@@ -130,7 +130,7 @@ class SdCppVideoGenParams:
     audio_flow_shift: Optional[float] = None
     sample_method: Optional[str] = None
     scheduler: Optional[str] = None
-    # Uncompressed AVI (BGR24 + float PCM) so Studio's x264 / AAC export is the only lossy step.
+    # Uncompressed AVI (BGR24 + float PCM) so Studio's export is the only lossy step.
     lossless_output: bool = False
 
 
@@ -546,7 +546,7 @@ _metal_te_cpu_latched = False
 
 
 def metal_te_on_gpu() -> bool:
-    """On Metal, mmapped weights stay file-backed, so peak memory is lower than with --clip-on-cpu."""
+    """Mmapped weights stay file-backed, so peak memory is lower than with --clip-on-cpu."""
     if sys.platform != "darwin" or not apple_silicon_machine() or metal_is_paravirtual():
         return False
     raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
@@ -569,7 +569,7 @@ def latch_metal_te_on_cpu() -> bool:
 
 
 def metal_te_cpu_rung(flags: Sequence[str], error_text: str) -> bool:
-    """For callers without the image backend's restart ladder; True means the retry's argv gets --clip-on-cpu."""
+    """For callers without the image backend's restart ladder; True: retry with --clip-on-cpu."""
     flags = list(flags or ())
     return (
         is_ggml_unsupported_op_abort(error_text)
@@ -620,7 +620,7 @@ METAL_MMAP_MIN_BUILD = 907
 _INSTALL_RECORD = ".unsloth-sd-cpp-install.json"
 
 
-# Builds without these --extra-sample-args keys ignore them and skip negative-branch block 22 at every step.
+# Builds without these --extra-sample-args keys skip negative-branch block 22 at every step.
 MOSS_REFERENCE_SKIP_ENV = "UNSLOTH_MOSS_REFERENCE_SKIP"
 MOSS_BASE_UNCOND_SKIP_END = 0.5
 

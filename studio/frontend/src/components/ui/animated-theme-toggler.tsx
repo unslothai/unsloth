@@ -39,7 +39,7 @@ export function useAnimatedThemeToggle(duration = 400) {
       })
     }
 
-    // startViewTransition can crash WebKitGTK; honor reduced motion.
+    // startViewTransition can crash WebKitGTK.
     if (
       !document.startViewTransition ||
       prefersReducedMotion() ||
@@ -78,7 +78,7 @@ export function useAnimatedThemeToggle(duration = 400) {
       }
       await transition.finished
     } catch {
-      // Skipped transitions still apply the theme.
+      // Skipped: theme still applies.
     } finally {
       inFlightRef.current = false
     }

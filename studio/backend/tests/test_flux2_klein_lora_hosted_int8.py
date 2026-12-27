@@ -72,7 +72,10 @@ def _file(folder, name, keys):
 
 
 def _plan(monkeypatch, sources, **kwargs):
-    monkeypatch.setattr(L, "lora_sources", lambda loras, **_k: [sources[i] for i, w in loras if w])
+    if sources is not None:
+        monkeypatch.setattr(
+            L, "lora_sources", lambda loras, **_k: [sources[i] for i, w in loras if w]
+        )
     monkeypatch.setattr(D, "native_quant_scheme", lambda *_a, **_k: None)
     backend = plans._settle_backend(monkeypatch, scheme = "int8")
     return backend._pipeline_planned_denoiser_scheme(
@@ -93,7 +96,7 @@ def test_the_plan_follows_the_hardest_file(monkeypatch, tmp_path):
         "torn": str(tmp_path / "torn.safetensors"),
     }
     (tmp_path / "torn.safetensors").write_bytes(b"\x00" * 4)
-    plan = lambda *loras: _plan(monkeypatch, sources, loras = list(loras))  # noqa: E731
+    plan = lambda *loras: _plan(monkeypatch, sources, loras = list(loras))
     assert plan() == plan(("lora", 0.8)) == plan(("lora", 1.0), ("lokr", 0.0)) == "int8"
     assert plan(("lokr", 0.8)) is None
     assert plan(("lora", 0.8), ("lokr", 0.8)) is None
@@ -110,11 +113,54 @@ def test_a_hub_file_is_asked_once_and_only_its_header(monkeypatch):
         return FUSED["bfl"] if source[0] == "a/lokr" else ORDINARY["peft"]
 
     monkeypatch.setattr(L, "lora_file_keys", keys)
-    sources = {"lora": ("a/lora", "x.safetensors"), "lokr": ("a/lokr", "x.safetensors")}
+    listed = []
+
+    def pick(repo, token, **_kwargs):
+        listed.append((repo, token))
+        return "x.safetensors"
+
+    monkeypatch.setattr(L, "_pick_repo_weight_file", pick)
     for _ in range(2):
-        assert _plan(monkeypatch, sources, loras = [("lora", 1.0)], hf_token = "t") == "int8"
-        assert _plan(monkeypatch, sources, loras = [("lokr", 1.0)], hf_token = "t") is None
-    assert asked == [(sources["lora"], "t"), (sources["lokr"], "t")]
+        assert _plan(monkeypatch, None, loras = [("a/lora", 1.0)], hf_token = "t") == "int8"
+        assert _plan(monkeypatch, None, loras = [("a/lora", 1), ("a/lokr", 1)], hf_token = "t") is None
+    assert listed == [("a/lora", "t"), ("a/lokr", "t")]
+    assert asked == [((repo, "x.safetensors"), token) for repo, token in listed]
+
+
+def test_a_file_replaced_on_disk_is_read_again(monkeypatch, tmp_path):
+    sources = {"mine": _file(tmp_path, "mine", ORDINARY["peft"])}
+    assert _plan(monkeypatch, sources, loras = [("mine", 1.0)]) == "int8"
+    _file(tmp_path, "mine", FUSED["bfl"])
+    assert _plan(monkeypatch, sources, loras = [("mine", 1.0)]) is None
+
+
+@pytest.mark.parametrize("kind, scheme", [("peft", "int8"), ("bfl", None)])
+def test_a_load_from_disk_only_never_asks_the_hub(monkeypatch, tmp_path, kind, scheme):
+    import huggingface_hub
+
+    from utils import hf_xet_fallback
+
+    path = _file(tmp_path, "x", (ORDINARY | FUSED)[kind])
+
+    def cached(repo, name, token, *, local_files_only, **_kwargs):
+        assert local_files_only and (repo, name) == ("a/lora", "x.safetensors")
+        return path
+
+    def hub(*_a, **_k):
+        raise AssertionError("asked the Hub")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *_a, **_k: str(tmp_path))
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", cached)
+    for name in ("list_repo_files", "parse_safetensors_file_metadata"):
+        monkeypatch.setattr(huggingface_hub.HfApi, name, hub)
+    seen = []
+    takes = D.hosted_int8_takes_lora_files
+    monkeypatch.setattr(
+        D, "hosted_int8_takes_lora_files", lambda *a, **k: seen.append(k) or takes(*a, **k)
+    )
+    monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *_a, **_k: True)
+    plan = _plan(monkeypatch, None, loras = [("a/lora", 1.0)], local_files_only = True)
+    assert (plan, seen) == (scheme, [{"local_files_only": True}])
 
 
 def test_a_hub_that_does_not_answer_is_asked_again(monkeypatch):
@@ -176,7 +222,7 @@ def _to_int8(pipe):
 
 def _step(pipe):
     g = torch.Generator().manual_seed(5)
-    ids = lambda n: torch.cat([torch.zeros(1, n, 3), torch.arange(n)[None, :, None]], -1)  # noqa: E731
+    ids = lambda n: torch.cat([torch.zeros(1, n, 3), torch.arange(n)[None, :, None]], -1)
     with torch.no_grad():
         return pipe.transformer(
             hidden_states = torch.randn(1, 32, 16, generator = g).bfloat16(),
@@ -196,7 +242,7 @@ def _attach(pipe, path):
 
 def _style(folder, kind):
     g = torch.Generator().manual_seed(1)
-    r = lambda *s: 0.2 * torch.randn(*s, generator = g)  # noqa: E731
+    r = lambda *s: 0.2 * torch.randn(*s, generator = g)
     if kind == "lora":
         state = {
             f"diffusion_model.{BLOCK}.lora_A.weight": r(4, DIM),
@@ -232,27 +278,20 @@ def test_an_adapter_on_the_finished_int8_file_equals_one_attached_before(tmp_pat
 
 
 def test_why_a_joined_lokr_is_kept_away_from_int8(tmp_path):
-    """Fails on the day int8 weights can be joined: then the rule can go."""
     pytest.importorskip("torchao")
     path = _style(tmp_path, "joined lokr")
     dense = _pipe()
     _attach(dense, path)
     hosted = _pipe()
     _to_int8(hosted)
-    with pytest.raises(Exception, match = "cat"):
+    with pytest.raises(Exception, match = "LoKr"):
         _attach(hosted, path)
 
 
 @pytest.mark.parametrize(
-    "repo",
-    [
-        "black-forest-labs/FLUX.1-dev",
-        "black-forest-labs/FLUX.1-schnell",
-        "Qwen/Qwen-Image",
-        "Qwen/Qwen-Image-2512",
-    ],
+    "repo", ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
 )
-def test_flux1_and_qwen_image_loras_read_their_hosted_int8_file(monkeypatch, repo):
+def test_a_flux1_lora_reads_the_hosted_int8_file(monkeypatch, repo):
     monkeypatch.setattr(D, "native_quant_scheme", lambda *_a, **_k: None)
     backend = plans._settle_backend(monkeypatch, scheme = "int8")
     asked = dict(base = repo, repo_id = repo, kind = "pipeline", transformer_quant = None)

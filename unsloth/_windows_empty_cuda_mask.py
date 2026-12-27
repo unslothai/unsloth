@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The Windows CUDA driver reads CUDA_VISIBLE_DEVICES="" as unset, torch as no GPU; "-1" hides all."""
+"""Windows CUDA reads "" as unset"""
 
 import os
 import sys

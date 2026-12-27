@@ -93,7 +93,7 @@ _FIXTURE_SLOTS = 4
 
 @pytest.fixture(autouse = True)
 def _f16_kv(monkeypatch):
-    # With the KV step on, it would buy context, not reduce slots.
+    # The KV step would buy context, not reduce slots.
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
 
 
@@ -113,9 +113,9 @@ def _plan(
     vulkan, enumerates_gpu = VENDOR_CELLS[vendor]
 
     with ExitStack() as stack:
-        # Patching os.name would swap pathlib's flavour and break opening the GGUF.
+        # Not os.name: that swaps pathlib's flavour.
         stack.enter_context(patch.object(llama_mod.sys, "platform", sys_platform))
-        # A cpuset-limited runner would add its own --threads.
+        # A cpuset-limited runner would add --threads.
         stack.enter_context(
             patch.object(llama_mod, "_restricted_cpu_default_threads", lambda *_a: None)
         )
@@ -219,7 +219,7 @@ class TestWhoTheRefitIsAllowedToTouch:
         _, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia", gpu_memory_mode = "manual")
         assert entries == 0
 
-    # Counts the steps of the one-slot plan; Auto's plan has more slots to take.
+    # One-slot plan only: Auto's has more slots to take.
     @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_single_slot_request_is_excluded(self, tmp_path):
         _, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia", n_parallel = 1)

@@ -32,7 +32,7 @@ _DECAY_FIRST = []
 
 
 def decay_first():
-    """Reads UNSLOTH_BNB_DECAY_AFTER_STEP once per process; own_8bit.py resets the cache after the probe."""
+    """Read once per process; own_8bit.py resets the cache after the probe."""
     if not _DECAY_FIRST:
         _DECAY_FIRST.append(os.environ.get(DECAY_AFTER_STEP_ENV, "0").strip() != "1")
     return _DECAY_FIRST[0]
@@ -959,7 +959,7 @@ def adam_8bit_blockwise_step(
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
         V_FLOOR = v_floor,
-        SCALE_PTR = scale_ptr,  # always passed: the launcher needs every trailing constexpr
+        SCALE_PTR = scale_ptr,  # the launcher needs every trailing constexpr
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)

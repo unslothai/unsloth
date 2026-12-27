@@ -11,7 +11,7 @@ export function createPacedCommit() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let drawing = false;
   let last = 0;
-  // Cheaper of the last two: one busy moment or costly first step keeps preview live.
+  // Min of last two: ignores one spike.
   let cost = 0;
   let drag = 0;
 
@@ -28,7 +28,7 @@ export function createPacedCommit() {
     if (!flush()) return;
     drawing = true;
     requestAnimationFrame(() => {
-      // A task posted from a frame runs after that frame's paint.
+      // Runs after paint
       const painted = new MessageChannel();
       painted.port1.onmessage = () => {
         painted.port1.close();
@@ -61,7 +61,7 @@ export function createPacedCommit() {
 
 export function usePacedCommit() {
   const [paced] = useState(createPacedCommit);
-  // Page exit skips unmount cleanup; end() commits pending value.
+  // Page exit skips unmount cleanup.
   useLayoutEffect(() => {
     window.addEventListener("pagehide", paced.end);
     document.addEventListener("visibilitychange", paced.end);

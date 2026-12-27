@@ -2564,7 +2564,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
-        L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name in (
@@ -2652,6 +2651,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["cache_type_kv"] = prof["kv"]
     if "n_batch" in prof:
         req_kw["n_batch"] = prof["n_batch"]
+    if "cache_ram" in prof:
+        req_kw["cache_ram"] = prof["cache_ram"]
     if "n_ubatch" in prof:
         req_kw["n_ubatch"] = prof["n_ubatch"]
     if "n_parallel" in prof:

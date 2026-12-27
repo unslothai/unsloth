@@ -17,8 +17,7 @@ os.environ["PYTHONWARNINGS"] = "ignore"
 # PCI_BUS_ID matches nvidia-smi order; set before CUDA contexts.
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
-# Same ROCm AOTriton opt-in as unsloth/__init__.py, for a backend that defers importing torch;
-# spawned workers inherit it. `setdefault` preserves an explicit override, including "0".
+# Same ROCm AOTriton opt-in as unsloth/__init__.py, for a backend that defers importing torch; spawned workers inherit it.
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
 # Desktop GUI env drops AMD HSA_OVERRIDE_GFX_VERSION and USE_CK, which HSA reads at first GPU use.
@@ -830,9 +829,9 @@ def _start_post_warm_thread() -> bool:
 
 
 def _stop_post_warm_thread() -> None:
-    """Retire whatever worker is current; never wait for it. Joining would hold shutdown for the rest of the ML
-    stack import, the stall this path exists to avoid; bumping the generation suffices, since the worker
-    re-reads it after its join."""
+    """Never join the worker: that would hold shutdown for the rest of the ML stack import; bumping
+    the generation suffices, since the worker re-reads it after its join.
+    """
     global _post_warm_generation
     with _post_warm_lock:
         _post_warm_generation += 1
@@ -1472,7 +1471,7 @@ _IS_COLAB = os.path.isdir("/content") and (
 def _reportable_hf_endpoints(request) -> dict:
     from utils.hub_settings import saved_only_endpoints
 
-    # The owner-only settings route guards saved endpoints; browsers use the relay.
+    # Saved endpoints are owner-only; browsers use the relay.
     hidden = saved_only_endpoints()
     reported = {}
     for key, value in (
@@ -1795,7 +1794,7 @@ _VIDEO_RESTYLE_UPLOAD_PATHS = (
     "/api/inference/video/restyle",
     "/api/inference/video/restyle/preview",
 )
-# The route caps RAG document uploads and FastAPI spools them: no buffering here.
+# The route caps RAG uploads and FastAPI spools them: no buffering here.
 _RAG_DOCUMENT_UPLOAD_RE = _re.compile(
     r"^/api/rag/(?:(?:knowledge-bases|threads|projects)/[^/]+/documents|extract-text)/?$"
 )
@@ -1846,7 +1845,7 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
         if _rag_config.MAX_UPLOAD_BYTES <= 0:
             return sys.maxsize
         return upload_request_limit_bytes(_rag_config.MAX_UPLOAD_BYTES)
-    # Trailing slash arrives before redirect_slashes, so it needs the same cap.
+    # Trailing slash arrives before redirect_slashes: same cap.
     if path.startswith(_DATASET_UPLOAD_PASSTHROUGH_PREFIXES) or path.rstrip("/") in (
         _DIFFUSION_DATASET_UPLOAD_PATH,
         _OPENAI_FILES_UPLOAD_PATH,
@@ -2270,7 +2269,7 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
                 _cors_request_host.reset(token)
 
     def _allowed_at_launch_or_tunnel(self, origin: str) -> bool:
-        # The tunnel admits ONE origin; api-only stays locked to the Tauri app.
+        # Tunnel admits ONE origin; api-only stays locked to the Tauri app.
         published = getattr(self.remote_access_state, "cloudflare_url", None)
         if published:
             tunnel_origin = _origin_of(published)
@@ -2565,7 +2564,7 @@ async def liveness_check():
         "status": "alive",
         "service": "Unsloth UI Backend",
         "desktop_protocol_version": 1,
-        # Keep synced with studio/src-tauri/src/preflight/version.rs and desktop-capabilities.
+        # Must match studio/src-tauri/src/preflight/version.rs and desktop-capabilities.
         "desktop_manageability_version": 2,
         "supports_desktop_auth": True,
         "supports_desktop_backend_ownership": True,
@@ -2650,7 +2649,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
-        # Deliberately unauthenticated: an endpoint URL is no host fingerprint.
+        # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),
         **_modelscope_page_links(),
@@ -2666,7 +2665,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         ),
         **({"desktop_owner": owner} if (owner := _desktop_owner()) else {}),
     }
-    # Older launchers fall back to this route: set the warm marker here too.
+    # Older launchers fall back to this route: needs the warm marker.
     if _torch_warm_in_progress():
         base["torch_warm_in_progress"] = True
     if _inference_active():
@@ -2680,7 +2679,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     if not subject:
         return base
 
-    # Re-read: a forced re-detect can land during bearer await.
+    # Re-read: a re-detect can land during bearer await.
     snapshot = _hardware_snapshot()
     if _superseded_by_mlx_repair(snapshot):
         mlx_repairing = True
@@ -2688,7 +2687,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
 
     platform_map = {"darwin": "mac", "win32": "windows", "linux": "linux"}
     device_type = platform_map.get(sys.platform, sys.platform)
-    # Separate from device_type: Intel Macs spill to system RAM; Apple Silicon has one pool.
+    # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
@@ -2707,8 +2706,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         # Keep authed: reason fingerprints the host.
         authed["chat_only"] = snapshot[0]
         authed["chat_only_reason"] = snapshot[1]
-        # Developer mode's CPU video opt-in, so the sidebar can keep the Video row navigable on a
-        # CPU-only host that opted in. Read only on that host: everywhere else it cannot matter.
+        # Developer mode's CPU video opt-in: keeps the sidebar's Video row navigable on a CPU-only host.
         authed["video_cpu_opt_in"] = False
         if snapshot[0] and snapshot[1] == "no_gpu":
             try:
@@ -3353,7 +3351,7 @@ def _nvfp4_diffusion_enabled() -> bool:
 
 
 def _checkpoint_quant_formats() -> list[str]:
-    """CUDA only: nvidia-smi sees cards that CPU-only torch or a device mask cannot load on."""
+    """CUDA only: nvidia-smi sees cards CPU-only torch or a device mask cannot load on."""
     try:
         from utils.hardware import get_device
         from utils.hardware.hardware import _backend_label
@@ -3367,7 +3365,7 @@ def _checkpoint_quant_formats() -> list[str]:
 
 
 def _lora_precision_support(probe: bool = True) -> Optional[dict]:
-    """LoRA precision verdicts: None pending, {} nothing to gate; probe=False just reads child's answer."""
+    """None pending, {} nothing to gate; probe=False just reads child's answer."""
     try:
         from utils.hardware import hardware
 
@@ -3566,7 +3564,7 @@ def get_system_info(
         logger.debug(f"Failed to get boot time: {e}")
         boot_time = None
 
-    # Metadata versions: a 3s poll must never import heavy ML libs.
+    # A 3s poll must never import ML libs.
     from importlib.metadata import PackageNotFoundError, version as pkg_version
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
@@ -3618,7 +3616,7 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         "int8_full_finetuning": _int8_full_finetuning(),
-        # Default on: older clients send no flag and await the verdict here.
+        # Default on: older clients send no flag but await the verdict.
         "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
@@ -3778,7 +3776,7 @@ def get_hardware_info(
         )
         devices = devices or dedicated
         if dedicated:
-            # No free figure: LoRA/QLoRA picker reads it; torch can't train on this card.
+            # No free figure: LoRA/QLoRA picker reads it; torch can't train here.
             gpu_summary = {
                 "gpu_name": dedicated[0].get("name"),
                 "vram_total_gb": dedicated[0].get("memory_total_gb"),
@@ -3824,7 +3822,7 @@ def _strip_crossorigin(html_bytes: bytes) -> bytes:
 
 
 def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
-    """Callers must send the returned nonce in _CSP_SCRIPT_NONCE_HEADER so CSP allows the script."""
+    """Callers must send the returned nonce in _CSP_SCRIPT_NONCE_HEADER for CSP."""
     import json as _json
     import secrets as _secrets
 
@@ -3837,7 +3835,7 @@ def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
     if installation_has_managed_accounts():
         return html_bytes, None
 
-    # Desktop shell never reads it; any local process can fetch this page on loopback.
+    # Desktop shell never reads it; any local process can fetch this page.
     if _desktop_owner() is not None:
         return html_bytes, None
 
@@ -3876,7 +3874,6 @@ def _is_same_origin_request(request: Request) -> bool:
     origin = request.headers.get("origin")
     if origin is None:
         return True
-    # RFC 6454 6.1: empty Origin is invalid.
     if not origin:
         return False
     if origin == "null":
@@ -3961,7 +3958,7 @@ _INDEX_ROOT_SCRIPT_SRC = _re.compile(rb'(<script\b[^>]*?\ssrc=")(/(?!/)[^"?#]+)(
 
 
 def _root_file_version(stat_result: os.stat_result) -> str:
-    # inode + ctime catch same-size, mtime-restoring copies (cp -p, rsync -a).
+    # inode + ctime catch same-size, mtime-restoring copies.
     return _root_file_version_of(
         stat_result.st_size, stat_result.st_mtime_ns, stat_result.st_ino, stat_result.st_ctime_ns
     )
@@ -4103,7 +4100,7 @@ def _match_assets_before_api_routes(app: FastAPI) -> None:
     routes.insert(position, mount)
 
 
-# No fetch handler, and caches stay: another app's caches are not Studio's to clear.
+# No fetch handler; caches stay: another app's are not ours to clear.
 _RETIRING_SERVICE_WORKER = (
     'self.addEventListener("install", () => self.skipWaiting());\n'
     'self.addEventListener("activate", (event) => event.waitUntil(self.registration.unregister()));\n'
@@ -4200,7 +4197,7 @@ def setup_frontend(
         if is_engine_probe_path(full_path):
             raise HTTPException(status_code = 404, detail = "API endpoint not found")
 
-        # Retire another app's service worker; the app shell would keep it alive.
+        # The app shell would keep another app's service worker alive.
         if request.headers.get("service-worker") == "script":
             return Response(
                 content = _RETIRING_SERVICE_WORKER,
@@ -4214,7 +4211,7 @@ def setup_frontend(
     return True
 
 
-# Must run after every module-level route is registered; later routes stay unguarded.
+# Must run after every module-level route; later routes stay unguarded.
 from utils.route_prefix_guard import install_route_prefix_guards  # noqa: E402
 
 install_route_prefix_guards(app.router.routes)

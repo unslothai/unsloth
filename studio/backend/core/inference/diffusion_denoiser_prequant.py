@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from contextlib import nullcontext
 from typing import Any, Optional
 
 from .diffusion_families import IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME
@@ -28,7 +29,6 @@ def pipeline_seed_supported(fam: Any) -> bool:
 
 
 HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
-# H3-Image checks its own.
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
     {
         "flux.1",
@@ -37,14 +37,13 @@ _HOSTED_INT8_LORA_FAMILIES = frozenset(
         "flux.3-klein-base",
         "krea-2",
         "moss-image",
-        "qwen-image",
         "qwen-image-2.1",
         "z-image",
     }
 )
 
 
-# diffusers joins Q / K / V for a LoKr made for the joined layer, which int8 weights cannot do. Kohya names fail on both.
+# diffusers joins Q / K / V for a LoKr made for the joined layer, which int8 weights cannot do.
 _FUSED_QKV_LOKR_FAMILIES = frozenset({"flux.2-klein"})
 _FUSED_QKV_LOKR = re.compile(r"(?:^|\.)(?:to_|to_added_)?qkv\.lokr_")
 _KINDS_TTL_S = 600.0
@@ -76,22 +75,28 @@ def hosted_int8_takes_lora_files(
     loras: Any,
     hf_token: Optional[str] = None,
     logger: Any = None,
+    local_files_only: bool = False,
 ) -> bool:
-    """Reads only headers. One file that needs the released weights, or cannot be read, decides for all."""
     if getattr(fam, "name", None) not in _FUSED_QKV_LOKR_FAMILIES:
         return True
-    from .diffusion_lora import lora_file_keys, lora_sources
+    from .diffusion_lora import cache_only_loras, lora_file_keys, lora_sources
 
     try:
-        for source in lora_sources(loras, family = fam.name, hf_token = hf_token):
-            seen = _KINDS_SEEN.get(source) if isinstance(source, tuple) else None
+        for lora in loras:
+            spec_id, weight = (lora.id, lora.weight) if hasattr(lora, "id") else lora
+            if not weight:
+                continue
+            seen = _KINDS_SEEN.get((spec_id, local_files_only))
             if seen is None or time.monotonic() - seen[0] > _KINDS_TTL_S:
-                seen = (
-                    time.monotonic(),
-                    lora_keys_need_dense(fam, lora_file_keys(source, hf_token)),
-                )
-                if isinstance(source, tuple):
-                    _KINDS_SEEN[source] = seen
+                with cache_only_loras() if local_files_only else nullcontext():
+                    sources = lora_sources([(spec_id, weight)], family = fam.name, hf_token = hf_token)
+                    dense = any(
+                        lora_keys_need_dense(fam, lora_file_keys(s, hf_token)) for s in sources
+                    )
+                seen = (time.monotonic(), dense)
+                # A file on disk can be replaced under its name.
+                if all(isinstance(s, tuple) for s in sources):
+                    _KINDS_SEEN[(spec_id, local_files_only)] = seen
             if seen[1]:
                 if logger is not None:
                     logger.info(
@@ -99,7 +104,7 @@ def hosted_int8_takes_lora_files(
                         fam.name,
                     )
                 return False
-    except Exception as exc:  # noqa: BLE001 -- the load names what is wrong with the file
+    except Exception as exc:
         if logger is not None:
             logger.info(
                 "diffusion.denoiser_prequant: LoRA header not read (%s), so the released weights are used",
@@ -353,6 +358,8 @@ def prequant_artifact_label(source: Any, module: Any = None) -> Optional[str]:
     location = getattr(source, "location", None)
     if not location:
         return None
+    if getattr(source, "local_file", None):
+        return f"prequant:{os.path.basename(source.local_file)}"
     if kind != "repo":
         return f"prequant:{location}"
     filename = _loaded_filename(module) or getattr(source, "filename", None)

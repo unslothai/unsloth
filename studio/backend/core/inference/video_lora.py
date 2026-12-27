@@ -16,7 +16,7 @@ from typing import Any, Iterable, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 
-# Shared with core/inference/diffusion.py so both backends describe a baked set alike.
+# Shared with core/inference/diffusion.py.
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
@@ -1045,7 +1045,7 @@ def bake_into_module_(
 
     from .lora_rounding import round_merged
 
-    # 16-bit factors as stored: an fp32 copy of a multi-GB LoRA would double its host footprint.
+    # 16-bit factors as stored: an fp32 copy would double the LoRA's host footprint.
     deltas = read_deltas(files, family = family, as_stored = True)
     adapted = len(deltas)
     if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
@@ -1215,7 +1215,7 @@ def attach_side_branch_(
     dtype: Any = None,
     component: str = "transformer",
 ) -> int:
-    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; base weights are never rewritten."""
+    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -1241,7 +1241,7 @@ def attach_side_branch_(
     from peft.tuners.lora.layer import Linear as LoraLinear
 
     config._register_custom_module({torch.nn.Linear: LoraLinear})
-    # A native int8 Linear rebuilds its whole weight on every `.weight` read, and PEFT reads it often.
+    # A native int8 Linear rebuilds its weight on every `.weight` read; PEFT reads it often.
     with _native_layers_as_linears(module):
         inject_adapter_in_model(config, module, adapter_name = SIDE_BRANCH_ADAPTER)
     wrapped = dict(module.named_modules())
@@ -1261,7 +1261,7 @@ def attach_side_branch_(
                     f"{m}: side-branch scaling is {layer.scaling[SIDE_BRANCH_ADAPTER]}, expected 1"
                 )
             if int(a.shape[1]) == int(base.in_features) + 1:
-                # A folded modulation layer: the last column is A's bias, which B scales with the rest.
+                # Folded modulation layer: the last column is A's bias, which B scales too.
                 a, bias = a[:, :-1], a[:, -1]
                 la.bias = torch.nn.Parameter(bias.to(target).contiguous(), requires_grad = False)
             la.weight = torch.nn.Parameter(a.to(target).contiguous(), requires_grad = False)
@@ -1270,7 +1270,7 @@ def attach_side_branch_(
     resolve_peft_forward()
     module.requires_grad_(False)
     setattr(module, SIDE_BRANCH_ATTR, len(factors))
-    # Cache writers read this: an adapted denoiser must never be served as the base.
+    # Cache writers read this: an adapted denoiser must never be served as base.
     setattr(module, LORAS_BAKED_ATTR, True)
     return len(factors)
 
@@ -1280,7 +1280,7 @@ OFF_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_OFF_IN_PLACE"
 # (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
 SWITCHABLE_ATTR = "_unsloth_switchable_loras"
-# True: a load without the LoRAs runs another, faster build, so leaving one out loads the model
+# True: a load without the LoRAs runs a faster build, so leaving one out loads the model
 FASTER_WITHOUT_ATTR = "_unsloth_faster_without_loras"
 SIDE_BRANCH_DTYPE_ATTR = "_unsloth_side_branch_dtype"
 
