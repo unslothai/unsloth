@@ -1846,6 +1846,8 @@ def _restore_multi_process_layout(request: TrainingStartRequest, stored: dict) -
     from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
 
     request.parallel_mode = plan.get("mode")
+    if not request.gpu_ids:
+        request.gpu_ids = plan.get("gpu_ids")
     request.parallel_spec = plan.get("spec") if request.parallel_mode == "custom" else None
     request.fsdp2_row_sharded_embedding = (plan.get("env") or {}).get(
         ROW_SHARDED_EMBEDDING_ENV

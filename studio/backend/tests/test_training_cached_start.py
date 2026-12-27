@@ -2284,16 +2284,17 @@ def test_resume_resource_provenance_restores_model_structure():
 @pytest.mark.parametrize(
     "plan, client, expected",
     [
-        ({"mode": "ddp", "spec": "dp=2"}, {}, ("ddp", None, False)),
-        ({"mode": "custom", "spec": "dp=2,tp=2"}, {}, ("custom", "dp=2,tp=2", False)),
+        ({"mode": "ddp", "gpu_ids": [1, 3]}, {}, ("ddp", None, False, [1, 3])),
+        ({"mode": "ddp", "gpu_ids": [1, 3]}, {"gpu_ids": [0, 2]}, ("ddp", None, False, [0, 2])),
+        ({"mode": "custom", "spec": "dp=2,tp=2"}, {}, ("custom", "dp=2,tp=2", False, None)),
         (
             {"mode": "fsdp2", "env": {"UNSLOTH_FSDP2_ROW_SHARDED_EMBEDDING": "1"}},
             {},
-            ("fsdp2", None, True),
+            ("fsdp2", None, True, None),
         ),
-        ({"mode": "ddp"}, {"parallel_mode": "single"}, ("single", None, False)),
-        ({"mode": "layer_split", "launcher": "single_process"}, {}, (None, None, False)),
-        (None, {}, (None, None, False)),
+        ({"mode": "ddp"}, {"parallel_mode": "single"}, ("single", None, False, None)),
+        ({"mode": "layer_split", "launcher": "single_process"}, {}, (None, None, False, None)),
+        (None, {}, (None, None, False, None)),
     ],
 )
 def test_resume_keeps_the_multi_gpu_layout_of_the_source_run(plan, client, expected):
@@ -2315,6 +2316,7 @@ def test_resume_keeps_the_multi_gpu_layout_of_the_source_run(plan, client, expec
         request.parallel_mode,
         request.parallel_spec,
         request.fsdp2_row_sharded_embedding,
+        request.gpu_ids,
     ) == expected
 
 
