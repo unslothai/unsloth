@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A FLUX.3 edit reads its first picture on the output's own token grid, as BFL's pipeline does."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -23,7 +21,6 @@ from .test_diffusion_flux3 import _Face  # noqa: E402
 from .test_diffusion_unified_edit import _flux2, _png  # noqa: E402
 
 KLEIN = detect_family("black-forest-labs/flux-3-image-klein")
-# phone 4:3 both ways, Studio's 4:3 preset, 5:4, 4:5, 21:9, A4 scan
 OFF_GRID = [
     (4032, 3024),
     (3024, 4032),

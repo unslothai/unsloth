@@ -210,7 +210,6 @@ def _preprocess_reference(own: Any, target: Any, image: Any, *args: Any, **kwarg
 
 
 def _bridge_reference_preprocess(mp: Any) -> bool:
-    """Keeps a fitted reference's size; per-row references of a batched call are preprocessed alone, then stacked."""
     import weakref
 
     processor = getattr(mp, "image_processor", None)
@@ -597,7 +596,6 @@ def prepare_reference(image: Any) -> Any:
     return crop_reference_to_grid(resize_reference(image))
 
 
-# "0": the first reference keeps its own 1 MP grid, one token off the output's for 4:3, 5:4 or 21:9.
 REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_FLUX3_REFERENCE_MATCH"
 
 
@@ -612,8 +610,7 @@ def reference_match_disabled() -> bool:
 
 
 def match_reference(image: Any, width: Optional[int], height: Optional[int]) -> Any:
-    """BFL and diffusers give the output the first reference's size. Studio rounds the output on its own, so a
-    reference within one token of it is fitted to exactly the output's grid."""
+    """Fits a reference within one token of the output onto its grid, as BFL and diffusers size the output from it."""
     import math
 
     from PIL import Image
