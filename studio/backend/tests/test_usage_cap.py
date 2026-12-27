@@ -262,6 +262,49 @@ def test_running_totals_are_not_added_up():
     assert used() == 13
 
 
+def test_local_preflight_reuses_only_an_uncontended_receipt(monkeypatch):
+    limit(100)
+    checks = []
+    check = usage_cap._check
+
+    def counted(*args):
+        checks.append(args)
+        return check(*args)
+
+    monkeypatch.setattr(usage_cap, "_check", counted)
+    use(10, 5)
+    asyncio.run(usage_cap.require(LOCAL))
+    assert not checks
+    with ModelCall(LOCAL, HELLO) as a:
+        use(10, 5)
+        a.read({"usage": {"prompt_tokens": 69, "completion_tokens": 1}})
+    with pytest.raises(TokenLimitReached):
+        asyncio.run(usage_cap.require(LOCAL))
+    limit(150)
+    use(10, 5)
+    limit(100)
+    with pytest.raises(TokenLimitReached):
+        asyncio.run(usage_cap.require(LOCAL))
+    assert used() == 115
+
+
+@pytest.mark.parametrize(
+    "thought",
+    [
+        {"reasoning_content": "x" * 48000},
+        {"reasoning": "x" * 48000},
+        {"reasoning_details": [{"type": "reasoning.text", "text": "x" * 48000}]},
+        {"content": [{"type": "thinking", "thinking": "x" * 48000}]},
+    ],
+)
+def test_missing_usage_counts_thoughts_and_text(thought):
+    limit(100000)
+    with ModelCall(LOCAL, HELLO) as call:
+        call.read({"choices": [{"delta": thought}]})
+        call.read({"choices": [{"delta": {"content": "Done"}}], "usage": {"prompt_tokens": 1}})
+    assert used() == 12002
+
+
 @pytest.mark.parametrize(
     "usage, expected",
     [

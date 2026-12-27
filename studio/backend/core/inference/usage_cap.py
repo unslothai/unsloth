@@ -50,6 +50,8 @@ _LONGEST_PLAIN_RUN = 4096
 _ledger = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "usage-cap")
 _off_until: dict[Any, float] = {}
 _limited: set[Any] = set()
+_last_local: dict[Any, _Charge] = {}
+on_wal_keeper_closed(_last_local.clear)
 on_wal_keeper_closed(_off_until.clear)
 on_wal_keeper_closed(_limited.clear)
 _extra_in_flight: Counter[str] = Counter()
@@ -272,6 +274,7 @@ def change_plan(changes: dict[str, Any], password: Optional[str] = None) -> Stan
         db.write(conn, **vars(plan))
         after = _standing(conn, time.time())
     key = _account_key()
+    _last_local.pop(key, None)
     _off_until.pop(key, None)
     if plan.active:
         _limited.add(key)
@@ -304,7 +307,7 @@ def on_ledger(action: Callable[..., Any], *args: Any) -> "asyncio.Future[Any]":
     return asyncio.wrap_future(_ledger.submit(run_as, current_account(), action, *args))
 
 
-@dataclass(frozen = True)
+@dataclass(slots = True)
 class _Charge:
     account: Any
     slot: int
@@ -312,12 +315,16 @@ class _Charge:
     input: int
     new_input: int
     extra_reply: Optional[str]
+    remaining: int = 0
+    preflight_until: float = 0
 
 
 def _open_charge(
     source: str, input: int, new_input: int, reply: Optional[_Reply]
 ) -> Optional[_Charge]:
     now = time.time()
+    key = _account_key()
+    _last_local.pop(key, None)
     with connection("BEGIN IMMEDIATE") as conn:
         standing, extra = _refuse_if_reached(conn, source, reply, now)
         if not standing.plan.active:
@@ -330,10 +337,19 @@ def _open_charge(
             db.write(conn, extra_reply = reply.id)
     if extra:
         _extra_in_flight[reply.id] += 1
-    return _Charge(current_account(), slot, source, input, new_input, reply.id if extra else None)
+    charge = _Charge(current_account(), slot, source, input, new_input, reply.id if extra else None)
+    if source == LOCAL and not extra:
+        for meter in standing.meters:
+            if meter.scope in (LOCAL, EVERYTHING) and meter.cap is not None:
+                charge.remaining = meter.cap - meter.used
+                _last_local[key] = charge
+    return charge
 
 
 def _close_charge(charge: _Charge, input: int, new_input: int, output: int) -> None:
+    key = _account_key()
+    if _last_local.get(key) is not charge:
+        _last_local.pop(key, None)
     reply = charge.extra_reply
     if reply is not None:
         _extra_in_flight[reply] -= 1
@@ -483,8 +499,20 @@ class ModelCall:
             self.hear(choice.get("text"))
             said = choice.get("delta") or choice.get("message")
             if isinstance(said, dict):
-                self.hear(said.get("content"))
-                self.hear(said.get("reasoning_content") or said.get("reasoning"))
+                content = said.get("content")
+                if isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict):
+                            self.hear(part.get("text") or part.get("thinking"))
+                else:
+                    self.hear(content)
+                if said.get("refusal"):
+                    self.hear(said["refusal"])
+                if said.get("reasoning_details"):
+                    from core.inference.sse_control_frames import delta_reasoning_text
+                    self.hear(delta_reasoning_text(said) or said.get("reasoning"))
+                else:
+                    self.hear(said.get("reasoning_content") or said.get("reasoning"))
                 tools = said.get("tool_calls")
                 for tool in tools if isinstance(tools, list) else ():
                     fn = tool.get("function") if isinstance(tool, dict) else None
@@ -548,6 +576,11 @@ class ModelCall:
             input = self._total - output
         if output == 0 and (failed or self._failed):
             input = 0
+        key = usage_home_key(), charge.account.account_id
+        if _last_local.get(key) is not charge:
+            _last_local.pop(key, None)
+        elif charge.remaining > input + output:
+            charge.preflight_until = monotonic() + 1
         _ledger.submit(
             run_as,
             charge.account,
@@ -639,6 +672,10 @@ def charge_finished(source: str, usage_line: Optional[str]) -> None:
 
 async def require(source: Optional[str] = None) -> None:
     if not _is_off():
+        # Skip only the redundant route read. Dispatch always rechecks inside BEGIN IMMEDIATE.
+        if source == LOCAL and (last := _last_local.pop(_account_key(), None)):
+            if last.preflight_until > monotonic():
+                return
         await on_ledger(_check, source, _reply.get())
 
 
