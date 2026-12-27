@@ -6266,11 +6266,24 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
-def prime_flux3_pair_tokenizer(state: Any) -> None:
+def flux3_pair_tokenizer_missing(state: Any) -> bool:
     """With a second card's copy, two waiting requests may share a call and their key needs a private tokenizer: 0.8 s
     for Klein's, which the first picture with another one waiting would pay."""
     from .image_request_batching import batch_max
-    if batch_max() > 1 and _flux3_pair_coalesce(None, state):
+
+    if batch_max() <= 1 or not is_flux3_family(getattr(state, "family", None)):
+        return False
+    with _KEY_TOKENIZERS_LOCK:
+        copied = all(
+            tok in _KEY_TOKENIZERS
+            for tok in _pipe_tokenizers(state.pipe)
+            if getattr(tok, "is_fast", False)
+        )
+    return not copied and _flux3_pair_coalesce(None, state)
+
+
+def prime_flux3_pair_tokenizer(state: Any) -> None:
+    if flux3_pair_tokenizer_missing(state):
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -23619,9 +23632,12 @@ class DiffusionBackend:
         }
 
     def _arm_after_load(self, state: Any) -> None:
-        if getattr(state, "after_load", None) is None:
-            return
         try:
+            # a load that compiles nothing still needs the tokenizer for its copy on the second card
+            if getattr(state, "after_load", None) is None and not (
+                _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+            ):
+                return
             if self.card_replicas_serving() or (
                 _on_two_cards(state.pipe) and not _copy_armed(state.pipe)
             ):
@@ -23633,8 +23649,12 @@ class DiffusionBackend:
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
 
     def after_load_ready(self, state: Any) -> Optional[bool]:
-        """Whether ``after_load_pass`` may start now; None: the load is gone or already rendered."""
-        if self._state is not state or state.generation_count:
+        """Whether ``after_load_pass`` may start now; None: the load is gone, or rendered and has nothing left to do."""
+        if self._state is not state:
+            return None
+        if state.generation_count and not (
+            _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+        ):
             return None
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
             return False
@@ -23669,7 +23689,12 @@ class DiffusionBackend:
                 if not self._generate_lock.acquire(blocking = False):
                     return False
                 try:
+                    if state.after_load is None or state.generation_count:
+                        # nothing to compile, or the first image did it
+                        prime_flux3_pair_tokenizer(state)
+                        return True
                     from .diffusion_multigpu import prepare_copy_while_idle
+
                     pictures = prepare_copy_while_idle(state.pipe)
                     if pictures is not None and not stopped():
                         prime_flux3_pair_tokenizer(state)

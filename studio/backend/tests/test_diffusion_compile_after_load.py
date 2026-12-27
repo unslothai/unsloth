@@ -964,10 +964,13 @@ class _Tokenizer:
     "family, refusal, copies",
     [("flux.3-klein", None, 1), ("flux.3-klein", "no room", 0), ("z-image", None, 0)],
 )
+@pytest.mark.parametrize("after_load", ["compile", None])
+@pytest.mark.parametrize("pictures", [0, 1])
 def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
-    engine, monkeypatch, family, refusal, copies
+    engine, monkeypatch, family, refusal, copies, after_load, pictures
 ):
-    """Measured on two RTX 3060: the first picture with a second user waiting took 0.9 s longer for this copy."""
+    """Measured on two RTX 3060: the first picture with a second user waiting took 0.9 s longer for this copy; on two
+    T4, whose loads compile nothing, 1.1 s."""
     from types import SimpleNamespace
 
     from core.inference import diffusion as d
@@ -984,8 +987,26 @@ def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
     monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
     monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: 2)
     monkeypatch.setattr(mg, "flux3_rows_pair_refusal", lambda pipe: refusal)
-    state.after_load = "compile"
+    state.after_load = after_load
+    state.generation_count = pictures
+    monkeypatch.setattr(d, "_copy_armed", lambda pipe: True)
+    monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: False, raising = False)
+    started = []
+    monkeypatch.setattr(bg, "after_load", lambda *a: started.append(a))
+    engine.b._arm_after_load(state)
+    assert bool(started) is bool(copies or after_load)
+    if not pictures or copies:
+        assert engine.b.after_load_ready(state) is True
+    else:
+        assert engine.b.after_load_ready(state) is None
     assert engine.b.after_load_pass(state) is True
+    # only a load that compiles, before its first picture, draws one in the pass
+    assert len([x for x in engine.b.log if isinstance(x, dict)]) == (
+        after_load == "compile" and not pictures
+    )
+    assert not engine.b._generate_lock.locked()
+    if copies and pictures:
+        assert engine.b.after_load_ready(state) is None
     assert _Tokenizer.copies == copies and (tok in d._KEY_TOKENIZERS) is bool(copies)
     d._KEY_TOKENIZERS_WANTED.add(tok)  # a second request arrived while a picture is made
     try:
