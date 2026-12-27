@@ -1871,7 +1871,7 @@ _BNB_GEMM_4BIT_MAX_ROWS = max(
     _BNB_GEMM_4BIT_ROCM_RULE[0], *(r[0] for r in _BNB_GEMM_4BIT_ARCH_RULES.values())
 )
 _BNB_GEMM_4BIT_SHIM_ROWS = 16
-_BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
+_BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151", "gfx1150")
 # sm75 has fp16 MMA only: bitsandbytes itself dequantizes bf16 batches of 8+ there.
 _BNB_GEMM_4BIT_DTYPES = (torch.float16,)
 # None = undecided; False lets fast_linear_forward skip the check.
