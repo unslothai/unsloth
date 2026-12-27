@@ -126,19 +126,21 @@ def _pipe(torch, encoder_hooked = False):
 
 
 @pytest.mark.parametrize(
-    "policy, stream_encoders, split, budget, moves",
+    "policy, stream_encoders, split, budget, integrated, moves",
     [
-        ("group", False, None, 14, True),
-        ("group", False, None, 5, False),  # the denoiser alone does not fit either
-        ("group", True, None, 14, False),
-        ("group", False, 1, 14, False),
-        ("model", False, None, 14, False),
+        ("group", False, None, 14, False, True),
+        ("group", False, None, 5, False, False),  # the denoiser alone does not fit either
+        ("group", True, None, 14, False, False),
+        ("group", False, 1, 14, False, False),
+        ("model", False, None, 14, False, False),
+        ("group", False, None, 14, True, False),
     ],
 )
 def test_a_refused_load_streams_the_encoder_only_if_that_makes_it_fit(
-    policy, stream_encoders, split, budget, moves
+    monkeypatch, policy, stream_encoders, split, budget, integrated, moves
 ):
     torch = pytest.importorskip("torch")
+    _discrete(monkeypatch, integrated)
     if not hasattr(torch, "nn"):
         pytest.skip(reason = "the suite replaced torch with a stub that has no nn")
 
@@ -156,7 +158,7 @@ def test_a_refused_load_streams_the_encoder_only_if_that_makes_it_fit(
 
     plan = _Plan()
     out = V._stream_encoder_plan(
-        _pipe(torch), plan, lambda floor: None if floor <= budget else "needs about"
+        _pipe(torch), plan, "cuda:0", lambda floor: None if floor <= budget else "needs about"
     )
     assert (out is not plan) is moves
     if moves:
@@ -175,23 +177,16 @@ def _state(pipe, policy = "group"):
     return _State(pipe)
 
 
-def _discrete(
-    monkeypatch,
-    torch,
-    integrated = False,
-):
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda device = None: types.SimpleNamespace(is_integrated = integrated),
-    )
+def _discrete(monkeypatch, integrated = False):
+    from core.inference import host_pinning
+    monkeypatch.setattr(host_pinning, "device_is_integrated", lambda device = None: integrated)
 
 
 def test_the_floors_drop_by_the_encoder(monkeypatch):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_te_residency as residency
 
-    _discrete(monkeypatch, torch)
+    _discrete(monkeypatch)
     pipe = _pipe(torch)
 
     def release(
@@ -216,7 +211,7 @@ def test_the_encoder_stays_where_moving_it_does_not_help(monkeypatch, why):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_te_residency as residency
 
-    _discrete(monkeypatch, torch, integrated = why == "integrated")
+    _discrete(monkeypatch, integrated = why == "integrated")
     if why == "env":
         monkeypatch.setenv(V.GROUP_STREAM_ENCODER_ENV, "0")
     monkeypatch.setattr(residency, "_placement_kind", lambda *a: residency.KIND_PLAIN)
@@ -230,7 +225,7 @@ def test_a_move_that_frees_nothing_is_undone(monkeypatch):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_te_residency as residency
 
-    _discrete(monkeypatch, torch)
+    _discrete(monkeypatch)
     undone = []
     monkeypatch.setattr(residency, "_placement_kind", lambda *a: residency.KIND_PLAIN)
     monkeypatch.setattr(residency.EncoderResidency, "release", lambda *a, **k: 12)
@@ -248,7 +243,7 @@ def test_a_real_encoder_streams_with_the_same_output(monkeypatch):
         pytest.skip(reason = "streams a real module onto a CUDA device")
     from diffusers.hooks import apply_group_offloading
 
-    _discrete(monkeypatch, torch)  # the CI card is integrated; the path is the same
+    _discrete(monkeypatch)  # the CI card is integrated; the path is the same
 
     class _Blocks(torch.nn.Module):
         def __init__(self, width, count):

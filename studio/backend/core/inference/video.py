@@ -7841,7 +7841,7 @@ def _group_stream_encoder_enabled() -> bool:
 
 
 def _stream_encoder_plan(
-    pipe: Any, plan: Any, refused: Callable[[Optional[int]], Optional[str]]
+    pipe: Any, plan: Any, device: Any, refused: Callable[[Optional[int]], Optional[str]]
 ) -> Any:
     """Balanced keeps the text encoder on the card; where that is refused, stream it as Automatic does, if it then fits."""
     if (
@@ -7852,6 +7852,10 @@ def _stream_encoder_plan(
         or getattr(plan, "secondary_ordinal", None) is not None
         or getattr(plan, "layer_split", None) is not None
     ):
+        return plan
+    from .host_pinning import device_is_integrated
+
+    if device_is_integrated(device):
         return plan
     streamed = dataclasses.replace(plan, stream_text_encoders = True)
     floor = _video_offload_vram_floor_mib(pipe, streamed)
@@ -7876,16 +7880,15 @@ def _stream_encoder_for_clip(
     ):
         return False
     try:
-        import torch
-
         from . import diffusion_te_residency as te_residency
         from .diffusion_multigpu import current_selection, parked_components
+        from .host_pinning import device_is_integrated
 
         pipe = state.pipe
         if current_selection() is not None or parked_components(pipe):
             return False
         # shared memory: a copy in RAM frees nothing
-        if getattr(torch.cuda.get_device_properties(device), "is_integrated", False):
+        if device_is_integrated(device):
             return False
         if te_residency._placement_kind(pipe, device) != te_residency.KIND_PLAIN:
             return False
@@ -16677,7 +16680,7 @@ class VideoBackend:
 
                 shortfall = _load_refusal(vram_floor_mib)
                 if shortfall is not None:
-                    streamed = _stream_encoder_plan(pipe, plan, _load_refusal)
+                    streamed = _stream_encoder_plan(pipe, plan, target.torch_device, _load_refusal)
                     if streamed is not plan:
                         logger.info("video.memory: %s", streamed.reasons[-1])
                         plan, shortfall = streamed, None
