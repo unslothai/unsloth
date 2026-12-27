@@ -266,17 +266,19 @@ def test_linux_gguf_does_not_download_what_the_load_refuses(ryzen, monkeypatch, 
         backend.load_pipeline(repo, **pick)
 
 
-def test_a_chat_model_locked_in_ram_counts_as_replaceable(tmp_path):
+def test_a_chat_model_locked_in_ram_counts_as_replaceable(monkeypatch, tmp_path):
     if not sys.platform.startswith("linux"):
         pytest.skip("reads /proc")
     size = 4 * MIB
     path = tmp_path / "chat.gguf"
     path.write_bytes(b"x" * size)
     memory = SimpleNamespace(total_mib = 0, free_mib = 0)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
     libc = ctypes.CDLL(None, use_errno = True)
     with open(path, "r+b") as handle, mmap.mmap(handle.fileno(), size) as weights:
         view = ctypes.c_char.from_buffer(weights)
         try:
+            assert weights[:] == b"x" * size  # mapped before the first reading
             before = dm.replaceable_ram_mib(memory)
             if libc.mlock(ctypes.byref(view), ctypes.c_size_t(size)):
                 pytest.skip("this host does not allow locked memory")
