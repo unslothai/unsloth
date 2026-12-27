@@ -8718,12 +8718,16 @@ def _monitor_usage(
     # isinstance, not truthiness: a non-dict usage would raise into the stream.
     if isinstance(usage, dict) and usage:
         details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
+        prompt = usage.get("prompt_tokens") or usage.get("input_tokens")
         completion = usage.get("completion_tokens") or usage.get("output_tokens")
-        if completion is None and usage.get("completion_tokens") == 0 and _token_limit_enabled():
-            completion = 0
+        if (prompt is None or completion is None) and _token_limit_enabled():
+            if prompt is None and usage.get("prompt_tokens") == 0:
+                prompt = 0
+            if completion is None and usage.get("completion_tokens") == 0:
+                completion = 0
         api_monitor.set_usage(
             monitor_id,
-            prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
+            prompt_tokens = prompt,
             included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
             completion_tokens = completion,
             total_tokens = usage.get("total_tokens"),

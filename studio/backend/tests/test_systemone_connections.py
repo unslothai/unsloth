@@ -933,21 +933,35 @@ def test_audio_is_still_not_forwarded_to_a_connection(upstream):
     assert upstream.calls == []
 
 
-def test_connection_decisions_share_the_allowance(upstream, monkeypatch):
+@pytest.mark.parametrize("source", ["local", "connection", "no_usage"])
+def test_decisions_share_the_allowance(upstream, monkeypatch, source):
     from core.inference import api_monitor, token_limit
     from storage import studio_db
     from storage.api_usage_db import record_api_usage
 
     client = _client()
-    saved = client.put("/api/settings/systemone", json = {"model": _connection()})
-    assert saved.status_code == 200, saved.text
+    reply = UPSTREAM.copy()
+    if source == "local":
+
+        def decide(*args):
+            upstream.calls.append(args)
+            return {**reply, "truncated": False}
+
+        monkeypatch.setattr(laya_runtime, "decide", decide)
+    else:
+        if source == "no_usage":
+            del reply["usage"]
+            upstream.replies[0] = httpx.Response(200, json = reply)
+        saved = client.put("/api/settings/systemone", json = {"model": _connection()})
+        assert saved.status_code == 200, saved.text
     monitor = api_monitor.ApiMonitor(terminal_callback = record_api_usage)
     monkeypatch.setattr(api_monitor, "api_monitor", monitor)
     assert studio_db.compare_and_set_app_setting(
         "token_limit", None, {"enabled": True, "limit": 50}
     )
-    assert _post(client, "default").json() == UPSTREAM
-    assert token_limit.status()["used"] == 50
+    assert _post(client, "default").json() == reply
+    used = token_limit.status()["used"]
+    assert used >= 50 if source == "no_usage" else used == 50
     response = _post(client, "default")
     assert response.status_code == 429, response.text
     assert int(response.headers["retry-after"]) > 0

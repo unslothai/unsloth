@@ -1016,14 +1016,14 @@ class ApiMonitor:
         prompt = entry.prompt_tokens or 0
         completion = entry.completion_tokens or 0
         total = entry.total_tokens or 0
-        if metered and (
-            not total or (entry.completion_tokens is None and not entry.total_tokens_authoritative)
-        ):
+        if metered and not (total and entry.total_tokens_authoritative):
             # A zero-filled placeholder with actual output isn't a usage report.
             chars = max(entry.reply_chars, len(entry.reply))
-            if chars or entry.stream_deltas:
-                prompt = prompt or (entry.prompt_chars + 3) // 4
-                completion = (chars + 3) // 4 if chars else entry.stream_deltas
+            if chars or entry.stream_deltas or completion:
+                if entry.prompt_tokens is None or not total:
+                    prompt = prompt or (entry.prompt_chars + 3) // 4
+                if entry.completion_tokens is None or not total:
+                    completion = completion or ((chars + 3) // 4 if chars else entry.stream_deltas)
                 total = prompt + completion
         self._terminal_callbacks_inflight[callback_owner] = (
             self._terminal_callbacks_inflight.get(callback_owner, 0) + 1

@@ -365,31 +365,62 @@ async def _decide(
                 400, "api_usage_error", "Audio is not forwarded to Decision API connections"
             )
 
-    if isinstance(checkpoint, catalog.Connection):
-        return await _connection_decide(
-            checkpoint,
-            state,
-            {name: q.model_dump(exclude_unset = True) for name, q in questions.items()},
-            images or None,
-        )
+    from core.inference import token_limit
+
     try:
-        result = await run_in_threadpool(
-            laya_runtime.decide,
-            checkpoint,
-            state,
-            {name: q.model_dump() for name, q in questions.items()},
-            images or None,
-            audio or None,
+        metered = await token_limit.admit(None)
+    except HTTPException as exc:
+        # Both the HTTP and MCP decision clients read this error shape.
+        exc.detail = {"error_type": "api_usage_error", "message": str(exc.detail)}
+        raise
+
+    remote = isinstance(checkpoint, catalog.Connection)
+    payload = {name: q.model_dump(exclude_unset = remote) for name, q in questions.items()}
+    if remote:
+        result = await _connection_decide(checkpoint, state, payload, images or None)
+    else:
+        try:
+            result = await run_in_threadpool(
+                laya_runtime.decide,
+                checkpoint,
+                state,
+                payload,
+                images or None,
+                audio or None,
+            )
+        except laya_runtime.Unavailable as exc:
+            raise _error(exc.status, exc.error_type, exc.message, exc.retry_after) from None
+        if result.pop("truncated"):
+            raise _error(
+                422,
+                "invalid_request_error",
+                "State and questions exceed the Laya context window. "
+                "Shorten the state or use fewer/shorter criteria.",
+            )
+    if metered:
+        from core.inference.api_monitor import api_monitor
+        from utils.account_context import current_account
+
+        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        inputs = usage.get("input_tokens")
+        if inputs is None and not usage.get("total_tokens"):
+            inputs = (state_chars + len(json.dumps(payload, ensure_ascii = False)) + 3) // 4
+        account = current_account()
+        entry = api_monitor.start(
+            endpoint = "/v1/systemone",
+            method = "POST",
+            model = checkpoint.model if remote else checkpoint.name,
+            prompt = "",
+            subject = account.username,
+            via_api_key = account.via_api_key,
         )
-    except laya_runtime.Unavailable as exc:
-        raise _error(exc.status, exc.error_type, exc.message, exc.retry_after) from None
-    if result.pop("truncated"):
-        raise _error(
-            422,
-            "invalid_request_error",
-            "State and questions exceed the Laya context window. "
-            "Shorten the state or use fewer/shorter criteria.",
+        api_monitor.set_usage(
+            entry,
+            prompt_tokens = inputs,
+            completion_tokens = usage.get("output_tokens"),
+            total_tokens = usage.get("total_tokens"),
         )
+        api_monitor.finish(entry)
     return result
 
 
@@ -420,14 +451,6 @@ async def _connection_decide(
         )
     if not config["is_enabled"]:
         raise _error(503, "api_usage_error", f"Provider '{config['display_name']}' is turned off.")
-    from core.inference import token_limit
-
-    try:
-        metered = await token_limit.admit(None)
-    except HTTPException as exc:
-        # Both the HTTP and MCP decision clients read this error shape.
-        exc.detail = {"error_type": "api_usage_error", "message": str(exc.detail)}
-        raise
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
@@ -452,26 +475,6 @@ async def _connection_decide(
         raise _error(
             502, "api_error", f"'{config['display_name']}' did not answer in the System One format."
         )
-    if metered and isinstance(usage := result.get("usage"), dict):
-        from core.inference.api_monitor import api_monitor
-        from utils.account_context import current_account
-
-        account = current_account()
-        entry = api_monitor.start(
-            endpoint = "/v1/systemone",
-            method = "POST",
-            model = connection.model,
-            prompt = "",
-            subject = account.username,
-            via_api_key = account.via_api_key,
-        )
-        api_monitor.set_usage(
-            entry,
-            prompt_tokens = usage.get("input_tokens"),
-            completion_tokens = usage.get("output_tokens"),
-            total_tokens = usage.get("total_tokens"),
-        )
-        api_monitor.finish(entry)
     return result
 
 
