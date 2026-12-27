@@ -5107,10 +5107,12 @@ def test_agent_too_old_to_send_the_flags_keeps_the_server_pin(
     monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: f"/bin/{name}")
     monkeypatch.setattr(start, "_codex_executable_version", lambda executable: version)
     monkeypatch.setattr(start, "_launch", lambda *args, **kwargs: None)
+    _serve_reasoning_model(monkeypatch)
     result = CliRunner().invoke(start.start_app, [agent, mode, *_SESSION_FLAGS])
     assert result.exit_code == 0, result.output
     assert "cannot send --temperature, --top-k itself" in result.output
-    assert "cannot send --reasoning off itself" in result.output
+    # Pi takes reasoning as its thinking level, which every version has.
+    assert ("cannot send --reasoning off itself" in result.output) is (agent == "codex")
     if agent == "pi":
         models = tmp_path / "agents" / "pi" / ".pi" / "agent" / "models.json"
         provider = json.loads(models.read_text())["providers"]["unsloth"]
@@ -9348,6 +9350,80 @@ def test_write_pi_config_preserves_and_idempotent(tmp_path):
     before = path.read_text()
     start.write_pi_config(BASE, "sk-unsloth-abc", MODEL, path)
     assert path.read_text() == before
+
+
+def _serve_reasoning_model(monkeypatch, **status):
+    http_json = start._http_json
+
+    def with_reasoning(method, url, *args, **kwargs):
+        answer = http_json(method, url, *args, **kwargs)
+        if url.split("?")[0].endswith("/api/inference/status"):
+            answer.update({"supports_reasoning": True, **status})
+        return answer
+
+    monkeypatch.setattr(start, "_http_json", with_reasoning)
+
+
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "offered, extra",
+    [([], {}), (["low", "medium", "high"], {}), (["high", "max"], {"max": "max"})],
+)
+def test_pi_offers_thinking_levels_for_a_reasoning_model(
+    offered, extra, as_subagent, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch, reasoning_effort_levels = offered)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else [])]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    assert model["reasoning"] is True
+    assert model["thinkingLevelMap"] == {"off": "none", **extra}
+    assert "samplingParams" not in model and "thinkingLevel" not in model
+    assert "--thinking" not in result.output
+
+
+@pytest.mark.parametrize("version", [(0, 83, 0), (0, 84, 0)])
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "flags, level",
+    [
+        (["--reasoning", "off"], "off"),
+        (["--reasoning", "off", "--reasoning-effort", "high"], "off"),
+        (["--reasoning-effort", "none"], "off"),
+        (["--reasoning-effort", "low"], "low"),
+        (["--reasoning", "on"], "medium"),
+        (["--reasoning", "on", "--reasoning-effort", "high"], "high"),
+    ],
+)
+def test_pi_reasoning_flags_set_the_thinking_level(
+    flags, level, as_subagent, version, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch)
+    monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(start, "_codex_executable_version", lambda executable: version)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), *flags]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    assert "already running" not in result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    # samplingParams would override the level the user picks later in the session.
+    assert "samplingParams" not in model
+    if as_subagent:
+        assert model["thinkingLevel"] == level
+    else:
+        command = _launch_command(result.output)
+        assert command[command.index("--thinking") + 1] == level
+
+
+def test_pi_users_own_thinking_argument_comes_last(fake_studio, monkeypatch):
+    _serve_reasoning_model(monkeypatch)
+    result = CliRunner().invoke(
+        start.start_app, ["pi", "--no-launch", "--reasoning", "off", "--thinking", "high"]
+    )
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    assert command[-4:] == ["--thinking", "off", "--thinking", "high"]
 
 
 def _pi_user_agent_dir(tmp_path, monkeypatch) -> Path:
