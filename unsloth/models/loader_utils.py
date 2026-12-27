@@ -4093,36 +4093,42 @@ def _float8_tensor_linear_forward(self, input):
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
-def _float8_tensor_apply(
+def _torchao_storage(tensor):
+    if not hasattr(tensor, "__tensor_flatten__"):
+        return [(tensor.device, tensor.dtype, tensor.data_ptr())]
+    names = tensor.__tensor_flatten__()[0]
+    return [place for name in names for place in _torchao_storage(getattr(tensor, name))]
+
+
+def _torchao_apply(
     self,
     fn,
     recurse = True,
 ):
-    """`model.to(device)` swaps a Float8Tensor even when nothing moves; torch refuses that once a compiled graph
+    """`model.to(device)` swaps a torchao weight even when nothing moves; torch refuses that once a compiled graph
     holds a weak reference to it, so a second trainer.train() stopped."""
-    from ..kernels.utils import Float8Tensor
+    from torchao.utils import TorchAOBaseTensor
 
     weight = self._parameters.get("weight")
-    if not isinstance(weight, Float8Tensor):
+    if not isinstance(weight, TorchAOBaseTensor):
         return type(self)._apply(self, fn, recurse)
     with torch.no_grad():
         moved = fn(weight)
     if (
-        not isinstance(moved, Float8Tensor)
-        or moved.device != weight.device
+        type(moved) is not type(weight)
         or moved.dtype != weight.dtype
-        or moved.qdata.data_ptr() != weight.qdata.data_ptr()
+        or _torchao_storage(moved) != _torchao_storage(weight)
     ):
-        del moved
-        return type(self)._apply(self, fn, recurse)
-    parameters = dict(self._parameters)
-    del self._parameters["weight"]
+        return type(self)._apply(self, lambda t: moved if t is weight else fn(t), recurse)
+    self._parameters["weight"] = None
     try:
         return type(self)._apply(self, fn, recurse)
     finally:
-        parameters.update(self._parameters)
-        self._parameters.clear()
-        self._parameters.update(parameters)
+        self._parameters["weight"] = weight
+
+
+# Pickle looks a method up by name: a loaded layer then has its own _apply.
+_torchao_apply.__name__ = "_apply"
 
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
@@ -4136,6 +4142,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
 
     decode_raw_read_leaves(model)
     for module in model.modules():
+        if _is_torchao(module._parameters.get("weight")):
+            module._apply = types.MethodType(_torchao_apply, module)
         if not runs_as_plain_linear(module):
             continue
         weight = getattr(module, "weight", None)
@@ -4145,7 +4153,6 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         ):
             forward = types.MethodType(_float8_tensor_linear_forward, module)
             setattr(module, forward_slot(module), forward)
-            module._apply = types.MethodType(_float8_tensor_apply, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
