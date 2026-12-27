@@ -279,7 +279,7 @@ def test_only_one_slot_takes_autos_plan(slots):
     own, auto = OWN._replace(slots = slots), AUTO_FACTS._replace(slots = slots)
     assert _verdict(L._AsAutoPlan(own), auto) == "own"
     assert _verdict(L._AsAutoPlan(OWN), auto) == "own"
-    # The same arguments but for the memory left free on the card: only switches differ.
+    # Same arguments; only memory left free and switches differ.
     env = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "192"}
     more = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "288", "LLAMA_MOE_PROMPT_CHAIN": "1"}
     auto = auto._replace(args = ("-c", "32768"), launch = ((), frozenset(more.items())))
@@ -292,7 +292,6 @@ def test_only_one_slot_takes_autos_plan(slots):
         {"experts": 0.5},
         {"prompt_cache_mib": 8192},
         {"launch": ((), frozenset({**env, "LLAMA_KV_LEND": "8192"}.items()))},
-        # Nothing gained.
         {"launch": auto.launch},
     ):
         assert _verdict(L._AsAutoPlan(own._replace(**other)), auto) == "own", other

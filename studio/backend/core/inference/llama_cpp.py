@@ -6214,7 +6214,6 @@ _AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
 _AS_AUTO_DEFAULT_SLOTS = 4
 _AS_AUTO_MORE_EXPERTS = 1.05
 # Tesla T4, Qwen3.8-27B: the drafter with q8_0 writes 1.2x as fast for one chat, 0.69x for four at once.
-# With more slots Auto's launch has to be the same but for the memory left free on the card and the kernel switches.
 _AS_AUTO_MAX_SLOTS = 1
 
 
@@ -6259,7 +6258,6 @@ class _LaunchFacts(NamedTuple):
     # Dropped because spilled experts gain more from its memory: a measured choice, not a loss.
     drafter_declined: bool = False
     prompt_cache_mib: int = 0
-    # Every argument but the run's own values, the K/V types, the prompt cache and the memory left free on the card.
     args: tuple[str, ...] = ()
     fit_target_mib: int = 0
 
@@ -6302,7 +6300,6 @@ class _LaunchFacts(NamedTuple):
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
-        """The same launch with more switches on, or with less memory left free on the card."""
         ours, theirs = (
             dict(self.launch[1:2] and self.launch[1]),
             dict(own.launch[1:2] and own.launch[1]),
