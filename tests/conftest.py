@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-# Before torch import.
+# Before torch.
 import importlib.util as _ilu  # noqa: E402
 import pathlib as _pathlib  # noqa: E402
 
@@ -23,7 +23,7 @@ if _amx.is_file():
     _spec.loader.exec_module(_mod)
     _mod.install()
 
-# Before torch, or each xdist worker's OpenMP pool spans the machine.
+# Before torch: caps each xdist worker's OpenMP pool.
 import os as _os  # noqa: E402
 
 # GPU-less runners must refuse unsloth.
@@ -55,7 +55,7 @@ import warnings
 
 import pytest
 
-# Every model load would ask Hugging Face for four repos; past 500 requests in 5 minutes all tests wait.
+# Else model loads hit Hugging Face's limit of 500 requests in 5 minutes.
 os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
@@ -191,7 +191,7 @@ _MAIN_TORCH_THREADS: list = []
 
 @pytest.fixture(autouse = True)
 def _main_torch_threads_reasserted():
-    """Threads beyond a flex_attention kernel's compiled count overrun the heap."""
+    """Threads above a flex_attention kernel's compiled count overrun the heap."""
     torch = sys.modules.get("torch")
     if torch is None or not hasattr(torch, "get_num_threads"):
         yield
@@ -206,7 +206,7 @@ def _main_torch_threads_reasserted():
         )
     yield
     count, set_num_threads = _MAIN_TORCH_THREADS
-    # Only on a leak: it starts threads that gloo tests fork.
+    # Only on a leak: it starts threads gloo tests fork.
     if set_num_threads is not None and (
         torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
     ):
@@ -226,7 +226,7 @@ def _fresh_thread_torch_threads(torch) -> int:
 
 @pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
-    """Only if already imported."""
+    """If already imported."""
     tp_env = sys.modules.get("unsloth.models.tp_env")
     if tp_env is not None:
         tp_env._reset_env_layout()
@@ -239,9 +239,28 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+# On Apple Silicon unsloth_zoo puts stubs in place of bitsandbytes and triton: a test that needs the real one skips.
+_pytest_importorskip = pytest.importorskip
+
+
+def _importorskip(modname, *args, **kwargs):
+    module = _pytest_importorskip(modname, *args, **kwargs)
+    package = sys.modules.get(modname.partition(".")[0])
+    if getattr(module, "IS_UNSLOTH_STUB", False) is True or getattr(
+        package, "__name__", ""
+    ).startswith("unsloth_zoo.stubs."):
+        pytest.skip(f"{modname} is unsloth_zoo's stub", allow_module_level = True)
+    return module
+
+
+pytest.importorskip = _importorskip
+
+
 @pytest.fixture(autouse = True)
 def _fresh_bitsandbytes_overrides():
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
+    if getattr(optimizer, "IS_UNSLOTH_STUB", False):
+        return
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:
         manager.initialize()
@@ -256,7 +275,6 @@ _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_PATCHED",
     "UNSLOTH_TRITON_LIBHIP",
 }
-# Unsloth writes these at load or train start: restored, not the test's fault.
 _ENV_SET_BY_LOADS = {
     "UNSLOTH_FORCE_FLOAT32",
     "UNSLOTH_MIXED_PRECISION",
@@ -356,7 +374,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 def _has_real_accelerator() -> bool:
-    """Call before any spoof; a test reads this AST for the name."""
+    """Call before spoofs; a test reads this AST for the name."""
     from real_accelerator import has_real_accelerator
     return has_real_accelerator()
 
@@ -462,7 +480,7 @@ def _install_device_type_stub(name: str) -> None:
 
 
 def _preimport_bitsandbytes() -> None:
-    """Must precede the CUDA spoof on CPU torch."""
+    """Must precede CPU torch's CUDA spoof."""
     try:
         import bitsandbytes  # noqa: F401
     except Exception:
@@ -489,7 +507,7 @@ _apply_upstream_import_fixes_for_tests()
 
 
 def _spawned_processes_get_the_stand_in() -> None:
-    """Without the bitsandbytes package, `import unsloth` puts its stand-in into this process only."""
+    """`import unsloth` adds its bitsandbytes stand-in to this process only."""
     shim = sys.modules.get("unsloth.bnb_shim")
     if shim is not None and shim.is_active():
         path = [

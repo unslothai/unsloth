@@ -10,13 +10,14 @@ import copy
 import json
 import re
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
 
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
+from core.inference.context_window import LoopNotice
 from core.inference.llama_tool_schema import unrelaxed
 from core.inference.mcp_images import (
     SENTINEL as MCP_IMAGES,
@@ -335,7 +336,7 @@ class ToolCallCompletion:
     def model_message(self) -> dict[str, Any]:
         """No-op decisions are not tool output, so they return as a hidden user nudge."""
         if not self.executed:
-            return {"role": "user", "content": self.result}
+            return LoopNotice(role = "user", content = self.result)
 
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
@@ -1022,6 +1023,32 @@ def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
 
+_STUDIO_NOTE = re.compile(
+    r"\[(?:No room in the window for this result, so |[^\n\]]+ returned exactly this "
+    r"(?:\d+ times; it will not change|for the last \d+ calls))[^\n]*\]"
+    r"|Hint: (?:that absolute path does not exist in this sandbox\.|Full access is on, "
+    r"|'[^\n]*' does not exist on this machine\.|[^\n]* was missing and is installed now\.)[^\n]*"
+    # Quotes what the installer printed, which can be many lines.
+    r"|Hint: [^\n]* is needed and could not be installed \([\s\S]*"
+)
+
+
+def own_output(result: str) -> str:
+    """A result without the notes Studio wrote under it."""
+    if is_tool_error(result):
+        above, _, after = result.rpartition(TOOL_ERROR_NUDGE)
+        # Followed by anything but a further note, it is a quote in the output.
+        if above and (not after or after.startswith("\n\n")):
+            result = above
+    while True:
+        result = result.rstrip()
+        starts = (result.rfind("\n["), result.rfind("\nHint: "))
+        note = next((s for s in starts if s > 0 and _STUDIO_NOTE.fullmatch(result, s + 1)), None)
+        if note is None:
+            return result
+        result = result[:note]
+
+
 TOOL_MODEL_SUFFIX_KEY = "studio_model_suffix"
 
 
@@ -1233,17 +1260,44 @@ def strip_result_for_model(
 
 
 class RagSearchProgress:
-    __slots__ = ("_seen", "_stale")
+    __slots__ = ("_seen", "_stale", "_last_number")
 
-    def __init__(self) -> None:
+    def __init__(self, conversation: Sequence[Mapping[str, Any]] = ()) -> None:
+        from core.rag.citation_numbers import last_citation
+
         self._seen: set = set()
         self._stale = 0
+        self._last_number = last_citation(conversation)
+
+    def count_from(self, conversation: Sequence[Mapping[str, Any]]) -> None:
+        """Continue after passages that joined the conversation outside a search the model made."""
+        from core.rag.citation_numbers import last_citation
+        self._last_number = max(self._last_number, last_citation(conversation))
+
+    def number(self, tool_name: str, result: Any) -> Any:
+        if tool_name != "search_knowledge_base" or not isinstance(result, str):
+            return result
+        from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
+        from core.rag.citation_numbers import cite_reminder, renumber
+
+        body, suffix = _split_frontend_suffix(result, tool_name)
+        before, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
+        try:
+            sources = json.loads(payload) if found else []
+        except ValueError:
+            return result
+        if not sources:
+            return result
+        body = renumber(body, sources, self._last_number) + cite_reminder(sources)
+        self._last_number += len(sources)
+        return body + before + found + json.dumps(sources, ensure_ascii = False)
 
     def annotate(self, tool_name: str, result: Any) -> Any:
         if tool_name not in RAG_SEARCH_TOOLS or not isinstance(result, str):
             return result
         from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
 
+        result = self.number(tool_name, result)
         body, suffix = _split_frontend_suffix(result, tool_name)
         _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
         # A quoted chat message can end in text that only looks like a source map.
@@ -1277,7 +1331,11 @@ def deferred_nudge_text(msgs: Sequence[dict]) -> str:
 def append_deferred_nudges(conversation: list, msgs: Sequence[dict]) -> None:
     """A nudge must never split tool_calls from their role=tool replies."""
     if msgs:
-        conversation.append({"role": "user", "content": deferred_nudge_text(msgs)})
+        conversation.append(LoopNotice(role = "user", content = deferred_nudge_text(msgs)))
+
+
+# Enough to list a turn or two of calls; the rest is counted, as an endless list would fill the window.
+_SKIPPED_CALLS_CHARS = 4_000
 
 
 def tool_call_limit_nudge(
@@ -1288,12 +1346,18 @@ def tool_call_limit_nudge(
     unavailable_tools: Collection[str] = (),
 ) -> dict:
     described = []
+    room = _SKIPPED_CALLS_CHARS
     for tool_call in tool_calls:
         function = tool_call.get("function") or {}
         arguments = function.get("arguments", {})
         if not isinstance(arguments, str):
             arguments = canonical_arguments_text(arguments)
-        described.append(f"{function.get('name', '')} {arguments}")
+        skipped = f"{function.get('name', '')} {arguments}"
+        room -= len(skipped)
+        if described and room < 0:
+            described.append(f"and {len(tool_calls) - len(described)} more")
+            break
+        described.append(skipped)
     follow_up = (
         "Do not describe results you did not receive."
         if final
@@ -1315,13 +1379,46 @@ def tool_call_limit_nudge(
                 "if you still need their results."
             )
         follow_up += " Do not describe results you did not receive."
-    return {
-        "role": "user",
-        "content": (
+    return LoopNotice(
+        role = "user",
+        content = (
             f"{len(tool_calls)} more tool call(s) in this batch were not executed because "
             f"at most {limit} tool calls run per turn: {'; '.join(described)}. {follow_up}"
         ),
-    }
+    )
+
+
+# Every one stays in the prompts of the chat.
+_UNRUN_CALLS_CHARS = 1_200
+
+
+def unrun_calls_card(calls: Sequence[str]) -> tuple[str, dict, str]:
+    """Name, arguments and result of the one card that stands for calls written as plain text."""
+    lines, room, listed = [], _UNRUN_CALLS_CHARS, 0
+    for call, times in Counter(calls).items():
+        room -= len(call)
+        if lines and room < 0:
+            lines.append(f"and {len(calls) - listed} more")
+            break
+        listed += times
+        call = call[:_UNRUN_CALLS_CHARS] + "..." * (len(call) > _UNRUN_CALLS_CHARS)
+        lines.append(f"{call} ({times} times)" if times > 1 else call)
+    try:
+        first = json.loads(calls[0])
+    except ValueError:
+        first = {}
+    # Read from the text: the call may be spelled too badly to parse.
+    written = re.search(r'"(?:name|function)"\s*:\s*"([^"]+)"', calls[0])
+    name = first.get("name") or first.get("function") or (written[1] if written else "tool")
+    arguments = first.get("parameters") or first.get("arguments")
+    if not isinstance(arguments, dict) or len(calls[0]) > _UNRUN_CALLS_CHARS:
+        arguments = {}
+    result = (
+        f"None of these {len(calls)} calls ran, because they were written as plain text:\n"
+        + "\n".join(lines)
+        + "\n\nDo not write them again. Answer the user's request yourself now, in the format the user asked for."
+    )
+    return name, arguments, result
 
 
 def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:
@@ -1492,6 +1589,7 @@ class ToolLoopController:
         self._wrong_name_replies = 0
         self._wrong_name_batch: int | None = -1
         self._refused_batch = self._ended_by_refusal = False
+        self._declined: Counter[str] = Counter()
         self._batch_names_a_tool = False
         self._force_final_answer = False
         # Hashed: a result can hold images.
@@ -1842,6 +1940,7 @@ class ToolLoopController:
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
@@ -1990,9 +2089,17 @@ class ToolLoopController:
             return f"{body}\n\n{_same_content_note(decision.tool_name, self._same_content)}{suffix}"
         return text
 
-    def record_refusal(self, reason: str | None) -> None:
+    def record_refusal(
+        self,
+        reason: str | None,
+        key: str = "",
+    ) -> None:
         from state.tool_approvals import DECISION_UNATTENDED
 
+        if key and reason != DECISION_UNATTENDED:
+            self._declined[key] += 1
+            if self._declined[key] >= _SAME_FAILURES:
+                self._force_final_answer = True
         if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
             return
         self._refused_batch = True

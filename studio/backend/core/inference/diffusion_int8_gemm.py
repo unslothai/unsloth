@@ -1655,7 +1655,8 @@ def _huge_race_fits(dev: Any, m: int, n: int, k: int) -> bool:
     import torch
 
     try:
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
     except Exception:  # noqa: BLE001
         return False
     need = m * k + m * n * 2
@@ -2418,7 +2419,8 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
         for key, rows, _, _ in mix
     )
     try:
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
     except Exception:  # noqa: BLE001
         return None
     if free < 2.0 * need:
@@ -5538,13 +5540,10 @@ def _swap_on(
     multi = len(_split_cards(transformer)) > 1
     recs = [(m, _eligible(m)) for m in transformer.modules()]
     recs = [(m, r) for m, r in recs if r is not None and (not multi or _weight_card(m) == index)]
-    if streamed:
-        # The swapped forward would replace a Linear's own offload hook and skip its onload.
-        recs = [
-            (m, r)
-            for m, r in recs
-            if not ("_diffusers_hook" in m.__dict__ or "_hf_hook" in m.__dict__)
-        ]
+    # The swapped forward would replace a Linear's own offload hook and skip its onload.
+    recs = [
+        (m, r) for m, r in recs if not ("_diffusers_hook" in m.__dict__ or "_hf_hook" in m.__dict__)
+    ]
     if not recs:
         return 0
     from .diffusion_convrot_quant import rotquant_device_config

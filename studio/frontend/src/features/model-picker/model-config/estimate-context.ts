@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The load's pin or 0, not the shown or resident context. Keep import-free. */
+/** The load's pin or 0, not shown or resident context. Keep import-free. */
 export function resolveEstimateContext(contextPin: number | null): number {
   return contextPin && contextPin > 0 ? contextPin : 0;
 }
@@ -50,7 +50,7 @@ export function resolveMlxServedWindow(
   return fittedContext ?? loadedContext ?? nativeWindow;
 }
 
-/** Hashing keeps the token out of React keys. */
+/** Hash so React keys omit the token. */
 export function resolveTokenIdentity(
   token: string | null | undefined,
 ): string {

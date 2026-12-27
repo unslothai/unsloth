@@ -29,12 +29,12 @@ from typing import Any, Callable, Iterable, Iterator
 
 # An importlib spec load prepares no path, so put studio/ on sys.path.
 if __package__:
-    from .backend.utils.auth_safe import AuthSafeRedirectHandler
+    from .backend.utils.auth_safe import AuthSafeRedirectHandler, CurrentProxyHandler
 else:
     _STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
     if _STUDIO_DIR not in sys.path:
         sys.path.insert(0, _STUDIO_DIR)
-    from backend.utils.auth_safe import AuthSafeRedirectHandler
+    from backend.utils.auth_safe import AuthSafeRedirectHandler, CurrentProxyHandler
 
 _FILELOCK_CLASSES: tuple[Any, Any] | None = None
 
@@ -349,7 +349,7 @@ def auth_headers(ops: ModuleOps, url: str | None = None) -> dict[str, str]:
 
 
 _CrossHostAuthStrippingRedirectHandler = AuthSafeRedirectHandler
-_URL_OPENER = urllib.request.build_opener(AuthSafeRedirectHandler())
+_URL_OPENER = urllib.request.build_opener(CurrentProxyHandler(), AuthSafeRedirectHandler())
 
 
 def github_api_headers(ops: ModuleOps, url: str | None = None) -> dict[str, str]:

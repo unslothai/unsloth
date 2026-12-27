@@ -1260,7 +1260,7 @@ class _StateOffloader:
         return sequence.segments.get(param) if sequence is not None else None
 
     def _only_own_step_hooks(self):
-        """Ranges only when no other step hooks: data-parallel sync / idle-expert hooks must run once per weight."""
+        """Ranges only when no other step hooks: idle-expert hooks must run once per weight."""
         return all(
             getattr(h, "__self__", None) is self
             for name in ("_optimizer_step_pre_hooks", "_optimizer_step_post_hooks")
