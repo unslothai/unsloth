@@ -242,8 +242,9 @@ def _flavor(engine: str) -> dict:
 
 
 def _fallback_release(releases: tuple) -> dict:
-    """The release marked "fallback", else the newest; newer locks are only for a Studio on their exact torch."""
-    return next((release for release in releases if release.get("fallback")), releases[0])
+    """The release marked "fallback" (else the newest), or the next older one the driver runs."""
+    start = next((i for i, release in enumerate(releases) if release.get("fallback")), 0)
+    return next((release for release in releases[start:] if _driver_admits(release)), releases[-1])
 
 
 def _release(engine: str) -> dict:
