@@ -105,6 +105,10 @@ test("a new side that came back in the fill colour is seen, a gray picture is no
   assert.ok(!seen(made((x, y) => (y % 10 === 0 ? [128, 128, 128] : scene(x, y)))), "some gray belongs to a scene");
   const studio = picture(w, h, (x) => (x > 60 && x < 100 ? [200, 30, 30] : [128, 128, 128]));
   assert.ok(!seen(studio, studio), "a gray backdrop goes on as gray");
+  const wall = (part: number) => (x: number, y: number) => (y < h * part ? [128, 128, 128] : scene(x, y));
+  const beside = picture(w, h, (x, y) => (inside(x) ? wall(0.45)(x, y) : [128, 128, 128]));
+  assert.ok(seen(beside, beside), "an edge that is partly gray does not explain a side that is all gray");
+  assert.ok(!seen(picture(w, h, wall(0.45)), beside));
   const above = { left: 0, top: 20, width: 160, height: 50 };
   const tall = picture(w, h, (x, y) => (y >= 20 && y < 70 ? scene(x, y) : [128, 128, 128]));
   assert.ok(edit.sideNotDrawn(tall, tall, w, h, above));

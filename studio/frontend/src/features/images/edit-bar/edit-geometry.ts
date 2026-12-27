@@ -381,6 +381,7 @@ export function cutoutPrompt(key: KeyColor): string {
 export const FILL = 128;
 const FILL_NEAR = 12;
 const LEFT_OVER = 0.6;
+const PLAIN = 0.5;
 
 const fillShare = (data: Uint8ClampedArray, width: number, { left, top, width: w, height: h }: Box): number => {
   let filled = 0;
@@ -409,7 +410,7 @@ export function sideNotDrawn(
     [{ left: 0, top: 0, width, height: inner.top }, { ...inner, height: bh }],
     [{ left: 0, top: bottom, width, height: height - bottom }, { ...inner, top: bottom - bh, height: bh }],
   ];
-  return sides.some(([side, next]) => fillShare(made, width, side) > LEFT_OVER && fillShare(own, width, next) < LEFT_OVER / 2);
+  return sides.some(([side, next]) => fillShare(made, width, side) > LEFT_OVER && fillShare(own, width, next) < PLAIN);
 }
 
 export function extendPrompt(): string {
