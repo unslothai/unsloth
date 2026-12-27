@@ -53,6 +53,8 @@ def test_slots_set_by_hand_are_kept(plans):
         assert flag(on, "-c") == str(profile["ctx"]), cell
         assert flag(on, "--spec-type") == flag(off, "--spec-type"), cell
         assert flag(on, "--fit") == "on", cell
+        # A larger micro-batch would push out experts that fit beside the slots.
+        assert flag(on, "--ubatch-size") == flag(off, "--ubatch-size"), cell
         assert on[cell][0]["started"]["reused"], cell
 
 

@@ -45327,7 +45327,7 @@ class LlamaCppBackend:
                 _mtp_slot_near_slots: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
                 _host_ram_slots_asked: Optional[int] = None
-                # (slots set by hand, slots the card would hold): a part of the model runs from RAM for them.
+                # (slots set by hand, slots the card surely holds): a part of the model may run from RAM for them.
                 _slots_kept: Optional[tuple[int, int]] = None
                 # --no-mmproj-offload gates clip.cpp's whole GPU backend, so a pinned projector uses no VRAM.
                 _mmproj_cpu_pinned = bool(
@@ -52097,7 +52097,9 @@ class LlamaCppBackend:
                         n_moe_layers = self.n_moe_layers,
                         experts_on_host = _moe_experts_on_host,
                         discrete_gpu = _moe_spill_discrete_gpu,
-                        user_named_batch = _user_named_batch,
+                        # RTX 3090: 2048 pushes experts out that fit with 512, and one chat writes 14 to 18% slower.
+                        user_named_batch = _user_named_batch
+                        or (_slots_kept is not None and explicit_ctx),
                     )
                     # Keep the Auto DSpark micro-batch ceiling: 2048 after dropping the draft can cut context below Auto.
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
@@ -59397,9 +59399,9 @@ class LlamaCppBackend:
                 self._record_load_warning(_offload_msg)
                 if _slots_kept is not None and fit_is_effectively_on(cmd, env):
                     _kept_note = (
-                        f"{_slots_kept[0]} parallel slots are kept as you set them. They do not fit on the "
-                        "graphics card together with the whole model, so a part of the model runs from RAM, "
-                        f"which is slower. With {_slots_kept[1]} the whole model fits."
+                        f"{_slots_kept[0]} parallel slots are kept as you set them. If the graphics card is too "
+                        "small for them and the whole model, a part of the model runs from RAM, which is slower. "
+                        f"With {_slots_kept[1]} the whole model fits."
                     )
                     if self._last_load_warning is None:
                         self._record_load_warning(_kept_note)
