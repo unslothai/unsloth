@@ -1,75 +1,71 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Scope ("session:thread") -> tool name -> app connection ("" for built-in tools). */
-export type AlwaysAllowed = Map<string, Map<string, string>>;
+import { isMcpToolName } from "./mcp-tool-name";
 
-/** Wiped with the other unsloth keys when the account changes. */
+type Grants = Map<string, Map<string, string>>;
 export const ALWAYS_ALLOW_KEY = "unsloth_chat_always_allow";
 const MAX_SAVED_CHATS = 500;
 
-/** Built-in tools only: an app's choice lives on its server, and a copy here could outlive a stricter one. */
-function isSavedTool(tool: string, connection: string): boolean {
-  return connection === "" && !tool.startsWith("mcp__");
+function savedChat(scope: string): string {
+  const colon = scope.indexOf(":");
+  return colon > 0 ? scope.slice(colon + 1) : "";
 }
 
-/** The chat a scope names, or "" for a run with no saved chat yet, whose scope other chats would share. */
-function scopeThread(scope: string): string {
-  return scope.slice(scope.indexOf(":") + 1 || scope.length);
-}
-
-function splitSaved(grants: AlwaysAllowed, isTemporary: (threadId: string) => boolean) {
-  const saved: [string, string[]][] = [];
-  const unsaved: AlwaysAllowed = new Map();
-  for (const [scope, tools] of grants) {
-    const thread = scopeThread(scope);
-    const keep = thread !== "" && !isTemporary(thread);
-    const names = [...tools].filter(([tool, connection]) => keep && isSavedTool(tool, connection));
-    if (names.length > 0) saved.push([scope, names.map(([tool]) => tool)]);
-    if (names.length < tools.size) {
-      const rest = [...tools].filter(([tool, connection]) => !keep || !isSavedTool(tool, connection));
-      unsaved.set(scope, new Map(rest));
-    }
-  }
-  return { saved, unsaved };
-}
-
-export function loadAlwaysAllowed(): AlwaysAllowed {
-  const grants: AlwaysAllowed = new Map();
+export function loadAlwaysAllowed(current?: Grants, temporary?: ReadonlyMap<string, unknown>): Grants {
+  const grants: Grants = new Map();
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(ALWAYS_ALLOW_KEY) ?? "[]");
-    if (!Array.isArray(raw)) return grants;
-    for (const entry of raw) {
-      if (!Array.isArray(entry)) continue;
-      const [scope, tools] = entry as unknown[];
-      if (typeof scope !== "string" || !scopeThread(scope) || !Array.isArray(tools)) continue;
-      const names = tools.filter((tool): tool is string => typeof tool === "string" && isSavedTool(tool, ""));
-      if (names.length > 0) grants.set(scope, new Map(names.map((tool) => [tool, ""])));
+    if (Array.isArray(raw)) {
+      for (const entry of raw.slice(-MAX_SAVED_CHATS)) {
+        if (!Array.isArray(entry)) continue;
+        const [scope, tools] = entry;
+        if (typeof scope !== "string" || !savedChat(scope) || !Array.isArray(tools)) continue;
+        const allowed = new Map<string, string>();
+        for (const tool of tools) {
+          if (typeof tool === "string" && tool && !isMcpToolName(tool)) allowed.set(tool, "");
+        }
+        if (allowed.size) grants.set(scope, allowed);
+      }
     }
   } catch {
     // Unreadable: every call asks again.
   }
+  for (const [scope, tools] of current ?? []) {
+    const thread = savedChat(scope);
+    for (const [tool, connection] of tools) {
+      if (thread && !temporary?.has(thread) && !connection && !isMcpToolName(tool)) continue;
+      grants.set(scope, (grants.get(scope) ?? new Map()).set(tool, connection));
+    }
+  }
   return grants;
 }
 
-export function saveAlwaysAllowed(grants: AlwaysAllowed, isTemporary: (threadId: string) => boolean): void {
-  const { saved } = splitSaved(grants, isTemporary);
+function save(grants: Grants): void {
   try {
-    if (saved.length > 0) localStorage.setItem(ALWAYS_ALLOW_KEY, JSON.stringify(saved.slice(-MAX_SAVED_CHATS)));
-    else localStorage.removeItem(ALWAYS_ALLOW_KEY);
+    if (!grants.size) return localStorage.removeItem(ALWAYS_ALLOW_KEY);
+    const entries = [...grants].slice(-MAX_SAVED_CHATS).map(([scope, tools]) => [scope, [...tools.keys()]]);
+    localStorage.setItem(ALWAYS_ALLOW_KEY, JSON.stringify(entries));
   } catch {
-    // Storage unavailable: grants last until Studio closes.
+    // Never leave a revoked choice on disk if rewriting fails.
+    try { localStorage.removeItem(ALWAYS_ALLOW_KEY); } catch { /* storage unavailable */ }
   }
 }
 
-/** Another window's saved grants, with this window's unsaved ones. */
-export function withSavedAlwaysAllowed(
-  grants: AlwaysAllowed,
-  isTemporary: (threadId: string) => boolean,
-): AlwaysAllowed {
-  const next = loadAlwaysAllowed();
-  for (const [scope, tools] of splitSaved(grants, isTemporary).unsaved) {
-    next.set(scope, new Map([...(next.get(scope) ?? []), ...tools]));
-  }
-  return next;
+// Another window's storage event may still be queued. Apply only this edit.
+export function rememberTool(scope: string, tool: string, connection: string, temporary: ReadonlyMap<string, unknown>): void {
+  const thread = savedChat(scope);
+  if (!thread || temporary.has(thread) || connection || isMcpToolName(tool)) return;
+  const grants = loadAlwaysAllowed();
+  const tools = grants.get(scope) ?? new Map();
+  grants.delete(scope);
+  grants.set(scope, tools.set(tool, ""));
+  save(grants);
+}
+
+export function forgetAlwaysAllowed(current: Grants, threads?: (string | null | undefined)[]): Grants {
+  const keep = ([scope]: [string, Map<string, string>]) =>
+    !threads?.some((id) => id && scope.endsWith(`:${id}`));
+  save(threads ? new Map([...loadAlwaysAllowed()].filter(keep)) : new Map());
+  return threads ? new Map([...current].filter(keep)) : new Map();
 }

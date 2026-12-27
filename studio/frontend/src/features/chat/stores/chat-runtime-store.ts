@@ -181,8 +181,8 @@ import { prefillLabelShown, withPrefillFit } from "../lib/generation-progress";
 import {
   ALWAYS_ALLOW_KEY,
   loadAlwaysAllowed,
-  saveAlwaysAllowed,
-  withSavedAlwaysAllowed,
+  forgetAlwaysAllowed,
+  rememberTool,
 } from "../utils/always-allow-storage";
 import { adoptFirstTurnConfirmations } from "../utils/adopt-first-turn-confirmations";
 import type { MmprojFallbackReason } from "../types/api";
@@ -1896,19 +1896,16 @@ export function shareLevelWithSideChat(thread: () => string | undefined): () => 
 }
 
 function withoutAlwaysAllowed({ activeThreadId, alwaysAllowToolsBySession }: ChatRuntimeStore) {
-  if (!threadCapturesSampling()) return new Map<string, Map<string, string>>();
-  const asking = [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())];
-  return new Map(
-    [...alwaysAllowToolsBySession].filter(([scope]) => !asking.some((id) => scope.endsWith(`:${id}`))),
-  );
+  const asking = threadCapturesSampling()
+    ? [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())]
+    : undefined;
+  return forgetAlwaysAllowed(alwaysAllowToolsBySession, asking);
 }
 
 /** For a thread about to hold another conversation; version bump stops late answers recording grants. */
 export function forgetChatPermissions(threadId: string): void {
   useChatRuntimeStore.setState((state) => ({
-    alwaysAllowToolsBySession: new Map(
-      [...state.alwaysAllowToolsBySession].filter(([scope]) => !scope.endsWith(`:${threadId}`)),
-    ),
+    alwaysAllowToolsBySession: forgetAlwaysAllowed(state.alwaysAllowToolsBySession, [threadId]),
     chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
   }));
   if (!hasChatFullAccess(useChatRuntimeStore.getState().chatFullAccessGrants, threadId)) return;
@@ -7357,7 +7354,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     if (isHeldThreadScopedField("permissionMode")) {
       hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
     }
-    if (permissionMode === "ask") set({ alwaysAllowToolsBySession: new Map() });
+    if (permissionMode === "ask") {
+      set({ alwaysAllowToolsBySession: forgetAlwaysAllowed(get().alwaysAllowToolsBySession) });
+    }
     get().setPermissionMode(permissionMode);
   },
   setBypassPermissions: (bypassPermissions) =>
@@ -7465,6 +7464,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => {
       const current = state.alwaysAllowToolsBySession.get(sessionId);
       if (current?.get(toolName) === connection) return state;
+      rememberTool(sessionId, toolName, connection, temporaryChatSettings);
       const next = new Map(state.alwaysAllowToolsBySession);
       next.set(sessionId, new Map(current ?? []).set(toolName, connection));
       return { alwaysAllowToolsBySession: next };
@@ -8149,6 +8149,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === ALWAYS_ALLOW_KEY) {
+      useChatRuntimeStore.setState((state) => ({
+        alwaysAllowToolsBySession: loadAlwaysAllowed(state.alwaysAllowToolsBySession, temporaryChatSettings),
+        chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+      }));
+      return;
+    }
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
     let edit: {
       key?: unknown;
@@ -8699,28 +8706,12 @@ const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
 const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
-const isTemporaryChat = (threadId: string) => temporaryChatSettings.has(threadId);
-const unsubscribeAlwaysAllow = useChatRuntimeStore.subscribe((state, previous) => {
-  if (state.alwaysAllowToolsBySession !== previous.alwaysAllowToolsBySession) {
-    saveAlwaysAllowed(state.alwaysAllowToolsBySession, isTemporaryChat);
-  }
-});
-// A grant taken back in one window must not be written back by another.
-function adoptAlwaysAllowed(event: StorageEvent): void {
-  if (event.key !== null && event.key !== ALWAYS_ALLOW_KEY) return;
-  useChatRuntimeStore.setState((state) => ({
-    alwaysAllowToolsBySession: withSavedAlwaysAllowed(state.alwaysAllowToolsBySession, isTemporaryChat),
-  }));
-}
-if (typeof window !== "undefined") window.addEventListener("storage", adoptAlwaysAllowed);
 if (import.meta.hot) {
   import.meta.hot.dispose(unsubscribeServedWindows);
   import.meta.hot.dispose(unsubscribeServedWindowMax);
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
   import.meta.hot.dispose(unsubscribeModelPills);
-  import.meta.hot.dispose(unsubscribeAlwaysAllow);
-  import.meta.hot.dispose(() => window.removeEventListener("storage", adoptAlwaysAllowed));
   import.meta.hot.dispose(() => {
     window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
     window.removeEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
