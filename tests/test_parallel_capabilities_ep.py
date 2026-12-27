@@ -93,14 +93,18 @@ def test_ep_with_its_expert_parallel_vllm_engine_passes():
     "axis",
     [
         dict(tp = 2, fsdp2 = True),
-        dict(pp = 2),
+        dict(pp = 2, fsdp2 = True),
         dict(cp = 2, cp_backend = "ulysses", fsdp2 = True),
     ],
-    ids = ["tp_fsdp2", "pp", "cp_fsdp2"],
+    ids = ["tp_fsdp2", "pp_fsdp2", "cp_fsdp2"],
 )
 def test_ep_with_another_model_axis_is_refused(axis):
     message = _refusal(_ep_query(**axis))
-    names = {"tp": "ep x tp x cp / fsdp2", "pp": "ep x pp", "cp": "ep x cp x fsdp2"}
+    names = {
+        "tp": "ep x tp x cp / fsdp2",
+        "pp": "ep x pp x tp / cp / fsdp2",
+        "cp": "ep x cp x fsdp2",
+    }
     axis_name = names[next(iter(axis))]
     assert message.startswith(f"Unsloth: {axis_name}: "), message
     assert "ep 2" in message, message
@@ -649,3 +653,10 @@ def test_shard_model_refuses_offload_layers_under_ep(monkeypatch):
     monkeypatch.setattr(layout_offload, "asked", lambda model: (1, None))
     with pytest.raises(RuntimeError, match = "offload_layers"):
         fsdp2_native.shard_model(model, fsdp2_native.FSDP2Config())
+
+
+def test_full_finetuning_with_split_experts_in_stages_is_refused():
+    """Saving the whole model gathers the stages, not the experts of a stage's other ranks."""
+    two = dict(pp = 2, pp_schedule = "gpipe", mode = "full", expert_lora = False)
+    assert "no numeric parity" in _refusal(_ep_query(**two))
+    caps.check(_ep_query(**{**two, "dp": 1, "ep": 1}))

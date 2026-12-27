@@ -4846,6 +4846,9 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
+            elif _is_int8(input_dict[key]):
+                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
+                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -4858,13 +4861,50 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         if dtype is not None:
             # A bf16 checkpoint tensor must land in the parameter's dtype.
             plain = {key: _cast_floating(value, dtype) for key, value in plain.items()}
-        rest = {key: value for key, value in input_dict.items() if key not in plain}
+        rest = {
+            key: value
+            for key, value in input_dict.items()
+            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+        }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
         return out
 
     convert_keeping_unquantized._unsloth_passes_unquantized = True
     op_cls.convert = convert_keeping_unquantized
+
+
+def _is_int8(value):
+    import torch
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _belongs_to_int8(key, plain, input_dict):
+    stem, _, kind = str(key).rpartition(".")
+    weight = f"{stem}.weight"
+    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+
+
+def _int8_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+    from compressed_tensors.compressors import BaseCompressor
+    from transformers.integrations.compressed_tensors import get_experts_scheme
+
+    config = op.hf_quantizer.compressor.quantization_config
+    scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+    compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight", "weight_scale", "weight_zero_point")
+        if (value := input_dict.get(stem + kind)) is not None
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    out = []
+    for i in range(len(parts["weight"])):
+        dense = compressor.decompress({kind: value[i] for kind, value in parts.items()}, scheme)
+        out.append(dense["weight"] if dtype is None else dense["weight"].to(dtype))
+    return out
 
 
 def _converter_target_dtype(args, kwargs):
@@ -12283,6 +12323,42 @@ def patch_peft_normed_embeddings():
     TrainableTokensLayer.forward_adapters = forward_adapters
 
 
+def patch_peft_token_rows_head_bias():
+    """trainable_token_indices: PEFT hides the output head's bias (TRL's fused DPO / KTO loss reads it), and before 0.22 its forward drops it."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return
+    if not hasattr(TrainableTokensWrapper, "bias"):
+        # An embedding has no bias: the AttributeError then goes on to PEFT's own lookup.
+        TrainableTokensWrapper.bias = property(lambda self: self.original_module.bias)
+
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(inspect.unwrap(original), "__code__", None), "co_names", ())
+    if (
+        "get_merged_weights" not in names
+        or "bias" in names
+        or getattr(original, "_unsloth_head_bias", False)
+    ):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        out = original(self, x, active_adapters, *args, **kwargs)
+        base = self.base_layer
+        # Disabled, merged or without an adapter, PEFT calls the head itself, bias included.
+        if self.disable_adapters or self.merged or not active_adapters:
+            return out
+        if not isinstance(base, torch.nn.Linear) or base.bias is None:
+            return out
+        return out + base.bias.to(out.dtype)
+
+    forward_adapters._unsloth_head_bias = True
+    TrainableTokensLayer.forward_adapters = forward_adapters
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
@@ -13243,6 +13319,17 @@ def _is_vllm_needs_transformers_v5_error(error) -> bool:
         message = str(current).lower()
         if "support for transformers v4" in message and "removed in vllm" in message:
             return True
+        # Newer lazy vLLM imports a transformers 5 name before its own version check.
+        if isinstance(current, ImportError) and (
+            "cannot import name 'PreTrainedConfig' from 'transformers'" in str(current)
+        ):
+            try:
+                if TrueVersion(importlib_version("transformers")).major == 4 and TrueVersion(
+                    importlib_version("vllm")
+                ) >= TrueVersion("0.24"):
+                    return True
+            except (PackageNotFoundError, ValueError):
+                pass
         current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
     return False
 

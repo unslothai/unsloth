@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends
+
+from auth.authentication import get_current_subject
+from core.inference.media_catalog_updates import get_media_catalog, refreshing
+
+router = APIRouter()
+
+
+@router.get("/media-catalog")
+def media_model_updates(current_subject: str = Depends(get_current_subject)) -> dict[str, Any]:
+    return {**get_media_catalog(), "refreshing": refreshing()}

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""get_device() blocks until the hardware stage ends, so use asyncio.to_thread."""
+"""get_device() blocks until the hardware stage ends: use asyncio.to_thread."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def _synchronize_with_imports(fn):
 
 @_synchronize_with_imports
 def purge_partial_import(package: str) -> list:
-    """Declines if a leftover submodule is a loaded C extension: re-running its init can std::terminate."""
+    """Declines if a leftover is a loaded C extension: a second init can std::terminate."""
     if package in sys.modules:
         return []
     prefix = package + "."
@@ -133,7 +133,7 @@ _STAGE_PACKAGE = {
     "datasets": "datasets",
 }
 
-# Hold the import lock across import and cleanup, or a queued importer sees stale submodules.
+# Lock import and cleanup, or queued importers see stale submodules.
 _BARE_IMPORT_STAGES = frozenset({"datasets"})
 
 
@@ -193,7 +193,7 @@ def _warm_inference_backend() -> None:
     from core.inference import get_inference_backend
 
     get_inference_backend()
-    # Must precede _prime_nvlink_topology so the first dynamo import is single-threaded.
+    # Must precede _prime_nvlink_topology: first dynamo import stays single-threaded.
     ensure_dynamo_imported()
     _prime_nvlink_topology()
 
@@ -227,7 +227,6 @@ def _prime_nvlink_topology() -> Optional[threading.Thread]:
 _dynamo_lock = threading.Lock()
 _dynamo_done = False
 
-# Kill switch for the request-side gates only; the gates in front of `import diffusers` stay on.
 DYNAMO_GATE_DISABLE_ENV_VAR = "UNSLOTH_STUDIO_DISABLE_DYNAMO_IMPORT_GATE"
 DYNAMO_GATE_TIMEOUT_ENV_VAR = "UNSLOTH_STUDIO_DYNAMO_IMPORT_GATE_TIMEOUT"
 _DEFAULT_DYNAMO_GATE_TIMEOUT_S = 600.0
@@ -242,7 +241,7 @@ def _dynamo_gate_timeout() -> float:
 
 
 def gate_torch_stack_import(reason: str, log = None) -> bool:
-    """A racing torch._dynamo import can deadlock and leave a half-built module."""
+    """Racing torch._dynamo imports can deadlock, leaving a half-built module."""
     if _dynamo_done:
         _prime_cuda_driver()
         return True
@@ -305,7 +304,7 @@ def ensure_dynamo_imported(
             from utils.torch_native_fallback import install as _keep_torch_bmm_working  # noqa: PLC0415
 
             _keep_torch_bmm_working(log)
-            # Check the attribute: a cached submodule may be unbound on its parent (the broken state).
+            # A cached submodule may be unbound on its parent.
             if getattr(torch._dynamo, "utils", None) is None:
                 return False
         except Exception as exc:  # noqa: BLE001 -- no torch, or a dynamo that cannot import
@@ -326,12 +325,12 @@ def _heal_kernels_conflict(log) -> None:
 
 
 def close_dynamo_import_window(log) -> bool:
-    """Call before importing diffusers, which cannot recover a lost race; wrap this module's import too."""
+    """Call before importing diffusers; wrap this module's import too."""
     _heal_kernels_conflict(log)
     imported = ensure_dynamo_imported(log = log, reason = "diffusers import")
-    # `import diffusers` probes CUDA at module level with the GIL held.
+    # diffusers probes CUDA at import with the GIL held.
     _prime_cuda_driver()
-    # Not nested in the dynamo gate: the background import it waits on reaches torch._dynamo.
+    # Outside the dynamo gate: the awaited import needs torch._dynamo.
     claim_media_import_window(log)
     if imported:
         return True
@@ -342,7 +341,7 @@ def close_dynamo_import_window(log) -> bool:
     return False
 
 
-# diffusers and peft are circular: concurrent importers get a partially initialized module.
+# diffusers and peft are circular: concurrent import breaks.
 _media_import_lock = threading.Lock()
 _media_import_claimed = False
 _media_import_owner: Optional[int] = None
@@ -350,7 +349,6 @@ _media_import_owner: Optional[int] = None
 
 @contextmanager
 def background_media_import():
-    """Yields False once a load has claimed the window; skip the work then."""
     global _media_import_owner
     _heal_kernels_conflict(None)
     with _media_import_lock:
@@ -438,7 +436,7 @@ def _selected_stage_names(features: Collection[str]) -> set[str]:
     if selected.intersection({"hardware", "text", "media", "quantization"}):
         stages.add("hardware")
     if selected.intersection({"text", "media", "quantization"}):
-        stages.add("inference_backend")  # Dynamo must finish before any compile-stack consumer.
+        stages.add("inference_backend")  # Dynamo must finish before any compile-stack user.
     if "text" in selected:
         stages.add("transformers")
     if "datasets" in selected:
@@ -472,7 +470,7 @@ def _warm(
         epoch = _detection_epoch()
     stages = None if features is None else _selected_stage_names(features)
     warm_quantization = features is None or "quantization" in features
-    # Binding the epoch makes a mid-stage shutdown discard this pass, not republish DEVICE.
+    # Lets a mid-stage shutdown drop this pass, not republish DEVICE.
     with _owning_epoch(epoch):
         for name, fn in _STAGES:
             if stages is not None and name not in stages:
@@ -480,10 +478,8 @@ def _warm(
             if epoch is not None and _detection_epoch() != epoch:
                 logger.info("torch warm stopped before %s: its lifespan ended", name)
                 return
-            # Only the real stage takes the epoch; a patched _STAGES entry is called bare.
             _run_stage(name, partial(fn, epoch) if fn is _warm_hardware else fn)
             if epoch is not None and _detection_epoch() != epoch:
-                # Later stages reach get_device(), republishing DEVICE after teardown.
                 logger.info("torch warm stopped after %s: its lifespan ended", name)
                 return
             if name == "inference_backend" and warm_quantization:
@@ -533,7 +529,7 @@ def start_background_warm(
     if selection is not None and not _selected_stage_names(selection):
         return False
     global _thread_epoch
-    # Read before start(): reading it in the child would adopt the post-shutdown epoch.
+    # The child reading the epoch would adopt the post-shutdown one.
     epoch = _detection_epoch()
     with _start_lock:
         target, args = _warm, (epoch, gate, selection)
@@ -541,7 +537,6 @@ def start_background_warm(
             if _thread_epoch is not None and epoch == _thread_epoch:
                 return False
             if _thread.is_alive():
-                # A successor joins the stale thread first, keeping one importer.
                 target, args = _warm_after, (_thread, epoch, gate, selection)
             else:
                 _clear_finished_warm_locked()
@@ -581,7 +576,7 @@ DIFFUSERS_PREWARM_DISABLE_ENV_VAR = "UNSLOTH_STUDIO_DISABLE_DIFFUSERS_PREWARM"
 DIFFUSERS_PREWARM_MODELS_ENV_VAR = "UNSLOTH_STUDIO_DIFFUSERS_PREWARM_MODELS"
 _DIFFUSERS_PREWARM_MODEL_MODULES = ("diffusers.models.transformers",)
 
-# Must equal the catalog's task ids (test_diffusers_prewarm.py), else the gate reads no models and refuses forever.
+# Must match catalog task ids (test_diffusers_prewarm.py).
 _VIDEO_TASK = "text-to-video"
 _MEDIA_PREWARM_TASKS = ("text-to-image", _VIDEO_TASK)
 
@@ -600,7 +595,7 @@ def _a_local_model_would_load_through_diffusers() -> bool:
         resolve_local_media_model,
     )
 
-    # The media index is per account and this thread has none, so it answers for the owner.
+    # No account here: the media index answers for the owner.
     for task in _MEDIA_PREWARM_TASKS:
         for model_id in available_media_model_ids(task):
             pick = resolve_local_media_model(model_id, task = task)
@@ -639,7 +634,7 @@ def _is_native_video_pick(pick) -> bool:
                 continue
             if family is not None:
                 return bool(is_h3_native(family, "gguf"))
-    # Deliberately does not read a renamed GGUF's general.architecture: file IO on boot.
+    # Not reading general.architecture: file IO on boot.
     return False
 
 
@@ -695,13 +690,13 @@ def prewarm_quant_probe_if_image_models_exist() -> None:
 def prewarm_diffusers_if_image_models_exist(
     *, warm_quantization: bool = True, load_waits: bool = False
 ) -> bool:
-    """``load_waits``: a model that needs diffusers is downloading, so none has to be local."""
+    """``load_waits``: a model needing diffusers is downloading."""
     global _diffusers_prewarmed
     if _diffusers_prewarmed:
         return False
     if os.environ.get(DIFFUSERS_PREWARM_DISABLE_ENV_VAR) == "1":
         return False
-    # join_background_warm() is True when no worker ran, so check the disable var too.
+    # join_background_warm() is also True when no worker ran.
     if os.environ.get(DISABLE_ENV_VAR) == "1":
         return False
     with _diffusers_prewarm_lock, background_media_import() as window_open:
@@ -719,7 +714,6 @@ def prewarm_diffusers_if_image_models_exist(
             return False
 
         try:
-            # On Windows ROCm diffusers reaches xformers/torchao, which need these distributed stubs.
             from core._torchao_stub import (  # noqa: PLC0415
                 alias_torchao_fqn_to_config,
                 hide_xformers_built_for_another_torch,
@@ -740,7 +734,7 @@ def prewarm_diffusers_if_image_models_exist(
             return False
 
         started = time.perf_counter()
-        # The try goes INSIDE each `with`, else a waiter can republish the package before the purge.
+        # Keep try INSIDE each `with`, or a waiter can republish before purge.
         with _ModuleLockManager("diffusers"):
             try:
                 import diffusers  # noqa: F401, PLC0415
@@ -802,7 +796,7 @@ _IMPORTS_MIN_DOWNLOAD_BYTES = 256 << 20
 def warm_media_imports_on_page_open(
     *, to_download: Optional[int] = None, then: Optional[Callable[[], None]] = None
 ) -> bool:
-    """``to_download``: bytes the picked model still has to download; ``then`` runs after the import, on its thread."""
+    """``to_download``: bytes left; ``then`` runs after the import, on its thread."""
     global _media_page_warm_thread, _media_page_opened
     if to_download is None:
         _media_page_opened = True
@@ -823,7 +817,7 @@ def warm_media_imports_on_page_open(
         if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
             return False
         _media_page_warm_thread = threading.Thread(
-            # The request's context: local models are listed per account.
+            # Local models are listed per account.
             target = contextvars.copy_context().run,
             args = (_warm_media_page, to_download is not None, then),
             name = "media-page-warm",
@@ -863,14 +857,14 @@ def read_last_model_on_page_open(kind: str) -> None:
 
 
 def hand_media_imports_to_load(reason: str, log = None) -> None:
-    """Call before a load imports anything, or two threads can get half-initialized modules."""
+    """Call before a load imports anything, or modules may be half-initialized."""
     from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
     global _media_load_started
     from core.inference import page_read_ahead  # noqa: PLC0415
 
     page_read_ahead.load_started("video" if reason.startswith("video") else "images")
-    # Not in gate_torch_stack_import: training and chat workers reach that one too.
+    # Not in torch gate: training and chat workers use it too.
     install_lean_media_imports()
     with _media_page_warm_lock:
         _media_load_started = True
@@ -878,7 +872,7 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
 
 
 def wait_for_media_imports(reason: str, log = None) -> None:
-    """Never two importers at once: also joins the import of a stopped load."""
+    """Never two importers: also joins a stopped load's import."""
     thread = _media_page_warm_thread
     if thread is None or not thread.is_alive():
         return
@@ -897,7 +891,7 @@ DOWNLOAD_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_DOWNLOAD_IMPORTS"
 def import_beside_download(
     load_progress: Callable[[], dict], then: Optional[Callable[[], None]] = None
 ) -> None:
-    """The load must call ``wait_for_media_imports`` before it imports anything itself. Never raises."""
+    """The load must call wait_for_media_imports before importing."""
     global _media_page_warm_thread
     if (
         _diffusers_prewarmed
@@ -909,13 +903,13 @@ def import_beside_download(
     ):
         return
     try:
-        seen = load_progress()  # the image and the video load name their bytes differently
+        seen = load_progress()
         missing = (seen.get("bytes_total") or seen.get("expected_bytes") or 0) - (
             seen.get("bytes_downloaded") or seen.get("downloaded_bytes") or 0
         )
         if missing < _IMPORTS_MIN_DOWNLOAD_BYTES or not _early_media_imports_fit():
             return
-        # On this thread first: with an older unsloth_zoo the download's own import takes the same window.
+        # On this thread first: an older unsloth_zoo's download import takes the same window.
         from utils import hf_xet_fallback  # noqa: PLC0415
 
         hf_xet_fallback._load_shared()
@@ -971,7 +965,7 @@ def _warm_media_page(model_comes: bool = False, then: Optional[Callable[[], None
         install_lean_media_imports()
         from core.inference import page_checks_ahead  # noqa: PLC0415
 
-        # A waiting load needs nothing more from this thread, except on a Radeon.
+        # A waiting load needs this thread only on Radeon.
         if _media_load_started and not page_checks_ahead.radeon_loaded():
             return
         if not gate_torch_stack_import("media page", logger):
@@ -983,7 +977,7 @@ def _warm_media_page(model_comes: bool = False, then: Optional[Callable[[], None
             from core.inference import page_read_ahead  # noqa: PLC0415
             from core.inference.diffusion_rocm_miopen_db import warm_ahead  # noqa: PLC0415
 
-            # Speed turned off by hand keeps MIOpen's own solver tables; the first conv fixes them for the process.
+            # Speed off by hand: keep MIOpen's own solver tables, fixed at first conv.
             if not page_read_ahead.last_speed_off():
                 warm_ahead(logger = logger)
             if finish_checks is not None:

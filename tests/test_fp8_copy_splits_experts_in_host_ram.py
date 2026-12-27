@@ -91,13 +91,13 @@ def test_the_conversion_writes_the_moved_stacks(monkeypatch, tmp_path):
     pytest.importorskip("torchao.quantization", exc_type = ImportError)
     import torchao.float8.inference as inference
     import torchao.quantization.quant_api as quant_api
-    from transformers import AutoTokenizer, core_model_loading, modeling_utils
+    from transformers import AutoTokenizer, modeling_utils
 
     for module in (inference, quant_api):
         for check in ("is_sm_at_least_89", "is_MI300", "is_MI350"):
             if hasattr(module, check):
                 monkeypatch.setattr(module, check, lambda: True)
-    if not hasattr(core_model_loading, "revert_weight_conversion"):
+    if not hasattr(modeling_utils, "revert_weight_conversion"):
         pytest.skip("this Transformers does not split experts")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(torch.xpu, "is_available", lambda: True)

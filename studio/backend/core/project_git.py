@@ -27,6 +27,7 @@ from core.project_files import (
     _worktree_args,
     relative_parts,
 )
+from utils.log_redaction import redact_url_logins
 
 LOCAL_SECONDS = 120.0
 CHECKOUT_SECONDS = 600.0
@@ -316,7 +317,7 @@ def _run(
 
 
 def _redact(text: str) -> str:
-    return re.sub(r"(\w+://)[^/\s@]+@", r"\1", text)
+    return redact_url_logins(text)
 
 
 _REFUSALS = (
@@ -365,6 +366,8 @@ def _refusal(text: str) -> GitRefused:
             elif code == "remote_rules":
                 said = re.findall(r"^remote:[ \t]*(\S.*?)\s*$", text, re.MULTILINE)
                 text = "\n".join(said[:4]) or text[text.index("[remote rejected]") :]
+            elif code == "auth" and re.search(r"'https://github\.com['/]", text, re.I):
+                code = "sign_in"
             return GitRefused(code, text[-2000:], paths)
     return GitRefused("failed", text[-2000:])
 

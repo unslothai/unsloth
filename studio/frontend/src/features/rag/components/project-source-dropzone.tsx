@@ -79,7 +79,7 @@ export async function uploadStagedSources(
   if (staged.length === 0) return;
   invalidateProjectSources(projectId);
   markProjectSourcesPending(projectId);
-  // Project work, so other tabs gate sends on these uploads.
+  // Project work: other tabs gate sends on these uploads.
   noteProjectWork(projectId, 1);
   try {
     await uploadStaged(projectId, staged);
@@ -101,7 +101,7 @@ async function uploadStaged(
       if (isExpired(entry, Date.now())) {
         throw new Error(translate("projectDialog.sources.dropExpired"));
       }
-      // Leases are short-lived: mint just before upload.
+      // Leases expire soon: mint just before upload.
       const source =
         entry.upload instanceof File
           ? entry.upload
@@ -147,12 +147,12 @@ export function ProjectSourceDropzone({
   const inputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
-  // Drops resolve async, so merge against refs.
+  // Drops resolve async: merge against refs.
   const stagedRef = useRef(staged);
   stagedRef.current = staged;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  // StrictMode replays cleanup, so set true on setup.
+  // StrictMode replays cleanup: set true on setup.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -223,7 +223,7 @@ export function ProjectSourceDropzone({
           { description: t("projectDialog.sources.supportedHint") },
         );
       }
-      // Name, size and mtime may collide, so never drop silently.
+      // Name, size, and mtime may collide: never drop silently.
       if (duplicates.length > 0) {
         toast.info(
           duplicates.length === 1

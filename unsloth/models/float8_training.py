@@ -893,8 +893,10 @@ def int8_lora_auto_reason(
     qat_scheme = None,
     fast_inference = False,
     stage = False,
+    asked = False,
 ):
-    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included."""
+    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included.
+    `asked`: the user named int8, so an unmeasured card is no reason."""
     import os
 
     if model is None:
@@ -939,21 +941,25 @@ def int8_lora_auto_reason(
     index = device.index if device.index is not None else torch.cuda.current_device()
     capability = tuple(torch.cuda.get_device_capability(index))
     gpu = _precision.gpu_class(capability)
-    if gpu not in INT8_LORA_AUTO_CLASSES:
-        return f"{gpu} is not measured for the automatic int8 base"
-    geforce = _is_geforce(index)
-    # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
-    if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
-        return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-    datacenter = None if geforce else _datacenter_entry(index, capability)
-    if not geforce and datacenter is None:
-        if capability not in INT8_LORA_AUTO_CAPABILITIES:
+    datacenter = None
+    if not asked:
+        if gpu not in INT8_LORA_AUTO_CLASSES:
+            return f"{gpu} is not measured for the automatic int8 base"
+        geforce = _is_geforce(index)
+        # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
+        if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
             return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-        return "not a GeForce card and not a measured data-center card"
-    if from_nf4 and not geforce and datacenter[0] not in _INT8_LORA_NF4_DATACENTER:
-        return f"a 4-bit base moves to the int8 kernels only on GeForce cards and {', '.join(_INT8_LORA_NF4_DATACENTER)}"
-    if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
-        return f"the int8 LoRA base is not measured on {gpu}"
+        datacenter = None if geforce else _datacenter_entry(index, capability)
+        if not geforce and datacenter is None:
+            if capability not in INT8_LORA_AUTO_CAPABILITIES:
+                return (
+                    f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
+                )
+            return "not a GeForce card and not a measured data-center card"
+        if from_nf4 and not geforce and datacenter[0] not in _INT8_LORA_NF4_DATACENTER:
+            return f"a 4-bit base moves to the int8 kernels only on GeForce cards and {', '.join(_INT8_LORA_NF4_DATACENTER)}"
+        if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
+            return f"the int8 LoRA base is not measured on {gpu}"
     why = int8_lora_unavailable(gpu, device = torch.device("cuda", index))
     if why is not None:
         return why
@@ -2339,6 +2345,14 @@ def resolve_fp8_lora(
     return recipe
 
 
+def refuse_int8_lora_of_quantized(load_in_4bit, load_in_8bit, load_in_fp8):
+    if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
+        raise _precision.PrecisionRefused(
+            "Unsloth: the int8 LoRA base (UNSLOTH_LORA_BASE_INT8=1) quantizes a 16-bit base itself; pass "
+            "load_in_4bit = False (and no load_in_8bit / load_in_fp8), or unset UNSLOTH_LORA_BASE_INT8."
+        )
+
+
 def _resolve_int8_lora(
     *,
     dtype,
@@ -2352,11 +2366,7 @@ def _resolve_int8_lora(
     deferred = False,
 ):
     refused = _precision.PrecisionRefused
-    if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
-        raise refused(
-            "Unsloth: the int8 LoRA base (UNSLOTH_LORA_BASE_INT8=1) quantizes a 16-bit base itself; pass "
-            "load_in_4bit = False (and no load_in_8bit / load_in_fp8), or unset UNSLOTH_LORA_BASE_INT8."
-        )
+    refuse_int8_lora_of_quantized(load_in_4bit, load_in_8bit, load_in_fp8)
     if qat_scheme is not None:
         raise refused(
             "Unsloth: the int8 LoRA base and qat_scheme cannot be combined: QAT fake-quantizes the base weight."
@@ -2624,8 +2634,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
     import inspect
     import os
     import types
-    from transformers.activations import ACT2FN
-    from ..kernels.fast_lora import apply_lora_mlp_swiglu
+    from ..kernels.fast_lora import apply_lora_mlp_swiglu, has_silu_activation
     from ..kernels.rms_layernorm import fast_rms_layernorm
     from unsloth_zoo.temporary_patches.common import unwrap_already_compiled
 
@@ -2710,13 +2719,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
                 if function.__code__.co_argcount != 2:
                     continue
                 if kernel is fused_mlp:
-                    activation = getattr(module, "act_fn", None)
-                    if type(activation) not in (type(ACT2FN["silu"]), torch.nn.SiLU):
-                        continue
-                    if (
-                        getattr(activation, "act", torch.nn.functional.silu)
-                        is not torch.nn.functional.silu
-                    ):
+                    if not has_silu_activation(module):
                         continue
                     projs = [
                         getattr(module, part, None)

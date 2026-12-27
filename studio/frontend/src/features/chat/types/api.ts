@@ -688,6 +688,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;
   studio_tool_history?: boolean;
@@ -698,6 +699,7 @@ export interface OpenAIChatCompletionsRequest {
   bypass_permissions?: boolean;
   rag_scope?: {
     kb_id?: string;
+    kb_ids?: string[];
     project_id?: string;
     thread_id?: string;
     default_top_k: number;
@@ -781,7 +783,7 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;
-    summary_source?: "unsloth";
+    summary_source?: "unsloth" | "provider";
     summary_failed?: boolean;
     summary_covered?: number;
     boundary_anchor?: string;

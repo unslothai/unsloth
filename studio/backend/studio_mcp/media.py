@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How generated media reaches the agent: inline when small, otherwise a link to the Unsloth Studio gallery. Links are built from the address the agent used to reach /mcp, never from a forwarded answer, which only knows the in-process ``unsloth-mcp.invalid`` host."""
+"""Links use the address the agent used to reach /mcp, never a forwarded answer: that only knows unsloth-mcp.invalid."""
 
 from __future__ import annotations
 
@@ -45,14 +45,14 @@ def resource_link(
     name: str,
     mime: Optional[str] = None,
 ) -> Union[ResourceLink, TextContent]:
-    """Origin-relative links (no scheme) come back as text: a ResourceLink cannot hold them."""
+    """Origin-relative links come back as text: a ResourceLink cannot hold them."""
     if not urlsplit(url).scheme:
         return TextContent(type = "text", text = f"{name}: {url}")
     return ResourceLink(type = "resource_link", uri = url, name = name, mimeType = mime)
 
 
 def _base(caller: Caller) -> str:
-    """The outer request's base, with the tunnel's scheme when it came through cloudflared, which reaches Unsloth Studio over plain http."""
+    """Through cloudflared (plain http here), use the tunnel's scheme."""
     if not caller.public_base:
         return ""
     base = urlsplit(caller.public_base)
@@ -70,7 +70,6 @@ def _base(caller: Caller) -> str:
 
 
 def public_url(caller: Caller, path: str) -> str:
-    """An absolute Unsloth Studio URL for a media route, from a path or from a URL a route built for itself."""
     parts = urlsplit(path)
     if not parts.path.startswith(MEDIA_PREFIXES):
         raise ToolError("Unsloth Studio returned a media link this tool cannot share")
@@ -79,7 +78,7 @@ def public_url(caller: Caller, path: str) -> str:
 
 
 def image_gallery_path(image_id: str, thumb: Union[bool, int] = False) -> str:
-    """The gallery PNG, or with ``thumb`` a WebP thumbnail that many pixels on its long side (True: 1024)."""
+    """thumb: WebP long side in pixels (True: 1024)."""
     path = f"/api/inference/images/gallery/{quote(image_id, safe = '')}/file"
     if thumb is False:
         return path
@@ -105,7 +104,7 @@ def voice_path(voice_id: str = "", suffix: str = "") -> str:
 
 
 async def signed_url(caller: Caller, kind: str, media_id: str) -> Optional[str]:
-    """A link that works without the API key for about an hour, for this caller's account only, or None when Unsloth Studio would not mint one. Only the token is taken from the answer; the path is rebuilt here."""
+    """Works without the API key for about an hour, for this caller's account only."""
     base = f"{SIGNED_BASES[kind]}/{quote(media_id, safe = '')}"
     params = {"ttl_s": MCP_LINK_TTL_S} if kind == "video" else None
     try:
@@ -120,7 +119,7 @@ async def signed_url(caller: Caller, kind: str, media_id: str) -> Optional[str]:
 
 
 def media_result(contents: list[Any], output: ToolOutput) -> ToolResult:
-    """Media plus the typed output, which also goes first as JSON text for clients that ignore structuredContent."""
+    """JSON text first for clients that ignore structuredContent."""
     structured = output.model_dump(mode = "json")
     text = TextContent(
         type = "text", text = json.dumps(structured, ensure_ascii = False, separators = (",", ":"))

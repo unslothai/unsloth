@@ -35,7 +35,8 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export async function fitImageDataUrl(dataUrl: string, maxSide: number): Promise<string> {
+/** `redraw` leaves out what a file says besides the picture: its prompt, or where a photo was taken. */
+export async function fitImageDataUrl(dataUrl: string, maxSide: number, redraw = false): Promise<string> {
   let image: HTMLImageElement;
   try {
     image = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -47,7 +48,8 @@ export async function fitImageDataUrl(dataUrl: string, maxSide: number): Promise
   } catch {
     return dataUrl;
   }
-  const size = fitWithinMaxSide(image.naturalWidth, image.naturalHeight, maxSide);
+  const { naturalWidth: width, naturalHeight: height } = image;
+  const size = fitWithinMaxSide(width, height, maxSide) ?? (redraw ? { width, height } : null);
   if (!size) return dataUrl;
   const canvas = document.createElement("canvas");
   canvas.width = size.width;

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** What the browser agent may do on its own, ask the user about first, or never do. Decided
- *  here because only the panel knows what a ref on the live page is. A page can be written to
- *  talk the model into anything, so the rules hold whatever the model says it wants. */
+/**
+ * Decided here: only the panel knows what a ref on the live page is. A page can talk the model
+ * into anything, so rules hold whatever the model wants.
+ */
 
 import type { ElementInfo } from "./page-agent";
 import { type AgentPermissions, ruleCovers, ruleFor } from "./permissions";
 
-/** `prompt` is for the model; `ask`, `host` and `name` let the panel say it in the reader's language. */
+/** `prompt` is for the model; `ask`, `host`, `name` let the panel localize it. */
 export type Question = {
   ask: "open" | "signIn" | "submit" | "click" | "history" | "script" | "pointer";
   host: string;
@@ -18,7 +19,7 @@ export type Question = {
   grant?: string;
 };
 
-/** `linked`: allowed only because the page links there, so its site isn't approved for addresses the model makes up. */
+/** `linked`: allowed only because the page links there; its site isn't approved for model-made addresses. */
 export type Gate =
   | { kind: "allow"; linked?: true }
   | ({ kind: "ask"; prompt: string } & Question)
@@ -37,7 +38,7 @@ export function hostOfUrl(url: string): string {
   }
 }
 
-/** What an approval covers: the host plus a non-default port; http and https defaults are one site. */
+/** Approval scope: host plus non-default port; http and https defaults are one site. */
 export function siteOfUrl(url: string): string {
   const host = hostOfUrl(url);
   try {

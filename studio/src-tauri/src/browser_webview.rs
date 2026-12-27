@@ -159,6 +159,8 @@ pub struct BrowserViews {
     inner: Mutex<ViewsState>,
     /// The address poll sleeps on this rather than a timer.
     gate: watch::Sender<PollGate>,
+    /// The panel and Browser Use can open the same tab concurrently.
+    opening: tokio::sync::Mutex<()>,
 }
 
 impl Default for BrowserViews {
@@ -166,6 +168,7 @@ impl Default for BrowserViews {
         Self {
             inner: Mutex::default(),
             gate: watch::channel(PollGate::default()).0,
+            opening: tokio::sync::Mutex::default(),
         }
     }
 }
@@ -2161,6 +2164,7 @@ pub async fn browser_view_show<R: Runtime>(
     require_main(&webview)?;
     let app = webview.app_handle().clone();
     let parked = parked.unwrap_or(false);
+    let _opening = state.opening.lock().await;
     let target = match (&tab_id, &bounds) {
         (Some(tab_id), Some(bounds)) => Some(match view(&app, tab_id).ok() {
             Some(view) => {
@@ -2244,15 +2248,13 @@ pub async fn browser_view_open_background<R: Runtime>(
     bounds: ViewBounds,
 ) -> Result<(), String> {
     require_main(&webview)?;
+    let views = webview.state::<BrowserViews>();
+    // Keep the lock through hide so a concurrent show wins.
+    let _opening = views.opening.lock().await;
     if view(webview.app_handle(), &tab_id).is_ok() {
         return Ok(());
     }
-    let url = parse_page_url(
-        &webview.state::<BrowserViews>(),
-        &tab_id,
-        &url,
-        &own_ports(webview.app_handle()),
-    )?;
+    let url = parse_page_url(&views, &tab_id, &url, &own_ports(webview.app_handle()))?;
     #[cfg(target_os = "macos")]
     crate::browser_layer::install(&webview);
     #[cfg(target_os = "linux")]
@@ -2328,6 +2330,7 @@ pub async fn browser_view_navigate<R: Runtime>(
 ) -> Result<(), String> {
     require_main(&webview)?;
     let views = webview.state::<BrowserViews>();
+    let _opening = views.opening.lock().await;
     let url = parse_page_url(&views, &tab_id, &url, &own_ports(webview.app_handle()))?;
     let page = view(webview.app_handle(), &tab_id)?;
     let origin = grantable_origin(&url);
@@ -3213,6 +3216,26 @@ mod tests {
             profiled,
             "every page WebviewBuilder must go through with_page_profile"
         );
+    }
+
+    #[test]
+    fn a_tab_is_looked_up_and_opened_under_one_lock() {
+        let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let openers: Vec<_> = code
+            .split("#[tauri::command]\n")
+            .skip(1)
+            .map(|command| &command[..command.find("\n}\n").unwrap()])
+            .filter(|body| body.contains("create_view("))
+            .collect();
+        assert_eq!(openers.len(), 3, "show, open in background and navigate");
+        for body in openers {
+            let (before_lookup, _) = body.split_once(" view(").unwrap();
+            let held = before_lookup.lines().any(|line| {
+                line.starts_with("    let _opening = ") && line.ends_with(".opening.lock().await;")
+            });
+            assert!(held, "hold the opening lock before the lookup");
+        }
     }
 
     #[test]

@@ -280,7 +280,10 @@ def edit_takes_extra_images(fam: Any) -> bool:
 
 def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, Any]:
     localized = bool(getattr(fam, "unified_edit", False)) and "edit" in workflows
-    unified = localized or (bool(getattr(fam, "reference_edit", False)) and "edit" in workflows)
+    unified = localized or (
+        bool(getattr(fam, "reference_edit", False) or getattr(fam, "edit_output_size", False))
+        and "edit" in workflows
+    )
     return {
         "max_condition_images": min(
             MAX_REQUEST_IMAGES, int(getattr(fam, "max_condition_images", 4) or 4)

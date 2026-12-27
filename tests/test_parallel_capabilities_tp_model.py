@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.metadata
 import types
 
 import pytest
@@ -39,9 +40,17 @@ def _check(model, **sizes):
     )
 
 
-@pytest.mark.parametrize("tp, pp", [(2, 1), (4, 1), (2, 2)])
-def test_gpt_oss_under_tp_is_refused_by_the_registry_before_weights_load(tp, pp):
-    model = _meta(GPT_OSS)
+def _own_parameter(model):
+    for layer in model.model.layers:
+        layer.self_attn.gate = torch.nn.Parameter(
+            torch.zeros(4, device = layer.self_attn.sinks.device)
+        )
+    return model
+
+
+@pytest.mark.parametrize("tp, pp", [(2, 1), (2, 2)])
+def test_an_unknown_direct_parameter_is_refused_by_the_registry_before_weights_load(tp, pp):
+    model = _own_parameter(_meta(GPT_OSS)).requires_grad_(False)
     assert all(p.is_meta for p in model.parameters())
     with pytest.raises(NotImplementedError) as info:
         _check(model, tp = tp, pp = pp, world = tp * pp)
@@ -72,15 +81,24 @@ def _tiny_gpt_oss():
     return AutoModelForCausalLM.from_config(config, dtype = torch.float32)
 
 
-def test_the_registry_and_tp_native_refuse_the_same_model():
+@pytest.mark.skipif(
+    int(importlib.metadata.version("transformers").split(".")[0]) < 5,
+    reason = "tensor parallel shards gpt-oss from transformers 5.0",
+)
+def test_the_registry_and_tp_native_agree_on_gpt_oss():
     from unsloth.models import tp_native
 
     model = _tiny_gpt_oss()
     assert not any(p.is_meta for p in model.parameters())
+    _check(model, tp = 2)
+    plan = tp_native.derive_tp_plan(model, 2)
+    assert [r.head_params for r in plan.regions if r.kind == "attention"] == [["sinks"]] * 2
+    assert not caps.query_from(None, None, model).direct_params
+    _own_parameter(model).requires_grad_(False)
     with pytest.raises(NotImplementedError, match = r"^Unsloth: tp x model: ") as info:
         _check(model, tp = 2)
     assert "own a parameter directly" in str(info.value), str(info.value)
-    with pytest.raises(ValueError, match = "owns the parameter 'sinks'"):
+    with pytest.raises(ValueError, match = "owns the parameter 'gate'"):
         tp_native.derive_tp_plan(model, 2)
 
 
@@ -99,11 +117,15 @@ def test_models_whose_blocks_own_no_parameter_keep_running_under_tp(repo):
     tp_native.derive_tp_plan(model, 2)
 
 
-def test_cells_table_says_gpt_oss_tp_is_refused():
-    rows = [c for c in caps.CELLS if c.name.startswith("MoE gpt_oss") and c.name.endswith(" x tp")]
-    assert rows and all("refused by the tp x model rule" in c.note for c in rows), [
-        c.note for c in rows
-    ]
+def test_cells_table_says_what_ran_under_tp():
+    rows = {
+        c.name: c
+        for c in caps.CELLS
+        if c.name.startswith("MoE gpt_oss") and c.name.endswith(" x tp")
+    }
+    for precision in ("lora", "full"):
+        assert not rows[f"MoE gpt_oss x {precision} x aux off x tp"].missing()
+    assert rows["MoE gpt_oss x qlora x aux off x tp"].missing()
     others = [
         c for c in caps.CELLS if c.name.startswith("MoE qwen3_moe") and c.name.endswith(" x tp")
     ]

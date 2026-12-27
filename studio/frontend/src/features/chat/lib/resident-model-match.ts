@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+// eslint-disable-next-line no-restricted-imports -- no React from the hub barrel
 import {
   ggufVariantsMatch,
   isHfCacheSnapshotPath,

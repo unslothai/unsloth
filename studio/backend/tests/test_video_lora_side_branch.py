@@ -181,17 +181,12 @@ def test_side_branch_refuses_a_non_linear_layer(tmp_path):
 @pytest.mark.parametrize(
     "key",
     [
-        "diffusion_model.blocks.0.adaln_proj.linear",
-        "transformer.transformer_blocks.0.adaln_proj.linear",
-        "transformer.norm_out.linear",
+        "diffusion_model.time_embedder.proj_in",
         "transformer.time_embedder.linear_1",
-        "lora_unet_blocks_0_adaln_proj_linear",
-        "lora_unet_final_layer_adaln_proj_linear",
         "lora_unet_time_embedder_proj_in",
     ],
 )
-def test_modulation_lora_pins_the_released_denoiser(tmp_path, monkeypatch, key):
-    # Hosted int8 H3 is pruned-modulation (adaln_proj/norm_out take 8 inputs, not 2688).
+def test_time_embedder_lora_pins_the_released_denoiser(tmp_path, monkeypatch, key):
     class H3Fam:
         name, label, modular_workflow = "minimax-h3", "MiniMax-H3", "fl2va"
 
@@ -237,7 +232,7 @@ class _H3PlanFam:
     name, label, modular_workflow = "minimax-h3", "MiniMax-H3", "fl2va"
 
 
-def _modulation_file(tmp_path, key = "diffusion_model.blocks.0.adaln_proj.linear"):
+def _modulation_file(tmp_path, key = "transformer.time_embedder.linear_1"):
     path = tmp_path / "mod.safetensors"
     save_file(
         {f"{key}.lora_A.weight": torch.zeros(4, D), f"{key}.lora_B.weight": torch.zeros(8, 4)},

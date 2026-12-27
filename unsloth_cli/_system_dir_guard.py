@@ -177,7 +177,6 @@ def _carries_a_value(arg):
         return True
     if arg.startswith("--"):
         return "=" in arg
-    # Short options attach values: `-f.\dist`.
     return len(arg) > 2
 
 
@@ -198,7 +197,7 @@ def is_relocatable_invocation(argv, environ):
     if all(arg in _HELP_FLAGS for arg in args):
         return True
     if args[0] != "studio":
-        # Everything the backend spawns inherits the marker, so it covers studio commands only.
+        # Backend child processes inherit the marker, so it covers studio commands only.
         return False
     rest = args[1:]
     if environ.get(DESKTOP_MANAGED_ENV) == "1" and not _takes_a_path(rest):

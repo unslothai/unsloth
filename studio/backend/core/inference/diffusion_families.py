@@ -122,7 +122,6 @@ class DiffusionFamily:
     single_file_is_pipeline: bool = False
     pipeline_only: bool = False
     gguf_loadable: bool = True
-    # MOSS-Image: transformer-only GGUFs load only via sd.cpp.
     native_transformer_files_only: bool = False
     catalog_gguf_repo: Optional[str] = None
     pipeline_cuda_only: bool = False
@@ -138,6 +137,7 @@ class DiffusionFamily:
     # Never infer from reference: a reference family is not necessarily trained to edit.
     unified_edit: bool = False
     reference_edit: bool = False
+    edit_output_size: bool = False
     layer_count: int = 0
     layer_resolution: int = 640
     # Includes the init image; overflow is refused, never sliced.
@@ -190,7 +190,7 @@ class DiffusionFamily:
     te_prequant_repos: tuple[tuple[str, ...], ...] = field(default_factory = tuple)
     # Variant-base rows (FLUX.2 klein 9B): such a load resolves only these.
     te_prequant_variant_repos: tuple[tuple[str, str, str, str], ...] = field(default_factory = tuple)
-    # Scheme for an UNSET text-encoder request, opted in only once measured; None keeps the released bf16 encoder.
+    # Scheme for an UNSET text-encoder request, set only once measured; None keeps the released bf16 encoder.
     te_quant_auto: Optional[str] = None
     sd_cpp_vae: Optional[tuple[str, str]] = None
     hosted_bf16_vae: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
@@ -216,6 +216,7 @@ class DiffusionFamily:
     # The arch marker proves text-to-image only; this literal marks a build that can EDIT.
     sd_cpp_edit_marker: Optional[str] = None
     sd_cpp_reference: bool = False
+    sd_cpp_init_image: bool = False
     trainable: bool = False
     train_base_repos: tuple[str, ...] = field(default_factory = tuple)
     deploy_base_repo: Optional[str] = None
@@ -231,7 +232,7 @@ class DiffusionFamily:
         return self.deploy_base_repo or trained_base
 
 
-# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants. (8, 6): RTX 30.
+# Near-tied norm-reduction configs make one seed render differently per process. (8, 6): RTX 30.
 _REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 6), (8, 9), (12, 0))
 # FLUX.1 also races on (10, 0) archs, so one seed can denoise into different latents per process.
 _FLUX1_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = _REDUCTION_RACE_ARCHS + ((10, 0),)
@@ -730,6 +731,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         sd_cpp_sampling_method = "euler",
         sd_cpp_flow_shift = 16.0,
         sd_cpp_arch_marker = _FLUX3_SD_CPP_ARCH_MARKER,
+        sd_cpp_init_image = True,
         sd_cpp_reference = True,
     ),
     # FLUX.2-dev: gated base, text-to-image only.
@@ -833,6 +835,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "qwenimageedit",
         ),
         edit = True,
+        # QwenImageEditPlusPipeline renders at calculate_dimensions(1024 * 1024) on a 32 px grid.
+        edit_output_size = True,
+        dimension_multiple = 32,
         max_condition_images = 3,
         # The original Qwen-Image-Edit was trained on the source alone.
         max_condition_images_variants = (
@@ -1105,7 +1110,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             ("nvfp4", "unsloth/Z-Image-Turbo-NVFP4"),
         ),
         prequant_excluded_bases = ("tongyi-mai/z-image",),
-        # Z-Image uses its own variant of Qwen3-4B, not flux.2-klein-4B's.
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/Z-Image-Turbo-FP8"),),
         te_fp32_compute = True,
         te_fp16_weights = (2560,),
@@ -1325,7 +1329,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         comfy_shift_node = "sd3",
         profile = FamilyProfile(
             quant_exclude_tokens = _MOSS_IMAGE_QUANT_KEEP,
-            # Plain int8 with this keep-list is far less accurate than ConvRot.
             int8_convrot = ConvRotSpec(
                 group = 256,
                 suffixes = _MOSS_IMAGE_CONVROT_SUFFIXES,
@@ -1649,7 +1652,7 @@ def detect_family_for_pick(
 def _family_from_hub_evidence(
     repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:
-    """Family from the header for a single-file pick no name matches; variant or excluded picks get none. No network."""
+    """Header-based family for a single-file pick no name matches; variant/excluded picks get none. No network."""
     needles = [repo_id] + ([f"{repo_id}/{gguf_filename}"] if gguf_filename else [])
     if any(_best_family_match(model_identity(n).lower()) is not None for n in needles):
         return None
@@ -1664,10 +1667,17 @@ def _family_from_hub_evidence(
     return detect_family("", override = name) if name else None
 
 
+def _names_another_model(needles: Sequence[str]) -> bool:
+    """A video model or one Unsloth excludes: neither is in this module's image families."""
+    from .video_families import detect_video_family
+    return any(excluded_model_reason(n) or detect_video_family(n) is not None for n in needles)
+
+
 def _family_from_content(
     fam: Optional[DiffusionFamily], repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
+    from .diffusion_own_files import own_prequant_file
 
     path = local_pick_file(repo_id, gguf_filename)
     if not path:
@@ -1678,9 +1688,12 @@ def _family_from_content(
     )
     if fam is None and not vetoed:
         fam = _family_from_gguf_arch(path)
-    name, _ = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
+    name, refused = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
     if name is None:
-        return None
+        if refused or vetoed or _names_another_model(needles):
+            return None
+        own = own_prequant_file(repo_id, gguf_filename)
+        return detect_family(own.base) if own is not None else None
     if fam is not None and fam.name == name:
         return fam
     return detect_family("", override = name)
@@ -2211,12 +2224,27 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
+# Speed-LoRA files run at guidance 1.0. "v2-step2500" is a training step, not a recipe. Mirrored by the UI's namedSteps.
+_FEW_STEP_ROWS = frozenset(
+    {"qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"}
+)
+_NAMED_STEPS = re.compile(
+    r"(?<![0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))"
+)
+
+
+def _named_steps(key: str, needle: str) -> Optional[int]:
+    named = _NAMED_STEPS.search(needle) if key in _FEW_STEP_ROWS else None
+    return int(named.group(1)) if named else None
+
+
 def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
             if name_key_in(row[0], needle):
-                return row
+                steps = _named_steps(row[0], needle)
+                return (row[0], steps, 1.0) if steps else row
     return None
 
 
@@ -2956,7 +2984,6 @@ def family_pipeline_available(fam: Optional[DiffusionFamily]) -> bool:
     if fam is None:
         return False
     name = family_probe_class(fam)
-    # hasattr(diffusers, "") is False and would hide the model.
     if not name:
         return True
     if in_tree_pipeline(name):
@@ -3410,7 +3437,7 @@ def flux3_variant_mismatch_reason(
     names: Optional[list[str]],
     comfy_declared: bool = False,
 ) -> Optional[str]:
-    """Why a FLUX.3 single file/GGUF cannot run, or None; its variants share shapes, so a mix-up renders garbage."""
+    """Why a FLUX.3 file cannot run, or None; variants share shapes, so a mix-up renders garbage."""
     if not names or family_name not in ("flux.3-klein", "flux.3-klein-base"):
         return None
     stripped = [n.split("model.diffusion_model.", 1)[-1] for n in names]
