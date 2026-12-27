@@ -51,12 +51,12 @@ PROFILES = {
                 "overrides": ("torch",),
                 # Its FlashAttention 2 ships sm_80 SASS plus PTX; GPUs from Hopper (9.0) on JIT that, needing driver R595.
                 "ptx_driver": (595, 9.0),
+                "fallback": True,
             },
             {
                 "version": "0.30.0",
                 "torch": "2.13.0",
                 "lock": "vllm-linux-cu130-torch213",
-                "fallback": True,
             },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
@@ -115,6 +115,7 @@ PROFILES = {
                 "lock": "sglang-linux-cu130-torch214",
                 # SGLang's pillow<13 is for a Rust server Studio never starts; Pillow 12 has critical flaws.
                 "overrides": ("pillow",),
+                "fallback": True,
                 "omit": (
                     "outlines",
                     "outlines-core",
@@ -127,7 +128,6 @@ PROFILES = {
                 "version": "0.5.20",
                 "torch": "2.13.0",
                 "lock": "sglang-linux-cu130-torch213",
-                "fallback": True,
                 # cuda-tile 1.6.0rc5 is sdist-only and SGLang never imports it.
                 "omit": (
                     "outlines",
