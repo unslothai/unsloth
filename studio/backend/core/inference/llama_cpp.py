@@ -12105,6 +12105,8 @@ _GEMMA_SHARED_MTP_UBATCH_ENV = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
 _GEMMA_SHARED_MTP_RESIDENT_CTX_ENV = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
 # Parked chats may take a little more RAM where parking would just miss a full context for each of them.
 _PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
+# Also where the user chose MTP, its draft length or a micro-batch: the assistant starts with one row per slot there too.
+_GEMMA_CHOSEN_MTP_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_CTX"
 
 
 def _gemma_shared_mtp_n_ubatch(
@@ -45154,6 +45156,7 @@ class LlamaCppBackend:
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _gemma_pair = False
                 _gemma_resident_draft_ub = None
+                _gemma_ctx_before = 0
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
@@ -53370,6 +53373,13 @@ class LlamaCppBackend:
                         if _moe_switch(_GEMMA_SHARED_MTP_RESIDENT_CTX_ENV) != "off"
                         else None
                     )
+                    # Text-only plans would pay for the context with prompt cache.
+                    _gemma_chosen_ok = bool(
+                        _gemma_shared_res_ub is not None
+                        and launch_mmproj_path
+                        and not _mmproj_cpu_pinned
+                        and _moe_switch(_GEMMA_CHOSEN_MTP_CTX_ENV) != "off"
+                    )
                     if (
                         _moe_switch(_GEMMA_RESIDENT_DRAFT_CTX_ENV) != "off"
                         and _res_resident
@@ -53386,7 +53396,7 @@ class LlamaCppBackend:
                         and not args_that_plan(extra_args)
                         and not explicit_ctx
                         and not _oom_ctx_cap
-                        and not _user_named_batch
+                        and (_gemma_chosen_ok or not _user_named_batch)
                         and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
                         and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
                         and self._architecture == "gemma4"
@@ -53408,9 +53418,14 @@ class LlamaCppBackend:
                         and planned_flash_attn
                         and not swa_full
                         and not getattr(self, "_reserves_micro_batch_outputs", True)
-                        and _spec_canon_requested == "auto"
-                        and spec_draft_n_max is None
-                        and _mtp_eff_n_max == 2
+                        and (
+                            (_spec_canon_requested == "auto" and spec_draft_n_max is None)
+                            or (_gemma_chosen_ok and _spec_canon_requested == "mtp")
+                        )
+                        and (
+                            _mtp_eff_n_max == 2
+                            or (spec_draft_n_max is not None and _mtp_eff_n_max in (1, 3, 4))
+                        )
                         and _mtp_reserves_gpu
                         and _mtp_will_engage
                         and _mtp_draft_for_budget == mtp_draft_path
@@ -53470,6 +53485,11 @@ class LlamaCppBackend:
                                 _GEMMA_SHARED_MTP_RESIDENT_CTX_ENV
                                 if _gemma_shared_res_ub is not None
                                 else _GEMMA_RESIDENT_DRAFT_CTX_ENV,
+                            )
+                            _gemma_ctx_before = effective_ctx
+                            # Auto had the longer context before parking was looked at and keeps it in every case.
+                            _gemma_may_cost_parking = (
+                                _spec_canon_requested == "auto" and not _user_named_batch
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
@@ -55454,6 +55474,7 @@ class LlamaCppBackend:
                     _win_radeon_parks = False
                     _placement_unpriced = True
                     _gemma_resident_draft_ub = None
+                    _gemma_ctx_before = 0
                     kv_cache_bytes = None
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -57138,6 +57159,28 @@ class LlamaCppBackend:
                         )
 
                     _preempt_mib = _preempt_mib_at(effective_ctx)
+                    if (
+                        _gemma_ctx_before
+                        and not _preempt_mib
+                        and not _gemma_may_cost_parking
+                        and _preempt_mib_at(_gemma_ctx_before)
+                    ):
+                        # Only as far as the chats that are parked today can still be parked.
+                        _low, _high = _gemma_ctx_before // 256, effective_ctx // 256
+                        while _high - _low > 1:
+                            _middle = (_low + _high) // 2
+                            if _preempt_mib_at(_middle * 256):
+                                _low = _middle
+                            else:
+                                _high = _middle
+                        logger.info(
+                            "Gemma 4 Auto context %d -> %d: host RAM parks the other chats up to there.",
+                            effective_ctx,
+                            _low * 256,
+                        )
+                        effective_ctx = max_available_ctx = _vram_fit_ctx = _low * 256
+                        cmd[cmd.index("-c") + 1] = str(effective_ctx)
+                        _preempt_mib = _preempt_mib_at(effective_ctx)
                     if _preempt_mib != 0 and _resident_cap_possible:
                         self._preempt_hybrid_rows = self._keeps_recurrent_rows()
 
