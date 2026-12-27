@@ -99,6 +99,7 @@ export type BrowserTab = {
   muted: boolean;
   pinnedId: string | null;
   chat: string;
+  /** The chat of a used page that waits for its card, with `chat` empty until then. */
   keptFor?: string;
 };
 

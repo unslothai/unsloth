@@ -3060,6 +3060,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             }
           >
             <NewTabSearchContext.Provider value={NewTabSearch}>
+              {/* Fixed order: a moved iframe reloads. */}
               {[...keepable].sort((a, b) => (a.id < b.id ? -1 : 1)).map((tab) =>
                 live.has(tab.id) ? (
                   <TabView
