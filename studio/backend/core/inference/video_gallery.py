@@ -321,6 +321,8 @@ def frame_png(
             if not src.streams.video:
                 raise ValueError("This clip has no video stream.")
             stream = src.streams.video[0]
+            if stream.codec_context is None:
+                raise ValueError("This clip could not be decoded.")
             if stream.width * stream.height > _FRAME_MAX_PIXELS:
                 raise ValueError(f"{stream.width}x{stream.height} is too large to extract.")
             duration = (src.duration or 0) / 1_000_000

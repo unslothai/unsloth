@@ -805,6 +805,25 @@ def test_a_finished_one_shot_tool_is_not_offered_again():
     assert "The tools you have are: web_search." in text
 
 
+def test_after_a_refused_change_no_picture_tool_is_offered_in_that_reply():
+    from core.inference.media_chat_tools import CANNOT_EDIT
+
+    names = ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    offered = lambda: [t["function"]["name"] for t in controller.active_tools()]  # noqa: E731
+    controller.begin_batch()
+    edit = controller.prepare_call(_call("edit_picture", {"picture": "newest", "prompt": "night"}))
+    controller.record_result(edit, "Generated a 64x64 image and saved it as a.png. Prompt used: x")
+    assert offered() == names
+    assert controller.record_result(edit, CANNOT_EDIT).result == CANNOT_EDIT
+    assert offered() == ["web_search"]
+    # The model asked for it before it read the refusal.
+    assert controller.prepare_call(_call("generate_image", {"prompt": "a bus"})).action == "execute"
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:2]])
+    alone.record_result(alone.prepare_call(_call("edit_picture", {"prompt": "x"})), CANNOT_EDIT)
+    assert alone.active_tools() == [] and not alone.has_active_tools()
+
+
 def test_forced_mismatch_keeps_the_required_tool_active():
     controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
     decision = controller.prepare_call(
@@ -1744,3 +1763,24 @@ def test_the_same_command_twice_in_one_batch_runs_once():
         assert again.action == "duplicate"
         controller.record_noop(again)
     assert not controller.force_final_answer
+
+
+def test_answer_question_is_only_a_sign():
+    names = ["generate_image", "edit_picture", "answer_question", "web_search"]
+    offered = lambda c: [t["function"]["name"] for t in c.active_tools()]  # noqa: E731
+    sign, search = _call("answer_question", {}), _call("web_search", {"query": "kites"})
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([search]) == ([search], False)
+    assert offered(controller) == names
+    assert controller.take_answer_sign([search, sign]) == ([search], False)
+    assert offered(controller) == ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([sign]) == ([], True)
+    assert offered(controller) == ["web_search"]
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:3]])
+    assert alone.take_answer_sign([sign]) == ([], True) and not alone.has_active_tools()
+    for other in (
+        ToolLoopController(tools = [_tool("web_search")]),
+        ToolLoopController(tools = [_tool("answer_question")], client_tool_names = {"answer_question"}),
+    ):
+        assert other.take_answer_sign([sign]) == ([sign], False)

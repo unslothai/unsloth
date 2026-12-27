@@ -69,15 +69,27 @@ def preview_wanted(requested: Optional[bool]) -> bool:
     return True if requested is None else bool(requested)
 
 
+def _device_ready(device: Any) -> Optional[str]:
+    import torch
+
+    kind = torch.device(device).type
+    if kind == "cuda" and torch.cuda.is_available():
+        return kind
+    if kind == "mps" and torch.backends.mps.is_available() and hasattr(torch.mps, "Event"):
+        return kind
+    return None
+
+
 def preview_available(family: Optional[str], device: Any) -> bool:
     """Must mirror ``LatentPreviewer.create``."""
-    if not env_enabled() or (factors_for(family) is None and not _tiny_family(family)):
+    spec = factors_for(family)
+    if not env_enabled() or (spec is None and not _tiny_family(family)):
         return False
     try:
-        import torch
-        return torch.device(device).type == "cuda" and torch.cuda.is_available()
+        kind = _device_ready(device)
     except Exception:  # noqa: BLE001 - a status read must never fail on this
         return False
+    return kind == "cuda" or (kind == "mps" and spec is not None)
 
 
 def _tiny_family(family: Optional[str]) -> bool:
@@ -198,8 +210,14 @@ def _device_map(spec: LatentRGB, device: Any) -> tuple:
         hit = _DEVICE_MAPS.get(key)
         if hit is not None and hit[0] is spec.weight:
             return hit[1], hit[2]
-    w = torch.tensor(spec.weight, dtype = torch.float32).pin_memory().to(device, non_blocking = True)
-    b = torch.tensor(spec.bias, dtype = torch.float32).pin_memory().to(device, non_blocking = True)
+
+    def upload(values):
+        host = torch.tensor(values, dtype = torch.float32)
+        if device.type == "cuda":
+            host = host.pin_memory()
+        return host.to(device, non_blocking = True)
+
+    w, b = upload(spec.weight), upload(spec.bias)
     with _DEVICE_MAPS_LOCK:
         _DEVICE_MAPS[key] = (spec.weight, w, b)
     return w, b
@@ -295,11 +313,13 @@ class LatentPreviewer:
         self.stride = max(1, math.ceil(total / max(1, int(max_snapshots))))
         n_slots = total // self.stride + 2
         # An unpinned copy would make the denoise thread wait on each snapshot.
-        pinned = torch.empty(n_slots * cap, dtype = torch.uint8, pin_memory = True)
+        on_mps = self.device.type == "mps"
+        pinned = torch.empty(n_slots * cap, dtype = torch.uint8, pin_memory = not on_mps)
+        new_event = torch.mps.Event if on_mps else torch.cuda.Event
         self._slots = [
             {
                 "host": pinned[i * cap : (i + 1) * cap],
-                "event": torch.cuda.Event(),
+                "event": new_event(),
                 "state": "free",  # free -> copying -> encoding -> free
                 "shape": None,
                 "step": 0,
@@ -342,10 +362,10 @@ class LatentPreviewer:
             import torch
 
             dev = torch.device(device)
-            if dev.type != "cuda" or not torch.cuda.is_available():
-                # No event to poll off CUDA, so a preview would block.
+            kind = _device_ready(dev)
+            if kind is None:
                 return None
-            tiny = _tiny_decoder(family, dev)
+            tiny = _tiny_decoder(family, dev) if kind == "cuda" else None
             if spec is None and tiny is None:
                 return None
             with _hold_off() as clear:
@@ -398,7 +418,7 @@ class LatentPreviewer:
 
     def _on_step(self, latents: Any, scheduler: Any, final: bool) -> None:
         import torch
-        if getattr(latents, "device", None) is None or latents.device.type != "cuda":
+        if getattr(latents, "device", None) is None or latents.device.type != self.device.type:
             return
         with _hold_off() as clear:
             if not clear:
@@ -447,7 +467,10 @@ class LatentPreviewer:
                 if n > slot["host"].numel():
                     return
                 slot["host"][:n].copy_(img.view(-1), non_blocking = True)
-                slot["event"].record(torch.cuda.current_stream(self.device))
+                if self.device.type == "mps":
+                    slot["event"].record()
+                else:
+                    slot["event"].record(torch.cuda.current_stream(self.device))
                 slot["shape"] = tuple(img.shape)
                 slot["step"] = self._seq = self._seq + 1
                 slot["state"] = "copying"
