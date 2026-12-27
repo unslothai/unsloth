@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple Silicon int8 weight-only; kernel math checked on CPU, dispatch tests need real MPS."""
-
 from __future__ import annotations
 
 import sys
@@ -56,7 +54,7 @@ def test_mps_refuses_everything_but_int8(scheme):
 @pytest.mark.parametrize("fmt", ["float8_e4m3fn", "float8_e5m2"])
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16", "float16"])
 def test_mps_fp8_dequant_matches_the_cpu_cast_bitwise(fmt, dtype):
-    """Every code, NaN and inf included, against the CPU cast; MPS has no fp8 cast before torch 2.15."""
+    """Covers every code, NaN and inf included; MPS has no fp8 cast before torch 2.15."""
     codes = torch.arange(256, dtype = torch.uint8).repeat(4, 1).view(getattr(torch, fmt))
     scale = torch.tensor([[1.0], [0.5], [3.0], [2.0**-9]])
     linear = torch.nn.Linear(256, 4, dtype = torch.bfloat16)
@@ -71,7 +69,6 @@ def test_mps_fp8_dequant_matches_the_cpu_cast_bitwise(fmt, dtype):
 
 @pytest.mark.parametrize("fmt", ["float8_e4m3fn", "float8_e5m2"])
 def test_fp8_lookup_table_matches_the_cast_bitwise(fmt):
-    # Runs everywhere: the MPS dispatch test above skips off Apple Silicon.
     codes = torch.arange(256, dtype = torch.uint8)
     got = nq.fp8_lookup_table(fmt, "cpu").index_select(0, codes.int())
     want = codes.view(getattr(torch, fmt)).float()
@@ -317,7 +314,7 @@ def _toy_native():
 
 
 def test_unprobed_auto_mode_keeps_dequantise(_no_probe_state):
-    # No verdict yet: the deterministic dequantise path, never the kernel by default.
+    # Without a probe verdict, the kernel is never the default.
     _, layer = _layer()
     assert not layer._int8pack_layer_ok(torch.bfloat16)
     assert layer._int8pack_layer_ok(torch.bfloat16, probe = True) is _HAS_OP
@@ -345,7 +342,7 @@ def test_probe_takes_the_kernel_only_when_it_beats_bf16(
     monkeypatch.setattr(nq, "_bench_int8pack_vs_dense", bench)
     toy = _toy_native()
     assert nq.probe_mps_int8pack(toy, torch.bfloat16, device = "cpu") is expect
-    assert seen == [(128, 256)]  # the largest eligible layer, probed once
+    assert seen == [(128, 256)]
     assert nq.mps_int8pack_selected(torch.bfloat16) is expect
     assert nq.probe_mps_int8pack(toy, torch.bfloat16, device = "cpu") is expect
     assert len(seen) == 1
@@ -353,8 +350,6 @@ def test_probe_takes_the_kernel_only_when_it_beats_bf16(
 
 @pytest.mark.skipif(not _HAS_OP, reason = "torch has no _weight_int8pack_mm")
 def test_probe_verdict_is_kept_per_model_shape(_no_probe_state, monkeypatch):
-    # A second model in the same process with a different largest layer is probed again, and each model's layers
-    # follow their own verdict; the same shape reuses the cached verdict.
     verdicts = {(128, 256): (0.6, 0.8), (256, 512): (4.1, 1.0)}
     seen = []
 

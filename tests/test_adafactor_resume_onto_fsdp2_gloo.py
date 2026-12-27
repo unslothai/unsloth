@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The two changes of layout an Adafactor run may make at a resume: one process or DDP to native FSDP2, and FSDP2 on
-another number of processes. The resumed run continues like the run that never stopped. Every arm trains on the same
-four rows per step."""
+"""Adafactor resumes from one process or DDP to native FSDP2, or to another FSDP2 process count."""
 
 import json
 import os
@@ -131,6 +129,5 @@ def test_adafactor_resumes_onto_fsdp2(tmp_path, saved, resumed):
 
 
 def _start(folder):
-    """The adapter at the resume point."""
     from safetensors.torch import load_file
     return load_file(folder / "checkpoint-2" / "adapter_model.safetensors")

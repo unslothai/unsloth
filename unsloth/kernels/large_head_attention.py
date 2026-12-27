@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Flash attention for head_dim > 256 (Gemma-4 global layers), where FA2 and SDPA's
-# flash / cuDNN backends stop. Tiling follows axolotl's flash_attn_d512.py (Apache-2.0,
-# https://github.com/axolotl-ai-cloud/axolotl); this one reads GQA kv heads in place and
-# takes any mask whose allowed keys per row are one interval [lo, hi], lo and hi
-# non-decreasing down the rows (causal, packed, right padding, sliding window).
-# UNSLOTH_HD512_ATTENTION=0 leaves SDPA untouched; ROCm (gfx906 only) needs UNSLOTH_HD512_ATTENTION=1.
+# Tiling follows axolotl's flash_attn_d512.py (Apache-2.0, https://github.com/axolotl-ai-cloud/axolotl).
 
 import inspect
 import os
@@ -15,6 +10,14 @@ import sys
 import torch
 import triton
 import triton.language as tl
+
+try:
+    from .triton_launch import launch_eager
+except ImportError:  # this file loaded on its own
+
+    def launch_eager(kernel, grid, args, n_tensors, constexprs, device, **options):
+        kernel[grid](*args, **constexprs, **options)
+
 
 try:
     from triton.tools.tensor_descriptor import TensorDescriptor
@@ -30,12 +33,11 @@ __all__ = [
 
 # calls: kernel ran; fallback: a qualifying call went back to SDPA after an error.
 LARGE_HEAD_ENGAGED = {"calls": 0, "fallback": 0}
-# Set to True on a 4D mask by unsloth/models/_block_compile.py (eager scan before the compiled
-# block) when the mask is exactly causal with no padding; compiled graphs cannot scan a mask.
+# Set on a 4D mask by unsloth/models/_block_compile.py when it is exactly causal with no padding.
 PLAIN_CAUSAL_ATTR = "_unsloth_plain_causal"
 _SUPPORTED_HEAD_DIMS = (512,)
 _INT32_MAX = 2**31 - 1
-# By gcnArchName: HIP reports the gfx major as the capability (gfx906 -> 9), which the sm80 rule admits.
+# HIP reports the gfx major as the capability (gfx906 -> 9), which the sm80 rule would admit.
 _ROCM_ARCHS = ("gfx906",)
 
 
@@ -57,12 +59,10 @@ def _rocm_allowlisted_device():
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
-    # torch.version.hip unset (the AMD SDK gfx1151 wheels checked so far set it).
+    # Inlined, not imported: tests load this file standalone.
     if getattr(torch.version, "hip", None):
         return True
-    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph. A plain str
-    # there (set by a caller or test) wins, else the plain-str torch.version.__version__.
+    # Never str() a TorchVersion: Dynamo cannot trace it under fullgraph.
     version = getattr(torch, "__version__", None)
     if type(version) is not str:
         version = getattr(getattr(torch, "version", None), "__version__", None)
@@ -120,8 +120,7 @@ _AUTOTUNE_CACHE_KWARGS = _autotune_cache_kwargs()
 
 
 def _autotune_cache_switch(tuner):
-    # Triton >= 3.4 ORs cache_results with its global switch (TRITON_CACHE_AUTOTUNING, which vLLM
-    # sets); UNSLOTH_LH_AUTOTUNE_CACHE=0 must still keep these kernels off the disk cache.
+    # Triton >= 3.4 ORs cache_results with TRITON_CACHE_AUTOTUNING; UNSLOTH_LH_AUTOTUNE_CACHE=0 must still win.
     if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0" and hasattr(tuner, "cache_results"):
         tuner.cache_results = False
     return tuner
@@ -450,9 +449,7 @@ def _lh_bwd_dkdv(
         )
 
 
-# TMA variants (sm12x; tensor descriptors, Triton >= 3.4): the same math with every Q / K / V / dO tile
-# loaded by TMA in two head_dim halves (a TMA box dimension is at most 256 elements), so each [*, 512]
-# product is two chained dots and each accumulator is two halves.
+# A TMA box dimension is at most 256 elements, so every tile loads as two head_dim halves.
 @triton.jit
 def _tma_tile(
     desc,
@@ -700,8 +697,7 @@ def _lh_bwd_dkdv_tma(
 
 
 def _bench_in_place(kernel_call, quantiles = None):
-    # Triton's default benchmarker allocates a 256 MB L2 flush buffer per autotune, enough to OOM a
-    # model that fits. Each config here only rewrites the call's own outputs, so time it in place.
+    # Triton's default benchmarker allocates a 256 MB L2 flush buffer, which can OOM a model that fits.
     kernel_call()
     start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
     start.record()
@@ -727,10 +723,7 @@ del _kernel
 
 _LOG2E = 1.4426950408889634
 
-# Fixed (BLOCK_M, BLOCK_N, num_warps, num_stages) per head_dim and GPU class, timed on Colab at Gemma-4
-# shapes (plans/impl_kh.md): 512 = global layers (16 q / 1 kv head, S 1K-8K), 256 = zoo's sliding band
-# (16 q / 8 kv heads, window 1024, S 2K-8K). dk / dv: dK and dV in two passes, one fp32 accumulator each;
-# dkdv: one pass for both. Other GPUs / head dims keep the autotuned configs and the fused pass.
+# (BLOCK_M, BLOCK_N, num_warps, num_stages) per head_dim and GPU class; dkdv: one pass for both dK and dV.
 _TILES = {
     512: {
         "sm80": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 2), "dk": (16, 64, 8, 2), "dv": (32, 64, 8, 2)},
@@ -744,8 +737,7 @@ _TILES = {
         "sm80": {"fwd": (64, 32, 4, 2), "dq": (64, 64, 4, 2), "dkdv": (64, 64, 8, 1)},
         "sm12x": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 3), "dkdv": (16, 64, 8, 3)},
     },
-    # Radeon 8060S at Qwen3 / Llama shapes, 800 and 2048 tokens (rocm_attention.py). dense: the backward reads
-    # copies with each head's rows side by side, not the model's [B, S, H, D] views.
+    # dense: the backward reads contiguous copies, not the model's [B, S, H, D] views.
     128: {"rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
     64: {"rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
 }  # fmt: skip
@@ -753,7 +745,7 @@ _TILE_CLASS = {}
 
 
 def _tiles(device, head_dim = 512):
-    """The fixed tile table for this GPU and head_dim, or None (autotune, fused dK / dV pass)."""
+    """The fixed tile table for this GPU and head_dim, or None to autotune."""
     if head_dim not in _TILES or os.environ.get("UNSLOTH_LH_TILES", "1") == "0":
         return None
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -780,15 +772,25 @@ def _dense_backward(q):
 
 
 def _launch(kernel, grid, tile, *args, **kwargs):
-    """A fixed tile launches the jit function directly (one compiled variant); a tile this GPU cannot
-    fit drops the whole table for the device, so later calls autotune as before."""
+    """A tile this GPU cannot fit drops the whole table for the device, so later calls autotune."""
     if tile is not None:
         bm, bn, w, st = tile
         try:
-            return kernel.fn[grid(bm, bn)](
-                *args, BLOCK_M = bm, BLOCK_N = bn, num_warps = w, num_stages = st, **kwargs
+            fusion = kwargs.pop("enable_fp_fusion")
+            launch_eager(
+                kernel.fn,
+                grid(bm, bn),
+                args,
+                0,
+                dict(kwargs, BLOCK_M = bm, BLOCK_N = bn),
+                args[0].device,
+                num_warps = w,
+                num_stages = st,
+                enable_fp_fusion = fusion,
             )
+            return
         except triton.runtime.errors.OutOfResources:
+            kwargs["enable_fp_fusion"] = fusion
             index = args[0].device.index
             _TILE_CLASS[index if index is not None else torch.cuda.current_device()] = None
     return kernel[lambda meta: grid(meta["BLOCK_M"], meta["BLOCK_N"])](*args, **kwargs)
@@ -798,7 +800,7 @@ _TMA_BROKEN = set()
 
 
 def _tma_tiles(tiles, device, *tensors):
-    """The TMA tile table when this GPU's table has one and every operand can back a descriptor."""
+    """TMA descriptors need 16-byte aligned operands and strides, and a unit last stride."""
     tma = tiles and tiles.get("tma")
     if tma is None or TensorDescriptor is None or os.environ.get("UNSLOTH_LH_TMA", "1") == "0":
         return None
@@ -911,8 +913,7 @@ def _dkdv_splits(
     G,
     block_n = 32,
 ):
-    """Query-head groups the dK / dV pass splits into, so that kv blocks x kv heads x splits fill the
-    GPU about twice over (1 = no split: one kv head over a short sequence ran on 64 programs)."""
+    """Query-head groups the dK / dV pass splits into, so that the programs fill the GPU about twice over."""
     if os.environ.get("UNSLOTH_LH_DKDV_SPLIT", "1") == "0" or G == 1:
         return 1
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -952,20 +953,25 @@ def _bwd_impl(do, q, k, v, o, lse, lo, hi, scale):
     qlo = torch.searchsorted(hi, positions, out_int32 = True)
     qhi = torch.searchsorted(lo, positions, right = True, out_int32 = True) - 1
     with torch.cuda.device(q.device):
-        _lh_bwd_pre[(triton.cdiv(S, 16), B * H)](
-            o,
-            do,
-            delta,
-            o.stride(0),
-            o.stride(1),
-            o.stride(2),
-            do.stride(0),
-            do.stride(1),
-            do.stride(2),
-            H,
-            S,
-            HEAD_DIM = D,
-            BLOCK_M = 16,
+        launch_eager(
+            _lh_bwd_pre,
+            (triton.cdiv(S, 16), B * H),
+            (
+                o,
+                do,
+                delta,
+                o.stride(0),
+                o.stride(1),
+                o.stride(2),
+                do.stride(0),
+                do.stride(1),
+                do.stride(2),
+                H,
+                S,
+            ),
+            3,
+            dict(HEAD_DIM = D, BLOCK_M = 16),
+            q.device,
             num_warps = 4,
             enable_fp_fusion = True,
         )
@@ -1159,8 +1165,7 @@ def _bwd_tma(tma, do, q, k, v, dq, dk, dv, lse, delta, lo, hi, qlo, qhi, scale):
     )
 
 
-# Opaque custom ops keep torch.compile from tracing into Triton (no graph break, no re-emission with
-# fp fusion); the plain autograd.Function is the fallback without torch.library.custom_op.
+# Opaque custom ops keep torch.compile from tracing into Triton.
 _HAS_CUSTOM_OP = (
     hasattr(torch, "library")
     and hasattr(torch.library, "custom_op")
@@ -1264,10 +1269,7 @@ def intervals_from_mask(
     S,
     _rows = 1024,
 ):
-    """Returns (lo, hi) int32 [B, S] (query i attends lo[i]..hi[i]) or None unless each mask row
-    (bool, or additive float with 0 = keep) is one non-empty contiguous key range with
-    non-decreasing ends; one host sync, cached on the mask, but inference tensors are rescanned
-    each call."""
+    """Inclusive key ranges (lo, hi), int32 [B, S], or None unless rows are contiguous with non-decreasing ends."""
     if not torch.is_tensor(mask) or mask.dim() != 4 or mask.shape[1] != 1:
         return None
     if mask.shape[-2] != S or mask.shape[-1] != S or mask.shape[0] not in (1, B):
@@ -1319,8 +1321,7 @@ def large_head_attention(
     hi,
     scale = None,
 ):
-    """Attention over q [B, Hq, S, D], k / v [B, Hkv, S, D] where query i attends keys
-    lo[i]..hi[i] (int32 [B, S]). Returns [B, S, Hq, D] contiguous."""
+    """Query i attends keys lo[i]..hi[i] (int32 [B, S]); q, k, v are [B, H, S, D], returns [B, S, Hq, D]."""
     if scale is None:
         scale = q.shape[-1] ** -0.5
     q, k, v = [x if x.stride(-1) == 1 else x.contiguous() for x in (q, k, v)]
@@ -1330,8 +1331,7 @@ def large_head_attention(
     return out.transpose(1, 2)
 
 
-# Read once, like a cache, but dynamo reads (and guards on) this list instead of tracing through an
-# lru_cache wrapper, which warns and re-reads the environment, so compiled code agrees with eager.
+# Dynamo guards on this list; an lru_cache wrapper would be traced through and re-read the environment.
 _ENABLED = [None]
 
 
@@ -1355,9 +1355,7 @@ _enabled.cache_clear = lambda: (_ENABLED.__setitem__(0, None), _ROCM_OPT_IN.__se
 
 
 def _row_span(x):
-    """Largest int32 element offset for a [B, H, S, D] operand (row and column offsets must stay
-    below 2^31; batch and head offsets are int64); a strided view can reach past it, but a
-    non-unit last stride is copied contiguous first, so numel bounds it."""
+    """Largest row + column element offset, which must fit int32; batch and head offsets are int64."""
     if x.stride(-1) != 1:
         return x.numel()
     return (x.shape[-2] - 1) * x.stride(-2) + (x.shape[-1] - 1)
@@ -1389,8 +1387,7 @@ _SELF_CHECK = {}
 
 
 def _measured_faster_on(device):
-    # Timed faster than SDPA on sm80+ only. Pre-Ampere (T4) also lacks the shared memory for the
-    # larger tiles and has no bf16, so it keeps SDPA without compiling or autotuning anything.
+    # Timed faster than SDPA on sm80+ only; pre-Ampere (T4) keeps SDPA.
     if _is_rocm_torch(torch):
         return _rocm_opted_in() and _rocm_arch_allowed(device)
     try:
@@ -1416,9 +1413,7 @@ def _self_check(
         # A local generator: torch.manual_seed would reseed every CUDA device's RNG.
         gen = torch.Generator(device = device)
         gen.manual_seed(0)
-        # Inference tensors cannot record autograd, even under enable_grad. A first call inside a
-        # non-reentrant checkpoint (DDP / FSDP2, Gemma-4 E-series) would pack the check's tensors
-        # into the layer's checkpoint and recompute the layer mid-forward (CheckpointError).
+        # Inference tensors cannot record autograd; the hooks keep the check's tensors out of an outer checkpoint.
         hooks = torch.autograd.graph.saved_tensors_hooks(lambda t: t.detach(), lambda t: t)
         with torch.inference_mode(False), torch.enable_grad(), hooks:
             q, k, v, g = [
@@ -1442,7 +1437,7 @@ def _self_check(
                 is_causal = True,
             ).transpose(1, 2)
             ref_grads = torch.autograd.grad(ref, (qf, kf, vf), g.float())
-        # Compared detached: autograd ops on `out` here would also be saved into that checkpoint.
+        # Detached: autograd ops on `out` here would also be saved into an enclosing checkpoint.
         out, ref = out.detach(), ref.detach()
         passed = all(
             torch.isfinite(a).all().item()
@@ -1544,9 +1539,7 @@ def _make_router(original):
             B, S = query.shape[0], query.shape[2]
             intervals = None
             compiling = torch.compiler.is_compiling()
-            # A host sync (mask scan, first self check) is illegal while a CUDA graph is captured,
-            # and a captured graph would replay one mask's verdict for whatever the buffer holds
-            # later. So capture only reads cached self checks and sends masked calls to SDPA.
+            # A host sync is illegal during CUDA graph capture, and a replay would reuse one mask's verdict.
             capturing = not compiling and _is_capturing(query.device)
             if attention_mask is None:
                 causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
@@ -1557,8 +1550,7 @@ def _make_router(original):
                 and attention_mask.shape[-2] == S
                 and attention_mask.shape[-1] == S
             ):
-                # Block compile scanned this mask eagerly (no padding, plain causal), so the
-                # graph needs no host sync; the masked SDPA it replaces repeats the kv heads.
+                # Block compile scanned this mask eagerly, so the graph needs no host sync.
                 intervals = _dense_intervals(B, S, True, query.device)
             elif (
                 compiling and getattr(attention_mask, "_unsloth_block_intervals", None) is not None
@@ -1571,13 +1563,11 @@ def _make_router(original):
                 and not capturing
                 and _SELF_CHECK.get((str(query.device), query.dtype), True)
             ):
-                # Reading a mask's structure needs a host sync; compiled graphs keep SDPA. Inference
-                # masks cannot cache the verdict, so they are rescanned per layer: one sync each, only
-                # at prefill (decode never qualifies), cheaper than SDPA's repeated KV heads and mask.
+                # Reading a mask's structure needs a host sync, so compiled graphs skip this branch.
                 try:
                     intervals = intervals_from_mask(attention_mask, B, S)
                 except torch.cuda.OutOfMemoryError:
-                    # The mask scan allocates row chunks; near capacity, SDPA below decides as before.
+                    # The mask scan allocates; near capacity, fall through to SDPA.
                     LARGE_HEAD_ENGAGED["fallback"] += 1
             if compiling or capturing:
                 checked = _SELF_CHECK.get((str(query.device), query.dtype), False)
@@ -1596,8 +1586,7 @@ def _make_router(original):
                 except torch.cuda.OutOfMemoryError:
                     LARGE_HEAD_ENGAGED["fallback"] += 1
                 except Exception as exc:
-                    # Non-reentrant checkpointing ends a recompute by raising through the forward, and a
-                    # CheckpointError is a forward / recompute mismatch: neither is a kernel failure.
+                    # Non-reentrant checkpointing raises these through the forward; neither is a kernel failure.
                     if type(exc).__name__ in ("_StopRecomputationError", "CheckpointError"):
                         raise
                     LARGE_HEAD_ENGAGED["fallback"] += 1
@@ -1617,8 +1606,7 @@ def _make_router(original):
             **kwargs,
         )
 
-    # Keep the wrapped router's sentinels (unsloth_zoo's gemma-4 sliding router checks its own), so a
-    # second model load does not wrap this router again and recurse between the two.
+    # Keep the wrapped router's sentinels, so a second model load does not wrap again and recurse.
     for name, value in vars(original).items() if hasattr(original, "__dict__") else ():
         if name.startswith(("_unsloth_", "__unsloth_")):
             setattr(_sdpa_large_head, name, value)
@@ -1631,8 +1619,7 @@ _PATCHED = [False]
 
 
 def patch_large_head_attention(model = None):
-    """Routes transformers' sdpa attention through the large head kernel when a call qualifies, else
-    the previous sdpa; with a model, installs only if a module has head_dim > 256."""
+    """Routes qualifying sdpa calls through the kernel; with a model, only if a module has head_dim 512."""
     if not _enabled() or not torch.cuda.is_available():
         return False
     if _is_rocm_torch(torch) and not (_rocm_opted_in() and _rocm_allowlisted_device()):
@@ -1641,8 +1628,7 @@ def patch_large_head_attention(model = None):
         head_dims = (getattr(m, "head_dim", 0) for m in model.modules())
         if not any(isinstance(d, int) and d in _SUPPORTED_HEAD_DIMS for d in head_dims):
             return False
-        # Forced float32 (zoo's Gemma-4 patch) runs attention in float32 on raw SDPA, never through
-        # this router: installing would only self check and autotune fp16 at load for nothing.
+        # Forced float32 (zoo's Gemma-4 patch) runs attention on raw SDPA, never through this router.
         if getattr(model, "_unsloth_forced_float32", False) is True:
             return False
         # Compiled graphs only read the cached verdict, so check before any tracing.
@@ -1651,8 +1637,7 @@ def patch_large_head_attention(model = None):
             for p in model.parameters():
                 if not p.is_cuda:
                     continue
-                # bnb 4-bit weights are packed into uint8 or a float quant storage dtype that can
-                # differ from the compute dtype, which is on the quant state.
+                # bnb 4-bit storage dtype can differ from the compute dtype, which is on the quant state.
                 quant_state = getattr(p, "quant_state", None)
                 dtype = getattr(quant_state, "dtype", None) if quant_state is not None else p.dtype
                 if dtype in (torch.float16, torch.bfloat16):
@@ -1669,9 +1654,7 @@ def patch_large_head_attention(model = None):
         return False
     if _PATCHED[0] or getattr(current, "_unsloth_large_head", False):
         return True
-    # unsloth/utils/hf_packed_attention.py sends packed rows (packed_seq_lengths) past head dim 256 to
-    # SDPA's efficient kernel over cu_seqlens. Sit beneath it whichever is installed first, so a packed
-    # call takes the same route as when a packed trainer is built after the model load.
+    # Sit beneath hf_packed_attention.py's router, so packed calls route the same in either install order.
     packed = sys.modules.get("unsloth.utils.hf_packed_attention")
     packed_orig = getattr(packed, "_ORIG_SDPA", None)
     if isinstance(packed_orig, list) and packed_orig and packed_orig[0] is not None:

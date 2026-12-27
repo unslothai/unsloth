@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Stopping a load must leave no "Starting model…" toast or header status behind. The decisions sit
-// inside a React hook whose awaits span the backend load, so these are source contracts.
+// Source contracts: these decisions sit in a React hook whose awaits span the backend load.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

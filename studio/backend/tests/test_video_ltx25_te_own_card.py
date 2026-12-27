@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on two cards of one model: when every split was refused and the denoiser streams on the first card, the text
-encoder worker moves to the second one after the first prompt and stays. It takes that card last and gives it back
-first. CPU."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -157,7 +153,6 @@ class _Encoder(torch.nn.Module):
 
 @pytest.fixture
 def cards(monkeypatch):
-    """Two fake cards: a copy to one is a counted host copy."""
     state = SimpleNamespace(room = 14000, copies = 0, current = 0, fail = None)
 
     def copy(tensor, device):
@@ -183,7 +178,6 @@ def _run(
     now = True,
     moved = True,
 ):
-    """One prompt, after the worker had time to move (``moved``) since the one before."""
     if moved and want is not None:
         worker._move_while_idle(config, model, want, _Queue())
     return worker._encode_settled(config, model, want, encode or (lambda: config["device"]), now)
@@ -231,7 +225,7 @@ def test_it_stays_for_the_next_prompt_and_leaves_when_no_longer_asked(cards):
     assert _run(config, model, WANT) == "cuda:1" and model.body.weight.data.data_ptr() == held
     assert _run(config, model, None) == "cuda:0" and cards.current == 0
     assert _home(config, model, host_data)
-    assert _run(config, model, WANT) == "cuda:1"  # free again
+    assert _run(config, model, WANT) == "cuda:1"
 
 
 @pytest.mark.parametrize("why", ["no room", "filled up while loading"])
@@ -264,8 +258,6 @@ def test_a_card_that_filled_up_later_is_given_back_and_the_prompt_still_encoded(
 
 
 class _Deep(torch.nn.Module):
-    """Ten layers of 1 MiB, so a move can be interrupted."""
-
     def __init__(self):
         super().__init__()
         self.layers = torch.nn.ModuleList(torch.nn.Linear(512, 512, bias = False) for _ in range(10))
@@ -279,7 +271,6 @@ def test_the_first_render_encodes_beside_the_denoiser_and_never_waits(cards):
     model, config = _Deep(), _config()
     host_data = _pointers(model)
     assert _run(config, model, WANT, now = False, moved = False) == "cuda:0" and cards.copies == 0
-    # its negative prompt follows at once, then another one when everything is there already
     worker._move_while_idle(config, model, WANT, _Queue(1))
     assert cards.copies == 1
     assert _run(config, model, WANT, now = False) == "cuda:0" and cards.copies == 10
@@ -295,7 +286,7 @@ def test_a_prompt_during_the_move_waits_only_for_the_smaller_half(cards, there, 
     assert cards.copies == there and _pointers(model) == host_data
     assert config["_own_state"].value == (device == "cuda:1")
     assert _run(config, model, WANT, moved = False) == device and cards.copies == copies
-    assert _run(config, model, WANT) == "cuda:1" and cards.copies == 10  # no tensor twice
+    assert _run(config, model, WANT) == "cuda:1" and cards.copies == 10
 
 
 def test_a_host_tensor_that_moved_since_is_copied_again_not_held_twice(cards, monkeypatch):
@@ -407,7 +398,6 @@ def test_the_worker_answers_first_then_moves_and_leaves_at_once_on_unload(
 
 
 def _serve(monkeypatch, config, model, encode):
-    """A client whose worker is a thread running the real worker loop; returns it and what stops the thread."""
     model.config = SimpleNamespace(sizes = 1)
     monkeypatch.setattr(worker, "_activate_sidecar", lambda path: None)
     monkeypatch.setattr(worker, "_bind_device", lambda config: None)

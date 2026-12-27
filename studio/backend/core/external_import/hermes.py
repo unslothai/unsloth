@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermes Agent: ``state.db`` in its home and in each ``profiles/<name>``. Context compression ends a
-session and continues it in a child, so one chat is a root plus its chain of continuations; subagent
-runs are children too and are skipped."""
+"""A chat is a root session plus its compression continuations; subagents are skipped."""
 
 from __future__ import annotations
 
@@ -53,8 +51,7 @@ _MEMORY_CONTEXT = re.compile(
     r"|</?\s*memory-context\s*>",
     re.IGNORECASE,
 )
-# A sent image is stored as a "[screenshot]" line paired in order with its path note (Hermes' own replay rule).
-# The TUI and desktop app write "@image:<path>", quoted when the path has spaces.
+# Images are "[screenshot]" lines paired in order with path notes.
 _IMAGE_NOTE = re.compile(
     r"\[Image attached(?P<local> at)?: (?P<ref>.+)\]"
     r"|@image:(?:`(?P<q1>[^`]+)`|\"(?P<q2>[^\"]+)\"|'(?P<q3>[^']+)'|(?P<bare>\S+))"

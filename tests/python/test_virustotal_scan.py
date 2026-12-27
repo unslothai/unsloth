@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bundles over the 32 MB cap must upload via `GET /files/upload_url`; a missing key must skip."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -30,7 +28,7 @@ vt = _load_module()
 
 
 class FakeTransport:
-    """Records every call and replays a queued (status, body) per URL fragment."""
+    """Replays a queued (status, body) per URL fragment."""
 
     def __init__(self, routes: dict[str, tuple[int, bytes]]):
         self.routes = routes
@@ -248,8 +246,7 @@ class TestFailureDegradation:
 
 
 class TestSignedUrlMasking:
-    """The signed upload URL is a credential and is NOT a registered GitHub secret,
-    so the runner will not mask it unless we register it with ::add-mask::."""
+    """The signed upload URL is a credential the runner masks only after ::add-mask::."""
 
     def test_upload_registers_the_signed_url_with_add_mask(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -287,8 +284,7 @@ class TestSignedUrlMasking:
 
 
 class TestSingleUseUploadUrl:
-    """A signed upload URL is single use, so replaying one can only ever be
-    rejected. A failed upload must go back for a fresh URL instead."""
+    """A signed upload URL is single use, so a failed upload must fetch a fresh one."""
 
     def test_upload_post_is_not_retried_on_the_same_url(self, tmp_path):
         bundle = tmp_path / "big.exe"
@@ -346,8 +342,7 @@ class TestSingleUseUploadUrl:
 
 
 class TestDeadlineEnforcement:
-    """One attempt can block for the full socket timeout, so the deadline must be checked before
-    each request, or the step timeout kills the process before any summary is written."""
+    """The deadline is checked before each request, or the step timeout kills the run before the summary."""
 
     def test_request_checks_deadline_before_issuing(self):
         calls = []
@@ -594,8 +589,6 @@ class TestSocketBudgetIsClampedToTheDeadline:
 
 
 class TestMalformedUploadAcknowledgement:
-    """An unparsable ack after an accepted upload is a failed attempt to retry, not an immediate error."""
-
     def test_malformed_ack_retries_with_a_fresh_signed_url(self, tmp_path):
         bundle = tmp_path / "big.exe"
         bundle.write_bytes(b"payload")
@@ -644,8 +637,7 @@ class TestMalformedUploadAcknowledgement:
 
 
 class TestNoCompletedAnalysis:
-    """A known hash with no finished analysis must not read as clean. Reporting
-    zero detections when no engine ran is the worst outcome available here."""
+    """A known hash with no finished analysis must not read as clean."""
 
     def _report(
         self,
@@ -692,8 +684,7 @@ class TestNoCompletedAnalysis:
 
 
 class TestMarkdownEscaping:
-    """The summary is a second sink for third-party text, appended to
-    $GITHUB_STEP_SUMMARY and rendered as Markdown."""
+    """$GITHUB_STEP_SUMMARY renders third-party text as Markdown."""
 
     def _summary(self, report):
         return vt.render_markdown([report], 0)
@@ -730,8 +721,7 @@ class TestMarkdownEscaping:
 
 
 class TestAnnotationEscaping:
-    """Engine names, detection labels and error strings are third-party data; Actions truncates an
-    annotation at its first newline, dropping the engine list."""
+    """Actions truncates an annotation at its first newline, dropping the engine list."""
 
     def test_percent_is_escaped_before_the_newlines(self):
         # Escaping % last would double-encode %0A into %250A.
@@ -764,9 +754,6 @@ class TestAnnotationEscaping:
 
 
 class TestRetryBackoffRespectsTheDeadline:
-    """Retry sleeps grow exponentially, so a late 429 could otherwise sleep well
-    past --timeout-seconds before the loop notices and writes its summary."""
-
     def _client(self, status, now, slept, interval):
         def transport(
             method,
@@ -810,8 +797,6 @@ class TestRetryBackoffRespectsTheDeadline:
 
 
 class TestWorkflowOrdering:
-    """What publish-release may do, and in which order."""
-
     def _workflow(self):
         yaml = pytest.importorskip("yaml")
         workflow = REPO_ROOT / ".github" / "workflows" / "release-desktop.yml"
@@ -868,7 +853,7 @@ class TestWorkflowOrdering:
         tolerant_jobs = [name for name, job in jobs.items() if "continue-on-error" in job]
         assert tolerant_jobs == ["smart-app-control-windows"]
 
-        # Only free-capacity (it just asks CI to release runners) and a step repeated after its failure may fail.
+        # Only free-capacity and a step repeated after its failure may fail.
         def repeated(step, later):
             failed = f"steps.{step.get('id')}.outcome == 'failure'"
             return "uses" in step and any(

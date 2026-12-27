@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted policy and non-blocking runtime operations for Remote access."""
-
 from __future__ import annotations
 
 import threading
@@ -17,12 +15,12 @@ REMOTE_ACCESS_AUTO_START_KEY = "remote_access_auto_start"
 DEFAULT_REMOTE_ACCESS_AUTO_START = False
 REMOTE_ACCESS_ALLOW_TOOLS_KEY = "remote_access_allow_tools"
 REMOTE_ACCESS_ALLOW_MCP_KEY = "remote_access_allow_mcp"
-# Off unless the owner turns them on: a public URL runs no tool calls or local-command MCP servers by default.
+# Off by default: a public URL must not run tools or local-command MCP servers unasked.
 _REMOTE_ACCESS_ALLOW_KEYS = {
     "tools": REMOTE_ACCESS_ALLOW_TOOLS_KEY,
     "mcp": REMOTE_ACCESS_ALLOW_MCP_KEY,
 }
-# Read on every request while a tunnel is up, so each choice is read once and kept; None = not read yet.
+# Read on every request while a tunnel is up, so cached; None = not read yet.
 _allow_cache: dict[str, bool | None] = {"tools": None, "mcp": None}
 _allow_lock = threading.Lock()
 # Longest a Stop waits for a live start worker to claim settings ownership.
@@ -71,7 +69,7 @@ class RemoteAccessStopResponseMiddleware:
 
 
 def acquire_remote_access_stop_response() -> Callable[[], None] | None:
-    """Hold connector teardown until this HTTP response has been finalized."""
+    """Holds connector teardown until this HTTP response is finalized."""
     global _stop_responses_pending
     with _stop_response_condition:
         if not _stop_response_admission_open:
@@ -128,7 +126,6 @@ def _coerce_bool(value: Any) -> bool | None:
 
 
 def get_remote_access_auto_start() -> bool:
-    """Read the preference, failing closed on missing, invalid, or unreadable data."""
     try:
         from storage.studio_db import get_app_setting
         stored = get_app_setting(REMOTE_ACCESS_AUTO_START_KEY, None)
@@ -197,7 +194,6 @@ def _admin_password_ready() -> bool:
 def configure_remote_access(
     app_state, *, port: int, intent: str, is_colab: bool, launch_managed: bool
 ) -> None:
-    """Publish immutable launch policy used by every settings request."""
     app_state.remote_access_port = port
     app_state.remote_access_intent = intent
     app_state.remote_access_is_colab = bool(is_colab)
@@ -227,7 +223,7 @@ def remote_access_status(app_state) -> dict:
         starting = _worker_is_current(_start_worker, _start_worker_admission, current)
         stopping = _worker_is_current(_stop_worker, _stop_worker_admission, current)
         generation_advanced = stopping and _stop_worker_admission[1] != current[1]
-    # Only a stop worker that advanced the generation, left the tunnel off, and has nothing pending did the teardown.
+    # Only a stop worker that advanced the generation, tunnel off, nothing pending, did the teardown.
     if generation_advanced and status["state"] == "off" and not status.get("stop_pending"):
         stopping = False
     launch_managed = bool(getattr(app_state, "remote_access_launch_managed", False))
@@ -276,7 +272,7 @@ def remote_access_status(app_state) -> dict:
         "Cloudflare URL was not reachable",
         "cloudflared did not register a connection",
         "cloudflared exited",
-        # Why Start is blocked: the connector's exit was never confirmed
+        # The connector's exit was never confirmed.
         "cloudflared could not be stopped",
     }:
         error = "Cloudflare tunnel failed"
@@ -308,14 +304,13 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
         raise RuntimeError("server_address_unavailable")
     from utils.studio_tls import loopback_http_port
 
-    # cloudflared dials the origin over plain HTTP, so a TLS launch hands it the loopback self-call listener
+    # cloudflared dials plain HTTP, so TLS launches give it the loopback self-call listener.
     if loopback_http_port(app_state) is not None:
         return loopback_http_port(app_state), "127.0.0.1"
     return port, origin_host
 
 
 def start_remote_access(app_state) -> dict:
-    """Schedule a settings-owned start, or a retry of a failed launch tunnel. Repeated settings starts are idempotent."""
     global _start_worker, _start_worker_admission
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
@@ -361,7 +356,6 @@ def start_remote_access(app_state) -> dict:
 
 
 def stop_remote_access(app_state) -> dict:
-    """Schedule a settings-owned stop without changing the auto-start preference."""
     global _stop_worker, _stop_worker_admission
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
@@ -425,8 +419,7 @@ def stop_remote_access(app_state) -> dict:
 
 
 def maybe_auto_start_remote_access(app_state) -> bool:
-    """Schedule persisted auto-start when current launch policy permits it."""
-    # A failed launch tunnel restarts only by a manual Retry, never by Settings auto-start.
+    # A failed launch tunnel restarts only by manual Retry, never by Settings auto-start.
     if getattr(app_state, "remote_access_launch_managed", False):
         return False
     if not get_remote_access_auto_start():
@@ -439,7 +432,7 @@ def maybe_auto_start_remote_access(app_state) -> bool:
 
 
 def restart_remote_access(app_state) -> dict:
-    """Swap an online settings tunnel for a new URL without first dropping the one carrying this request."""
+    """Swaps in a new URL without first dropping the tunnel carrying this request."""
     from cloudflare_tunnel import capture_studio_tunnel_start_admission, handoff_studio_tunnel
 
     status = remote_access_status(app_state)

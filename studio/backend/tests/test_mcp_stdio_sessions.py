@@ -915,8 +915,7 @@ def test_recently_used_http_session_is_not_reprobed(fake_clients):
 
 
 def test_idle_stdio_session_is_not_reprobed(monkeypatch, fake_clients):
-    """stdio is exempt: _transport_dead answers there, and a live subprocess does
-    not expire on its own the way a server-side HTTP session does."""
+    """A live stdio subprocess does not expire."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
     call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
     call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")

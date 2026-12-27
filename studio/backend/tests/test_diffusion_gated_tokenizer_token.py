@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A gated repo (krea/Krea-2-Turbo) must send the token on every Hub read: transformers 5.x
-``AutoTokenizer`` with no ``tokenizer/config.json`` falls back to a config load that drops ``token=``."""
+"""transformers 5.x AutoTokenizer drops token= when tokenizer/config.json is missing."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ TOKEN = "hf_request_token_for_test"  # secret-scrub: allow
 
 
 def _write_repo(root: pathlib.Path) -> pathlib.Path:
-    """A Krea-2-shaped repo: model_index.json and a tokenizer/ folder with no config.json."""
     tokenizers = pytest.importorskip("tokenizers")
     repo = root / "fake_repo"
     (repo / "tokenizer").mkdir(parents = True)
@@ -41,7 +39,6 @@ def _write_repo(root: pathlib.Path) -> pathlib.Path:
 
 @pytest.fixture
 def fake_hub(monkeypatch, tmp_path):
-    """Records the token of every Hub read; a file the fake repo lacks is a Hub 404."""
     pytest.importorskip("transformers")
     import httpx
     import huggingface_hub
@@ -137,7 +134,7 @@ def test_krea2_image_load_sends_the_token_on_every_hub_read(fake_hub, monkeypatc
             with_transformer = False,
         )
     finally:
-        # Checked even when the load raised: the anonymous read is the root cause, not what follows it.
+        # Checked even if the load raised: the anonymous read is the root cause.
         _assert_every_call_had_the_token(fake_hub)
     assert components["tokenizer"]("hello world")["input_ids"] == [1, 2]
 
@@ -174,7 +171,6 @@ def test_krea2_text_encoder_sends_the_token(fake_hub, monkeypatch):
 
 
 def test_anima_tokenizers_send_the_token(fake_hub):
-    """Anima's per-subfolder tokenizer loader shares the helper."""
     from transformers import AutoTokenizer
 
     from core.inference import diffusion_anima
@@ -189,7 +185,6 @@ def test_anima_tokenizers_send_the_token(fake_hub):
 
 
 def test_an_offline_load_still_skips_the_hub(fake_hub, monkeypatch, tmp_path):
-    """local_files_only never reaches snapshot_download: offline keeps the cached-folder lookup."""
     from core.inference import diffusion_offline_source
 
     got = diffusion_offline_source.tokenizer_snapshot_source(

@@ -707,8 +707,7 @@ def test_per_text_cache_only_for_known_pipelines():
 
 
 class ZImageStubPipeline:
-    """diffusers ZImagePipeline's shape: encode_prompt encodes the prompt and, under CFG, the negative in ONE call,
-    each through _encode_prompt, which templates the caller's prompt list in place."""
+    """As in ZImagePipeline, _encode_prompt edits the list in place."""
 
     def __init__(self):
         self.calls = []

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Proves a run reaches the keeper, which a source match cannot. Date.now is replaced, not
- * mocked: the keeper captured it as a default argument at import.
- */
+/** Date.now is replaced, not mocked: the keeper captured it as a default at import. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -53,7 +50,7 @@ test("the run the bar started reaches the keeper, so stopping it gives the lease
   const realSetInterval = globalThis.setInterval;
   const realClearInterval = globalThis.clearInterval;
   const renewalId = Symbol("renewal-interval");
-  // Collected in an array: TS narrowing ignores writes inside callbacks, so a `let` types as never.
+  // An array, because TS narrowing types a callback-written `let` as never.
   const renewalTicks: (() => void)[] = [];
   let renewalStopped = false;
   globalThis.setInterval = ((handler: () => void) => {

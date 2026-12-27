@@ -77,6 +77,7 @@ def test_cached_mtp_sidecar_restores_tiny_model(tmp_path):
         "TRANSFORMERS_OFFLINE": "1",
         "UNSLOTH_ZOO_DISABLE_GPU_INIT": "1",
         "UNSLOTH_IS_PRESENT": "1",
+        "UNSLOTH_ALLOW_CPU": "1",  # the lifted helper imports loader_utils, which refuses a host with no GPU
     }
     subprocess.run(
         [sys.executable, "-c", script, str(root), str(tmp_path)],

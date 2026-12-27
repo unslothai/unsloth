@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GRPO rollout parking keeps the int8 / fp8 codes on the GPU next to the restored 16-bit masters only
-when they fit: the check must see the torch.cuda.set_per_process_memory_fraction budget."""
 
 import types
 
@@ -29,8 +27,7 @@ def _base():
 
 
 def test_rollout_room_respects_the_process_memory_fraction(monkeypatch):
-    # 24 GiB card, 20 GiB free card-wide; this process is capped at 10 GiB with 4 GiB allocated (6 GiB left).
-    # Restoring 3 GiB of masters leaves 3 GiB, under the rollout floor: the codes must park on the host.
+    # The 10 GiB cap leaves 6 GiB free, too little after 3 GiB of masters.
     _cuda(monkeypatch, free = 20 * GiB, total = 24 * GiB, allocated = 4 * GiB, fraction = 10 / 24)
     assert f8t._rollout_room_for_codes([_base()], lambda m: 3 * GiB) is False
 

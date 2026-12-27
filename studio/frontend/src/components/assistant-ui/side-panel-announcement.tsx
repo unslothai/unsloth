@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import cardDark from "@/assets/side-panel-card-dark.webp?inline";
+import cardLight from "@/assets/side-panel-card-light.webp?inline";
+import introDark from "@/assets/side-panel-intro-dark.webp?inline";
+import introLight from "@/assets/side-panel-intro-light.webp?inline";
 import "@/i18n/en/surfaces";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { usePlusMenuHintOnScreen } from "@/components/assistant-ui/plus-menu-hint";
@@ -37,6 +41,7 @@ import {
   Cancel01Icon,
   CheckListIcon,
   ComputerTerminal01Icon,
+  Layers01Icon,
   File02Icon,
   FolderLibraryIcon,
   GitBranchIcon,
@@ -116,21 +121,32 @@ const CLOSE =
 const INSET =
   "bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]";
 
-const Backdrop: FC<{ className?: string }> = ({ className }) => (
+/** Pictures: live blurs held 190 MB of video memory in WebKitGTK while on screen. */
+const ARTWORK = {
+  card: [cardLight, cardDark],
+  intro: [introLight, introDark],
+};
+
+const Backdrop: FC<{ art: keyof typeof ARTWORK; className?: string }> = ({
+  art,
+  className,
+}) => (
   <span
     className={cn(
       "absolute inset-0 block overflow-hidden bg-[#97e8ca] dark:bg-[#1f3f35]",
       className,
     )}
   >
-    <span className="absolute inset-0 block blur-[14px]">
-      <span className="absolute -top-[10%] -left-[10%] h-[45%] w-[55%] rounded-full bg-[#82e4b8] dark:bg-[#25513f] blur-[18px]" />
-      <span className="absolute -bottom-[15%] -left-[10%] h-[75%] w-[50%] rounded-full bg-[#abecdf] dark:bg-[#234a43] blur-[22px]" />
-      <span className="absolute -top-[45%] -right-[12%] h-[88%] w-[72%] rotate-[8deg] rounded-[50%] bg-[#e0f8e8] dark:bg-[#39695a] blur-[14px]" />
-      <span className="absolute top-[22%] left-[33%] h-[115%] w-[17%] -rotate-[34deg] rounded-[50%] bg-[#d9f6e2] dark:bg-[#335f50] blur-[12px]" />
-      <span className="absolute -top-[18%] left-[27%] h-[62%] w-[4%] -rotate-[38deg] rounded-[50%] bg-[#b5efbf] dark:bg-[#3f6d50] blur-[4px]" />
-      <span className="absolute top-[42%] left-[58%] h-[70%] w-[30%] rounded-full bg-[#89e3c6] dark:bg-[#1b3a32] blur-[20px]" />
-    </span>
+    {ARTWORK[art].map((picture, dark) => (
+      <span
+        key={picture}
+        className={cn(
+          "absolute inset-0 bg-[length:100%_100%] forced-colors:hidden",
+          dark ? "not-dark:hidden" : "dark:hidden",
+        )}
+        style={{ backgroundImage: `url("${picture}")` }}
+      />
+    ))}
   </span>
 );
 
@@ -168,7 +184,7 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 };
 
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
-  { icon: ComputerTerminal01Icon, label: "browser.surfaces.activity" },
+  { icon: Layers01Icon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
   { icon: PlusMinusSquare01Icon, label: "browser.file.changes" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },
@@ -247,30 +263,21 @@ const ActivityScene: FC = () => {
   const t = useT();
   const sections = [
     {
-      title: t("chatFiles.summary.activity"),
+      title: t("browser.file.changes"),
       rows: [
-        [
-          CheckListIcon,
-          t("browser.surfaces.plan"),
-          t("browser.surfaces.tasksProgress", { done: 2, total: 3 }),
-        ],
-        [
-          ComputerTerminal01Icon,
-          t("chatExtras.activity.terminal.running", { subject: "pytest" }),
-          null,
-        ],
-      ],
-    },
-    {
-      title: "Git",
-      rows: [
-        [GitBranchIcon, "monthly-totals", "↑2"],
         [
           PlusMinusSquare01Icon,
-          t("browser.file.changes"),
+          t("chatExtras.edits.uncommitted"),
           <Counts key="counts" added={15} removed={1} />,
         ],
         [GitCommitHorizontalIcon, HISTORY[0].subject, null],
+      ],
+    },
+    {
+      title: t("browser.surfaces.activity"),
+      rows: [
+        [ComputerTerminal01Icon, "pytest", "1m 41s"],
+        [Layers01Icon, t("browser.surfaces.activityFinished", { count: 14 }), null],
       ],
     },
   ] as const;
@@ -687,7 +694,7 @@ const CardArt: FC = () => (
     aria-hidden="true"
     className="absolute inset-y-0 end-0 block w-[calc(196px*var(--ui-space-scale,1))]"
   >
-    <Backdrop className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
+    <Backdrop art="card" className="[mask-image:linear-gradient(to_right,transparent,black_60%)]" />
     <span
       className={cn(
         SHEET,
@@ -825,7 +832,7 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
             aria-hidden="true"
             className="relative h-[calc(248px*var(--ui-space-scale,1))] select-none overflow-hidden"
           >
-            <Backdrop />
+            <Backdrop art="intro" />
             <div
               key={at}
               className="absolute inset-0 motion-safe:fade-in motion-safe:slide-in-from-bottom-2 motion-safe:animate-in motion-safe:duration-300"

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Callbacks distinguish loop startup from measured training; the parent preserves non-empty statuses."""
-
 from __future__ import annotations
 
 import importlib
@@ -31,7 +29,6 @@ _TRAINER_PRE_IMPORTED = "core.training.trainer" in sys.modules
 
 
 def _stub_if_missing(name, attrs):
-    """Stub ``name`` unless the real package is installed."""
     if name in sys.modules:
         return
     try:
@@ -72,8 +69,6 @@ STARTING = "Starting training loop..."
 
 
 class _FakeQueue:
-    """Stands in for the mp.Queue the worker sends events on."""
-
     def __init__(self):
         self.events: list[dict] = []
 
@@ -91,7 +86,6 @@ def _drive(
     control = None,
     on_step = None,
 ):
-    """Run the HuggingFace callback lifecycle the way Trainer.train() does."""
     state = _state()
     control = control if control is not None else SimpleNamespace(should_training_stop = False)
     callback.on_train_begin(None, state, control)
@@ -103,7 +97,7 @@ def _drive(
         callback.on_step_end(None, state, control)
         if on_step is not None:
             on_step(step)
-    # Once at the end: HuggingFace calls on_epoch_end per epoch, not per step.
+    # HuggingFace calls on_epoch_end per epoch, not per step.
     callback.on_epoch_end(None, state, control)
     return state, control
 
@@ -438,7 +432,6 @@ def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
 
 
 def _drive_warmup(callback):
-    """First step ends at 400 s (compile + autotune), then one step every 30 s."""
     state = SimpleNamespace(global_step = 0, epoch = 0.0, num_input_tokens_seen = 0)
     control = SimpleNamespace(should_training_stop = False)
     with patch("time.time", return_value = 0):
@@ -474,8 +467,7 @@ def test_embedding_eta_leaves_out_the_first_step_warmup():
 
 
 def _substep_hook_is_trainer_default(callback):
-    # The test Core's layer-major windows apply to every callback (unsloth/models/_layer_major_ga.py, _window_blocker):
-    # the on_substep_end Transformers dispatches must be TrainerCallback's own no-op.
+    # Mirrors _window_blocker in unsloth/models/_layer_major_ga.py: on_substep_end must be the no-op.
     from transformers import TrainerCallback
     fn = getattr(callback, "on_substep_end")
     return getattr(fn, "__func__", fn) is TrainerCallback.on_substep_end
@@ -497,7 +489,6 @@ def test_substep_hook_retires_after_the_first_step_and_returns_on_the_next_train
     for run in range(2):
         state = _state()
         callback.on_train_begin(args, state, control)
-        # The first step reports each micro-batch, so its hook is the callback's own.
         assert not _substep_hook_is_trainer_default(callback)
         callback.on_step_begin(args, state, control)
         before = len(event_queue.events)
@@ -505,7 +496,6 @@ def test_substep_hook_retires_after_the_first_step_and_returns_on_the_next_train
         assert len(event_queue.events) == before + 1
         state.global_step = 1
         callback.on_step_end(args, state, control)
-        # From the second step on it has nothing to report, and layer-major windows may run.
         assert _substep_hook_is_trainer_default(callback)
         before = len(event_queue.events)
         callback.on_substep_end(args, state, control)
@@ -521,7 +511,7 @@ def test_substep_hook_stays_until_the_first_step_ends():
     args = SimpleNamespace(gradient_accumulation_steps = 2)
     state, control = _state(), SimpleNamespace(should_training_stop = False)
     callback.on_train_begin(args, state, control)
-    # A step_end before any optimizer step (a resumed run's first callback) leaves the first-step reports on.
+    # A step_end before any optimizer step (resumed run) leaves the first-step reports on.
     callback.on_step_end(args, state, control)
     assert not _substep_hook_is_trainer_default(callback)
 

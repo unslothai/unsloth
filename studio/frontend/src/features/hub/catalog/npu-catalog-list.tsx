@@ -123,7 +123,7 @@ function NpuCatalogRow({
     >
       <button
         type="button"
-        aria-label={`Show ${model.id}`}
+        aria-label={`Show ${name}`}
         onClick={onSelect}
         className="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
       />

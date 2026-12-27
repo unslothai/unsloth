@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Strided cuDNN attention for Qwen-Image-2.1 where cuDNN is pinned (sm86/sm90 Auto or cudnn
-request) and a probe finds it bitwise equal to the contiguous call; masked, causal, scaled,
-dropout, GQA, context-parallel calls use diffusers; UNSLOTH_DIFFUSION_Q21_STRIDED_ATTN=0 disables"""
+"""Q21 strided attention for plain calls if cuDNN is pinned and probes bitwise equal; ..._Q21_STRIDED_ATTN=0: off"""
 
 from __future__ import annotations
 
@@ -33,9 +31,7 @@ def enabled() -> bool:
 
 
 class StridedCudnn(str):
-    """A processor's cuDNN pin whose plain calls run on the strided views. Equal to ``"_native_cudnn"`` for every
-    reader (and diffusers' dispatch, which the other calls still reach); ``cards`` holds the probed CUDA indices,
-    ``dtype`` the probed dtype (other dtypes keep diffusers' call)."""
+    """cuDNN pin that runs plain calls on strided views; compares equal to "_native_cudnn", including in diffusers."""
 
     def __new__(
         cls,
@@ -91,7 +87,6 @@ def _on_card(x: Any, backend: StridedCudnn) -> bool:
 
 
 def plain_qkv(backend: StridedCudnn, args: tuple, kwargs: dict) -> Optional[tuple]:
-    """(query, key, value) of a dispatch call the strided cuDNN call reproduces bit for bit, else None."""
     import torch
 
     if len(args) > 9 or any(name not in _KNOWN for name in kwargs):
@@ -133,7 +128,6 @@ def strided_cudnn_attention(q: Any, k: Any, v: Any) -> Any:
 
 
 def maybe_strided(backend: Any, args: tuple, kwargs: dict) -> Optional[Any]:
-    """The strided call's output for a plain call of a ``StridedCudnn`` backend, else None (diffusers' call runs)."""
     if not isinstance(backend, StridedCudnn):
         return None
     qkv = plain_qkv(backend, args, kwargs)
@@ -148,8 +142,7 @@ def maybe_strided(backend: Any, args: tuple, kwargs: dict) -> Optional[Any]:
 
 
 def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
-    """Cached per (card, dtype, heads, head_dim); False on any error. Two sequence lengths, one of them with a
-    longer key (the cached-prefix decode), both at the processor's layouts."""
+    """Whether strided equals contiguous, incl. a longer key (cached-prefix decode); cached, False on any error."""
     import torch
 
     from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
@@ -162,7 +155,7 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
         gen = torch.Generator(device = device).manual_seed(0)
         ok = True
         for sq, sk in ((333, 333), (256, 279)):
-            # query as the projection's unflattened [B, S, H * D] row, key / value as the cached concatenation
+            # The query is an unflattened [B, S, H * D] row, as the projection makes it.
             q = torch.randn((2, sq, heads * head_dim), generator = gen, device = device).to(dtype)
             q = q.unflatten(-1, (heads, head_dim))
             k, v = (
@@ -200,7 +193,7 @@ def _backend_value(backend: Any) -> Optional[str]:
 
 
 def _cards(target: Any, transformer: Any) -> list:
-    """The load's card first, then every other card the DiT's weights sit on (a layer split)."""
+    """CUDA indices: the load's card first, then every other card holding DiT weights (layer split)."""
     import torch
 
     raw = str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "cuda")
@@ -231,7 +224,6 @@ def install(
     target: Any,
     logger: Any = None,
 ) -> int:
-    """Swap the cuDNN pin of each Qwen-Image-2.1 processor for ``StridedCudnn``. Returns the count; never raises."""
     try:
         return _install(pipe, backend, target, logger)
     except Exception as exc:  # noqa: BLE001 - the stock dispatch stays

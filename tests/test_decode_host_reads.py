@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() reads the largest position and "is there padding?" from the GPU once per call, not at every token: a read
-makes Python wait for the token before it can queue the next one."""
-
 import os
 import traceback
 import types
@@ -156,7 +153,6 @@ def test_no_host_read_per_token(name, padded, monkeypatch):
         counts.append(reads.count)
     assert out.shape == (3, 9 + 16)
     assert counts[1] == counts[0], "a read for every token"
-    # The rows asked for are the ones a read per token asks for, and the tokens are the same.
     asked = list(rope.asked)
     rope.asked.clear()
     assert torch.equal(_generate(model, 16, scope = False, input_ids = ids, attention_mask = mask), out)
@@ -164,7 +160,6 @@ def test_no_host_read_per_token(name, padded, monkeypatch):
 
 
 def test_bound_is_the_largest_position(monkeypatch):
-    """Left padding, and positions the caller passed that start far above the length of the prompt."""
     model, _ = _model("llama", monkeypatch)
     ids = torch.randint(1, 64, (2, 7), generator = torch.Generator().manual_seed(1))
     mask = torch.ones_like(ids)
@@ -179,7 +174,6 @@ def test_bound_is_the_largest_position(monkeypatch):
         seen.clear()
         _generate(model, 12, input_ids = ids, attention_mask = mask, **extra)
         assert len(seen) == 11 and all(bound == largest for bound, largest in seen), seen
-    # A second call starts again from its own prompt, and nothing is left behind.
     seen.clear()
     _generate(model, 5, input_ids = ids[:, :4], attention_mask = torch.ones(2, 4, dtype = torch.long))
     assert [bound for bound, _ in seen] == [5, 6, 7, 8]
@@ -188,7 +182,6 @@ def test_bound_is_the_largest_position(monkeypatch):
 
 
 def _recorder(monkeypatch, layers = 2):
-    """A stock model behind Unsloth's input preparation that logs (known, read) for each step."""
     monkeypatch.setattr(L, "_cache_as_legacy_tuple", lambda cache: cache)
     model = LlamaForCausalLM(
         LlamaConfig(
@@ -228,7 +221,6 @@ def _recorder(monkeypatch, layers = 2):
 @pytest.mark.parametrize("mode", ["greedy", "beams", "lookup", "assistant"])
 @pytest.mark.parametrize("padding", ["left", "right", "own"])
 def test_known_values_equal_a_read(mode, padding, monkeypatch):
-    """Beams, steps of several tokens, rejected candidates, an assistant inside the call, prompts padded on the right."""
     if mode == "assistant" and Version(transformers.__version__) < Version("5.2.0"):
         pytest.skip("transformers 4 rejects past_key_values for the assistant, before and after")
     model = _recorder(monkeypatch)
@@ -256,7 +248,7 @@ def test_known_values_equal_a_read(mode, padding, monkeypatch):
 
 
 def test_mask_length_is_not_taken_as_a_position():
-    """The graphs' upper bound (padding counted) must not choose the rotary table of an eager step."""
+    """The graphs' upper bound counts padding and must not choose an eager step's rotary table."""
     position_ids = torch.tensor([[4], [2]])
     position_ids._unsloth_position_bound = 9
     assert G.step_positions(position_ids) == 5

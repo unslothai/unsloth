@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel decode CUDA graphs on the host, through a stand-in backend whose "graph" re-runs the
-captured step into the same static outputs. The real capture is the gpu-marked test."""
-
 import contextlib
 import functools
 import inspect
@@ -29,7 +26,6 @@ LLAMA = "hf-internal-testing/tiny-random-LlamaForCausalLM"
 GEMMA3 = "hf-internal-testing/tiny-random-Gemma3ForCausalLM"
 QWEN3_VL = "trl-internal-testing/tiny-Qwen3VLForConditionalGeneration"
 NO_ROLL = "no static sliding layer with the host-built roll index in this transformers"
-# test_generic_decode_graphs_slot_ring.py covers these.
 rolls = pytest.mark.skipif(
     bool(GG._SLOT_RING_LAYERS), reason = "this transformers' static sliding window is a ring buffer"
 )
@@ -56,8 +52,7 @@ def _copy_into(dst, src):
 
 
 class _FakeGraph:
-    """Replay reruns the captured step into its outputs and leaves host counters unchanged; perturb
-    is True for every replay, or an int n to drift from the n-th replay (after validation)."""
+    """perturb: True drifts every replay; an int n drifts from the n-th replay."""
 
     def __init__(self, fn, outputs, cache, perturb):
         self.fn, self.outputs, self.cache, self.perturb = fn, outputs, cache, perturb
@@ -78,7 +73,7 @@ class _Host(GG._Cuda):
     perturb = False
     fail = False
     graphs = []
-    # As a real capture: no host-to-device copies (torch.tensor(..., device=...)) while recording.
+    # As in a real capture, host-to-device copies are refused while recording.
     recording = False
     current_device = staticmethod(lambda: None)
     device = staticmethod(lambda index: contextlib.nullcontext())
@@ -96,7 +91,7 @@ class _Host(GG._Cuda):
         if cls.fail:
             error = cls.fail if isinstance(cls.fail, BaseException) else None
             raise error or RuntimeError("operation not permitted when stream is capturing")
-        # A capture launches nothing: put back the length counters and every cache row the step wrote.
+        # A real capture launches nothing, so restore length counters and written cache rows.
         snapshot = GG._snapshot(cache)
         rows = [
             (t, t.clone())
@@ -144,7 +139,6 @@ def llama():
 @pytest.fixture(scope = "module")
 def gemma3():
     torch.manual_seed(0)
-    # A short window, so a short generation runs past it.
     return AutoModelForCausalLM.from_pretrained(
         GEMMA3, dtype = torch.float32, sliding_window = 8
     ).eval()
@@ -162,7 +156,7 @@ def _ids(
 ):
     g = torch.Generator().manual_seed(1)
     vocab = model.config.get_text_config().vocab_size
-    # Below the multimodal special tokens (image / video pads sit at the top of the vocabulary).
+    # Stay below the multimodal special tokens at the top of the vocabulary.
     ids = torch.randint(3, min(vocab, 1000), (bsz, length), generator = g)
     mask = torch.ones_like(ids)
     if pad:
@@ -188,7 +182,7 @@ def _generate(
             do_sample = False,
             cache_implementation = "static",
             pad_token_id = 0,
-            # transformers 4.57 compiles static-cache generation on CUDA, which the graph path steps aside for.
+            # transformers 4.57 compiles static-cache generation on CUDA, which the graph path avoids.
             disable_compile = True,
         )
 
@@ -199,7 +193,6 @@ def _both(
     mask,
     new = 10,
 ):
-    """Eager then graphed tokens for a fresh model state; asserts they match, returns stats."""
     _fresh(model)
     eager = _generate(model, ids, mask, False, new)
     assert torch.equal(eager, _generate(model, ids, mask, True, new))
@@ -223,12 +216,11 @@ def _sliding_layer(cls):
 @pytest.mark.parametrize("bsz,pad,length", [(1, 0, 6), (3, 2, 6), (1, 0, 1)])
 def test_greedy_tokens_match_eager_llama(host, llama, bsz, pad, length):
     s = _both(llama, *_ids(llama, bsz, length, pad))
-    # Step 1 = prefill (eager, also for a one-token prompt), step 2 eager warm-up + capture, step 3
-    # validated replay, then replays: 9 decode steps take the graph path.
+    # Prefill is eager, step 2 warms up and captures, step 3 validates, then replays.
     assert GG._state(llama).step == 9
     assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == 8, s
     assert s["refusals"] == {}, s
-    assert s["graphs"] == 0  # freed when generate() returns
+    assert s["graphs"] == 0
     assert "forward" not in llama.__dict__
 
 
@@ -246,7 +238,6 @@ def test_batches_over_the_knob_decode_eagerly(host, llama, monkeypatch):
     "UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ" in os.environ, reason = "cap overridden by the environment"
 )
 def test_rl_rollout_batches_take_the_graph_by_default(host, llama):
-    """RL rollout batches (8-64 rows) take the graph path by default, tokens equal to eager."""
     assert GG.MAX_BSZ == 64
     for bsz in (32, 64):
         ids, mask = _ids(llama, bsz, pad = 2)
@@ -278,11 +269,9 @@ def _rollout(model, ids, mask, graphs, eos, sample):
 
 @pytest.mark.parametrize("sample", [False, True])
 def test_rollout_batch_with_per_row_eos_and_processors_matches_eager(host, llama, sample):
-    """32 rows, per-row EOS at different steps, sampling and a logits processor: tokens equal to eager."""
     ids, mask = _ids(llama, 32, pad = 2)
     _fresh(llama)
     probe = _rollout(llama, ids, mask, False, None, sample)[:, ids.shape[1] :]
-    # Row 0's step-3 token as EOS: some rows stop early, others keep running.
     eos = int(probe[0, 3])
     stops = (probe == eos).float().argmax(1)
     assert (probe == eos).any(1).sum() < 32
@@ -303,17 +292,15 @@ def test_counts_captures_refusals_and_recompiles_separately(host, llama):
     compiled = torch.compile(lambda x: layer(x).relu(), backend = "eager")
     compiled(torch.ones(2, 4))
     ids, mask = _ids(llama, 2, pad = 1)
-    # Warm the compiled mask builder for these shapes eagerly first, so the count does not depend on test order.
+    # Warm the compiled mask builder first, so the count ignores test order.
     _generate(llama, ids, mask, False)
     before = compiles()
     _fresh(llama)
     _generate(llama, ids, mask, True)
     compiled(torch.ones(2, 4))
-    # Decode graphs add no Dynamo graph and no recompile of an existing compiled region.
     assert compiles() == before
     s = GG.stats(llama)
     assert s["captures"] == 1 and s["max_captures_per_key"] == 1 and s["refusals"] == {}, s
-    # A second call captures again but does not revalidate the key.
     _generate(llama, ids, mask, True)
     s = GG.stats(llama)
     assert s["captures"] == 2 and s["max_captures_per_key"] == 1 and s["validations"] == 1, s
@@ -356,20 +343,17 @@ def test_expert_cache_replays_every_step_plain_graphs_replay(host, llama, monkey
 
 
 def test_graph_path_runs_the_compiled_variant_eager_runs(host, llama):
-    """A compiled region on the step's args (zoo's create_causal_mask) guards on inference-ness and
-    strides: the graph path must reuse the eager variant and logits; Dynamo's global guard covers
-    the autocast cache flag, so the step keeps the ambient autocast (no CUDA here)."""
+    """Compiled regions guard on inference-ness and strides, so graphs reuse the eager variant."""
     seen, calls = [], []
 
     @torch.compile(backend = "eager", dynamic = False)
     def region(mask, position):
-        # A different variant would add to the logits: the tokens would move.
         flip = 0.0 if mask.is_inference() else 1000.0
         return mask.float().mean() * 0 + position.float().mean() * 0 + flip
 
     def pre_hook(module, args, kwargs):
         seen.append(kwargs.get("attention_mask"))
-        # transformers 5.x passes no cache_position: fall back to the positions.
+        # transformers 5.x passes no cache_position.
         position = kwargs.get("cache_position")
         seen.append(position if position is not None else kwargs.get("position_ids"))
 
@@ -407,8 +391,8 @@ def test_static_buffers_keep_eager_strides(host, make):
     base = torch.arange(64, dtype = torch.float32).view(2, 32)
     leaf = {
         "dense": base,
-        "sliced": base[:, ::2],  # shape (2, 16), strides (32, 2)
-        "broadcast": base[:1].expand(4, 32),  # as Qwen3-VL positions
+        "sliced": base[:, ::2],
+        "broadcast": base[:1].expand(4, 32),
         "sliced_broadcast": base[:1, ::2].expand(3, 16),
     }[make]
     compact = GG._compact(leaf)
@@ -421,7 +405,7 @@ def test_static_buffers_keep_eager_strides(host, make):
     with torch.inference_mode():
         x = torch.arange(6.0).view(2, 3)
     assert GG._buffer_like(x).is_inference() and not GG._buffer_like(base).is_inference()
-    t = torch.zeros(4, 6).t()  # non-contiguous
+    t = torch.zeros(4, 6).t()
     assert GG._buffer_like(t).stride() == t.stride()
     spec = GG._spec(t, [], None)
     assert t.stride() in spec and False in spec
@@ -431,10 +415,7 @@ def test_static_buffers_keep_eager_strides(host, make):
 @pytest.mark.parametrize("ring", [False, True])
 @pytest.mark.parametrize("past", [False, True])
 def test_sliding_window_roll_is_captured_without_host_copies(host, gemma3, monkeypatch, past, ring):
-    # Past the window a second key is captured and validated (rolled rows restored), then replays;
-    # the transformers index from torch.tensor(..., device=...) is a host-to-device copy capture
-    # refuses, so warm-up and recording use an outside index; recording copies no full-window rows.
-    # With the ring (default) a third key once the window lies past the prompt (_ring_update).
+    # Capture refuses torch.tensor(device=...) copies, so an outside index is used.
     monkeypatch.setenv("UNSLOTH_DECODE_SLIDING_RING", "1" if ring else "0")
     taken = []
     snapshot = GG._snapshot
@@ -470,7 +451,6 @@ def test_beam_search_reordering_the_cache_stays_eager(host, llama):
     assert torch.equal(eager, graphed)
     s = GG.stats(llama)
     moved = s["refusals"].get("cache moved", 0)
-    # Either the reorder kept the cache in place (all replays) or every step after it ran eagerly.
     assert (moved == 0 and s["replays"] > 0) or s["replays"] + moved + s["captures"] + s[
         "validations"
     ] == 7, s
@@ -494,7 +474,7 @@ def test_qwen3_vl_text_decode_positions_match_the_model(host, monkeypatch):
     s = _both(model, *_ids(model, 2, length = 5, pad = 1))
     assert s["replays"] == 8 and not s["refusals"], s
     if transformers.__version__.startswith("4."):
-        # 4.x leaves decode positions to the forward, which reads cache_position[0] on the host.
+        # transformers 4.x forward reads cache_position[0] on the host.
         assert seen and all(seen)
 
 
@@ -503,26 +483,23 @@ def test_validation_mismatch_refuses_the_key(host, llama):
     ids, mask = _ids(llama)
     s = _both(llama, ids, mask)
     assert s["refusals"].get("validation mismatch", 0) >= 1 and s["replays"] == 0, s
-    # Refused for the process: the next call does not capture again.
     _generate(llama, ids, mask, True)
     assert GG.stats(llama)["captures"] == 1
 
 
 def test_validate_all_pinpoints_a_later_drift(host, llama, monkeypatch):
     _fresh(llama)
-    host.perturb = 4  # bitwise at the validated step, then the replay drifts
+    host.perturb = 4
     ids, mask = _ids(llama)
     eager = _generate(llama, ids, mask, False)
     monkeypatch.setenv("UNSLOTH_DECODE_GENERIC_GRAPHS_VALIDATE_ALL", "1")
-    # Every replay is compared and the eager result returned: tokens stay eager's.
     assert torch.equal(eager, _generate(llama, ids, mask, True))
     check = GG.stats(llama)["check"]
-    # Decode step 1 captures, step 2 validates (replay 1), drift from replay 4 = decode step 5.
+    # Step 1 captures, step 2 validates (replay 1), so replay 4 is decode step 5.
     assert check["steps"] == 8 and check["mismatches"] == 5, check
     assert check["first_mismatch_step"] == 5 and check["max_abs_diff"] == 1.0, check
     assert check["max_kl"] >= 0.0 and check["top1_disagree"] >= 0
     monkeypatch.delenv("UNSLOTH_DECODE_GENERIC_GRAPHS_VALIDATE_ALL")
-    # Without it, the drift goes unseen once the key is trusted: why the debug mode exists.
     _fresh(llama)
     _generate(llama, ids, mask, True)
     assert GG.stats(llama)["check"]["mismatches"] == 0
@@ -539,7 +516,6 @@ def test_graph_path_runs_the_eager_path_regions(monkeypatch):
     model.forward = lambda **kw: 0
     for compiled_decode in (False, True):
         _scope(model, model.forward, compiled_decode)._forward(input_ids = torch.zeros(1, 1))
-    # Compiled regions stay compiled unless this model's eager decode already leaves them.
     assert seen == [None, vision.unsloth_eager_decode]
 
 
@@ -547,13 +523,22 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     host.fail = True
     s = _both(llama, *_ids(llama))
     assert s["captures"] == 0 and s["replays"] == 0, s
-    # Refused once for the process; every later step of the key counts as a refused eager step.
     reason = "capture failed: RuntimeError: operation not permitted when stream is capturing"
     assert s["refused_keys"] == 1 and s["refusals"] == {reason: 9}, s
-    # What broke it and where (innermost frame outside torch).
     assert s["capture_errors"] == [(reason, s["capture_errors"][0][1])], s
     assert "test_generic_decode_graphs.py" in s["capture_errors"][0][1], s
     assert s["eager_steps"] == 8, s
+
+
+def test_layers_streamed_from_host_ram_are_not_recorded(host, llama, monkeypatch):
+    from unsloth.models import _decode_promote
+
+    asked = []
+    monkeypatch.setattr(_decode_promote, "streams_layers", lambda model: asked.append(1) or True)
+    s = _both(llama, *_ids(llama))
+    reason = "offload_layers streams layers from host RAM in this step"
+    assert s["captures"] == 0 and s["capture_errors"] == [] and not host.graphs, s
+    assert len(asked) == 1 and s["refusals"] == {reason: 9} and s["eager_steps"] == 9, s
 
 
 def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
@@ -576,7 +561,6 @@ def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatc
     assert s["captures"] == 0 and len(resets) == 1 and len(s["capture_errors"]) == 1, (resets, s)
     assert len(keys) == 2, keys
     host.fail = False
-    # _both drops the model's state, so the failed key is forgotten and captures again.
     assert _both(llama, ids, mask)["captures"] == 1
 
 
@@ -598,15 +582,12 @@ def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama):
     ids = ["error", "oom"],
 )
 def test_failed_capture_clears_the_rng_capture_flag(host, llama, monkeypatch, fail):
-    # A capture that dies after capture_begin leaves the CUDA RNG marked as capturing, so every later
-    # random op raises "Offset increment outside graph capture"; the Llama-family path resets it, and so
-    # must this one, on every card the capture may have begun on.
+    # A capture dying after capture_begin leaves CUDA RNG marked capturing until reset.
     resets = []
     monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))
     host.fail = fail
     s = _both(llama, *_ids(llama))
     assert s["captures"] == 0 and s["capture_errors"], s
-    # One failed capture (a single-card model: no other cards to reset), one reset.
     assert len(s["capture_errors"]) == 1 and len(resets) == 1, (resets, s)
     assert resets[0].type == "cuda", resets
 
@@ -614,8 +595,7 @@ def test_failed_capture_clears_the_rng_capture_flag(host, llama, monkeypatch, fa
 def test_out_of_memory_capture_resets_the_rng_after_freeing_the_calls_graphs(
     host, llama, monkeypatch
 ):
-    # The reset is a small capture that allocates: run before the call's graphs (and the failed one,
-    # held by the error's traceback) are released, it can hit the same OOM and leave the RNG poisoned.
+    # The RNG reset allocates, so it must run after graphs are freed or it may OOM.
     seen = []
 
     def reset(device):
@@ -628,7 +608,6 @@ def test_out_of_memory_capture_resets_the_rng_after_freeing_the_calls_graphs(
     host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
     s = _both(llama, *_ids(llama))
     assert s["refusals"] == {"capture failed: out of memory": 9}, s
-    # Graphs and pool already freed, the error no longer being handled, the recording lock held.
     assert seen == [(0, True, None, True)], seen
 
 
@@ -677,7 +656,7 @@ def test_fingerprint_invalidation(host, llama, monkeypatch):
     _fresh(llama)
     first = GG._fingerprint(llama)
     assert first is not None and first == GG._fingerprint(llama)
-    # In-place edits (optimizer step, fused or not) keep every address a graph reads: the graphs stay.
+    # In-place edits keep every address a graph reads, so the graphs stay.
     with torch.no_grad():
         next(llama.parameters()).add_(0)
     assert GG._fingerprint(llama) == first
@@ -693,7 +672,6 @@ def test_fingerprint_invalidation(host, llama, monkeypatch):
     finally:
         param.data = saved
     assert GG._fingerprint(llama) == first
-    # A step after the optimizer moved re-checks, and a changed fingerprint drops the graphs.
     state = GG._state(llama)
     state.fingerprint = ("stale",)
     state.graphs["k"] = object()
@@ -703,8 +681,7 @@ def test_fingerprint_invalidation(host, llama, monkeypatch):
 
 
 def test_lora_scale_changes_the_fingerprint(host, llama):
-    # PEFT's set_scale / scale_layer move a LoRA layer's Python scale without touching a parameter; the captured
-    # kernels baked it in, so a kept graph must not replay across it.
+    # PEFT's set_scale changes a Python scale baked into kernels, not parameters.
     _fresh(llama)
     proj = llama.model.layers[0].self_attn.o_proj
     proj.scaling = {"default": 1.0}
@@ -725,6 +702,28 @@ def test_lora_scale_changes_the_fingerprint(host, llama):
     first = GG._fingerprint(model)
     model.base_model.model.model.layers[0].self_attn.o_proj.set_scale("default", 0.0)
     assert GG._fingerprint(model) != first
+
+
+def test_a_kept_graph_reads_updated_adapters_through_their_16_bit_copies(host):
+    """In-place adapter updates must reach the bf16 copies graphs read."""
+    peft = pytest.importorskip("peft")
+    from unsloth.kernels import utils as K
+
+    model = peft.get_peft_model(
+        AutoModelForCausalLM.from_pretrained(LLAMA, dtype = torch.float32).eval(),
+        peft.LoraConfig(r = 4, init_lora_weights = False, target_modules = ["o_proj"]),
+    )
+    proj = model.base_model.model.model.layers[0].self_attn.o_proj
+    A, B = proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    with torch.no_grad():
+        read = K._fast_lora_weights(A, B, torch.bfloat16)
+        first = GG._fingerprint(model)
+        A.mul_(2)
+        B.add_(1)
+        assert GG._fingerprint(model) == first
+        assert torch.equal(read[0], A.bfloat16()) and torch.equal(read[1], B.bfloat16())
+        del A._fast_lora
+        assert GG._fingerprint(model) != first
 
 
 def test_model_on_two_devices_stays_eager_for_the_call(host, llama, monkeypatch):
@@ -765,7 +764,6 @@ def test_cache_layer_checks(host, llama):
     cache.offloading = True
     assert GG._cache_reason(cache) == "offloaded cache"
     cache.offloading = False
-    # Real backend: a host cache is not replayable.
     host.device_type = "cuda"
     assert GG._cache_reason(cache) == "cache not on CUDA"
 
@@ -782,11 +780,9 @@ def test_window_and_host_state_checks():
     )
     layer.__dict__[name] = 3
     assert GG._window_reason(cache, 1) is None
-    # Full (rolls every step): replayable, keyed apart from the filling state.
     layer.__dict__[name] = 4
     assert GG._window_reason(cache, 1) is None
     assert GG._window_state(cache) == (True,)
-    # A multi-token step that fills the window switches branches mid-step.
     layer.__dict__[name] = 3
     assert GG._window_reason(cache, 2) == "sliding window filling"
     assert GG._window_state(cache) == (False,)
@@ -849,14 +845,121 @@ def test_wanted_gating(monkeypatch):
         assert not GG.wanted(model)
     monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
     assert GG.wanted(model)
-    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
-    assert not GG.wanted(model)  # =1 does not force it on ROCm
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    model.forward = lambda **kw: None  # an instance forward (accelerate hook) is left alone
+    model.forward = lambda **kw: None
     assert not GG.wanted(model)
     del model.forward
     model.device = torch.device("cpu")
     assert not GG.wanted(model)
+
+
+def _radeon(
+    monkeypatch,
+    ok = True,
+    platform = "linux",
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    monkeypatch.setattr(G, "ENABLED", None)
+    monkeypatch.setattr(G, "_DEFAULT_OK", True)
+    monkeypatch.setattr(G, "_rocm_16bit_ok", lambda index: ok)
+    monkeypatch.setattr(G, "_rocm_nf4_ok", lambda index: False)
+    monkeypatch.setattr(GG.sys, "platform", platform)
+    for name in ("UNSLOTH_DECODE_CUDA_GRAPHS", "UNSLOTH_DECODE_GENERIC_GRAPHS"):
+        monkeypatch.delenv(name, raising = False)
+
+
+class _OnCard(torch.nn.Module):
+    device = torch.device("cuda", 0)
+
+    def __init__(
+        self,
+        *layer_types,
+        experts = False,
+    ):
+        super().__init__()
+        self.config = types.SimpleNamespace(layer_types = list(layer_types) or None)
+        if experts:
+            self.experts = type("ToyExperts", (torch.nn.Module,), {})()
+
+
+def test_radeon_cards_without_a_measurement_stay_eager(monkeypatch):
+    _radeon(monkeypatch, ok = False)
+    with G.rl_generation():
+        assert not GG.wanted(_OnCard())
+        monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+        assert GG.wanted(_OnCard())
+        monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "0")
+        assert not GG.wanted(_OnCard())
+
+
+@pytest.mark.parametrize(
+    "arch, platform, all_models",
+    [("gfx1201", "linux", True), ("gfx1201", "win32", False), ("gfx1151", "linux", False)],
+)
+def test_radeon_default_by_model(monkeypatch, arch, platform, all_models):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, platform = platform)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert GG.wanted(_OnCard())
+        assert GG.wanted(_OnCard("full_attention", "sliding_attention"))
+        for model in (_OnCard("full_attention", "linear_attention"), _OnCard(experts = True)):
+            assert GG.wanted(model) == all_models
+            monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+            assert GG.wanted(model)
+            monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS")
+
+
+def test_radeon_experts_with_bitsandbytes_weights_stay_eager(monkeypatch):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: "gfx1201")
+    monkeypatch.setattr(G, "_projection_kind", lambda model: "nf4")
+    with G.rl_generation():
+        assert GG.wanted(_OnCard())
+        assert not GG.wanted(_OnCard(experts = True))
+
+
+@pytest.mark.parametrize("measured", ["_rocm_16bit_ok", "_rocm_nf4_ok"])
+def test_radeon_default_reads_the_card_of_the_model(monkeypatch, measured):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, ok = False)
+    monkeypatch.setattr(G, measured, lambda index: index == 1)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: ("gfx1100", "gfx1201")[index])
+    model = _OnCard()
+    with G.rl_generation():
+        assert not GG.wanted(model)
+        model.device = torch.device("cuda", 1)
+        assert GG.wanted(model)
+
+
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx1151"])
+def test_radeon_default_replays_every_step_of_a_layer_chain(host, llama, monkeypatch, arch):
+    from unsloth.kernels import hip_runtime
+
+    ids, mask = _ids(llama, 4, pad = 2)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert (
+            GG.plan(llama, (), {"input_ids": ids, "max_new_tokens": 10}, ids) == "graph"
+        ), GG.PLANS
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert llama.config.num_hidden_layers > 1
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8 and s["refusals"] == {}, s
+
+
+def test_two_radeon_cards_stay_eager(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    assert GG._Cuda.multidevice_supported()
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    assert not GG._Cuda.multidevice_supported()
 
 
 def test_inert_when_compiling(host):
@@ -881,7 +984,6 @@ def test_inert_when_compiling(host):
 
 def test_generate_routes_only_static_cache_calls():
     source = inspect.getsource(vision.unsloth_base_fast_generate)
-    # plan() checks wanted() itself; only static-cache, non-compiled-decode calls reach it.
     call = "_generic_decode_graphs.plan(self, args, kwargs, input_ids)"
     assert call in source
     i = source.index(call)
@@ -901,8 +1003,7 @@ def test_generate_routes_only_static_cache_calls():
 def test_real_capture_matches_eager(name, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", True)
     torch.manual_seed(0)
-    # bf16 only on GPUs that compute it natively: below sm80 Inductor skips bf16 frames, which torch
-    # 2.14 makes a hard error in zoo's Gemma3 RMSNorm; Unsloth forces float32 there.
+    # Below sm80 Inductor skips bf16 frames, a hard error in torch 2.14 for zoo's Gemma3 RMSNorm.
     bf16 = torch.cuda.is_bf16_supported(including_emulation = False)
     model = (
         AutoModelForCausalLM.from_pretrained(name, dtype = torch.bfloat16 if bf16 else torch.float16)
@@ -921,8 +1022,6 @@ def test_real_capture_matches_eager(name, monkeypatch):
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "NVIDIA CUDA")
 def test_kept_graph_replays_updated_lora_after_optimizer_steps(monkeypatch):
-    """generate, LoRA train step (fused AdamW), generate, ...: with the graph kept through training no round
-    after the first captures, and every round's tokens equal an eager-decoding twin trained the same way."""
     peft = pytest.importorskip("peft")
     monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", "1")
     monkeypatch.setattr(G, "ENABLED", None)
@@ -971,9 +1070,7 @@ def test_kept_graph_replays_updated_lora_after_optimizer_steps(monkeypatch):
     eager, _ = rounds(False)
     graphed, captures = rounds(True)
     assert captures == [1, 0, 0], captures
-    assert not torch.equal(
-        eager[0], eager[-1]
-    )  # the steps moved the tokens: the comparison can fail
+    assert not torch.equal(eager[0], eager[-1])
     assert all(torch.equal(a, b) for a, b in zip(eager, graphed))
 
 
@@ -984,9 +1081,9 @@ def test_grpo_hidden_states_wrapper_keeps_graphs_eligible():
 
     m = M()
     assert GG._plain_forward(m)
-    m.forward = types.MethodType(M.forward, m)  # the class forward re-bound on the instance
+    m.forward = types.MethodType(M.forward, m)
     assert GG._plain_forward(m)
-    m.forward = types.MethodType(M.forward, M())  # bound to another module: not plain
+    m.forward = types.MethodType(M.forward, M())
     assert not GG._plain_forward(m)
 
     @functools.wraps(M.forward)
@@ -995,7 +1092,7 @@ def test_grpo_hidden_states_wrapper_keeps_graphs_eligible():
 
     m.forward = types.MethodType(autocast_forward, m)
     assert GG._plain_forward(m)
-    m._hf_hook = object()  # accelerate device hook on the module: stays eager
+    m._hf_hook = object()
     assert not GG._plain_forward(m)
     del m._hf_hook
 
@@ -1007,10 +1104,9 @@ def test_grpo_hidden_states_wrapper_keeps_graphs_eligible():
     assert GG._plain_forward(m)
     m.forward = types.MethodType(wrapped_forward, m)  # accelerate rebinds it as a bound method
     assert GG._plain_forward(m)
-    m.forward = lambda *a, **k: None  # e.g. an accelerate device hook: stays eager
+    m.forward = lambda *a, **k: None
     assert not GG._plain_forward(m)
 
-    # The decode scope puts back whatever instance forward was there before (none: none).
     m = M()
     with vision._EagerDecodeSteps(m):
         assert "forward" in m.__dict__
@@ -1044,8 +1140,6 @@ def test_rolling_update_matches_transformers_rows(host):
 
 @rolls
 def test_full_window_snapshot_keeps_slot_zero_and_undoes_the_roll(host):
-    # Validation replays a step that rolls every full window, then puts the rows back for the eager step: keeping
-    # the slot the roll drops is enough, not a clone of every window (bsz x 116 MiB on Gemma-3-4B).
     classes = GG._rolling_update_classes()
     assert classes, NO_ROLL
     for cls, counter in classes:
@@ -1078,13 +1172,10 @@ def test_full_window_snapshot_keeps_slot_zero_and_undoes_the_roll(host):
                 assert torch.equal(layer.keys, keys) and torch.equal(layer.values, values)
                 assert layer.__dict__[counter] == count
                 layer.update(*step)
-            # Counters only: what a recording, which runs no device work, needs back.
             assert all(e[1].numel() == 1 for e in GG._snapshot(cache, rows = False)[1])
 
 
 def test_keys_changing_every_step_stop_capturing_for_the_call(host, llama, monkeypatch):
-    # An argument whose shape or value moves every step gives every step a new key: each capture is an eager
-    # warm-up plus a recording that is never replayed. After a few in a row the call decodes eagerly.
     ids, mask = _ids(llama)
     step = iter(range(10**6))
     real = GG._window_state
@@ -1098,9 +1189,7 @@ def test_keys_changing_every_step_stop_capturing_for_the_call(host, llama, monke
 
 
 def test_full_length_type_ids_from_a_trainer_still_replay(host, gemma3, monkeypatch):
-    # TRL's GRPO passes the processor's mm_token_type_ids to generate(); it reached every decode step at full
-    # length (one column longer per step), so every step had a new key and nothing replayed. With the step's
-    # masks prebuilt (a dict) the forward never reads them: the graphed step gets the step's columns.
+    # TRL GRPO's full-length mm_token_type_ids would give every step a new key.
     real = type(gemma3).prepare_inputs_for_generation
 
     def prepare(self, input_ids, *args, **kwargs):
@@ -1142,10 +1231,8 @@ def test_step_type_ids_only_with_prebuilt_masks():
 
 @rolls
 def test_step_that_fills_the_window_is_never_captured(host, gemma3):
-    # A decode step at count == window - 1 fills the window; a graph kept for that key would roll a
-    # still-filling window, so it runs eagerly and the full-window key is captured after.
     window = gemma3.config.sliding_window
-    # A call past the window first: the roll index exists, so a capture of the rolling branch would succeed.
+    # Run past the window first, so capturing the rolling branch could succeed.
     _fresh(gemma3)
     _generate(gemma3, *_ids(gemma3, 2, length = 3), True, window + 4)
     assert GG._ROLL_INDEX

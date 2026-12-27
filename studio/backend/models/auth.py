@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the Authentication API."""
-
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -31,6 +29,24 @@ class RefreshTokenRequest(BaseModel):
     """Refresh token payload to obtain new access + refresh tokens."""
 
     refresh_token: str = Field(..., description = "Refresh token from a previous login or refresh")
+
+
+class SessionResponse(BaseModel):
+    id: str
+    desktop: bool = Field(..., description = "The desktop app on the computer running Unsloth")
+    browser: Optional[str] = None
+    system: Optional[str] = None
+    signed_in_at: Optional[str] = None
+    last_used_at: Optional[str] = None
+    current: bool
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionResponse]
+
+
+class SignOutOthersResponse(BaseModel):
+    signed_out: int
 
 
 class AuthStatusResponse(BaseModel):
@@ -142,7 +158,7 @@ class ApiKeyResponse(BaseModel):
     last_used_at: Optional[str] = None
     expires_at: Optional[str] = None
     is_active: bool
-    # Read-only: set by the server at mint ("unsloth_start" for the desktop `unsloth start` key).
+    # Read-only: set by the server at mint.
     purpose: Optional[str] = None
     access: ApiKeyAccess = "full"
 

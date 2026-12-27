@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""load_progress samples /proc VmRSS against on-disk shard size; returns None where /proc is absent."""
-
 from __future__ import annotations
 
 import os
@@ -73,14 +71,11 @@ def _make_instance():
 
 
 class _FakeProc:
-    """Minimal stand-in for subprocess.Popen carrying just a pid."""
-
     def __init__(self, pid: int):
         self.pid = pid
 
 
 def _write_sparse_file(path: Path, size_bytes: int) -> None:
-    """Create a sparse file of the given size without allocating blocks."""
     with open(path, "wb") as fh:
         if size_bytes > 0:
             extend_sparse(fh, size_bytes)
@@ -99,7 +94,6 @@ class TestLoadProgressEmptyStates:
 
 class TestLoadProgressSingleShard:
     def test_mmap_phase_for_alive_but_unhealthy(self, tmp_path):
-        """VmRSS below total -> phase='mmap', fraction reflects progress."""
         gguf = tmp_path / "model.gguf"
         _write_sparse_file(gguf, 40 * 1024**3)
 
@@ -147,9 +141,6 @@ class TestLoadProgressSingleShard:
 
 
 class TestLoadProgressMultiShard:
-    """Shard-aware total: for ``*-00001-of-00004.gguf`` primaries, the
-    method sums sibling files with the same prefix."""
-
     def test_sharded_total_aggregates_siblings(self, tmp_path):
         for i in range(1, 5):
             _write_sparse_file(
@@ -176,8 +167,6 @@ class TestLoadProgressMultiShard:
 
 
 class TestLoadProgressDegradation:
-    """Broken / unusual inputs never raise; they produce best-effort output."""
-
     def test_missing_gguf_path_still_reports_rss(self, tmp_path):
         inst = _make_instance()
         inst._process = _FakeProc(pid = os.getpid())
