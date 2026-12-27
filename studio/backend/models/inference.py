@@ -9097,6 +9097,9 @@ class VideoGenerateProgressResponse(BaseModel):
     phase_seconds: Optional[float] = Field(
         None, description = "How long the engine has been decoding, in seconds"
     )
+    eta_without_decode: bool = Field(
+        False, description = "eta_seconds leaves out a decode whose time is not known yet"
+    )
     phase_fraction: Optional[float] = Field(
         None, description = "The part of the decode that is done, when the engine reports it"
     )

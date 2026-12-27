@@ -410,9 +410,10 @@ def test_the_measured_decode_time_of_the_last_clip_is_in_the_estimate_of_the_nex
     def estimates(**kw):
         seen.clear()
         served.backend.generate(**{**make, **kw})
-        step = next(s["eta_seconds"] for s in seen if s.get("step") == 1)
+        step = next(s for s in seen if s.get("step") == 1)
         decode = next(s for s in seen if s["phase"] == "decode")
-        return step > 30, decode.get("phase_expected_s")
+        assert step["eta_without_decode"] is (step["eta_seconds"] < 30)
+        return step["eta_seconds"] > 30, decode.get("phase_expected_s")
 
     served.load(WAN5B)
     assert estimates() == (False, None)

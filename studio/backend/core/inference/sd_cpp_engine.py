@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import codecs
-import logging
 import os
 import queue
 import re
@@ -47,8 +46,10 @@ from core.inference.sd_cpp_args import (
     with_module_flash_attn,
     sd_cli_output_paths,
 )
+from core.inference.sd_cpp_log import EngineLog
+from loggers import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _DIAGNOSTIC_MARKERS = (
     "error",
@@ -134,6 +135,10 @@ def _sd_cpp_command_for_log(cmd: list[str]) -> list[str]:
             out.append(token)
         index += 1
     return out
+
+
+def _private_texts(cmd: list[str]) -> list[str]:
+    return [str(value) for option, value in zip(cmd, cmd[1:]) if option in _PRIVATE_TEXT_OPTIONS]
 
 
 def _compact_log_value(value: str, limit: int = 48) -> str:
@@ -833,6 +838,8 @@ class SdCppEngine:
             raise SdCppCancelled("Unsloth is shutting down; not starting sd-cli.")
         # A thread drains stdout so the timeout holds even if the child prints nothing.
         tail: deque[str] = deque(maxlen = 200)
+        engine_log = EngineLog("sd-cli")
+        engine_log.hide(_private_texts(cmd))
         line_q: "queue.Queue[Optional[str]]" = queue.Queue()
 
         def _drain() -> None:
@@ -869,6 +876,7 @@ class SdCppEngine:
                         break
                     continue
                 tail.append(line)
+                engine_log.feed(line)
                 if on_log is not None:
                     on_log(line)
             ret = proc.wait(timeout = 5.0)

@@ -698,7 +698,12 @@ class ClipProgress:
         step = min(self.total, self._before + self._in_pass)
         elapsed = time.monotonic() - self._started
         eta = elapsed / max(1, step) * (self.total - step) + (self._measured_decode_s or 0)
-        self._publish(phase = "denoise", step = step, eta_seconds = eta)
+        self._publish(
+            phase = "denoise",
+            step = step,
+            eta_seconds = eta,
+            eta_without_decode = self._measured_decode_s is None,
+        )
         return True
 
     def _feed_decode(self, line: str, started: float) -> None:
