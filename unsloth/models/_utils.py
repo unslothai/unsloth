@@ -242,6 +242,10 @@ try:
 except ImportError:  # unsloth_zoo predates growing an "auto" plan for the trainer's batch
     training_step_bytes = None
 try:
+    from unsloth_zoo.block_swap import decoded_layer_bytes
+except ImportError:  # unsloth_zoo predates room for a packed GGUF layer's decoded weights
+    decoded_layer_bytes = None
+try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
 except ImportError:
     host_offload_budget_bytes = None
@@ -13750,6 +13754,20 @@ def _outgrows_load_plan(model, rows, seq_len):
     return rows * (seq_len or planned) > _AUTO_OFFLOAD_BATCH_SIZE * planned
 
 
+def _kept_decoded_bytes(model):
+    """A packed GGUF layer's recompute keeps its decoded weights for the backward; 0 for other models."""
+    if decoded_layer_bytes is None:
+        return 0
+    try:
+        return decoded_layer_bytes(
+            find_decoder_layers(model),
+            lambda m: getattr(m, "_unsloth_gguf_packed_linear", False)
+            and m.__dict__.get("_unsloth_gguf_int8_ok") is not True,
+        )
+    except Exception:
+        return 0
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
@@ -13781,13 +13799,21 @@ def _training_reserve_bytes(
         estimate = training_step_bytes
     elif _outgrows_load_plan(model, batch_size, seq_len):
         known = {"known_batch": True}
-    reserve = estimate(
-        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra, **known
-    )
+    decoded = _kept_decoded_bytes(model)
+    if decoded:
+        known["decoded_bytes"] = decoded
+    known.update(batch_size = batch_size or 1, extra_bytes = extra)
+    reserve = estimate(model.config, seq_len, **known)
+    margin = 0 if step_only or training_step_bytes is None else plan_margin()
+    if margin:
+        # On top of the step alone: the reserve already holds more than that for many models.
+        step = estimate(model.config, seq_len, **{**known, "known_batch": True})
+        reserve = max(reserve, step + margin)
     return reserve, seq_len
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
+from .._windows_card_limit import plan_margin
 from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
