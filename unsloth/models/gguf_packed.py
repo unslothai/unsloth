@@ -7660,10 +7660,11 @@ def _base_state_items_of(
             elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
-        if name in seen:
-            continue
-        seen.add(name)
-        yield name, value
+        if name not in seen:
+            seen.add(name)
+            yield name, value
+        # Freed before the next weight is decoded: the card never holds two.
+        del value
     # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
     # save_pretrained: without their decoded rows the saved model reloads a random table.
     for name, module, out_dtype, nbytes in tables:
