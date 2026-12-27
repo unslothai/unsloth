@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# A line and what the user said after it: it stands behind the last kept line not among these.
+# A line and what the user said after it, to find its place.
 _Note = tuple[str, Collection[str]]
 
 # "rolling" is the old window policy, an escape hatch.
@@ -835,16 +835,15 @@ def _with_block(
     return _append_to_system(kept, text), text
 
 
-# Two more kinds of line: the files the user attached, and the rules of a message too long to carry.
 _FILES, _PARTS = "- The user attached these files", "- Parts of a longer message of the user: "
-# What changes a quoted sentence stands beside it; a sentence is short, so it must share more than a message.
+# A sentence is short, so what is about it must share more than a message.
 _LATER, _SAME = "; later about it: ", 0.2
 _NOTES = re.compile(f"\n(?:{_FILES}|{_PARTS})[^\n]*")
 _FIND = " (search_conversation finds what they say)"
 _MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 120, 200
 _NAME_CHARS, _SENTENCE_CHARS = 62, 240
 _OLDER_FILES = re.compile(r" and (\d+) older$")
-# One line of each marker the composer writes; the lengths are bounded, so a long line costs one pass.
+# The composer's markers; bounded, so a long line costs one pass.
 _ATTACHED = re.compile(
     r"^(?:<(attachment|pasted_text) name=([^\n]{1,300}?)(?: bytes=\d+)?>$"
     r"|\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): ([^\n]{1,300})\]$"
@@ -859,7 +858,7 @@ _SENTENCE_END = re.compile(r"\n+|(?<=[.!?؟।])(?<!\b\d\.)(?<!\b\d\d\.)\s+|(?<=
 _PIECE = re.compile(
     rf"[a-z]{{1,6}}|[A-Z]{{1,3}}|[{UNSPACED}]|[^\W\d_a-zA-Z{UNSPACED}]{{1,2}}|\d|[^\w\s]|_"
 )
-# Words that speak to the reader or ask for something, as a rule does and a report seldom does.
+# Rules speak to the reader, reports seldom do.
 _ADDRESSED = re.compile(
     r"\b(?:you|your|please|should|shall|(?:have|has|need|needs) to|make sure|du|dein\w*|bitte|soll\w*|"
     r"vous|votre|vos|veuillez|doi(?:t|vent)|devez|usted|ustedes|por favor|deben?|debes|você|vocês|dev(?:e|em|i|ono)|"
@@ -870,7 +869,7 @@ _LIST_MARK = re.compile(r"^(?:[-*+•·–#]+|\(?(?:\d{1,3}|\w)[.)、:])\s*")
 
 
 def _quote(text: str) -> str:
-    """On one line and without a closing quote mark, so it can neither end its line nor start another."""
+    """It can neither end its line nor start another."""
     return "“" + _neutralise(" ".join(text.split())).replace("“", '"').replace("”", '"') + "”"
 
 
@@ -894,7 +893,7 @@ def _shortened(name: str) -> str:
 
 
 def _tokens(text: str) -> int:
-    """More than a tokenizer makes of it: file names and digits are far from four characters a token."""
+    """An upper bound: names and digits are far from four characters a token."""
     return len(_PIECE.findall(text))
 
 
@@ -904,9 +903,8 @@ def _parts(
     limit: int,
     later: tuple[str, ...] = (),
 ) -> str:
-    """The message in ``limit`` tokens: where it starts and ends, its rules, then its shortest sentences.
-    A sentence stands with what the user said ``later`` about it, or not at all: that may change it."""
-    # A rule said again stands where it was said last.
+    """Its start and end, its rules, then its shortest sentences, each with what the user said ``later``
+    about it, or not at all: that may change it."""
     sentences = dict.fromkeys(part.strip() for part in reversed(_SENTENCE_END.split(text)))
     sentences = [part for part in reversed(sentences) if _WORD.search(part)]
     later = [part.strip() for text in later for part in _SENTENCE_END.split(text) if part.strip()]
@@ -953,13 +951,19 @@ def _notes(
     estimate_message: Callable[[dict], int],
     searchable = None,
 ) -> list[_Note]:
-    """What the carried lines cannot hold of the dropped messages of the user."""
     alive = {id(message) for message in kept}
     given = {id(message) for message in messages}
     # A look-up or a notice joined to a kept message makes a copy of it.
-    copies = [_text_of(m) for m in kept if m.get("role") == "user" and id(m) not in given]
+    for copy in reversed([m for m in kept if m.get("role") == "user" and id(m) not in given]):
+        lines = f"\n{_text_of(copy)}\n"
+        for message in reversed(messages):
+            if message.get("role") == "user" and id(message) not in alive:
+                raw = _text_of(message).strip()
+                if raw and f"\n{raw}\n" in lines:
+                    alive.add(id(message))
+                    break
     names: dict[str, None] = {}
-    # Of the messages too long: the first one often holds the rules of the whole chat, the last one the newest.
+    # The first long message often holds the rules of the whole chat, the last one the newest.
     older, long = 0, []
     said: list[str] = []
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
@@ -969,7 +973,6 @@ def _notes(
         elif line.startswith(_FILES):
             listed = re.findall("“[^”]*”", line)
             names.update(dict.fromkeys(listed))
-            # Two long names can look the same once shortened.
             older += len(listed) - len(set(listed)) + sum(map(int, _OLDER_FILES.findall(line)))
         else:
             said.append(_said(line[2:]))
@@ -977,7 +980,6 @@ def _notes(
     for message in messages:
         if message.get("role") != "user" or id(message) in alive:
             continue
-        # Most turns are short and without a marker: they are not cleaned once more.
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
             if long:
@@ -985,22 +987,19 @@ def _notes(
             continue
         if not is_substantive(message, min_chars = 0):
             continue
-        stands = any(raw in copy for copy in copies)
         text = _user_text(message)
-        for name in [] if stands else _attached_names(text):
+        for name in _attached_names(text):
             names.pop(name, None)
             names[name] = None
         attachment = _ATTACHMENT.search(text)
         typed = (text[: attachment.start()] if attachment else text).strip()
         item = _neutralise(typed)
         if not typed and attachment and attachment.group(1) == "pasted_text":
-            # A long paste is the message when nothing was typed beside it.
             typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
         elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
             said.append(item)
             continue
-        if not stands:
-            long = [*long[:1], (typed, len(said))]
+        long = [*long[:1], (typed, len(said))]
     limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
     lines = []
     for text, at in long:
@@ -1023,7 +1022,7 @@ def _notes(
 
 
 def _plain(block: str) -> str:
-    """The block without its notes; a line of the user starts with its own prefix or is indented."""
+    """The block without its notes: no line of the user starts like one."""
     bare = _NOTES.sub("", block)
     return bare if bare == block or f"\n- {_SAID}" in bare else ""
 
@@ -1035,7 +1034,6 @@ def without_notes(messages: list[dict]) -> list[dict]:
             text = _text_of(message)
             bare = _BLOCK.sub(lambda block: _plain(block.group(0)), text)
             if bare != text:
-                # A chat without a system message had none before the block.
                 out[index : index + 1] = (
                     [{**message, "content": bare.rstrip()}] if bare.strip() else []
                 )
@@ -1189,7 +1187,7 @@ def fit_old_thoughts_first(
         return (messages if fitted is bare else fitted), truncation
 
     if truncation and not truncation.get("checkpoint_started"):
-        # The notes in the kept block take no room from the thoughts, within what they may borrow.
+        # The notes take no room from the thoughts, within what they may borrow.
         target += min(truncation.get("boundary_notes") or 0, (window - target) // 4)
 
     shown, off = None, {}
@@ -1274,7 +1272,7 @@ def fit_checkpoint_context(
     recovering_thought: bool | str = False,
     sticky_manual: bool = False,
     sticky_exchanges: Optional[int] = None,
-    # The tokens of the notes in the block of the epoch being replayed; 0 once they left.
+    # Tokens of the notes in the replayed block; 0 once they left.
     sticky_notes: int = 0,
     # The client's request, when `messages` is a tool loop's conversation.
     checkpoint_source: Optional[list[dict]] = None,
@@ -1288,10 +1286,9 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
-    # The notes may borrow this much of the reply's room, as earlier thoughts do: if they left
-    # between two compactions, the server would have to read the whole prompt again.
+    # The notes may borrow this of the reply's room: if they left, the whole prompt is read again.
     lent = reply_lends(context_length, max_tokens)
-    # A later step of a tool loop: its own prompt holds the notes.
+    # In a tool loop the prompt holds the notes.
     held = lent if without_notes(messages) != messages else 0
     estimate_message = estimated_once(messages, estimate_message)
     proof = _counted_overflow(
@@ -1472,7 +1469,7 @@ def fit_checkpoint_context(
             return projected, block, tokens
         if not 0 < cost <= line:
             return projected, block, tokens
-        # One more: their size may differ by a token when the lines beside them change.
+        # Their size may differ by a token when the lines beside them change.
         notes, notes_size = added, cost - tokens + 1
         return candidate, text, cost
 
@@ -1538,7 +1535,6 @@ def fit_checkpoint_context(
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
         empty, restated = left_out.get()
-        # Counted beside the line, so that they change nothing else.
         notes = _notes_of(fitted) if dropped and sticky_notes > 0 else []
         notes_size = sticky_notes if notes else 0
         # A look-up that left keeps its place empty, but no turn leaves for it.

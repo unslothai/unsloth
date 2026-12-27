@@ -663,3 +663,34 @@ def test_an_estimate_does_not_say_that_the_notes_may_stay(saved, monkeypatch):
     else:
         fitted, _ = fit_keeping_requests(fit_rolling_context, loop, **options)
     assert _count(fitted) <= target
+
+
+@pytest.mark.parametrize("asked", ["Please write the report answer in German.", "go on"])
+def test_a_question_with_a_look_up_is_not_said_later_while_it_stands(asked):
+    source = [
+        *_history("You must write the report answer in French. " + "The hall is old. " * 400)[:2],
+        {"role": "assistant", "content": "a " * 4000},
+        {"role": "user", "content": "go on"},
+        {"role": "assistant", "content": "b " * 2000},
+        {"role": "user", "content": asked},
+    ]
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    turns = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "r " * 7000},
+    ]
+
+    def block(looked_up):
+        newest = {"role": "user", "content": looked_up + asked}
+        out, info = fit_checkpoint_context(
+            [*source[:-1], newest if looked_up else source[-1], *turns],
+            checkpoint_source = source,
+            context_length = 8000,
+            max_tokens = 2000,
+            count_tokens = _count,
+            can_reset = True,
+        )
+        assert info["checkpoint_started"] and "- Parts of" in out[0]["content"]
+        return out[0]
+
+    assert block("Recalled: old words\n\n") == block("")
