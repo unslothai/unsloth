@@ -177,7 +177,9 @@ def test_reasoning_counts_without_entering_the_reply_preview(receipts, mode):
     assert row.completion_tokens == 12001
 
 
-@pytest.mark.parametrize("mode", ["stream", "flush", "message", "anthropic"])
+@pytest.mark.parametrize(
+    "mode", ["stream", "flush", "message", "empty", "preamble", "legacy", "anthropic"]
+)
 def test_tool_estimate_uses_full_arguments_but_keeps_a_short_preview(receipts, mode):
     monitor = inference.api_monitor
     entry = monitor.start(
@@ -192,12 +194,16 @@ def test_tool_estimate_uses_full_arguments_but_keeps_a_short_preview(receipts, m
         )
         inference._monitor_anthropic_json_response(response, entry)
     else:
-        stream = mode != "message"
+        stream = mode in ("stream", "flush")
         fragments = [args[:4000], args[4000:]] if stream else [args]
         for part in fragments:
             fn = {"name": "write", "arguments": part}
             key = "delta" if stream else "message"
             choice = {key: {"tool_calls": [{"index": 0, "function": fn}]}}
+            if mode in ("empty", "preamble"):
+                choice[key]["content"] = "" if mode == "empty" else "Writing."
+            elif mode == "legacy":
+                choice[key] = {"content": "", "function_call": fn}
             inference._monitor_openai_chunk(entry, {"choices": [choice]}, streaming = stream)
         if mode == "flush":
             inference._flush_monitor_stream_tool_calls(entry)

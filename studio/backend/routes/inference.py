@@ -9300,10 +9300,21 @@ def _monitor_openai_chunk(
             reply_parts.append((idx, choice["text"]))
         elif isinstance(message, dict):
             text = message.get("content")
+            calls = message.get("tool_calls")
+            if message and _token_limit_enabled():
+                if not calls and isinstance(message.get("function_call"), dict):
+                    calls = [{"function": message["function_call"]}]
+                hidden = len(_delta_text(message.get("refusal")))
+                if isinstance(text, str) and calls:
+                    hidden += len(_monitor_tool_calls_text(calls, monitor_id))
+                elif isinstance(text, list):
+                    hidden += len(_delta_text(text))
+                if hidden:
+                    api_monitor.note_hidden_output(monitor_id, hidden)
             if isinstance(text, str):
                 reply_parts.append((idx, text))
             else:
-                tool_text = _monitor_tool_calls_text(message.get("tool_calls"), monitor_id)
+                tool_text = _monitor_tool_calls_text(calls, monitor_id)
                 if tool_text:
                     reply_parts.append((idx, tool_text))
         if streaming and choice.get("finish_reason"):

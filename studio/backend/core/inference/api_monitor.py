@@ -1017,7 +1017,12 @@ class ApiMonitor:
         self, entry: ApiMonitorEntry
     ) -> Optional[tuple[Optional[str], TerminalCallback, ApiUsageReceipt]]:
         if entry.override_claim is not None:
-            if entry.completion_tokens or entry.reply or entry.first_decode_monotonic is not None:
+            if (
+                entry.completion_tokens
+                or entry.reply
+                or entry.hidden_chars
+                or entry.first_decode_monotonic is not None
+            ):
                 entry.override_claim["generated"] = True
             if entry.status != "completed":
                 entry.override_claim["failed"] = True
