@@ -358,6 +358,31 @@ def test_no_room_for_more_originals_asks_for_the_reload(monkeypatch):
     assert _codes(state)
 
 
+@pytest.mark.parametrize("free_mib, fits", [(8192 + 3001, True), (8192 + 2999, False)])
+def test_only_the_added_layers_need_new_ram(monkeypatch, free_mib, fits):
+    """In a container: the file pages a merge writes count, for the layers that have no original in RAM yet."""
+    from core.inference import diffusion_memory, video_load_host_ram
+
+    state = _load("fp8", [("x", 1.0)])
+    layers = dict(state.pipe.transformer.proj.items())
+    asked = []
+
+    def mapped(modules):
+        asked.append([n for n, layer in layers.items() if any(m is layer for m in modules)])
+        return 1500 * len(modules)
+
+    monkeypatch.setattr(video_load_host_ram, "mapped_host_mib", mapped)
+    monkeypatch.setattr(
+        diffusion_memory, "_host_memory_after_writing_mib", lambda written: free_mib - written
+    )
+    if fits:
+        _apply(state, [("wide", 1.0)])
+        _apply(state, [("y", 1.0)])  # nothing added: nothing to ask
+    else:
+        _refused(state, [("wide", 1.0)])
+    assert [sorted(names) for names in asked] == [["out", "v"]]
+
+
 def test_a_layer_whose_codes_were_shifted_for_short_sums_asks_for_the_reload():
     """The shift can drop a code's lowest bits: only a layer backed up at the load has its original."""
     from core.inference import diffusion_fp8_triton_gemm as tg
