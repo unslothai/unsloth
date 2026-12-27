@@ -357,7 +357,6 @@ def test_a_two_expert_wan_takes_it_on_ryzen_ai_max_with_quantized_weights(
             )
     _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
     _rocm_arch(monkeypatch, arch)
-    # every platform lists Wan here, so only the rule for the second expert decides
     monkeypatch.setattr(
         D, "ROCM_AUTO_DITS", {(arch, platform): frozenset({"WanTransformer3DModel"})}
     )
