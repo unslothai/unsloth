@@ -40,6 +40,7 @@ MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024
 class RequestRejected(Exception):
     """The handler already answered the client; the request must not continue."""
 
+
 _POWER_MODE_MAP = {
     "powersaver": "power_saver",
     "balanced": "balanced",
