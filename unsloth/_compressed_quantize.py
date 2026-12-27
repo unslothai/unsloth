@@ -761,6 +761,7 @@ def _export_from_files(args, auto_model):
                 _out_of_memory,
                 trust_remote_code = args.trust_remote_code,
                 variant = args.variant,
+                folder_is_temporary = args.model_is_temporary,
             )
         except OSError:
             raise
@@ -798,6 +799,11 @@ def main():
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
+    ap.add_argument(
+        "--model-is-temporary",
+        action = "store_true",
+        help = "files of --model may be deleted once read, if the disk is too full to keep them",
+    )
     ap.add_argument("--cpu", action = "store_true", help = "leave the card alone")
     ap.add_argument(
         "--or-cpu",
@@ -813,7 +819,8 @@ def main():
     try:
         _export(args)
     except Exception as e:
-        if args.cpu or not _out_of_memory(e):
+        # By name: `_shards` loads its module anew each time.
+        if args.cpu or type(e).__name__ == "MergeIsGone" or not _out_of_memory(e):
             raise
         if args.or_cpu:
             print(

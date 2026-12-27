@@ -789,7 +789,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "fp8",
         aliases = ("flux.1-kontext-dev", "flux1-kontext", "flux-kontext", "kontext"),
         edit = True,
+        edit_output_size = True,
         max_condition_images = 1,
+        # Measured on a Radeon 8060S: 0.03 at 2048x1536, 0.08 at 1920x1088.
+        condition_pixel_weight = 0.08,
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,

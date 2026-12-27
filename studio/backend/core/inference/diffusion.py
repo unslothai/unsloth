@@ -140,6 +140,7 @@ from .diffusion_cfg_batch import (
     cfg_batch_status,
     end_cfg_batch_render,
     install_cfg_batch,
+    keep_after_rehook as keep_cfg_batch_after_rehook,
     uninstall_cfg_batch,
 )
 from .diffusion_zimage_cfg_split import (
@@ -179,6 +180,7 @@ from .diffusion_conditioning import (
     decode_condition_images,
     edit_takes_extra_images,
     effective_reference_resolution,
+    fit_photo_to_output,
     reference_request_pixels,
     match_source_size,
 )
@@ -234,6 +236,7 @@ from .diffusion_flux3 import (
     open_reference_scope as open_flux3_reference_scope,
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
+from .diffusion_flux3 import reference_matches as flux3_reference_matches
 from .diffusion_small_host import (
     INT8_DENOISER_NAMES,
     MAPPED_DENOISER_PREFIX,
@@ -1958,19 +1961,32 @@ def _compile_shape_dims(
     iw, ih = init_pil.size
     if getattr(family, "layer_count", 0):
         return _layered_canvas(family, (iw, ih))
-    if getattr(family, "pipeline_class", None) == "FluxKontextPipeline":
-        return _kontext_render_size((iw, ih))
     return int(iw), int(ih)
 
 
-def _kontext_render_size(size: tuple[int, int]) -> tuple[int, int]:
-    """FluxKontextPipeline renders at max_area at the source's aspect whatever size it is given."""
-    iw, ih = size
-    ratio = float(iw) / float(max(1, ih))
-    area = 1024 * 1024
-    width = round((area * ratio) ** 0.5) // 16 * 16
-    height = round((area / ratio) ** 0.5) // 16 * 16
-    return int(width), int(height)
+KONTEXT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_KONTEXT_REFERENCE_MATCH"
+
+
+def _kontext_size_kwargs(photo: Any, width: int, height: int) -> dict[str, Any]:
+    """The pipeline scales any size to max_area, and reads the photo at another size unless told not to."""
+    kwargs: dict[str, Any] = {"max_area": width * height}
+    value = (os.environ.get(KONTEXT_REFERENCE_MATCH_ENV) or "").strip().lower()
+    if value not in ("0", "off", "false", "no"):
+        kwargs.update(image = fit_photo_to_output(photo, width, height), _auto_resize = False)
+    return kwargs
+
+
+def _kontext_guard_size(width: int, height: int) -> tuple[int, int]:
+    """Shrinks a photo up to 2% over 1 MP (grid rounding) to 1 MP or less, so it keeps the 1 MP price it loaded at."""
+    while 1024 * 1024 < width * height <= 1.02 * 1024 * 1024:
+        width, height = (width - 16, height) if width >= height else (width, height - 16)
+    return width, height
+
+
+def _kontext_photo_pixels(fam: Any, has_photo: bool, width: int, height: int) -> int:
+    if not has_photo or getattr(fam, "pipeline_class", None) != "FluxKontextPipeline":
+        return 0
+    return int(max(0, width * height - 1024 * 1024) * fam.condition_pixel_weight)
 
 
 def _layered_canvas(family: Any, size: tuple[int, int]) -> tuple[int, int]:
@@ -4153,14 +4169,20 @@ def _measured_target(target: Any) -> bool:
         return False
 
 
+def _flux3_photo_area(source_and_output: Optional[tuple]) -> int:
+    if source_and_output is None or not flux3_reference_matches(*source_and_output):
+        return FLUX3_REFERENCE_AREA
+    return max(FLUX3_REFERENCE_AREA, int(source_and_output[1]) * int(source_and_output[2]))
+
+
 def _guard_condition_pixels(
     fam: Any,
     has_source: bool,
     extra_images: int,
     ref_resolution: Optional[int],
     extra_sizes: Optional[Sequence[tuple]] = None,
+    source_and_output: Optional[tuple] = None,
 ) -> int:
-    """extra_sizes: the extra references' (width, height); MiniMax-H3-Image prices them by their DiT rows."""
     weight = getattr(fam, "condition_pixel_weight", 1.0)
     extra = max(0, int(extra_images or 0))
     if (
@@ -4175,7 +4197,8 @@ def _guard_condition_pixels(
     if ref_resolution is not None:
         return int((1 + extra) * ref_resolution * ref_resolution * weight)
     if is_flux3_family(fam) and has_source:
-        return int((1 + extra) * FLUX3_REFERENCE_AREA * weight)
+        first = _flux3_photo_area(source_and_output)
+        return int((first + extra * FLUX3_REFERENCE_AREA) * weight)
     area = int(getattr(fam, "reference_area", 0) or 0)
     if area and has_source:
         return int((1 + extra) * area * weight)
@@ -4241,6 +4264,16 @@ def _references_unpriced(fam: Any) -> bool:
     )
 
 
+def _denoiser_stream_window_mib(pipe: Any) -> int:
+    try:
+        from .diffusion_memory import _stream_window_mib, _streamed_group_count
+        if not _streamed_group_count(_offload_groups(pipe.transformer)):
+            return 0
+        return max(0, _stream_window_mib(pipe))
+    except Exception:  # noqa: BLE001 - unknown: the token price alone
+        return 0
+
+
 def _flux3_guard_denoise_mib(
     fam: Any,
     state: Any,
@@ -4251,6 +4284,7 @@ def _flux3_guard_denoise_mib(
     height: Any,
     batch: int,
     prompt_bytes: int = 0,
+    source_size: Optional[tuple] = None,
 ) -> Optional[int]:
     if not is_flux3_family(fam) or not has_source or getattr(state, "kind", None) == "gguf":
         return None
@@ -4272,7 +4306,8 @@ def _flux3_guard_denoise_mib(
         rocm = is_rocm_torch(torch)
     except Exception:  # noqa: BLE001 - unknown device keeps the flat estimate
         return None
-    return flux3_conditioned_denoise_mib(
+    photo_pixels = _flux3_photo_area(source_size and (source_size, width, height))
+    denoise = flux3_conditioned_denoise_mib(
         width = width,
         height = height,
         references = 1 + max(0, int(extra_images or 0)),
@@ -4281,7 +4316,12 @@ def _flux3_guard_denoise_mib(
         capability = capability,
         rocm = rocm,
         text_tokens = flux3_prompt_tokens(prompt_bytes),
+        photo_pixels = photo_pixels,
     )
+    if not denoise or photo_pixels <= FLUX3_REFERENCE_AREA:
+        return denoise
+    # The rate was measured with the transformer resident: streamed blocks come on top.
+    return denoise + _denoiser_stream_window_mib(getattr(state, "pipe", None))
 
 
 def _calibrated_activation(
@@ -5983,8 +6023,9 @@ def _single_file_refusal(
         filename,
         hf_token,
         allow_network,
-        widens_plain_fp8 = _single_file_widens_plain_fp8(fam)
-        and not _single_file_plain_fp8_native(fam),
+        widens_plain_fp8 = lambda: (
+            _single_file_widens_plain_fp8(fam) and not _single_file_plain_fp8_native(fam)
+        ),
     )
 
 
@@ -20246,8 +20287,11 @@ class DiffusionBackend:
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
     ) -> None:
         from .diffusion_tp2 import lora_view as _tp2_lora_view
-        with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
-            self._apply_loras(state, loras, cancel)
+        try:
+            with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
+                self._apply_loras(state, loras, cancel)
+        finally:
+            keep_cfg_batch_after_rehook(state.pipe)
 
     def _apply_loras(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
@@ -21745,6 +21789,8 @@ class DiffusionBackend:
                 if not source_sized:
                     kwargs["width"] = width
                     kwargs["height"] = height
+                    if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
+                        kwargs.update(_kontext_size_kwargs(init_pil, width, height))
                 elif init_pil is not None:
                     iw, ih = init_pil.size
                     if "width" in call_params:
@@ -21941,6 +21987,8 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
+                    if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
+                        guard_width, guard_height = _kontext_guard_size(guard_width, guard_height)
                     if _hires_pass is not None and _hires_pass.refine:
                         size_is_fixed = True
                     else:
@@ -21966,7 +22014,15 @@ class DiffusionBackend:
                             )
                     ref_sizes = [tuple(im.size) for im in ref_extra]
                     guard_condition_pixels = _guard_condition_pixels(
-                        fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
+                        fam,
+                        init_pil is not None,
+                        len(ref_extra),
+                        ref_resolution,
+                        ref_sizes,
+                        (init_pil.size, width, height) if init_pil is not None else None,
+                    )
+                    guard_condition_pixels += _kontext_photo_pixels(
+                        fam, init_pil is not None, guard_width, guard_height
                     )
                     # unweighted reference pixels: a measured placement prices them from their token count
                     if ref_resolution is not None and not layer_count:
@@ -22086,6 +22142,7 @@ class DiffusionBackend:
                             prompt_bytes = max(
                                 (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
                             ),
+                            source_size = init_pil.size if init_pil is not None else None,
                         )
 
                     guard_flux3_denoise = _flux3_denoise_mib(guard_batch)
@@ -22120,9 +22177,11 @@ class DiffusionBackend:
                             fewer,
                             detail or ref_resolution,
                             ref_sizes[:fewer],
+                            (init_pil.size, w, h) if init_pil is not None else None,
                         )
                         if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
                             pixels = fewer * EDIT_EXTRA_IMAGE_AREA
+                        pixels += _kontext_photo_pixels(fam, init_pil is not None, w, h)
                         if layer_count:
                             pixels += (layer_count + 1) * w * h
                         held = [init_pil, *ref_extra][:pictures] if guard_kv_mib else []
@@ -22172,7 +22231,9 @@ class DiffusionBackend:
                             measured_activation = guard_measured,
                             controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
-                            conditioned_denoise_mib = guard_flux3_denoise,
+                            # priced again on each call: a release above may have made the transformer stream
+                            conditioned_denoise_mib = guard_flux3_denoise
+                            and _flux3_denoise_mib(guard_batch),
                             advice = RequestAdvice(
                                 pictures = 0 if init_pil is None else 1 + len(ref_extra),
                                 lower_details = sorted(
