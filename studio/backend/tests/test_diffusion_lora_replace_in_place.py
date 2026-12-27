@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 import types
 import weakref
@@ -524,7 +525,7 @@ def test_a_lora_with_more_layers_than_the_loaded_one_brings_the_shifted_codes_ba
         tg._STATE["lost"].clear()
 
 
-@pytest.mark.parametrize("step", ["_host_room", "_apply"])
+@pytest.mark.parametrize("step", ["_host_room", "_back_up", "_apply"])
 def test_an_error_after_the_codes_came_back_shifts_them_again(monkeypatch, step):
     from core.inference import diffusion_fp8_triton_gemm as tg
     try:
@@ -542,11 +543,56 @@ def test_an_error_after_the_codes_came_back_shifts_them_again(monkeypatch, step)
         monkeypatch.setattr(qm, step, once)
         _refused(state, [("wide", 1.0)])
         assert calls
+        calls.clear()
+        _refused(state, [("wide", 1.0)])
         _apply(state, [("wide", 1.0)])
         assert _same(_codes(state), _codes(_shift(_load("fp8_rows", [("wide", 1.0)]))))
     finally:
         tg._STATE["shifted"].clear()
         tg._STATE["lost"].clear()
+
+
+def test_the_kept_codes_go_with_a_full_copy_and_with_the_model():
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    try:
+        state, other = _start_shifted(), _start_shifted()
+        held = len(tg._STATE["lost"])
+        assert held and not held % 2
+        _apply(state, [("wide", 1.0)])
+        assert len(tg._STATE["lost"]) == held // 2
+        assert _same(_codes(state), _codes(_shift(_load("fp8_rows", [("wide", 1.0)]))))
+        gc.collect()
+        assert len(tg._STATE["lost"]) == held // 2
+        del other
+        gc.collect()
+        assert not tg._STATE["lost"]
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+def test_a_shifted_weight_that_was_moved_since_asks_for_the_reload(monkeypatch):
+    """A large request streams a resident denoiser and brings it back in new memory, still with the shifted codes."""
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    from core.inference import diffusion_fp8_unit_scale as us
+
+    monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({None}))  # the index of the CPU
+    try:
+        state = _start_shifted()
+        weight = state.pipe.transformer.proj["out"].weight
+        weight.qdata, weight.scale = weight.qdata.clone(), weight.scale.clone()
+        _refused(state, [("wide", 1.0)])
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+def test_no_codes_are_kept_when_ram_is_short(monkeypatch):
+    state = _load("fp8_rows", [("x", 1.0)])
+    assert qm.unmerged_weights(state.pipe) == {id(state.pipe.transformer.proj["out"].weight)}
+    monkeypatch.setattr(qm, "_host_room", lambda layers, share: False)
+    assert qm.unmerged_weights(state.pipe) == set()
+    assert qm.unmerged_weights(types.SimpleNamespace()) == set()
 
 
 def test_a_layer_replaced_since_the_load_asks_for_the_reload():

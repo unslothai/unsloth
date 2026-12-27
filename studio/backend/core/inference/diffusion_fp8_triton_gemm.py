@@ -10,6 +10,7 @@ import hashlib
 import os
 import threading
 import time
+import weakref
 from typing import Any, Optional
 
 ENV = "UNSLOTH_DIFFUSION_FP8_TRITON_GEMM"
@@ -410,7 +411,7 @@ def _shift_(
     s: Any,
     keep: bool = False,
 ) -> None:
-    """``keep``: the few codes that lose bits (about 1 in 100) go to RAM, so ``unshift_`` can bring the file's back."""
+    """``keep``: the few codes that lose bits (about 1 in 100) go to RAM for ``unshift_``."""
     import torch
 
     lost = []
@@ -424,19 +425,32 @@ def _shift_(
         scale.copy_(up)
     _note(w, True)
     if keep:
-        _STATE["lost"][int(w.data_ptr())] = (_STATE["shifted"][int(w.data_ptr())][0], lost)
+        _STATE["lost"][id(w)] = (_STATE["shifted"][int(w.data_ptr())][0], lost)
+        # gone with the model, and before another tensor can get this id
+        weakref.finalize(w, _STATE["lost"].pop, id(w), None).atexit = False
 
 
-def unshift_(weight: Any) -> bool:
-    """Writes the codes and scales from before the shift. ``weight_written`` shifts them again."""
+def _lost(weight: Any) -> Any:
+    w = getattr(weight, "qdata", None)
+    ref, lost = _STATE["lost"].get(id(w), (None, None))
+    return None if ref is None or ref.cdata != w.untyped_storage()._cdata else lost
+
+
+def can_unshift(weight: Any) -> bool:
+    return _lost(weight) is not None
+
+
+def forget_lost(weight: Any) -> None:
+    """Call once a full copy of ``weight``'s original is kept."""
+    _STATE["lost"].pop(id(getattr(weight, "qdata", None)), None)
+
+
+def unshift_(weight: Any) -> None:
+    """Writes the codes and scales from before the shift; ``weight_written`` shifts them again. After an error in the
+    middle a second call finishes the job: rows that are back stay as they are."""
     import torch
 
-    w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
-    if w is None or s is None or not _known(w):
-        return False
-    ref, lost = _STATE["lost"].get(int(w.data_ptr()), (None, ()))
-    if ref is None or ref.cdata != w.untyped_storage()._cdata:
-        return False
+    w, s, lost = weight.qdata, weight.scale, _lost(weight)
     with torch.no_grad():
         for part, scale, (at, codes, old) in zip(w.split(2048), s.split(2048), lost):
             old = old.to(scale.device)
@@ -444,19 +458,30 @@ def unshift_(weight: Any) -> bool:
             raw[at.to(raw.device, torch.int64)] = codes.to(raw.device)
             part.copy_(raw.view(part.dtype).view(part.shape))
             scale.copy_(old)
-    return True
+    _note(w, True)
+
+
+def shift_back_(weight: Any) -> None:
+    """Undoes ``unshift_``, also one that failed halfway: shifting a row twice could cost it more bits."""
+    try:
+        unshift_(weight)
+    except Exception:  # noqa: BLE001
+        _STATE["shifted"].pop(int(weight.qdata.data_ptr()), None)
+    else:
+        weight_written(weight)
 
 
 def weight_written(weight: Any) -> None:
     """Call after an in-place weight rewrite (LoRA re-merge): shifts it again for the short-sum kernel."""
     import torch
+
+    w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
     try:
-        w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
         if w is not None and s is not None and _known(w):
             with torch.no_grad():
                 _shift_(w, s)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 - measured at its next use: a short sum of unshifted rows overflows
+        _STATE["shifted"].pop(int(w.data_ptr()), None)
 
 
 def shift_weights(
@@ -469,10 +494,9 @@ def shift_weights(
     import torch
 
     n = 0
-    for known in (_STATE["shifted"], _STATE["lost"]):
-        for ptr, (ref, _kept) in list(known.items()):
-            if ref.expired():
-                known.pop(ptr, None)
+    for ptr, (ref, _ok) in list(_STATE["shifted"].items()):
+        if ref.expired():
+            _STATE["shifted"].pop(ptr, None)
     with torch.no_grad():
         for m in modules:
             for p in list(getattr(m, "_parameters", {}).values()):
