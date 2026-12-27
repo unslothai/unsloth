@@ -3797,9 +3797,11 @@ def _igpu_reserved_free_mib(row: dict, reserved: int) -> int:
 
 
 def _vulkan_card_free_mib(
-    binary: Optional[str], files: Any
+    binary: Optional[str],
+    files: Any,
+    read: Optional[Callable[[Optional[str]], Optional[dict]]] = None,
 ) -> "tuple[Optional[int], Optional[int]]":
-    row = _vulkan_card_row(binary)
+    row = (read or _vulkan_card_row)(binary)
     if row is None:
         return None, None
     if not row.get("is_igpu"):
@@ -3808,7 +3810,11 @@ def _vulkan_card_free_mib(
     return (None, None) if spare is None else (min(int(row["free_mib"]), max(0, spare)), None)
 
 
-def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
+def _igpu_reserved_holds_model(
+    files: Any,
+    binary: Optional[str],
+    read: Optional[Callable[[Optional[str]], Optional[dict]]] = None,
+) -> bool:
     from core.inference.diffusion_memory import _user_budget_reserve_mib
     from core.inference.sd_cpp_multigpu import file_mib
     from core.inference.video_minimax_h3 import vulkan_device_is_amd
@@ -3816,7 +3822,7 @@ def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
     reserved = _igpu_reserved_mib()
     if not reserved or not sd_cpp_args_mod.gpu_vae_tile_size(reserved, 0):
         return False
-    row = _vulkan_card_row(binary)
+    row = (read or _vulkan_card_row)(binary)
     # On Linux the reserved memory can be a Radeon's beside the Intel GPU sd.cpp uses.
     if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
         return False
@@ -3841,6 +3847,72 @@ def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
         reserved,
     )
     return fits
+
+
+KEEP_ON_CARD_ENV = "UNSLOTH_SD_CPP_KEEP_ON_CARD"
+# Left free beside the weights for the steps of a large picture.
+_CARD_RESIDENT_ROOM_MIB = 8192
+
+
+def _weights_on_card(flags: Any) -> bool:
+    """A plan without a CUDA pin whose denoiser and VAE stay on the GPU while the text encoder waits in RAM."""
+    flags = tuple(flags or ())
+    n = 1 if flags[:1] == _SHARED_GPU_FLAGS[:1] else 0
+    return flags[n : n + 2] == _SHARED_GPU_FLAGS[1:]
+
+
+def _card_resident_flags(
+    offload: Sequence[str],
+    files: Any,
+    binary: Optional[str],
+    klass: Optional[str],
+    description: Optional[str],
+    ordinal: Optional[int],
+    family: Optional[str],
+    read: Callable[[Optional[str]], Optional[dict]],
+) -> Optional[tuple[str, ...]]:
+    """The offload plan without its copy of the weights at each picture, for a graphics card that holds them.
+    The text encoder and the tiles stay as they are, so the picture does too. None keeps the offload."""
+    from core.inference.diffusion_memory import _user_budget_reserve_mib
+    from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, file_mib
+
+    flags = tuple(offload)
+    if (
+        (os.environ.get(KEEP_ON_CARD_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+        or flags[:1] != ("--offload-to-cpu",)
+        or "--vae-on-cpu" in flags
+        or "--vae-tile-size" not in flags
+        or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
+    ):
+        return None
+    if klass == "vulkan":
+        row = read(binary)
+        if row is None or row.get("is_igpu"):
+            return None
+        free, total = int(row["free_mib"]), int(row.get("total_mib") or 0)
+    else:
+        free, total = _unmeasured_card_free_mib(klass, description, ordinal)
+    dit, vae = (file_mib(getattr(files, f, None)) for f in ("diffusion_model", "vae"))
+    if free is None or not dit or _user_budget_reserve_mib(total or free) > 0:
+        return None
+    room = free - CARD_RESERVE_MIB - dit
+    tile = sd_cpp_args_mod.gpu_vae_tile_size(
+        room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary)
+    )
+    fits = (
+        room - vae >= _CARD_RESIDENT_ROOM_MIB
+        and str(tile) == flags[flags.index("--vae-tile-size") + 1]
+    )
+    logger.info(
+        "sd_cpp.placement: %s MiB of weights %s the %s MiB free on the graphics card",
+        dit + vae,
+        "stay in" if fits else "are copied for each picture: too little room beside them in",
+        free,
+    )
+    if not fits:
+        return None
+    n = 2 if "--clip-on-cpu" in flags[1:2] else 1
+    return (*flags[1:n], *_SHARED_GPU_FLAGS[1:], *flags[n:])
 
 
 def _offload_card_limit_mib(
@@ -3875,6 +3947,7 @@ def _offload_vae_flags(
     description: Optional[str] = None,
     family: Optional[str] = None,
     off_torch_vulkan: bool = False,
+    read: Optional[Callable[[Optional[str]], Optional[dict]]] = None,
 ) -> list[str]:
     """sd.cpp evicts the denoiser's card copies to decode, so the VAE may use the card's free VRAM."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
@@ -3893,7 +3966,7 @@ def _offload_vae_flags(
         )
         if limit is None and off_torch_vulkan:
             limit = _offload_card_limit_mib(
-                klass, description, ordinal, _vulkan_card_free_mib(binary, files)
+                klass, description, ordinal, _vulkan_card_free_mib(binary, files, read)
             )
             decode_only = limit is not None
         try:
@@ -3932,7 +4005,7 @@ def _cpu_backend_offload(
     family: Optional[str] = None,
 ) -> list[str]:
     """A GPU VAE tile was sized from the card's free VRAM: drop it and move the VAE to the CPU."""
-    if tuple(flags or ())[: len(_SHARED_GPU_FLAGS)] == _SHARED_GPU_FLAGS:
+    if _weights_on_card(flags):
         return []
     flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
@@ -3962,7 +4035,7 @@ def _cpu_backend_offload(
 def _steps_only_on_card(state: Any) -> Any:
     """For a lost Vulkan device: same object unless an offload load also encoded or decoded on the card."""
     flags = list(getattr(state, "offload_flags", ()) or ())
-    resident = tuple(flags[: len(_SHARED_GPU_FLAGS)]) == _SHARED_GPU_FLAGS
+    resident = _weights_on_card(flags)
     if (
         getattr(state, "device", None) != "vulkan"
         or not (resident or "--offload-to-cpu" in flags)
@@ -4828,23 +4901,28 @@ class SdCppDiffusionBackend:
                     placed = "cpu"
                 if placed == "cpu":
                     return placed, ()
-                if (
+                read = functools.lru_cache(maxsize = None)(_vulkan_card_row)
+                automatic = (
                     unmeasured
-                    and klass == "vulkan"
                     and not cpu_offload
                     and (memory_mode or "").strip().lower() in ("", "auto")
-                    and _igpu_reserved_holds_model(files, binary)
+                )
+                if (
+                    automatic
+                    and klass == "vulkan"
+                    and _igpu_reserved_holds_model(files, binary, read)
                 ):
                     return placed, _IGPU_RESIDENT_FLAGS
+                listed = sd_cpp_listed_device(binary)[1] if unmeasured and binary else None
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
-                    sd_cpp_listed_device(binary)[1] if binary else None,
+                    listed,
                     gpu_ordinal,
                 ):
-                    unmeasured = False
+                    unmeasured = automatic = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
-                return placed, tuple(
+                flags = tuple(
                     _offload_vae_flags(
                         policy,
                         files,
@@ -4854,8 +4932,15 @@ class SdCppDiffusionBackend:
                         sd_cpp_listed_device(binary)[1] if binary else None,
                         family = fam.name,
                         off_torch_vulkan = placed == "vulkan",
+                        read = read,
                     )
                 )
+                resident = None
+                if automatic:
+                    resident = _card_resident_flags(
+                        flags, files, binary, klass, listed, gpu_ordinal, fam.name, read
+                    )
+                return placed, resident or flags
 
             device, offload = _placement(*_running())
             spawn_env = off_torch.child_env() if off_torch is not None else None
@@ -4977,6 +5062,9 @@ class SdCppDiffusionBackend:
                         server_binary = upgraded
                     server_accelerator = _installed_accelerator_of(server_binary)
                     engine_accelerator = _installed_accelerator_of(getattr(engine, "binary", None))
+                    device, offload = _placement(*_running())
+                elif old_state is not None and _weights_on_card(old_state.offload_flags):
+                    # The first reading counted the old model's weights as used.
                     device, offload = _placement(*_running())
                 # The old abort says nothing about a new checkpoint.
                 self._cpu_backend_forced = False
