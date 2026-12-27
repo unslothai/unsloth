@@ -1815,6 +1815,30 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
+def _sdpa_takes_unaligned_heads(config, context, backend) -> bool:
+    """The flash and xformers GPU kernels raise unless head_dim % 8 == 0: SDPA runs what it computes the same."""
+    kernel_kwargs = {
+        XFORMERS: config.xformers_kwargs,
+        FLASH_DENSE: config.flash_dense_kwargs,
+        FLASH_VARLEN: config.flash_varlen_kwargs,
+    }[backend] or {}
+    sdpa_kwargs = config.sdpa_kwargs or {}
+    scale = kernel_kwargs.get("scale", kernel_kwargs.get("softmax_scale"))
+    dropout = kernel_kwargs.get("p", kernel_kwargs.get("dropout_p"))
+    return (
+        _configured_softcap(config) is None
+        and scale == sdpa_kwargs.get("scale")
+        and (dropout or 0.0) == (sdpa_kwargs.get("dropout_p") or 0.0)
+        # Only xformers reads a caller-built bias.
+        and (
+            backend != XFORMERS
+            or context.causal_mask is None
+            or context.seq_info is not None
+            or type(context.causal_mask).__name__ == "LowerTriangularMask"
+        )
+    )
+
+
 def resolve_prefix_seg_info(kwargs, past_key_value, attention_mask):
     """Raises under a KV cache or padding mask: the shared-prefix stream is not a plain causal sequence."""
     seg = kwargs.get("prefix_seg_info", None)
@@ -2910,8 +2934,11 @@ def _run_attention(
         XFORMERS,
     ):
         backend = SDPA
-    # The flash and xformers fp16 / bf16 kernels raise unless head_dim % 8 == 0 (tiny test models have 2).
-    if backend != SDPA and Q.shape[-1] % 8 != 0 and _sdpa_replaces_half_kernel(config, context):
+    if (
+        backend != SDPA
+        and Q.shape[-1] % 8 != 0
+        and _sdpa_takes_unaligned_heads(config, context, backend)
+    ):
         backend = SDPA
 
     int32_groups = None
