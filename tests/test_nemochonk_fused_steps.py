@@ -216,19 +216,28 @@ def test_left_alone_off_a_card_and_with_a_trained_norm(monkeypatch):
 def test_the_kernels_are_at_least_as_close_to_float32_as_the_separate_operations(
     monkeypatch, block
 ):
+    """Summed over eight inputs: on a single one either side can be the closer by chance."""
     assert fused_steps._kernels_ok(0, torch.bfloat16)
     config = _config()
-    x = torch.randn(2, 64, 1, config.hidden_size, device = "cuda", dtype = torch.bfloat16)
-    x = x.expand(-1, -1, config.num_residual_streams, -1)
-    layer = _layer(config, block, torch.bfloat16, "cuda")
-    before = modeling.NEMOCHONK_STATS["fused_steps"]
-    _, fused = _run(layer, x, None)
-    assert modeling.NEMOCHONK_STATS["fused_steps"] == before + 1
-    monkeypatch.setenv("UNSLOTH_NEMOCHONK_FUSED_STEPS", "0")
-    _, plain = _run(layer, x, None)
-    _, exact = _run(layer.float(), x.float(), None)
-    error = lambda g: sum(float((g[n].float() - exact[n]).norm() / exact[n].norm()) for n in exact)
-    assert error(fused) < 1.1 * error(plain)
+    errors = {"1": 0.0, "0": 0.0}
+    for seed in range(8):
+        torch.manual_seed(seed)
+        x = torch.randn(2, 64, 1, config.hidden_size, device = "cuda", dtype = torch.bfloat16)
+        x = x.expand(-1, -1, config.num_residual_streams, -1)
+        layer = _layer(config, block, torch.bfloat16, "cuda")
+        before = modeling.NEMOCHONK_STATS["fused_steps"]
+        grads = {}
+        for switch in errors:
+            monkeypatch.setenv("UNSLOTH_NEMOCHONK_FUSED_STEPS", switch)
+            grads[switch] = _run(layer, x, None)[1]
+        assert modeling.NEMOCHONK_STATS["fused_steps"] == before + 1
+        exact = _run(layer.float(), x.float(), None)[1]
+        for switch, g in grads.items():
+            errors[switch] += sum(
+                float((g[n].float() - exact[n]).norm() / exact[n].norm()) for n in exact
+            )
+    print(block, "error to float32: fused", errors["1"], "separate", errors["0"])
+    assert errors["1"] < 1.1 * errors["0"]
 
 
 @pytest.mark.gpu
