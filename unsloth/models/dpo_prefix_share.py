@@ -742,7 +742,7 @@ def _rows_alone_pre(
 
 
 def _before_sm80(device):
-    """T4 and RTX 20: an RTX 3090 (bf16) failed the check of the first batches."""
+    """Below sm80 (T4, RTX 20): an RTX 3090 (bf16) failed the check of the first batches."""
     return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8
 
 
@@ -789,7 +789,6 @@ def _varlen_pre(module, state, kwargs):
         try:
             limit = None
             if type(module).__name__ == "Gemma4Model":
-                # A quarter fewer positions, and one row's mask at most twice the batch's.
                 rows, width = input_ids.shape
                 limit = min(3 * rows * width // 4, 2048, math.isqrt(2 * rows * width**2))
             layout = _varlen_pack.build_varlen_layout(

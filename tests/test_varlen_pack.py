@@ -654,7 +654,6 @@ def test_gemma4_text_dpo_packs_on_cards_before_sm80(monkeypatch):
     monkeypatch.setenv("UNSLOTH_VARLEN_PACKING", "1")
     monkeypatch.setattr(dps, "_packed_bucket", lambda: int)
     monkeypatch.setattr(dps, "_before_sm80", lambda device: True)
-    # Leave the global attention registry alone in this standalone test.
     packed = importlib.import_module(f"{dps.__package__.split('.')[0]}.utils.hf_packed_attention")
     monkeypatch.setattr(packed, "enable_hf_packed_attention", lambda: True)
     ids, am = _batch([21, 4, 11, 5], 21)
@@ -686,7 +685,6 @@ def test_gemma4_text_dpo_packs_on_cards_before_sm80(monkeypatch):
             assert (a - b).norm() < 1e-4 * b.norm()
         lm.model(input_ids = ids, attention_mask = torch.ones_like(am), use_cache = False)
         assert vp.ENGAGED_COUNT == before + 1
-    # A call that cannot pack keeps the retry one answer at a time.
     alone = vp.ALONE_COUNT
     with monkeypatch.context() as patch:
         patch.setattr(vp, "rows_alone_eligible", lambda *a: True)
@@ -694,12 +692,10 @@ def test_gemma4_text_dpo_packs_on_cards_before_sm80(monkeypatch):
         with dps.preference_prefix_share(trainer):
             lm.model(input_ids = ids, attention_mask = am)
     assert (vp.ALONE_COUNT, vp.ENGAGED_COUNT) == (alone + 1, before + 1)
-    # The additional document used to reach a graph bucket counts toward the limit.
     monkeypatch.setattr(dps, "_packed_bucket", lambda: lambda n: 64)
     with dps.preference_prefix_share(trainer):
         run()
         assert vp.ENGAGED_COUNT == before + 1
-    # Newer cards and KTO keep the padded batch.
     kto = types.new_class("UnslothKTOTrainer")()
     kto.__dict__.update(trainer.__dict__)
     for other, old_card in ((trainer, False), (kto, True)):
