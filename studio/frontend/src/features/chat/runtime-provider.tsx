@@ -394,8 +394,16 @@ const UNSUPPORTED_ATTACHMENT_HINT =
 
 function attachmentRunState(threadId?: string | null) {
   const state = useChatRuntimeStore.getState();
+  if (!threadId) return state;
   const queued = consumeQueuedChatRunSettings(threadId);
-  return threadId && queued ? { ...state, ...queued, activeThreadId: threadId } : state;
+  const savedPane = useChatSplitStore.getState().split?.threadId === threadId;
+  if (!queued && !savedPane) return state;
+  return {
+    ...state,
+    ...queued,
+    activeThreadId: threadId,
+    incognito: savedPane ? isThreadIncognito(threadId) : state.incognito,
+  };
 }
 
 class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
@@ -463,7 +471,8 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
-    const incognito = this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+    const state = attachmentRunState(threadIds[0]);
+    const incognito = this.alwaysTemporary || state.incognito;
     const epoch = getAuthSessionEpoch();
     try {
       return await withAttachmentOriginal(
@@ -471,7 +480,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
         await this.delegate.send(attachment),
         incognito,
         epoch,
-        pythonToolRunsInStudio(attachmentRunState(threadIds[0])),
+        pythonToolRunsInStudio(state),
       );
     } catch (error) {
       toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
@@ -699,6 +708,10 @@ type PdfText = { text: string; unread?: string };
 
 class PDFAttachmentAdapter implements AttachmentAdapter {
   accept = "application/pdf";
+  private readonly canOpen: () => boolean;
+  constructor(canOpen: () => boolean) {
+    this.canOpen = canOpen;
+  }
   private readonly texts: Readings<PdfText> = new Map();
 
   private async read(file: File, signal?: AbortSignal): Promise<PdfText> {
@@ -731,8 +744,9 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
+    const canOpen = this.canOpen();
     yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
-      const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      const refused = getPdfAttachmentTextError(file.name, text, canOpen);
       if (!text) markToolOnlyFile(file);
       return {
         text,
@@ -746,7 +760,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     const reading = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
     const { text } = await reading;
-    const error = getPdfAttachmentTextError(attachment.name, text, pythonToolOpensAttachments());
+    const error = getPdfAttachmentTextError(attachment.name, text, this.canOpen());
     if (error) throw new Error(error);
     return documentText(attachment, text ? `[PDF: ${attachment.name}]\n${text}` : toolOnlyPlaceholder(attachment.name));
   }
@@ -940,6 +954,10 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
     RTF_ATTACHMENT_EXTENSIONS,
   ].join(",");
+  private readonly canOpen: () => boolean;
+  constructor(canOpen: () => boolean) {
+    this.canOpen = canOpen;
+  }
   // null: no text to inline, so the python tool opens the file.
   private readonly texts = new Map<string, Promise<string | null>>();
 
@@ -948,6 +966,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
   }
 
   private read(file: File): Promise<string | null> {
+    const canOpen = this.canOpen();
     const text = import("./server-document").then((m) => m.extractServerDocumentText(file));
     return text.catch((cause: unknown) => {
       // Only tool-only types keep originals over 50 MB; the python tool needs one.
@@ -956,7 +975,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
         (isToolOnlyAttachmentName(file.name) ||
           (file.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES &&
             (isOpenDocumentAttachmentName(file.name) || isRtfAttachmentName(file.name)))) &&
-        pythonToolOpensAttachments()
+        canOpen
       ) {
         markToolOnlyFile(file);
         return null;
@@ -974,7 +993,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     this.texts.delete(attachment.id);
     const text = await pending;
     // Rechecked: no original is kept without python tool.
-    if (text === null && !pythonToolOpensAttachments()) {
+    if (text === null && !this.canOpen()) {
       throw new Error(`${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`);
     }
     return documentText(
@@ -1142,15 +1161,13 @@ export function selectedToolsRunInStudio(
   });
 }
 
-function pythonToolOpensAttachments(): boolean {
-  return pythonToolRunsInStudio() && !useChatRuntimeStore.getState().incognito;
-}
-
 class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;
   private readonly alwaysTemporary: boolean;
-  constructor(alwaysTemporary = false) {
+  private readonly threadId: () => string;
+  constructor(alwaysTemporary: boolean, threadId: () => string) {
     this.alwaysTemporary = alwaysTemporary;
+    this.threadId = threadId;
   }
   private readonly uploads = new Map<
     string,
@@ -1159,7 +1176,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   private readonly uploadedAt = new Map<string, number>();
 
   private get temporary(): boolean {
-    return this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+    return this.alwaysTemporary || attachmentRunState(this.threadId()).incognito;
   }
 
   private upload(file: File): Promise<ChatAttachmentOriginal | null> {
@@ -3336,7 +3353,11 @@ function useStudioRuntimeAdapters(
     [owningThreadId],
   );
   const attachments = useMemo(() => {
-    const server = new ServerDocumentAttachmentAdapter();
+    const canOpen = () => {
+      const state = attachmentRunState(owningThreadId());
+      return !detached && !state.incognito && pythonToolRunsInStudio(state);
+    };
+    const server = new ServerDocumentAttachmentAdapter(canOpen);
     const text = new TextAttachmentAdapter();
     const largeFallback = (browser: AttachmentAdapter) =>
       new LargeDocumentFallbackAdapter(browser, server);
@@ -3352,10 +3373,10 @@ function useStudioRuntimeAdapters(
           new OfficeTemplateAdapter(text, server),
           text,
           new HtmlAttachmentAdapter(),
-          largeFallback(new PDFAttachmentAdapter()),
+          largeFallback(new PDFAttachmentAdapter(canOpen)),
           new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
-          new ToolOnlyAttachmentAdapter(detached),
+          new ToolOnlyAttachmentAdapter(detached, owningThreadId),
         ]),
         () => {
           const state = aui.threadListItem().getState();

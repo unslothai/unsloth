@@ -189,7 +189,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
     readFileSync(new URL(`../src/features/chat/${path}`, import.meta.url), "utf8");
   assert.match(
     read("runtime-provider.tsx"),
-    /withAttachmentOriginal\(\s*attachment,\s*await this\.delegate\.send\(attachment\),\s*incognito,\s*epoch,\s*pythonToolRunsInStudio\(attachmentRunState\(threadIds\[0\]\)\),\s*\)/,
+    /withAttachmentOriginal\(\s*attachment,\s*await this\.delegate\.send\(attachment\),\s*incognito,\s*epoch,\s*pythonToolRunsInStudio\(state\),\s*\)/,
   );
   const adapter = read("api/chat-adapter.ts");
   assert.match(

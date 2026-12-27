@@ -108,7 +108,7 @@ const VISION_ADAPTER_ACCEPT_RE =
 const SERVER_DOCUMENT_ADAPTER_RE =
   /class ServerDocumentAttachmentAdapter[^{]*\{\s*accept = \[\s*SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,\s*OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,\s*RTF_ATTACHMENT_EXTENSIONS,\s*\]\.join\(","\);/;
 const TOOL_ONLY_ADAPTER_RE =
-  /function pythonToolRunsInStudio\([\s\S]*?\): boolean \{[\s\S]*?const codeToolsEnabled = codeToolsOn\(state\);[\s\S]*?if \(!external\) return state\.supportsTools && codeToolsEnabled;[\s\S]*?\}\)\.local\.includes\("python"\);[\s\S]*?class ToolOnlyAttachmentAdapter[^{]*\{\s*accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;[\s\S]*?!pythonToolRunsInStudio\(\)[\s\S]*?\?\?\s*\(await this\.upload\(attachment\.file\)\);[\s\S]*?return original \? \(\{ \.\.\.complete, original \}[\s\S]*?largeFallback\(new OfficeAttachmentAdapter\(\)\),\s*new ToolOnlyAttachmentAdapter\(detached\),\s*\]\)/;
+  /function pythonToolRunsInStudio\([\s\S]*?\): boolean \{[\s\S]*?const codeToolsEnabled = codeToolsOn\(state\);[\s\S]*?if \(!external\) return state\.supportsTools && codeToolsEnabled;[\s\S]*?\}\)\.local\.includes\("python"\);[\s\S]*?class ToolOnlyAttachmentAdapter[^{]*\{\s*accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;[\s\S]*?!pythonToolRunsInStudio\(\)[\s\S]*?\?\?\s*\(await this\.upload\(attachment\.file\)\);[\s\S]*?return original \? \(\{ \.\.\.complete, original \}[\s\S]*?largeFallback\(new OfficeAttachmentAdapter\(\)\),\s*new ToolOnlyAttachmentAdapter\(detached, owningThreadId\),\s*\]\)/;
 const OPEN_DOCUMENT_DROP_TO_COMPOSER_RE =
   /const composerAttachments = \[[\s\S]*?\.\.\.registered\.docs,[\s\S]*?\.\.\.registered\.images,[\s\S]*?await attachOptions\.onAttachDocuments\?\.\([\s\S]*?composerAttachments/;
 const OPEN_DOCUMENT_REGISTRATION_CLASS_RE =

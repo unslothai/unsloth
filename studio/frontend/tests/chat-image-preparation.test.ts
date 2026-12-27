@@ -32,6 +32,7 @@ function adapter(overrides: Record<string, unknown> = {}) {
     characterModelAnswers: () => false,
     mcpToolOnlyEnabled: async () => false,
     consumeQueuedChatRunSettings: () => null,
+    useChatSplitStore: { getState: () => ({ split: null }) },
     isMcpToolOnly: () => false,
     toast: {
       error: (message: string, options?: { id: string }) => {

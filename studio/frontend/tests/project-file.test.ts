@@ -9,7 +9,7 @@ import type * as ProjectFile from "../src/features/chat/api/project-file.ts";
 import * as projectFiles from "../src/features/chat/utils/project-files.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-test("a project file holds Send until it is attached, and a failure is counted", async () => {
+test("a project file holds Send until it is attached, and skipped and failed attachments cancel the waiting send", async () => {
   const read = { fails: false, folder: undefined as number | undefined };
   const { attachProjectFile, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
     zustand: { create },
@@ -32,9 +32,9 @@ test("a project file holds Send until it is attached, and a failure is counted",
     assert.equal(of("a").loading, 0);
     return of("a").failed;
   };
-  assert.deepEqual([await failed(true), await failed(undefined), await failed(false)], [0, 0, 1]);
+  assert.deepEqual([await failed(true), await failed(undefined), await failed(false)], [0, 1, 2]);
   read.fails = true;
-  assert.equal(await failed(true), 2);
+  assert.equal(await failed(true), 3);
   assert.equal(of("b").failed, 0);
 });
 

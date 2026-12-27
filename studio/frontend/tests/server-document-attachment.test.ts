@@ -90,12 +90,12 @@ test("a failed read cancels the send, and a textless file with a kept original f
   assert.doesNotMatch(adapter, /pending\.catch\(/);
   assert.match(
     adapter,
-    /\?\.name === "NoDocumentTextError" &&\s*\(isToolOnlyAttachmentName\(file\.name\) \|\|\s*\(file\.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES &&\s*\(isOpenDocumentAttachmentName\(file\.name\) \|\| isRtfAttachmentName\(file\.name\)\)\)\) &&\s*pythonToolOpensAttachments\(\)/,
+    /\?\.name === "NoDocumentTextError" &&\s*\(isToolOnlyAttachmentName\(file\.name\) \|\|\s*\(file\.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES &&\s*\(isOpenDocumentAttachmentName\(file\.name\) \|\| isRtfAttachmentName\(file\.name\)\)\)\) &&\s*canOpen/,
   );
   // An oversized scanned PDF may not fall back to the python tool.
   assert.doesNotMatch(adapter.slice(adapter.indexOf("private read(")), /\\\.pdf\$/);
   // Code may be turned off before send: refuse the textless file.
-  assert.match(adapter, /if \(text === null && !pythonToolOpensAttachments\(\)\) \{[\s\S]*?throw new Error/);
+  assert.match(adapter, /if \(text === null && !this\.canOpen\(\)\) \{[\s\S]*?throw new Error/);
   assert.match(adapter, /toolOnlyPlaceholder\(attachment\.name\)/);
   const preview = readFileSync(
     new URL("../src/components/assistant-ui/attachment-preview.tsx", import.meta.url),
@@ -119,10 +119,9 @@ test("server documents are routed ahead of text and tool-only adapters", () => {
   assert.ok(order("          server,") < order("new OfficeTemplateAdapter(text, server)"));
   // Ahead of text, which lists .dot/.pot and would refuse binary templates.
   assert.ok(order("new OfficeTemplateAdapter(text, server)") < order("          text,"));
-  assert.ok(order("          server,") < order("new ToolOnlyAttachmentAdapter(detached)"));
-  for (const adapter of ["PDF", "Office"]) {
-    assert.ok(order(`largeFallback(new ${adapter}AttachmentAdapter())`) > 0);
-  }
+  assert.ok(order("          server,") < order("new ToolOnlyAttachmentAdapter(detached, owningThreadId)"));
+  assert.ok(order("largeFallback(new PDFAttachmentAdapter(canOpen))") > 0);
+  assert.ok(order("largeFallback(new OfficeAttachmentAdapter())") > 0);
   assert.ok(order("          new DocxAttachmentAdapter(),") > 0);
 });
 

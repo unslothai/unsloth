@@ -39,6 +39,6 @@ export async function attachProjectFile(
     attached = await attach(await projectFile(projectId, path));
     return attached;
   } finally {
-    count(-1, attached === false ? 1 : 0);
+    count(-1, attached ? 0 : 1);
   }
 }
