@@ -7,7 +7,7 @@ import { watchCaptureRules } from "./capture-sites-store";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { currentEntry, setNativeWebHistory, useBrowserStore } from "./store";
 
-/** Native views need the desktop app's checking proxy (not macOS 13 and earlier). */
+/** Needs the desktop app's checking proxy, absent on macOS 13 and earlier. */
 export const useNativeBrowser = create(() => ({ enabled: false }));
 
 export async function callNative<T = void>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -37,7 +37,6 @@ export function localOriginGranted(tabId: string, url: string): boolean {
 
 let closeLocalView = (tabId: string): void => void callNative("browser_view_close", { tabId, forgetLocal: true }).catch(() => undefined);
 
-/** The views keep their own bookkeeping, so they close a view whose tab left its local origin. */
 export function setLocalViewCloser(close: (tabId: string) => void): void {
   closeLocalView = close;
 }
@@ -63,7 +62,7 @@ export function reopenedTabReady(tabId: string): Promise<void> | undefined {
 
 let watching = false;
 
-// Subscribed on the first grant, not at module scope: the store is reached through the chat import cycle.
+// Not at module scope, due to the chat import cycle.
 function watchLocalTabs(): void {
   if (watching) return;
   watching = true;
@@ -83,7 +82,6 @@ function watchLocalTabs(): void {
   });
 }
 
-// Here rather than with the views, which load with the panel: navigation needs it before then.
 if (isTauri) {
   void callNative<boolean>("browser_view_supported")
     .then((supported) => {

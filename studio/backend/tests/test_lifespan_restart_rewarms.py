@@ -38,16 +38,12 @@ def test_shutdown_clears_the_detection_completion_signal():
 
 
 def test_shutdown_still_clears_device_without_the_event():
-    """Negative control: a hardware module with no event must not break shutdown."""
     hw = _stub_hardware(with_event = False)
     asyncio.run(run_lifespan_shutdown(lambda: None, lambda: None, hw))
     assert hw.DEVICE is None
 
 
 def test_shutdown_runs_the_later_steps_even_if_clearing_raises():
-    """A hardware module that rejects the write must not skip clear_compiled_cache,
-    which is what frees the on-disk cache."""
-
     class Hostile:
         DEVICE = "cuda:0"
 
@@ -66,7 +62,6 @@ def test_shutdown_runs_the_later_steps_even_if_clearing_raises():
 
 
 def _restore(monkeypatch) -> None:
-    """Put the module-level warm bookkeeping back after a test mutates it."""
     monkeypatch.setattr(warmup, "_thread", None, raising = False)
     monkeypatch.setattr(
         warmup,
@@ -77,7 +72,7 @@ def _restore(monkeypatch) -> None:
 
 
 def test_a_second_lifespan_warms_again_however_the_first_ended(monkeypatch):
-    """A warm that survives shutdown leaves its thread behind, which must not block the next warm."""
+    """A dead warm thread left after shutdown must not block the next warm."""
     _restore(monkeypatch)
     runs: list[int] = []
     monkeypatch.setattr(warmup, "_warm", lambda *_: runs.append(1))
@@ -102,7 +97,6 @@ def test_a_second_lifespan_warms_again_however_the_first_ended(monkeypatch):
 
 
 def test_a_live_warm_still_holds_the_latch(monkeypatch):
-    """Negative control: clearing the dead thread must not allow two live warms."""
     _restore(monkeypatch)
     release = threading.Event()
     entered = threading.Event()
@@ -139,7 +133,6 @@ def test_reset_clears_the_reported_warm_status(monkeypatch):
 
 
 def test_reset_declines_while_the_warm_is_still_running(monkeypatch):
-    """Two warms on the same imports is worse than a cold second lifespan."""
     _restore(monkeypatch)
     release = threading.Event()
     entered = threading.Event()
@@ -162,7 +155,6 @@ def test_reset_declines_while_the_warm_is_still_running(monkeypatch):
 
 
 def test_the_lifespan_resets_the_warm_after_shutdown():
-    """Guard the wiring, not just the helper: the reset has to be reachable."""
     import ast
 
     tree = ast.parse((_BACKEND / "main.py").read_text(encoding = "utf-8"))

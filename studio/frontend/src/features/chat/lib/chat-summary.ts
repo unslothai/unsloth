@@ -35,6 +35,49 @@ type PartLike = {
   image?: unknown;
 };
 
+export const SUMMARY_SECTIONS = [
+  "environment",
+  "changes",
+  "activity",
+  "tasks",
+  "outputs",
+  "sources",
+  "connectors",
+] as const;
+export type SummarySectionId = (typeof SUMMARY_SECTIONS)[number];
+
+export function summaryOrder(saved: unknown): SummarySectionId[] {
+  const order = SUMMARY_SECTIONS.filter(
+    (id) => Array.isArray(saved) && saved.includes(id),
+  ).sort((a, b) => (saved as string[]).indexOf(a) - (saved as string[]).indexOf(b));
+  SUMMARY_SECTIONS.forEach((id, at) => {
+    if (!order.includes(id))
+      order.splice(at ? order.indexOf(SUMMARY_SECTIONS[at - 1]) + 1 : 0, 0, id);
+  });
+  return order;
+}
+
+export function moveSection(
+  order: SummarySectionId[],
+  shown: readonly string[],
+  id: SummarySectionId,
+  key: string,
+): SummarySectionId[] {
+  const from = shown.indexOf(id);
+  const places: Record<string, number> = {
+    ArrowUp: from - 1,
+    ArrowDown: from + 1,
+    Home: 0,
+    End: shown.length - 1,
+  };
+  const to = places[key] ?? from;
+  const target = shown[to] as SummarySectionId | undefined;
+  if (!target || target === id) return order;
+  const next = order.filter((other) => other !== id);
+  next.splice(next.indexOf(target) + (to > from ? 1 : 0), 0, id);
+  return next;
+}
+
 const ATTACHMENTS_DIR = ".unsloth_attachments/";
 
 function firstImage(content: unknown): string | null {
@@ -88,6 +131,19 @@ export function threadSources(messages: readonly MessageLike[]): SummarySource[]
 
 export function isAttachmentCopy(file: ChatFile): boolean {
   return Boolean(file.sandbox?.name.startsWith(ATTACHMENTS_DIR));
+}
+
+export function withoutFolderFiles(
+  files: ChatFile[],
+  folderSession: string,
+  changed: ReadonlySet<string>,
+): ChatFile[] {
+  return files.filter(
+    ({ messageId, sandbox }) =>
+      messageId !== null ||
+      sandbox?.sessionId !== folderSession ||
+      changed.has(sandbox.name),
+  );
 }
 
 export function summaryOutputs(files: readonly ChatFile[]): ChatFile[] {

@@ -42,7 +42,8 @@ export function parseTaskList(args: unknown): TaskItem[] | null {
 }
 
 function rejected(result: unknown): boolean {
-  return typeof result === "string" && result.startsWith("Error:");
+  const text = (result as { text?: unknown } | null)?.text ?? result;
+  return typeof text === "string" && text.startsWith("Error:");
 }
 
 const settledLists = new WeakMap<object, TaskItem[] | null>();
@@ -60,6 +61,10 @@ function messageTaskList(message: MessageLike): TaskItem[] | null {
     if (items) return items;
   }
   return null;
+}
+
+export function updatesTaskList(message: MessageLike | undefined): boolean {
+  return message !== undefined && messageTaskList(message) !== null;
 }
 
 export function latestTaskList(

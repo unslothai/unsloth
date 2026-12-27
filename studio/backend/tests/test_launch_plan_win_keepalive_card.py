@@ -51,3 +51,28 @@ def test_windows_keepalive_default_only_on_geforce(tmp_path):
         assert KA not in res[LINUX_PRO6000][0]["env_added"]
     for cid in cids:
         assert dflt[cid][2] == forced[cid][2] == off[cid][2], cid
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_launches_without_the_prompt_pause(tmp_path):
+    pause = KA + "_PROMPT_PAUSE"
+    qwen4 = WIN_5090.replace("|auto", "|pause_lib")
+    gemma = "cuda-win|gemma4_26b_a4b_q4kxl|v32|g4|r32|pause_lib"
+    flash_next = "cuda-win|qwen38_flash_next_q4kxl|v96|g4|r256|pause_lib"
+    dflt, forced, other = H.plan_variants(
+        tmp_path,
+        [
+            ([qwen4, gemma], {}),
+            ([qwen4, gemma], {"UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE": "1"}),
+            ([flash_next], {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"}),
+        ],
+        profiles = {"pause_lib": {"lib_names": (pause,)}},
+    )
+    for cid in (qwen4, gemma):
+        assert dflt[cid][0]["env_added"].get(KA) == "1", dflt[cid][1]
+        assert forced[cid][0]["env_added"].get(pause) == "1", forced[cid][1]
+        assert dflt[cid][2] == forced[cid][2], cid
+    assert dflt[gemma][0]["env_added"].get(pause) == "1"
+    assert pause not in dflt[qwen4][0]["env_added"]
+    row, summ, _ = other[flash_next]
+    assert row["env_added"].get(KA) == row["env_added"].get(pause) == "1", summ

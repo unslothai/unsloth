@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""SDFT runs a no-grad student forward to score each reused rollout (old log-probs) that TRL reads only for the
-importance-sampling clip. With distillation_is_clip=None the generated trainer skips it; loss and weights stay
-identical to TRL's, and the clipped objective still gets its old log-probs."""
 
 from __future__ import annotations
 
@@ -27,8 +24,7 @@ MODEL_ID = "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5"
 METHODS = ("_compute_rollout_logps", "_build_buffered_batch")
 
 
-# Unsloth's generated trainers set ACCELERATE_MIXED_PRECISION (fp16 on a device without bf16);
-# restore it so later Trainers in the same xdist worker do not inherit fp16.
+# Unsloth's trainers set ACCELERATE_MIXED_PRECISION; restore it so fp16 doesn't leak.
 @pytest.fixture(autouse = True)
 def _restore_accelerate_mixed_precision():
     saved = os.environ.get("ACCELERATE_MIXED_PRECISION")
@@ -40,7 +36,7 @@ def _restore_accelerate_mixed_precision():
 
 
 def _stock_trl_module():
-    """TRL's own SDFT module, loaded afresh: Unsloth's patch rebinds SDFTTrainer in the imported one."""
+    """Fresh load: Unsloth's patch rebinds SDFTTrainer in the imported module."""
     spec = importlib.util.spec_from_file_location(
         "trl.experimental.sdft._unsloth_test_stock_sdft_trainer", sdft_module.__file__
     )
@@ -53,7 +49,7 @@ STOCK = _stock_trl_module()
 
 
 def _trl_method_source():
-    """Read TRL's file, not the class, which an earlier patch may have rebound."""
+    """An earlier patch may have rebound the class, so read TRL's file."""
     text = open(sdft_module.__file__, encoding = "utf-8").read()
     cls = next(
         n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == "SDFTTrainer"
@@ -149,7 +145,7 @@ def test_unclipped_sdft_skips_old_logp_forward_with_identical_training(tmp_path)
     patched, _ = _patched_trainer_class()
     stock = _train(STOCK.SDFTTrainer, tmp_path / "stock", None)
     head = _train(patched, tmp_path / "head", None)
-    # 4 steps, num_iterations=2 -> 2 generation batches -> 2 old-logp forwards dropped.
+    # num_iterations=2 gives 2 generation batches: 2 old-logp forwards drop.
     assert stock[2] - head[2] == 2, (stock[2], head[2])
     _same(stock, head)
 
@@ -210,7 +206,6 @@ def test_guard_trusts_only_trl_and_generated_owners():
 
 
 def test_generated_trainer_skips_old_logp_forward(tmp_path):
-    """The trainer Unsloth generates from TRL's source: one no-grad student forward fewer per generation batch."""
     import unsloth.models.rl as rl_patch
 
     modules = rl_patch._import_trl_experimental_trainers()

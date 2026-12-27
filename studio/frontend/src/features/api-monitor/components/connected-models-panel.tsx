@@ -160,7 +160,7 @@ export function ConnectedModelsPanel({
         {(ids.length > 8 || query) && (
           <Input
             aria-label="Filter connected models"
-            placeholder="Find a model or connection"
+            placeholder="Find a model or provider"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -170,7 +170,7 @@ export function ConnectedModelsPanel({
             const row = models[id];
             const label = row
               ? `${row.model} · ${row.connection}`
-              : "Unavailable connection";
+              : "Unavailable provider";
             return (
               <div
                 key={id}

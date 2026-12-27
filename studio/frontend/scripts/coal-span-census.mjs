@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Checks whether merging adjacent same-styled Shiki tokens removes spans. It does not (0.0% on
- * the studiobench corpus); kept so the result is checkable. Usage: node <this> [--theme dark] f.md
- */
+/** Merging same-styled Shiki tokens did not remove spans; kept so this can be checked. */
 
 import { readFileSync } from "node:fs";
 import oneDarkPro from "@shikijs/themes/one-dark-pro";
@@ -20,7 +17,7 @@ const withTransparentBg = (t) => ({
 const light = { ...withTransparentBg(oneLight), name: "unsloth-light" };
 const dark = { ...withTransparentBg(oneDarkPro), name: "unsloth-dark" };
 
-// `htmlAttrs` blocks a merge: it may carry ids or data attributes something depends on.
+// `htmlAttrs` blocks a merge: something may depend on its ids or data attributes.
 const sameHtmlStyle = (a, b) => {
   if (a === b) return true;
   const ka = a ? Object.keys(a) : [];
@@ -52,7 +49,7 @@ const coalesceLine = (line) => {
   return out;
 };
 
-// All CommonMark fence forms, scanned line by line: an optional-closer regex double counts.
+// Scanned line by line: an optional-closer regex double counts.
 const OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
 
 const readFences = (paths) => {
@@ -78,7 +75,6 @@ const readFences = (paths) => {
       }
       body.push(line);
     }
-    // An unterminated fence stays open to the end of the document.
     if (open !== null) out.push({ lang: open.lang, code: body.join("\n") });
   }
   return out;
@@ -137,7 +133,6 @@ for (const f of fences) {
     b += line.length;
     const c = coalesceLine(line);
     a += c.length;
-    // If the text ever changes the census is meaningless, so stop.
     if (line.map((t) => t.content).join("") !== c.map((t) => t.content).join("")) {
       throw new Error(`TEXT CHANGED in a ${use} fence`);
     }

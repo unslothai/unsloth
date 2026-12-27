@@ -101,26 +101,12 @@ export function useFolderChoice({
   const available = native || browse;
   const [browsing, setBrowsing] = useState(false);
 
-  async function change(choose: boolean, picked?: ServerFolderSelection) {
-    if ((choose && !available) || disabled || pending.current) return;
-    if (choose && !native && !picked) {
-      setBrowsing(true);
-      return;
-    }
+  async function settle(work: () => Promise<void>) {
     pending.current = true;
     setPicking(true);
     onPendingChange?.(true);
     try {
-      const selected = !choose
-        ? null
-        : (picked ?? (await pickNativeDocumentFolder()));
-      if (mounted.current && (!choose || selected)) await onChange(selected);
-    } catch (error) {
-      if (mounted.current) {
-        toast.error(t("projectDialog.workingFolder.changeFailed"), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await work();
     } finally {
       pending.current = false;
       if (mounted.current) {
@@ -130,21 +116,44 @@ export function useFolderChoice({
     }
   }
 
+  async function change(choose: boolean) {
+    if ((choose && !available) || disabled || pending.current) return;
+    if (choose && !native) {
+      setBrowsing(true);
+      return;
+    }
+    try {
+      await settle(async () => {
+        const selected = choose ? await pickNativeDocumentFolder() : null;
+        if (mounted.current && (!choose || selected)) await onChange(selected);
+      });
+    } catch (error) {
+      if (mounted.current) {
+        toast.error(t("projectDialog.workingFolder.changeFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  async function choosePath(serverPath: string) {
+    if (disabled || pending.current) return;
+    const displayName =
+      serverPath
+        .replace(/[\\/]+$/, "")
+        .split(/[\\/]/)
+        .pop() || serverPath;
+    await settle(async () => {
+      await onChange({ serverPath, displayName });
+    });
+  }
+
   const browser = browsing ? (
     <Suspense fallback={null}>
       <FolderBrowser
         open={true}
         onOpenChange={setBrowsing}
-        onSelect={(path) =>
-          void change(true, {
-            serverPath: path,
-            displayName:
-              path
-                .replace(/[\\/]+$/, "")
-                .split(/[\\/]/)
-                .pop() || path,
-          })
-        }
+        onSelect={choosePath}
         initialPath={initialPath}
         title={t("projectDialog.workingFolder.browserTitle")}
         description={t("projectDialog.workingFolder.browserDescription")}

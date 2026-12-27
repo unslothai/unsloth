@@ -13,10 +13,23 @@ import {
   requestLearnedMemory,
 } from "@/features/settings/api/learned-memory";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { FOLDER_ROW_CLASS } from "@/features/rag/components/linked-folders-manager";
 import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { useEffect, useState } from "react";
 
 import type { ProjectMemoryMode } from "../types";
+import { refreshContextUsage } from "../utils/refresh-context-usage";
+import {
+  ProjectSettingsCard,
+  ProjectSettingsEmpty,
+  ProjectSettingsMore,
+  ProjectSettingsRow,
+  ProjectSettingsSection,
+} from "./project-settings-card";
 
 const MODES = ["default", "project_only", "off"] as const;
 const MODE_KEYS = {
@@ -24,7 +37,7 @@ const MODE_KEYS = {
   project_only: "projectOnly",
   off: "off",
 } as const;
-const SHOWN_FACTS = 5;
+const SHOWN_FACTS = 3;
 
 function openMemorySettings(projectId?: string) {
   useSettingsDialogStore.getState().openDialog("personalization", {
@@ -33,9 +46,10 @@ function openMemorySettings(projectId?: string) {
   });
 }
 
-function useLearnedMemory(projectId?: string): LearnedMemory | null {
+function useLearnedMemory(projectId?: string): [LearnedMemory | null, () => void] {
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
-  // Reread once Settings closes: "Turn it on" and "Manage memories" edit it there.
+  const [round, setRound] = useState(0);
+  // Reread once Settings closes, where memories are edited.
   const settingsOpen = useSettingsDialogStore((state) => state.open);
   useEffect(() => {
     if (settingsOpen) return;
@@ -50,8 +64,8 @@ function useLearnedMemory(projectId?: string): LearnedMemory | null {
     return () => {
       live = false;
     };
-  }, [projectId, settingsOpen]);
-  return memory;
+  }, [projectId, settingsOpen, round]);
+  return [memory, () => setRound((value) => value + 1)];
 }
 
 export function ProjectMemoryModeSelect({
@@ -122,7 +136,7 @@ export function NewProjectMemory({
   onChange: (value: ProjectMemoryMode) => void;
   disabled?: boolean;
 }) {
-  const memory = useLearnedMemory();
+  const [memory] = useLearnedMemory();
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <ProjectMemoryModeSelect
@@ -140,66 +154,87 @@ export function ProjectMemorySection({
   projectId,
   value,
   onChange,
-  disabled,
 }: {
   projectId: string;
   value: ProjectMemoryMode;
   onChange: (value: ProjectMemoryMode) => void;
-  disabled?: boolean;
 }) {
   const t = useT();
-  const memory = useLearnedMemory(projectId);
-  const facts = memory ? Object.entries(memory.entries) : [];
+  const [memory, reload] = useLearnedMemory(projectId);
+  const [all, setAll] = useState(false);
+  const facts = Object.entries(memory?.entries ?? {});
+  const shown = all ? facts : facts.slice(0, SHOWN_FACTS);
+  const on = value !== "off";
+  async function turnOn() {
+    if (!memory) return;
+    try {
+      await requestLearnedMemory("", { revision: memory.revision, enabled: true });
+      void refreshContextUsage({ invalidate: true });
+    } catch (error) {
+      toast.error(t("projectDialog.settings.memoryFailed"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+    reload();
+  }
   return (
-    <div className="flex flex-col gap-1.5">
-      <h3 className="text-ui-15 font-medium text-foreground">
-        {t("projectDialog.memory.title")}
-      </h3>
-      <p className="text-ui-13 text-muted-foreground">
-        {t("projectDialog.memory.description")}
-      </p>
-      <ProjectMemoryModeSelect
-        value={value}
-        onChange={onChange}
-        disabled={disabled}
-        className="mt-0.5 w-fit"
-      />
-      {memory && !memory.enabled && value !== "off" && <SettingsOffNote />}
-      {memory && (
-        <div className="mt-1 rounded-xl border border-border/60 px-3 py-2.5 text-ui-13">
-          {facts.length > 0 ? (
-            <ul className="list-disc space-y-1 ps-4">
-              {facts.slice(0, SHOWN_FACTS).map(([key, { value: fact }]) => (
-                <li key={key} className="break-words">
-                  {fact}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted-foreground">
-              {t("projectDialog.memory.empty")}
-              {memory.enabled &&
-                value !== "off" &&
-                ` ${t("projectDialog.memory.emptyHint")}`}
-            </p>
-          )}
-          <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
-              {facts.length > SHOWN_FACTS &&
-                t("projectDialog.memory.more", {
-                  count: facts.length - SHOWN_FACTS,
-                })}
-            </span>
-            <button
-              type="button"
-              className="underline underline-offset-4 hover:text-foreground"
-              onClick={() => openMemorySettings(projectId)}
-            >
-              {t("projectDialog.memory.manage")}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+    <ProjectSettingsSection
+      title={t("projectDialog.memory.title")}
+      hint={t("projectDialog.memory.description")}
+      action={
+        facts.length > 0
+          ? { label: t("browser.manage"), run: () => openMemorySettings(projectId) }
+          : undefined
+      }
+    >
+      <ProjectSettingsCard limit={null}>
+        {memory && !memory.enabled ? (
+          <ProjectSettingsRow
+            label={t("projectDialog.settings.memoryOff")}
+            detail={t("projectDialog.settings.memoryOffHint")}
+          >
+            <Button type="button" size="sm" variant="outline" onClick={() => void turnOn()}>
+              {t("projectDialog.memory.openSettings")}
+            </Button>
+          </ProjectSettingsRow>
+        ) : (
+          <ProjectSettingsRow
+            label={t("projectDialog.settings.useMemory")}
+            detail={t("projectDialog.settings.useMemoryHint")}
+          >
+            <Switch
+              checked={on}
+              onCheckedChange={(next) => onChange(next ? "default" : "off")}
+              aria-label={t("projectDialog.settings.useMemory")}
+              data-project-memory=""
+            />
+          </ProjectSettingsRow>
+        )}
+        {on && memory?.enabled !== false && (
+          <ProjectSettingsRow
+            label={t("projectDialog.settings.personal")}
+            detail={t("projectDialog.settings.personalHint")}
+          >
+            <Switch
+              checked={value === "default"}
+              onCheckedChange={(next) => onChange(next ? "default" : "project_only")}
+              aria-label={t("projectDialog.settings.personal")}
+              data-project-personal-memory=""
+            />
+          </ProjectSettingsRow>
+        )}
+        {shown.map(([key, { value: fact }]) => (
+          <p key={key} className={cn(FOLDER_ROW_CLASS, "px-4 text-ui-13 break-words text-muted-foreground")}>
+            {fact}
+          </p>
+        ))}
+        {facts.length > shown.length && (
+          <ProjectSettingsMore count={facts.length - shown.length} onClick={() => setAll(true)} />
+        )}
+        {facts.length === 0 && on && memory?.enabled && (
+          <ProjectSettingsEmpty text={t("projectDialog.settings.savedNone")} />
+        )}
+      </ProjectSettingsCard>
+    </ProjectSettingsSection>
   );
 }

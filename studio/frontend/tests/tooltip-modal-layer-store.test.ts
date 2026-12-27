@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A cheap body-style observer gates a document-wide subtree observer, attached only while a
-// modal is up. These pin that the expensive one never leaks or outlives its readers.
+// A body-style observer attaches the costly subtree observer only while a modal is up.
 
 import assert from "node:assert/strict";
 import test from "node:test";

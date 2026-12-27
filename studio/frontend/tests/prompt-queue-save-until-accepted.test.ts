@@ -3,43 +3,23 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
-import { readSrc } from "./helpers/kit.ts";
+import { productionFunctions } from "./helpers/tsx-ast.ts";
 
-const source = ts.createSourceFile(
-  "thread.tsx",
-  readSrc("components/assistant-ui/thread.tsx"),
-  ts.ScriptTarget.Latest,
-  true,
-  ts.ScriptKind.TSX,
-);
-const js = ts.transpileModule(
-  ["appendQueuedPrompt", "saveUnsentPromptQueues"]
-    .map((name) => {
-      const node = source.statements.find(
-        (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name,
-      );
-      assert.ok(node, `Missing production function ${name}`);
-      return node.getText(source);
-    })
-    .join("\n"),
-  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
-).outputText;
+const js = productionFunctions("components/assistant-ui/thread.tsx", [
+  "appendQueuedPrompt",
+  "saveUnsentPromptQueues",
+]);
 
 for (const accepted of [true, false]) {
   test(`a queued prompt stays saved while its files upload, accepted: ${accepted}`, async () => {
     let saved: string[] = [];
-    let finish!: () => void;
-    let fail!: (error: Error) => void;
-    const upload = new Promise<void>((resolve, reject) => {
-      finish = resolve;
-      fail = reject;
-    });
-    const upload_ = async (_prompt: unknown, _automatic: boolean, onAccepted: () => void) => {
-      await upload;
-      onAccepted();
+    const upload = accepted ? Promise.resolve() : Promise.reject(new Error("upload failed"));
+    const target = {
+      append: (_prompt: unknown, _automatic: boolean, onAccepted: () => void) =>
+        upload.then(onAccepted),
+      getDocumentThreadId: () => "chat",
+      temporary: false,
     };
-    const target = { append: upload_, getDocumentThreadId: () => "chat", temporary: false };
     const items = ["with a file", "next"].map((prompt) => ({ prompt, target, dispatched: false }));
     const run = { id: "run", index: 0, items };
     const deps = {
@@ -60,8 +40,6 @@ for (const accepted of [true, false]) {
     )(...Object.values(deps));
     append(run, items[0]);
     assert.deepEqual([items[0].dispatched, saved], [true, ["with a file", "next"]]);
-    if (accepted) finish();
-    else fail(new Error("upload failed"));
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(saved, accepted ? ["next"] : ["with a file", "next"]);
   });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sm_89 fp8 unit-scale dispatch: install gating, kill switch, fallback, and the epilogue math (CPU, emulated GEMM)."""
-
 from __future__ import annotations
 
 import pytest
@@ -28,8 +26,7 @@ def _clean(monkeypatch):
     us._ROWWISE.clear()
     monkeypatch.setattr(us, "_persisted_rowwise", lambda index: None)
     monkeypatch.setattr(us, "_persist_rowwise", lambda index, verdict: None)
-    # The mocked capability is the whole card: a real GPU without the row-wise kernel (Windows wheels) would otherwise
-    # turn every install into a fallback one. The missing-kernel path has its own tests (test_diffusion_fp8_rowwise_fallback.py).
+    # Fake the row-wise kernel: a real GPU without it would turn every install into a fallback one.
     monkeypatch.setattr(us, "_probe_rowwise", lambda index: True)
     original = f8t.addmm_float8_unwrapped_inference
     yield
@@ -161,7 +158,7 @@ def test_epilogue_matches_rowwise_math(monkeypatch, bias):
     got = fn(_Dev(a), sa, b, sb, torch.bfloat16, bias = bv)
     want = rowwise(a, sa, b, sb, torch.bfloat16, bias = bv)
     assert us.stats()["unit_scale"] == 1
-    # One extra bf16 rounding of the unscaled accumulator (bias adds after it, so measure against the output range).
+    # Allows one extra bf16 rounding of the unscaled accumulator; bias is added after it.
     err = (got.float() - want.float()).abs().max()
     assert err <= 2**-7 * want.float().abs().max()
     assert torch.isfinite(got).all()
@@ -183,7 +180,6 @@ def test_min_rows_env(monkeypatch):
 
 @pytest.mark.parametrize("container", ["pickle", "safetensors"])
 def test_every_prequant_container_installs_the_dispatch(monkeypatch, container):
-    # The pickle container and the safetensors rebuild-off path never reach prequant_native's torchao API.
     from core.inference import diffusion_fp8_unit_scale as us
     from core.inference import diffusion_prequant as dp
     from core.inference import prequant_safetensors as ps
@@ -209,7 +205,7 @@ def _install_emulated(monkeypatch, scaled_mm = _emulated_scaled_mm):
 
 
 def test_counters_stay_untouched_while_compiling(monkeypatch):
-    # A module-global mutated inside a traced region would make Dynamo guard on it and recompile every call.
+    # A global mutated in a traced region makes Dynamo guard on it and recompile every call.
     fn = _install_emulated(monkeypatch)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     a, sa, b, sb = _operands(2048)
@@ -240,7 +236,7 @@ def test_unit_scale_switches_key_the_compile_cache(monkeypatch):
     assert cc.graph_switches() == {us.UNIT_SCALE_ENV: "off", us.MIN_ROWS_ENV: "1024"}
     monkeypatch.setenv(us.MIN_ROWS_ENV, "256")
     assert us.MIN_ROWS_ENV not in cc.graph_switches()
-    # Keyed on the value _min_rows() uses: 0 runs as 1, so it must not collide with the 256 default.
+    # _min_rows() runs 0 as 1, so 0 must not collide with the 256 default.
     for raw, keyed in (("0", "1"), ("1", "1"), ("junk", None)):
         monkeypatch.setenv(us.MIN_ROWS_ENV, raw)
         assert cc.graph_switches().get(us.MIN_ROWS_ENV) == keyed
@@ -248,7 +244,6 @@ def test_unit_scale_switches_key_the_compile_cache(monkeypatch):
 
 
 def test_comfy_quant_loads_install_the_dispatch_only_for_fp8_on_torchao():
-    # The loader installs the dispatch only for fp8 on torchao; the hosted branch no longer installs it for int8 files.
     import ast
     import inspect
 
@@ -274,7 +269,7 @@ def test_comfy_quant_loads_install_the_dispatch_only_for_fp8_on_torchao():
 
 
 def test_install_tags_the_torch_compile_cache_key(monkeypatch):
-    # torch's FX graph / AOTAutograd caches key on the Dynamo graph, which is the same with or without the patch.
+    # torch's FX and AOTAutograd caches key on the Dynamo graph, identical with or without the patch.
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "user-tag")
@@ -350,7 +345,6 @@ def _fp8_gpu() -> bool:
 
 @pytest.mark.skipif(not _fp8_gpu(), reason = "needs an fp8 _scaled_mm GPU (sm_89+)")
 def test_compiled_graph_after_a_cached_rowwise_one_uses_the_dispatcher(tmp_path):
-    # Base process compiles first into a shared inductor cache; the installed process must not reuse that graph.
     import json
     import os
     import subprocess
@@ -389,12 +383,11 @@ def test_compiled_graph_after_a_cached_rowwise_one_uses_the_dispatcher(tmp_path)
         runs["head"]["installed"] is True and runs["base"]["calls"] and runs["head"]["calls"]
     ), runs
     assert runs["base"]["unit"] is False, runs
-    # Without its own cache key the installed run reloads the base run's row-wise graph from the shared cache.
+    # Without its own cache key, the installed run reloads the base run's row-wise graph.
     assert runs["head"]["unit"] is True, runs
 
 
 def test_installed_dispatcher_keys_studio_compile_bundles(monkeypatch):
-    # A bundle saved without the dispatcher holds artifacts torch no longer looks up once the tag is set.
     import torch.compiler.config as ccfg
 
     from core.inference import diffusion_compile_cache as cc
@@ -502,7 +495,7 @@ def test_eager_epilogue_writes_into_the_accumulator_bitwise_as_before(monkeypatc
 
 
 def test_the_cache_tag_survives_a_failing_compile_config(monkeypatch):
-    # A Windows torch 2.10 wheel lost the tag: an earlier step in the fingerprint raised and the tag read was skipped.
+    # A failing earlier fingerprint step must not skip the cache tag read.
     import torch.compiler.config as ccfg
 
     from core.inference import diffusion_compile_cache as cc
@@ -546,3 +539,37 @@ def test_fp32_accumulator_check_oom_is_retried_not_cached(monkeypatch):
         assert us._fp32_out_runs(1) is False and us._FP32_OUT[1] is False
     finally:
         us._FP32_OUT.clear()
+
+
+def test_the_kept_scale_is_one_normal_tensor_and_never_leaks_from_a_trace():
+    from torch._subclasses.fake_tensor import FakeTensorMode, is_fake
+    us._ONES.clear()
+    try:
+        with FakeTensorMode():
+            assert is_fake(us.unit_scale(torch.empty(2)))
+        assert not us._ONES
+        with torch.inference_mode():
+            one = us.unit_scale(torch.empty(2))
+        assert not one.is_inference() and float(one) == 1.0
+        assert us.unit_scale(torch.empty(3)) is one
+    finally:
+        us._ONES.clear()
+
+
+def test_eager_fallback_products_share_the_kept_scale(monkeypatch):
+    from core.inference import diffusion_fp8_triton_gemm as tg
+
+    seen = []
+
+    def spy(*args, **kwargs):
+        seen.append((kwargs["scale_a"], kwargs["scale_b"]))
+        return _emulated_scaled_mm(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "_scaled_mm", spy)
+    a, b = (
+        torch.randn(4, 16).to(torch.float8_e4m3fn),
+        torch.randn(8, 16).to(torch.float8_e4m3fn).t(),
+    )
+    for _ in range(2):
+        tg._tensorwise(a, torch.ones(4, 1), b, torch.ones(1, 8), None, torch.bfloat16, False, True)
+    assert len(seen) == 2 and all(s is us.unit_scale(a) for pair in seen for s in pair)

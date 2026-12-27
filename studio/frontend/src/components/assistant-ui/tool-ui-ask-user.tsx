@@ -43,7 +43,11 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const t = useT();
   const aui = useAui();
   const [sent, setSent] = useState<string | null>(null);
-  const question = toolArgText((args as { question?: unknown })?.question);
+  const question = toolArgText((args as { question?: unknown })?.question)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
   const options = askUserOptions((args as { options?: unknown })?.options);
   const isRunning = status?.type === "running";
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
@@ -124,7 +128,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
         {isRunning ? <Spinner className="ml-1 size-3" /> : null}
       </div>
       {question ? (
-        <p className="mb-2.5 text-sm font-medium leading-snug">{question}</p>
+        <p className="mb-2.5 whitespace-pre-line text-sm font-medium leading-snug">{question}</p>
       ) : null}
       <div className="flex flex-col gap-1.5">
         {options.map((option, index) => {
@@ -138,7 +142,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
               disabled={!answerable}
               onClick={() => choose(option)}
               className={cn(
-                "h-auto min-h-8 justify-start whitespace-normal py-1.5 text-left font-normal disabled:opacity-100",
+                "h-auto min-h-8 justify-start rounded-xl whitespace-normal py-1.5 text-left font-normal disabled:opacity-100",
                 picked && "border-primary bg-primary/5",
                 !answerable && !picked && "text-muted-foreground",
               )}

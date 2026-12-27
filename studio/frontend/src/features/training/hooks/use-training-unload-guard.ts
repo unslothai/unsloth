@@ -11,7 +11,7 @@ import {
 
 let currentHandler: ((e: BeforeUnloadEvent) => void) | null = null;
 
-// Desktop quit never fires beforeunload; Rust asks via tray and (outside macOS) close button.
+// Desktop quit never fires beforeunload, so Rust needs this flag.
 function publishTrainingActive(active: boolean): void {
   if (!isTauri) return;
   void import("@tauri-apps/api/core")
@@ -19,7 +19,6 @@ function publishTrainingActive(active: boolean): void {
     .catch(() => {});
 }
 
-/** Call once at the app root. */
 export function useTrainingUnloadGuard() {
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -44,7 +43,6 @@ export function useTrainingUnloadGuard() {
   }, []);
 }
 
-/** Call before intentionally ending the session so the browser does not prompt. */
 export function removeTrainingUnloadGuard() {
   if (currentHandler) {
     window.removeEventListener("beforeunload", currentHandler);

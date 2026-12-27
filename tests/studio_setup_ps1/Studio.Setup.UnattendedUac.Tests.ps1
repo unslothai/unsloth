@@ -11,8 +11,7 @@ BeforeAll {
         if (-not $src) { throw "setup.ps1 has no function $n" }
         . ([scriptblock]::Create($src))
     }
-    # The real probe answers for the process running the tests, and GitHub's Windows runners are
-    # elevated, so each test states it: $script:Elevated, $false unless the test sets it.
+    # GitHub's Windows runners are elevated, so tests stub it.
     $script:RealElevatedProbe = ${function:Test-SetupProcessElevated}
     $script:Elevated = $false
     function Test-SetupProcessElevated { $script:Elevated }

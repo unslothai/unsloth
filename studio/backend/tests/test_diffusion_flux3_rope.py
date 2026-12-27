@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 RoPE: gating, kill switch, clean restore, bit-identical to stock (CUDA / ROCm tests)."""
-
 from __future__ import annotations
 
 import ast
@@ -374,7 +372,7 @@ def test_hip_refusal_in_module_load_reloads_the_shared_kernel(monkeypatch):
     rope = [k for k in _kernels_in(real_launch, set()) if k.fn.__name__ == "_rope_fwd"]
     assert len(rope) == 1
     monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: None)
-    # a real CompiledKernel whose first module load is refused: Triton assigns the launcher before load_binary
+    # Real CompiledKernel, first load refused: Triton assigns the launcher before load_binary.
     err = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
     kernel = object.__new__(tc.CompiledKernel)
     kernel._run = kernel.module = kernel.function = None
@@ -482,7 +480,6 @@ def _tiny_flux3_case():
 
 @needs_cuda
 def test_whole_denoiser_forward_bit_identical():
-    """Every FLUX.3 attention (mode blocks with a reference image, single blocks, CFG batch of 2): same output bits."""
     model, kw = _tiny_flux3_case()
     with torch.no_grad():
         ref = model(**kw)[0]
@@ -495,7 +492,7 @@ def test_whole_denoiser_forward_bit_identical():
 
 @needs_cuda
 def test_attention_processor_bit_identical():
-    """A bf16 FLUX.3 attention (bf16 norm weights on the fp32 Q / K, as a real load has): same output bits."""
+    """bf16 norm weights on the fp32 Q / K, as a real load has."""
     attn = (
         fmod.Flux3Attention(query_dim = 3072, heads = 24, dim_head = 128)
         .to("cuda", torch.bfloat16)
@@ -518,7 +515,7 @@ def test_attention_processor_bit_identical():
 
 @needs_cuda
 def test_compiled_attention_has_no_graph_break():
-    """Studio compiles FLUX.3 blocks from the 3rd render: the patch must trace as stock, never split the block."""
+    """Studio compiles FLUX.3 blocks: the patch must trace as stock, never split the block."""
     attn = fmod.Flux3Attention(query_dim = 64, heads = 2, dim_head = 32).to("cuda", torch.bfloat16).eval()
     hs = torch.randn(1, 40, 64, device = "cuda", dtype = torch.bfloat16)
     freqs = _freqs(40, 32, "cuda")

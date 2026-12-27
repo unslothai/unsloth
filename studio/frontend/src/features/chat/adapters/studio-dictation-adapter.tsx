@@ -72,7 +72,6 @@ export function micRecordsForModel(chatId?: string | null): boolean {
   return micSendsAudioToModel(micTarget, activeModel?.hasAudioInput === true);
 }
 
-/** Local and custom transcription record through the media recorder. */
 function usesRecordedAudio(dictationEngine: DictationEngine): boolean {
   return dictationEngine !== "browser";
 }
@@ -168,7 +167,7 @@ export class StudioDictationAdapter implements DictationAdapter {
     if (usesRecordedAudio(dictationEngine)) {
       if (dictationEngine === "custom" && !customSttConfigured()) {
         throw new Error(
-          "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+          "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
         );
       }
       if (StudioModelDictationAdapter.isSupported()) {
@@ -205,7 +204,6 @@ export function notifyStudioDictationUnavailable(
   dictationEngine: DictationEngine = useVoiceSettingsStore.getState()
     .dictationEngine,
 ): void {
-  // Both engines need a secure context (localhost or HTTPS).
   if (typeof window !== "undefined" && !window.isSecureContext) {
     toast.error("Voice typing needs a secure connection.", {
       description: insecureDictationGuidance(currentDictationEntryMode()),
@@ -214,7 +212,7 @@ export function notifyStudioDictationUnavailable(
   }
   if (dictationEngine === "custom" && !customSttConfigured()) {
     toast.error("Custom transcription isn't configured.", {
-      description: "Pick a connection and model in Voice settings.",
+      description: "Pick a provider and model in Voice settings.",
     });
     return;
   }
@@ -222,11 +220,9 @@ export function notifyStudioDictationUnavailable(
     toast.error("Voice recording isn't available in this browser.");
     return;
   }
-  // Firefox lacks Web Speech, so offer local dictation.
   void offerLocalDictation();
 }
 
-/** offers local dictation when Web Speech is missing, prompting before a needed download. */
 async function offerLocalDictation(): Promise<void> {
   const { sttModel, sttGgufVariant, setDictationEngine } =
     useVoiceSettingsStore.getState();
@@ -234,7 +230,7 @@ async function offerLocalDictation(): Promise<void> {
   try {
     const status = await fetchSttStatus(undefined, sttModel);
     const engine = sttEngineStatusFor(status, sttModel);
-    // avoid offering a large download when the runtime cannot load it.
+    // Don't offer a large download the runtime cannot load.
     if (engine && !engine.available) {
       toast.error("Local transcription isn't installed on this server.", {
         description:

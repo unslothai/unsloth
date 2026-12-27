@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type * as Runner from "../src/features/translate/translate-runner.ts";
 import * as detect from "../src/features/translate/detect-language.ts";
 import * as names from "../src/features/translate/translate-names.ts";
+import * as overlap from "../src/features/translate/translate-overlap.ts";
 import * as subtitles from "../src/features/translate/translate-subtitles.ts";
 import * as text from "../src/features/translate/translate-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -208,6 +209,7 @@ function loadRunner(sent: string[]) {
           messages: [],
           stream: true,
         }),
+        resolveExternalRouting: () => ({ kind: "local" }),
       },
       "@/features/hf-auth": {},
       "@/features/hub/download-manager/constants": {},
@@ -230,6 +232,7 @@ function loadRunner(sent: string[]) {
       },
       "./quant-on-disk": {},
       "./translate-names": names,
+      "./translate-overlap": overlap,
       "./translate-subtitles": subtitles,
       "./translate-text": text,
     },

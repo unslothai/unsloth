@@ -125,6 +125,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
     sharing("link-lifecycle.ts"),
     {
       "@/features/chat": {
+        newChatsStartTemporary: () => false,
         useChatRuntimeStore: { getState: () => runtime },
       },
       "@/lib/toast": {

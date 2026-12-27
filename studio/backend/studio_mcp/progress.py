@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A heartbeat for tools that wait on one long Unsloth Studio call (a chat reply, a song, a transcript), so the agent's client sees the call is alive instead of timing it out."""
 
 from __future__ import annotations
 
@@ -36,7 +35,6 @@ class _Relay:
 
     @property
     def note(self) -> Optional[str]:
-        # A finished phase (a model download) sends no last report, so a quiet note has ended.
         if time.monotonic() - self._note_at > NOTE_TTL_S:
             return None
         return self._note
@@ -55,13 +53,10 @@ async def _beat(ctx: Any, relay: _Relay, label: str, started: float) -> None:
         try:
             await ctx.report_progress(elapsed, None, f"{label}{note}, {elapsed:.0f} s")
         except Exception:
-            # A client that went away or never asked for progress is not the tool's failure.
             pass
 
 
 def with_heartbeat(label: str) -> Callable[[_Fn], _Fn]:
-    """Report elapsed time every 2 s while the tool runs. The tool must take ``ctx`` as a keyword; FastMCP passes it that way and still sees the Context parameter through ``functools.wraps``."""
-
     def decorate(fn: _Fn) -> _Fn:
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -69,7 +64,6 @@ def with_heartbeat(label: str) -> Callable[[_Fn], _Fn]:
             if ctx is None:
                 return await fn(*args, **kwargs)
             relay = _Relay(ctx)
-            # A sibling task: the tool itself keeps running in the caller's task and context.
             beat = asyncio.create_task(_beat(ctx, relay, label, time.monotonic()))
             try:
                 return await fn(*args, **{**kwargs, "ctx": relay})

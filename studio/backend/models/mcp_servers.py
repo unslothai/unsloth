@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, StrictStr
 
@@ -56,6 +56,9 @@ class McpServerCreate(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: DisabledTools = Field(default_factory = list)
+    allowed_tools: Optional[DisabledTools] = None
+    oauth_scopes: Optional[DisabledTools] = None
+    oauth_resource: Optional[StrictStr] = Field(None, max_length = 2048)
 
 
 class McpServerUpdate(BaseModel):
@@ -74,6 +77,11 @@ class McpServerUpdate(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: Optional[DisabledTools] = None
+    # Merged into the saved choices; "changes" puts a tool back to the default.
+    tool_permissions: Optional[dict[str, Literal["allow", "ask", "changes"]]] = Field(
+        None, max_length = 1024
+    )
+    shared_with_agents: Optional[bool] = None
 
 
 class McpServerResponse(BaseModel):
@@ -94,10 +102,47 @@ class McpServerResponse(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
+    program: Optional[str] = None
+    tool_permissions: dict[str, Literal["allow", "ask", "changes"]] = Field(default_factory = dict)
     all_chat_tools_off: bool = False
+    shared_with_agents: bool = False
     probe_error: Optional[str] = None
     created_at: str
     updated_at: str
+
+
+class AgentApp(BaseModel):
+    app_id: str
+    app: str
+    tools: list[str] = Field(default_factory = list)
+    problem: Optional[str] = None
+
+
+class AgentAppTool(BaseModel):
+    app_id: str
+    app: str
+    tool: str
+    description: str
+    input_schema: dict[str, Any]
+    needs_permission: bool
+
+
+class AgentApps(BaseModel):
+    apps: list[AgentApp]
+    tools: list[AgentAppTool] = Field(default_factory = list)
+
+
+class AgentAppCall(BaseModel):
+    app_id: str
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory = dict)
+
+
+class AgentAppResult(BaseModel):
+    text: str
+    images: list[dict[str, Any]] = Field(default_factory = list)
+    is_error: bool = False
+    from_app: bool = True
 
 
 class McpServerTestRequest(BaseModel):
@@ -192,6 +237,8 @@ class McpServerProbeResult(BaseModel):
     access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
+    offers_sign_in: bool = False
+    needs_token: bool = False
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None
@@ -212,15 +259,50 @@ class McpOauthComplete(BaseModel):
     callback_url: str = Field(..., min_length = 1, max_length = 8192)
 
 
+class McpPasteRequest(BaseModel):
+    text: StrictStr = Field(max_length = 200_000)
+    # Written by the model: never filled in from this computer's environment.
+    suggested: bool = False
+
+
+class McpPasteServer(BaseModel):
+    name: str
+    url: str
+    local: bool
+    program: str
+    headers: dict[str, str] = Field(default_factory = dict)
+    missing: list[str] = Field(default_factory = list)
+    use_oauth: bool = False
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    needs_secret: bool = False
+    oauth_scopes: Optional[list[str]] = None
+    oauth_resource: Optional[str] = None
+    disabled_tools: list[str] = Field(default_factory = list)
+    allowed_tools: Optional[list[str]] = None
+    turned_off: bool = False
+    from_env: bool = False
+    exists: bool = False
+
+
+class McpPasteResult(BaseModel):
+    servers: list[McpPasteServer] = Field(default_factory = list)
+    errors: list[str] = Field(default_factory = list)
+
+
 class McpServerImportRequest(BaseModel):
     # A standard mcpServers JSON config (Claude Desktop / Cursor / Cline / VS Code).
     config: dict
+    replace: bool = False
 
 
 class McpServerImportResult(BaseModel):
     created: list[McpServerResponse] = Field(default_factory = list)
     skipped: list[str] = Field(default_factory = list)
     errors: list[str] = Field(default_factory = list)
+    changed: list[str] = Field(default_factory = list)
+    updated: list[str] = Field(default_factory = list)
+    notes: list[str] = Field(default_factory = list)
 
 
 class McpLocalServer(BaseModel):

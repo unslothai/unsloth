@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-frame Qwen-Image / Qwen-Image-2.1 / Wan VAE encode and decode skip the temporal feature cache: bitwise the
-stock latents and pixels (untiled and tiled, alone and under Studio's other VAE patches), no cached frame alive when the
-call ends, multi-frame calls keep the cache, kill switch, installed by the image loader."""
-
 from __future__ import annotations
 
 import copy
@@ -96,7 +92,6 @@ def _pixels(
 
 
 def _watch_cache(vae):
-    """Tensors left in the feature maps each time ``clear_cache`` drops them (the end-of-call cache)."""
     seen = []
     stock = vae.clear_cache
 
@@ -133,7 +128,7 @@ def test_single_frame_bitwise_and_no_cached_frame(name, tiled):
         _tile(stock)
     patched = copy.deepcopy(stock)
     assert frame_cache.install(patched) is True
-    assert frame_cache.install(patched) is True  # idempotent
+    assert frame_cache.install(patched) is True
     x = _pixels(stock, 1)
     stock_cache = _watch_cache(stock)
     patched_cache = _watch_cache(patched)
@@ -142,13 +137,12 @@ def test_single_frame_bitwise_and_no_cached_frame(name, tiled):
     p_latent, p_out = _run(patched, x)
     assert torch.equal(s_latent, p_latent)
     assert torch.equal(s_out, p_out)
-    assert len(stock_cache) > 10  # the dead per-conv frame copies the stock call keeps
+    assert len(stock_cache) > 10  # Stock keeps dead per-conv frame copies.
     assert patched_cache == []
     assert frame_cache.ENGAGED.get("encoder", 0) > 0 and frame_cache.ENGAGED.get("decoder", 0) > 0
 
 
 def test_cached_bytes_drop_to_zero_at_full_resolution():
-    # Peak proxy: bytes the stock decode holds in its cache when it returns (36 maps on the real Qwen-Image-2.1).
     stock = _tiny_qwen21()
     patched = copy.deepcopy(stock)
     frame_cache.install(patched)
@@ -177,8 +171,7 @@ def test_multi_frame_keeps_the_cache(name):
 
 
 def test_studio_vae_stack_stays_bitwise():
-    # Against main's stack (noclone + the speed layer's single-frame 2D decode), not raw stock: that 2D path has its own
-    # rounding on Qwen-Image; this layer must add none.
+    # Compare with main's stack: its single-frame 2D decode rounds unlike raw stock on Qwen-Image.
     from core.inference import diffusion_vae_noclone, diffusion_vae_single_frame
     for name in VAES:
         main = VAES[name]()

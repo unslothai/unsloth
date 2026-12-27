@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-encoder input embeddings kept on the checkpoint's file mapping: host gather, bit-identical, never copied."""
-
 import sys
 
 import pytest
@@ -37,7 +35,7 @@ def _mapped_table(tmp_path):
     data = torch.randn(VOCAB, WIDTH, dtype = torch.float32)
     path = tmp_path / "table.bin"
     data.numpy().tofile(path)
-    # MAP_PRIVATE view of the file, as transformers leaves a safetensors tensor of the stored dtype
+    # MAP_PRIVATE file view, as transformers leaves a safetensors tensor of the stored dtype.
     return torch.from_file(str(path), shared = False, size = VOCAB * WIDTH, dtype = torch.float32).view(
         VOCAB, WIDTH
     ), data
@@ -125,7 +123,6 @@ def test_onload_and_owned_copy_skip_the_host_table(tmp_path, monkeypatch):
 
 @linux_only
 def test_rows_go_to_the_named_device_and_ids_follow_the_table(tmp_path, monkeypatch):
-    """Rows go to the device ``set_device`` named, never to a neighbouring parameter's; ids go to the table."""
     monkeypatch.delenv(eh.EMBED_HOST_ENV, raising = False)
     model, _ = _encoder(tmp_path)
     assert not eh.set_device(model, "meta")  # not engaged yet
@@ -146,8 +143,6 @@ def test_rows_go_to_the_named_device_and_ids_follow_the_table(tmp_path, monkeypa
 
 
 class _StrictLayer(torch.nn.Module):
-    """A decoder layer that, like a CUDA kernel, refuses an activation on another device than its weight."""
-
     def __init__(self):
         super().__init__()
         self.proj = torch.nn.Linear(WIDTH, WIDTH)
@@ -160,8 +155,6 @@ class _StrictLayer(torch.nn.Module):
 
 
 class _Gemma4Like(torch.nn.Module):
-    """The worker's Gemma 4 layout in miniature: model.language_model.{embed_tokens, layers, norm}."""
-
     def __init__(self, table):
         super().__init__()
         language = torch.nn.Module()
@@ -197,8 +190,7 @@ class _Gemma4Like(torch.nn.Module):
 
 
 def _spy_gather(model, seen):
-    """Record, at gather time, the device the rows are sent to and where layer 0 sits; then point the rows at the
-    host so the encode can finish on a machine without the card (the device under test is the recorded one)."""
+    """Rows are redirected to the host after recording the target, so no card is needed."""
 
     key = getattr(eh, "TARGET_ATTR", None)
 
@@ -214,8 +206,7 @@ def _spy_gather(model, seen):
 @linux_only
 @pytest.mark.parametrize("streamed", [True, False], ids = ["layer_streamed", "whole_onload"])
 def test_run_encode_names_the_encode_device_for_the_rows(tmp_path, monkeypatch, streamed):
-    """Through ``_run_encode`` on a card: under layer streaming layer 0 is still on the host when the table gathers,
-    so the rows' device must be the encode's, not a neighbouring parameter's."""
+    """Under layer streaming, layer 0 is still on the host when the table gathers."""
     from types import SimpleNamespace
 
     monkeypatch.delenv(eh.EMBED_HOST_ENV, raising = False)
@@ -228,7 +219,7 @@ def test_run_encode_names_the_encode_device_for_the_rows(tmp_path, monkeypatch, 
     monkeypatch.setattr(worker, "_discrete_card", lambda _d: True)
     monkeypatch.setattr(worker, "_host_fits", lambda *_a, **_k: True)
     monkeypatch.setattr(worker, "_lookahead_ops", lambda _d: None)
-    # the "card" copy: a host clone, so the run needs no GPU; placement is checked through the spy
+    # A host clone stands in for the card copy, so no GPU is needed.
     monkeypatch.setattr(worker, "_to_device", lambda t, _d: t.clone())
     seen = {}
     _spy_gather(model, seen)
@@ -249,8 +240,6 @@ def test_run_encode_names_the_encode_device_for_the_rows(tmp_path, monkeypatch, 
 
 
 def _host_only_to(real_to):
-    """``Tensor.to`` with any CUDA target served on the host (this test machine has no card)."""
-
     def to(self, *args, **kwargs):
         args = tuple(
             "cpu"
@@ -291,7 +280,7 @@ def test_run_encode_on_a_real_card(tmp_path, monkeypatch, streamed):
         out, _ = worker._run_encode(m, config, inputs, "cuda:0", stream)
         return out, config
 
-    # the same encode with the switch off, on the same card, is the reference (CPU math would differ in the last bit)
+    # The reference is a switch-off encode on the same card; CPU math differs in the last bit.
     expected, off = encode(ref, "0")
     embeds, on = encode(model, "1")
     assert not off["_embed_host_bytes"] and on["_embed_host_bytes"] == VOCAB * WIDTH * 4

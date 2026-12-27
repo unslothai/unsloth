@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { withTypeExtension } from "../src/features/browser/download-safety.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -154,4 +154,16 @@ test("the viewer says so when a file doesn't decode, and doesn't offer it for do
   assert.match(viewer, /fetched\.url === brokenUrl\s*\? \{ key: fetched\.key, failed: true \}/);
   assert.match(viewer, /onError=\{\(\) => setBrokenUrl\(loaded\.url\)\}/);
   assert.match(viewer, /disabled=\{!loaded \|\| "failed" in loaded \|\| !loaded\.blob\}/);
+});
+
+test("the viewer closes for a toast's action and when another page opens, not for a toast's close button", () => {
+  const viewer = readSrc("components/image-viewer.tsx");
+  assert.match(viewer, /!target\.closest\("\[data-sonner-toast\] \[data-action\]"\)\s*\) \{\s*event\.preventDefault\(\);/);
+  assert.match(viewer, /if \(pathname !== openedOn\) close\(\);/);
+});
+
+test("the viewer covers the Mac window's top, so it carries the drag strip under its buttons", () => {
+  const viewer = readSrc("components/image-viewer.tsx");
+  const strip = viewer.indexOf("<ModalDragStrip />");
+  assert.ok(strip > 0 && strip < viewer.indexOf("<RoundButton", viewer.indexOf("function ViewerBody")));
 });

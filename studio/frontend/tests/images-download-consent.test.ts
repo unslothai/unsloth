@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../src/features/images/api.ts";
 import type {
   ImageDownloadChoice,
@@ -30,10 +30,25 @@ const cached = { reused_text_encoder: "fp8" } as const;
 
 // Execute the page callback with a fake backend, staged-download manager and dialog.
 const source = readSrc("features/images/images-page.tsx");
-const callback = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("const loadOrStageRef"));
-const { outputText } = ts.transpileModule(callback + "\nreturn loadOrStage;", {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-});
+const outputText = callbackBody("loadOrStage");
+
+// Only the function handed to useCallback: its dependency list may name callbacks these tests never reach.
+function callbackBody(name: string) {
+  const tree = ts.createSourceFile("images-page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let callback = "";
+  function find(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name
+      && node.initializer && ts.isCallExpression(node.initializer)) {
+      callback = node.initializer.arguments[0].getText(tree);
+    }
+    ts.forEachChild(node, find);
+  }
+  find(tree);
+  assert.ok(callback, `${name} is no longer a callback of the Images page`);
+  return ts.transpileModule("return " + callback, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+}
 
 function setup(
   plan: Partial<DiffusionDownloadPlan>,
@@ -52,11 +67,11 @@ function setup(
   const staged: ImageDownloadPlan["entries"][] = [];
   const errors: string[] = [];
   const notifications: string[] = [];
+  const refusals: unknown[] = [];
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
   const pickGuard = createPickGuard();
   const noOp = () => {};
   const scope = {
-    useCallback: (fn: unknown) => fn,
     modelSelectionAction: options.downloadOnly ? "download" : "load",
     oversizedLoadOnce: { current: false },
     pendingConsent: { current: null },
@@ -74,6 +89,7 @@ function setup(
     pickReleasedWhileNewest,
     offerLoadAnyway: noOp,
     dismissLoadAnyway: noOp,
+    dropRefusedLoras: (error: unknown) => refusals.push(error),
     revertPick: noOp,
     pickToast: {
       dismiss: (id?: string) => { if (id) notifications.push("dismiss"); },
@@ -119,7 +135,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -237,6 +253,18 @@ test("empty, incomplete or unavailable plans may only try cached files, includin
   }
 });
 
+test("a refused Download only plan passes its error on, so a refused LoRA selection can be cleared", async () => {
+  const refused = setup({}, { downloadOnly: true, planError: true });
+  assert.equal(await refused.run(repo, gguf), true);
+  assert.deepEqual(refused.refusals.map((error) => (error as Error).message), ["Hub unavailable"]);
+  assert.equal(refused.errors.length, 1);
+  assert.equal(refused.loads.length, 0);
+  // A load that falls back to cached files keeps the selection: the load itself decides.
+  const cachedLoad = setup({}, { planError: true });
+  await cachedLoad.run(repo, gguf);
+  assert.deepEqual(cachedLoad.refusals, []);
+});
+
 test("a pinned local pipeline never offers the logical Hub encoder", async () => {
   const flow = setup({ ...cached, entries: [checkpoint] });
   await flow.run("/cache/snapshot", { kind: "pipeline", displayRepoId: repo });
@@ -265,26 +293,8 @@ test("leaving Images during an INT8 lookup prevents the late result from staging
   assert.equal(flow.pendingStagedLoad.current, null);
 });
 
-function reloadCallback() {
-  const tree = ts.createSourceFile("images-page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let loader = "";
-  function find(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "handleLoad"
-      && node.initializer && ts.isCallExpression(node.initializer)) {
-      loader = node.initializer.arguments[0].getText(tree);
-    }
-    ts.forEachChild(node, find);
-  }
-  find(tree);
-  assert.ok(loader);
-  const body = ts.transpileModule("return " + loader, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return body;
-}
-
 test("an Auto LoRA reload replans dense weights before a cache-only load", async () => {
-  const body = reloadCallback();
+  const body = callbackBody("handleLoad");
   const advanced = { loras: [{ id: "style", weight: 0.5 }] };
   const dense = { ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] };
   for (const accept of [false, true]) {
@@ -316,7 +326,7 @@ test("an Auto LoRA reload replans dense weights before a cache-only load", async
 });
 
 test("an Auto reload that overrides encoder or VAE files replans before a cache-only load", async () => {
-  const body = reloadCallback();
+  const body = callbackBody("handleLoad");
   for (const advanced of [{ text_encoder_file: ["te/model.safetensors"] }, { vae_file: "vae.safetensors" }]) {
     const replanned: unknown[] = [];
     const load = new Function(
@@ -346,7 +356,7 @@ test("a local pipeline plans new adapters against the local path", async () => {
 });
 
 test("a remembered model or LoRA reload preserves its precision and files through consent", async () => {
-  const body = reloadCallback();
+  const body = callbackBody("handleLoad");
   const advanced = {
     text_encoder_quant: "int8",
     loras: [{ id: "style", weight: 0.5 }],

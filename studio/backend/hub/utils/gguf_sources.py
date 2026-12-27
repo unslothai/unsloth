@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resolve logical GGUF variants across remembered download folders."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -37,7 +35,7 @@ def gguf_cache_snapshots(repo_id: str):
 
 
 def cached_gguf_source_partial(repo_id: str, quant: str, snapshot: Path) -> bool:
-    """Per-snapshot partial verdict from its own manifest, cancel marker and blobs; never asks the Hub."""
+    """Never asks the Hub."""
     from hub.utils import inventory_scan
 
     repo_cache_dir = snapshot.parent.parent
@@ -59,7 +57,6 @@ def _prefer_duplicate(
     candidate: Path,
     scoped_ready = None,
 ) -> bool:
-    """Ranks duplicate copies by the full per-snapshot verdict, so a complete copy beats a partial one."""
     if scoped_ready is not None:
         previous_ready = scoped_ready(previous, quant)
         candidate_ready = scoped_ready(candidate, quant)
@@ -76,7 +73,7 @@ def _prefer_duplicate(
 
 
 def cached_gguf_manifest_complete(repo_id: str, quant: str, snapshot: Path) -> bool:
-    """Prefer completed downloads without applying a newer revision's manifest to an older copy."""
+    """Never apply a newer revision's manifest to an older copy."""
     from hub.services.models.catalog_classification import _gguf_path_task
     from hub.utils.download_manifest import read_manifest, verify_against_disk
 
@@ -93,7 +90,7 @@ class CachedGgufSource:
     variant: "GgufVariantInfo"
     snapshot: Path
     has_vision: bool
-    # Incomplete per its manifest, marker or shards; kept for resume, merged as partial, not loadable.
+    # Incomplete copies are kept for resume, merged as partial, not loadable.
     incomplete: bool = False
 
     @property
@@ -110,7 +107,7 @@ def cached_gguf_sources(repo_id: str, *, scoped_ready = None) -> dict[str, Cache
     sources = {}
     partials: dict[str, CachedGgufSource] = {}
     for snapshot in gguf_cache_snapshots(repo_id):
-        # Media GGUFs have a separate download/load pipeline and retain their existing scope.
+        # Media GGUFs have a separate download/load pipeline.
         if _gguf_path_task(snapshot, (repo_id,)) not in CHAT_GGUF_TASKS:
             continue
         variants, has_vision = list_local_gguf_variants(str(snapshot))
@@ -146,7 +143,7 @@ def cached_gguf_action_path(
     cache_path: str | None = None,
     preferred_path: str | None = None,
 ) -> str | None:
-    """use an explicit folder first; otherwise use the source selected by the listing."""
+    """An explicit folder wins over the listing's source."""
     if cache_path or not variant:
         return cache_path
     if preferred_path:

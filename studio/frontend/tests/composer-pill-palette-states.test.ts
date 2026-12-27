@@ -12,8 +12,10 @@ const TOKEN = /(--[\w-]+):\s*([^;]+);/g;
 const HEX = /^#[0-9a-f]{6}$/i;
 const PALETTE_ATTR = /data-palette="([\w-]+)"/g;
 const DIM_RULE =
-  /\n\t:root:is\(([^)]*)\)\.dark\s+:is\(\.composer-pill-btn, \.unsloth-thinking-pill\)\[data-active="false"\] \{\s*color: color-mix\(in oklab, var\(--foreground\) 60%, transparent\);/;
+  /\n\t:root:is\(([^)]*)\)\.dark\s+\.composer-pill-btn\[data-active="false"\]:not\([^)]*\) \{\s*color: color-mix\(in oklab, var\(--foreground\) calc\((\d+)% \/ min\(1, var\(--contrast-wash-gain, 1\)\)\), transparent\);/;
 const COLLIDES = 0.1;
+// OKLab chroma. Below this a dimmer accent reads as faded ink rather than a colour: Espresso is 0.105, the next palette 0.121.
+const NEAR_GREY = 0.11;
 
 function darkTokens(selector: string): Map<string, string> {
   const tokens = new Map<string, string>();
@@ -45,7 +47,7 @@ function oklab(hex: string): number[] {
 
 const base = darkTokens(".dark");
 
-function onOffDistance(id: string): number {
+function darkColors(id: string) {
   const own =
     id === "standard" ? base : darkTokens(`:root[data-palette="${id}"].dark`);
   const primary =
@@ -60,27 +62,60 @@ function onOffDistance(id: string): number {
     "";
   assert.match(primary, HEX, `${id} --primary`);
   assert.match(ink, HEX, `${id} ink`);
-  const [a, b] = [oklab(primary), oklab(ink)];
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  return { primary, ink, card: own.get("--th-surface") ?? base.get("--card-base") ?? "" };
 }
 
-const dimmed = new Set(
-  [...(DIM_RULE.exec(CSS)?.[1] ?? "").matchAll(PALETTE_ATTR)].map((m) => m[1]),
-);
+function onLooksOff(id: string): boolean {
+  const { primary, ink } = darkColors(id);
+  const [a, b] = [oklab(primary), oklab(ink)];
+  const distance = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const fadedInk = a[0] < b[0] && Math.hypot(a[1], a[2]) < NEAR_GREY;
+  return distance < COLLIDES || fadedInk;
+}
 
-test("every dark palette with an on pill close to the resting ink dims its off pills", () => {
-  const colliding = COLOR_THEME_IDS.filter(
-    (id) => onOffDistance(id) < COLLIDES,
-  );
-  for (const id of colliding) {
+const channels = (hex: string) =>
+  [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+
+const mix = (top: number[], under: number[], alpha: number) =>
+  top.map((c, i) => c * alpha + under[i] * (1 - alpha));
+
+function contrast(a: number[], b: number[]): number {
+  const [x, y] = [a, b].map((rgb) => {
+    const [r, g, bl] = rgb.map((v) => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl + 0.05;
+  });
+  return Math.max(x, y) / Math.min(x, y);
+}
+
+const [, dimList = "", dimPercent = ""] = DIM_RULE.exec(CSS) ?? [];
+const dimmed = new Set([...dimList.matchAll(PALETTE_ATTR)].map((m) => m[1]));
+
+test("every dark palette whose on pill would look off dims its off pills", () => {
+  for (const id of COLOR_THEME_IDS.filter(onLooksOff)) {
     assert.ok(dimmed.has(id), `${id} dark: off pills not dimmed`);
+  }
+});
+
+test("a dimmed off pill is quieter than the on pill and still readable", () => {
+  assert.ok(dimmed.size > 0, "dim rule not found");
+  for (const id of dimmed) {
+    const { primary, ink, card } = darkColors(id);
+    // The dark composer surface: the card with 4% ink.
+    const surface = mix(channels(ink), channels(card), 0.04);
+    const off = mix(channels(ink), surface, Number(dimPercent) / 100);
+    const offRatio = contrast(off, surface);
+    assert.ok(offRatio >= 4.5, `${id} off pill ${offRatio.toFixed(2)}:1`);
+    assert.ok(contrast(channels(primary), surface) > offRatio, `${id}: on pill not brighter`);
   }
 });
 
 test("palettes whose accent already stands apart keep full-ink off pills", () => {
   for (const id of dimmed) {
     assert.ok(
-      onOffDistance(id) < COLLIDES,
+      onLooksOff(id),
       `${id} is dimmed without needing it`,
     );
   }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account must be able to observe an idle download it does not own a job for."""
-
 from __future__ import annotations
 
 import asyncio
@@ -50,8 +48,7 @@ def test_status_for_a_repo_with_no_job_is_idle_for_a_managed_account():
 
 
 def test_hydrating_after_a_restart_settles_instead_of_404ing_forever():
-    """The registry and the ownership map are in-memory, so a restart leaves the client's
-    persisted active download with no entry at all; its status poll must settle."""
+    """The registry is in-memory, so after a restart the status poll must still settle."""
     before = download_registry.DownloadRegistry()
     key = "org/model::"
     before.claim(key, "http", repo_type = "model", repo_id = "org/model")

@@ -81,3 +81,14 @@ export function plusSearchMatches(
     return true;
   return abbreviates(typed.join(""), label);
 }
+
+export function pathMatches(path: string, query: string): boolean {
+  const hay = path.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((word) => hay.includes(word));
+}
+
+export function pathStartsWith(path: string, query: string): boolean {
+  const typed = query.toLowerCase();
+  const hay = path.toLowerCase();
+  return hay.startsWith(typed) || hay.slice(hay.lastIndexOf("/") + 1).startsWith(typed);
+}

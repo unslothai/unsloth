@@ -286,3 +286,15 @@ def test_fit_still_reserves_mtp_on_a_fixed_release(tmp_path, monkeypatch):
 def test_only_the_r14_release_is_listed():
     assert lc._NEMOCHONK_MTP_BROKEN_RELEASES == frozenset({"b13171-mix-8dc11a8"})
     assert lc._NEMOCHONK_MTP_FIXED_RELEASES == frozenset()
+
+
+def test_newer_base_with_only_the_rollback_line_keeps_auto_mtp(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP")
+    monkeypatch.setattr(freshness, "read_install_marker", lambda _binary: _NEXT)
+    rollback = b"%s: NemoChonk GDP layers roll back rejected drafts in place\n"
+    binary = _fake_install(tmp_path, b"x\0" + rollback)
+    backend = _resolver(monkeypatch)
+    monkeypatch.setattr(backend, "_exec_path_for_launch", lambda b: b)
+    assert lc._llama_lib_has_nemochonk_mtp_fix(binary) is False
+    assert backend._auto_mtp_crashes_prebuilt(binary) is False
+    assert backend._auto_mtp_slower_than_ngram(binary) is False

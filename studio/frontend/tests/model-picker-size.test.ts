@@ -27,6 +27,20 @@ test("stored picker sizes are clamped and snapped, and anything else reads as Au
   );
 });
 
+test("the section's Reset covers its monochrome icons switch too", () => {
+  const section = readSrc(
+    "features/settings/components/model-picker-size-controls.tsx",
+  );
+  assert.match(
+    section,
+    /pristine=\{isDefaultModelPickerSize\(size\) && !monochrome\}/,
+  );
+  assert.match(
+    section,
+    /onReset=\{\(\) => \{\s*reset\(\);\s*setMonochrome\(false\);/,
+  );
+});
+
 test("Reset all local preferences clears the picker size", () => {
   assert.ok(
     readSrc("features/settings/tabs/general-tab.tsx").includes(

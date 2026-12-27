@@ -195,6 +195,8 @@ def _attach_streamed_leaf_offload(monkeypatch, te: _TinyQwen3VL):
     def _cloned_staging(self):
         yield {param: tensor.clone() for param, tensor in self.cpu_param_dict.items()}
 
+    # Before the stand-in: the install sets this method too, and its real pinning needs an accelerator.
+    install_group_offload_buffer_restore()
     monkeypatch.setattr(go.ModuleGroup, "_pinned_memory_tensors", _cloned_staging)
     if _BufferInt8Linear not in go._GO_LC_SUPPORTED_PYTORCH_LAYERS:
         monkeypatch.setattr(
@@ -207,7 +209,6 @@ def _attach_streamed_leaf_offload(monkeypatch, te: _TinyQwen3VL):
     monkeypatch.setattr(go, "TorchDeviceBackend", lambda _dev: backend)
 
     te.requires_grad_(False)
-    install_group_offload_buffer_restore()
     cfg = go.GroupOffloadingConfig(
         onload_device = torch.device("cpu"),
         offload_device = torch.device("cpu"),
@@ -256,7 +257,6 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         ).hidden_states[4]
         expected_txt = install_ref(input_ids = ids, output_hidden_states = True).hidden_states[4]
 
-    # Negative control; the late leaf is specific to this toy encoder, the real one only keeps parts on the GPU.
     te_unsettled = copy.deepcopy(ref)
     _, unsettled_groups = _attach_streamed_leaf_offload(monkeypatch, te_unsettled)
     bad_handle = te_unsettled.model.visual.blocks[1].register_forward_pre_hook(
@@ -272,7 +272,7 @@ def test_stop_during_first_traced_forward_clears_lazy_trace_and_next_render_matc
         te_unsettled(input_ids = ids, output_hidden_states = True)
     q0_bad = te_unsettled.model.language_model.layers[0].q
     q0_bad_group = q0_bad._diffusers_hook.get_hook("group_offloading").group
-    assert q0_bad.last_weight_ptr == q0_bad_group.cpu_param_dict[q0_bad.weight].data_ptr()
+    assert q0_bad.last_weight_ptr != q0_bad_group.cpu_param_dict[q0_bad.weight].data_ptr()
     assert not _all_groups_offloaded(unsettled_groups)
 
     te = copy.deepcopy(ref)

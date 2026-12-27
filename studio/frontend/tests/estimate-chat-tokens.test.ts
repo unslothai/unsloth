@@ -7,6 +7,7 @@ import { enText } from "./helpers/en-text.ts";
 
 import { deriveContextUsageBar } from "../src/features/chat/lib/context-usage-bar-state.ts";
 import type { MessageRecord } from "../src/features/chat/types.ts";
+import { audioPlayerTag } from "../src/features/chat/utils/audio-player-tag.ts";
 import {
   estimateContextUsage,
   estimateMessagesTokenCount,
@@ -118,4 +119,18 @@ test("a retrieval result's source map feeds the citation card, not the model, so
   });
   assert.equal(estimateMessagesTokenCount([reply(`${"c".repeat(400)}\n__RAG_SOURCES__:${map}`)]), 100);
   assert.equal(estimateMessagesTokenCount([reply("c".repeat(400))]), 100);
+});
+
+test("a spoken reply's audio is played, not read by the model, so it is not counted", () => {
+  const reply: MessageRecord = {
+    id: "2",
+    threadId: "t",
+    role: "assistant",
+    content: [
+      { type: "text", text: "a".repeat(40) },
+      { type: "text", text: audioPlayerTag("A".repeat(64_000)) },
+    ],
+    createdAt: 2,
+  };
+  assert.equal(estimateMessagesTokenCount([reply]), 10);
 });

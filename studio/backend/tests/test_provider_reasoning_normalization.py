@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Map delta.reasoning to reasoning_content so Deep Research counts it, without duplicating the block."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +11,7 @@ import pytest
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.sse_control_frames import delta_reasoning_text
 
 
 THOUGHT = ["I need ", "to think ", "about this."]
@@ -76,7 +75,6 @@ def _relay(body: str) -> list[str]:
 
 
 def _consume(lines: list[str]) -> dict:
-    """What Deep Research counts, and what the chat client would render."""
     seen = {"research_reasoning": "", "research_report": "", "rendered": "", "output": False}
     for line in lines:
         if not line.startswith("data: ") or line[6:].strip() in ("", "[DONE]"):
@@ -85,8 +83,9 @@ def _consume(lines: list[str]) -> dict:
             delta = choice.get("delta") or {}
             thought = delta.get("reasoning_content")
             text = delta.get("content")
-            if isinstance(thought, str) and thought:
-                seen["research_reasoning"] += thought
+            read = delta_reasoning_text(delta)
+            if read:
+                seen["research_reasoning"] += read
                 seen["output"] = True
             if isinstance(text, str) and text:
                 seen["research_report"] += text
@@ -105,12 +104,11 @@ def _consume(lines: list[str]) -> dict:
 def test_thinking_is_rendered_exactly_once(shape):
     seen = _consume(_relay(SHAPES[shape]() + "".join(_chunk({"content": c}) for c in ANSWER)))
 
-    # doubling here is the thinking block printing every thought twice
     assert seen["rendered"] == "".join(THOUGHT)
     assert seen["research_report"] == "".join(ANSWER)
 
 
-@pytest.mark.parametrize("shape", ["ollama", "deepseek", "openrouter_encrypted"])
+@pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_a_reasoning_only_prefix_is_already_output(shape):
     """#8838: the first-output budget must be disarmed before any content arrives."""
     seen = _consume(_relay(SHAPES[shape]()))
@@ -121,8 +119,70 @@ def test_a_reasoning_only_prefix_is_already_output(shape):
 
 
 def test_openrouter_text_details_stay_the_only_copy():
-    """Leave the alias alone when reasoning_details has the text; renaming it doubles the thinking."""
+    """Renaming the alias when reasoning_details has the text doubles the thinking."""
     seen = _consume(_relay(_openrouter()))
 
     assert seen["rendered"] == "".join(THOUGHT)
-    assert seen["research_reasoning"] == ""
+    assert seen["research_reasoning"] == "".join(THOUGHT)
+
+
+def test_canonical_reasoning_wins_over_a_details_copy():
+    details = [{"type": "reasoning.text", "text": "copy"}, None, {"text": 3}]
+    assert delta_reasoning_text({"reasoning_content": "a", "reasoning_details": details}) == "a"
+    assert delta_reasoning_text({"reasoning_content": " ", "reasoning_details": details}) == "copy"
+    assert delta_reasoning_text({"reasoning_content": " "}) == " "
+    assert delta_reasoning_text({"reasoning_content": None, "reasoning_details": "x"}) == ""
+
+
+async def _alines(lines):
+    for line in lines:
+        yield line.strip() + "\n\n"
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_every_connection_reader_keeps_the_thinking(shape):
+    from core.scheduled_tasks.scheduler import _ToolSteps
+    from routes import inference
+
+    lines = _relay(SHAPES[shape]() + _chunk({"content": "The answer."}))
+    thought = "".join(THOUGHT)
+
+    steps = _ToolSteps()
+    collected = asyncio.run(inference._collect_chat_completion(steps.relay(_alines(lines)), "m"))
+    message = json.loads(collected.body)["choices"][0]["message"]
+    assert message["reasoning_content"] == steps.reasoning == thought
+
+    async def anthropic() -> str:
+        events = inference._anthropic_events_from_openai_sse(_alines(lines), "msg", "m")
+        return "".join([event async for event in events])
+
+    deltas = [
+        json.loads(line[6:]).get("delta", {})
+        for line in asyncio.run(anthropic()).splitlines()
+        if line.startswith("data: ")
+    ]
+    assert "".join(d.get("thinking", "") for d in deltas) == thought
+
+    translator = inference._ResponsesStreamTranslator(
+        payload = inference.ResponsesRequest(model = "m", input = "hi"),
+        chat_req = inference.ChatCompletionRequest(messages = [{"role": "user", "content": "hi"}]),
+        request = None,
+        monitor_id = None,
+        resp_id = "resp_1",
+        created_at = 1,
+        model = "m",
+        context_length = None,
+        parse_think_markers = True,
+        healer = None,
+        connection = True,
+    )
+    events = [
+        json.loads(line[6:])
+        for data in lines
+        if data.startswith("data: {")
+        for event in translator.feed(json.loads(data[6:]))
+        for line in event.splitlines()
+        if line.startswith("data: ")
+    ]
+    streamed = [e["delta"] for e in events if e["type"].startswith("response.reasoning")]
+    assert "".join(streamed) == thought

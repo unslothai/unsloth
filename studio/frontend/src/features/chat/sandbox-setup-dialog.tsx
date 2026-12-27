@@ -23,8 +23,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettingsDialogStore } from "@/features/settings";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import {
   type SandboxCapability,
   type SandboxSetupJob,
@@ -48,8 +48,7 @@ export const useSandboxSetupDialogStore = create<{
 
 const NOTE_CLASS = "text-xs leading-relaxed";
 
-/** Switching the sandbox to High without an OS sandbox. Opening it never starts a setup; only the
- *  install button does, and a setup that works turns High on. */
+/** Shown on picking High without an OS sandbox; opening starts no setup, only install does; success turns High on. */
 export function SandboxSetupDialog({
   open,
   onOpenChange,
@@ -76,7 +75,7 @@ function SandboxSetupContent({
   const [capability, setCapability] = useState<SandboxCapability | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [job, setJob] = useState<SandboxSetupJob | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   const [showSteps, setShowSteps] = useState(false);
   const [stillUnavailable, setStillUnavailable] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -190,10 +189,8 @@ function SandboxSetupContent({
     }
   };
 
-  const copy = async () => {
-    if (await copyToClipboard(view.command)) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+  const copyCommand = async () => {
+    if (await copy(view.command)) {
       toast.success(t("sandboxSetup.copiedRunIt"));
     } else {
       toast.error(t("sandboxSetup.copyFailed"));
@@ -231,6 +228,11 @@ function SandboxSetupContent({
           >
             <Spinner />
             {t("sandboxSetup.checking")}
+          </p>
+        ) : null}
+        {capability?.windowsUpdate && !sandboxReady(capability) ? (
+          <p className={NOTE_CLASS}>
+            {t("settings.sandbox.builtinNeedsUpdate", capability.windowsUpdate)}
           </p>
         ) : null}
         {view.showConsent ? (
@@ -315,7 +317,7 @@ function SandboxSetupContent({
                       className="absolute top-1 right-1"
                       aria-label={t("sandboxSetup.copyCommand")}
                       title={t("sandboxSetup.copyCommand")}
-                      onClick={() => void copy()}
+                      onClick={() => void copyCommand()}
                     >
                       {copied ? <CheckIcon /> : <CopyIcon />}
                     </Button>

@@ -133,10 +133,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { chatAboutTranslations } from "./chat-handoff";
 import { TranslateHistoryList } from "./history-list";
-import {
-  ImageOverlayDialog,
-  type ImageOverlaySource,
-} from "./image-overlay-dialog";
+import { ImageOverlayDialog } from "./image-overlay-dialog";
 import { isImageTextBlock } from "./translate-image-overlay";
 import {
   TranslateSettingsButton,
@@ -177,6 +174,7 @@ import {
   translatePromptKind,
   translatePromptModel,
 } from "./models";
+import { offerUndo } from "./offer-undo";
 import {
   type TranslatePhase,
   sharedCachedModelsListing,
@@ -187,7 +185,9 @@ import {
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
   languageTabs,
+  replaceText,
   samplingKey,
+  textWasPutBack,
   translatePromptOptions,
   translatesWithDedicated,
   translationIsStale,
@@ -208,7 +208,7 @@ const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
   ".txt,.md,.markdown,.srt,.vtt,.csv,.tsv,.json,.html,.xml,.yaml,.yml,.log,.tex,.rst";
 const SERVER_FILE_EXTENSIONS = [
-  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf,.eml",
+  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf",
   SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
   ".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff",
 ].join(",");
@@ -305,8 +305,7 @@ const PANE_HEIGHT =
   "min-h-52 max-h-[70dvh] sm:min-h-[calc(18rem*var(--ui-space-scale,1))] md:max-h-[max(18rem,calc(100dvh-10rem))]";
 const PANE_HEIGHT_WITH_PROMPT =
   "min-h-52 max-h-[60dvh] sm:min-h-[calc(13rem*var(--ui-space-scale,1))] md:max-h-[max(13rem,calc(100dvh-30rem))]";
-// The box clips and an inner element scrolls: a scrollbar on the box itself squares off its corners.
-// Its outline is an inset shadow, not a border, so the scrollbar reaches the box's very edge.
+// An inner element scrolls because a scrollbar on the box would square its corners.
 const SOURCE_BOX =
   "glass-inset overflow-hidden rounded-xl bg-background shadow-[inset_0_0_0_1px_var(--border)] dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:shadow-none";
 // A thin scrollbar keeps a margin beside its thumb; the scroller overhangs the box by that much.
@@ -785,6 +784,7 @@ function OtherModelPicker({
         isGguf,
       })),
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       externalConnections,
       connections: connectionsEnabled,
@@ -1276,12 +1276,15 @@ export function TranslatePage() {
   );
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState<Downloaded>({});
-  // Names a downloaded subtitle file after the one it came from.
-  const [sourceFile, setSourceFile] = useState<string | null>(null);
-  // An image Tesseract read, while the box still holds its text.
-  const [imageSource, setImageSource] = useState<
-    (ImageOverlaySource & { text: string }) | null
-  >(null);
+  const sourceFile = useTranslateStore((state) => state.sourceFile);
+  const imageSource = useTranslateStore((state) => state.imageSource);
+  const setImageSource = (next: typeof imageSource) =>
+    useTranslateStore.setState({ imageSource: next });
+  useEffect(
+    () => () =>
+      useTranslateStore.setState({ sourceFile: null, imageSource: null }),
+    [],
+  );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const overflowingPaste = useRef(false);
   const wholeSelected = useRef(false);
@@ -1328,6 +1331,7 @@ export function TranslatePage() {
   // getState: a hand-picked target sticks until detection changes.
   useEffect(() => {
     if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
+    if (textWasPutBack()) return;
     const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
       translatesLanguage(code, dedicatedLanguages),
     );
@@ -1474,8 +1478,12 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text, true);
-    setSourceFile(fileName);
+    offerUndo(
+      replaceText(() => {
+        setSource(text, true);
+        useTranslateStore.setState({ sourceFile: fileName });
+      }),
+    );
   };
 
   const [readingFile, setReadingFile] = useState<string | null>(null);
@@ -1572,8 +1580,7 @@ export function TranslatePage() {
     return true;
   };
 
-  // Marking main on mount spares main:has(.translate-page), which Chromium re-matched per
-  // keystroke.
+  // Mark main on mount: Chromium re-matched main:has(.translate-page) on every keystroke.
   useLayoutEffect(() => {
     const host = document
       .querySelector(".translate-page")
@@ -1704,21 +1711,21 @@ export function TranslatePage() {
     <main
       ref={dropRef}
       {...dragHandlers}
-      className="translate-page mx-auto flex w-full min-w-0 flex-1 max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
+      className="translate-page mx-auto flex w-full min-w-0 flex-1 max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 page-top px-6 pb-10 font-heading max-sm:px-4 sm:px-8 lg:px-12"
     >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-4 max-sm:mb-0 max-sm:flex-nowrap max-sm:gap-1">
         <div className="flex items-center gap-3">
-          <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+          <h1 className="page-title">
             {t("translate.title")}
           </h1>
           <Badge
             variant="secondary"
-            className="h-6 -translate-y-0.5 px-2.5 pt-px pb-0 leading-none text-ui-12 text-muted-foreground"
+            className="h-6 max-sm:hidden -translate-y-0.5 px-2.5 pt-px pb-0 leading-none text-ui-12 text-muted-foreground"
           >
             {t("shell.beta")}
           </Badge>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           <ModelMenu
             value={prefs.modelId}
             custom={prefs.customModel}
@@ -2106,7 +2113,7 @@ export function TranslatePage() {
                       icon={ArrowLeft02Icon}
                       iconClassName="size-5"
                       label={t("translate.useAsSource")}
-                      onClick={outputToSource}
+                      onClick={() => offerUndo(replaceText(outputToSource))}
                       className={cn(FOOTER_ICON, "rtl:rotate-180")}
                     />
                   )}

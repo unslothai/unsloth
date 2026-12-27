@@ -9,7 +9,7 @@ const MEDIA_QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`;
 
 let lastMobile = false;
 
-// Full screen resizes the viewport; swapping layouts then would unmount the full screen element.
+// Frozen in full screen: a layout swap would unmount the full screen element.
 export function isMobileViewport(): boolean {
   if (typeof window === "undefined") return false;
   if (!document.fullscreenElement) lastMobile = window.matchMedia(MEDIA_QUERY).matches;
@@ -31,7 +31,6 @@ export function useIsMobile(): boolean {
   return useSyncExternalStore(subscribe, isMobileViewport, () => false);
 }
 
-/** Never in the desktop app, where a narrowed window is still a desktop window. */
 export function useIsMobileShell(): boolean {
   return useIsMobile() && !isTauri;
 }

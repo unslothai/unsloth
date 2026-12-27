@@ -3,12 +3,14 @@
 
 export const settingsHttp = {
   settings: {} as Record<string, unknown>,
+  savedSampling: null as Record<string, number> | "unavailable" | null,
   getResponses: [] as Array<
     Record<string, unknown> | Promise<Record<string, unknown>>
   >,
   gets: 0,
   beforeConditionalApply: null as (() => void) | null,
   conditionalStatus: 200,
+  patchStatus: 200,
   puts: [] as Record<string, unknown>[],
   putFailures: [] as Array<{ status: number; detail?: unknown }>,
   release: null as (() => void) | null,
@@ -104,6 +106,17 @@ export async function authFetch(
   url: string,
   init?: { method?: string; body?: string },
 ): Promise<Response> {
+  if (url.startsWith("/api/settings/model-sampling-defaults")) {
+    const saved = settingsHttp.savedSampling;
+    return {
+      ok: saved !== "unavailable",
+      status: saved === "unavailable" ? 500 : 200,
+      json: async () => ({ defaults: {}, resolved: saved }),
+    } as Response;
+  }
+  if (init?.method === "PATCH" && settingsHttp.patchStatus !== 200) {
+    return { ok: false, status: settingsHttp.patchStatus } as Response;
+  }
   let responseSettings = settingsHttp.settings;
   let applied: boolean | undefined;
   if (url.endsWith("/compare-and-set") && init?.method === "POST") {
