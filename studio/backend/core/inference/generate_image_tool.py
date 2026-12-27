@@ -871,7 +871,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     )
 
 
-def _own_computer(provider_id: str) -> bool:
+def is_studio_connection(provider_id: str) -> bool:
     from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
     from storage import providers_db
 
@@ -879,9 +879,8 @@ def _own_computer(provider_id: str) -> bool:
     return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
 
 
-def connected_edit_workflow(provider_id: str, model: str) -> Optional[str]:
-    """A model on the user's own computer goes by its name; cloud models and unknown ones answer for themselves."""
-    if not _own_computer(provider_id):
+def connected_edit_workflow(model: str, *, studio: bool) -> Optional[str]:
+    if not studio:
         return "edit"
     from core.inference.diffusion import _family_workflows
     from core.inference.diffusion_families import detect_family
@@ -911,11 +910,13 @@ def _run_connected(
     from core.inference.temporary_media import temporary_chat
 
     provider_id, model = connected
-    kind = connected_edit_workflow(provider_id, model) if arguments.get("edit_image") else None
-    if arguments.get("edit_image") and kind is None:
-        return CANNOT_EDIT
-    # The user's own computer charges nothing, and Stop reaches it.
-    paid = not _own_computer(provider_id)
+    studio = is_studio_connection(provider_id)
+    kind = None
+    if arguments.get("edit_image"):
+        kind = connected_edit_workflow(model, studio = studio)
+        if kind is None:
+            return CANNOT_EDIT
+    paid = not studio
     ordered = connected_orders.get() if paid else None
 
     def side(name: str) -> int:

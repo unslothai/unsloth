@@ -86,6 +86,7 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
         connected_image_schema,
         edit_picture_schema,
         generate_image_schema,
+        is_studio_connection,
         offers_txt2img,
         swap_loras,
     )
@@ -103,8 +104,9 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
             continue
         connected = parse_generator(request_image_model.get())
         if connected is not None:
-            edits = connected_edit_workflow(*connected) is not None
-            tools.append(connected_image_schema(connected[1], edits))
+            provider, model = connected
+            workflow = connected_edit_workflow(model, studio = is_studio_connection(provider))
+            tools.append(connected_image_schema(model, workflow is not None))
         else:
             status = media_chat_status(task)
             swapping = status is None

@@ -385,20 +385,31 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
 def test_the_model_of_the_users_own_computer_is_asked_only_for_what_it_can(
     chat, monkeypatch, model, kind
 ):
-    from core.inference import chat_media_swap, generate_image_tool
+    from core.inference import chat_media_swap, generate_image_tool, media_chat_tools
+    from storage import providers_db
 
     run, calls, _workdir = chat
-    monkeypatch.setattr(generate_image_tool, "_own_computer", lambda _: True)
-    assert generate_image_tool.connected_edit_workflow("p", model) == kind
-    edits = kind is not None
-    schema = str(generate_image_tool.connected_image_schema(model, edits))
-    assert ("edit_image" in schema) is edits
-    monkeypatch.setattr(generate_image_tool, "connected_edit_workflow", lambda *_: kind)
-    token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+    lookups = []
+
+    def provider(name):
+        lookups.append(name)
+        return {"provider_type": "unsloth_studio"}
+
+    monkeypatch.setattr(providers_db, "get_provider", provider)
+    selected = chat_media_swap.request_image_model.set(f"external::p::{model}")
     try:
-        said = run({"prompt": "make it night", "edit_image": "attached-1"})
+        edits = kind is not None
+        schema = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        assert ("edit_image" in str(schema)) is edits
+        lookups.clear()
+        token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+        try:
+            said = run({"prompt": "make it night", "edit_image": "attached-1"})
+        finally:
+            chat_media_swap.attached_pictures.reset(token)
     finally:
-        chat_media_swap.attached_pictures.reset(token)
+        chat_media_swap.request_image_model.reset(selected)
+    assert lookups == ["p"]
     assert (said == generate_image_tool.CANNOT_EDIT) is not edits
     assert [call[0].workflow for call in calls] == ([kind] if edits else [])
     assert not edits or ("width" in calls[0][0].model_fields_set) is (kind == "reference")
