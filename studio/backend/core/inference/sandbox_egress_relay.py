@@ -10,7 +10,6 @@ import sys
 
 
 def _serve(raw, path):
-    # Imported after the fork, so the command does not wait on them to start.
     import socket
     import threading
 

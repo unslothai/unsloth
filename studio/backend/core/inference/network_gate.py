@@ -34,7 +34,6 @@ class NetworkGate:
         self.account_id = current_account_id()
         from core.inference.llama_keepwarm import _unattended
 
-        # No chat to show a question in: an API caller or a scheduled run.
         attended = not via_api_key_context() and not _unattended.get()
         self.can_always = attended and is_owner_context()
         # Task.tee stores process text, not card events. The chat detaches at handoff.
@@ -46,7 +45,6 @@ class NetworkGate:
         self._closed = threading.Event()
         self._one_question = threading.Lock()
         self.refusals: list[str] = []
-        # Seconds spent waiting on the chat, which a page read does not count against its timeout.
         self.waited = 0.0
 
     def _stopped(self) -> bool:
@@ -82,7 +80,6 @@ class NetworkGate:
                 slot,
                 self._stopped,
                 ASK_TIMEOUT_SECONDS,
-                # A reloaded tab hears only what is sent after it rejoins the run.
                 remind = lambda: self._output({"network_request": question}),
             )
         finally:
@@ -106,7 +103,6 @@ class NetworkGate:
             if network_requests.granted(self.account_id, self.chat, host):
                 return None
             declined = f"the connection to {host} was not approved in the chat"
-            # A client that retries must not put the same question back up.
             if self._stopped() or declined in self.refusals:
                 return declined
             if not self._question("website", host, port):
@@ -144,7 +140,6 @@ class NetworkGate:
         host = host.lower().rstrip(".")
         megabytes = network_firewall.UPLOAD_BUDGET_BYTES // 1_000_000
         refusal = f"sending more than {megabytes} MB to {host} was not approved in the chat"
-        # Declined once in this call: nothing more goes to that website.
         if refusal in self.refusals:
             return False
         total = network_requests.add_sent(self.account_id, self.chat, host, sent)
@@ -156,13 +151,10 @@ class NetworkGate:
             allowed = network_requests.granted(self.account_id, self.chat, host, "uploads") or (
                 self._output is not None
                 and not self._stopped()
-                # Declined while this connection waited its turn.
                 and refusal not in self.refusals
                 and self._question("upload", host, port, sent = total)
             )
             if not allowed:
-                # Recorded before the next connection takes its turn; bytes that never went on
-                # do not use up the budget.
                 network_requests.add_sent(self.account_id, self.chat, host, -sent)
                 self._refuse(host, port, refusal)
                 return False

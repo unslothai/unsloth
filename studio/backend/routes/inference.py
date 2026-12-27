@@ -26171,7 +26171,6 @@ async def network_decision(
         raise HTTPException(status_code = 404, detail = "No pending network request")
     host, kind = question
     if body.decision == "always":
-        # Changes the owner's allowed websites for every account, so only the owner's own UI may.
         if kind != "website" or not is_owner_context() or via_api_key_context():
             raise HTTPException(
                 status_code = 403,

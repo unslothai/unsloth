@@ -9613,7 +9613,6 @@ def _python_is_high_risk(code: str) -> bool:
     if not code or not code.strip():
         return False
     analysis = _signal_escape_analysis(code)
-    # Under the owner's network rules the call itself asks about a website, so the host screen does not ask first.
     if (
         _check_code_safety(
             code, network_confined = network_firewall.confines_code(), analysis = analysis
@@ -19598,7 +19597,6 @@ def _page_hop(url, website_policy, blocked_sites, deadline):
         return reason, host, deadline
     asked_at = time.monotonic()
     refused = _page_refusal(host)
-    # Time spent waiting on the owner's approval is not spent on the read.
     if deadline is not None:
         deadline += time.monotonic() - asked_at
     return refused, host, deadline
@@ -24834,7 +24832,6 @@ def _check_code_safety(
             item.get("description", "")
             for item in info.get("network_calls", [])
             if not (host_approved and item.get("type") == "untrusted_host_blocked")
-            # The proxy decides every destination at run time, written out or computed.
             and not (network_confined and item.get("type") in _HOST_SCREEN_REASONS)
         ]
         file_reasons = [
@@ -27555,7 +27552,6 @@ def _python_exec(
                 "was written. Remove the coding line and run it again."
             )
 
-        # Full access runs outside the sandbox, where the owner's network rules cannot hold.
         firewalled = not disable_sandbox and network_firewall.confines_code()
         error = None
         if not disable_sandbox:
@@ -27663,8 +27659,7 @@ def _python_exec(
                     timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
-                    # Windows already carries the checkpoint in safe_env; MXC egress rules would
-                    # also swap in the download rc files and drop session packages.
+                    # MXC would replace the checkpoint config and drop session packages.
                     egress_proxy = firewalled and sys.platform != "win32",
                     egress_gate = gate,
                     private_temp_dir = private_temp_dir,

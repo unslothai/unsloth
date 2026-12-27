@@ -89,13 +89,10 @@ CHECKPOINT_FAILED = (
     "Not run: Settings > Security limits which websites Python and Terminal may reach, and the "
     "network checkpoint for this call could not start."
 )
-# Sent to one website in one chat before the chat is asked whether more may go.
 UPLOAD_BUDGET_BYTES = 1_000_000
 
 _OPEN = ("open", (), ())
-# (read at, (mode, allowed domains, blocked domains))
 _cache: "tuple[float, tuple[str, tuple[str, ...], tuple[str, ...]]] | None" = None
-# Read-modify-write of the stored rules, so two saves cannot drop each other's change.
 _write_lock = threading.RLock()
 
 
@@ -210,7 +207,6 @@ def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
         tuple(stored["allowed_sites"]),
         tuple(stored["blocked_sites"]),
     )
-    # A save or a newer read may have completed during the database call.
     with _write_lock:
         if _cache is cached:
             _cache = (now, policy)

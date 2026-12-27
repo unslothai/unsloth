@@ -14,9 +14,7 @@ _MAX_LOG = 300
 _REMIND_SECONDS = 5.0
 
 _lock = threading.Lock()
-# request_id -> {"event", "decision", "session", "account_id", "host", "kind"}
 _pending: dict[str, dict] = {}
-# (account_id, chat) -> what that chat allowed and how much it sent: {"hosts", "uploads", "sent"}
 _chats: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
 _log: "deque[dict]" = deque(maxlen = _MAX_LOG)
 

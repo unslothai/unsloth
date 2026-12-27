@@ -4638,7 +4638,6 @@ class NetworkFirewallPayload(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
     mode: Literal["open", "ask", "allowlist"]
-    # Omitted lists keep their stored value, so a mode change cannot overwrite a newer list.
     allowed_sites: Optional[list[StrictStr]] = None
     blocked_sites: Optional[list[StrictStr]] = None
 
@@ -5127,8 +5126,7 @@ def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
     from auth.policy import installation_has_managed_accounts
     from core.inference import os_sandbox
 
-    # Managed accounts run under their own confinement, which holds code to the checkpoint only by
-    # its environment, so the installation as a whole is watched.
+    # Managed accounts use environment-based routing, so report watched install-wide.
     locked = not installation_has_managed_accounts() and os_sandbox.network_confinement_available()
     return NetworkFirewallResponse(**stored, level = "locked" if locked else "watched")
 

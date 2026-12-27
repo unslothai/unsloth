@@ -261,7 +261,6 @@ class TestRoute:
         import auth.policy
         import routes.settings as settings
 
-        # Accounts made by other test modules must not move the reported level.
         monkeypatch.setattr(auth.policy, "installation_has_managed_accounts", lambda: False)
 
         def _make(account, via_api_key = False):
@@ -920,7 +919,6 @@ def test_the_windows_mxc_workload_starts_with_the_checkpoint_in_its_environment(
     for run, source in ((tools._python_exec, "print(1)"), (tools._bash_exec, "echo 1")):
         out = run(source, None, 30, _SESSION, tool_execution_mode = "auto")
         assert "EGRESS 127.0.0.1:" in out, out
-    # MXC egress rules would swap the rc files and drop the session's installed packages.
     assert [plan.egress_proxy for plan in plans] == [False, False]
 
 
@@ -1169,7 +1167,6 @@ def test_a_slow_approval_in_a_github_read_leaves_time_for_the_page_fallback(aski
         out = tools._download_page("https://github.com/o/r/blob/main/a.py", timeout = 1)
     finally:
         tools._PAGE_GATE.reset(token)
-    # The raw file host waited on the chat; the HTML fallback on github.com still gets its turn.
     assert "timed out" not in out, out
     assert fetched == ["raw.githubusercontent.com", "github.com"], fetched
 
@@ -1455,7 +1452,6 @@ def test_sandboxed_curl_reaches_an_allowed_website_through_the_proxy(asking, mon
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hello)
     threading.Thread(target = server.serve_forever, daemon = True).start()
-    # The origin listens on loopback, which the proxy refuses; let only that through.
     real = sandbox_egress.refused_address
     monkeypatch.setattr(
         sandbox_egress, "refused_address", lambda address: address != "127.0.0.1" and real(address)

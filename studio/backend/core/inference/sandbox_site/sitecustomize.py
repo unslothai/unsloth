@@ -112,7 +112,6 @@ def _egress_only_hook(event, args):
         address = args[1] if len(args) > 1 else None
         if not (isinstance(address, tuple) and address):
             return
-        # Loopback reaches host services too, so a direct send goes only to the checkpoint itself.
         if (
             _local_host(address[0])
             and f"127.0.0.1:{address[1] if len(address) > 1 else ''}" == _EGRESS_ONLY
