@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_MMPROJ_SMALL_SIBLING: a projector that does not fit on the GPU beside the model tries a
-smaller quant of itself from the same folder (Q4_K_M, then Q8_0) before the CPU projector."""
-
 from __future__ import annotations
 
 import json
@@ -64,12 +61,10 @@ def test_ladder_order_and_pairing():
     ]
     assert lc._pick_mmproj_small_siblings(names, BF16) == [Q4, Q8]
     assert lc._pick_mmproj_small_siblings(names, "mmproj-Muse-Glimmer-1.5-30B-F16.gguf") == [Q4, Q8]
-    # A Q8_0 projector only steps down to Q4_K_M; a Q4_K_M one has nothing smaller.
     assert lc._pick_mmproj_small_siblings(names, Q8) == [Q4]
     assert lc._pick_mmproj_small_siblings(names, Q4) == []
     assert lc._pick_mmproj_small_siblings([BF16, Q8], BF16) == [Q8]
     assert lc._pick_mmproj_small_siblings(names, None) == []
-    # Other models' projector naming (mmproj-F16 / mmproj-BF16 beside mmproj-Q8_0).
     assert lc._pick_mmproj_small_siblings(
         ["mmproj-Q8_0.gguf", "mmproj-BF16.gguf"], "mmproj-BF16.gguf"
     ) == ["mmproj-Q8_0.gguf"]
@@ -86,7 +81,6 @@ def test_siblings_on_disk(tmp_path):
         str(tmp_path / Q4),
         str(tmp_path / Q8),
     ]
-    # A sibling fetched into another folder counts too.
     other = tmp_path / "fetched"
     other.mkdir()
     (other / Q4).write_bytes(b"z" * 4)
@@ -114,7 +108,6 @@ def _cells(group, vram, profiles):
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    """Child harness processes per group, the same way the golden matrix runs them."""
     H.needs_fork()
     root = tmp_path_factory.mktemp("mmsib")
     models_dir = root / "models"
@@ -132,7 +125,7 @@ def plans(tmp_path_factory):
         (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
         env = dict(os.environ)
         env.pop(SWITCH, None)
-        # Chain off: its 64 verify rows would move cuda-linux 24 GB onto the cuda-win path, which the golden table covers.
+        # Chain off: its verify rows would move cuda-linux 24 GB onto the cuda-win path.
         env["LAUNCH_PLAN_ENV"] = json.dumps({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"})
         res = subprocess.run(
             [
@@ -156,8 +149,7 @@ def plans(tmp_path_factory):
         )
         assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
-            # The harness's own normalisation (no port, alias, ...), paths to basenames: the
-            # hidden-sidecar cells run from their own folder.
+            # Paths become basenames because hidden-sidecar cells run from their own folder.
             argv = tuple(
                 os.path.basename(t) if os.sep in t else t
                 for t in H.normalize(row.get("argv") or [], None)
@@ -175,7 +167,6 @@ def _ctx(argv):
 
 
 def test_windows_24gb_uses_q4_k_m_projector_on_gpu(plans):
-    # Stock: the BF16 projector does not fit beside the model at the 8K floor and runs on the CPU.
     off_argv, off_summ = _plan(plans, "cuda-win", 24, "mmsib_off")
     assert "--no-mmproj-offload" in off_argv
     assert f"mmproj={BF16}" in off_summ
@@ -183,7 +174,7 @@ def test_windows_24gb_uses_q4_k_m_projector_on_gpu(plans):
     assert "--no-mmproj-offload" not in argv, argv
     assert f"mmproj={Q4}" in summ, summ
     assert "spec=dflash:7+md" in summ
-    # Priced at the Q4_K_M size: more context than the Q8_0 plan, less than the CPU projector's.
+    # Q4_K_M size gives more context than Q8_0, less than the CPU projector.
     q8_argv, q8_summ = _plan(plans, "cuda-win", 24, "mmsib_noq4")
     assert f"mmproj={Q8}" in q8_summ and "--no-mmproj-offload" not in q8_argv
     assert _ctx(q8_argv) < _ctx(argv) < _ctx(off_argv)

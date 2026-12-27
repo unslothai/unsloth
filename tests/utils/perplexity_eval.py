@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from tqdm import tqdm
 import torch
 import pandas as pd
@@ -36,12 +37,10 @@ def ppl_model(model, tokenizer, dataset):
 
 
 def add_to_comparison(model_name, ppl):
-    """Record a model's perplexity in the comparison tracker."""
     model_comparison_results[model_name] = {"ppl": ppl}
 
 
 def print_model_comparison():
-    """Print a comparison of all models evaluated so far"""
     if not model_comparison_results:
         print("No model results available for comparison")
         return

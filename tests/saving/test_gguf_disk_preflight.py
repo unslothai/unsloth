@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""GGUF export preflight: the peak is four artefacts on one filesystem, not the model counted twice."""
 
 import contextlib
 import math
@@ -26,12 +13,12 @@ GB = 1024**3
 
 
 def _with_merge_headroom(n_bytes):
-    """Asks for ceil(n_bytes / 0.95), matching the zoo merge guard's int(free * 0.95) check."""
+    """The zoo merge guard checks int(free * 0.95)."""
     return math.ceil(n_bytes / 0.95)
 
 
 def _merge_preflight_ask(total_bytes, merge_bytes):
-    """The 5% reserve covers only the merge; the sibling and other artefacts are charged at face value."""
+    """The 5% reserve covers only the merge; other artefacts are charged at face value."""
     return max(math.ceil(total_bytes), _with_merge_headroom(merge_bytes))
 
 
@@ -40,7 +27,7 @@ class _FakeModel:
 
 
 class _ModelWithLayers:
-    """Only .model.layers layouts get a rebuilt dict; anything else passes the caller's dict through."""
+    """Only .model.layers layouts get a rebuilt dict; others pass the caller's dict through."""
 
     class _Inner:
         layers = ()
@@ -54,8 +41,6 @@ class _FakeAdapterModel:
 
 
 class _ModelWithEmbeddings:
-    """Answers the two embedding getters a weight-only export leaves alone."""
-
     class _Weight:
         def __init__(self, numel):
             self._numel = numel
@@ -90,7 +75,7 @@ class _ModelWithEmbeddings:
 
 @pytest.fixture
 def stub_sizing(monkeypatch):
-    """Stubs sizing and free-space calls; need excludes the cached base, need_with_cache includes it."""
+    """need excludes the cached base model; need_with_cache includes it."""
     state = {"need": 0, "need_with_cache": 0, "free": None, "redirect": (None, None)}
 
     def fake_estimate(**kwargs):
@@ -112,7 +97,7 @@ def stub_sizing(monkeypatch):
     monkeypatch.setattr(S, "estimate_gguf_export_bytes", fake_estimate)
     monkeypatch.setattr(S, "free_bytes", fake_free)
     monkeypatch.setattr(S, "kaggle_tmp_redirect", fake_redirect)
-    # Charge the cache with the export, wherever the host keeps it (a Windows runner: D: vs C:).
+    # Charge the cache with the export wherever the host keeps it (Windows runner: D: vs C:).
     monkeypatch.setattr(S, "_hub_cache_directory", lambda: None)
     monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
     monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
@@ -151,7 +136,6 @@ class TestPreflightOutcomes:
         assert prewarm_ok is True
 
     def test_fits_only_without_the_prewarm(self, stub_sizing, capsys):
-        """The Gemma4 31B case: drop the cache, keep the export."""
         stub_sizing(need = 148 * GB, need_with_cache = 206 * GB, free = 174 * GB)
         directory, prewarm_ok = S._preflight_gguf_disk(
             _FakeModel(), "model", "q8_0", first_conversion = "f16"
@@ -172,7 +156,6 @@ class TestPreflightOutcomes:
         assert "q4_k_m" in message
 
     def test_unmeasurable_model_never_blocks(self, stub_sizing, monkeypatch):
-        """An unmeasurable model blocks nothing and never reaches the Kaggle redirect."""
         redirect_calls = []
         monkeypatch.setattr(
             S,
@@ -202,7 +185,6 @@ class TestPreflightOutcomes:
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == ("model", True)
 
     def test_prewarm_already_off_is_not_offered_as_a_saving(self, stub_sizing, monkeypatch):
-        """With the pre-warm already disabled there is no cache copy to drop."""
         monkeypatch.setenv("UNSLOTH_PREWARM_HUB_CACHE", "0")
         stub_sizing(need = 148 * GB, need_with_cache = 206 * GB, free = 174 * GB)
         directory, prewarm_ok = S._preflight_gguf_disk(
@@ -238,7 +220,6 @@ class TestKaggleRedirectWiring:
         assert out.count("Unsloth: moved") == 1
 
     def test_the_redirected_directory_is_what_gets_size_checked(self, stub_sizing, monkeypatch):
-        """A redirect that is not re-measured would report the old disk."""
         probed = []
 
         def fake_free(path):
@@ -252,7 +233,6 @@ class TestKaggleRedirectWiring:
         )
         monkeypatch.setattr(S, "free_bytes", fake_free)
         S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m")
-        # The directory the redirect moved away from must never be measured.
         assert probed[0] == "/tmp/unsloth_saves/model"
         assert "model" not in probed
         assert set(probed) <= {
@@ -280,7 +260,6 @@ class TestKaggleRedirectWiring:
         assert S._preflight_merge_disk(_FakeModel(), "model", "merged_4bit") == "model"
 
     def test_merge_preflight_skips_adapters(self, monkeypatch):
-        """`lora` on a real PeftModel writes adapters, which are megabytes."""
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: ("/tmp/x", "moved"))
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 10 * GB)
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
@@ -345,7 +324,6 @@ class TestNoLeakIntoSaveKwargs:
             line = line.strip()
             if line.startswith('del arguments["'):
                 deleted.add(line.split('"')[1])
-        # Locals at the snapshot point that are not unsloth_generic_save params must be deleted first.
         introduced = {
             "self",
             "base_model_name",
@@ -362,8 +340,7 @@ class TestNoLeakIntoSaveKwargs:
             assert name in deleted, f"{name} would be passed to unsloth_generic_save"
 
 
-# unsloth_zoo.disk_utils signatures, transcribed: a wrong argument raises TypeError, which callers
-# swallow, silently disabling the guard. test_reference_signatures_match_the_installed_zoo checks them.
+# Copies of unsloth_zoo.disk_utils signatures; a wrong argument's TypeError is swallowed by callers.
 def _zoo_estimate_gguf_export_bytes(
     model = None,
     quantization_methods = (),
@@ -390,7 +367,6 @@ def _zoo_kaggle_tmp_redirect(
 
 @pytest.fixture
 def zoo_api(monkeypatch):
-    """Bind the preflights against the real zoo signatures, not `**kwargs`."""
     monkeypatch.setattr(S, "estimate_gguf_export_bytes", _zoo_estimate_gguf_export_bytes)
     monkeypatch.setattr(S, "model_16bit_bytes", _zoo_model_16bit_bytes)
     monkeypatch.setattr(S, "kaggle_tmp_redirect", _zoo_kaggle_tmp_redirect)
@@ -400,8 +376,6 @@ def zoo_api(monkeypatch):
 
 
 class TestCallsBindToTheZooApi:
-    """A bad kwarg to the zoo estimator raised TypeError into a broad except, so no redirect ever fired."""
-
     def test_merge_preflight_reaches_the_redirect(self, zoo_api):
         assert (
             S._preflight_merge_disk(_FakeModel(), "model", "merged_16bit")
@@ -426,8 +400,6 @@ class TestCallsBindToTheZooApi:
 
 
 class TestMergeSizing:
-    """A merge writes the model once, and a compressed export writes it twice."""
-
     @pytest.fixture
     def sized(self, monkeypatch):
         asked = []
@@ -443,17 +415,16 @@ class TestMergeSizing:
 
     def test_a_plain_merge_is_two_bytes_per_parameter(self, sized):
         S._preflight_merge_disk(_FakeModel(), "model", "merged_16bit")
-        # Not the GGUF estimate, and no headroom: `_FakeModel` has no adapter, so no merge_and_overwrite_lora.
+        # No headroom: `_FakeModel` has no adapter, so no merge_and_overwrite_lora runs.
         assert sized == [_merge_preflight_ask(10 * GB, 0)]
 
     def test_a_float32_merge_is_four_bytes_per_parameter(self, sized):
-        """unsloth#5186: `dtype = float32` doubles the checkpoint, so Kaggle must budget for it."""
+        """unsloth#5186: a float32 merge doubles the checkpoint."""
         S._preflight_merge_disk(_FakeModel(), "model", "merged_16bit", widen_to_float32 = True)
         assert sized == [_merge_preflight_ask(20 * GB, 0)]
 
     @pytest.mark.parametrize("save_method", ["merged 16bit", "MERGED_16BIT", " merged-16bit "])
     def test_supported_spellings_are_measured_too(self, sized, save_method):
-        """`unsloth_save_model` normalizes spaces, so these are the same export."""
         S._preflight_merge_disk(_FakeModel(), "model", save_method)
         assert sized == [_merge_preflight_ask(10 * GB, 0)]
 
@@ -469,12 +440,10 @@ class TestMergeSizing:
         ],
     )
     def test_every_compressed_export_sizes_its_sibling(self, sized, save_method, expected_gb):
-        """`_unsloth_save_compressed_tensors` keeps the merge AND the sibling."""
         S._preflight_merge_disk(_FakeModel(), "model", save_method)
         assert sized == [pytest.approx(_merge_preflight_ask(expected_gb * GB, 10 * GB))]
 
     def test_an_unsupported_near_miss_is_left_to_its_own_error(self, sized):
-        """`_normalize_compressed_method` raises on these; the message is downstream."""
         assert S._preflight_merge_disk(_FakeModel(), "model", "fp4_banana") == "model"
         assert sized == []
 
@@ -482,7 +451,7 @@ class TestMergeSizing:
         "save_method", ["torchao_fp8", "torchao_int8", "portable_fp8", "portable-int8"]
     )
     def test_a_torchao_export_is_sized_by_its_sibling_alone(self, sized, save_method):
-        """Torchao merges into a temp dir, so save_directory holds only the sibling; no reserve applies."""
+        """Torchao merges into a temp dir, so save_directory holds only the sibling; no reserve."""
         S._preflight_merge_disk(_FakeModel(), "model", save_method)
         assert sized == [_merge_preflight_ask(5 * GB, 0)]
 
@@ -499,12 +468,10 @@ class TestMergeSizing:
         assert sized == [_merge_preflight_ask(10 * GB + 2 * GB + 4 * GB, 10 * GB)]
 
     def test_a_model_that_does_not_answer_is_sized_as_before(self, sized):
-        """The old whole-model arithmetic, so this can only ever ask for more."""
         S._preflight_merge_disk(_FakeModel(), "model", "fp8")
         assert sized == [_merge_preflight_ask(15 * GB, 10 * GB)]
 
     def test_the_torchao_merge_really_is_staged_elsewhere(self):
-        """The sizing above is only right while this stays true."""
         import inspect
 
         source = inspect.getsource(S._unsloth_save_torchao)
@@ -514,8 +481,6 @@ class TestMergeSizing:
 
 
 class _FakeParameter:
-    """A parameter the sizing can measure without torch."""
-
     def __init__(self, numel):
         self._numel = numel
 
@@ -524,7 +489,7 @@ class _FakeParameter:
 
 
 class _FakeModule:
-    """parameters() recurses like torch's, so an ignored parent also reports its children's weights."""
+    """parameters() recurses like torch's, so a parent also reports its children's weights."""
 
     def __init__(
         self,
@@ -547,8 +512,6 @@ class _FakeModule:
 
 
 class _ShapedModel(_FakeModule):
-    """A named module tree plus the embedding getters and a config."""
-
     def __init__(
         self,
         children,
@@ -576,7 +539,6 @@ class _Config:
 
 
 def _embedding(numel):
-    """A module whose single weight is also what the getters return."""
     parameter = _FakeParameter(numel)
     module = _FakeModule(parameters = [parameter])
     module.weight = parameter
@@ -584,13 +546,10 @@ def _embedding(numel):
 
 
 def _sibling_bytes(merge_bytes, unquantized_bytes, weight_bits):
-    """The arithmetic `_quantized_sibling_bytes` does, written out."""
     return int((merge_bytes - unquantized_bytes) * weight_bits / 16) + unquantized_bytes
 
 
 class TestTheRecipesIgnoredModulesStay16Bit:
-    """Modules the recipe ignores are copied at 16 bits, so pricing them quantized under-counts."""
-
     @pytest.fixture
     def sized(self, monkeypatch):
         asked = []
@@ -605,7 +564,6 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         return asked
 
     def _vlm(self):
-        """A 10GB VLM: 2GB of input embeddings and a 1GB vision tower."""
         embeddings = _embedding(1024**3)
         visual = _FakeModule(
             children = {
@@ -638,18 +596,16 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         )
 
     def test_the_vision_tower_is_counted_once(self):
-        """`re:.*\\.visual\\..*` matches the tower's children, not just the tower."""
         model = self._vlm()
         patterns = S._compressed_ignore_patterns(model)
         assert S._unquantized_parameter_bytes(model, patterns) == 3 * GB
 
     def test_a_torchao_export_is_charged_none_of_them(self, sized):
-        """torchao quantizes with no ignore list, so charging these over-counts."""
+        """torchao quantizes with no ignore list."""
         S._preflight_merge_disk(self._vlm(), "model", "torchao_fp8")
         assert sized == [_merge_preflight_ask(_sibling_bytes(10 * GB, 2 * GB, 8), 0)]
 
     def test_an_lm_head_module_is_not_counted_twice(self):
-        """`lm_head` is both `get_output_embeddings()` and an ignored name."""
         embeddings = _embedding(1024**3)
         head = _embedding(1024**3)
         model = _ShapedModel(
@@ -663,7 +619,6 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert S._unquantized_parameter_bytes(model, patterns) == 4 * GB
 
     def test_the_moe_gates_are_counted_and_gate_proj_is_not(self):
-        """`re:.*\\.gate$` is anchored: it must not swallow `gate_proj`."""
         embeddings = _embedding(1024**3)
         layer = _FakeModule(
             children = {
@@ -692,12 +647,26 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         # 2GB embeddings + 1GB router gate; `gate_proj` (2GB) quantizes.
         assert S._unquantized_parameter_bytes(model, patterns) == 3 * GB
 
+    @pytest.mark.parametrize("model_type, kept", [("gpt_oss", 8), ("qwen3_moe", 2)])
+    def test_the_experts_of_gpt_oss_are_priced_in_16_bits(self, model_type, kept):
+        embeddings = _embedding(1024**3)
+        experts = _FakeModule(parameters = [_FakeParameter(3 * 1024**3)])
+        layer = _FakeModule(children = {"mlp": _FakeModule(children = {"experts": experts})})
+        model = _ShapedModel(
+            children = {
+                "model": _FakeModule(children = {"embed_tokens": embeddings, "layers": layer}),
+            },
+            config = _Config(model_type = model_type, num_local_experts = 32),
+            input_embeddings = embeddings,
+        )
+        patterns = S._compressed_ignore_patterns(model)
+        assert S._unquantized_parameter_bytes(model, patterns) == kept * GB
+
     def test_a_dense_model_gets_no_gate_patterns(self):
         model = _ShapedModel(children = {}, config = _Config(model_type = "llama"))
         assert "re:.*\\.gate$" not in S._compressed_ignore_patterns(model)
 
     def test_a_model_whose_modules_cannot_be_walked_keeps_the_old_figure(self):
-        """Degrade to today's behaviour rather than raise."""
         model = self._vlm()
 
         def explode():
@@ -707,9 +676,7 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert S._unquantized_parameter_bytes(model, S._compressed_ignore_patterns(model)) == 2 * GB
 
     def test_a_missing_recipe_symbol_leaves_the_estimate_alone(self, monkeypatch):
-        """A renamed or deleted `compressed_ignore_patterns` must not raise."""
         import unsloth._compressed_quantize as Q
-
         monkeypatch.delattr(Q, "compressed_ignore_patterns")
         assert S._compressed_ignore_patterns(self._vlm()) == []
 
@@ -730,29 +697,26 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert S._matches_ignore_pattern("anything", module, ["_FakeModule"])
 
     def test_the_recipe_is_read_from_the_runner_not_restated(self):
-        """The drift this fixes is two copies of one list; keep there being one."""
         import inspect
 
         source = inspect.getsource(S._compressed_ignore_patterns)
         assert "from unsloth._compressed_quantize import compressed_ignore_patterns" in source
         import unsloth._compressed_quantize as Q
 
-        export_source = inspect.getsource(Q._export)
-        assert "compressed_ignore_patterns(config)" in export_source
-        assert "re:.*mtp.*" not in export_source, "_export() must not rebuild the list"
+        assert "compressed_ignore_patterns(config)" in inspect.getsource(Q._ignored_layers)
+        for export in (Q._export_loaded, Q._export_from_files):
+            source = inspect.getsource(export)
+            assert "_ignored_layers" in source
+            assert "re:.*mtp.*" not in source, "the export must not rebuild the list"
 
 
 class TestTorchaoStagingSharesTheRedirectDestination:
-    """Torchao staging and the redirect target share /tmp; one too small for both is refused."""
-
     @pytest.fixture(autouse = True)
     def kaggle(self, monkeypatch):
-        """Only there the temporary merge is made in the temp folder."""
         monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
 
     @pytest.fixture
     def redirected(self, monkeypatch, tmp_path):
-        """A redirect that always fires, onto a real directory the test owns."""
         target = str(tmp_path)
         free = {"bytes": 0}
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 10 * GB)
@@ -779,7 +743,7 @@ class TestTorchaoStagingSharesTheRedirectDestination:
         assert S._preflight_merge_disk(_FakeModel(), "model", "torchao_fp8") == target
 
     def test_a_separate_staging_filesystem_is_not_charged(self, redirected, monkeypatch):
-        """Off Kaggle `tempfile` can be its own mount; then only the sibling lands here."""
+        """Off Kaggle `tempfile` can be its own mount."""
         target, free = redirected
         free["bytes"] = self._SIBLING
         monkeypatch.setattr(S, "_same_filesystem", lambda left, right: False)
@@ -787,7 +751,6 @@ class TestTorchaoStagingSharesTheRedirectDestination:
 
     @pytest.mark.parametrize("save_method", ["merged_16bit", "fp8", "mxfp4"])
     def test_an_export_that_stages_nothing_is_never_cancelled(self, redirected, save_method):
-        """Only torchao stages a second copy; the rest write into `save_directory`."""
         target, free = redirected
         free["bytes"] = 0
         assert S._preflight_merge_disk(_FakeModel(), "model", save_method) == target
@@ -798,7 +761,6 @@ class TestTorchaoStagingSharesTheRedirectDestination:
         assert S._preflight_merge_disk(_FakeModel(), "model", "torchao_fp8") == target
 
     def test_the_staging_is_not_charged_to_the_working_directory(self, monkeypatch):
-        """What `kaggle_tmp_redirect` is asked for stays the sibling alone."""
         asked = []
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: 10 * GB)
         monkeypatch.setattr(
@@ -812,7 +774,7 @@ class TestTorchaoStagingSharesTheRedirectDestination:
         assert asked == [self._SIBLING]
 
     def test_a_cancelled_redirect_says_the_filesystem_is_short(self, monkeypatch, capsys):
-        """A cancelled redirect leaves a short disk that no later guard measures, so warn up front."""
+        """A cancelled redirect leaves a short disk that no later guard measures."""
         import tempfile
 
         working, scratch = 4 * GB, 12 * GB
@@ -882,7 +844,7 @@ class TestTorchaoStagingSharesTheRedirectDestination:
             shutil.rmtree(destination, ignore_errors = True)
 
     def test_the_redirect_creates_its_target_before_returning_it(self, monkeypatch, tmp_path):
-        """Stat-ing the destination is safe: the redirect creates it before returning a message."""
+        """The redirect creates its target before returning a message, so stat-ing it is safe."""
         from unsloth.disk_utils import HAS_ZOO_DISK_UTILS
 
         if not HAS_ZOO_DISK_UTILS:
@@ -915,23 +877,12 @@ class TestTorchaoStagingSharesTheRedirectDestination:
 
 
 class TestASeparateStagingFilesystemIsStillMeasured:
-    """The other half: `_destination_holds_torchao_staging` asks nothing there.
-
-    When `tempfile` resolves onto its own mount that helper returns True and
-    the staging filesystem is never measured at all, so a 4GB tmpfs is handed
-    a 60GB merge and `_unsloth_save_torchao` dies inside `tempfile.mkdtemp`
-    without saying which disk ran out.
-
-    A warning, not a refusal. Cancelling the redirect cannot help: the staging
-    merge goes to TMPDIR either way, so declining the move leaves the same
-    failure and puts the output on the smaller disk too.
-    """
+    """A short staging mount only warns: declining the redirect would not move the TMPDIR merge."""
 
     _STAGING = 10 * GB
 
     @pytest.fixture
     def separate(self, monkeypatch, tmp_path):
-        """A TMPDIR on its own mount, with free space the test dictates."""
         import tempfile
 
         staging = tmp_path / "tmp"
@@ -966,7 +917,6 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         assert capsys.readouterr().out == ""
 
     def test_the_warning_carries_the_merge_guards_own_reserve(self, separate, capsys):
-        """Merge dies between staging_bytes and staging_bytes / 0.95; the warning uses that."""
         separate["staging"] = self._STAGING
         S._preflight_merge_disk(_FakeModel(), "model", "torchao_fp8")
         assert "TMPDIR" in capsys.readouterr().out
@@ -977,7 +927,6 @@ class TestASeparateStagingFilesystemIsStillMeasured:
 
     @pytest.mark.parametrize("save_method", ["merged_16bit", "fp8", "mxfp4"])
     def test_an_export_that_stages_nothing_is_silent(self, separate, capsys, save_method):
-        """Only torchao writes a second full copy outside `save_directory`."""
         separate["staging"] = 0
         S._preflight_merge_disk(_FakeModel(), "model", save_method)
         assert capsys.readouterr().out == ""
@@ -992,7 +941,6 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         assert capsys.readouterr().out == ""
 
     def test_it_warns_rather_than_refusing(self, separate):
-        """The preflight still returns the directory it was given."""
         separate["staging"] = 0
         assert S._preflight_merge_disk(_FakeModel(), "model", "torchao_fp8") == "model"
 
@@ -1001,7 +949,6 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         S._preflight_merge_disk(_FakeModel(), "model", "torchao_fp8")
 
     def test_the_staging_really_is_a_full_second_copy(self):
-        """The warning is only worth printing while this stays true."""
         import inspect
 
         source = inspect.getsource(S._unsloth_save_torchao)
@@ -1010,20 +957,7 @@ class TestASeparateStagingFilesystemIsStillMeasured:
 
 
 class TestTheStagingWarningSurvivesAFreshDestination:
-    """The destination of a first export does not exist yet.
-
-    `_preflight_merge_disk` runs before anything is written, so on a first
-    export `save_directory` is a name and not a directory. Comparing devices
-    by stat-ing it directly raised, the helper's broad handler swallowed the
-    whole probe, and the undersized TMPDIR went unmentioned in exactly the
-    case the warning exists for. The nearest existing ancestor is the
-    filesystem the write lands on, and is what `free_bytes` already measures.
-
-    `os.stat` is faked rather than `_same_filesystem` monkeypatched, because
-    the bug is inside `_same_filesystem` and a stub for it cannot show it.
-    Existence still comes from the real `os.stat`, so the missing directory
-    is genuinely missing.
-    """
+    """A first export's save_directory does not exist yet. Fake os.stat: the bug is in _same_filesystem."""
 
     _STAGING = 10 * GB
 
@@ -1067,28 +1001,23 @@ class TestTheStagingWarningSurvivesAFreshDestination:
         assert "TMPDIR" in capsys.readouterr().out
 
     def test_a_shared_filesystem_is_still_silent(self, fresh, capsys, monkeypatch):
-        """Resolving the ancestor must not turn every fresh path into a warning."""
         monkeypatch.setattr(S, "_filesystem_id", lambda path: 10)
         S._preflight_merge_disk(_FakeModel(), str(fresh / "model"), "torchao_fp8")
         assert capsys.readouterr().out == ""
 
     def test_an_unidentifiable_path_cancels_the_probe(self, fresh, capsys, monkeypatch):
-        """Unmeasurable stays "cannot tell", which is silence and not a guess."""
         monkeypatch.setattr(S, "_filesystem_id", lambda path: None)
         S._preflight_merge_disk(_FakeModel(), str(fresh / "model"), "torchao_fp8")
         assert capsys.readouterr().out == ""
 
 
 class TestMergeHeadroomMatchesTheZooGuard:
-    """A working dir that is just big enough is not: the zoo merge refuses anything above free * 0.95."""
-
     @pytest.fixture(autouse = True)
     def adapter(self, monkeypatch):
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
 
     @pytest.fixture
     def kaggle(self, monkeypatch):
-        """A `kaggle_tmp_redirect` that answers like the real one."""
         free_working = 31 * GB
 
         def fake_redirect(
@@ -1129,7 +1058,6 @@ class TestMergeHeadroomMatchesTheZooGuard:
             forwards_state_dict = True,
             writer_runs_merge_guard = True,
         )
-        # Free space satisfying this preflight also satisfies the merge's 5% reserve.
         assert int(asked[0] * 0.95) >= 30 * GB
         assert int(31 * GB * 0.95) < 30 * GB
 
@@ -1146,7 +1074,6 @@ class TestSixteenBitCheckpointDetection:
             self.config = type("cfg", (), {"_name_or_path": directory})()
 
     def test_a_hub_id_still_writes_a_checkpoint(self):
-        """The non-PEFT fallback `save_pretrained`s the whole model first."""
         assert S._gguf_writes_16bit_checkpoint(self._NonPeft()) is True
 
     def test_an_existing_local_checkpoint_is_reused(self, tmp_path):
@@ -1194,7 +1121,6 @@ class TestFallbackCheckpointDtype:
         assert S._fallback_checkpoint_extra_bytes(model) == 0
 
     def test_a_reused_checkpoint_on_disk_adds_nothing(self, sized_from_parameters, tmp_path):
-        """Nothing is written, whatever dtype the model is in memory."""
         torch = sized_from_parameters
         model = torch.nn.Linear(8, 8, dtype = torch.float32)
         model.config = type("cfg", (), {"_name_or_path": str(tmp_path)})()
@@ -1231,7 +1157,7 @@ class TestFallbackCheckpointDtype:
 
 
 class TestFullModelSavedAsLora:
-    """A "lora" save on a model with no adapter writes the whole model, so it is sized like a merge."""
+    """A "lora" save with no adapter writes the whole model, so it is sized like a merge."""
 
     @pytest.fixture
     def sized(self, monkeypatch):
@@ -1259,7 +1185,6 @@ class TestFullModelSavedAsLora:
         assert sized == [_merge_preflight_ask(expected, 0)]
 
     def test_it_is_sized_at_the_tensors_own_dtype(self, sized):
-        """Four bytes per parameter for fp32, not the two a merge writes."""
         model = self._float32_model()
         n_parameters = sum(p.numel() for p in model.parameters())
         assert S._full_model_checkpoint_bytes(model) == n_parameters * 4
@@ -1274,7 +1199,6 @@ class TestFullModelSavedAsLora:
         assert S._full_model_checkpoint_bytes(model) == n_parameters * 2
 
     def test_an_adapter_save_is_still_skipped(self, sized, monkeypatch):
-        """A real PeftModel writes adapters only; moving those buys nothing."""
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
         assert S._preflight_merge_disk(_FakeAdapterModel(), "model", "lora") == "model"
         assert sized == []
@@ -1310,7 +1234,6 @@ class TestFullModelSavedAsLora:
         assert described == ["model checkpoint"]
 
     def test_the_fallback_really_writes_the_whole_model(self):
-        """The sizing above is only right while this stays true."""
         import inspect
 
         source = inspect.getsource(S.unsloth_generic_save)
@@ -1318,7 +1241,7 @@ class TestFullModelSavedAsLora:
         assert "model.save_pretrained(save_directory, **_save_kwargs)" in source
 
     def test_a_caller_state_dict_is_what_gets_measured(self, sized):
-        """Only 16bit saves cast the dict; lora saves may write fp32, doubling the estimate."""
+        """Only 16bit saves cast the dict; lora saves may write fp32."""
         import torch
 
         model = torch.nn.Linear(8, 8, dtype = torch.float16)
@@ -1329,7 +1252,6 @@ class TestFullModelSavedAsLora:
         assert sized == [_merge_preflight_ask(n_parameters * 4, 0)]
 
     def test_no_state_dict_measures_the_model(self, sized):
-        """`None` is the only spelling of "the caller passed nothing"."""
         model = self._float32_model()
         n_parameters = sum(p.numel() for p in model.parameters())
         assert S._full_model_checkpoint_bytes(model, None) == n_parameters * 4
@@ -1344,9 +1266,7 @@ class TestFullModelSavedAsLora:
         assert sized == [], "nothing is written, so nothing is asked for"
 
     def test_the_writer_really_forwards_an_empty_dict(self):
-        """The sizing above is only right while this stays true."""
         import inspect
-
         source = inspect.getsource(S.unsloth_generic_save)
         assert (
             'if state_dict is not None:\n            _save_kwargs["state_dict"] = state_dict'
@@ -1354,7 +1274,7 @@ class TestFullModelSavedAsLora:
         )
 
     def test_both_call_sites_forward_the_dict(self, monkeypatch):
-        """Both call sites must forward state_dict; driven, not grepped, since the text recurs."""
+        """Driven, not grepped, since the call text recurs."""
         import torch
 
         seen = []
@@ -1429,7 +1349,6 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
         assert sized == [_merge_preflight_ask(expected, 0)]
 
     def test_an_empty_dict_writes_nothing(self, sized):
-        """`{}` reaches `save_pretrained` and no model tensor is written."""
         assert (
             S._preflight_merge_disk(
                 self._model(),
@@ -1443,7 +1362,6 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
         assert sized == [], "nothing is written, so nothing is asked for"
 
     def test_no_dict_measures_the_model(self, sized):
-        """`None` is when the writer builds the dictionary itself."""
         S._preflight_merge_disk(
             self._model(),
             "model",
@@ -1454,7 +1372,7 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
         assert sized == [_merge_preflight_ask(10 * GB, 0)]
 
     def test_an_adapter_merge_ignores_the_dict(self, sized, monkeypatch):
-        """A PeftModel goes to `merge_and_overwrite_lora`, which takes none."""
+        """`merge_and_overwrite_lora` takes no state_dict."""
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
         S._preflight_merge_disk(
             _FakeAdapterModel(),
@@ -1474,11 +1392,11 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
             "merged_16bit",
             state_dict = self._dict(),
         )
-        # It writes the shards itself with no zoo guard: sized at 2 bytes/param, no reserve.
+        # It writes the shards itself with no zoo guard: 2 bytes/param, no reserve.
         assert sized == [_merge_preflight_ask(10 * GB, 0)]
 
     def test_each_call_site_says_what_its_writer_does_with_the_dict(self, monkeypatch):
-        """Checks the .model.layers path, the only one where unsloth_save_model rebuilds the dict."""
+        """Only on the .model.layers path does unsloth_save_model rebuild the dict."""
         import torch
 
         seen = []
@@ -1512,22 +1430,17 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
         assert seen == [(False, False, False), (True, False, True)]
 
     def test_the_writers_really_differ(self):
-        """The split above is only right while these two stay as they are."""
         import inspect
 
         generic = inspect.getsource(S.unsloth_generic_save)
         assert '("16bit" in save_method or is_qwen3_5_vlm) and state_dict is None' in generic
         assert "state_dict = _cast_state_dict_16bit(model, state_dict, _target_dtype)" in generic
-        # The other writer overwrites the caller's dictionary with its own.
         assert "state_dict = OrderedDict()" in inspect.getsource(S.unsloth_save_model)
 
 
 class TestTheGgufSiblingIsMeasuredToo:
-    """The GGUF sibling sits on the parent's filesystem, so measure it too, not only save_directory."""
-
     @pytest.fixture
     def split(self, monkeypatch):
-        """Free space per path, and the estimate split into its two halves."""
         state = {"free": 1000 * GB, "sibling_free": 1000 * GB, "separate": False}
 
         def fake_free(path):
@@ -1566,7 +1479,6 @@ class TestTheGgufSiblingIsMeasuredToo:
         [(1000, ("model", True)), (40, ("model", False))],
     )
     def test_one_filesystem_is_unchanged(self, split, free_gb, expected):
-        """Both probes return the same figure, so nothing new can fire."""
         split.update(free = free_gb * GB, sibling_free = free_gb * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == expected
 
@@ -1608,8 +1520,6 @@ class TestTheGgufSiblingIsMeasuredToo:
     def test_an_estimator_that_cannot_size_the_sibling_keeps_the_main_guard(
         self, split, monkeypatch
     ):
-        """The new call must not be able to switch the whole preflight off."""
-
         def fake_estimate(**kwargs):
             if not kwargs.get("needs_merge", True):
                 raise TypeError("older unsloth_zoo")
@@ -1621,7 +1531,6 @@ class TestTheGgufSiblingIsMeasuredToo:
             S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m")
 
     def test_the_export_writes_where_the_preflight_measured(self):
-        """One definition, so the two cannot drift apart."""
         import inspect
 
         assert S._gguf_output_directory("model") == "model_gguf"
@@ -1631,8 +1540,6 @@ class TestTheGgufSiblingIsMeasuredToo:
 
 
 class TestEachFilesystemIsChargedForWhatItHolds:
-    """Two filesystems: each is charged only for what lands on it, not the aggregate on one disk."""
-
     CHECKPOINT = 16 * GB
     SIBLING = 18 * GB
     AGGREGATE = 34 * GB
@@ -1656,7 +1563,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         )
         monkeypatch.setattr(S, "estimate_gguf_export_bytes", fake_estimate)
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: ("model", None))
-        # Same split as above: only the save-dir / sibling pair differs.
         monkeypatch.setattr(
             S,
             "_on_separate_filesystems",
@@ -1674,13 +1580,12 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         return state
 
     def test_a_split_export_that_fits_is_not_refused(self, split):
-        """20GB holds the 16GB checkpoint; the 18GB of quants go elsewhere."""
         split.update(free = 20 * GB, sibling_free = 1000 * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == ("model", False)
 
     @pytest.mark.parametrize("free_gb,fits", [(17, True), (16, False)])
     def test_the_checkpoint_portion_is_the_boundary(self, split, free_gb, fits):
-        """The checkpoint share is charged the 0.95 reserve, so the boundary is 16.85GB, not 16GB."""
+        """The 0.95 reserve puts the checkpoint boundary at 16.85GB, not 16GB."""
         split.update(free = free_gb * GB, sibling_free = 1000 * GB)
         if fits:
             assert S._preflight_gguf_disk(_FakeAdapterModel(), "model", "q4_k_m") == (
@@ -1693,26 +1598,22 @@ class TestEachFilesystemIsChargedForWhatItHolds:
             assert "about 16.8GB" in str(error.value)
 
     def test_the_cache_copy_is_charged_here_too(self, split):
-        """The pre-warm copy counts here: 30GB free keeps it, 29GB drops it rather than refusing."""
         split.update(free = 30 * GB, sibling_free = 1000 * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == ("model", True)
         split.update(free = 29 * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == ("model", False)
 
     def test_the_split_carries_the_merge_guards_own_reserve(self, split):
-        """The split keeps the 0.95 reserve on the checkpoint, else it passes what merge rejects."""
         split.update(free = 16 * GB, sibling_free = 1000 * GB)
         with pytest.raises(RuntimeError):
             S._preflight_gguf_disk(_FakeAdapterModel(), "model", "q4_k_m")
         assert S.free_bytes("model") * S._MERGE_FREE_SPACE_RESERVE < self.CHECKPOINT
 
     def test_only_a_lora_merge_is_charged_the_reserve(self, split):
-        """Only a LoRA merge is charged the reserve; a non-PEFT checkpoint uses bare save_pretrained."""
         split.update(free = 16 * GB, sibling_free = 1000 * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == ("model", False)
 
     def test_the_non_peft_writer_really_has_no_guard(self):
-        """The reserve is only skippable while this stays true."""
         import inspect
 
         source = inspect.getsource(S.unsloth_save_pretrained_gguf)
@@ -1721,7 +1622,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         assert "merge_and_overwrite_lora" not in fallback
 
     def test_an_export_writing_no_merge_is_not_charged_the_reserve(self, split):
-        """needs_merge = False reaches no merge guard, so it pays no reserve."""
         split.update(free = 1 * GB, sibling_free = 1000 * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m", needs_merge = False) == (
             "model",
@@ -1729,7 +1629,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         )
 
     def test_the_reserve_never_exceeds_the_aggregate(self, split, monkeypatch):
-        """A small sibling must not add a refusal: the split reserve is clamped to the aggregate need."""
         monkeypatch.setattr(
             S,
             "estimate_gguf_export_bytes",
@@ -1745,7 +1644,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         assert S._preflight_gguf_disk(_FakeAdapterModel(), "model", "q4_k_m") == ("model", False)
 
     def test_a_short_sibling_roomier_than_the_checkpoint_disk_still_refuses(self, split):
-        """A short sibling must still refuse, since the aggregate comparison no longer catches it."""
         split.update(free = 5 * GB, sibling_free = 10 * GB)
         with pytest.raises(RuntimeError) as error:
             S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m")
@@ -1764,7 +1662,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         ],
     )
     def test_one_filesystem_is_unchanged_across_the_range(self, split, free_gb, expected):
-        """A single filesystem keeps the old outcomes: refuse under 34GB, drop the pre-warm under 48GB."""
         split.update(free = free_gb * GB, sibling_free = free_gb * GB, separate = False)
         if expected == "raises":
             with pytest.raises(RuntimeError) as error:
@@ -1775,14 +1672,12 @@ class TestEachFilesystemIsChargedForWhatItHolds:
             assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == expected
 
     def test_one_filesystem_that_moved_between_the_probes_is_still_one(self, split):
-        """disk_usage reads on one filesystem can differ; device id, not free space, decides."""
         split.update(free = 20 * GB, sibling_free = 20 * GB - 4096, separate = False)
         with pytest.raises(RuntimeError) as error:
             S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m")
         assert "about 34.0GB" in str(error.value)
 
     def test_two_filesystems_with_the_same_free_space_are_still_two(self, split):
-        """And the converse: equal figures are not evidence of one filesystem."""
         split.update(free = 20 * GB, sibling_free = 20 * GB, separate = True)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m") == ("model", False)
 
@@ -1795,8 +1690,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         assert "about 34.0GB" in str(error.value)
 
     def test_a_sibling_the_estimator_cannot_size_charges_the_aggregate(self, split, monkeypatch):
-        """`need_sibling` falls back to 0, so `need - need_sibling` is `need`."""
-
         def fake_estimate(**kwargs):
             if not kwargs.get("needs_merge", True):
                 raise TypeError("older unsloth_zoo")
@@ -1809,7 +1702,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         assert "about 34.0GB" in str(error.value)
 
     def _outcome_before(self, free, sibling_free):
-        """What the previous revision did: sibling refusal, then the aggregate."""
         if sibling_free < free and sibling_free < self.SIBLING:
             return "raises"
         if free >= self.AGGREGATE_WITH_CACHE:
@@ -1819,7 +1711,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         return "raises"
 
     def test_the_split_never_refuses_where_the_aggregate_allowed(self, split):
-        """The split may cancel a redirect but must never add a refusal the aggregate would have allowed."""
         for free_gb in (1, 5, 16, 17, 20, 34, 48, 100):
             for sibling_gb in (1, 5, 17, 18, 19, 50, 1000):
                 split.update(free = free_gb * GB, sibling_free = sibling_gb * GB)
@@ -1832,14 +1723,12 @@ class TestEachFilesystemIsChargedForWhatItHolds:
                     assert before == "raises", (free_gb, sibling_gb)
 
     def test_the_probe_matches_free_bytes_on_one_filesystem(self, tmp_path):
-        """Inert on ordinary setups: the unmade sibling shares the directory's filesystem."""
         directory = tmp_path / "model"
         directory.mkdir()
         assert S._on_separate_filesystems(str(directory), f"{directory}_gguf") is False
         assert S._filesystem_id(str(directory)) == S._filesystem_id(f"{directory}_gguf")
 
     def test_the_probe_sees_a_real_second_filesystem(self, tmp_path):
-        """A symlinked save directory on another mount: the reachable case."""
         other = "/dev/shm"
         if not os.path.isdir(other) or os.stat(other).st_dev == os.stat(tmp_path).st_dev:
             pytest.skip("no second filesystem available here")
@@ -1848,8 +1737,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         assert S._on_separate_filesystems(str(directory), f"{directory}_gguf") is True
 
     def test_an_unidentifiable_path_is_not_split(self):
-        """Unmeasurable is never read as two filesystems."""
-
         class _Unusable:
             def __str__(self):
                 raise ValueError("not a path")
@@ -1858,7 +1745,6 @@ class TestEachFilesystemIsChargedForWhatItHolds:
         assert S._on_separate_filesystems(_Unusable(), "model_gguf") is False
 
     def test_a_zero_device_id_is_unmeasurable(self, tmp_path, monkeypatch):
-        """Windows fills `st_dev` from the volume serial; zero means it did not."""
         directory = tmp_path / "model"
         directory.mkdir()
 
@@ -1890,14 +1776,11 @@ class TestDisabledImatrixIsNotSizedAsAnImatrix:
         assert S._resolve_imatrix_file(_FakeModel(), str(path), None, str(tmp_path)) == str(path)
 
     def test_a_disabled_imatrix_keeps_the_single_pass_conversion(self):
-        """The point of the flag: q8_0 alone converts straight to q8_0."""
         assert S._choose_first_conversion(["q8_0"], "f16", has_imatrix = False) == "q8_0"
         assert S._choose_first_conversion(["q8_0"], "f16", has_imatrix = True) == "f16"
 
 
 class TestKaggleNeverPricesACacheCopy:
-    """Pre-warm never runs on Kaggle or Colab, so pricing a cache copy there would move exports to /tmp."""
-
     @pytest.fixture
     def asked(self, monkeypatch):
         seen = []
@@ -1935,8 +1818,6 @@ class TestKaggleNeverPricesACacheCopy:
 
 
 class _Packed4bitParameter:
-    """A Params4bit's numel() counts packed storage, so sizing uses logical_numel from quant_state.shape."""
-
     class _QuantState:
         def __init__(self, shape):
             self.shape = shape
@@ -1950,8 +1831,6 @@ class _Packed4bitParameter:
 
 
 class _NamedModule(_FakeModule):
-    """A `_FakeModule` that can also name its parameters, as torch does."""
-
     def named_parameters(self, prefix = ""):
         for index, parameter in enumerate(self._parameters):
             yield f"{prefix}weight{index}", parameter
@@ -1960,11 +1839,8 @@ class _NamedModule(_FakeModule):
 
 
 class TestIgnoredModulesAreSizedFromLogicalShapes:
-    """Ignored subtrees must use logical_numel, not numel(), or the quantized sibling is undersized."""
-
     @pytest.fixture
     def logical(self, monkeypatch):
-        """Stubs logical_numel; checks save.py asks per parameter and passes its name along."""
         seen = []
 
         def fake_logical_numel(parameter, name = ""):
@@ -1975,7 +1851,6 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         return seen
 
     def _model(self):
-        """Qwen3-Next shaped: a 4-bit `linear_attn` the recipe will not touch."""
         return _ShapedModel(
             children = {
                 "model": _NamedModule(
@@ -2008,7 +1883,6 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         assert S._unquantized_parameter_bytes(model, patterns) == 8 * GB
 
     def test_the_packed_count_is_not_what_is_used(self, monkeypatch):
-        """Without the logical lookup the same subtree prices at half."""
         monkeypatch.setattr(S, "logical_numel", lambda parameter, name = "": parameter.numel())
         model = self._model()
         patterns = S._compressed_ignore_patterns(model)
@@ -2030,7 +1904,6 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         assert logical, "the embedding weight was measured without the helper"
 
     def test_a_module_that_cannot_name_its_parameters_still_counts(self, logical):
-        """`_FakeModule` has no `named_parameters`, and must still be sized."""
         model = _ShapedModel(
             children = {
                 "visual": _FakeModule(parameters = [_FakeParameter(1 * GB)]),
@@ -2040,9 +1913,7 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         assert S._unquantized_parameter_bytes(model, ["re:.*visual.*"]) == 2 * GB
 
     def test_the_helper_is_the_one_the_merge_estimate_uses(self):
-        """One definition, so the two sizings cannot drift apart."""
         from unsloth import disk_utils
-
         assert S.logical_numel is disk_utils.logical_numel
         assert "logical_numel" in disk_utils.__all__
 
@@ -2056,8 +1927,6 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
 
 
 class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
-    """A disposable merge is freed before the quants run, so it is not charged with the other two phases."""
-
     AGGREGATE = 141 * GB
     AGGREGATE_WITH_CACHE = 204 * GB
     MERGE_PHASE = 123 * GB  # merge + intermediate, before reclamation
@@ -2081,7 +1950,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
             lambda path: 1000 * GB if str(path).endswith("_gguf") else state["free"],
         )
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: (a[0], None))
-        # Only the save-dir / sibling pair is split; the conversion is never charged to the save dir's disk.
         monkeypatch.setattr(
             S,
             "_on_separate_filesystems",
@@ -2093,7 +1961,7 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
         monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
         monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
-        # Without bf16 the preflight lowers a bf16 first conversion to f16, which adds a quantize pass.
+        # Without bf16 support the preflight lowers bf16 to f16, adding a quantize pass.
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
         state["directory"] = str(tmp_path / "model")
         return state
@@ -2112,13 +1980,11 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert self._preflight(phases) == (phases["directory"], False)
 
     def test_a_merge_that_is_not_disposable_still_needs_all_three(self, phases):
-        """The SentenceTransformer export keeps its merge, so it pays for it."""
         with pytest.raises(RuntimeError) as error:
             self._preflight(phases, merge_is_disposable = False)
         assert "141.0GB" in str(error.value)
 
     def test_the_default_is_the_aggregate(self, phases):
-        """Every caller that does not opt in behaves exactly as before."""
         with pytest.raises(RuntimeError):
             S._preflight_gguf_disk(
                 _FakeModel(), phases["directory"], "q4_k_m", first_conversion = "bf16"
@@ -2142,14 +2008,12 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert self._preflight(phases) == (phases["directory"], False)
 
     def test_an_export_with_no_merge_is_unchanged(self, phases):
-        """Nothing was written here to reclaim, so the sibling total stands."""
         phases.update(free = 70 * GB)
         with pytest.raises(RuntimeError) as error:
             self._preflight(phases, needs_merge = False)
         assert "78.0GB" in str(error.value)
 
     def test_a_single_pass_export_gets_no_relief(self, phases):
-        """No quantize pass follows, so there is nothing to reclaim for."""
         phases.update(free = 132 * GB)
         with pytest.raises(RuntimeError) as error:
             S._preflight_gguf_disk(
@@ -2162,7 +2026,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert "141.0GB" in str(error.value)
 
     def test_a_reused_output_directory_gets_no_relief(self, phases):
-        """The reclamation never deletes weights it did not write."""
         directory = phases["directory"]
         os.makedirs(directory, exist_ok = True)
         with open(os.path.join(directory, "model.safetensors"), "w") as handle:
@@ -2172,7 +2035,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert "141.0GB" in str(error.value)
 
     def test_an_unrelated_file_in_the_output_directory_is_not_a_merge(self, phases):
-        """A training `output_dir` holding an optimizer state still qualifies."""
         directory = phases["directory"]
         os.makedirs(directory, exist_ok = True)
         with open(os.path.join(directory, "optimizer.pt"), "w") as handle:
@@ -2189,15 +2051,13 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert "141.0GB" in str(error.value)
 
     def test_split_storage_charges_each_side_instead(self, phases):
-        """The reclamation declines across filesystems, so the relief must too."""
         phases.update(separate = True, free = 62 * GB)
-        # 141 - 78 = 63GB checkpoint, 66.3GB with the merge's 0.95 reserve; 62GB holds neither.
+        # 141 - 78 = 63GB checkpoint, 66.3GB with the merge's 0.95 reserve.
         with pytest.raises(RuntimeError) as error:
             self._preflight(phases)
         assert "66.3GB" in str(error.value)
 
     def test_it_can_only_ever_lower_the_figure(self, phases, monkeypatch):
-        """An estimator whose phases exceed the aggregate changes nothing."""
         monkeypatch.setattr(
             S,
             "estimate_gguf_export_bytes",
@@ -2224,7 +2084,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert "141.0GB" in str(error.value)
 
     def _redirect_ask(self, phases, monkeypatch, **kwargs):
-        """On Kaggle, the only environment the redirect fires in, where a cache copy is never charged."""
         asked = []
         monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(
@@ -2237,12 +2096,11 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         try:
             self._preflight(phases, **kwargs)
         except RuntimeError:
-            # The ask is recorded before the refusal: a declined move then a refusal is what a small aggregate does.
+            # The ask is recorded before the refusal.
             pass
         return asked
 
     def test_the_redirect_is_asked_for_the_peak_and_not_the_aggregate(self, phases, monkeypatch):
-        """Ask the redirect for the 123GB peak, not the 141GB aggregate, or a fitting export gets moved."""
         assert self._redirect_ask(phases, monkeypatch) == [self.MERGE_PHASE]
 
     def test_a_merge_that_is_not_disposable_still_asks_the_aggregate(self, phases, monkeypatch):
@@ -2250,13 +2108,11 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert asked == [self.AGGREGATE]
 
     def test_split_storage_asks_the_aggregate(self, phases, monkeypatch):
-        """The reclamation declines across filesystems, so the ask must too."""
         phases.update(separate = True)
         asked = self._redirect_ask(phases, monkeypatch)
         assert asked == [self.AGGREGATE]
 
     def _reuse(self, phases):
-        """Leave a previous export's checkpoint in the output directory."""
         directory = phases["directory"]
         os.makedirs(directory, exist_ok = True)
         with open(os.path.join(directory, "model.safetensors"), "w") as handle:
@@ -2264,19 +2120,15 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         return directory
 
     def test_a_reused_output_directory_asks_the_aggregate_first(self, phases, monkeypatch):
-        """After a declined move, ask the peak too: the relocated export really peaks at 123GB."""
         self._reuse(phases)
         assert self._redirect_ask(phases, monkeypatch) == [self.AGGREGATE, self.MERGE_PHASE]
 
     def test_a_reused_output_directory_with_room_here_is_asked_once(self, phases, monkeypatch):
-        """Nothing is refused here, so there is nothing a move could rescue."""
         self._reuse(phases)
         phases.update(free = self.AGGREGATE)
         assert self._redirect_ask(phases, monkeypatch) == [self.AGGREGATE]
 
     def _zoo_redirect(self, phases, monkeypatch, tmp_path, working_free, tmp_free):
-        """Runs the preflight against kaggle_tmp_redirect's own move rule; returns where the export
-        lands."""
         target = str(tmp_path / "overlay" / "unsloth_saves" / "model")
         asked = []
 
@@ -2306,7 +2158,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
     def test_a_reused_directory_is_relocated_instead_of_refused(
         self, phases, monkeypatch, tmp_path, capsys
     ):
-        """A reused directory is relocated rather than refused when the 123GB peak fits on the overlay."""
         self._reuse(phases)
         phases.update(free = 100 * GB)
         asked, directory = self._zoo_redirect(
@@ -2319,7 +2170,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
     def test_a_move_the_aggregate_would_have_made_is_not_cancelled(
         self, phases, monkeypatch, tmp_path
     ):
-        """The peak is asked outright, since no merge is reclaimable here and the aggregate would refuse."""
         self._reuse(phases)
         phases.update(free = 130 * GB)
         asked, directory = self._zoo_redirect(
@@ -2329,7 +2179,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
         assert directory == str(tmp_path / "overlay" / "unsloth_saves" / "model")
 
     def test_save_to_gguf_passes_the_flag_through(self):
-        """The preflight and the reclamation must agree about disposability."""
         import inspect
 
         source = inspect.getsource(S.unsloth_save_pretrained_gguf)
@@ -2340,8 +2189,6 @@ class TestADisposableMergeIsNotChargedForAllThreeAtOnce:
 
 
 class TestTheConversionWorkingDirectoryIsMeasured:
-    """A bare --outfile resolves against the CWD, so the intermediate GGUF lands on the CWD's disk."""
-
     TMP = "/tmp/unsloth_saves/model"
     WORKING = "/kaggle/working"
 
@@ -2392,7 +2239,6 @@ class TestTheConversionWorkingDirectoryIsMeasured:
         assert self._preflight() == (self.TMP, True)
 
     def test_the_boundary_is_the_conversion_alone(self, kaggle):
-        """Not the whole export: only the intermediate passes through here."""
         kaggle.update(cwd_free = 30 * GB)
         assert self._preflight() == (self.TMP, True)
         kaggle.update(cwd_free = 29 * GB)
@@ -2400,7 +2246,6 @@ class TestTheConversionWorkingDirectoryIsMeasured:
             self._preflight()
 
     def test_a_working_directory_on_the_same_filesystem_is_not_charged(self, kaggle):
-        """Then the move is a rename and the bytes are already counted."""
         kaggle.update(conversion = "/tmp/somewhere", cwd_free = 1 * GB)
         assert self._preflight() == (self.TMP, True)
 
@@ -2417,7 +2262,6 @@ class TestTheConversionWorkingDirectoryIsMeasured:
         assert self._preflight() == ("/kaggle/working/model", True)
 
     def test_a_staged_conversion_does_not_charge_the_working_directory(self, kaggle, monkeypatch):
-        """Staged inside the `_gguf` folder, the intermediate never touches /kaggle/working."""
         seen = []
         monkeypatch.setattr(
             S, "_gguf_conversion_is_staged", lambda directory: seen.append(directory) or True
@@ -2428,8 +2272,6 @@ class TestTheConversionWorkingDirectoryIsMeasured:
 
 
 class TestWhereTheConversionWrites:
-    """`_gguf_conversion_directory` mirrors `convert_to_gguf`'s own rule."""
-
     def test_a_writable_working_directory_wins(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         assert S._gguf_conversion_directory("model") == os.getcwd()
@@ -2447,8 +2289,6 @@ class TestWhereTheConversionWrites:
 
 
 class TestTheStagingPrediction:
-    """`_gguf_conversion_is_staged` must agree with `_gguf_conversion_staging`."""
-
     def test_a_writable_parent_stages(self, tmp_path, monkeypatch):
         monkeypatch.setattr(S, "IS_WINDOWS", False)
         target = tmp_path / "a" / "model_gguf"
@@ -2475,15 +2315,12 @@ class TestTheStagingPrediction:
 
 
 class TestAColocatedConversionIsChargedWithTheCheckpoint:
-    """Colocated: the conversion sits beside checkpoint until moved; both count on one disk."""
-
     CHECKPOINT = 60 * GB
     SIBLING = 60 * GB
     CONVERSION = 60 * GB
 
     @pytest.fixture
     def colocated(self, monkeypatch):
-        # One device map, not a stub per pair, so the three paths always describe a real machine.
         state = {"free": 100 * GB, "devices": {"model": 1, "model_gguf": 2, "work": 1}}
 
         def fake_estimate(**kwargs):
@@ -2511,7 +2348,6 @@ class TestAColocatedConversionIsChargedWithTheCheckpoint:
         return S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m", first_conversion = "bf16")
 
     def test_both_artefacts_are_charged_to_the_one_filesystem(self, colocated):
-        """100GB holds either alone and not the pair."""
         with pytest.raises(RuntimeError) as error:
             self._preflight()
         assert "120.0GB" in str(error.value)
@@ -2521,12 +2357,10 @@ class TestAColocatedConversionIsChargedWithTheCheckpoint:
         assert self._preflight() == ("model", True)
 
     def test_a_conversion_elsewhere_is_charged_only_once(self, colocated):
-        """The working directory on the sibling's disk leaves this one alone."""
         colocated["devices"]["work"] = 2
         assert self._preflight() == ("model", True)
 
     def test_an_unmeasurable_working_directory_charges_nothing_extra(self, colocated, monkeypatch):
-        """`_shares_filesystem` says no to what it cannot see, so this is unchanged."""
         monkeypatch.setattr(S, "_gguf_conversion_directory", lambda directory: None)
         monkeypatch.setattr(S, "_gguf_conversion_is_staged", lambda directory: False)
         assert self._preflight() == ("model", True)
@@ -2538,8 +2372,6 @@ class TestAColocatedConversionIsChargedWithTheCheckpoint:
 
 
 class TestTheMergeGuardAndTheConversionAreTwoPhases:
-    """The merge and conversion are separate phases; their peaks are taken separately, never summed."""
-
     CHECKPOINT = 60 * GB
     SIBLING = 60 * GB
     CONVERSION = 60 * GB
@@ -2580,7 +2412,6 @@ class TestTheMergeGuardAndTheConversionAreTwoPhases:
         )
 
     def test_the_taller_phase_decides_and_not_their_sum(self, colocated_merge):
-        """122GB clears the 63.2GB merge and then the 120GB pair."""
         assert self._preflight() == ("model", True)
 
     def test_the_pair_is_still_charged_in_full(self, colocated_merge):
@@ -2590,14 +2421,12 @@ class TestTheMergeGuardAndTheConversionAreTwoPhases:
         assert "120.0GB" in str(error.value)
 
     def test_the_merge_reserve_survives_a_small_conversion(self, colocated_merge):
-        """Taking the max of merge and conversion must keep the 63.2GB merge reserve, so 61GB refuses."""
         colocated_merge.update(conversion = 1 * GB, free = 62 * GB)
         with pytest.raises(RuntimeError) as error:
             self._preflight()
         assert "63.2GB" in str(error.value)
 
     def test_a_non_peft_export_is_unchanged(self, colocated_merge):
-        """No merge guard, so the requirement is the pair and nothing more."""
         colocated_merge.update(free = 120 * GB)
         assert S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m", first_conversion = "bf16") == (
             "model",
@@ -2605,7 +2434,6 @@ class TestTheMergeGuardAndTheConversionAreTwoPhases:
         )
 
     def test_the_guard_really_runs_before_the_conversion(self):
-        """The two phases are only separate while the merge is written first."""
         import inspect
 
         source = inspect.getsource(S.unsloth_save_pretrained_gguf)
@@ -2614,8 +2442,6 @@ class TestTheMergeGuardAndTheConversionAreTwoPhases:
 
 
 class TestTheFallbackFollowsTheReusedCheckpoint:
-    """An unwritable CWD falls back to the reused checkpoint folder, which is where the conversion lands."""
-
     class _NonPeftFromDisk:
         def __init__(self, directory):
             self.config = type("cfg", (), {"_name_or_path": directory})()
@@ -2625,7 +2451,6 @@ class TestTheFallbackFollowsTheReusedCheckpoint:
         assert S._gguf_model_input_directory(model, "model") == "model_gguf"
 
     def test_a_merged_model_still_reads_the_output(self, tmp_path, monkeypatch):
-        """A PEFT merge writes the checkpoint into `save_directory` and converts it."""
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
         assert S._gguf_model_input_directory(_FakeAdapterModel(), "model") == "model"
 
@@ -2637,7 +2462,6 @@ class TestTheFallbackFollowsTheReusedCheckpoint:
         assert S._gguf_model_input_directory(_FakeModel(), "model") == "model"
 
     def test_the_probe_measures_the_staged_inputs_filesystem(self, tmp_path, monkeypatch):
-        """End to end: the refusal names the GGUF folder holding the staged copy, never the checkpoint."""
         checkpoint = tmp_path / "base"
         checkpoint.mkdir()
         model = self._NonPeftFromDisk(str(checkpoint))
@@ -2668,7 +2492,6 @@ class TestTheFallbackFollowsTheReusedCheckpoint:
         assert "1.0GB free" in message
 
     def test_the_converter_really_falls_back_to_its_input_folder(self):
-        """The redirect is only worth following while llama_cpp does this."""
         import inspect
 
         from unsloth_zoo import llama_cpp
@@ -2679,8 +2502,6 @@ class TestTheFallbackFollowsTheReusedCheckpoint:
 
 
 class TestWhetherTheMergeCanBeReclaimed:
-    """`_merge_reclamation_is_possible` asks the question the reclamation asks."""
-
     def test_a_directory_that_does_not_exist_yet(self, tmp_path):
         assert S._merge_reclamation_is_possible(str(tmp_path / "new")) is True
 
@@ -2705,8 +2526,6 @@ class TestWhetherTheMergeCanBeReclaimed:
 
 
 class TestTheGenericFallbackCopiesWhatItHolds:
-    """Only the .model.layers layout gets a rebuilt dict; the fallback writes the caller's dict uncast."""
-
     @pytest.fixture
     def sized(self, monkeypatch):
         asked = []
@@ -2731,7 +2550,6 @@ class TestTheGenericFallbackCopiesWhatItHolds:
         assert S._merge_writer_disposition(_ModelWithLayers(), "merged_16bit") == (False, False)
 
     def test_a_supplied_dict_is_written_uncast(self, sized):
-        """4GB of fp32 stays 4GB here, where a cast would have called it 2GB."""
         import torch
 
         state_dict = self._fp32_dict()
@@ -2747,7 +2565,6 @@ class TestTheGenericFallbackCopiesWhatItHolds:
         assert sized == [_merge_preflight_ask(4 * GB, 0)]
 
     def test_no_dict_is_the_resident_model_at_its_own_dtype(self, sized):
-        """A bare `save_pretrained` casts nothing, so fp32 parameters cost four bytes."""
         import torch
 
         model = torch.nn.Linear(1024, 1024, bias = False, dtype = torch.float32)
@@ -2761,9 +2578,7 @@ class TestTheGenericFallbackCopiesWhatItHolds:
         assert sized == [_merge_preflight_ask(1024 * 1024 * 4, 0)]
 
     def test_nothing_is_reserved_for_a_merge_that_never_runs(self, sized):
-        """No `merge_and_overwrite_lora` here, so no `free * 0.95` either."""
         import torch
-
         S._preflight_merge_disk(
             torch.nn.Linear(8, 8),
             "model",
@@ -2775,7 +2590,6 @@ class TestTheGenericFallbackCopiesWhatItHolds:
         assert sized == [4 * GB], "a reserve would round this up"
 
     def test_an_adapter_is_left_exactly_as_it_was(self, sized, monkeypatch):
-        """A PeftModel in that branch writes adapters, not a checkpoint."""
         monkeypatch.setattr(S, "PeftModel", _FakeAdapterModel)
         S._preflight_merge_disk(
             _FakeAdapterModel(),
@@ -2785,12 +2599,11 @@ class TestTheGenericFallbackCopiesWhatItHolds:
             forwards_state_dict = True,
             writes_model_verbatim = True,
         )
-        # `unsloth_save_model` merges and writes shards itself, so it is sized from the model, unreserved.
+        # `unsloth_save_model` merges and writes shards itself, so no reserve.
         assert sized == [_merge_preflight_ask(10 * GB, 0)]
         assert S._merge_writer_disposition(_FakeAdapterModel(), "merged_16bit") == (False, False)
 
     def test_the_writer_really_still_forwards_it(self):
-        """The split above is only right while `unsloth_save_model` stays as it is."""
         import inspect
 
         source = inspect.getsource(S.unsloth_save_model)
@@ -2802,8 +2615,6 @@ class TestTheGenericFallbackCopiesWhatItHolds:
 
 
 class TestASpecialExportStagesFromTheSuppliedDict:
-    """Compressed and torchao merges are sized from the supplied dict, not the resident model."""
-
     @pytest.fixture
     def sized(self, monkeypatch):
         asked = []
@@ -2828,9 +2639,7 @@ class TestASpecialExportStagesFromTheSuppliedDict:
         }
 
     def test_a_compressed_export_measures_the_dict(self, sized):
-        """8GB of merge plus its fp8 sibling, not the 10GB resident model."""
         import torch
-
         S._preflight_merge_disk(
             torch.nn.Linear(8, 8),
             "model",
@@ -2842,9 +2651,7 @@ class TestASpecialExportStagesFromTheSuppliedDict:
         assert sized == [_merge_preflight_ask(8 * GB + 4 * GB, 0)]
 
     def test_a_torchao_export_measures_the_dict(self, sized):
-        """The staging merge is the dict; only the 8-bit sibling lands here."""
         import torch
-
         S._preflight_merge_disk(
             torch.nn.Linear(8, 8),
             "model",
@@ -2874,8 +2681,6 @@ class TestASpecialExportStagesFromTheSuppliedDict:
 
 
 class TestOnlyTheGuardedWriterIsCharged:
-    """The 5% reserve applies only to the adapter merge in unsloth_generic_save, not to save_pretrained."""
-
     MERGE = 10 * GB
 
     @pytest.fixture
@@ -2898,7 +2703,6 @@ class TestOnlyTheGuardedWriterIsCharged:
         return _FakeAdapterModel()
 
     def test_a_generic_sixteen_bit_save_with_no_adapter_reserves_nothing(self, sized):
-        """With no adapter there is no merge, so a generic 16-bit save must not reserve the 5% headroom."""
         S._preflight_merge_disk(
             _FakeModel(),
             "model",
@@ -2911,7 +2715,6 @@ class TestOnlyTheGuardedWriterIsCharged:
 
     @pytest.mark.parametrize("save_method", ["torchao_fp8", "torchao_int8"])
     def test_a_torchao_export_reserves_nothing_here(self, sized, adapter, save_method):
-        """A torchao export reserves nothing here: its merge goes to a temp dir, where no guard runs."""
         S._preflight_merge_disk(
             adapter,
             "model",
@@ -2922,12 +2725,10 @@ class TestOnlyTheGuardedWriterIsCharged:
         assert sized == [self.MERGE // 2], "the sibling alone, at face value"
 
     def test_a_compressed_export_with_no_adapter_reserves_nothing(self, sized):
-        """Sized as a cast 16-bit merge, because it is one, and still unguarded."""
         S._preflight_merge_disk(_FakeModel(), "model", "fp8", forwards_state_dict = True)
         assert sized == [self.MERGE + self.MERGE // 2]
 
     def test_an_adapter_merged_by_the_generic_writer_keeps_its_reserve(self, sized, adapter):
-        """The one case the guard is real: it must survive all of the above."""
         S._preflight_merge_disk(
             adapter,
             "model",
@@ -2938,18 +2739,15 @@ class TestOnlyTheGuardedWriterIsCharged:
         assert sized == [_with_merge_headroom(self.MERGE)]
 
     def test_a_compressed_export_of_an_adapter_keeps_its_reserve(self, sized, adapter):
-        """Compressed adapter exports keep the reserve, since both entrypoints share one writer."""
         S._preflight_merge_disk(adapter, "model", "fp8", forwards_state_dict = True)
-        # The sibling exceeds the 5%, so the aggregate binds; what matters is the reserve is still there.
+        # The sibling exceeds the 5%, so the aggregate binds; the reserve is still there.
         assert sized == [max(self.MERGE + self.MERGE // 2, _with_merge_headroom(self.MERGE))]
 
     def test_the_plain_entrypoint_runs_no_guard_at_all(self, sized, adapter):
-        """The plain merged save runs no guard: unsloth_save_model writes shards itself, adapter or not."""
         S._preflight_merge_disk(adapter, "model", "merged_16bit")
         assert sized == [self.MERGE]
 
     def test_the_guarded_writer_is_the_only_one_in_the_module(self):
-        """The split above holds only while that stays true."""
         import inspect
 
         source = inspect.getsource(S)
@@ -2962,8 +2760,6 @@ class TestOnlyTheGuardedWriterIsCharged:
 
 
 class TestTheGgufPreflightIsToldTheModelDtype:
-    """The estimate drops an output equal to the initial conversion, so a wrong dtype hides a file."""
-
     class _Config:
         def __init__(self, dtype):
             self.torch_dtype = dtype
@@ -3005,7 +2801,6 @@ class TestTheGgufPreflightIsToldTheModelDtype:
         assert S._gguf_source_dtype(_FakeModel()) == "f16"
 
     def test_the_wrong_dtype_undercounts_a_whole_checkpoint(self, monkeypatch):
-        """The zoo estimator, transcribed at the top of this file, priced for real."""
         n = 8_190_735_360  # Qwen3-8B logical parameters
 
         def estimate(
@@ -3039,7 +2834,6 @@ class TestTheGgufPreflightIsToldTheModelDtype:
         assert round((right - wrong) / GB, 1) == 15.3
 
     def test_the_call_site_resolves_it(self, monkeypatch):
-        """Driven, so a preflight left on its "f16" default fails here."""
         import torch
 
         seen = []
@@ -3054,7 +2848,7 @@ class TestTheGgufPreflightIsToldTheModelDtype:
             S.unsloth_save_pretrained_gguf(
                 self._Model(self._Config(torch.bfloat16)),
                 "model",
-                # Any object passes the "GGUF needs a tokenizer" check and fails well after the preflight.
+                # Any object passes the GGUF tokenizer check and fails well after the preflight.
                 tokenizer = object(),
                 quantization_method = ["f16", "q4_k_m"],
             )
@@ -3062,16 +2856,13 @@ class TestTheGgufPreflightIsToldTheModelDtype:
 
 
 class TestThePrewarmedCacheIsChargedToItsOwnFilesystem:
-    """The cached base is charged to the _gguf sibling filesystem, not to the checkpoint filesystem."""
-
     CHECKPOINT = 60 * GB
     SIBLING = 40 * GB
     CACHE = 60 * GB
 
     @pytest.fixture
     def split(self, monkeypatch):
-        # `_hub_cache_directory` returns a real path, so the cache is the device map's DEFAULT; patching
-        # the resolver instead would let a build that never calls it pass.
+        # Keep `_hub_cache_directory` real: patching it would pass a build that never calls it.
         state = {"here": 1000 * GB, "there": 1000 * GB, "cache_device": 2}
         devices = {"model": 1, "model_gguf": 2, "work": 2}
 
@@ -3108,7 +2899,6 @@ class TestThePrewarmedCacheIsChargedToItsOwnFilesystem:
         return S._preflight_gguf_disk(_FakeModel(), "model", "q4_k_m", first_conversion = "bf16")
 
     def test_a_sibling_that_cannot_also_hold_the_cache_drops_the_prewarm(self, split, capsys):
-        """40GB of GGUF fits in 60GB; 40GB plus a 60GB base does not."""
         split.update(there = 60 * GB)
         assert self._preflight() == ("model", False)
         assert "Skipping the Hugging Face cache pre-warm" in capsys.readouterr().out
@@ -3118,12 +2908,10 @@ class TestThePrewarmedCacheIsChargedToItsOwnFilesystem:
         assert self._preflight() == ("model", True)
 
     def test_the_checkpoint_is_not_charged_for_bytes_written_elsewhere(self, split):
-        """60GB of checkpoint on a 63.2GB mount, with the cache on the other disk."""
         split.update(here = math.ceil(self.CHECKPOINT / 0.95), there = 1000 * GB)
         assert self._preflight() == ("model", True)
 
     def test_a_cache_on_this_filesystem_is_still_charged_here(self, split):
-        """The premise reversed: nothing about the old accounting was wrong there."""
         split.update(cache_device = 1, here = math.ceil(self.CHECKPOINT / 0.95), there = 1000 * GB)
         assert self._preflight() == ("model", False)
 
@@ -3141,8 +2929,6 @@ class TestThePrewarmedCacheIsChargedToItsOwnFilesystem:
 
 
 class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
-    """On a T4 save_to_gguf turns bf16 into f16 first, so the preflight must price the same dtype."""
-
     N = 8_190_735_360  # Qwen3-8B logical parameters
     BITS = {"f32": 32.0, "f16": 16.0, "bf16": 16.0, "q4_k_m": 4.9}
 
@@ -3165,12 +2951,11 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
 
     @pytest.fixture
     def sized(self, monkeypatch):
-        """Records the `first_conversion` the preflight prices the export at."""
         asked = []
 
         def estimate(**kwargs):
             if kwargs.get("quantization_methods") and kwargs.get("needs_merge"):
-                # Asked once for `need` and once for `need_with_cache`; dedupe so asserts check the NAME.
+                # Asked for both `need` and `need_with_cache`, so dedupe.
                 if kwargs["first_conversion"] not in asked:
                     asked.append(kwargs["first_conversion"])
             return self._estimate(**kwargs)
@@ -3223,7 +3008,6 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         assert sized == ["f16"]
 
     def test_the_undercount_is_a_whole_checkpoint(self):
-        """What the wrong name costs, priced with the transcribed estimator."""
         wrong = self._estimate(quantization_methods = ["bf16"], first_conversion = "bf16")
         right = self._estimate(quantization_methods = ["bf16"], first_conversion = "f16")
         assert (right - wrong) == self.N * 2
@@ -3240,17 +3024,15 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
 
 
 class TestTheCacheIsChargedOnTheConversionFilesystem:
-    """A third disk: HF cache and the f32 conversion share the CWD's disk, which nothing else charges."""
-
     N = 8_190_735_360
-    BASE = 2 * N  # the 16-bit base the pre-warm downloads: 15.3GB
-    CONVERSION = 4 * N  # f32 intermediate, 30.5GB
+    BASE = 2 * N  # 16-bit base the pre-warm downloads
+    CONVERSION = 4 * N  # f32 intermediate
     WORK = "/work"
     CACHE = "/home/u/.cache/huggingface"
 
     @pytest.fixture
     def state(self, monkeypatch):
-        # Output and `_gguf` sibling on device 1, CWD on device 2; `cache_device` moves the cache.
+        # Output and `_gguf` sibling are on device 1, CWD on device 2.
         state = {"conversion_free": int(2.5 * self.BASE), "cache_device": 2}
         devices = {"model": 1, "model_gguf": 1, self.WORK: 2}
 
@@ -3289,7 +3071,6 @@ class TestTheCacheIsChargedOnTheConversionFilesystem:
         )
 
     def test_the_prewarms_own_threshold_lets_this_through(self, state):
-        """Two base copies free, which is the gate `_prewarm...` applies."""
         assert state["conversion_free"] >= 2 * self.BASE
         assert round(state["conversion_free"] / GB, 1) == 38.1
         assert round(self.CONVERSION / GB, 1) == 30.5
@@ -3322,7 +3103,6 @@ class TestTheCacheIsChargedOnTheConversionFilesystem:
         assert seen == [state_dict, state_dict]
 
     def test_a_cache_elsewhere_is_not_charged_here(self, state):
-        """The premise reversed: only a cache on THIS disk costs the pre-warm."""
         state.update(cache_device = 3)
         assert self._preflight() == ("model", True)
 
@@ -3331,13 +3111,11 @@ class TestTheCacheIsChargedOnTheConversionFilesystem:
         assert self._preflight() == ("model", True)
 
     def test_a_conversion_that_does_not_fit_at_all_still_refuses(self, state):
-        """The raise comes first, so this can never soften a refusal."""
         state.update(conversion_free = self.CONVERSION - 1)
         with pytest.raises(RuntimeError, match = "written to the current working directory"):
             self._preflight()
 
     def test_no_prewarm_means_no_charge(self, state, monkeypatch):
-        """Kaggle and Colab return before the pre-warm, so it costs nothing."""
         monkeypatch.setattr(S, "IS_COLAB_ENVIRONMENT", True)
         assert self._preflight() == ("model", True)
 
@@ -3350,8 +3128,6 @@ class TestTheCacheIsChargedOnTheConversionFilesystem:
 
 
 class TestACacheOnAnotherFilesystemIsNotChargedToTheOutputDisk:
-    """A cache on another disk is not charged to the output disk; charging it drops a pre-warm that fits."""
-
     CHECKPOINT = 60 * GB
     QUANTS = 40 * GB
     CACHE = 60 * GB
@@ -3394,17 +3170,14 @@ class TestACacheOnAnotherFilesystemIsNotChargedToTheOutputDisk:
         )
 
     def test_the_export_is_not_split_across_filesystems(self, state):
-        """The premise: this is the single-filesystem branch, not the split one."""
         assert S._on_separate_filesystems("model", "model_gguf") is False
         assert S._on_separate_filesystems(self.ELSEWHERE, "model") is True
 
     def test_a_cache_elsewhere_keeps_the_prewarm(self, state, capsys):
-        """100GB of export on 120GB free; the 60GB cache is on another disk."""
         assert self._preflight() == ("model", True)
         assert "Skipping the Hugging Face cache pre-warm" not in capsys.readouterr().out
 
     def test_a_cache_on_this_filesystem_still_drops_it(self, state, capsys):
-        """The premise reversed: nothing was wrong about the accounting there."""
         state.update(cache_device = 1)
         assert self._preflight() == ("model", False)
         assert "Skipping the Hugging Face cache pre-warm" in capsys.readouterr().out
@@ -3418,20 +3191,17 @@ class TestACacheOnAnotherFilesystemIsNotChargedToTheOutputDisk:
         assert self._preflight() == ("model", False)
 
     def test_no_prewarm_means_no_charge_either_way(self, state, monkeypatch):
-        """Colab returns before the pre-warm, so the cache costs nothing."""
         monkeypatch.setattr(S, "IS_COLAB_ENVIRONMENT", True)
         state.update(cache_device = 1)
         assert self._preflight() == ("model", True)
 
     def test_an_export_that_does_not_fit_is_still_refused(self, state):
-        """Only the pre-warm decision reads this figure, so no refusal moves."""
         state.update(free = 99 * GB)
         with pytest.raises(RuntimeError) as error:
             self._preflight()
         assert "100.0GB" in str(error.value)
 
     def test_a_reclaimed_merge_charges_the_cache_where_it_lands(self, state, monkeypatch):
-        """The peak estimate must match: a 60GB merge against 40GB of quants peaks at 60GB, not 100GB."""
         monkeypatch.setattr(S, "_merge_reclamation_is_possible", lambda directory: True)
         state.update(free = 80 * GB)
         assert self._preflight(merge_is_disposable = True) == ("model", True)

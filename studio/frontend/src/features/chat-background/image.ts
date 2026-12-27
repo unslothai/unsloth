@@ -9,7 +9,7 @@ export function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 		),
 	);
 }
-/** decode() may reject while the image still loads (the spec allows it): only a failed load rejects. */
+/** decode() may reject while the image still loads; only a failed load rejects. */
 export async function loadImage(image: HTMLImageElement, url: string): Promise<void> {
 	const loaded = new Promise<void>((resolve, reject) => {
 		image.addEventListener("load", () => resolve(), { once: true });
@@ -53,7 +53,6 @@ export async function decodeImage(blob: Blob): Promise<{
 	}
 }
 
-/** Rejects with Error("file" | "dimensions" | "decode"), the reasons the upload UI shows. */
 export async function prepareBackgroundImage(file: Blob): Promise<Blob> {
 	if (!validUpload(file)) throw new Error("file");
 	const decoded = await decodeImage(file);

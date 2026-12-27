@@ -12,11 +12,8 @@ export type BrowserPage =
       kind: "html";
       url: string;
       base: string;
-      /** The page declared its <base>, so it stays put when the page's router moves. */
       ownBase?: boolean;
-      /** Its site sent Access-Control-Allow-Origin * or null, so the sandbox reads its requests itself. */
       anyOrigin?: boolean;
-      /** The backend holds cookies for its site, so the page's own requests go through it. */
       siteCookies?: boolean;
       html: string;
       refresh: { delay: number; url: string } | null;
@@ -36,13 +33,10 @@ export type BrowserRequest = {
   url: string;
   method?: "GET" | "POST";
   body?: string;
-  /** refuse bodies past this size (favicons); otherwise use the backend cap. */
   maxBytes?: number;
-  /** show the site's HTTP error page; tab loads only. */
   errorPage?: boolean;
-  /** the page a tab navigation came from, for SameSite; none when typed. */
+  /** Source page for SameSite; none when typed. */
   initiator?: string;
-  /** "omit" for a page's subresources (favicons): no cookies sent or kept. */
   credentials?: "include" | "omit";
 };
 
@@ -62,12 +56,11 @@ export function annotateScript(): Promise<string> {
   return annotateCode;
 }
 
-/** The site's script-readable cookies, in the frame's own form (routes/browser_cookies.py). */
 export type SiteCookies = Array<[string, string]>;
-/** [process epoch, cookie store version] when the snapshot was taken. */
+/** [process epoch, cookie store version] */
 export type CookiesVersion = [string, number];
 
-// Cookie writes and clears run one at a time, so none queued before a clear lands after it.
+// Serialised so no write queued before a clear lands after it.
 let lastCookieWrite: Promise<unknown> | null = null;
 let cookieClears = 0;
 
@@ -81,12 +74,12 @@ function afterCookieWrites<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// When each of a page's own cookie writes was made, so an answer asked for before it can't undo it.
+// Stamps page cookie writes so an older answer can't undo them.
 let cookieWriteCount = 0;
 const cookieWrittenAt = new Map<string, number>();
 
 onPageStorageWrite(({ origin, area, key, value, from, sameSite }) => {
-  // Only a page's own write: the mirror below writes with no `from`.
+  // Only a page's own write; the mirror writes with no `from`.
   if (area !== "cookie" || key === null || !from) return;
   if (cookieWrittenAt.size >= 4096) cookieWrittenAt.clear();
   cookieWrittenAt.set(`${origin} ${key}`, ++cookieWriteCount);
@@ -101,15 +94,13 @@ onPageStorageWrite(({ origin, area, key, value, from, sameSite }) => {
   });
 });
 
-/** A request sent before these land would miss a cookie the page just set. */
 async function cookieWritesSent(): Promise<void> {
   if (lastCookieWrite) await lastCookieWrite;
 }
 
-// The newest snapshot applied per origin, so an older answer arriving later can't roll it back.
 const mirroredVersion = new Map<string, CookiesVersion>();
 
-/** `asked`: the page's write count when the answer was requested; cookies it wrote since are left alone. */
+/** `asked`: cookie write count at request time. */
 export function mirrorSiteCookies(url: string, cookies: SiteCookies | undefined, asked = cookieWriteCount, version?: CookiesVersion): void {
   const origin = pageOrigin(url);
   if (!origin || !Array.isArray(cookies)) return;
@@ -137,7 +128,6 @@ export class BrowserFetchError extends Error {
   }
 }
 
-/** fetch through the backend for sites that refuse framing. */
 export async function fetchBrowserPage(request: BrowserRequest, signal: AbortSignal): Promise<BrowserPage> {
   await cookieWritesSent();
   const asked = cookieWriteCount;
@@ -192,10 +182,8 @@ export type PageResponse = {
   url: string;
   headers: Array<[string, string]>;
   body: ArrayBuffer;
-  /** A redirect the request said to stop at ("manual"): the page gets an opaque redirect. */
   opaqueRedirect?: boolean;
   redirected?: boolean;
-  /** The chain went through another site, so it reads as a CORS response. */
   cors?: boolean;
 };
 
@@ -219,7 +207,6 @@ export async function clearSiteCookies(): Promise<void> {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
 }
 
-/** A page's request to its own site, made by the backend for the page at `page`; throws when it fails. */
 export async function requestForPage(page: string, request: PageRequest, signal: AbortSignal): Promise<PageResponse> {
   await cookieWritesSent();
   const asked = cookieWriteCount;

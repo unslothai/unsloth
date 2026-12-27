@@ -9,6 +9,7 @@ import pytest
 
 from core.inference import worker
 
+from ._stub_unsloth import stubbed_unsloth
 from .test_transformers_stop_sequences import _Batch, _Tokenizer
 
 _PIECES = [f"word{i} " for i in range(40)]
@@ -94,7 +95,8 @@ def _backend(inference, kind):
 def _serve(monkeypatch, kind, stopped, served):
     """Real command loop: the first ``stopped`` replies are stopped; the first prefill waits for all ``served`` to start."""
     pytest.importorskip("torch")
-    inference = pytest.importorskip("core.inference.inference")
+    with stubbed_unsloth():
+        from core.inference import inference
     from loggers.config import LogConfig
     from utils.hardware import hardware
 

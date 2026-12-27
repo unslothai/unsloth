@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tile verdict with offload groups still resident streams them at the decode, not before the denoise.
-
-Seen on a 15 GB T4 (Qwen-Image-2.1 fp16 edit, 1024x1024): streaming before the denoise left the decode tiled
-(PSNR 52.6 dB vs untiled). CPU-only: decode figures, snapshot and group release are stubbed.
-"""
-
 from __future__ import annotations
 
 import types
@@ -22,13 +16,11 @@ from core.inference.diffusion_memory import (
 
 UNTILED_NEED = 9000  # MiB the whole-frame decode needs, past FREE_FRACTION
 ENCODE_NEED = (
-    3000  # MiB the untiled source encode needs, past FREE_FRACTION (fits the 6000 MiB free)
+    3000  # MiB the untiled source encode needs; past FREE_FRACTION but fits 6000 MiB free.
 )
 
 
 class _Card:
-    """Free MiB the decode-time check sees, raised by a release."""
-
     def __init__(self, free_mib: int, resident_mib: int) -> None:
         self.free = free_mib
         self.resident = resident_mib
@@ -81,7 +73,7 @@ def _decide(card):
 
 def test_the_shortfall_streams_and_the_decode_runs_untiled(card):
     untiled, restore = _decide(card)
-    # short 3000 MiB, plus a quarter for the budget's reserve and 256 MiB: 4006 of the 4283 resident
+    # Short 3000 MiB plus a quarter and 256 MiB: 4006 MiB.
     assert untiled and card.releases == [(4006, "an untiled VAE decode")]
     assert card.resident == 277
     restore()
@@ -114,7 +106,7 @@ def test_still_short_after_every_group_pins_back_and_tiles(card, monkeypatch):
 
 
 def test_a_shortfall_past_every_resident_group_streams_nothing(card):
-    card.resident = 2000  # short 3000 MiB: even all of it leaves the decode tiled
+    card.resident = 2000
     assert _decide(card) == (False, None)
     assert card.releases == []
 
@@ -173,9 +165,8 @@ def test_generate_defers_the_tiling_to_the_decode():
     import inspect
 
     src = inspect.getsource(diffusion.DiffusionBackend.generate)
-    # the request keeps its tiling engagement (and its refusals) and hands the tiling to the decode
     assert src.index("restore_vae = _tile_for_verdict(") < src.index("_defer_tiling_to_decode(")
-    assert "release_for_untiled_decode" not in src  # nothing streams before the denoise
+    assert "release_for_untiled_decode" not in src
 
 
 def test_the_untiled_decode_shortfall_uses_the_wide_tile_rule(monkeypatch):
@@ -194,8 +185,6 @@ def test_the_untiled_decode_shortfall_uses_the_wide_tile_rule(monkeypatch):
 
 
 class _Vae:
-    """A VAE whose decode and encode record the tiling and the resident MiB they ran with."""
-
     def __init__(
         self,
         card: _Card,
@@ -203,7 +192,7 @@ class _Vae:
         encode_oom: int = 0,
     ) -> None:
         self.card = card
-        self.use_tiling = True  # what engage_vae_tiling left
+        self.use_tiling = True  # Set by engage_vae_tiling.
         self.fail = fail
         self.encode_oom = encode_oom
         self.decodes: list = []
@@ -229,7 +218,7 @@ class _Vae:
 
 
 def _priced(free: int) -> ImageActivationVerdict:
-    # untiled: 6952 MiB of activations + the 2048 MiB fixed overhead = 9000 MiB
+    # 6952 MiB activations + 2048 MiB fixed overhead = 9000 MiB.
     return ImageActivationVerdict(
         ACTIVATION_TILE, needed_mib = 6952, tiled_needed_mib = 2952, budget_mib = free
     )
@@ -259,17 +248,15 @@ def _armed(
 def test_the_denoise_keeps_the_groups_and_the_decode_streams_them_untiled(card):
     vae = _Vae(card)
     restore, undone = _armed(card, vae)
-    assert vae.use_tiling is False and card.releases == []  # nothing streamed before the denoise
-    assert vae.encode("x") == "x" and vae.encodes == [False]  # the edit's encode runs untiled too
+    assert vae.use_tiling is False and card.releases == []
+    assert vae.encode("x") == "x" and vae.encodes == [False]
     assert vae.decode("z") == "z"
-    assert vae.decodes == [(False, 277)]  # the shortfall streamed, the decode untiled
-    assert (
-        card.resident == 4283 and card.restored == 1
-    )  # pinned back as soon as the decode returned
+    assert vae.decodes == [(False, 277)]
+    assert card.resident == 4283 and card.restored == 1
     stats = vae.__dict__[diffusion.RELEASE_BEFORE_TILING_STATS]
     assert stats["untiled"] == 1 and stats["tiled"] == 0 and stats["released_mib"] == 4006
     restore()
-    assert "decode" not in vae.__dict__ and "encode" not in vae.__dict__  # the wrappers are gone
+    assert "decode" not in vae.__dict__ and "encode" not in vae.__dict__
     assert undone == [True] and vae.use_tiling is False
 
 
@@ -339,7 +326,7 @@ def test_cases_that_do_not_stream_keep_the_request_tiling(card, monkeypatch, cas
 
 @pytest.mark.parametrize("decode_free", [9500, 6000])
 def test_a_conditioned_request_short_past_the_groups_still_decodes_untiled(card, decode_free):
-    # Verdict short by more than all resident groups, but the frame alone fits at the decode: must decode untiled.
+    # Short past all resident groups, but the frame alone fits at decode.
     verdict = ImageActivationVerdict(
         ACTIVATION_TILE, needed_mib = 23952, tiled_needed_mib = 2952, budget_mib = 6000
     )
@@ -356,7 +343,7 @@ def test_a_conditioned_request_short_past_the_groups_still_decodes_untiled(card,
 
 
 def test_a_frame_short_past_every_group_tiles_at_the_decode_with_nothing_streamed(card):
-    card.resident = 2000  # the decode is short 3000 MiB: even every resident group leaves it tiled
+    card.resident = 2000
     vae = _Vae(card)
     restore, _ = _armed(card, vae)
     assert vae.decode("z") == "z"
@@ -366,11 +353,11 @@ def test_a_frame_short_past_every_group_tiles_at_the_decode_with_nothing_streame
 
 
 def test_an_oversized_encode_keeps_tiling_with_no_untiled_attempt(card):
-    card.encode_need = 20000  # short 14000 MiB, past every resident group
+    card.encode_need = 20000
     vae = _Vae(card)
     restore, _ = _armed(card, vae)
     assert vae.encode("x") == "x"
-    assert vae.encodes == [True] and vae.use_tiling is False  # tiled straight away, as main
+    assert vae.encodes == [True] and vae.use_tiling is False
     assert card.releases == []
     stats = vae.__dict__[diffusion.RELEASE_BEFORE_TILING_STATS]
     assert stats["encode_tiled"] == 1 and stats["encode_untiled"] == 0 and stats["encode_oom"] == 0
@@ -388,20 +375,16 @@ def test_a_fitting_encode_runs_untiled_without_streaming(card):
 
 
 def test_a_short_encode_streams_runs_untiled_and_pins_back(card):
-    card.encode_need = (
-        8000  # short 2000 MiB: plus a quarter and 256 MiB, 2756 of the 4283 resident stream
-    )
+    card.encode_need = 8000  # Short 2000 MiB, plus a quarter and 256 MiB: 2756 MiB.
     vae = _Vae(card)
     restore, _ = _armed(card, vae)
     assert vae.encode("x") == "x"
     assert vae.encodes == [False] and vae.encode_resident == [4283 - 2756]
     assert card.releases == [(2756, "an untiled VAE encode")]
-    assert (
-        card.resident == 4283 and card.restored == 1
-    )  # pinned back as soon as the encode returned
+    assert card.resident == 4283 and card.restored == 1
     stats = vae.__dict__[diffusion.RELEASE_BEFORE_TILING_STATS]
     assert stats["encode_untiled"] == 1 and stats["encode_released_mib"] == 2756
-    assert stats["released_mib"] == 0  # the decode's own counter is untouched
+    assert stats["released_mib"] == 0
     restore()
 
 
@@ -416,7 +399,7 @@ def test_unknown_encode_figures_tile(card, monkeypatch):
 
 @pytest.mark.parametrize("need", [None, 20000])
 def test_on_wddm_no_untiled_encode_without_a_fit(card, monkeypatch, need):
-    # WDDM spills an overrun to host RAM instead of raising: only a positive fit check may encode untiled.
+    # WDDM spills to host RAM instead of raising, so only a positive fit may encode untiled.
     monkeypatch.setattr(diffusion.sys, "platform", "win32")
     monkeypatch.setattr(
         diffusion,
@@ -451,13 +434,12 @@ def test_the_untiled_encode_shortfall_uses_the_measured_encode_figures(monkeypat
     assert tiling.encode_mib_per_latent(8, False, "AutoencoderKL") == tiling.decode_mib_per_latent(
         8, False, "AutoencoderKL"
     )
-    assert tiling.encode_mib_per_latent(12, False, "SomeVae") is None  # unknown class and ratio
+    assert tiling.encode_mib_per_latent(12, False, "SomeVae") is None
     x.device = types.SimpleNamespace(type = "cpu")
     assert diffusion._untiled_encode_shortfall_mib(vae, x) is None
 
 
 def test_the_untiled_decode_check_keeps_the_budget_caps(monkeypatch):
-    # The whole-frame check must respect the ROCm Qwen-Image-2.1 floor cap.
     import core.inference.diffusion_vae_tiling as tiling
 
     monkeypatch.delenv(tiling.MAX_TILE_ENV, raising = False)
@@ -469,10 +451,10 @@ def test_the_untiled_decode_check_keeps_the_budget_caps(monkeypatch):
         shape = (1, 16, 1, 64, 64), dim = lambda: 5, device = types.SimpleNamespace(type = "cuda")
     )
     monkeypatch.setattr(tiling, "is_rocm_torch", lambda torch: False)
-    assert diffusion._untiled_decode_shortfall_mib(vae, z) <= 0  # CUDA: fits, untiled
+    assert diffusion._untiled_decode_shortfall_mib(vae, z) <= 0
     monkeypatch.setattr(tiling, "is_rocm_torch", lambda torch: True)
     assert tiling.decode_tile_budget(vae, z) == tiling.TILE_LATENTS**2
-    assert diffusion._untiled_decode_shortfall_mib(vae, z) is None  # ROCm: keep the floor tiles
+    assert diffusion._untiled_decode_shortfall_mib(vae, z) is None
     small = types.SimpleNamespace(shape = (1, 16, 1, 32, 32), dim = lambda: 5, device = z.device)
     assert diffusion._untiled_decode_shortfall_mib(vae, small) <= 0  # the frame is the floor tile
     monkeypatch.setattr(tiling, "is_rocm_torch", lambda torch: False)
@@ -506,7 +488,7 @@ def test_the_untiled_encode_check_prices_the_fp32_encode_of_an_fp16_decode_vae(m
 
 @pytest.fixture
 def graph_held_card(monkeypatch):
-    """1000 MiB driver free plus 600 MiB cached, 500 MiB of it a CUDA graph pool's free blocks."""
+    """500 MiB of the 600 MiB cached is a CUDA graph pool's free blocks."""
     torch = pytest.importorskip("torch")
     import core.inference.diffusion_memory as dm
 

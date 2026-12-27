@@ -260,8 +260,6 @@ function LibraryView({
     search.filter === "files" ? { ...EMPTY_FILTERS, types: new Set(FILE_TYPES) } : EMPTY_FILTERS,
   );
   const [selection, setSelectionState] = useState<Set<string>>(new Set());
-  // The entry last clicked, which a shift click ranges from. A key rather than an index: the
-  // listing can re-sort between clicks.
   const selectionAnchor = useRef<string | null>(null);
   // Select all and clearing drop the anchor, so a shift click never reaches back past them.
   const setSelection = useCallback((next: Set<string>) => {
@@ -403,8 +401,6 @@ function LibraryView({
       .sort(compareBySort(sort.key === "size" ? { key: "name", desc: false } : sort));
   }, [folders, folderId, tab, terms, filters, sort]);
 
-  // Folders then items, the order both views show them in: grid's masonry deals cards across
-  // columns row by row, so this is also left to right, top to bottom there.
   const orderedKeys = useMemo(
     () => [
       ...visibleFolders.map((folder) => `folder:${folder.id}`),
@@ -412,14 +408,12 @@ function LibraryView({
     ],
     [visibleFolders, visibleItems],
   );
-  // A search, filter or Content setting that hides a selected entry deselects it, so bulk actions
-  // only ever act on what is on screen and clearing the filter never brings a selection back.
+  // Hidden entries are deselected so bulk actions only act on what is on screen.
   const visibleKeys = useMemo(() => new Set(orderedKeys), [orderedKeys]);
   if ([...selection].some((key) => !visibleKeys.has(key))) {
     setSelectionState(new Set([...selection].filter((key) => visibleKeys.has(key))));
   }
-  // A hidden anchor goes too: else clearing the search brings it back, and the next shift click
-  // reaches from an entry the selection already lost.
+  // A hidden anchor is dropped, else a later shift click reaches from a deselected entry.
   useEffect(() => {
     if (selectionAnchor.current && !visibleKeys.has(selectionAnchor.current)) {
       selectionAnchor.current = null;
@@ -715,9 +709,7 @@ function LibraryView({
   // Chats return their own view below, which has its own select all and Escape.
   const showsChats = tab === "chats" && !folderId;
   const selecting = selection.size > 0;
-  // Cmd/Ctrl+A selects everything shown and Escape clears it, outside text fields. Both stand down
-  // while a menu or dialog (the preview among them) is open, since the selection is behind it.
-  // Passive on Escape, as Chats is: a menu closing on it has already prevented the default.
+  // Passive on Escape: a menu closing on it has already prevented the default.
   useEffect(() => {
     if (showsChats || (!selecting && orderedKeys.length === 0)) return;
     const onKey = (event: KeyboardEvent) => {

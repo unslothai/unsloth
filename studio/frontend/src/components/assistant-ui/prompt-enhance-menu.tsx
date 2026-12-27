@@ -36,6 +36,7 @@ import {
   isQueryDraftId,
   latestPasteDraft,
   publishDraft,
+  temporaryDraftId,
   writeComposerDraft,
   writePasteDraft,
 } from "@/features/chat/utils/composer-draft";
@@ -310,6 +311,7 @@ export function PromptEnhanceSubmenu({
     const saveDraft = useChatRuntimeStore.getState().incognito
       ? null
       : (text: string, pastes: readonly string[] = []) => {
+          if (!item.remoteId && temporaryDraftId(newChatNonce)) return;
           writeComposerDraft(draftKey, text);
           if (shared) publishDraft(text, ENHANCE_DRAFT_SOURCE);
           if (pastes.length > 0) {

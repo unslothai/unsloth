@@ -22,7 +22,7 @@ export async function listRecipeExecutions(
 
 function assertSameSession(epoch: number): void {
   if (getAuthSessionEpoch() !== epoch) {
-    // 401 so the transient retry below never resends it.
+    // 401 so the transient retry never resends it.
     throw Object.assign(new Error("Signed out before the run was saved."), {
       status: 401,
     });
@@ -69,12 +69,10 @@ type Queue = {
 
 const queues = new Map<string, Queue>();
 
-// Every log line and poll of a run in progress changes its record, and each write carries all of it (up to
-// 1 MB). A reload follows the run on from the saved lastEventId, so being a few seconds behind loses nothing.
+// Throttle live writes; a reload resumes from the saved lastEventId, so lag loses nothing.
 const LIVE_WRITE_INTERVAL_MS = 5000;
 const liveWrites = new Map<string, { at: number; news: string }>();
 
-/** What must be written at once when it changes; null for a record that never waits. */
 function liveNews(record: RecipeExecutionRecord): string | null {
   return isExecutionInProgress(record.status) && record.jobId
     ? JSON.stringify([record.status, record.jobId, record.error])
@@ -84,7 +82,6 @@ function liveNews(record: RecipeExecutionRecord): string | null {
 function liveWriteDelay(id: string, record: RecipeExecutionRecord): number {
   const last = liveWrites.get(id);
   if (!last || liveNews(record) !== last.news) return 0;
-  // At most one interval, also when the clock was set back.
   return Math.min(
     last.at + LIVE_WRITE_INTERVAL_MS - Date.now(),
     LIVE_WRITE_INTERVAL_MS,
@@ -120,7 +117,6 @@ async function drain(id: string, queue: Queue): Promise<void> {
       attempt = 0;
       for (const waiter of waiters) waiter.resolve();
     } catch (error) {
-      // The final snapshot is never sent again, so retry it unless a newer one arrived.
       if (isTransient(error) && attempt < RETRY_DELAYS_MS.length) {
         await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
         attempt += 1;
@@ -138,7 +134,7 @@ async function drain(id: string, queue: Queue): Promise<void> {
   queues.delete(id);
 }
 
-// One write per run in flight, sending only the newest record after it, so an older PUT never lands last.
+// One write per run in flight, so an older PUT never lands last.
 export function saveRecipeExecution(
   execution: RecipeExecutionRecord,
 ): Promise<void> {

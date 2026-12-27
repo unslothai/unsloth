@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An RTX 30 card (sm_86) serves its settled CUTLASS tile at every INT8 weight shape without racing: no Triton tile
-race, no cuBLAS latency check, no CUTLASS race, and no verdict an older build stored (CPU, fakes only)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -133,7 +130,7 @@ def test_the_triton_tile_race_and_the_cublas_check_are_skipped(card, monkeypatch
 
 @pytest.fixture
 def unplanned(card, monkeypatch):
-    """The settled card of a MiniMax-H3 VAE: its Linears reach the op on shapes no load planned."""
+    """MiniMax-H3 VAE Linears reach the op on shapes no load planned."""
     monkeypatch.setattr(g8, "_stored_probe", lambda index, slot, fn: True)
     assert g8.unlisted_config(0) == g8._FALLBACK_CONFIG
     # a CPU tensor's device index is None
@@ -180,7 +177,7 @@ def test_a_plan_asked_under_a_compile_keeps_the_card_settled(card, monkeypatch):
 
 
 def test_the_tiles_are_probed_once_per_load(card, monkeypatch):
-    # an out-of-memory probe keeps no verdict, so each ask runs all of it again
+    # An OOM probe keeps no verdict, so each ask reruns all of it.
     asked = []
     monkeypatch.setattr(cut, "probed_tiles", lambda index: asked.append(index) or (0, 1, 2))
     monkeypatch.setattr(g8, "_cutlass_plan", lambda *a: {})

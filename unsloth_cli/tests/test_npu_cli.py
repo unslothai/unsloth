@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD NPU models from `unsloth run`, `unsloth chat` and `unsloth start`."""
-
 from __future__ import annotations
 
 import io
@@ -48,8 +46,6 @@ def test_npu_model_path(model, expected):
 
 
 class _Studio:
-    """A Studio's /api/npu routes, answering `prepare_npu_model`'s requests."""
-
     def __init__(
         self,
         *,
@@ -234,7 +230,6 @@ def test_run_loads_the_resolved_lemonade_id():
     from unsloth_cli.commands import studio as studio_mod
 
     src = inspect.getsource(studio_mod.run)
-    # The display name went to /api/inference/load, which only knows Lemonade ids.
     assert "model = prepare_npu_model(" in src
 
 
@@ -255,7 +250,6 @@ def test_a_failed_or_cut_download_fails(events):
     [ConnectionResetError("reset"), TimeoutError("timed out"), OSError("refused")],
 )
 def test_a_lost_studio_connection_is_a_cli_error(error):
-    # Only HTTP errors were converted, so a dropped connection surfaced as a traceback.
     def _request(*_args):
         raise error
 
@@ -264,7 +258,6 @@ def test_a_lost_studio_connection_is_a_cli_error(error):
 
 
 def test_a_running_studio_prepares_and_loads_a_bare_npu_id(monkeypatch):
-    # `unsloth inference qwen3-0.6b-FLM` cut the prefix length off the bare id and loaded it as is.
     import unsloth_cli._inference as inference
     import unsloth_cli._npu as npu
 
@@ -302,7 +295,7 @@ def test_run_refuses_gguf_flags_for_an_npu_model():
 
 
 def test_run_accepts_verbose_for_an_npu_model(monkeypatch):
-    # --verbose adds --log-verbose for llama-server, which then read as a user flag and exited 2.
+    # --verbose adds --log-verbose for llama-server, which must not count as a user flag.
     from unsloth_cli import app
     from unsloth_cli.commands import studio as studio_mod
 
@@ -321,7 +314,6 @@ def test_run_does_not_split_the_lemonade_prefix():
     from unsloth_cli.commands import studio as studio_mod
 
     src = inspect.getsource(studio_mod.run)
-    # `lemonade:<id>` was split llama.cpp-style into repo "lemonade", variant "<id>".
     assert "(model, None) if npu_path else _split_repo_variant(model)" in src
     assert "prepare_npu_model(" in src
 
@@ -329,7 +321,7 @@ def test_run_does_not_split_the_lemonade_prefix():
 def test_start_names_an_npu_model_instead_of_looking_up_a_gguf(capsys, monkeypatch):
     from unsloth_cli.commands import start as start_mod
 
-    # Never reach a real server: a Studio running on this machine would be asked to switch models.
+    # Never reach a real server: a running Studio would be asked to switch models.
     def _no_server(*_args, **_kwargs):
         raise AssertionError("unsloth start looked for a Studio before refusing the NPU model")
 
@@ -354,7 +346,6 @@ def test_chat_needs_a_running_studio_for_an_npu_model(monkeypatch):
     [([], "runs on the AMD NPU inside Unsloth Studio"), (["--no-server"], "drop --no-server")],
 )
 def test_inference_needs_a_running_studio_for_an_npu_model(monkeypatch, flags, words):
-    # Without a Studio the id fell through to a local load and a Hugging Face lookup.
     from unsloth_cli import app
     from unsloth_cli.commands import inference as inference_mod
 
@@ -475,7 +466,6 @@ def test_list_shows_hf_names_download_and_fit_states(monkeypatch):
     studio = _catalog_studio(_READY)
     result = _list(monkeypatch, studio = studio)
     assert result.exit_code == 0, result.output
-    # Reads only: never enables the runtime or starts a download.
     assert studio.calls == [("GET", "/api/npu/status"), ("GET", "/api/npu/models")]
     lines = result.output.splitlines()
     assert lines[0] == "Memory the NPU can map on this PC: 30.0 GB"
@@ -491,7 +481,6 @@ def test_list_shows_hf_names_download_and_fit_states(monkeypatch):
     assert "gpt-oss-120b-NPU2" in rows["gpt-oss-120b-FLM"]
     assert "partly (12%)" in rows["gpt-oss-120b-FLM"]
     assert rows["gpt-oss-120b-FLM"].endswith("no, needs 63.0 GB")
-    # No hf_repo: falls back to the -FLM id, like the app.
     assert rows["gemma3-1b-FLM"].split()[:2] == ["gemma3-1b-FLM", "gemma3-1b-FLM"]
     assert rows["gemma3-1b-FLM"].endswith("unknown")
     assert "Chat with one: unsloth chat <ID>" in result.output
@@ -570,7 +559,7 @@ def test_list_with_a_lost_studio_is_one_line(monkeypatch):
 
 
 def test_local_npu_status_never_starts_the_runtime(monkeypatch, tmp_path):
-    # The real backend: status() must answer without starting lemond, which catalog() does.
+    # Uses the real backend: status() must not start lemond, which catalog() does.
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli.commands import npu as npu_cmd
 
@@ -594,7 +583,6 @@ def _npu_load_payload(
     model = "lemonade:qwen3-0.6b-FLM",
     max_seq_length = None,
 ):
-    """The /api/inference/load body `unsloth chat` sends with `status` resident."""
     from unsloth_cli._inference import HttpChatBackend
 
     backend = HttpChatBackend("http://127.0.0.1:8888", "token")
@@ -626,7 +614,7 @@ def _npu_status(model_path, requested):
 
 
 def test_chat_keeps_the_context_run_loaded_the_npu_model_with(monkeypatch):
-    # /load keeps an NPU model only on an exact context match, so chat's unset 0 reloaded at 65536.
+    # /load keeps an NPU model only on an exact context match.
     status = _npu_status("lemonade:qwen3-0.6b-FLM", 16384)
     assert _npu_load_payload(monkeypatch, status)["max_seq_length"] == 16384
 
@@ -679,7 +667,7 @@ def test_chat_takes_context_length_like_run(monkeypatch, flags, expected):
 def test_run_and_chat_help_name_context_length(monkeypatch):
     from unsloth_cli import app
 
-    # At 80 columns the option column cuts `--max-seq-length,--context-length` before the alias.
+    # At 80 columns the option column cuts off the `--context-length` alias.
     monkeypatch.setenv("COLUMNS", "80")
     for command in ("run", "chat"):
         result = CliRunner().invoke(app, [command, "--help"], terminal_width = 80)

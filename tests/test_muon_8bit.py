@@ -751,8 +751,6 @@ def test_torch_fallback_row_absmax_matches_one_row(sr):
 
 
 def test_dense_to_8bit_conversion_is_tiled_and_bitwise(monkeypatch):
-    # Resuming a float32-momentum checkpoint with momentum_8bit=True quantizes each dense buffer in bounded tiles of
-    # whole blocks (not one full-size float32 pass); codes, scales and the next steps match the one-pass encoder.
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
     shapes = [(64, 1024), (6, 40, 256), (30, 70), (8, 8)]
 
@@ -783,8 +781,7 @@ def test_dense_to_8bit_conversion_is_tiled_and_bitwise(monkeypatch):
     ref_params, ref_states, ref_calls = run(16384)
     params, states, calls = run(2)
     assert len(ref_calls) == len(shapes)
-    # 64x1024 (256 blocks) and 6x40x256 (240 blocks) take the tiled encoder; the ragged (30, 70) and the small
-    # (8, 8) keep the one-pass q8_quantize_.
+    # Ragged (30, 70) and small (8, 8) keep the one-pass q8_quantize_.
     assert calls == [9, 1]
     for p, q in zip(ref_params, params):
         assert torch.equal(p, q)

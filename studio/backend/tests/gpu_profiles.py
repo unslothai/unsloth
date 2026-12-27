@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hardware profiles for CPU-only tests, and one context manager that makes torch look like that card.
-
-Real profiles are the cards Studio ships for or an external tester benchmarks on; synthetic ones are future
-architectures, each with an explicit ``parent`` (a real profile) whose resources it copies, so a test can ask "does
-the next architecture keep every lever its parent has". Values are what a policy reads (capability, gfx name, name,
-VRAM, SM count, opt-in shared memory, host RAM, host link), not marketing specs.
-
-``mock_profile(profile)`` fakes ``torch.cuda`` (availability, capability, name, properties, mem_get_info, bf16
-support), the ROCm / HIP identity (``torch.version.hip``, ``gcnArchName``), MPS availability, host RAM and Triton
-availability for that profile. No GPU, no network, no kernel launch.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -25,7 +13,6 @@ from typing import Any, Callable, Iterator, Optional
 
 GIB = 1024**3
 
-# Host-to-device link classes (what a residency / streaming planner prices).
 LINK_GBPS = {
     "pcie3x4": 3.5,
     "pcie3x16": 12.0,
@@ -35,7 +22,6 @@ LINK_GBPS = {
     "none": 0.0,
 }
 
-# SDPA kernels torch really runs per platform (what ``diffusion_attention.available_sdpa_kernels`` would probe).
 _SDPA_SM80 = ("cudnn", "flash", "mem_efficient", "math")
 _SDPA_SM75 = ("mem_efficient", "math")
 _SDPA_ROCM = ("flash", "mem_efficient", "math")
@@ -45,11 +31,11 @@ _SDPA_MPS = ("mem_efficient", "math")
 @dataclasses.dataclass(frozen = True)
 class GpuProfile:
     key: str
-    name: str  # torch.cuda.get_device_name
-    vendor: str  # nvidia | amd | apple | cpu
-    segment: str  # consumer | workstation | datacenter | apu | laptop | host
-    capability: Optional[tuple] = None  # CUDA (major, minor); ROCm reports gfx11.5 as (11, 5)
-    gfx: Optional[str] = None  # ROCm gcnArchName
+    name: str
+    vendor: str
+    segment: str
+    capability: Optional[tuple] = None  # CUDA (major, minor); ROCm gfx11.5 is (11, 5)
+    gfx: Optional[str] = None
     vram_gb: float = 0.0
     host_ram_gb: float = 64.0
     link: str = "pcie4x16"
@@ -57,7 +43,7 @@ class GpuProfile:
     smem_optin: int = 0  # shared_memory_per_block_optin, bytes
     triton: bool = True
     sdpa: tuple = ()
-    parent: Optional[str] = None  # synthetic profiles only
+    parent: Optional[str] = None
     synthetic: bool = False
 
     @property
@@ -131,7 +117,7 @@ REAL_PROFILES: tuple = (
         108,
         _SMEM_SM80,
     ),
-    # The external tester's 3090 sits on a PCIe 3.0 x4 slot (R5 #18183): keep that link, it is what regressed.
+    # Keep PCIe 3.0 x4: the external 3090 on this link regressed (#18183).
     _nv(
         "rtx3090",
         "NVIDIA GeForce RTX 3090",
@@ -228,7 +214,6 @@ REAL_PROFILES: tuple = (
 
 
 def _child(parent: GpuProfile, key: str, **changes) -> GpuProfile:
-    """A future arch: the parent's resources, a new identity."""
     return dataclasses.replace(parent, key = key, parent = parent.key, synthetic = True, **changes)
 
 
@@ -275,8 +260,6 @@ _VirtualMemory = namedtuple(
 
 
 class _Patch:
-    """Attribute patcher that also works outside pytest (records and restores, missing attributes deleted)."""
-
     _MISSING = object()
 
     def __init__(self) -> None:
@@ -292,7 +275,6 @@ class _Patch:
         setattr(obj, name, value)
 
     def defer(self, fn: Any) -> None:
-        """Run ``fn()`` at undo time (in reverse order with the restores)."""
         self._undo.append((fn, ("__call__",), None))
 
     def setitem(self, mapping: Any, key: Any, value: Any) -> None:
@@ -345,13 +327,10 @@ def device_properties(p: GpuProfile) -> Any:
 
 
 def free_bytes(p: GpuProfile) -> int:
-    """Free VRAM at load time: the whole card less what a CUDA context and the desktop hold."""
     reserve = 0.6 if p.segment in ("consumer", "workstation") else 0.4
     return int(max(p.vram_gb - reserve, 0.0) * GIB)
 
 
-# Module helpers that answer "does Triton import / which version" from the installed wheel. Pinned per profile so
-# the answer is the profile's, not the host's (CPU torch from pip ships no Triton).
 PINNED_TRITON_VERSION = (3, 6)
 
 
@@ -372,7 +351,6 @@ def _triton_overrides(p: GpuProfile) -> list:
         ("core.inference.diffusion_int8_attention", "triton_available", lambda: has),
         ("core.inference.diffusion_int8_gemm", "_triton_at_least", at_least),
         ("core.inference.diffusion_int8_gemm", "_triton_version_ok", version_ok),
-        # Triton present = the INT8 GEMM kernels build (they compile lazily at the first launch)
         (
             "core.inference.diffusion_int8_gemm",
             "_kernels",
@@ -387,25 +365,18 @@ def _triton_overrides(p: GpuProfile) -> list:
     ]
 
 
-# The host environment every profile declares, whatever the host running the test has: Linux (macOS for MPS), torch
-# with allow_fp16_accumulation (>= 2.7), torchao installed, Triton per profile, the prebuilt CUTLASS INT8 GEMM wheel
-# on NVIDIA, a CUDA 13.0 NVRTC (targets sm75 .. sm121, not compute_130), no Intel XPU. test_the_matrix_is_host_
-# independent flips each of these on the host and requires the identical matrix.
 DECLARED_NVRTC_ARCHS = ((7, 5), (12, 1))
 
 
 class _DeclaredCudaDriver:
-    """The CUDA driver (libcuda) an NVIDIA profile declares, for code that only asks whether it loads (the model-offload
-    graphs' stable device range needs its virtual-memory API). Any real driver call fails loudly: the guard never
-    reserves memory on the host's card."""
+    """Real driver calls raise, so the guard never reserves host GPU memory."""
 
     def __getattr__(self, name: str) -> Any:
         raise RuntimeError(f"the lever guard does not call the CUDA driver ({name})")
 
 
 def _pin_cuda_driver(put: Callable, p: GpuProfile) -> None:
-    """NVIDIA profiles have a CUDA driver with virtual memory management; ROCm, MPS and CPU have none, whatever the
-    host has (a CPU CI runner has no libcuda, a GPU host does)."""
+    """Non-NVIDIA profiles get no CUDA driver, even if the host has one."""
 
     def no_driver() -> Any:
         raise OSError("CUDA driver library not found")
@@ -420,9 +391,7 @@ def _pin_cuda_driver(put: Callable, p: GpuProfile) -> None:
 
 
 def _pin_metal(put: Callable, p: GpuProfile) -> None:
-    """Every real Metal / MPS reading Studio makes, pinned to the profile: the MPS profile declares macOS 14+ (bf16
-    works) with its unified memory as Metal's working set; every other profile has no MPS, as on Linux. A Mac host's
-    own device is never touched (on a paravirtual runner the first MPS op crashes the process)."""
+    """Never touch a Mac's MPS: the first op crashes paravirtual runners."""
     import torch
 
     def no_mps(*_a: Any, **_k: Any) -> Any:
@@ -442,15 +411,12 @@ def _pin_metal(put: Callable, p: GpuProfile) -> None:
             if hasattr(mps, name):
                 put(mps, name, value)
     for mod_name, attr, value in (
-        # Studio's on-device bf16 probe (a real MPS op): macOS 14+ on the MPS profile
         (
             "core.inference.diffusion_device",
             "_mps_supports_bfloat16",
             lambda torch_mod: bool(p.mps),
         ),
-        # the VAE's Metal sync (a real MPS tensor round trip)
         ("core.inference.diffusion_device", "mps_synchronize", lambda: None),
-        # MLX / torch.mps / Metal.framework reading of the working set
         (
             "utils.hardware.hardware",
             "_metal_recommended_working_set_bytes",
@@ -470,7 +436,6 @@ def declared_os(p: GpuProfile) -> str:
 
 
 def _wrap(old: Any, new: Any) -> Any:
-    """``new`` carrying ``old``'s metadata and ``__wrapped__`` (Dynamo's import reads it off torch functions)."""
     if callable(old):
         try:
             functools.update_wrapper(new, old)
@@ -480,8 +445,6 @@ def _wrap(old: Any, new: Any) -> Any:
 
 
 class _MatmulWithFp16Accum:
-    """``torch.backends.cuda.matmul`` for a torch older than ``allow_fp16_accumulation`` (2.7): the flag exists."""
-
     def __init__(self, inner: Any) -> None:
         object.__setattr__(self, "_inner", inner)
         object.__setattr__(self, "allow_fp16_accumulation", False)
@@ -497,14 +460,13 @@ class _MatmulWithFp16Accum:
 
 
 def _ensure_importable(patch: Any, name: str) -> None:
-    """``import <name>`` succeeds in the mock scope (a bare package stand-in where the host lacks it or it fails)."""
     try:
         __import__(name)
         return
     except Exception:  # noqa: BLE001 - absent, or broken on this torch
         pass
     stub = types.ModuleType(name)
-    stub.__path__ = []  # a package: its submodules still fail to import, as on a broken install
+    stub.__path__ = []
     stub.__version__ = "0.0+profile-stand-in"
     patch.setitem(sys.modules, name, stub)
 
@@ -516,7 +478,7 @@ def _device_index(device: Any) -> int:
         return device
     if isinstance(device, str):
         return int(device.split(":", 1)[1]) if ":" in device else 0
-    index = getattr(device, "index", None)  # torch.device
+    index = getattr(device, "index", None)
     return int(index) if isinstance(index, int) else 0
 
 
@@ -528,12 +490,6 @@ def mock_profile(
     ordinals: Optional[dict] = None,
     extra: Any = None,
 ) -> Iterator[GpuProfile]:
-    """Make torch (and Studio's host probes) report ``p`` for the duration.
-
-    ``ordinals`` maps a device index to its own profile for mixed-card hosts (``{1: PROFILES["h100"]}``); every
-    other index is ``p``. ``extra`` is an optional callable ``extra(patch, p)`` for test-specific patches applied
-    inside the same undo scope. Every patch is undone on exit, also on error.
-    """
     import torch
 
     try:
@@ -558,13 +514,10 @@ def mock_profile(
         put(torch.cuda, "device_count", lambda: count if cuda else 0)
         put(torch.cuda, "current_device", lambda: 0)
         put(torch.cuda, "is_initialized", lambda: cuda)
-        # nothing in the guard records a CUDA graph (a CPU build raises on the real query)
         if hasattr(torch.cuda, "is_current_stream_capturing"):
             put(torch.cuda, "is_current_stream_capturing", lambda: False)
 
         def no_device(*a: Any, **k: Any) -> None:
-            # Anything that really touches the card (a tensor moved to it, an on-device probe) fails at once, as it
-            # does on CPU torch: a CUDA build on a GPU-less host would otherwise spend seconds probing the driver.
             raise RuntimeError(f"profile stand-in {p.key}: no real device to run on")
 
         put(torch.cuda, "_lazy_init", no_device)
@@ -592,21 +545,16 @@ def mock_profile(
         _pin_metal(put, p)
         _pin_cuda_driver(put, p)
         xpu = getattr(torch, "xpu", None)
-        if (
-            xpu is not None
-        ):  # no profile is an Intel XPU: a host one must not turn CPU / MPS rows into xpu
+        if xpu is not None:
             put(xpu, "is_available", lambda: False)
             put(xpu, "device_count", lambda: 0)
-        # Declared OS (Windows hosts read sys.platform for the compile runtime, Triton and more).
         patch.setattr(sys, "platform", declared_os(p))
-        # torch >= 2.7: allow_fp16_accumulation exists (Backend CI's floor, 2.4, lacks it).
         matmul = torch.backends.cuda.matmul
         if not hasattr(matmul, "allow_fp16_accumulation"):
             patch.setattr(torch.backends.cuda, "matmul", _MatmulWithFp16Accum(matmul))
-        # torch >= 2.7: the e8m0 dtype MXFP8 needs exists (read by hasattr before any capability gate).
         if not hasattr(torch, "float8_e8m0fnu"):
             patch.setattr(torch, "float8_e8m0fnu", getattr(torch, "float8_e4m3fn", torch.uint8))
-        # torchao installed (it fails to import on torch < 2.11 for torchao 0.18, and is absent on some hosts).
+        # Stub torchao: it fails to import on torch < 2.11 with torchao 0.18, or is absent.
         _ensure_importable(patch, "torchao")
         for mod_name, attr, value in (
             ("core.inference.diffusion_precision", "torchao_quantize_importable", lambda: True),
@@ -634,8 +582,6 @@ def mock_profile(
         except Exception:  # noqa: BLE001
             pass
         try:
-            # The real compile-runtime decision, read under the declared OS (sys.platform is pinned above): its
-            # lru cache is dropped on entry and exit, so neither the host's answer nor this profile's leaks.
             from core.inference import diffusion_speed
 
             gate = diffusion_speed.torch_compile_runtime_available
@@ -664,8 +610,6 @@ def mock_profile(
             if hasattr(mod, attr):
                 put(mod, attr, value)
         try:
-            # The prebuilt CUTLASS INT8 GEMM wheel counts as installed on NVIDIA (Studio installs it there); whether
-            # it serves the arch stays the policy's call (``family``), the .so is never loaded.
             from core.inference import diffusion_int8_cutlass as cut
             wheel = types.SimpleNamespace(_name = "libunsloth_int8_cutlass.so (profile stand-in)")
             patch.setattr(
@@ -687,21 +631,16 @@ def mock_profile(
         except Exception:  # noqa: BLE001
             pass
         try:
-            # Studio's detected device (cached from the host at startup) and its ROCm flag follow the profile.
             from utils import hardware as uh
             from utils.hardware import hardware as hw
 
-            device_type = (
-                uh.DeviceType.CUDA if cuda else uh.DeviceType.CPU
-            )  # MPS / CPU: torch decides
+            device_type = uh.DeviceType.CUDA if cuda else uh.DeviceType.CPU
             patch.setattr(uh, "get_device", lambda: device_type)
             patch.setattr(hw, "get_device", lambda: device_type)
             patch.setattr(hw, "IS_ROCM", bool(p.rocm))
         except Exception:  # noqa: BLE001
             pass
         try:
-            # The ROCm regional-compile probe compiles a block on the card: the profile's card passes it (it is a
-            # runtime check on real hardware, like a race); its per-card memo starts empty.
             from core.inference import diffusion_rocm_compile as rc
             patch.setattr(
                 rc, "_probe", lambda torch_mod, index: (True, "profile stand-in: probe passes")
@@ -719,7 +658,6 @@ def mock_profile(
 
 
 def _toolchain_overrides(p: GpuProfile) -> list:
-    """The declared CUDA toolchain (``DECLARED_NVRTC_ARCHS``), for the INT8 attention fallback's NVRTC gate."""
     lo, hi = DECLARED_NVRTC_ARCHS
 
     def nvrtc_arch_supported(capability: Any) -> bool:
@@ -738,12 +676,10 @@ def _toolchain_overrides(p: GpuProfile) -> list:
     ]
 
 
-# lru caches keyed by device index: one profile's answer must not leak into the next.
 _DEVICE_CACHES = (
     ("core.inference.diffusion_vae_strips", "_card_strip_elems"),
     ("core.inference.diffusion_vae_strips", "_card_cap"),
 )
-# Per-device fact caches with a reset hook.
 _DEVICE_RESETS = (("core.inference.diffusion_int8_attention", "reset_device_facts"),)
 
 
@@ -759,11 +695,7 @@ def _clear_device_caches() -> None:
             fn()
 
 
-# Env prefixes a policy reads its switches from; cleared while a profile resolves so a developer's shell (or a CI
-# default) never decides a golden cell.
-# Every Studio lever, opt-out and kill switch is an UNSLOTH_* variable (plus torch's compile switches): all of them
-# are cleared for a profile, so an operator's shell (UNSLOTH_DISABLE_CUDA_GRAPH=1, UNSLOTH_STUDIO_FLUX3_FP16=1, ...)
-# never moves a cell. Only the guard's own controls and import plumbing pass.
+# Cleared so a developer's shell never moves a golden cell.
 POLICY_ENV_PREFIXES = ("UNSLOTH_",)
 POLICY_ENV_NAMES = ("TORCHDYNAMO_DISABLE", "TORCH_COMPILE_DISABLE")
 POLICY_ENV_KEEP = (
@@ -780,9 +712,7 @@ def _policy_env(name: str) -> bool:
     ) and name not in POLICY_ENV_KEEP
 
 
-# The matrix child starts from an allowlist, not the parent's environment: process plumbing only (paths, locale,
-# temp dirs, the venv, the Windows system variables Python needs), so a setting read at import time (FLUX.3's fp16
-# opt-in) cannot reach the golden either.
+# Allowlist, so an import-time setting cannot reach the golden.
 CHILD_ENV_ALLOW = (
     "PATH",
     "PATHEXT",
@@ -827,8 +757,6 @@ CHILD_ENV_ALLOW = (
     "TORCH_EXTENSIONS_DIR",
     "CUDA_CACHE_PATH",
     "PYTHONUNBUFFERED",
-    # the host's device masks only limit what the real driver enumerates (every profile mocks its own devices); without
-    # them a many-GPU host initialises every card
     "CUDA_VISIBLE_DEVICES",
     "HIP_VISIBLE_DEVICES",
     "ROCR_VISIBLE_DEVICES",
@@ -837,7 +765,6 @@ CHILD_ENV_ALLOW_PREFIXES = ("LC_",)
 
 
 def child_env_base(environ: Any = None) -> dict:
-    """The allowlisted part of ``environ`` (default ``os.environ``) a matrix child inherits."""
     import os
 
     environ = os.environ if environ is None else environ

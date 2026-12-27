@@ -10,7 +10,7 @@ from typing import Any, Optional
 EVAL_SPLIT_CANDIDATES = ("eval", "validation", "valid", "val", "test")
 MIN_EVAL_ROWS = 16
 MIN_TOTAL_ROWS_FOR_EVAL = MIN_EVAL_ROWS * 2
-# Streaming eval has no __len__, so cap it or an unbounded eval iterates the whole source on every eval step.
+# Streaming eval has no __len__: uncapped, each eval step iterates the whole source.
 STREAMING_EVAL_MAX_SAMPLES = 500
 
 
@@ -20,13 +20,11 @@ def evaluation_enabled(value: Any) -> bool:
     try:
         interval = float(value)
     except (TypeError, ValueError, OverflowError):
-        # OverflowError, not ValueError: float() refuses a JSON int too large to represent.
         return False
     return math.isfinite(interval) and interval > 0
 
 
 def split_dataset_for_evaluation(dataset: Any, *, seed: int = 3407) -> Optional[tuple[Any, Any]]:
-    """Create the bounded deterministic train/eval split used by both training backends."""
     total_rows = len(dataset)
     if total_rows < MIN_TOTAL_ROWS_FOR_EVAL:
         return None

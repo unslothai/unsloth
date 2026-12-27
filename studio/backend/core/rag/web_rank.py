@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deep research auto-read web RAG: pages go in a throwaway scope deleted in finally, not the KB."""
+"""Web RAG for Deep Research auto-read: pages go in a throwaway scope, not the KB."""
 
 from __future__ import annotations
 
@@ -19,8 +19,7 @@ logger = get_logger(__name__)
 
 
 def _fit_to_budget(hits, rows, char_budget):
-    """Keep the best (already ranked) hits whose cumulative chunk text fits ``char_budget``,
-    always keeping at least the top hit so a single long passage is not dropped whole."""
+    """Always keeps the top hit, so a single long passage is not dropped whole."""
     if char_budget is None:
         return hits
     kept = []
@@ -46,7 +45,7 @@ def retrieve_web_chunks(
     overlap: int | None = None,
     model_name: str | None = None,
 ) -> tuple[str, list[dict]]:
-    """Ingests pages into a throwaway scope that is always deleted; empty result means use snippets."""
+    """An empty result means use snippets."""
     query = (query or "").strip()
     if not query or top_n <= 0 or not pages or not rag_db.RAG_AVAILABLE:
         return "", []

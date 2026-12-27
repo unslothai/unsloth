@@ -621,9 +621,7 @@ def validate_recipe_access(recipe) -> None:
 
 
 def _require_contained_glob(path: str) -> None:
-    """The engine opens a seed path with wildcards as a glob, cutting it at the first wildcard and
-    resolving the rest on its own: ``x.jsonl/..*.jsonl`` climbs where account_path saw a literal name.
-    A wildcard path may not walk up at all, and the folder it starts from must be the account's."""
+    """The engine globs wildcard paths itself, so they could climb out of the account's folder."""
     if not any(char in path for char in "*?["):
         return
     parts = path.replace("\\", "/").split("/")

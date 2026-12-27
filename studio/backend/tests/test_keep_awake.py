@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows keep-awake during generation and training jobs (utils/keep_awake.py)."""
-
 from __future__ import annotations
 
 import threading
@@ -158,7 +156,6 @@ def test_job_entry_points_hold_the_system_awake():
 
 
 def _held(fn):
-    """``fn`` or a function it wraps (``functools.wraps`` chains) is a ``keeps_system_awake`` wrapper."""
     while fn is not None:
         if getattr(fn, "keeps_system_awake", False):
             return True

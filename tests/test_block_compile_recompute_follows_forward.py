@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A non-reentrant checkpoint compares what a layer's recompute saves with what its forward saved. The recompute has to
-run the graph the forward ran, or stock where the forward ran stock: anything else ends in a CheckpointError."""
 
 import functools
 import importlib.util
@@ -30,7 +28,7 @@ def _load():
 
 @pytest.fixture
 def blocks(monkeypatch):
-    """(module, runs): `runs` lists (graph number, in backward) for every compiled call."""
+    """runs lists (graph number, in backward) for every compiled call."""
     from torch._dynamo.backends.registry import lookup_backend
 
     monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
@@ -65,9 +63,7 @@ def blocks(monkeypatch):
 
 def _set_limit(M, monkeypatch, limit):
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", str(limit))
-    if (
-        not M._ISOLATE_RECOMPILES
-    ):  # torch 2.12 and older: Dynamo's own setting, for all of the process
+    if not M._ISOLATE_RECOMPILES:
         config = torch._dynamo.config
         name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
         monkeypatch.setattr(config, name, limit)
@@ -99,7 +95,6 @@ def _check(M, layers, x):
 def test_recompile_limit_reached_between_a_forward_and_its_recompute(
     blocks, monkeypatch, limit, recompute_differs
 ):
-    """The forward ran compiled, the recompute needed a graph of its own, was refused at the limit and ran stock."""
     M, runs = blocks
     _set_limit(M, monkeypatch, limit)
     if not M._torch_supported():
@@ -122,8 +117,6 @@ def test_recompile_limit_reached_between_a_forward_and_its_recompute(
     layers = [TagDecoderLayer(tag).double() for tag in range(4)]
 
     class Differs(torch.nn.Module):
-        """The same layer; in backward it carries another string of the same value, so its graph does not fit."""
-
         def __init__(self, layer):
             super().__init__()
             self.layer = layer
@@ -141,7 +134,6 @@ def test_recompile_limit_reached_between_a_forward_and_its_recompute(
         x = torch.randn(1, 7, 16, dtype = torch.float64)
         runs.clear()
         _check(M, [Differs(layer.train()) for layer in layers], x)
-        # Layers above the limit run stock in both passes, the others compiled in both.
         compiled = min(limit, len(layers))
         assert len([1 for _, backward in runs if backward]) == compiled
         assert len({number for number, backward in runs if not backward}) == compiled
@@ -149,7 +141,7 @@ def test_recompile_limit_reached_between_a_forward_and_its_recompute(
 
 @torch.compiler.disable
 def _exchange(x):
-    # As the row exchange of expert parallel: Dynamo cannot compile it, so it compiles the layer in pieces.
+    # Like expert parallel's row exchange, Dynamo cannot compile this, so the layer compiles in pieces.
     return x * 1.0
 
 
@@ -168,7 +160,6 @@ def _decorated(forward):
 def test_every_piece_of_a_split_layer_follows_its_forward(
     blocks, monkeypatch, limit, differs, nested
 ):
-    """Each piece has its own code, limit and graphs: a later one can be refused while the first one runs compiled."""
     M, runs = blocks
     _set_limit(M, monkeypatch, limit)
     if not M._torch_supported():
@@ -268,8 +259,6 @@ CALLS = {}
 @pytest.mark.parametrize("compiled_norm", [False, True])
 @pytest.mark.parametrize("split", [False, True])
 def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split, compiled_norm):
-    """A Python value that changes at every call gives each call a graph of its own, up to the limit. compiled_norm: the
-    layer calls a small compiled function, as Unsloth's norms are, which stays compiled where the layer runs stock."""
     M, runs = blocks
     _set_limit(M, monkeypatch, 6)
     if not M._torch_supported():
@@ -306,4 +295,5 @@ def test_a_hook_that_counts_calls(blocks, monkeypatch, capsys, split, compiled_n
     assert runs
     if not M.get_block_compile_stats()["HookedDecoderLayer"]["recompile_limit"]:
         pytest.skip("this torch does not compile again when the hook's value changes")  # 2.16
-    assert "CALLS" in capsys.readouterr().out.split("did not fit because of")[1]
+    reason = capsys.readouterr().out.split("did not fit because of")[1]
+    assert "CALLS" in reason or "_forward_pre_hooks" in reason

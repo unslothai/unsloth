@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton steps for SGD (momentum), RMSprop, Adagrad, LARS and LAMB: one launch per dtype and state kind.
-SGD, RMSprop and Adagrad match bitsandbytes' CUDA kernels bit for bit on NVIDIA, except 8-bit RMSprop / Adagrad with
-weight decay: they step with the decayed gradient, as the 32-bit kernels (bitsandbytes uses the undecayed one).
-LARS / LAMB sum norms in a fixed order, so a step repeats bit for bit; bitsandbytes' atomics do not."""
+"""With weight decay, 8-bit RMSprop / Adagrad use the decayed gradient; bitsandbytes uses the undecayed one."""
 
 import torch
 import triton
@@ -44,7 +41,7 @@ _KEYS = ("state1", "state2", "absmax1", "absmax2", "unorm_vec")
 
 
 @triton.jit
-def _load(BASE, offs, valid, other, TYPE: tl.constexpr,
+def _load(BASE, offs, valid, other, TYPE: tl.constexpr,  # stored dtype
           ALIGNED: tl.constexpr):  # fmt: skip
     ptr = BASE.to(tl.pointer_type(TYPE))
     if ALIGNED:
@@ -53,7 +50,7 @@ def _load(BASE, offs, valid, other, TYPE: tl.constexpr,
 
 
 @triton.jit
-def _moment(s, g, beta1, step, KIND: tl.constexpr,
+def _moment(s, g, beta1, step, KIND: tl.constexpr,  # 0 momentum / LARS, 1 rmsprop, 2 adagrad
             EIGHT: tl.constexpr,  # 8-bit state: nvcc grouped rmsprop's product differently
             EXACT: tl.constexpr):  # fmt: skip
     if KIND == 0:
@@ -82,14 +79,14 @@ def _one_state_kernel(
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     KIND: tl.constexpr,  # 0 momentum / LARS, 1 rmsprop, 2 adagrad
-    EIGHT: tl.constexpr,
-    SCALED: tl.constexpr,
+    EIGHT: tl.constexpr,  # 8-bit state (uint8 codes), else float32
+    SCALED: tl.constexpr,  # multiply the step by the weight's SCALE (max_unorm > 0)
     NORM: tl.constexpr,  # only sum the squares into NORMS, change nothing
     ROUND_G: tl.constexpr,  # float16, 32-bit state: bitsandbytes stores the decayed gradient back into its dtype
-    DTYPE: tl.constexpr,
-    ALIGNED: tl.constexpr,
-    ROWS: tl.constexpr,
-    BLOCK: tl.constexpr,
+    DTYPE: tl.constexpr,  # weight and gradient dtype
+    ALIGNED: tl.constexpr,  # every address is a multiple of 16
+    ROWS: tl.constexpr,  # 256-element quantization blocks per program
+    BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):  # fmt: skip
     pid = tl.program_id(0)
@@ -169,14 +166,14 @@ def _lamb_kernel(
     DECAY_FIRST: tl.constexpr,  # decay the weight before the step (bitsandbytes >= 0.51), else after
     FUSED_DECAY: tl.constexpr,  # float32 decay and step in one fma, 32-bit state below sm_100
     S2_PRODUCT_FMA: tl.constexpr,  # where nvcc contracted the 8-bit second moment's update for this weight dtype
-    EIGHT: tl.constexpr,
-    SCALED: tl.constexpr,
+    EIGHT: tl.constexpr,  # 8-bit state (uint8 codes), else float32
+    SCALED: tl.constexpr,  # multiply the step by the weight's SCALE (max_unorm > 0)
     NORM: tl.constexpr,  # only sum the squares into NORMS, change nothing
-    DTYPE: tl.constexpr,
-    ALIGNED: tl.constexpr,
-    ROWS: tl.constexpr,
-    BLOCK: tl.constexpr,
-    EXACT: tl.constexpr,
+    DTYPE: tl.constexpr,  # weight and gradient dtype
+    ALIGNED: tl.constexpr,  # every address is a multiple of 16
+    ROWS: tl.constexpr,  # 256-element quantization blocks per program
+    BLOCK: tl.constexpr,  # quantization block size: elements per row
+    EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):  # fmt: skip
     # Adam as in adam8bit_blockwise.py, with the trust scale on the step
     pid = tl.program_id(0)
@@ -257,7 +254,14 @@ def _lamb_kernel(
 
 @triton.jit(do_not_specialize = ["T", "PROGRAMS"])
 def _trust_scale_kernel(
-    TABLE, T, PROGRAMS, NORMS, SCALE, MAX_UNORM, PER_PROGRAM: tl.constexpr, BLOCK: tl.constexpr
+    TABLE,
+    T,
+    PROGRAMS,
+    NORMS,
+    SCALE,
+    MAX_UNORM,
+    PER_PROGRAM: tl.constexpr,  # elements a program of the norm pass covers
+    BLOCK: tl.constexpr,  # programs' norms added per step
 ):
     t = tl.program_id(0)
     first = tl.load(TABLE + 10 * T + t)
@@ -269,8 +273,7 @@ def _trust_scale_kernel(
         update += tl.sum(tl.load(NORMS + first + i, i < count, 0.0), axis = 0)
         weight += tl.sum(tl.load(NORMS + PROGRAMS + first + i, i < count, 0.0), axis = 0)
     tl.store(tl.load(TABLE + 6 * T + t).to(tl.pointer_type(tl.float32)), update)
-    # A weight that is all zero (LoRA B, a fresh bias) steps unscaled, as LARS / LAMB define it: bitsandbytes scales
-    # it by 0, so it never leaves zero.
+    # An all-zero weight steps unscaled: bitsandbytes scales it by 0, so it never leaves zero.
     update = tl.sqrt(update)
     limit = MAX_UNORM * tl.sqrt(weight)
     scale = tl.where((update > limit) & (weight > 0.0), limit / update, 1.0)

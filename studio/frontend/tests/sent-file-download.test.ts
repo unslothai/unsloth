@@ -83,14 +83,19 @@ const { FileMenuContent } = modules["./link-menu-content"];
 
 const wrapped = (name: string, text: string) => `<attachment name=${name}>\n${text}\n</attachment>`;
 const SENT: [name: string, type: string, text: string, body: string, shown: boolean][] = [
-  ["budget.xls", "application/vnd.ms-excel", wrapped("budget.xls", "Sheet: A\n1 | 2"), "Sheet: A\n1 | 2", false],
-  ["letter.doc", "application/msword", wrapped("letter.doc", "Dear"), "Dear", false],
-  ["memo.dot", "application/msword", wrapped("memo.dot", "Dear, see the graph below"), "Dear, see the graph below", false],
-  ["talk.pot", "application/vnd.ms-powerpoint", wrapped("talk.pot", "Slide 1"), "Slide 1", false],
-  ["mail.eml", "message/rfc822", wrapped("mail.eml", "From: a"), "From: a", false],
+  ["budget.xls", "application/vnd.ms-excel", wrapped("budget.xls", "Sheet: A\n1 | 2"), "Sheet: A\n1 | 2", true],
+  ["letter.doc", "application/msword", wrapped("letter.doc", "Dear"), "Dear", true],
+  ["memo.dot", "application/msword", wrapped("memo.dot", "Dear, see the graph below"), "Dear, see the graph below", true],
+  ["talk.pot", "application/vnd.ms-powerpoint", wrapped("talk.pot", "Slide 1"), "Slide 1", true],
+  ["mail.eml", "message/rfc822", wrapped("mail.eml", "From: a"), "From: a", true],
   ["quick.msg", "", wrapped("quick.msg", "From: a"), "From: a", true],
   ["photos.zip", "application/zip", "[photos.zip: only the python tool can read this file]", "[photos.zip: only the python tool can read this file]", false],
+  // As older chats saved it.
   ["note.odt", "application/vnd.oasis.opendocument.text", "[ODT: note.odt]\nHello", "Hello", true],
+  ["memo.odt", "application/vnd.oasis.opendocument.text", wrapped("memo.odt", "Hello"), "Hello", true],
+  ["Sales.ODS", "application/vnd.oasis.opendocument.spreadsheet", wrapped("Sales.ODS", "Sheet: A"), "Sheet: A", true],
+  ["brief.rtf", "application/rtf", wrapped("brief.rtf", "Hello"), "Hello", true],
+  ["scan.odt", "application/vnd.oasis.opendocument.text", "[scan.odt: only the python tool can read this file]", "[scan.odt: only the python tool can read this file]", false],
   ["page.html", "text/html", "[HTML: page.html]\nHello", "Hello", true],
 ];
 const OWN_TEXT: [string, string, string][] = [

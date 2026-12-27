@@ -219,6 +219,8 @@ def test_the_held_worker_takes_a_smaller_context_and_the_parent_mirrors_it(monke
     assert sent == ["idle", {"type": "retune", "max_seq_length": 4096, **retunable}]
     assert backend.models["org/m"]["context_length"] == 4096 and backend.load_generation == 1
     assert backend._worker_reserved_for is None and not backend._gen_lock.locked()
+    backend._serves_mlx = lambda: True
+    assert backend.restore_prompt_cache_for_resume({}) == 0 and len(sent) == 2
 
 
 def test_the_held_worker_takes_a_retunable_setting_at_the_context_it_serves():
@@ -245,6 +247,7 @@ def test_a_load_declined_or_cancelled_meanwhile_is_not_published(outcome):
     backend._wait_response = answered
     assert backend._retune_in_place(config, "org/m", 1, event) is False
     assert backend.models["org/m"]["context_length"] == 8192 and backend.load_generation == 0
+    assert (backend._worker_load_settings is None) == (outcome != "declined")
 
 
 @pytest.mark.parametrize(

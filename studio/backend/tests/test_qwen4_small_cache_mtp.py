@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 UD-IQ3_XXS drafts beside the small expert cache of an 8 GB card (UNSLOTH_QWEN4_MTP_SMALL_CACHE=0: not)."""
-
 from __future__ import annotations
 
 import sys
@@ -66,7 +64,7 @@ def _cell(rest, model = "qwen4_35b_a3b_iq3xxs"):
     return f"cuda-linux|{model}|{rest}|auto"
 
 
-# An installed release plans the KV cache as q8_0 by itself on 8 GB cards, a build without the install marker as f16.
+# An installed release plans a q8_0 KV cache on 8 GB cards; without the install marker, f16.
 Q8 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g4|r64|installed"
 DRAFTS = [_cell("v08|g3|r32"), _cell("v08|g4|r32"), _cell("v08|g4|r64"), Q8]
 SAME = [

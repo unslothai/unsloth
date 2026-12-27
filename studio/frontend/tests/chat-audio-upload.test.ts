@@ -564,6 +564,7 @@ async function transcribing() {
         sttQuantDownloaded: async () => true,
       },
       "../adapters/studio-web-speech-dictation-adapter": { resolveDictationChatId: () => undefined },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ incognito: false }) } },
       "../utils/chat-audio-upload": chatAudioUpload,
       "../utils/recording-transcript": recordingTranscript,
     },

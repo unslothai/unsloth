@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padded batches decode in one graph for every length: attention runs in a kernel that reads the cache length and the
-padding on the GPU. Its numbers against a float64 reference (Triton's interpreter), the decode path with a stand-in for
-the CUDA graph (CPU), and real models on a real card."""
-
 import os
 import subprocess
 import sys
@@ -86,7 +82,7 @@ class _OnGpu(torch.Tensor):
 
 @pytest.fixture
 def graphs(monkeypatch):
-    """decode_step() on the CPU: a "graph" runs the captured step again, with the buffers it was captured with."""
+    """On the CPU a "graph" reruns the captured step with the buffers it was captured with."""
     log = types.SimpleNamespace(captured = [], attended = 0, written = 0, fail = False)
 
     def attend(*args):
@@ -165,7 +161,6 @@ def test_one_graph_for_every_length(name, graphs, monkeypatch):
     assert (
         stats["replays"] >= 36 and stats["disabled"] is None and stats["padded_off"] is None
     ), stats
-    # The padding goes to the GPU once per call; another call with other padding writes its own.
     assert graphs.written == 1
     other = _batch(3, 0, 5)
     out = _generate(model, 40, **other)
@@ -202,13 +197,48 @@ def test_a_card_without_the_kernel_masks_from_python(graphs, monkeypatch):
     assert graphs.captured == [(3, False)] and graphs.attended == 1
 
 
+@pytest.fixture
+def allow_tf32():
+    before = torch.get_float32_matmul_precision()
+    yield lambda on: torch.set_float32_matmul_precision("high" if on else "highest")
+    torch.set_float32_matmul_precision(before)
+
+
+def test_tf32_only_where_torch_may_use_it(allow_tf32):
+    allow_tf32(False)
+    assert D._precision(torch.float32) == "ieee"
+    allow_tf32(True)
+    assert D._precision(torch.float32) == "tf32"
+    # Exact products would cost 12% of a decode step in 16 bit and gain nothing there.
+    assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
+
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
+
+
+@cuda
+def test_float32_products_keep_their_precision(allow_tf32):
+    generator = torch.Generator("cuda").manual_seed(0)
+    cache, Q = (
+        torch.randn(shape, device = "cuda", generator = generator) for shape in ((512, 2, 3, 8, 64), (3, 32, 1, 64))
+    )  # fmt: skip
+    keep = torch.ones(3, 512, dtype = torch.bool, device = "cuda")
+    keep[1, :100] = False
+    args = cache, keep, torch.tensor([400], device = "cuda"), 64**-0.5
+    want = _attend(Q, *args).double()
+
+    def error(tf32):
+        allow_tf32(tf32)
+        return float((D.decode_attention(Q, *args).double() - want).norm() / want.norm())
+
+    assert error(False) < 2e-6
+    if torch.cuda.get_device_capability()[0] >= 8 and torch.version.hip is None:
+        assert error(True) > 2e-5
 
 
 @cuda
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 def test_padded_rollouts_on_a_card(load_in_4bit, monkeypatch):
-    """Forced tokens: the logits of the one graph against the eager step, across a growth of the cache."""
     from tests.test_decode_cuda_graphs import MODELS, PROMPTS, _causal, _load
     for name in MODELS:
         model, tok = _load(name, load_in_4bit)

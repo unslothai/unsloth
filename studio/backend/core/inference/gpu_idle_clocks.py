@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
+from core.inference.llama_server_args import iter_flag_values
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -76,34 +77,20 @@ def child_gpu_ids(mask: Optional[str], fallback: Sequence[int]) -> list[int]:
     return ids
 
 
-def _flag_values(argv: Sequence[str], names: Iterable[str]) -> list[str]:
-    names = frozenset(names)
-    values = []
-    for i, token in enumerate(argv):
-        token = str(token)
-        key, sep, value = token.partition("=")
-        if key in names:
-            if sep:
-                values.append(value)
-            elif i + 1 < len(argv):
-                values.append(str(argv[i + 1]))
-    return values
-
-
 def argv_splits_layers_on_gpus(argv: Sequence[str]) -> bool:
     argv = list(argv or ())
-    if any(
-        v.strip() == "0" for v in _flag_values(argv, ("--gpu-layers", "-ngl", "--n-gpu-layers"))
-    ):
+    layers = iter_flag_values(argv, ("--gpu-layers", "-ngl", "--n-gpu-layers"))
+    if any(v.strip() == "0" for _, v in layers):
         return False
-    return not any(v.strip().lower() == "none" for v in _flag_values(argv, ("--split-mode", "-sm")))
+    modes = iter_flag_values(argv, ("--split-mode", "-sm"))
+    return not any(v.strip().lower() == "none" for _, v in modes)
 
 
 def participating_gpu_ids(argv: Sequence[str], visible: Sequence[int]) -> list[int]:
     """Visible ids (CUDA ordinal order) the final ``--device`` / ``--tensor-split`` give layers to; [] if unresolvable."""
     argv = list(argv or ())
     visible = [int(i) for i in visible]
-    devices = _flag_values(argv, ("--device", "-dev"))
+    devices = [v for _, v in iter_flag_values(argv, ("--device", "-dev"))]
     picked = list(visible)
     if devices:
         picked = []
@@ -112,7 +99,7 @@ def participating_gpu_ids(argv: Sequence[str], visible: Sequence[int]) -> list[i
             if match is None or int(match.group(1)) >= len(visible):
                 return []
             picked.append(visible[int(match.group(1))])
-    splits = _flag_values(argv, ("--tensor-split", "-ts"))
+    splits = [v for _, v in iter_flag_values(argv, ("--tensor-split", "-ts"))]
     if splits:
         weights = [_number(w) for w in splits[-1].replace("/", ",").split(",")]
         if len(weights) == len(picked) and all(w is not None for w in weights):

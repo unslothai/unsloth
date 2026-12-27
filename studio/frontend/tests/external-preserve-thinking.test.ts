@@ -10,6 +10,7 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 const { providerModelReplaysReasoning, providerSupportsPreserveThinking } = await import("../src/features/chat/provider-capabilities.ts");
 const { providerLiveCatalogKey, resolveModelCatalogEntry, setProviderModelCatalog } = await import("../src/features/chat/model-catalog.ts");
+const { reportsServedControls } = await import("../src/features/chat/served-model-catalog.ts");
 const source = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("adapter.ts", source, ts.ScriptTarget.Latest, true);
 let replayExpression = "";
@@ -55,13 +56,20 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
   );
 });
 
-test("the switch of a llama.cpp connection starts at the default of the served template", () => {
+test("the switch of a connection starts at what its server said about the template", () => {
   const connection = {id: "c1", baseUrl: "http://localhost:8080/v1"};
-  setProviderModelCatalog(providerLiveCatalogKey("llama_cpp", connection), [
-    {id: "keeps", reasoning: {preserve_thinking_default: true}}, {id: "drops", reasoning: {}},
-  ]);
-  const read = (id: string) => resolveModelCatalogEntry("llama_cpp", id, connection)?.preserveThinking;
-  assert.deepEqual([read("keeps"), read("drops")], [true, false]);
+  for (const providerType of ["llama_cpp", "vllm", "unsloth_studio"]) {
+    assert.equal(reportsServedControls({...connection, providerType} as never), true);
+    setProviderModelCatalog(providerLiveCatalogKey(providerType, connection), [
+      {id: "keeps", reasoning: {preserve_thinking_default: true}}, {id: "drops", reasoning: {}},
+    ]);
+    const read = (id: string, from = connection) => resolveModelCatalogEntry(providerType, id, from)?.preserveThinking;
+    assert.deepEqual([read("keeps"), read("drops")], [true, false]);
+    assert.equal(read("keeps", {...connection, id: "c2"}), undefined);
+  }
+  for (const providerType of ["openai", "ollama", "openrouter"]) {
+    assert.equal(reportsServedControls({...connection, providerType} as never), false);
+  }
   const page = readFileSync(new URL("../src/features/chat/chat-page.tsx", import.meta.url), "utf8");
   assert.match(page, /preserve_thinking_default: resolveModelCatalogEntry\(/);
   // On both selection paths, and when the server's answer lands after the selection.

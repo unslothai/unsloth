@@ -1,8 +1,4 @@
-<#
-    Pester tests for setup.ps1's Visual Studio 2026 helpers (Get-VcBuildCustomizationsDir,
-    Test-CmakeSupportsGenerator). Pure functions, extracted and dot-sourced; honors
-    $env:SETUP_PS1_PATH and fails loudly if a target function is missing.
-#>
+# SPDX-License-Identifier: AGPL-3.0-only
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')
@@ -15,8 +11,7 @@ BeforeAll {
     if (-not $script:SetupPs1) { throw "Could not locate studio/setup.ps1 (set SETUP_PS1_PATH)." }
     Write-Host "setup.ps1 under test: $script:SetupPs1"
 
-    # Stubbed: without cmake the "CMake not found" line hits Write-StudioLine first, and unstubbed
-    # that is a command-not-found terminating error.
+    # Stubbed: without cmake, the script calls Write-StudioLine, which is a terminating error if undefined.
     function Write-StudioLine { param([string]$Message, [string]$ForegroundColor) Write-Host $Message }
 
     foreach ($fn in @('Resolve-VsGeneratorFromLabel', 'Find-VsBuildTools', 'Get-VcBuildCustomizationsDir',
@@ -31,7 +26,6 @@ BeforeAll {
 }
 
 Describe 'Resolve-VsGeneratorFromLabel (vswhere/dir label -> generator)' {
-    # vswhere reports VS 2026's internal major as '18'; both forms must map.
     It 'maps the VS 2026 internal major "18" to the VS 2026 generator' {
         Resolve-VsGeneratorFromLabel '18' | Should -Be 'Visual Studio 18 2026'
     }
@@ -59,7 +53,7 @@ Describe 'Resolve-VsGeneratorFromLabel (vswhere/dir label -> generator)' {
 }
 
 Describe 'Find-VsBuildTools (VS 2026 generator discovery)' {
-    # Windows-only: Find-VsBuildTools builds backslash paths that only resolve there.
+    # Windows-only: Find-VsBuildTools builds backslash paths.
     BeforeAll {
         # Pester 5 runs the Describe body only at discovery, so define helpers in BeforeAll.
         function New-FakeVsTree {
@@ -261,8 +255,7 @@ Describe 'Get-FallbackVsGenerator (older VS the cmake can drive)' {
 }
 
 Describe 'Deferred build tools (prebuilt path needs no VS/CMake)' {
-    # Phase-1 detection must be non-fatal; the install + exit-1 path is covered by
-    # studio-windows-no-vs-smoke.yml.
+    # The install and exit-1 path is covered by studio-windows-no-vs-smoke.yml.
     BeforeEach {
         $script:OrigPF    = ${env:ProgramFiles}
         $script:OrigPFx86 = ${env:ProgramFiles(x86)}
@@ -291,8 +284,7 @@ Describe 'Deferred build tools (prebuilt path needs no VS/CMake)' {
 }
 
 Describe 'Source-build ordering invariant: CUDA integration runs AFTER the VS generator is finalized (#6473 review)' {
-    # Resolve-CudaToolkit copies .targets into the current generator's dir, so it must run after the
-    # VS 2026 fallback or the build fails with "No CUDA toolset found".
+    # Resolve-CudaToolkit copies .targets into the generator's dir, so it must follow the VS 2026 fallback.
     It 'the source-build Resolve-CudaToolkit call appears AFTER the Get-FallbackVsGenerator fallback' {
         $text = Get-Content -Raw -LiteralPath $script:SetupPs1
         $idxFallback = $text.IndexOf('$fallback = Get-FallbackVsGenerator')
@@ -304,7 +296,6 @@ Describe 'Source-build ordering invariant: CUDA integration runs AFTER the VS ge
 }
 
 Describe 'Get-FallbackVsGenerator discovery is symmetric with Find-VsBuildTools (#6473 review)' {
-    # The fallback must query vswhere too, or a custom-location VS is missed there.
     It 'queries vswhere as part of fallback discovery' {
         $src = Get-FunctionSource -Path $script:SetupPs1 -Name Get-FallbackVsGenerator
         $src | Should -Match 'vswhere'
@@ -312,7 +303,6 @@ Describe 'Get-FallbackVsGenerator discovery is symmetric with Find-VsBuildTools 
 }
 
 Describe 'Test-VCRedistInstalled (VC++ 2015-2022 runtime needed by the prebuilt llama.cpp + PyTorch)' {
-    # The prebuilts link the VC++ runtime DLLs, which the Universal CRT lacks.
     BeforeEach { $script:OrigSysRoot = $env:SystemRoot }
     AfterEach  { $env:SystemRoot = $script:OrigSysRoot }
 

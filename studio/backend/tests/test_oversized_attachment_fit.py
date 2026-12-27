@@ -76,6 +76,63 @@ def test_an_attachment_too_big_for_the_window_keeps_its_start_and_names_the_copy
     assert fitted[:-1] == _messages()[:-1]
 
 
+def test_the_line_the_question_names_survives_the_cut():
+    named = (
+        "\n<attachment_lines name=notes.txt>\nLine 1000:\nline 1000: the quick\n</attachment_lines>"
+    )
+    text = _fit(_messages(FILE + named))[-1]["content"]
+
+    assert "of 2000 lines are above" in text
+    assert text.endswith(named)
+
+
+def test_the_line_the_question_names_survives_a_cut_pdf_after_its_file():
+    pdf = (
+        note("report.pdf", '".unsloth_attachments/def456/report.pdf"')
+        + "[PDF: report.pdf]\n"
+        + LINES
+    )
+    named = "\n<attachment_lines name=notes.txt>\nLine 1000:\nthe quick\n</attachment_lines>"
+    newest, earlier = _messages(f"{FILE}\n{pdf}{named}"), _messages(f"{FILE}\n{pdf}{named}")
+    earlier += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "And?"}]
+
+    for text in (_fit(newest)[3]["content"], _fit(earlier)[3]["content"]):
+        assert "report.pdf" in text and "too long for the context window" in text
+        assert text.endswith(named)
+
+
+def _named(chars):
+    return f"\n<attachment_lines name=notes.txt>\nLines 1-90:\n{'x' * chars}\n</attachment_lines>"
+
+
+@pytest.mark.parametrize("parts", [False, True])
+def test_named_lines_too_big_for_the_window_are_dropped_and_the_file_is_still_cut(parts):
+    messages, plain = _messages(FILE + _named(8000) + _named(50)), _messages()
+    if parts:
+        for turn in (messages[-1], plain[-1]):
+            turn["content"] = [{"type": "text", "text": turn["content"]}]
+
+    assert _fit(messages) == _fit(plain)
+
+
+@pytest.mark.parametrize(
+    "later", [[], [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "And?"}]]
+)
+def test_named_lines_never_push_out_a_file_that_fits_without_them(later):
+    small = attachment(LINES[:4000])
+    messages = _messages(small + _named(4000), marker = "") + later
+
+    assert _fit(messages) == _messages(small, marker = "") + later
+
+
+def test_a_file_quoting_the_named_lines_tag_is_not_cut_there():
+    messages = _messages(
+        attachment("<attachment_lines name=a>\nx\n</attachment_lines>\n" + LINES), marker = ""
+    )
+
+    assert _fit(copy.deepcopy(messages)) == messages
+
+
 def test_the_newest_turn_keeps_its_identity_so_it_is_not_archived_as_evicted():
     messages = _messages()
     before = list(messages)
