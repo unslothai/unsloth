@@ -172,6 +172,24 @@ def test_a_larger_batch_moves_the_layers_that_host_ram_holds(monkeypatch, capsys
     assert ("the plan stays as it is" in capsys.readouterr().out) is (moved == 0)
 
 
+@pytest.mark.parametrize("wanted_gib", [8, 200])
+@pytest.mark.parametrize("ram_gib, moved", [(0.5, 0), (2.1, 2), (6.9, 6)])
+def test_the_plan_for_host_ram_tells_the_room_it_leaves(monkeypatch, wanted_gib, ram_gib, moved):
+    calls = []
+
+    def plan(wanted):
+        calls.append(wanted)
+        n = min(7, max(0, -(-(wanted - GIB) // GIB)))
+        return list(range(n)), min(wanted, (1 + n) * GIB)
+
+    monkeypatch.setattr(U, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * GIB)
+    picks, room = U._within_host_ram(plan, None, wanted_gib * GIB, int(ram_gib * GIB))
+    assert len(picks) == moved and len(calls) <= 20
+    if moved:
+        # A lower number would refuse a step that fits.
+        assert 0 <= (1 + moved) * GIB - room <= 4 * 1024**2
+
+
 def test_the_trainer_steps_the_planned_adapters_in_bfloat16(monkeypatch):
     from unsloth_zoo.training_utils import prepare_model_for_training
 

@@ -689,6 +689,15 @@ def test_host_ram_takes_as_many_layers_as_it_holds(budget, moved, capsys):
     assert (f"still {7 - moved:.2f} GiB short" in said) is (moved == 2)
 
 
+def test_layers_already_in_host_ram_count_toward_what_it_holds():
+    ns, state = _load(free = 2 * GIB, host_budget = 3 * GIB)
+    model = _weighted_model()
+    ns["install_block_swap"](model, 1)
+    model._unsloth_offload_layers_auto = 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 8))
+    assert swapper.indices == [0, 6, 7]
+
+
 def test_host_ram_too_small_fails_fast_for_the_trainer():
     ns, state = _load(free = 1 * GIB, pick = [5, 6, 7], host_budget = 2 * GIB)
     model = _weighted_model()

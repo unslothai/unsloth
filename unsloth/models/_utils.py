@@ -16059,17 +16059,20 @@ def _auto_offload_host_bytes(layers, indices):
 
 
 def _within_host_ram(plan, layers, reserve, budget):
-    """`plan(reserve)` returns (layers to move, room): plans for less GPU memory until host RAM holds the layers."""
-    picks, room = plan(reserve)
-    while picks and budget is not None:
-        over = _auto_offload_host_bytes(layers, picks) - budget
-        if over <= 0:
-            break
-        if reserve <= 0:
-            return [], room
-        reserve -= max(over, 64 * 1024**2)
-        picks, room = plan(reserve)
-    return picks, room
+    """`plan(reserve)` returns (layers to move, room): the plan for the most GPU memory whose layers host RAM holds."""
+    best = plan(reserve)
+    if budget is None or _auto_offload_host_bytes(layers, best[0]) <= budget:
+        return best
+    low, high, best = 0, reserve, ([], plan(0)[1])
+    # Down to 4 MiB: the caller reads the free GPU memory from the reserve that was planned.
+    while high - low > 4 * 1024**2:
+        middle = (low + high) // 2
+        tried = plan(middle)
+        if _auto_offload_host_bytes(layers, tried[0]) <= budget:
+            low, best = middle, tried
+        else:
+            high = middle
+    return best
 
 
 class AutoOffloadDoesNotFit(RuntimeError):
@@ -16104,8 +16107,9 @@ def _auto_block_swap_indices(
     args = None,
     options = None,
     step = None,
+    keep = (),
 ):
-    """With `step` set, a batch that cannot fit raises instead of warning."""
+    """With `step` set, a batch that cannot fit raises instead of warning. A plan includes the layers in `keep`."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
@@ -16126,7 +16130,7 @@ def _auto_block_swap_indices(
     def plan(wanted):
         with _gguf_planner_view(model):
             picks, short = auto_swap_indices(layers, wanted, prefetch_depth, **capped_free())
-        return picks, short + reserve - wanted
+        return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
 
     indices, left = plan(reserve)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
@@ -16164,7 +16168,7 @@ def _auto_block_swap_indices(
     else:
         print(
             f"Unsloth: offload_layers = 'auto' keeps {len(indices)} of {len(layers)} decoder layers "
-            f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
+            f"in host RAM so {(reserve - max(0, left)) / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
         if _step_cannot_fit(reserve - left, step):
@@ -17754,12 +17758,9 @@ def _grow_auto_swap(
     if min(free.values()) >= reserve:
         return
 
-    def plan(wanted):
-        with _gguf_planner_view(model):
-            return swapper.more_layers(layers, wanted, free)
-
-    picks, room = plan(reserve)
-    host = _auto_offload_host_bytes(layers, picks)
+    with _gguf_planner_view(model):
+        picks, room = swapper.more_layers(layers, reserve, free)
+        host = _auto_offload_host_bytes(layers, picks)
     before, left = len(swapper.indices), min(room.values())
     if _step_cannot_fit(left, step):
         raise AutoOffloadDoesNotFit(
@@ -17773,7 +17774,10 @@ def _grow_auto_swap(
             f"Unsloth: offload_layers = 'auto' would move {host / 2**30:.2f} GiB more to host RAM for this trainer, but "
             f"only {budget / 2**30:.2f} GiB is free after the system reserve"
         )
-        picks, room = _within_host_ram(plan, layers, reserve, budget)
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
         left = min(room.values()) if picks else min(free.values())
         if _step_cannot_fit(left, step):
             raise AutoOffloadDoesNotFit(
@@ -17965,9 +17969,10 @@ def replan_auto_offload_for_trainer(trainer):
                 args = args,
                 options = options,
                 step = step,
+                # checkpoint_skip_layers chose among the rest.
+                keep = old,
             )
-            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
-            indices = sorted(set(old) | set(indices))
+            indices = indices or old
         if not indices:
             return None
         # Picks in host RAM take the swapper's card as home: the card they left.
