@@ -578,6 +578,10 @@ def test_quantized_load_with_loras_frees_the_modulation_layers(family):
 
 
 def test_loras_that_keep_the_modulation_layers(monkeypatch):
+    # the plan keeps the whole denoiser on the card: a new prompt would move every modulation weight there again
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    assert ap.install(model, pipe, offloaded = True, resident = True) is False
+    assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
     # not quantized: the next picture may load other adapters
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX, quantize = False)
     assert ap.install(model, pipe, offloaded = True) is False
@@ -587,6 +591,48 @@ def test_loras_that_keep_the_modulation_layers(monkeypatch):
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
     monkeypatch.setenv(ap.LORA_ENV, "0")
     assert ap.install(model, pipe, offloaded = True) is False
+
+
+def test_the_loader_tells_which_plans_keep_the_denoiser_resident():
+    import ast
+    import inspect
+
+    from core.inference import diffusion_memory as dm
+
+    calls = [
+        n
+        for n in ast.walk(ast.parse(inspect.getsource(D)))
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "adaln_precompute.install"
+    ]
+    assert len(calls) == 1
+    passed = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+    assert passed["resident"] == "plan_keeps_transformer_resident(plan)"
+    # the planner on the sizes of FLUX.1 INT8: a whole RTX 5090 keeps the denoiser there, 24 GB and 16 GB stream it
+    target = types.SimpleNamespace(supports_model_cpu_offload = True)
+    for total, resident in ((32607, True), (24564, False), (16303, False)):
+        plan = dm.plan_diffusion_memory(
+            target = target,
+            device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", total - 1000, total),
+            model_dense_mib = 22019,
+            companion_dense_mib = 9536,
+            text_encoder_dense_mib = 9346,
+            runtime_headroom_mib = 8192,
+        )
+        assert plan.offload_policy == dm.OFFLOAD_GROUP
+        assert dm.plan_keeps_transformer_resident(plan) is resident
+
+
+def test_only_a_new_prompt_moves_the_modulation_weights():
+    """Why a resident FLUX.1 keeps them: a warm picture with a new prompt took 4.54 s instead of 4.33 s on an RTX 5090."""
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    _run(model, calls)
+    passes = ap.COUNTS["weight_passes"]
+    _run(model, calls)
+    assert ap.COUNTS["weight_passes"] == passes
+    _run(model, [{**c, "pooled_projections": c["pooled_projections"] + 1} for c in calls])
+    assert ap.COUNTS["weight_passes"] > passes
 
 
 def test_dora_modulation_layers_stay_live():

@@ -776,8 +776,13 @@ def install(
     logger: Any = None,
     requested: Optional[str] = None,
     split: bool = False,
+    resident: bool = False,
 ) -> bool:
-    fixed = os.environ.get(LORA_ENV, "").strip() != "0" and _fixed_loras(model, pipe)
+    """resident: the plan keeps the whole denoiser on the card. With LoRAs its modulation layers then stay there too:
+    FLUX.1 moves all of them (6 GiB) over for every new prompt, 0.2 s that only a streamed denoiser earns back."""
+    fixed = (
+        not resident and os.environ.get(LORA_ENV, "").strip() != "0" and _fixed_loras(model, pipe)
+    )
     reason = decline_reason(
         model, offloaded = offloaded, requested = requested, split = split, loras = not fixed
     )
