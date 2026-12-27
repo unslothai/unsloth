@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux: how much of a card is held by processes that stay, so nobody waits for it to come back."""
-
 import ctypes
 import os
 from pathlib import Path
@@ -62,7 +60,6 @@ def _nvidia_holders(uuid: Any) -> dict[int, int]:
 
 
 def _kfd_gpu_id(props: Any) -> Optional[str]:
-    """gpu_id of the card torch names by its PCI address; the only one if torch does not say."""
     found = []
     for node in (_KFD / "topology/nodes").iterdir():
         gpu_id = (node / "gpu_id").read_text(encoding = "utf-8").strip()
@@ -91,12 +88,11 @@ def _amd_holders(props: Any) -> dict[int, int]:
             used = (process / f"vram_{gpu_id}").read_text(encoding = "utf-8")
             held[int(process.name)] = int(used)
         except (OSError, ValueError):
-            continue  # it ended, or does not use this card
+            continue
     return held
 
 
 def _stays(pid: int, loaded_servers: Collection[int]) -> bool:
-    """Running, and not a child of ours unless it is one of ``loaded_servers``."""
     at = pid
     while at:
         try:
@@ -120,13 +116,12 @@ def staying_bytes(
     rocm: bool,
     loaded_servers: Collection[int] = (),
 ) -> int:
-    """Held by running foreign processes and ``loaded_servers``. Our own memory and our other children may be on
-    their way out, so they are left out. 0 when process ids cannot be matched (containers)."""
+    """Leaves out our own memory and our other children, which may be on their way out; 0 when unknown."""
     if (os.environ.get(LINUX_OTHERS_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
         return 0
     try:
         held = _amd_holders(props) if rocm else _nvidia_holders(getattr(props, "uuid", None))
-        # torch has this card open, so a list without us counts in another PID namespace.
+        # torch has this card open, so a list without our pid is from another PID namespace.
         if held.pop(os.getpid(), None) is None or not held:
             return 0
         return sum(used for pid, used in held.items() if _stays(pid, loaded_servers))

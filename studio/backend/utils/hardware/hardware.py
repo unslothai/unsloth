@@ -3120,8 +3120,7 @@ def other_programs_bytes(device: Any = None) -> int:
 
 
 def linux_staying_bytes(loaded_servers: Callable[[], Collection[int]]) -> Optional[int]:
-    """Held on the current card by programs that stay; None where WDDM answers (other_programs_bytes).
-    Only for a wait: Linux pages no program out, so a refusal must not add these back."""
+    """Held on this card by staying programs; None where WDDM answers. Only for a wait, never added back on refusal."""
     from utils.paths.path_utils import _is_wsl
 
     if not sys.platform.startswith("linux") or _is_wsl():

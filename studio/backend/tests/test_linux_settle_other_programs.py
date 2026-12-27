@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux: a picture load does not wait for memory that another running program keeps."""
-
 from __future__ import annotations
 
 import ctypes
@@ -31,12 +29,10 @@ if not sys.platform.startswith("linux"):
 MIB = 1024 * 1024
 TOTAL = 16_000
 GPU_ID = "51234"
-OTHER = 4_000_001  # above the kernel's highest process number
+OTHER = 4_000_001
 
 
 class _Nvml:
-    """The two process lists; 100 rows overflow the first call like a busy server."""
-
     def __init__(
         self,
         held,
@@ -61,7 +57,6 @@ class _Nvml:
 
 @pytest.fixture(params = ["nvidia", "amd"])
 def card(request, monkeypatch, tmp_path):
-    """settle(held, frees): best free MiB and the waits, on a card whose holders are ``held`` (pid: MiB)."""
     rocm = request.param == "amd"
     props = types.SimpleNamespace(
         uuid = "abc", pci_domain_id = 0, pci_bus_id = 3, pci_device_id = 0, total_memory = TOTAL * MIB
@@ -128,7 +123,6 @@ def test_an_empty_card_waits_for_nothing(card):
 
 
 def test_our_own_memory_is_waited_for(card):
-    # 4,000 MiB more than the other program holds: an earlier picture model of this process.
     assert card({OTHER: 6_000}, [5_700, 5_700, 9_700]) == (9_700, [1.0, 1.0])
 
 
@@ -197,7 +191,6 @@ def test_an_unreadable_driver_keeps_every_wait(card, monkeypatch):
 
 
 def test_a_refusal_never_adds_another_program_back(card, monkeypatch):
-    # Windows moves other programs out of the card, Linux does not: a load planned that way would run out of memory.
     assert card({OTHER: 6_000}, [9_700]) == (9_700, [0.25])
     monkeypatch.setattr(dm.sys.modules["torch"].cuda, "mem_get_info", lambda *_a: (9_700 * MIB, 0))
     assert dm.other_programs_mib() == 0
