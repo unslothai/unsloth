@@ -85,6 +85,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_KV_LEND_KEEP",
     "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -3339,7 +3340,7 @@ def _switches_rtx_50(
     kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), **kw}
     kw = {"link_gbps": 15.752, **kw, "env": dict(kw.get("env") or LENDS)}
     env = _run(_build(at, {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}), args, **kw)[1]
-    assert env.get(WHOLE_MAX) in (None, "0.225")
+    assert env.get(WHOLE_MAX) in (None, "0.10")
     return [k for k in (CHAIN, EXPERTS_AT, LAYER) if env.get(k) == "1"] + [WHOLE_MAX] * (
         WHOLE_MAX in env
     )
@@ -3384,8 +3385,7 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
 ):
     three, reads = [CHAIN, EXPERTS_AT, LAYER], (LAYER, WHOLE_MAX)
     assert _switches_rtx_50(tmp_path, reads = reads) == [*three, WHOLE_MAX]
-    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11136,)) == [*three, WHOLE_MAX]
-    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11705,)) == three
+    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11705,)) == [*three, WHOLE_MAX]
     assert _switches_rtx_50(tmp_path, reads = reads, cuda_sm = 89) == []
     assert _switches_rtx_50(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
     for off, left in (
@@ -3401,6 +3401,67 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     env = {**LENDS, WHOLE_MAX: "0.3"}
     args = (*_from_ram("1536"), *MTP)
     assert _run(_build(tmp_path, libs), args, env = env, **kw)[1][WHOLE_MAX] == "0.3"
+
+
+KEEP = "LLAMA_KV_LEND_KEEP"
+GIVES_BACK = {
+    KEEP: "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "8192",
+}
+KEEP_READS = (KEEP, KEPT_LOGS[1], "LLAMA_KV_LEND_DRAFT")
+
+
+def _gives_back(
+    tmp_path,
+    *,
+    ctx = "131072",
+    kv = "q8_0",
+    reads = KEEP_READS,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    args = [*_from_ram("1536"), "-c", ctx, "--cache-type-k", kv, "--cache-type-v", kv, *MTP]
+    kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), "link_gbps": 15.752, **kw}
+    kw["env"] = {**LENDS, "LLAMA_SHARE_COMPUTE_BUFFERS": "0", **kw.get("env", {})}
+    libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, LAYER, WHOLE_MAX, *reads)}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k.startswith("LLAMA_KV_LEND_")}
+
+
+@pytest.mark.parametrize("free", [10600, 11705, 12800])
+def test_a_12_gb_rtx_50_gives_the_expert_cache_its_memory_back(tmp_path, linux, free):
+    assert _gives_back(tmp_path, gpu_free_mib = (free,)) == GIVES_BACK
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"ctx": "65536"},
+        {"kv": "f16"},
+        {"env": {"LLAMA_SHARE_COMPUTE_BUFFERS": "2"}},
+        {"reads": KEEP_READS[:2]},
+        {"reads": KEEP_READS[::2]},
+        {"gpu_free_mib": (10240,)},
+        {"gpu_free_mib": (13313,)},
+        {"cuda_sm": 89},
+        {"link_gbps": 7.88},
+    ],
+)
+def test_a_12_gb_rtx_50_gives_nothing_back_where_untimed(tmp_path, linux, case):
+    assert _gives_back(tmp_path, **case) == {}
+
+
+def test_giving_back_follows_the_user(tmp_path, linux, monkeypatch):
+    for mine in ({KEEP: "1"}, {"LLAMA_KV_LEND_STEP": "4096"}):
+        assert _gives_back(tmp_path, env = mine) == mine
+    for off in (KEEP, CHAIN, LAYER):
+        with monkeypatch.context() as m:
+            m.setenv(off.replace("LLAMA_", "UNSLOTH_", 1), "off")
+            assert _gives_back(tmp_path) == {}, off
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _gives_back(tmp_path) == {}
 
 
 IQ3_RTX_50 = {

@@ -17645,6 +17645,17 @@ def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str
     )
 
 
+def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LONG_CTX_PICKED)
+        and _last_flag_value(cmd, frozenset({"--cache-type-k"})) == "q8_0"
+        and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
+        and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))  # see _qwen4_keep_env
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -18879,13 +18890,13 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
-    # With a smaller share of cached experts, prompts copy whole layers. K/V growth takes the share from 25% to 23%.
+    # Below this share of cached experts (default 0.25) prompts copy whole layers. K/V growth lowers it.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
         "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        value = "0.225",
+        value = "0.10",
         requires = (
             "LLAMA_MOE_PROMPT_CHAIN",
             "LLAMA_MOE_EXPERTS_AT",
@@ -18893,7 +18904,27 @@ _PIN_OPT_INS = (
         ),
         when = _qwen4_q4_k_xl_lending_mtp_prompts,
         host = _x86_64_linux,
-        free_mib = (_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]),
+        free_mib = _KV_LEND_FREE_MIB,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    # The cache takes its memory back after a long chat: later 8K prompts 1.37x / 1.10x (same two sizes).
+    _PinOptIn(
+        _KV_LEND_KEEP_ENV,
+        "UNSLOTH_KV_LEND_KEEP",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = _KV_LEND_KEEP_SETS[1][1],
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_q4_k_xl_gives_back,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
+        markers = (_KV_LEND_KEEP_MARKER,),
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
