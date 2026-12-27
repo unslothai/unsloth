@@ -1360,7 +1360,7 @@ def _opened_paths(text, audio = False):
         if not re.match(r"/+[A-Za-z][:|]", text[7:]):
             yield text[7:]
         # Windows folds the text as written, so it can open another file.
-        elif re.search(r"[\\/]\.\.", text):
+        elif re.search(r"[\\/]\.\.[. ]*[\\/]", text):
             _refuse_media(text)
 
 
