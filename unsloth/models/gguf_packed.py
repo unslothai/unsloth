@@ -183,6 +183,9 @@ def _resolve_ops(eager = False):
 
     return types.SimpleNamespace(
         name = "unsloth_zoo.gguf_kernels",
+        fused_bias_per_value = getattr(
+            getattr(zoo_kernels, "ops", None), "FUSED_BIAS_PER_VALUE", False
+        ),
         dequantize = dequantize,
         linear = linear,
         linear_backward_input = linear_backward_input,
@@ -828,16 +831,39 @@ class UnslothGGUFLinear(nn.Linear):
 
     def _unsloth_lora_add(self, x):
         """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
-        if not self.training or x.shape[-1] != self.in_features:
-            return None  # outside training the packed kernels for few rows take no delta
-        if _gguf_int8_wanted(self):
+        if x.shape[-1] != self.in_features:
+            return None
+        offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        if _gguf_int8_wanted(self) and (self.training or offloaded):
             state = self.mxfp4_quant_state()
             if isinstance(state, GgufInt8PackedState) and state._int8(x):
                 wq, ws = state._codes()
                 return lambda delta: _GGUFInt8LinearFunction.apply(x, wq, ws, delta)
+        if (
+            not self.training
+            and x.is_cuda
+            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+        ):
+            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
-        return lambda delta: self._packed_forward(x, delta)
+        inverse = self._inverse_permutation()
+        if (
+            inverse is None
+            or self.training
+            or torch.is_grad_enabled()
+            or IN_RECORDED_STEP[0]
+            or _compiling()
+        ):
+            return lambda delta: self._packed_forward(x, delta)
+
+        def add(delta):
+            weight = _cached_weight(
+                self.weight_packed, self.ggml_type, self.shape, x.dtype, inverse, _rows(x)
+            )
+            return delta.addmm_(x, weight.t())
+
+        return add
 
     def _packed_forward(self, x, bias):
         """x @ W.T + bias on the blocks. `bias` is the layer's [N], or for x [M, K] one row per row of x."""
