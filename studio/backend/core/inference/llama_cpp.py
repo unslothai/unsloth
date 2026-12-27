@@ -54227,6 +54227,7 @@ class LlamaCppBackend:
                             ):
                                 widths += (896,)
                             if _spill_capped:
+                                # Again as a partial step, which counts the cache's borrowed room.
                                 widths = (_spill_n_ubatch,)
                             _skip_10gb = self._qwen4_10gb_keeps_ubatch_1024(
                                 architecture = self._architecture,
