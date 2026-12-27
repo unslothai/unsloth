@@ -125,13 +125,21 @@ function openStudio(folders: Record<string, Folder>) {
         }),
       },
       "../lib/chat-edits": named,
-      "../stores/chat-edits-store": { useChatEdits: () => [] },
+      "../stores/chat-edits-store": {
+        useChatEdits: () => [],
+        useEditsStore: (pick: (state: object) => unknown) => pick({ latest: [] }),
+      },
       "../stores/chat-runtime-store": {
         useChatRuntimeStore: (pick: (state: object) => unknown) =>
           pick({ activeThreadId: null, runningByThreadId: {} }),
       },
       "../stores/diff-prefs-store": {
         useDiffPrefsStore: Object.assign(() => ({}), { setState() {} }),
+      },
+      "../stores/files-project-store": {
+        rereadProject: () => {
+          turns += 1;
+        },
       },
       "../utils/moved-files-toast": {},
       "../utils/project-files": {
@@ -141,9 +149,6 @@ function openStudio(folders: Record<string, Folder>) {
       "./chat-files-menu": {
         useFilesProjectId: () => shown,
         useFilesProjectTurns: () => turns,
-        rereadProject: () => {
-          turns += 1;
-        },
       },
       "./edits": named,
       "./git-dock": { GitDock: "GitDock" },

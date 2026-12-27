@@ -15,22 +15,32 @@ import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { type ReactNode, useEffect, useState } from "react";
+import { getNetChanges } from "../api/chat-api";
 import { useChatProjects } from "../hooks/use-chat-projects";
-import { type FoundEdit, editsByFile, foundEdits } from "../lib/chat-edits";
+import {
+  type FoundEdit,
+  editsByFile,
+  editsOfTurn,
+  foundEdits,
+  withNetChanges,
+} from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
 import { useChatActive } from "../runtime-provider";
 import { useEditsStore } from "../stores/chat-edits-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
-import { useFilesProjectId } from "./chat-files-menu";
+import {
+  useFilesProjectId,
+  useFilesProjectTurns,
+  withCutOffNote,
+} from "./chat-files-menu";
 
 export function EditsBridge() {
   const projectId = useFilesProjectId();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
-  const session =
-    sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId) ??
-    "";
+  const threadId = remoteId ?? activeThreadId ?? "";
+  const session = sandboxSessionIdFor(threadId || undefined, projectId) ?? "";
   const [stable] = useState(() => stableList<FoundEdit>());
   const found = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
@@ -39,14 +49,54 @@ export function EditsBridge() {
   const shown = useChatActive();
   const { projects } = useChatProjects();
   const { folder, unmarkedFolder } = projects.find(({ id }) => id === projectId) ?? {};
+  const prompts = useAuiState(({ thread }) =>
+    thread.messages.flatMap(({ id, role }) => (role === "user" ? [id] : [])).join("\n"),
+  );
+  // A command can change an edited file too, so ask again after every finished call.
+  const finished = useAuiState(({ thread }) =>
+    thread.isRunning
+      ? (thread.messages.at(-1)?.content ?? []).filter(
+          (part) => part.type === "tool-call" && part.result !== undefined,
+        ).length
+      : 0,
+  );
+  const turns = useFilesProjectTurns();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
   useEffect(() => {
-    useEditsStore.setState({
-      files: shown ? editsByFile(found, session, folder, unmarkedFolder) : [],
+    const files = shown ? editsByFile(found, session, folder, unmarkedFolder) : [];
+    const latestTurn = files[0]?.edits.at(-1)?.turnId;
+    const listed = {
+      files,
+      latest: latestTurn === undefined ? [] : editsOfTurn(files, latestTurn),
+      latestTurn,
       session,
       folder,
-    });
-  }, [found, session, shown, folder, unmarkedFolder]);
-  useEffect(() => () => useEditsStore.setState({ files: [] }), []);
+      threadId,
+    };
+    // This chat keeps its last answer until the next one, so an undone edit does not flash up.
+    if (!files.length || useEditsStore.getState().threadId !== threadId)
+      useEditsStore.setState(listed);
+    if (!files.length) return;
+    const controller = new AbortController();
+    getNetChanges(threadId, files, prompts.split("\n"), controller.signal).then(
+      (net) => {
+        if (controller.signal.aborted) return;
+        const changes = net.latest.map(withCutOffNote);
+        const turn = net.latest_turn_id ?? latestTurn;
+        useEditsStore.setState({
+          ...listed,
+          files: withNetChanges(files, net.files.map(withCutOffNote)),
+          latest: turn === undefined ? [] : withNetChanges(editsOfTurn(files, turn, changes), changes),
+          latestTurn: turn,
+        });
+      },
+      () => {
+        if (!controller.signal.aborted) useEditsStore.setState(listed);
+      },
+    );
+    return () => controller.abort();
+  }, [found, session, threadId, shown, folder, unmarkedFolder, prompts, finished, turns]);
+  useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }
 

@@ -21,7 +21,7 @@ import { create } from "zustand";
 import { getGitState, gitUndoCommit } from "../api/project-git-api";
 import { type Unticked, gitErrorText } from "../lib/git-actions";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import { rereadProject } from "./chat-files-menu";
+import { rereadProject } from "../stores/files-project-store";
 
 export const useCommitDrafts = create<Record<string, string>>(() => ({}));
 

@@ -152,6 +152,7 @@ test("new inventories only build file groups and rows while the popover content 
       "@assistant-ui/react": {},
       "../chat-project-scope": {},
       "../stores/chat-runtime-store": {},
+      "../stores/files-project-store": {},
       "../utils/rewind": { userPromptPreview: (text: string) => text },
       "./chat-file-icon": {
         CHAT_FILE_ICON_BUTTON: "",
@@ -292,6 +293,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "@assistant-ui/react": {},
     "../chat-project-scope": {},
     "../stores/chat-runtime-store": {},
+    "../stores/files-project-store": {},
     "../utils/rewind": {},
     "./chat-file-icon": {},
     "./chat-header-menu": {},

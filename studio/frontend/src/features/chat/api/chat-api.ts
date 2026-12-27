@@ -30,6 +30,7 @@ import {
   withModelLoadNotice,
 } from "@/lib/model-lifecycle-events";
 import { takeSseFrame } from "@/lib/sse-framing";
+import type { EditedFile, NetChange } from "../lib/chat-edits";
 import type { AgentsMdRecord } from "../utils/agents-md";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { readAdvertisedPatchGuards } from "../utils/openapi-support";
@@ -1629,6 +1630,28 @@ export async function getProjectFileDiff(
 ): Promise<ProjectFileDiff> {
   const response = await authFetch(changesUrl(projectId, scope, path), { signal });
   return parseJsonOrThrow<ProjectFileDiff>(response);
+}
+
+/** What the chat did to each of `files` as a whole, and what the last of `turnIds` to change one did. */
+export async function getNetChanges(
+  threadId: string,
+  files: readonly EditedFile[],
+  turnIds: readonly string[],
+  signal: AbortSignal,
+): Promise<{ files: NetChange[]; latest_turn_id: string | null; latest: NetChange[] }> {
+  const edits = files.flatMap(({ path, edits }) =>
+    edits.map((edit) => ({ turn_id: edit.turnId, path })),
+  );
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/net-changes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edits, turn_ids: turnIds }),
+      signal,
+    },
+  );
+  return parseJsonOrThrow(response);
 }
 
 export type SaveChatProjectOptions = {

@@ -61,7 +61,7 @@ import {
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
   type EditedFile,
-  editsOfMessage,
+  stillChanged,
   unifiedDiff,
 } from "../lib/chat-edits";
 import {
@@ -71,8 +71,9 @@ import {
   gitErrorText,
   stillUnticked,
 } from "../lib/git-actions";
-import { useChatEdits } from "../stores/chat-edits-store";
+import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
+import { rereadProject } from "../stores/files-project-store";
 import { reportMovedFiles } from "../utils/moved-files-toast";
 import { splitProjectPath } from "../utils/project-files";
 import { ChatFileIcon } from "./chat-file-icon";
@@ -134,11 +135,11 @@ const placeOf = ({ edited, path }: ChangedFile) =>
   edited?.madeIn === undefined ? path : `@${edited.madeIn}/${path}`;
 
 function editedFiles(edits: readonly EditedFile[]): ChangedFile[] {
-  return edits.map((file) => ({
+  return stillChanged(edits).map((file) => ({
     path: file.path,
     name: file.name,
     dir: file.dir,
-    status: file.created ? "added" : "modified",
+    status: file.net?.status === "deleted" ? "deleted" : file.created ? "added" : "modified",
     added: file.added,
     removed: file.removed,
     edited: file,
@@ -460,7 +461,7 @@ function FileSection({
           onClick={onOpen}
         />
         <MoreMenu>
-          {file.edited ? (
+          {file.edited?.edits.length ? (
             <DropdownMenuItem onSelect={show}>
               <MenuIcon icon={BubbleChatIcon} />
               {t("chatExtras.edits.showInChat")}
@@ -568,12 +569,15 @@ function ScopeMenu({
   scope,
   several,
   hasEdits,
+  listsEdits,
   changes,
   onScope,
 }: {
   scope: Scope;
   several: boolean;
   hasEdits: boolean;
+  /** Some file has only its list of edits, not what they come to. */
+  listsEdits: boolean;
   changes: ProjectChanges | undefined;
   onScope: (scope: Scope) => void;
 }) {
@@ -618,11 +622,7 @@ function ScopeMenu({
         <button
           type="button"
           data-edits-scope={scope}
-          title={
-            scope === "chat" || scope === "latest"
-              ? t("chatExtras.edits.note")
-              : undefined
-          }
+          title={listsEdits ? t("chatExtras.edits.note") : undefined}
           disabled={options.length < 2}
           className="flex h-[calc(28px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 rounded-full px-2.5 text-ui-13 font-medium transition-colors enabled:cursor-pointer enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-open:bg-accent"
         >
@@ -673,10 +673,11 @@ export function EditsPanel() {
   const projectId = useFilesProjectId();
   const { projects } = useChatProjects();
   const edits = useChatEdits();
+  const latest = useEditsStore((state) => state.latest);
+  const latestTurn = useEditsStore((state) => state.latestTurn);
   const turns = useFilesProjectTurns();
   const prefs = useDiffPrefsStore();
   const setPrefs = useDiffPrefsStore.setState;
-  const [reloads, setReloads] = useState(0);
   const [picked, setPicked] = useState<Scope | null>(null);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [commit, setCommit] = useState<GitCommit | null>(null);
@@ -696,7 +697,7 @@ export function EditsPanel() {
     useAskedChanges.setState({ scope: null });
   }, [asked]);
 
-  const refresh = `${reloads}:${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`;
+  const refresh = `${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`;
   const wanted = (picked && folderScope(picked)) || "uncommitted";
   const folder = useFolderChanges(projectId, wanted, refresh);
   const changes = folder?.data;
@@ -746,9 +747,8 @@ export function EditsPanel() {
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 
-  const latest = edits[0]?.edits.at(-1)?.messageId;
   const several = edits.some((file) =>
-    file.edits.some((edit) => edit.messageId !== latest),
+    file.edits.some((edit) => edit.turnId !== latestTurn),
   );
   const offered = (wish: Scope): boolean => {
     if (wish === "chat") return edits.length > 0;
@@ -767,9 +767,7 @@ export function EditsPanel() {
     if (scope === "history") return [];
     if (ofFolder)
       return loading ? [] : folderFiles(changes?.changes ?? [], edits);
-    return editedFiles(
-      scope === "latest" && latest ? editsOfMessage(edits, latest) : edits,
-    );
+    return editedFiles(scope === "latest" ? latest : edits);
   }, [ofFolder, loading, changes, edits, scope, latest]);
 
   const added = files.reduce((sum, file) => sum + file.added, 0);
@@ -918,6 +916,7 @@ export function EditsPanel() {
             scope={scope}
             several={several}
             hasEdits={edits.length > 0}
+            listsEdits={files.some(({ edited }) => !ofFolder && !edited?.net)}
             changes={changes}
             onScope={setPicked}
           />
@@ -971,7 +970,7 @@ export function EditsPanel() {
             {t("chatExtras.edits.hideWhitespace")}
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => setReloads(reloads + 1)}>
+          <DropdownMenuItem onSelect={rereadProject}>
             <MenuIcon icon={Refresh01Icon} />
             {t("browser.reload")}
           </DropdownMenuItem>

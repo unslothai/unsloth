@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import json
 import logging
 import os
 import sqlite3
@@ -198,6 +199,24 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
         if stat_mod.S_ISREG(info.st_mode):
             found[rel] = (info.st_mtime_ns, info.st_size, None)
     return found
+
+
+def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
+    """Whether the folder now has exactly ``data`` at ``rel``; None means no file."""
+    key = _probe(workdir, [rel]).get(rel)
+    if key is None or data is None:
+        return key is None and data is None
+    if key[1] != len(data):
+        return False
+    try:
+        fd = os.open(
+            os.path.join(workdir, rel),
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(len(data) + 1) == data
+    except OSError:
+        return False
 
 
 class FileHistory:
@@ -1239,6 +1258,85 @@ class FileHistory:
         except OSError:
             return None
         return Counter(line for line in text.splitlines() if line.strip())
+
+    # Net changes
+
+    def net_changes(
+        self,
+        chat_id,
+        edits,
+        turn_ids = (),
+    ) -> tuple:
+        """What the chat did to each file in ``edits``, the (turn, rel) of every edit shown, as
+        rel -> (before, after) contents, None for no file; then the last of ``turn_ids`` that changed
+        one of them, and what that turn alone did. Equal contents: the file is back where it started.
+        A file is left out when this chat's part in it cannot be told."""
+        shown = Counter(edits)
+        rels = json.dumps(sorted({rel for _turn, rel in shown}))
+        steps: dict = {}
+        with self._lock:
+            for workdir, turn, unsure, rel, *versions in self._db.execute(
+                "SELECT c.workdir, c.turn_id, c.ambiguous, fv.rel_path,"
+                " fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
+                " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.chat_id=? AND fv.rel_path IN (SELECT value FROM json_each(?)) ORDER BY c.id",
+                (chat_id, rels),
+            ):
+                steps.setdefault(rel, []).append(
+                    (workdir, turn, unsure, tuple(versions[:2]), tuple(versions[2:]))
+                )
+            trimmed = {
+                rel
+                for (rel,) in self._db.execute(
+                    "SELECT rel_path FROM trimmed_writes WHERE chat_id=?"
+                    " UNION SELECT rel_path FROM trimmed_changes WHERE chat_id=?",
+                    (chat_id, chat_id),
+                )
+            }
+            oldest = self._db.execute(
+                "SELECT turn_id FROM checkpoints WHERE chat_id=? ORDER BY id LIMIT 1", (chat_id,)
+            ).fetchone()
+        steps = {rel: own for rel, own in steps.items() if len({step[0] for step in own}) == 1}
+        found = self._net(steps, shown, trimmed)
+        changed = {turn for turn, _rel in shown}
+        changed.update(step[1] for own in steps.values() for step in own if not step[2])
+        latest = next((turn for turn in reversed(turn_ids) if turn in changed), None)
+        if latest is None:
+            return found, None, {}
+        # The oldest checkpoints go first, so only the oldest turn left can have lost some.
+        lost = trimmed if oldest and oldest[0] == latest else ()
+        last = {rel: [step for step in own if step[1] == latest] for rel, own in steps.items()}
+        shown = {(turn, rel): count for (turn, rel), count in shown.items() if turn == latest}
+        return found, latest, self._net(last, shown, lost)
+
+    def _net(self, steps, shown, trimmed) -> dict:
+        found: dict = {}
+        for rel, own in steps.items():
+            recorded = Counter(step[1] for step in own)
+            if (
+                not own
+                or rel in trimmed
+                or any(recorded[turn] < count for (turn, of), count in shown.items() if of == rel)
+            ):
+                continue
+            first, last = own[0][3], own[-1][4]
+            if "untracked" in (first[0], last[0]):
+                continue
+            try:
+                before, after = (
+                    None if kind == "absent" else self._get_blob(blob)
+                    for kind, blob in (first, last)
+                )
+            except OSError:
+                continue
+            if _holds(own[0][0], rel, before):
+                after = before
+            elif any(step[2] for step in own) or any(
+                one[4] != two[3] for one, two in zip(own, own[1:])
+            ):
+                continue  # someone else's change is, or may be, among them
+            found[rel] = (before, after)
+        return found
 
     def _trim_chat(self, chat_id) -> None:
         with self._lock:

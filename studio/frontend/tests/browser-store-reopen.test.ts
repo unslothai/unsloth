@@ -48,6 +48,21 @@ test("reopening a rewritten file shows its new bytes; an unchanged one keeps its
   assert.equal(await browserFile(shown() ?? "")?.text(), "version 5");
 });
 
+test("reopening an unchanged file drops its diff only when the file is known to have none", async () => {
+  const store = useBrowserStore.getState();
+  const open = async (diff?: string | null) => {
+    store.openFile({ blob: new Blob(["same"]), name: "d.txt", key: "sandbox/d.txt", diff });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.openKey === "file:sandbox/d.txt");
+    const entry = tab && currentEntry(tab);
+    return entry?.kind === "file" ? entry.diff : null;
+  };
+  assert.equal(await open("-a\n+b"), "-a\n+b");
+  assert.equal(await open(), "-a\n+b");
+  assert.equal(await open("-c\n+d"), "-c\n+d");
+  assert.equal(await open(null), undefined);
+});
+
 test("a large file differing only in its last byte is told apart across compare slices", async () => {
   const store = useBrowserStore.getState();
   const bytes = new Uint8Array(2.5 * 1024 * 1024 + 3).fill(7);

@@ -3098,6 +3098,58 @@ def rewind_thread_files(
     return report.as_dict()
 
 
+class ChatEditRef(BaseModel):
+    # The user message whose reply made the edit.
+    turn_id: str = Field(max_length = 256)
+    path: str = Field(min_length = 1, max_length = 4096)
+
+
+class ChatNetChangesRequest(BaseModel):
+    # Every edit the chat shows, and its user messages in order.
+    edits: list[ChatEditRef] = Field(max_length = 5000)
+    turn_ids: list[Annotated[str, Field(max_length = 256)]] = Field(default = [], max_length = 5000)
+
+
+class ChatNetChange(BaseModel):
+    path: str
+    status: Literal["added", "modified", "deleted", "unchanged"]
+    added: int = 0
+    removed: int = 0
+    diff: str = ""
+    truncated: bool = False
+
+
+class ChatNetChanges(BaseModel):
+    files: list[ChatNetChange]
+    # The last turn that changed one of the files, by an edit or a command, and what it did.
+    latest_turn_id: Optional[str]
+    latest: list[ChatNetChange]
+
+
+@router.post("/threads/{thread_id}/net-changes", response_model = ChatNetChanges)
+def get_thread_net_changes(
+    thread_id: str,
+    payload: ChatNetChangesRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """What this chat's tool calls did to each edited file as a whole, from the history Rewind uses.
+    A file the history cannot answer for is left out."""
+    from core.inference import file_history
+    from core.project_files import net_file_diff
+
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    whole, turn_id, latest = file_history.store().net_changes(
+        thread_id, [(edit.turn_id, edit.path) for edit in payload.edits], payload.turn_ids
+    )
+
+    def diffs(found: dict) -> list[dict]:
+        changes = [net_file_diff(path, *contents) for path, contents in found.items()]
+        return [change for change in changes if change is not None]
+
+    return {"files": diffs(whole), "latest_turn_id": turn_id, "latest": diffs(latest)}
+
+
 @router.post("/threads/{thread_id}/fork", response_model = ChatForkResponse)
 def fork_thread(
     thread_id: str,

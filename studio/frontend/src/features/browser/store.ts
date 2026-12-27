@@ -122,7 +122,8 @@ export type OpenFileInput = {
   /** 1-based PDF page. */
   page?: number;
   quote?: string;
-  diff?: string;
+  /** null: known to have no changes. Left out: not known, so an open tab keeps its diff. */
+  diff?: string | null;
   pasteTitle?: string;
 };
 
@@ -828,7 +829,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            if (entry.diff && shown.diff !== entry.diff) {
+            if (diff !== undefined && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({
                 tabs: patchTab(get().tabs, tab.id, (current) => ({

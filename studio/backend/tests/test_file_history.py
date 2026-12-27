@@ -2281,3 +2281,282 @@ def test_zstd_objects_are_not_shared_between_threads(tmp_path, monkeypatch):
     with ThreadPoolExecutor(1) as first, ThreadPoolExecutor(1) as second:
         assert first.submit(account, "a").result()
         assert second.submit(account, "b").result()
+
+
+def _net_answer(
+    monkeypatch,
+    edits,
+    turn_ids = (),
+):
+    from routes import chat_history
+
+    monkeypatch.setattr(chat_history, "get_chat_thread", lambda thread_id: {"id": thread_id})
+    request = chat_history.ChatNetChangesRequest(
+        edits = [{"turn_id": turn, "path": path} for turn, path in edits], turn_ids = turn_ids
+    )
+    return chat_history.get_thread_net_changes("chat-1", request, current_subject = "user")
+
+
+def _net(monkeypatch, *edits):
+    """What the chat did to each file, by path, for ``edits`` as (turn, path)."""
+    return {change["path"]: change for change in _net_answer(monkeypatch, edits)["files"]}
+
+
+def _latest(monkeypatch, *edits, turn_ids):
+    """The last of ``turn_ids`` to change one of the files, and what it did."""
+    answer = _net_answer(monkeypatch, edits, turn_ids)
+    return answer["latest_turn_id"], {change["path"]: change for change in answer["latest"]}
+
+
+def _drop_oldest(history):
+    history._drop_checkpoint(
+        history._db.execute("SELECT MIN(id) FROM checkpoints WHERE chat_id='chat-1'").fetchone()[0]
+    )
+
+
+def _turns(path, *steps):
+    """Each (old, new) as an edit in its own turn: u1, u2, ... Returns the edits as (turn, path)."""
+    for number, (old, new) in enumerate(steps, 1):
+        file_history.set_turn("chat-1", f"u{number}")
+        assert _edit(path, old, new).startswith("Edited"), (old, new)
+    return [(f"u{number}", path) for number in range(1, len(steps) + 1)]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("two", "TWO"), ("TWO", "two")],
+        [("two", "TWO"), ("one\nTWO\n", "one\ntwo\n")],
+        [("two\nthree", "2\n3"), ("3", "three"), ("2", "two")],
+        [("two", "b"), ("b", "c"), ("c", "two")],
+        [("one", "1"), ("three", "3"), ("1", "one"), ("3", "three")],
+    ],
+)
+def test_a_file_the_chat_put_back_has_no_net_change(chat, monkeypatch, steps):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\nthree\n", encoding = "utf-8")
+    edits = _turns("a.txt", *steps)
+    assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
+    # The last reply still did something.
+    turn_ids = [turn for turn, _path in edits]
+    turn, last = _latest(monkeypatch, *edits, turn_ids = turn_ids)
+    assert turn == turn_ids[-1] and last["a.txt"]["status"] == "modified"
+    assert last["a.txt"]["added"] and last["a.txt"]["removed"]
+
+
+def test_a_line_changed_twice_shows_its_last_text_and_place(chat, monkeypatch):
+    workdir, _history = chat
+    lines = [f"line {number}" for number in range(1, 21)]
+    (workdir / "a.txt").write_text("\n".join(lines), encoding = "utf-8")
+    edits = _turns(
+        "a.txt", ("line 9\n", "nine\n"), ("nine", "NINE"), ("line 1\n", "line 0\nline 1\n")
+    )
+    change = _net(monkeypatch, *edits)["a.txt"]
+    assert (change["added"], change["removed"]) == (2, 1)
+    assert change["diff"] == (
+        "@@ -1,3 +1,4 @@\n+line 0\n line 1\n line 2\n line 3\n"
+        "@@ -6,7 +7,7 @@\n line 6\n line 7\n line 8\n-line 9\n+NINE\n line 10\n line 11\n line 12\n"
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_a_command_or_the_user_can_put_an_edited_file_back(chat, monkeypatch):
+    workdir, _history = chat
+    for name in ("shell.txt", "hand.txt", "gone.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+    names = ("shell.txt", "hand.txt", "gone.txt", "new.txt")
+    file_history.set_turn("chat-1", "u1")
+    for name in names[:3]:
+        _edit(name, "one", "two")
+    _edit("new.txt", "", "new\n")
+    file_history.set_turn("chat-1", "u2")
+    _terminal("printf 'one\\n' > shell.txt")
+    execute_tool(
+        "python", {"code": "import os; os.remove('gone.txt'); os.remove('new.txt')"}, session_id = "s"
+    )
+    (workdir / "hand.txt").write_text("one\n", encoding = "utf-8")
+
+    found = _net(monkeypatch, *(("u1", name) for name in names))
+    assert {name: found[name]["status"] for name in names} == {
+        "shell.txt": "unchanged",
+        "hand.txt": "unchanged",
+        "gone.txt": "deleted",
+        "new.txt": "unchanged",
+    }
+    assert found["gone.txt"]["diff"] == "@@ -1,1 +0,0 @@\n-one\n"
+
+
+def test_a_command_between_an_edit_and_its_reverse_stays_visible(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("a c\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "a", "b")
+    execute_tool("python", {"code": "open('a.txt', 'w').write('a b\\n')"}, session_id = "s")
+    _edit("a.txt", "b", "a")
+    change = _net(monkeypatch, ("u1", "a.txt"), ("u1", "a.txt"))["a.txt"]
+    assert change["diff"] == "@@ -1,1 +1,1 @@\n-a c\n+a a\n"
+
+
+def test_edits_by_anyone_else_are_not_shown_as_the_chats(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "1")
+    (workdir / "a.txt").write_text("1\ntwo\nmine\n", encoding = "utf-8")
+    # After the chat's last edit: left out of it.
+    change = _net(monkeypatch, ("u1", "a.txt"))["a.txt"]
+    assert (change["added"], change["removed"]) == (1, 1) and "mine" not in change["diff"]
+    # Between two of them: not known.
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "two", "2")
+    edits = [("u1", "a.txt"), ("u2", "a.txt")]
+    assert _net(monkeypatch, *edits) == {}
+    # Unless the file went back anyway.
+    (workdir / "a.txt").write_text("one\ntwo\n", encoding = "utf-8")
+    assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
+
+
+def test_net_changes_follow_the_file_through_an_abandoned_branch_and_a_rewind(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    _turns("a.txt", ("one", "two"), ("two", "three"))
+    # u2 was edited into u3 and its files kept, so u3 starts from what u2 left.
+    file_history.set_turn("chat-1", "u3")
+    _edit("a.txt", "three", "four")
+    change = _net(monkeypatch, ("u1", "a.txt"), ("u3", "a.txt"))["a.txt"]
+    assert change["diff"] == "@@ -1,1 +1,1 @@\n-one\n+four\n"
+    assert _rewind(history, ["u2", "u3"]).restored == ["a.txt"]
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["diff"].endswith("-one\n+two\n")
+
+
+def test_a_file_history_cannot_answer_for_is_left_out(chat, monkeypatch):
+    workdir, history = chat
+    for name in ("trimmed.txt", "big.txt", "binary.txt", "damaged.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+    (workdir / "endings.txt").write_bytes(b"one\r\n")
+    file_history.set_turn("chat-1", "u1")
+    _edit("trimmed.txt", "one", "two")
+    _edit("trimmed.txt", "two", "one")
+    _drop_oldest(history)
+    _edit("damaged.txt", "one", "damaged")
+    after = history._load_state(os.path.realpath(workdir))["damaged.txt"].blob
+    Path(history._blob_path(after)).write_bytes(b"R")
+    _edit("binary.txt", "one", "bin")
+    _edit("endings.txt", "one", "two")
+    execute_tool(
+        "python",
+        {
+            "code": "open('binary.txt', 'wb').write(b'\\0'); open('endings.txt', 'wb').write(b'one\\n')"
+        },
+        session_id = "s",
+    )
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    _edit("big.txt", "one", "one and a lot more")
+    names = ("trimmed.txt", "damaged.txt", "binary.txt", "endings.txt", "big.txt", "../outside.txt")
+    # One edit of trimmed.txt is no longer recorded.
+    assert _net(monkeypatch, ("u1", "trimmed.txt"), *(("u1", name) for name in names)) == {}
+
+
+def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "two")
+    execute_tool("python", {"code": "open('a.txt', 'w').write('one\\n')"}, session_id = "s")
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
+    _drop_oldest(history)
+    assert _net(monkeypatch, ("u1", "a.txt")) == {}
+    assert _latest(monkeypatch, ("u1", "a.txt"), turn_ids = ["u1"]) == ("u1", {})
+    # A turn recorded in full is still known.
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "one", "three")
+    _drop_oldest(history)
+    edits = [("u1", "a.txt"), ("u2", "a.txt")]
+    assert _net(monkeypatch, *edits) == {}
+    file_history.set_turn("chat-1", "u3")
+    _edit("a.txt", "three", "four")
+    turn, last = _latest(monkeypatch, *edits, ("u3", "a.txt"), turn_ids = ["u1", "u2", "u3"])
+    assert turn == "u3" and last["a.txt"]["diff"].endswith("-three\n+four\n")
+
+
+def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat, monkeypatch):
+    from core.inference import tool_tasks
+
+    workdir, _history = chat
+    (workdir / ".signal").mkdir()
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "two")
+    code = "import os, time\nwhile not os.path.exists('.signal/end'): time.sleep(0.1)"
+    execute_tool(
+        "python",
+        {"code": code, "background": True},
+        session_id = "s",
+        thread_id = "chat-1",
+        timeout = 60,
+        background_tasks = True,
+    )
+    [task] = [t for t in tool_tasks.thread_tasks("chat-1") if t.running()]
+    (workdir / "a.txt").write_text("two\nmine\n", encoding = "utf-8")
+    (workdir / ".signal" / "end").touch()
+    assert task.done.wait(30)
+    assert _net(monkeypatch, ("u1", "a.txt")) == {}
+    # Back at the start, it does not matter who wrote what.
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "unchanged"
+
+
+def test_the_latest_reply_is_the_last_that_changed_an_edited_file_even_by_a_command(
+    chat, monkeypatch
+):
+    workdir, _history = chat
+    for name in ("a.txt", "b.txt"):
+        (workdir / name).write_text("one\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "two")
+    _edit("b.txt", "one", "two")
+    file_history.set_turn("chat-1", "u2")
+    execute_tool("python", {"code": "open('a.txt', 'w').write('one\\n')"}, session_id = "s")
+    file_history.set_turn("chat-1", "u3")
+    execute_tool("python", {"code": "open('other.txt', 'w').write('x')"}, session_id = "s")
+    edits = [("u1", "a.txt"), ("u1", "b.txt")]
+    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2", "u3"])
+    assert turn == "u2" and list(last) == ["a.txt"]
+    assert last["a.txt"]["diff"] == "@@ -1,1 +1,1 @@\n-two\n+one\n"
+    # u2 is not on the branch shown.
+    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u3"])
+    assert turn == "u1" and sorted(last) == ["a.txt", "b.txt"]
+
+
+def test_a_diff_counts_only_changed_lines_among_many_identical_ones():
+    from core.project_files import net_file_diff
+
+    same = ["same"] * 2999
+    before, after = (
+        "\n".join([first, *same, last]).encode() for first, last in (("a", "b"), ("A", "B"))
+    )
+    change = net_file_diff("a.txt", before, after)
+    assert (change["added"], change["removed"]) == (2, 2)
+    assert change["diff"] == (
+        "@@ -1,4 +1,4 @@\n-a\n+A\n same\n same\n same\n"
+        "@@ -2998,4 +2998,4 @@\n same\n same\n same\n-b\n+B\n"
+    )
+
+
+def test_a_diff_of_two_long_unrelated_texts_does_not_search_for_the_shortest():
+    from core import project_files
+
+    old, new = ([f"{side} {number}" for number in range(5000)] for side in ("old", "new"))
+    assert project_files._fewest_changes(old, new) is None
+    change = project_files.net_file_diff("a.txt", "\n".join(old).encode(), "\n".join(new).encode())
+    assert (change["added"], change["removed"]) == (5000, 5000)
+
+
+def test_reading_net_changes_records_nothing(chat, monkeypatch):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "a\n")
+    (workdir / "a.txt").write_text("a\nmine\n", encoding = "utf-8")
+    dump = list(history._db.iterdump())
+    assert _net(monkeypatch, ("u1", "a.txt"))["a.txt"]["status"] == "added"
+    assert list(history._db.iterdump()) == dump

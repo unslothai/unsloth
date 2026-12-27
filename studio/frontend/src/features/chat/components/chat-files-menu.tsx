@@ -101,9 +101,9 @@ import {
   readProjectFile,
 } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
-import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
+import { type EditedFile, stillChanged, unifiedDiff } from "../lib/chat-edits";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
-import { projectFolder, refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
+import { projectFolder, useChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -118,7 +118,7 @@ import {
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
-import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
+import { summaryOutputs, withNetEdits, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import {
   showActivitySidebar,
@@ -127,6 +127,7 @@ import {
   useActivitySidebarShown,
 } from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { rereadProject, useFilesProject } from "../stores/files-project-store";
 import { useSideChatFileSessions } from "../stores/side-chat-files";
 import { userPromptPreview } from "../utils/rewind";
 import {
@@ -251,17 +252,22 @@ export function ChatFilesBridge() {
     });
   }, [aui, sessionKey, settled, settledCount, folders, chatSession, unmarkedFolder]);
   useEffect(() => {
+    const files = chatSession
+      ? withNetEdits(found, edits, (madeIn = project?.folder) =>
+          folderSession({ sessionId: chatSession, folder: madeIn }),
+        )
+      : found;
     useChatFiles.setState({
       files:
         ownFolder && sessionNow
           ? withoutFolderFiles(
-              found,
+              files,
               sessionNow,
               new Set(edits.flatMap(({ path, madeIn }) => (madeIn === undefined ? [path] : []))),
             )
-          : found,
+          : files,
     });
-  }, [found, ownFolder, sessionNow, edits]);
+  }, [found, ownFolder, chatSession, sessionNow, project?.folder, edits]);
   useEffect(() => () => useChatFiles.setState({ files: [] }), []);
 
   return null;
@@ -318,6 +324,8 @@ export async function openChatFile(
   options: {
     view?: "preview" | "changes";
     load?: () => Promise<Blob>;
+    /** The file as it is now, for a tab that reads it again. */
+    current?: () => ChatFile;
     wanted?: () => boolean;
   } = {},
 ): Promise<boolean> {
@@ -341,9 +349,13 @@ export async function openChatFile(
   }
   if (options.wanted?.() === false) return false;
   if (options.load || file.sandbox) {
-    rereadFileWith(html ? `html:${key}` : key, (wanted) => openChatFile(file, { ...options, wanted }));
+    rereadFileWith(html ? `html:${key}` : key, (wanted) => {
+      const listed = useChatFiles.getState().files.find(({ id }) => id === file.id);
+      return openChatFile(options.current?.() ?? listed ?? file, { ...options, wanted });
+    });
   }
-  const diff = file.edits?.length ? file.edits.join("\n") : undefined;
+  // null once the edits are known to come to nothing; undefined says nothing about a diff the tab has.
+  const diff = file.edits && (file.edits.join("\n") || null);
   if (html) {
     openHtmlInBrowser({
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
@@ -1055,11 +1067,6 @@ function ChatFilesContents({
   );
 }
 
-const useFilesProject = create<{
-  projectId: string | null;
-  turns: number;
-}>(() => ({ projectId: null, turns: 0 }));
-
 export function useFilesProjectTurns(): number {
   return useFilesProject((state) => state.turns);
 }
@@ -1168,7 +1175,7 @@ export function ChatFilesPanel() {
 }
 
 function changedByChat(edits: readonly EditedFile[]): ReadonlyMap<string, "A" | "M"> {
-  return new Map(edits.map((file) => [file.path, file.created ? "A" : "M"]));
+  return new Map(stillChanged(edits).map((file) => [file.path, file.created ? "A" : "M"]));
 }
 
 function editSession(madeIn?: number): string {
@@ -1191,29 +1198,46 @@ export async function openEditedFile(
   file: EditedFile,
   view: "preview" | "changes",
 ): Promise<boolean> {
+  const { threadId, latest, folder: folderNow } = useEditsStore.getState();
   const sessionId = editSession(file.madeIn);
-  const folder = file.madeIn ?? useEditsStore.getState().folder;
-  return openChatFile(
-    {
-      id: `edit:${file.path}`,
-      name: file.name,
-      kind: "file",
-      messageId: null,
-      prompt: null,
-      sandbox: { sessionId, name: file.path },
-      edits: [unifiedDiff(file)],
-    },
-    { view, load: () => readEditedFile(projectId, file.path, folder) },
-  );
+  const folder = file.madeIn ?? folderNow;
+  const list = latest.includes(file) ? "latest" : "files";
+  const fileNow = (): EditedFile => {
+    const state = useEditsStore.getState();
+    const now =
+      state.threadId === threadId &&
+      state[list].find(({ path, madeIn }) => path === file.path && madeIn === file.madeIn);
+    return now || file;
+  };
+  const current = (): ChatFile => ({
+    id: `edit:${file.path}`,
+    name: file.name,
+    kind: "file",
+    messageId: null,
+    prompt: null,
+    sandbox: { sessionId, name: file.path },
+    edits: [unifiedDiff(fileNow())],
+  });
+  return openChatFile(current(), {
+    view,
+    current,
+    load: () =>
+      fileNow().net?.status === "deleted"
+        ? Promise.resolve(new Blob([""], { type: "text/plain" }))
+        : readEditedFile(projectId, file.path, folder),
+  });
+}
+
+export function withCutOffNote<T extends { diff: string; truncated: boolean }>(read: T): T {
+  if (!read.truncated || !read.diff) return read;
+  const note = translate("chatExtras.edits.cutOff");
+  return { ...read, diff: `${read.diff.replace(/\n$/, "")}\n\\ ${note}` };
 }
 
 export async function readProjectDiff(
   ...args: Parameters<typeof getProjectFileDiff>
 ): Promise<ProjectFileDiff> {
-  const read = await getProjectFileDiff(...args);
-  if (!read.truncated || !read.diff) return read;
-  const note = translate("chatExtras.edits.cutOff");
-  return { ...read, diff: `${read.diff.replace(/\n$/, "")}\n\\ ${note}` };
+  return withCutOffNote(await getProjectFileDiff(...args));
 }
 
 export async function openProjectChange(
@@ -1260,11 +1284,6 @@ export async function openProjectFile(projectId: string, path: string): Promise<
   if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
     setFileView(activeTabId, { mode: "preview" });
   return opened;
-}
-
-export function rereadProject(): void {
-  useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
-  refreshChatProjects();
 }
 
 export function FilesProjectBridge() {

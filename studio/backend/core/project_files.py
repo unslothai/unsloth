@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import contextvars
+import difflib
 import heapq
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import threading
 import time
 import unicodedata
+from array import array
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
@@ -498,6 +500,8 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
+_DIFF_CONTEXT = 3
+_EXACT_DIFF_STEPS = 1_000_000
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -733,6 +737,89 @@ def _added_diff(root: str, path: str) -> dict:
     return {
         "diff": f"@@ -0,0 +1,{len(lines)} @@\n{body}" if lines else "",
         "binary": False,
+        "truncated": truncated,
+    }
+
+
+def _text_lines(data: Optional[bytes]) -> list[str]:
+    text = (data or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
+    """The equal (old index, new index, length) runs of a shortest diff, by Myers' algorithm; None
+    when finding it takes too long, as between two texts with little in common."""
+    ends, trace, steps = {1: 0}, [], 0
+    for depth in range(len(old) + len(new) + 1):
+        trace.append(array("q", (ends.get(k, -1) for k in range(-depth - 1, depth + 2))))
+        for k in range(-depth, depth + 1, 2):
+            down = k == -depth or (k != depth and ends[k - 1] < ends[k + 1])
+            x = start = ends[k + 1] if down else ends[k - 1] + 1
+            while x < len(old) and x - k < len(new) and old[x] == new[x - k]:
+                x += 1
+            ends[k] = x
+            steps += x - start + 1
+            if x >= len(old) and x - k >= len(new):
+                break
+        else:
+            if steps > _EXACT_DIFF_STEPS:
+                return None
+            continue
+        break
+    runs, x, y = [], len(old), len(new)
+    for depth in range(len(trace) - 1, -1, -1):
+        reached, k = trace[depth], x - y
+        left, right = reached[k + depth], reached[k + depth + 2]
+        down = k == -depth or (k != depth and left < right)
+        start = right if down else left + 1
+        if x > start:
+            runs.append((start, start - k, x - start))
+        x, y = (start, start - k - 1) if down else (start - 1, start - k)
+    return runs[::-1]
+
+
+def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
+    """Status, line counts and diff between two contents of a file, None meaning no file. None when
+    there is no line to show: a binary file, or only line endings that changed."""
+    if before == after:
+        return {"path": path, "status": "unchanged"}
+    if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
+        return None
+    old, new = _text_lines(before), _text_lines(after)
+    # Only the part that changed is compared.
+    head = max(0, len(os.path.commonprefix([old, new])) - _DIFF_CONTEXT)
+    same = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
+    tail = max(0, same - _DIFF_CONTEXT)
+    old, new = old[head : len(old) - tail], new[head : len(new) - tail]
+    matcher = difflib.SequenceMatcher(None, old, new)
+    runs = _fewest_changes(old, new)
+    if runs is not None:
+        matcher.matching_blocks = [
+            *map(difflib.Match._make, runs),
+            difflib.Match(len(old), len(new), 0),
+        ]
+    rows: list[str] = []
+    added = removed = 0
+    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
+        (_, a, _, c, _), (_, _, b, _, d) = group[0], group[-1]
+        rows.append(f"@@ -{head + a + (b > a)},{b - a} +{head + c + (d > c)},{d - c} @@")
+        for tag, a, b, c, d in group:
+            if tag == "equal":
+                rows += [f" {line}" for line in old[a:b]]
+                continue
+            rows += [f"-{line}" for line in old[a:b]]
+            rows += [f"+{line}" for line in new[c:d]]
+            removed += b - a
+            added += d - c
+    if not rows and before is not None and after is not None:
+        return None
+    text, truncated = _capped_text("".join(f"{row}\n" for row in rows).encode())
+    return {
+        "path": path,
+        "status": "added" if before is None else "deleted" if after is None else "modified",
+        "added": added,
+        "removed": removed,
+        "diff": text,
         "truncated": truncated,
     }
 
