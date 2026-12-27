@@ -4146,6 +4146,8 @@ def test_a_16gb_rtx50_lends_its_chat_memory(tmp_path, linux, monkeypatch):
         {"backend": "rocm"},
         {"env": {**ROOM_16, "LLAMA_KV_LEND": "0"}},
         {"env": {**ROOM_16, PROMOTE: "2"}},
+        {"env": {**ROOM_16, "LLAMA_KV_LEND_STEP": "4096"}},
+        {"env": {**ROOM_16, "LLAMA_MOE_CPU_LIMIT": "8"}},
         {"args": [*_from_ram("1024"), *(a for a in LEND_16 if a not in ("--fit-target", "608"))]},
         {"args": [*_from_ram("1024", IQ3_GGUF), *LEND_16]},
         {"args": [*_from_ram("2048"), *LEND_16]},
@@ -4170,6 +4172,31 @@ def test_other_launches_do_not_lend_like_a_16gb_rtx50(tmp_path, linux, monkeypat
 def test_the_16gb_rtx50_lending_can_be_turned_off(tmp_path, linux, monkeypatch, switch):
     monkeypatch.setenv(switch, "off")
     assert _lend_16(tmp_path, monkeypatch) == ({}, None)
+
+
+def test_a_user_who_turns_cpu_misses_off_in_the_env_keeps_the_old_launch(
+    tmp_path, linux, monkeypatch
+):
+    assert _lend_16(tmp_path, monkeypatch, env = {**ROOM_16, MISS: "0"}) == ({}, None)
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        {"backend": "rocm", "cuda_sm": None, "link_gbps": None},
+        {"link_gbps": PCIE_5_X8},
+        {"cuda_sm": 89},
+        {"gpu_free_mib": (11500,)},
+    ],
+)
+def test_lending_turned_on_by_hand_brings_cpu_misses_only_to_the_measured_card(
+    tmp_path, linux, monkeypatch, card
+):
+    monkeypatch.setenv("UNSLOTH_KV_LEND", "on")
+    env, argv = _lend_16(tmp_path, monkeypatch, **card)
+    assert env["LLAMA_KV_LEND"] == "20480" and MISS not in env and argv is None
+    env, argv = _lend_16(tmp_path, monkeypatch)
+    assert env == {**LEND_16_ENV, **LEND_16_PROMPTS} and argv[-3:] == DRAFTER_ON_GPU
 
 
 @pytest.mark.parametrize("target", [None, "700"])

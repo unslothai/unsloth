@@ -16253,6 +16253,7 @@ class _PinOptIn:
     table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
+    measured_card_only: bool = False  # =on lifts none of this row's gates
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -17662,6 +17663,11 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             _moe_switch(name) != "off"
             for name in (_QWEN4_16GB_LEND_SWITCH, "UNSLOTH_KV_LEND", _MOE_CPU_MISS_SWITCH_ENV)
         )
+        and all(
+            env.get(name, value) == value
+            for name, value in _QWEN4_16GB_LEND_SETS
+            if name != _SHARE_COMPUTE_BUFFERS_ENV  # the row's ``drops`` decides
+        )
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
         and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
@@ -18711,6 +18717,7 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({120}),
         min_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[0],
         max_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[1],
+        measured_card_only = True,
         markers = (
             _KV_LEND_FREE_KEEP_MARKER,
             _KV_LEND_KEEP_MARKER,
@@ -19791,6 +19798,8 @@ def _pin_opt_in_env(
         switch = _moe_switch(row.switch)
         if switch == "off" or row.env in env:
             continue
+        if row.measured_card_only:
+            switch = "auto"
         if row.archs is not None and architecture not in row.archs:
             continue
         if any(env.get(req) != "1" for req in row.requires):
