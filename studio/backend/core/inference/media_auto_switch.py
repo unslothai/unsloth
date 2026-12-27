@@ -99,6 +99,24 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
         # A single file or GGUF there is another build, not the files this name loads.
         if found is not None and not normalized_pick(found).gguf_filename:
             return MediaModelPick(base, base, None, "pipeline")
+    return _single_file_row(base) if owner == VIDEO else None
+
+
+def _single_file_row(name: str) -> Optional[MediaModelPick]:
+    from core.inference.diffusion_families import mirror_repo
+    from core.inference.gpu_residency import _cached_pick
+    from core.inference.video_ltx2 import LTX23_PREQUANT_BASE, LTX23_PREQUANT_SOURCE_FILES
+    from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+
+    (ltx23,) = LTX23_PREQUANT_SOURCE_FILES
+    for repo, filename in (
+        (LTX23_PREQUANT_BASE, ltx23),
+        (LTX25_SINGLE_FILE_REPO, LTX25_SINGLE_DIT),
+    ):
+        if same_identity(name, repo) and any(
+            _cached_pick(source, filename) for source in (repo, mirror_repo(repo)) if source
+        ):
+            return MediaModelPick(repo, repo, filename, "single_file")
     return None
 
 

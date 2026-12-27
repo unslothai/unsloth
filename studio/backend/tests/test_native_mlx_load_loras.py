@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pytest
+import torch
 from PIL import Image
+from safetensors.torch import save_file
 
 import core.inference.diffusion_engine_router as router_module
 import core.inference.image_gallery as gallery_module
@@ -227,7 +229,12 @@ def _stub_lora_resolution(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> li
             alias = diffusion_lora.sanitize_alias(lora_id)
             path = lora_root / f"{alias}.safetensors"
             if not path.exists():
-                path.write_bytes(b"safetensors")
+                layer = "diffusion_model.layers.0.attention.out"
+                pair = {
+                    f"{layer}.lora_down.weight": (4, 3840),
+                    f"{layer}.lora_up.weight": (3840, 4),
+                }
+                save_file({k: torch.zeros(v) for k, v in pair.items()}, path)
             out.append(
                 diffusion_lora.ResolvedLora(lora_id, alias, str(path), "safetensors", weight)
             )
