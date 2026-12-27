@@ -545,7 +545,7 @@ def test_when_it_does_not_apply(monkeypatch):
     assert not applies(n_ctx = 0, extra_args = ("--top-k", "20"))
     assert applies(n_ctx = 0, extra_args = ("--offline",)), "today's launch can give more"
     assert applies(n_ctx = 0, extra_args = ("--cache-ram", "900"))
-    for kind in ("mtp", "dspark", "dflash", "eagle3"):
+    for kind in ("mtp", "mtp+ngram", "dspark", "dflash", "eagle3"):
         assert applies(n_ctx = 0, speculative_type = kind)
     assert applies(n_ctx = 0, spec_draft_n_max = 2)
     for kind in (None, "auto", "off", "ngram"):
@@ -604,6 +604,16 @@ REPEATS = {
     "offline": ("--offline", "--no-warmup"),
 }
 NO_PROJECTOR = ("--no-mmproj", "--no-mmproj-auto")
+INKLING_8 = "cuda-linux|inkling2_mini_q4kxl_dspark|v08|g4|r64|"
+INKLING_16 = "cuda-linux|inkling2_mini_q4kxl_dspark|v16|g4|r64|"
+SETTINGS = {
+    "q8": {"kv": "q8_0"},
+    "f16": {"kv": "f16"},
+    "two": {"n_parallel": 2},
+    "q8_ctx": {"kv": "q8_0", "ctx": 32768},
+}
+SWITCHES = {"": (), "_offline": ("--offline",), "_cold": ("--no-warmup",)}
+PAIRED = (INKLING_8, INKLING_16, GEMMA_8)
 OTHERS = {
     "half": ("-c", "16384"),
     "one_other": ("--video-fps", "1", "--threads", "3"),
@@ -633,6 +643,24 @@ def typed(tmp_path_factory):
     return H.plan_variants(
         tmp_path_factory.mktemp("extra_args"),
         [([*cells, *autos], {}, RELEASE), (cells, {SWITCH: "0"}, RELEASE)],
+        profiles,
+    )
+
+
+@pytest.fixture(scope = "module")
+def paired(tmp_path_factory):
+    H.needs_fork()
+    profiles = {
+        name + switch: {**AUTO, **own, **({"extra_args": list(args)} if args else {})}
+        for name, own in SETTINGS.items()
+        for switch, args in SWITCHES.items()
+    }
+    profiles["q8_offline"]["server_runs"] = 1
+    profiles["two_threads"] = {**AUTO, "n_parallel": 2, "extra_args": ["--threads", "3"]}
+    cells = [cell + name for cell in PAIRED for name in profiles]
+    return H.plan_variants(
+        tmp_path_factory.mktemp("paired"),
+        [(cells, {}, RELEASE), (cells, {SWITCH: "0"}, RELEASE)],
         profiles,
     )
 
@@ -673,6 +701,31 @@ def test_other_arguments_plan_as_before(typed, name):
         assert _facts(off[IQ3 + name])[1] > _facts(on[IQ3 + "auto"])[1]
 
 
+@pytest.mark.parametrize("name", SETTINGS)
+@pytest.mark.parametrize("cell", PAIRED)
+def test_a_setting_beside_a_switch_gives_the_launch_of_the_setting(paired, cell, name):
+    on, off = paired
+    alone = _server(on[cell + name])
+    for switch, args in list(SWITCHES.items())[1:]:
+        assert _server(on[cell + name + switch]) == ({**alone[0], args[0]: ""}, *alone[1:])
+        assert args[0] in on[cell + name + switch][0]["argv"]
+        if cell == INKLING_8:
+            today = _facts(off[cell + name + switch])
+            now = _facts(on[cell + name + switch])
+            assert now[1] >= today[1] and now[2:] == today[2:]
+            assert H.flag(on[cell + name + switch][2], "--moe-cache-mib") == "auto"
+            assert H.flag(off[cell + name + switch][2], "--moe-cache-mib") is None
+
+
+def test_a_setting_beside_a_switch_starts_and_plans_the_rest_as_before(paired):
+    on, off = paired
+    for cell in PAIRED:
+        assert on[cell + "q8_offline"][0]["started"]["reused"], cell
+        assert on[cell + "q8_offline"][0]["started"]["cache_type_kv"] == "q8_0"
+        # An argument of its own is no reason to leave the user's launch.
+        assert _server(on[cell + "two_threads"]) == _server(off[cell + "two_threads"])
+
+
 def test_the_same_arguments_again_keep_the_running_server(typed):
     for name in ("ctx_fps", "offline"):
         assert typed[0][IQ3 + name][0]["started"]["reused"], name
@@ -682,6 +735,35 @@ def test_a_drafter_in_the_settings_and_the_arguments_keeps_the_running_server(ty
     on, off = (plans[QWEN38_6 + "drafter_twice"] for plans in typed)
     assert _server(on) != _server(off), "Auto's launch was not used"
     assert on[0]["started"]["reused"] and off[0]["started"]["reused"]
+
+
+NEMO_24 = "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|"
+NEMO_32 = "cuda-linux|nemochonk_95b_a7b_q4kxl|v32|g4|r128|"
+QWEN4_24 = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|"
+QWEN38_CPU = "cpu-linux|qwen38_27b_q4kxl|v00|g0|r64|"
+
+
+def test_autos_values_with_more_than_one_slot_or_its_drafter(tmp_path):
+    H.needs_fork()
+    cells = (NEMO_24, NEMO_32, QWEN4_24)
+    auto = H.plan_variants(
+        tmp_path, [([c + "auto" for c in (*cells, QWEN38_CPU)], {}, RELEASE)], {"auto": AUTO}
+    )[0]
+    own, profiles = {}, {"chain": {**AUTO, "spec": "mtp+ngram"}}
+    for i, cell in enumerate(cells):
+        argv = auto[cell + "auto"][2]
+        spec = {"spec": "dflash"} if cell == QWEN4_24 else {}
+        assert int(H.flag(argv, "--parallel")) == 2
+        profiles[f"typed{i}"] = {**AUTO, "ctx": int(H.flag(argv, "-c")), **spec}
+        own[cell] = cell + f"typed{i}"
+    own[QWEN38_CPU] = QWEN38_CPU + "chain"
+    names = list(own.values())
+    on, off = H.plan_variants(
+        tmp_path, [(names, {}, RELEASE), (names, {SWITCH: "0"}, RELEASE)], profiles
+    )
+    for cell, name in own.items():
+        assert _server(on[name]) == _server(auto[cell + "auto"]) != _server(off[name]), cell
+        assert _facts(on[name])[2] == _facts(off[name])[2], cell
 
 
 def _tries(**intent):
@@ -696,18 +778,87 @@ def test_what_is_left_open_beside_extra_arguments():
     fps, both = ("--video-fps", "1"), ("-c", "8192", "--top-k", "20")
     assert _tries(extra_args = fps) == (L._AsAutoTry(extra_args = fps, only_args = True),)
     assert _tries(extra_args = both) == (L._AsAutoTry(extra_args = both, only_args = True),)
-    assert _tries(n_ctx = 4096) == (L._AsAutoTry(),)
-    assert _tries(n_ctx = 4096, extra_args = ("--top-k", "20")) == (L._AsAutoTry(),)
+    whole = L._AsAutoTry(all_auto = True)
+    assert _tries(n_ctx = 4096) == (whole,)
+    assert _tries(n_ctx = 4096, extra_args = ("--top-k", "20")) == (whole,)
+    settings = lambda args: L._AsAutoTry(extra_args = args, only_args = True, own_settings = True)
     assert _tries(n_ctx = 4096, extra_args = fps) == (
-        L._AsAutoTry(extra_args = fps),
-        L._AsAutoTry(),
+        settings(fps),
+        L._AsAutoTry(extra_args = fps, all_auto = True),
+        whole,
     )
     for own in (("-c", "8192"), ("--cache-type-k", "f16")):
-        assert _tries(n_ctx = 4096, extra_args = own) == (L._AsAutoTry(extra_args = own),)
+        assert _tries(n_ctx = 4096, extra_args = own) == (
+            settings(own),
+            L._AsAutoTry(extra_args = own, all_auto = True),
+        )
     named = ("--spec-type", "draft-mtp")
     assert _tries(speculative_type = "mtp", extra_args = named) == (
-        L._AsAutoTry(auto_draft = True, extra_args = named),
+        settings(named),
+        L._AsAutoTry(auto_draft = True, extra_args = named, all_auto = True),
     )
+    slots = _tries(n_ctx = 4096, n_parallel = 2, n_parallel_from_default = False)
+    assert slots == (L._AsAutoTry(auto_slots = True, all_auto = True), L._AsAutoTry())
+
+
+def test_settings_that_repeat_auto_give_its_launch_also_with_more_slots():
+    whole = (L._AsAutoTry(all_auto = True),)
+    own = OWN._replace(slots = 2, expert_cache = False)
+    auto = AUTO_FACTS._replace(slots = 2)
+    assert _verdict(L._AsAutoPlan(own, whole), auto) == "auto"
+    assert L._AsAutoPlan(own, whole).starts(auto, 32768, None)
+    # Another context or K/V type than Auto's, other slots, or a plan that keeps some of the settings.
+    assert _verdict(L._AsAutoPlan(own, whole), auto, 65536) == "own"
+    assert _verdict(L._AsAutoPlan(own, whole), auto, 0, "f16") == "own"
+    assert _verdict(L._AsAutoPlan(own, whole), auto._replace(slots = 3)) == "own"
+    assert _verdict(L._AsAutoPlan(own), auto) == "own"
+    drafts = own._replace(drafter = True)
+    declined = auto._replace(drafter = False, drafter_declined = True)
+    assert _verdict(L._AsAutoPlan(drafts, whole), declined) == "auto"
+    assert (
+        _verdict(L._AsAutoPlan(drafts, whole), declined._replace(drafter_declined = False)) == "own"
+    )
+
+
+def test_settings_without_the_arguments_come_before_autos_launch():
+    fps = ("--video-fps", "1")
+    alone = L._AsAutoTry(extra_args = fps, only_args = True, own_settings = True)
+    both, kept = L._AsAutoTry(extra_args = fps), L._AsAutoTry()
+
+    def ask(
+        own,
+        facts,
+        *tries,
+        kv = "q8_0",
+    ):
+        try:
+            L._AsAutoPlan(own, tries).settle(facts, 0, kv)
+        except L._AsAutoPlan as again:
+            return again
+        return "start"
+
+    drafts = OWN._replace(drafter = True, expert_cache = False, kv_types = ("q8_0", "q8_0"))
+    cached = AUTO_FACTS._replace(
+        drafter = False,
+        drafter_declined = True,
+        argv = ("llama-server", *fps),
+        launch = (("llama-server", "--moe-cache-mib", "auto"),),
+    )
+    # The settings alone leave out the drafter for the cache: that launch is what Auto's is compared with.
+    first = ask(drafts, cached, alone, both, kept)
+    assert (first.own, first.tries) == (cached, (both, alone))
+    # Auto's own launch gives nothing more, so the settings alone start.
+    second = ask(cached, cached, both, alone)
+    assert second.tries == (alone,)
+    assert ask(second.own, cached, *second.tries) == "start" and second.starts(cached, 0, "q8_0")
+    # Nothing gained: the launch with the arguments stays the one to beat.
+    for worse in ({"ctx": 16384}, {"drafter_declined": False}, {"slots": 0}):
+        same = ask(drafts, cached._replace(**worse), alone, both, kept)
+        assert (same.own, same.tries) == (drafts, (both, kept)), worse
+    # An argument that this launch would not repeat, now and at Auto's launch.
+    other = cached._replace(argv = ("llama-server",))
+    assert ask(drafts, other, alone, both, kept).tries == (kept,)
+    assert ask(cached, other, both, alone).tries == (alone,)
 
 
 def test_a_projector_from_the_environment_is_not_vision_off(monkeypatch):
@@ -720,7 +871,7 @@ def test_a_projector_from_the_environment_is_not_vision_off(monkeypatch):
             env.setenv(name, "projector.gguf")
             assert _tries(extra_args = args) == ()
             assert _tries(extra_args = ("--offline",)), "llama-server loads it on Auto too"
-            assert _tries(n_ctx = 4096, extra_args = args) == (L._AsAutoTry(),)
+            assert _tries(n_ctx = 4096, extra_args = args) == (L._AsAutoTry(all_auto = True),)
 
 
 COMMAND = (
