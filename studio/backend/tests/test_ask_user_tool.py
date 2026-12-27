@@ -19,6 +19,7 @@ for _entry in (str(Path(_TESTS_DIR).parent), _TESTS_DIR):
 from core.inference import tools as tools_mod
 from core.inference.tool_loop_controller import ToolLoopController
 from core.inference.tools import ASK_USER_TOOL, ask_user_options
+from llama_backend_double import FakeLlamaCppBackend
 
 QUESTION = {"question": "Which framework?", "options": ["React", "Vue", "Svelte"]}
 LONG_OPTIONS = [
@@ -505,6 +506,68 @@ def test_a_question_that_was_not_shown_ends_nothing(no_question):
     assert controller.active_tools() == [ASK_USER_TOOL]
 
 
+@pytest.mark.parametrize("reworded", [True, False])
+@pytest.mark.parametrize("works", [True, False])
+def test_only_asking_without_end_runs_into_the_guard(no_question, reworded, works):
+    no_question("skipped")
+    terminal = {"type": "function", "function": {"name": "terminal", "parameters": {}}}
+    controller = ToolLoopController(tools = [ASK_USER_TOOL, terminal])
+
+    def run(name, arguments, result):
+        call = {"function": {"name": name, "arguments": json.dumps(arguments)}}
+        decision = controller.prepare_call(call)
+        assert decision.should_execute
+        controller.record_result(decision, result)
+
+    asked = 0
+    while asked < 30 and not controller.force_final_answer:
+        question = {**QUESTION, "question": f"Which {asked if reworded else ''}?"}
+        run("ask_user", question, tools_mod._ask_user_result(question))
+        asked += 1
+        if works:
+            run("terminal", {"command": f"cat {asked}"}, f"file {asked}")
+    assert asked == (30 if works else 10)
+
+
+class _AskingBackend(FakeLlamaCppBackend):
+    supports_tools = True
+    context_length = 8192
+
+    def generate_chat_completion_with_tools(self, **_kwargs):
+        yield {"type": "content", "text": tools_mod._ask_user_result(QUESTION)}
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_the_reason_reaches_the_tool_and_no_other_request(monkeypatch, stream):
+    import routes.inference as route
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(route, "get_llama_cpp_backend", _AskingBackend)
+    monkeypatch.setattr(route, "_effective_enable_tools", lambda _payload: True)
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    client = TestClient(app)
+
+    def said(**fields):
+        body = {
+            "model": "local-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "enabled_tools": ["web_search", "ask_user"],
+            "stream": stream,
+            **fields,
+        }
+        reply = client.post("/chat/completions", json = body, headers = {"X-Unsloth-Events": "1"})
+        assert reply.status_code == 200, reply.text
+        return reply.text
+
+    assert "the user skipped the last one" in said(no_questions = "skipped")
+    assert "Asked the user:" in said()
+
+
 @pytest.mark.parametrize("why", ["skipped", "queued", "asked"])
 def test_the_gguf_loop_goes_on_with_the_same_tools(monkeypatch, no_question, why):
     import test_llama_cpp_tool_loop as harness
@@ -568,3 +631,28 @@ def test_the_safetensors_loop_goes_on_with_the_same_tools(no_question):
 
     assert offered == [[ASK_USER_TOOL], [ASK_USER_TOOL]]
     assert [e["text"] for e in events if e["type"] == "content"][-1] == "I chose React."
+
+
+def test_the_provider_loop_goes_on_with_the_same_tools(monkeypatch, no_question):
+    import test_studio_tool_loop as harness
+    from core.inference import studio_tool_loop as loop_mod
+
+    no_question("queued")
+    monkeypatch.setattr(loop_mod, "execute_tool", _ask_result)
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    call = {
+        "index": 0,
+        "id": "c1",
+        "function": {"name": "ask_user", "arguments": json.dumps(QUESTION)},
+    }
+    asks = [harness._sse({"tool_calls": [call]}), harness._sse(finish = "tool_calls"), harness._DONE]
+    transport = harness.FakeTransport(
+        [asks, [harness._sse({"content": "I chose React."}), harness._DONE]]
+    )
+
+    lines = harness._run(transport, tools = [ASK_USER_TOOL])
+
+    assert len(transport.requests) == 2
+    (end,) = harness._events(lines, "tool_end")
+    assert end["result"].startswith("This question was not shown")
+    assert "I chose React." in harness._visible_text(lines)

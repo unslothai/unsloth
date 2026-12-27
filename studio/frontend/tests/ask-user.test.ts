@@ -103,6 +103,11 @@ test("only interactive chats can opt into follow-up questions", () => {
     /interactive && useChatPreferencesStore\.getState\(\)\.followUpQuestions \?/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
+  assert.match(adapter, /if \(!askUserTool\(interactive\)\.length\) return \{\};/);
+  assert.equal(
+    adapter.match(/\.\.\.noQuestionsField\(messages, !!queuedRunSettings, !options\.pairId\),/g)?.length,
+    2,
+  );
 });
 
 test("only a question that was shown takes an answer", () => {

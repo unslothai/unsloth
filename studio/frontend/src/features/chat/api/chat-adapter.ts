@@ -641,7 +641,9 @@ function askUserTool(interactive = true): string[] {
 function noQuestionsField(
   messages: Parameters<typeof userTexts>[0],
   queued: boolean,
+  interactive: boolean,
 ): { no_questions?: "skipped" | "queued" } {
+  if (!askUserTool(interactive).length) return {};
   const last = [...messages].reverse().find((message) => message.role === "user");
   if (last && askUserSkipped(messageText(last.content), translate("askUser.skipMessage"))) return { no_questions: "skipped" };
   return queued ? { no_questions: "queued" } : {};
@@ -6781,6 +6783,7 @@ export function createOpenAIStreamAdapter(
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
+        queued: queuedRunSettings ? true : undefined,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -7737,7 +7740,7 @@ export function createOpenAIStreamAdapter(
                         ? 9999
                         : runtime.toolCallTimeout * 60,
                     background_tool_calls: offersBackgroundTasks(resolvedThreadId),
-                    ...noQuestionsField(messages, !!queuedRunSettings),
+                    ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
@@ -7997,7 +8000,7 @@ export function createOpenAIStreamAdapter(
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
-                  ...noQuestionsField(messages, !!queuedRunSettings),
+                  ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
                 }
               : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),
