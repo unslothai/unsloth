@@ -187,6 +187,69 @@ def test_radeon_rows_stay_in_the_block_on_the_tiled_kernel(monkeypatch, routes, 
     assert routes == {"dense": 0, "eager_wrapper": 0, "torch_varlen": 0}
 
 
+@pytest.mark.parametrize("arch, takes", [("gfx1201", True), ("gfx1151", True), ("gfx1100", False)])
+def test_every_layer_of_a_chain_takes_the_tiled_kernel(monkeypatch, routes, tiled, arch, takes):
+    """The real choice, compiled and not: full and sliding layers in turn, rows of several lengths."""
+    from torch._dynamo.testing import CompileCounterWithBackend
+    from unsloth.kernels import rocm_attention as ra
+
+    calls = []
+
+    @torch.library.custom_op("unsloth_test::tiled_calls", mutates_args = ())
+    def count(x: torch.Tensor) -> torch.Tensor:
+        calls.append(1)
+        return x.clone()
+
+    count.register_fake(torch.clone)
+    kernels = sys.modules[hpa._LH_MODULE]
+    attention = kernels.large_head_attention
+    kernels.large_head_attention = lambda *args: count(attention(*args))
+    props = types.SimpleNamespace(gcnArchName = arch)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: props)
+    monkeypatch.delenv(ra._ENV, raising = False)
+    monkeypatch.setattr(ra, "_ARCH_OK", {})
+    monkeypatch.setattr(ra, "_KERNELS", [kernels])
+    monkeypatch.setattr(ra, "_self_check", lambda *args: True)
+    ready = lambda index, dtype, head_dim: ra.packed_rows_ready(0, dtype, head_dim)
+    monkeypatch.setattr(hpa, "_tiled_rows_eager", ready)
+    monkeypatch.setattr(hpa, "_tiled_rows_probe", hpa._constant_probe(ready))
+    monkeypatch.setattr(hpa, "_TILED_ROWS_MIN", 32)
+    monkeypatch.setattr(hpa, "_torch_varlen", lambda device: None)
+    monkeypatch.setattr(hpa, "_static_window", lambda module, *args: module.sliding_window)
+
+    layers = [_layer(head_dim = 64) for _ in range(4)]
+    for index, layer in enumerate(layers):
+        vars(layer.self_attn).update(is_causal = True, sliding_window = (None, 7)[index % 2])
+    counter = CompileCounterWithBackend("eager")
+
+    def run(layer, q, mask, psl, varlen):
+        kwargs = {"packed_seq_lengths": psl, hpa.BLOCK_VARLEN_KWARG: varlen}
+        return hpa._sdpa_packed_varlen(layer.self_attn, q, q, q, mask, **kwargs)[0]
+
+    torch._dynamo.reset()
+    compiled = [
+        torch.compile(lambda *args, layer = layer: run(layer, *args), backend = counter, dynamic = True)
+        for layer in layers
+    ]
+    for lengths in ([33, 9, 5], [20, 21], [50, 3, 4, 7]):
+        q = torch.randn(1, 4, sum(lengths), 64, dtype = torch.bfloat16)
+        psl = torch.tensor(lengths, dtype = torch.int32)
+        for layer, block in zip(layers, compiled):
+            mask = _keep(lengths, layer.self_attn.sliding_window)[None, None]
+            kwargs = {"packed_seq_lengths": psl, "attention_mask": mask}
+            hidden = torch.empty(1, sum(lengths), 8, dtype = torch.bfloat16)
+            varlen = hpa.block_varlen_kwargs(layer, hidden, kwargs)
+            before = len(calls)
+            outs = block(q, mask, psl, varlen), run(layer, q, mask, psl, None)
+            assert len(calls) - before == (2 if takes else 0)
+            want = torch.nn.functional.scaled_dot_product_attention(q, q, q, attn_mask = mask)
+            for out in outs:
+                assert torch.allclose(out, want.transpose(1, 2), atol = 0.05)
+    # The dense stand-in counts its calls, which alone recompiles it.
+    assert not takes or counter.frame_count <= len(layers)
+    torch._dynamo.reset()
+
+
 @pytest.mark.parametrize("change", ["short row", "head size", "dropout", "sdpa asked for"])
 def test_other_radeon_rows_keep_their_route(monkeypatch, routes, tiled, change):
     layer = _layer(head_dim = 32 if change == "head size" else 16)

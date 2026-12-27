@@ -7,6 +7,7 @@ import types
 import pytest
 import torch
 from kernel_copy import load_kernel_copy
+from torch_version_tag import drop_rocm_tag
 
 import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
@@ -219,6 +220,7 @@ def test_packed_rows_only_where_they_were_timed(monkeypatch, arch, head_dim, set
     if setting is not None:
         monkeypatch.setenv(ra._ENV, setting)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     assert not ra.packed_rows_ready(0, torch.bfloat16, head_dim)
     monkeypatch.setattr(torch.version, "hip", "7.14")
     assert ra.packed_rows_ready(0, torch.bfloat16, head_dim) is want

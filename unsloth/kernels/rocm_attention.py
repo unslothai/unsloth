@@ -9,6 +9,8 @@ import weakref
 import torch
 import torch.nn.functional as F
 
+from ..rocm_build import is_rocm_torch
+
 __all__ = ["rocm_tiled_attention", "packed_rows_ready", "ROCM_TILED_STATS"]
 
 # refused: calls of a head size the kernels take, on a card that uses them, that torch had to run
@@ -179,7 +181,7 @@ def _self_check(device, dtype, head_dim):
 def packed_rows_ready(device_index, dtype, head_dim):
     """Whether packed rows of this head size run on Unsloth's kernels: a timed Radeon whose check passed."""
     if (
-        torch.version.hip is None
+        not is_rocm_torch(torch)
         or dtype not in (torch.float16, torch.bfloat16)
         or not _arch_ok(device_index)
         or head_dim not in _PACKED_HEAD_DIMS.get(_arch(device_index), _HEAD_DIMS)
