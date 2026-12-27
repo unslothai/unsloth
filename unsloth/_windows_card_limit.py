@@ -74,7 +74,7 @@ def warn_if_too_large(trainer):
         return
     peaks.extend([0] * 8)
     logger.warning(
-        f"Unsloth: training needs {need / 2**30:.1f} GiB of GPU memory, but only {room / 2**30:.1f} GiB of this "
+        f"Unsloth: training needs {need / 2**30:.2f} GiB of GPU memory, but only {room / 2**30:.2f} GiB of this "
         "card are free for it. Windows moves the rest to system RAM, so each step can take many times longer. Lower "
         'max_seq_length or the batch size, or load the model with offload_layers = "auto".'
     )
