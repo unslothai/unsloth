@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Eager inference on packed GGUF weights takes the unpacking kernels, also where torch.compile cannot trace them."""
+"""Eager inference on packed GGUF weights takes the unpacking kernels on the Radeon chips that were timed."""
 
 import types
 
@@ -13,9 +13,10 @@ from unsloth.models import gguf_packed as gp
 K, N = 64, 32
 
 
-@pytest.fixture
-def ops(monkeypatch):
-    """gguf_ops() = the PyTorch reference (torch before 2.14), gguf_eager_ops() = the kernels. Counts who unpacked."""
+@pytest.fixture(params = [True, False], ids = ["timed", "other"])
+def ops(request, monkeypatch):
+    """gguf_ops() = the PyTorch reference, as on every ROCm, gguf_eager_ops() = the kernels. Counts who unpacked."""
+    monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
     calls = []
 
     def make(name):
@@ -41,7 +42,27 @@ def ops(monkeypatch):
     monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
     monkeypatch.setattr(gp, "gguf_eager_ops", lambda: kernels)
     monkeypatch.setattr(gp, "_gguf_route", lambda packed: True)
-    return calls
+    yield calls
+    assert calls == ["kernels" if request.param else "reference"]
+
+
+@pytest.mark.parametrize(
+    "arch, rocm, timed",
+    [
+        ("gfx1201", True, True),
+        ("gfx1151:xnack-", True, True),
+        ("gfx1200", True, False),
+        ("gfx1100", True, False),
+        ("", False, False),
+    ],
+)
+def test_which_cards_were_timed(arch, rocm, timed, monkeypatch):
+    monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device: types.SimpleNamespace(gcnArchName = arch)
+    )
+    assert gp._timed_radeon.__wrapped__(torch.device("cuda", 0)) is timed
+    assert gp._timed_radeon.__wrapped__(torch.device("cpu")) is False
 
 
 @pytest.mark.parametrize("order", [None, torch.arange(K - 1, -1, -1)], ids = ["as is", "permuted"])
@@ -53,11 +74,9 @@ def test_matmul_in_inference_mode(ops, order, transposed):
     with torch.inference_mode():
         y = gp._cached_matmul(x, weight, 12, (N, K), order, None, transposed)
     torch.testing.assert_close(y, x @ (dense if transposed else dense.t()))
-    assert ops == ["kernels"]
 
 
 def test_dense_weight_in_inference_mode(ops):
     weight = torch.randn(N, K)
     with torch.inference_mode():
         assert torch.equal(gp._cached_weight(weight, 12, (N, K), torch.float32, None, 5), weight)
-    assert ops == ["kernels"]
