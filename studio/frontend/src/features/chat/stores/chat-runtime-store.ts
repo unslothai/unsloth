@@ -1040,6 +1040,7 @@ const UNSENT_TEMPORARY_CHAT = "unsent-temporary-chat";
 const temporaryChatSettings = new Map<string, ThreadScopedSettings>();
 // A later snapshot holds inherited values too, so keep the source seen on entry.
 let inheritsSystemPrompt = false;
+let inheritsReasoningEffort = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on thread entry: edits in an open chat must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -1296,6 +1297,11 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
 }
 
 const explicitlyEditedThreadFields = new Set<string>();
+
+/** A new chat stores the installation's level, which is not its own. */
+export function chatOwnsReasoningEffort(): boolean {
+  return !inheritsReasoningEffort && threadScopedOverride("reasoningEffort") !== undefined;
+}
 
 // A model's recommendation is no edit: storing it pins it over the next model's.
 function isUnownedSampling(key: string): boolean {
@@ -2726,6 +2732,7 @@ function captureThreadScopedEdit(
     }
     if (field === "systemPrompt") inheritsSystemPrompt = false;
     if (field === "reasoningEffort" && value !== undefined) {
+      inheritsReasoningEffort = false;
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
         reasoningEffort: value as ReasoningEffort,
@@ -6724,6 +6731,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
       inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
         !heldFields.has("systemPrompt");
+      inheritsReasoningEffort = threadId !== null && stored?.reasoningEffort === undefined &&
+        !heldFields.has("reasoningEffort");
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};

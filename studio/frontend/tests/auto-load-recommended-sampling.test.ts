@@ -694,4 +694,13 @@ test("auto-loading a model runs at the effort picked for it, else at its own def
   live().setActiveThreadId("effort-3");
   live().applyThreadScopedSettings("effort-3", { reasoningEffort: "high" });
   assert.deepEqual(effortsOnAutoLoad(muse, null), all("high"), "the chat's own level");
+
+  live().setActiveThreadId("effort-4");
+  live().applyThreadScopedSettings("effort-4", { reasoningEffort: "low" });
+  assert.equal(runtimeStore.threadScopedDefault("reasoningEffort"), "low");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("low"), "its own level equals the installation's");
+
+  newChat("effort-5");
+  live().setReasoningEffort("high");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "picked in this chat");
 });

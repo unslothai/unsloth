@@ -397,9 +397,8 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  chatOwnsReasoningEffort,
   reasoningEffortSaved,
-  threadScopedDefault,
-  threadScopedOverride,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -3349,10 +3348,7 @@ function autoLoadReasoningEffort(loadResp: LoadModelResponse, ...modelIds: strin
   const live = useChatRuntimeStore.getState().reasoningEffort;
   const { reasoningStyle, reasoningEffortLevels, reasoningEffortDefault } =
     reasoningCapsFromLoad(loadResp);
-  if (reasoningStyle === "enable_thinking") return live;
-  // Every new chat stores the installation's level, so only a different one is the chat's own.
-  const own = threadScopedOverride("reasoningEffort");
-  if (own && own !== threadScopedDefault("reasoningEffort")) return live;
+  if (reasoningStyle === "enable_thinking" || chatOwnsReasoningEffort()) return live;
   return (
     localReasoningEffort(modelIds, reasoningEffortLevels, reasoningEffortDefault) ??
     reasoningEffortOnLoad(
