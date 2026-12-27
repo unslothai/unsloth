@@ -13,7 +13,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from core import chat_memory  # noqa: E402
-from models.inference import ChatCompletionRequest, ChatMessage  # noqa: E402
+from models.inference import ChatCompletionRequest, ChatCountTokensRequest, ChatMessage  # noqa: E402
 from storage import studio_db  # noqa: E402
 
 
@@ -94,6 +94,41 @@ def test_the_preview_lists_the_facts_the_chat_is_sent(studio):
     assert [fact["key"] for fact in preview["facts"]] == ["editor"]
 
 
+@pytest.mark.parametrize("count", [False, True])
+def test_preview_does_not_freeze_a_chat_before_its_first_request(studio, count):
+    if count:
+        request = ChatCountTokensRequest(thread_id = "chat-a", messages = [])
+        chat_memory.apply_to_request(request, 131072)
+    else:
+        chat_memory.context("chat-a", 131072)
+    chat_memory.update(None, "editor", "Neovim", 0)
+    assert "Neovim" in _system_prompt("chat-a")
+
+
+def test_an_empty_prompt_stays_empty_after_the_first_save(studio):
+    before = _system_prompt("chat-a")
+    _system_prompt("chat-b")
+    _save_from("chat-b", "editor", "Neovim")
+    assert _system_prompt("chat-a") == before
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_other_projects_do_not_refresh_this_chat(studio, clear):
+    for project in ("one", "two"):
+        studio_db.upsert_chat_project(
+            dict(id = project, name = project, archived = False, createdAt = 1, updatedAt = 1)
+        )
+        chat_memory.update(project, "language", "Python", 0)
+    studio_db.upsert_chat_thread({**studio_db.get_chat_thread("chat-a"), "projectId": "one"})
+    before = _system_prompt("chat-a")
+    chat_memory.update(None, "editor", "Neovim", 0)
+    if clear:
+        chat_memory.clear("two", 1)
+    else:
+        chat_memory.update("two", "language", "Rust", 1)
+    assert _system_prompt("chat-a") == before
+
+
 @pytest.mark.parametrize("change", ["edit", "forget"])
 def test_an_edited_or_forgotten_fact_leaves_the_prompt_at_once(studio, change):
     chat_memory.update(None, "editor", "You prefer Neovim.", 0)
@@ -156,39 +191,19 @@ def test_a_smaller_window_takes_a_snapshot_that_fits(studio):
     revision = 0
     for i in range(8):
         revision = chat_memory.update(None, "fact_" + str(i), "x" * 100, revision)
-    wide = chat_memory.context("chat-a", 131072)
+    wide = chat_memory.context("chat-a", 131072, persist = True)
     assert wide["omitted"] == 0
-    narrow = chat_memory.context("chat-a", 4096)
+    narrow = chat_memory.context("chat-a", 4096, persist = True)
     assert len(narrow["text"].encode()) <= 4096 // 16 and narrow["omitted"] > 0
     # More room again: the facts left out come back.
     assert chat_memory.context("chat-a", 131072)["omitted"] == 0
 
 
-@pytest.mark.parametrize("change", ["edit", "forget", "clear"])
-def test_no_snapshot_keeps_a_copy_of_a_changed_fact(studio, change):
-    chat_memory.update(None, "editor", "You prefer Neovim.", 0)
-    chat_memory.update(None, "units", "You use metric units.", 1)
-    _system_prompt("chat-a")
-    _system_prompt("chat-b")
-
-    if change == "edit":
-        chat_memory.update(None, "editor", "You prefer Emacs.", 2)
-    elif change == "forget":
-        chat_memory.update(None, "editor", None, 2)
-    else:
-        chat_memory.clear(None, 2)
-
-    # Before either chat sends again, no stored copy of the old fact is left.
-    for thread_id in ("chat-a", "chat-b"):
-        assert "Neovim" not in json.dumps(chat_memory._load_snapshot(thread_id))
-
-
-def test_a_new_fact_keeps_every_snapshot(studio):
+def test_snapshot_does_not_duplicate_saved_facts(studio):
     chat_memory.update(None, "editor", "You prefer Neovim.", 0)
     _system_prompt("chat-a")
     kept = chat_memory._load_snapshot("chat-a")
-    chat_memory.update(None, "units", "You use metric units.", 1)
-    assert chat_memory._load_snapshot("chat-a") == kept
+    assert kept and "Neovim" not in json.dumps(kept) and "editor" not in json.dumps(kept)
 
 
 def test_a_chat_moved_to_another_project_reads_its_facts(studio):
