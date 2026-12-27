@@ -574,6 +574,8 @@ from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
+    mapped_upload,
+    move_pipeline,
     start_load_prefetch,
     start_te_prefetch,
     stop_prefetch,
@@ -1825,6 +1827,24 @@ def _on_two_cards(pipe: Any) -> bool:
     try:
         return _CFG_ROUTERS.get(pipe) is not None
     except TypeError:  # not weakly referenceable: never armed
+        return False
+
+
+# The longest another model's load waits for a copy being built: 6.6 s measured on two RTX 3060.
+_COPY_RELEASE_WAIT_S = 20.0
+
+
+def _copy_armed(pipe: Any) -> bool:
+    from .diffusion_layer_split import is_layer_split
+    from .diffusion_multigpu import _CFG_ROUTERS
+    from .diffusion_tp2 import is_installed
+
+    transformer = getattr(pipe, "transformer", None)
+    if is_installed(transformer) or is_layer_split(transformer):
+        return False
+    try:
+        return _CFG_ROUTERS.get(pipe) is not None
+    except TypeError:
         return False
 
 
@@ -6282,6 +6302,25 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
     if not race_keys and not flux3_wanted and not _denoiser_streams_from_host(state):
         return
     if wanted or race_keys:
+        prime_coalesce_tokenizers(state.family, state.pipe)
+
+
+def flux3_pair_tokenizer_missing(state: Any) -> bool:
+    from .image_request_batching import batch_max
+
+    if batch_max() <= 1 or not is_flux3_family(getattr(state, "family", None)):
+        return False
+    with _KEY_TOKENIZERS_LOCK:
+        copied = all(
+            tok in _KEY_TOKENIZERS
+            for tok in _pipe_tokenizers(state.pipe)
+            if getattr(tok, "is_fast", False)
+        )
+    return not copied and _flux3_pair_coalesce(None, state)
+
+
+def prime_flux3_pair_tokenizer(state: Any) -> None:
+    if flux3_pair_tokenizer_missing(state):
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -18216,7 +18255,7 @@ class DiffusionBackend:
                     storage_dtype = flux3_storage_dtype(target, dtype),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if is_anima_family(fam):
             from .diffusion_anima import load_anima_pipeline
@@ -18232,7 +18271,7 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if getattr(fam, "name", None) == MOSS_IMAGE_FAMILY_NAME:
             from .diffusion_moss_image import load_moss_image_pipeline
@@ -18272,7 +18311,7 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if getattr(fam, "name", None) == KREA2_FAMILY_NAME:
             # krea ships transformers-5.x configs and no top-level tokenizer files, so assemble per-component.
@@ -18310,7 +18349,7 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         pipe_kwargs: dict[str, Any] = {
             "local_files_only": local_files_only,
@@ -18375,7 +18414,7 @@ class DiffusionBackend:
             )
         drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
-        pipe.to(device)
+        move_pipeline(pipe, device, logger)
         return pipe
 
     def _bf16_table_plan(
@@ -19377,6 +19416,7 @@ class DiffusionBackend:
         load_token: Any = None,
     ) -> None:
         """Must run after the DiT is placed."""
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_small_host import (
             decide_encoder_resident,
             materialize_streamed_encoder_,
@@ -19396,7 +19436,7 @@ class DiffusionBackend:
                 continue
             if need <= 0:
                 continue
-            total, available = host_ram_mib()
+            total, available = host_ram_mib(_mapped_denoiser_mib(pipe))
             ok, why = decide_encoder_resident(
                 need,
                 host_total_mib = total,
@@ -19840,13 +19880,11 @@ class DiffusionBackend:
                 single_file_fp8_stored_mib = single_file_stored_at(offloaded, True)
                 plan = _plan(model_dense_mib)
         if single_file_fp8_stored_mib is not None and model_dense_mib is not None:
-            from .diffusion_memory import _available_system_memory_mib
-
             fp8_rule = dict(
                 lora = lora,
                 offload = not plan_keeps_transformer_resident(plan) or mps_plan_tight(plan),
                 widened_mib = transformer_resident,
-                host_available_mib = _available_system_memory_mib(),
+                host_available_mib = host_ram_mib()[1],
             )
             store = fp8_storage_wanted(target, **fp8_rule)
             picks = self.__dict__.setdefault("_fp8_storage_picks", {})
@@ -20012,7 +20050,8 @@ class DiffusionBackend:
                     "memory mode to use ControlNet, or generate without it."
                 )
             else:
-                cn_model = cn_model.to(state.device)
+                with mapped_upload([cn_model], state.device, logger = logger):
+                    cn_model = cn_model.to(state.device)
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -23772,11 +23811,14 @@ class DiffusionBackend:
         }
 
     def _arm_after_load(self, state: Any) -> None:
-        if getattr(state, "after_load", None) is None:
-            return
         try:
-            if self.card_replicas_serving() or _on_two_cards(state.pipe):
-                # Skipped on two cards: it is not measured there and could start a second card's copy for no picture.
+            if getattr(state, "after_load", None) is None and not (
+                _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+            ):
+                return
+            if self.card_replicas_serving() or (
+                _on_two_cards(state.pipe) and not _copy_armed(state.pipe)
+            ):
                 object.__setattr__(state, "after_load", None)
                 return
             bg_compile.after_load(self, state, logger)
@@ -23784,11 +23826,15 @@ class DiffusionBackend:
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
 
     def after_load_ready(self, state: Any) -> Optional[bool]:
-        """Whether ``after_load_pass`` may start now; None: the load is gone or already rendered."""
-        if self._state is not state or state.generation_count:
+        """Whether ``after_load_pass`` may start now; None: the load is gone, or rendered and has nothing left to do."""
+        if self._state is not state:
             return None
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
             return False
+        if state.generation_count and not (
+            _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+        ):
+            return None
         from core.rag.conversation_archive import inference_holders
 
         # a chat run goes on after its request ended, so ``work_in_flight`` misses it
@@ -23814,6 +23860,27 @@ class DiffusionBackend:
         with batch_idle_race.idle_render(left) as stopped:
             if stopped is None:
                 return False
+            pictures = 1
+            if _on_two_cards(state.pipe):
+                if not self._generate_lock.acquire(blocking = False):
+                    return False
+                try:
+                    if self._state is not state:
+                        return True
+                    if state.after_load is None or state.generation_count:
+                        prime_flux3_pair_tokenizer(state)
+                        return True
+                    from .diffusion_multigpu import prepare_copy_while_idle
+
+                    pictures = prepare_copy_while_idle(state.pipe)
+                    if pictures is not None and not stopped():
+                        prime_flux3_pair_tokenizer(state)
+                finally:
+                    self._generate_lock.release()
+                if pictures is None:
+                    return True
+                if stopped():
+                    return False
             logger.info(
                 "diffusion.bg_compile: the first image's %s starts, the load is over",
                 "compile" if compiles else "one-time work",
@@ -23858,10 +23925,11 @@ class DiffusionBackend:
                             (spec["id"], spec["weight"]) for spec in _baked_lora_specs(state.pipe)
                         ]
                         or None,
+                        batch_size = pictures,
                         live_preview = False,
                     )
                 complete = True
-            except Exception as exc:  # noqa: BLE001 - stopped on purpose, or this load cannot be prepared
+            except Exception as exc:  # noqa: BLE001
                 complete = left[0] <= 0
                 if not complete and not asked():
                     raise RuntimeError(
@@ -24051,6 +24119,21 @@ class DiffusionBackend:
         finally:
             self._generate_lock.release()
 
+    @_invalidates_gpu_memory("diffusion copy release")
+    def release_card_copy(self, reason: str, wanted: Callable[[int], bool]) -> bool:
+        pipe = getattr(self._state, "pipe", None)
+        if pipe is None or not _copy_armed(pipe):
+            return False
+        idle = batch_idle_race.running()
+        batch_idle_race.activity()
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
+            return False
+        try:
+            from .diffusion_multigpu import release_idle_copy
+            return release_idle_copy(pipe, reason, wanted, logger)
+        finally:
+            self._generate_lock.release()
+
     @_invalidates_gpu_memory("diffusion unload")
     def unload(
         self,
@@ -24203,7 +24286,7 @@ class DiffusionBackend:
         uninstall_cfg_batch(state.pipe)
         uninstall_zimage_cfg_split(state.pipe)
         # Before clear_gpu_cache(), or the graph pool stays reserved for the life of the process.
-        cuda_graph.uninstall_all(state.cuda_graphs)
+        cuda_graph.uninstall_all(state.cuda_graphs, flush = False)
         uninstall_static_step_skip(state.pipe)
         prompt_cache.release(state.pipe)
         if getattr(state.family, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
@@ -24240,7 +24323,8 @@ class DiffusionBackend:
 
         wait_for_sizing()
         try:
-            clear_gpu_cache()
+            with cuda_graph.flush_after_collect():
+                clear_gpu_cache()
         finally:
             # finally: a sticky CUDA fault must not keep the pinned chunks locked.
             release_pinned_host_memory()

@@ -550,7 +550,12 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     want = ["608" if f == "--fit-target" else x for f, x in zip(flags, off["argv"])]
     assert H.normalize(on["argv"], None) == H.normalize(want, None)
     today = {k: v for k, v in off["env_added"].items() if k != switch}
-    prompts = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_EXPERTS_AT": "1"}
+    prompts = {
+        "LLAMA_MOE_PROMPT_CHAIN": "1",
+        "LLAMA_MOE_EXPERTS_AT": "1",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+        "GGML_CUDA_HC_UPMIX": "3",
+    }
     assert on["env_added"] == {**today, **prompts, pool: "288", graphs: "224"}
     assert H.flag(user["argv"], "--fit-target") != "608"
     assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
