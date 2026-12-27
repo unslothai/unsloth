@@ -195,7 +195,7 @@ def test_the_native_engine_gets_a_photo_of_the_output_shape_at_its_size(monkeypa
 
 def test_other_families_and_text_pictures_never_ask_for_a_larger_photo():
     png = [base64.b64decode(_png((2016, 1520)).partition(",")[2])]
-    for name in ("flux.2-klein", "qwen-image-edit"):
+    for name in ("flux.2-klein", "qwen-image-2.1"):
         args = bk._request_ref_image_args(
             SimpleNamespace(family = SimpleNamespace(name = name)), png, 2016, 1520
         )

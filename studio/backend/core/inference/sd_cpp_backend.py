@@ -4305,8 +4305,8 @@ def _request_ref_image_args(
         len(pngs) == 1
         # A default output is up to 4% above 1 MP (grid rounding) and stays as it is.
         and area > 1.05 * 1024 * 1024
-        and struct.unpack(">II", pngs[0][16:24]) == size
         and qwen_edit_reads_at_output(state.family, size, *size)
+        and struct.unpack(">II", pngs[0][16:24]) == size
     ):
         args = ",".join(filter(None, (args, f"vae_input_max_pixels={area}")))
     return args
