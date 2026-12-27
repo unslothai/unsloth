@@ -6039,3 +6039,17 @@ def test_a_remote_embedder_gets_as_few_requests_from_the_gap_as_from_a_question(
     _run_gap()
     assert [len(call) for call in calls] == [64, 64]
     assert _vectors(conn, "remote") == (128, 128)
+
+
+def test_a_stop_ends_a_question_that_splits_its_turns(conn, monkeypatch):
+    turns = _gap_thread("stop-split", 20, tag = "stopsplit")
+    split, real = [], conversation_archive._turn_chunks
+
+    def counted(*args):
+        split.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(conversation_archive, "_turn_chunks", counted)
+    evicted = (turns, None, turns, lambda: len(split) >= 3)
+    assert conversation_archive.archive_turns("stop-split", *evicted, rest_later = True) == 0
+    assert len(split) == 3

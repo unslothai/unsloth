@@ -1172,6 +1172,8 @@ def _archive_groups(
         if rest_later and skipped:
             raise _LeftToTheGap
         for entry in waiting:
+            if cancel_check is not None and cancel_check():
+                return 0
             if collected >= max_chunks:
                 raise _LeftToTheGap
             split(*entry)
