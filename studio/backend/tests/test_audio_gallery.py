@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the disk-backed audio gallery: WAV + JSON-sidecar round-trips,
-listing order, safe id handling, orphan-pair skipping, and delete/clear."""
-
 from __future__ import annotations
 
 import asyncio
@@ -284,8 +281,7 @@ def test_save_leaves_no_orphan_wav_when_sidecar_publish_fails(monkeypatch):
 
 
 def test_a_nonnumeric_cap_disables_pruning(monkeypatch):
-    """The documented contract: "off" means off. Restoring the default for a value the
-    operator did set would delete recordings they had asked to keep."""
+    """A non-numeric cap must not restore the default, which would delete kept clips."""
     from core.inference import audio_gallery
 
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "off")

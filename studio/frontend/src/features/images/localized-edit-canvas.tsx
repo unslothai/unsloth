@@ -31,7 +31,7 @@ export function LocalizedEditCanvas({
   resetKey: number;
   onLayerChange: (dataUrl: string | null) => void;
   onColorsChange: (names: string[]) => void;
-  /** A "Mask from text" result for the paint and mask modes; each new key is drawn into the layer once. */
+  /** "Mask from text" result; each new key draws on the layer once. */
   applyMask?: AppliedMask | null;
 }) {
   const dispRef = useRef<HTMLCanvasElement | null>(null);
@@ -45,7 +45,7 @@ export function LocalizedEditCanvas({
   const [readyFor, setReadyFor] = useState<string | null>(null);
   const ready = readyFor === layerKey;
 
-  // The old layer is dropped at once so Generate never pairs it with the new source.
+  // Drop the old layer now so Generate never pairs it with the new source.
   useEffect(() => {
     let live = true;
     drawing.current = false;
@@ -84,9 +84,7 @@ export function LocalizedEditCanvas({
     };
   }, [image, mode, resetKey, onLayerChange, onColorsChange]);
 
-  // A "Mask from text" result lands in the layer like a stroke, so the brush can still extend or Clear can drop it.
-  // Annotate layers are coloured outlines, not a mask, so they never take one.
-  // A result from before this canvas mounted (another painter) is not replayed.
+  // Mask results from before this canvas mounted aren't replayed.
   const appliedKey = useRef<number | null>(applyMask?.key ?? null);
   useEffect(() => {
     if (!applyMask || !ready || mode === "annotate") return;
@@ -106,7 +104,7 @@ export function LocalizedEditCanvas({
     })
       .then((url) => {
         if (!live || url === null) return;
-        // An empty Replace leaves the layer black: nothing is selected, so the page's empty-layer checks still hold.
+        // Empty Replace reports null, so page empty-layer checks still hold.
         dirty.current = !applyMask.empty;
         onLayerChange(applyMask.empty ? null : url);
       })
@@ -184,7 +182,7 @@ export function LocalizedEditCanvas({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // setPointerCapture can throw for synthetic events; safe to ignore.
+      // Can throw on synthetic events.
     }
     const p = toNatural(e);
     last.current = p;

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Training forwards keep their padding mask when a pad precedes a real token (left or interior
-padding), with or without labels (ms-swift rerankers, #3705; DataCollatorForSeq2Seq left padding)."""
 
 from __future__ import annotations
 
@@ -76,7 +74,6 @@ def test_left_padded_label_less_training_forward_matches_unpadded():
 
     padded = model(input_ids = input_ids, attention_mask = attention_mask).logits
     alone = model(input_ids = short_row, attention_mask = torch.ones_like(short_row)).logits
-    # Measured on a B200: 3.7e-4 with the mask kept, 5.5e-2 when the pads are attended (logits ~4e-2).
     torch.testing.assert_close(padded[1, pad:].float(), alone[0].float(), atol = 5e-3, rtol = 0)
 
     model.zero_grad()
@@ -123,7 +120,7 @@ def _lora_model(dtype):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "Unsloth fast forward needs a GPU")
 @pytest.mark.parametrize("padding", ["left", "interior"])
-# 13: the compiled masked SDPA backward faulted on torch < 2.15 without the aligned call.
+# 13: compiled masked SDPA backward faulted on torch < 2.15 without the aligned call.
 @pytest.mark.parametrize("length", [13, 16])
 def test_padded_labelled_lora_training_matches_unpadded_rows(padding, length):
     model = _lora_model(torch.float32)
@@ -138,7 +135,7 @@ def test_padded_labelled_lora_training_matches_unpadded_rows(padding, length):
     else:
         attention_mask[1, 4 : 4 + length - short] = 0
     input_ids = input_ids.masked_fill(attention_mask == 0, 0)
-    # Interior gaps shift arange positions, so the padded arm gets positions that skip the pads.
+    # Interior gaps shift arange positions, so pass positions that skip the pads.
     position_ids = None
     if padding == "interior":
         position_ids = (attention_mask.cumsum(-1) - 1).clamp(min = 0)
@@ -151,7 +148,6 @@ def test_padded_labelled_lora_training_matches_unpadded_rows(padding, length):
         loss.backward()
         return loss.detach(), torch.cat([p.grad.flatten() for p in params])
 
-    # Only the padded row is trained in the batch, so its loss and grads must match it run alone.
     row_labels = labels.clone()
     row_labels[0] = -100
     padded_loss, padded_grads = loss_and_grads(
@@ -197,8 +193,7 @@ def test_pad_queries_attend_only_themselves(additive):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "Unsloth fast forward needs a GPU")
 def test_left_padded_pad_query_prediction_does_not_see_later_tokens():
-    # DataCollatorForSeq2Seq with left padding keeps the first real label, so the last pad query predicts it:
-    # that query must stay causal (it was unmasked to every key, so the target was visible).
+    # Left padding keeps the first real label, so the last pad query must stay causal.
     model = _lora_model(torch.float32)
     torch.manual_seed(0)
     vocab = model.config.vocab_size
@@ -209,9 +204,8 @@ def test_left_padded_pad_query_prediction_does_not_see_later_tokens():
     later = input_ids.clone()
     later[1, 6:] = (later[1, 6:] + 7) % (vocab - 3) + 3
     with torch.no_grad():
-        # Label-less forwards return logits and take the same kept-mask branch as labelled ones.
         a = model(input_ids = input_ids, attention_mask = attention_mask).logits
         b = model(input_ids = later, attention_mask = attention_mask).logits
     assert torch.isfinite(a).all()
-    # Position 3 is the last pad and predicts token 4; positions 4 and 5 precede the change.
+    # Position 3 is the last pad and predicts token 4.
     torch.testing.assert_close(a[1, :6].float(), b[1, :6].float(), atol = 1e-5, rtol = 1e-5)

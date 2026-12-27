@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed tool output and heartbeats must leave the final tool result byte-identical."""
-
 from __future__ import annotations
 
 import json
@@ -47,18 +45,14 @@ from core.inference.tools import _bash_exec, _python_exec
 from test_llama_cpp_tool_loop import _done, _make_backend, _sse
 
 
-# The grandchild writes its sentinel only if it survived the group kill; a killed one never can.
-
 _GATE_POLL_S = 0.02
-# Leak window is two orders of magnitude over the gate poll; a leak shows up in ~20ms.
 _LEAK_WINDOW_S = 1.0
-# A leaked grandchild whose gate never opens (failed test, pruned tmp_path) exits after this; far past timeout + leak window.
+# A leaked grandchild with an unopened gate still exits; far past timeout plus leak window.
 _GATE_MAX_S = 60
 _GATE_MAX_POLLS = int(_GATE_MAX_S / _GATE_POLL_S)
 
 
 def _gated_grandchild_sh(gate: Path, sentinel: Path) -> str:
-    """Shell for a grandchild that holds stdout and writes *sentinel* once *gate* exists."""
     return (
         f"n=0; while [ ! -f '{gate}' ]; do [ $n -ge {_GATE_MAX_POLLS} ] && exit 0; "
         f"n=$((n+1)); sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
@@ -66,9 +60,7 @@ def _gated_grandchild_sh(gate: Path, sentinel: Path) -> str:
 
 
 def _os_isolated_tools() -> bool:
-    """Whether PID-namespace teardown reaps descendants when the leader exits."""
     from core.inference import os_sandbox
-
     capability = os_sandbox.capability_snapshot()
     return capability.available and (
         "detached_processes_die_with_the_call" in capability.limitations
@@ -76,7 +68,6 @@ def _os_isolated_tools() -> bool:
 
 
 def _assert_grandchild_was_killed(gate: Path, sentinel: Path) -> None:
-    """Open the gate, then require the sentinel to stay absent for the whole window."""
     gate.write_text("go")
     deadline = time.monotonic() + _LEAK_WINDOW_S
     while time.monotonic() < deadline:
@@ -87,7 +78,6 @@ def _assert_grandchild_was_killed(gate: Path, sentinel: Path) -> None:
 
 
 def _run_stream(invoke, **kwargs):
-    """Drive the wrapper generator; return (events, result)."""
     gen = stream_tool_execution(invoke, **kwargs)
     events = []
     while True:
@@ -191,7 +181,6 @@ def test_output_before_worker_raises_is_preserved():
 
 
 def test_generator_close_cancels_observing_tool():
-    # gen.close() (SSE disconnect) sets the shared cancel_event.
     cancel_event = threading.Event()
     started = threading.Event()
     returned = threading.Event()
@@ -217,7 +206,6 @@ def test_generator_close_cancels_observing_tool():
 
 
 def test_generator_close_is_bounded_for_cancel_ignoring_tool(monkeypatch):
-    # A tool ignoring cancel_event must not stall gen.close(); the join is bounded.
     monkeypatch.setattr("core.inference.tool_stream_exec._WORKER_JOIN_TIMEOUT_S", 0.2)
     release = threading.Event()
 
@@ -307,7 +295,6 @@ def test_streamed_output_is_capped_but_result_is_not():
 
 
 def test_heartbeats_continue_while_capped_output_flows():
-    # After the cap, discarded chunks must not starve the keepalive heartbeat.
     release = threading.Event()
 
     def tool(callback):
@@ -343,8 +330,6 @@ def test_heartbeats_continue_while_capped_output_flows():
 
 
 def test_drain_queue_bounds_the_over_cap_batch():
-    # _drain_queue stops concatenating once the cap is first exceeded and discards
-    # the rest in place, so a chatty tool's huge backlog never defeats the memory ceiling.
     import queue as _queue
 
     from core.inference.tool_stream_exec import _drain_queue
@@ -362,7 +347,7 @@ def test_drain_queue_bounds_the_over_cap_batch():
 
 
 def test_drain_queue_does_not_materialize_surplus_crossing_chunk():
-    # The chunk that first crosses the cap is kept to one char past the budget, not in full.
+    # The cap-crossing chunk is kept to one char past the budget.
     import queue as _queue
 
     from core.inference.tool_stream_exec import _drain_queue
@@ -454,7 +439,6 @@ def test_python_exec_streams_lines_incrementally():
 
 
 def test_python_exec_unflushed_print_streams_live_and_result_identical():
-    # -u forces unbuffered stdout so an unflushed line streams live; timing only.
     code = "import time\nprint('progress')\ntime.sleep(1.0)\nprint('done')\n"
     first_seen_at: list[float] = []
 
@@ -508,7 +492,6 @@ def test_python_exec_timeout_message_identical_with_streaming():
 
 
 def test_python_exec_timeout_keeps_output_already_printed():
-    # Output printed before a timeout must still reach the model, not only the status line.
     code = "import sys, time\nprint('progress')\nsys.stdout.flush()\ntime.sleep(30)\n"
     baseline = _python_exec(code, timeout = 1)
     streamed = _python_exec(code, timeout = 1, output_callback = lambda _t: None)
@@ -571,8 +554,7 @@ def test_bash_exec_timeout_still_says_so_when_the_output_printed_a_marker():
 
 
 def test_a_truncated_timeout_card_does_not_repeat_the_output():
-    # The card keeps the live stream when the result is a prefix of it (`preferFullToolOutput`
-    # in tool-output-result.ts), so captured output must LEAD the result.
+    # The UI keeps the live stream only if the result prefixes it (tool-output-result.ts).
     code = "print('x' * 200000)\nimport sys, time\nsys.stdout.flush()\ntime.sleep(30)\n"
     result = _python_exec(code, timeout = 1)
 
@@ -599,7 +581,7 @@ def test_bash_exec_result_identical_with_streaming():
 
 
 def test_bash_exec_invalid_utf8_identical_with_streaming():
-    # The pipe decodes with errors="replace" so the streaming reader thread cannot die.
+    # errors="replace" on the pipe keeps the streaming reader thread from dying.
     command = "printf 'ok\\377bad\\n'"  # \377 = 0xFF, invalid UTF-8
     baseline = _bash_exec(command, timeout = 60)
     chunks: list[str] = []
@@ -621,7 +603,6 @@ def test_bash_exec_invalid_utf8_identical_with_streaming():
     reason = "a PID namespace kills the background job with the leader; see below",
 )
 def test_bash_exec_unlimited_timeout_stops_grandchild_holding_stdout():
-    # Like the PID namespace, a job still holding stdout after the leader exits ends with the call.
     command = "( sleep 7; echo late-grandchild-output ) & echo parent-done"
     chunks: list[str] = []
     started = time.monotonic()
@@ -657,7 +638,6 @@ def test_bash_exec_finite_timeout_kills_grandchild_holding_stdout(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX process groups")
 def test_bash_exec_nonstreaming_timeout_kills_grandchild(tmp_path):
-    # The non-streaming path must also kill the group captured right after spawn.
     sentinel = tmp_path / "grandchild_ran"
     gate = tmp_path / "gate"
     command = f"( {_gated_grandchild_sh(gate, sentinel)} ) & echo parent-done"
@@ -683,7 +663,6 @@ def test_python_exec_nonstreaming_timeout_kills_grandchild(tmp_path):
 
 
 def test_drain_process_output_without_posix_process_group_apis(monkeypatch):
-    # Windows lacks os.getpgid/os.killpg; the drain must still read output.
     import subprocess as _sp
 
     from core.inference.tools import _drain_process_output
@@ -731,7 +710,7 @@ def test_captured_group_survives_fast_leader_reap(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX process groups")
 def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
-    # Once the leader exits the cancel watcher is gone, so the drain itself must honor cancel.
+    # After the leader exits the cancel watcher is gone, so the drain must honor cancel.
     import subprocess as _sp
     import threading as _th
 
@@ -739,7 +718,7 @@ def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
 
     sentinel = tmp_path / "grandchild_late"
     gate = tmp_path / "gate"
-    # Gate, not a sleep fuse; the leader exits at once so the drain enters the finite branch.
+    # The leader exits at once so the drain enters the finite branch.
     proc = _sp.Popen(
         [
             "bash",
@@ -771,8 +750,7 @@ def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX process groups")
 def test_streamed_wait_timeout_kills_grandchild_when_leader_reaped(tmp_path, monkeypatch):
-    # _kill_process_tree is a no-op to model it sampling a reaped leader; the
-    # captured-pgid kill must still reap the grandchild.
+    # The no-op _kill_process_tree models it sampling a reaped leader.
     import subprocess as _sp
 
     from core.inference import tools as _tools_mod
@@ -854,7 +832,6 @@ def test_gguf_loop_final_tool_message_unchanged_by_streaming(monkeypatch):
             msg for payload in payloads for msg in payload["messages"] if msg.get("role") == "tool"
         ]
 
-    # Streaming is observational: the model-visible tool message must be byte-identical.
     assert _tool_messages(payloads_streaming) == _tool_messages(payloads_plain)
     # Budget note rides the last tool result; a newer user turn would gate replayed reasoning.
     assert _tool_messages(payloads_streaming) == [
@@ -935,7 +912,6 @@ def test_truncate_notice_is_neutral_and_mentions_workdir(tmp_path):
 
 
 def test_truncated_result_identical_and_notice_neutral_with_streaming():
-    # The notice must be byte-identical with and without an output_callback.
     code = f"print('x' * {_MAX_OUTPUT_CHARS + 5000})"
     baseline = _python_exec(code, timeout = 60)
     streamed = _python_exec(code, timeout = 60, output_callback = lambda _t: None)
@@ -1015,7 +991,7 @@ def test_drain_head_memory_tracks_chars_not_line_count(monkeypatch):
     assert not timed_out
     assert len(output) + chars == 1_200_000
     assert output.count("\n") + lines == 600_000
-    # ~500k head lines: one str each is ~30 MB, coalesced it is a few copies of the 1 MB head.
+    # ~500k head lines: one str each is ~30 MB, so the drain must coalesce them.
     assert peak < 8 * 1024 * 1024, f"drain peaked at {peak / 2**20:.1f} MiB for a 1 MB head"
 
 
@@ -1134,7 +1110,6 @@ def test_full_access_hint_names_a_windows_path_bash_unquoted(monkeypatch):
 
 
 def test_missing_path_hint_respects_project_workdir():
-    # Project sessions run outside ~/studio_sandbox; a miss inside the project is local.
     workdir = "/srv/projroot/session_area"
     missing = "/srv/projroot/session_area/data/missing.csv"
     output = f"FileNotFoundError: [Errno 2] No such file or directory: '{missing}'"
@@ -1145,7 +1120,6 @@ def test_missing_path_hint_respects_project_workdir():
 
 
 def test_missing_path_hint_project_workdir_under_convention_prefix():
-    # In-project misses under /workspace must keep their full path, not the basename.
     workdir = "/workspace/proj"
     nested = "/workspace/proj/sub/data.csv"
     output = f"FileNotFoundError: [Errno 2] No such file or directory: '{nested}'"
@@ -1159,7 +1133,6 @@ def test_missing_path_hint_project_workdir_under_convention_prefix():
 
 
 def test_missing_path_hint_convention_scoped_to_failing_line():
-    # A convention prefix outside the failing-path line must not trigger the hint.
     frame_err = (
         "Traceback (most recent call last):\n"
         '  File "/workspace/proj/script.py", line 5, in <module>\n'
@@ -1188,7 +1161,6 @@ def test_code_tool_descriptions_mention_relative_paths():
 
 
 def test_python_exec_mnt_data_open_is_remapped_into_workdir():
-    # Shim remaps /mnt/data into the sandbox CWD with one stderr notice, streaming or not.
     fname = f"remap_{_uuid.uuid4().hex}.txt"
     code = (
         "import os\n"
@@ -1212,7 +1184,7 @@ def test_python_exec_mnt_data_open_is_remapped_into_workdir():
 
 
 def test_python_exec_pathlib_write_text_is_remapped_into_workdir():
-    # pathlib uses io.open directly, bypassing builtins.open, so the shim remaps io.open too.
+    # pathlib calls io.open, bypassing builtins.open, so the shim remaps io.open too.
     fname = f"remap_{_uuid.uuid4().hex}.txt"
     code = (
         "from pathlib import Path\n"
@@ -1257,7 +1229,7 @@ def test_python_exec_hallucinated_absolute_write_is_remapped_into_workdir():
 
 
 def test_python_exec_unremapped_mnt_data_failure_gets_hint():
-    # os.listdir is deliberately not remapped; its failure carries the retry hint instead.
+    # os.listdir is deliberately not remapped; its failure carries the retry hint.
     import re as _re
 
     code = "import os\nos.listdir('/mnt/data/nonexistent_dir_xyz')\n"
@@ -1312,7 +1284,6 @@ def test_bash_exec_local_failure_gets_no_hint():
 
 
 def test_producer_queue_is_bounded_under_tight_print_loop(monkeypatch):
-    # The producer boundary discards callbacks past the cap so the queue stays bounded.
     import queue as _queue
 
     from core.inference import tool_stream_exec
@@ -1339,7 +1310,6 @@ def test_producer_queue_is_bounded_under_tight_print_loop(monkeypatch):
 
 
 def test_continuous_over_cap_output_does_not_starve_heartbeats():
-    # Past the cap, callbacks never enter the queue so the idle heartbeat resumes.
     release = threading.Event()
 
     def tool(callback):
@@ -1398,7 +1368,6 @@ def test_accepts_output_callback_signature_detection():
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX process groups")
 def test_bash_exec_nonstreaming_cancel_kills_grandchild_after_leader_exit(tmp_path):
-    # The leader exits while a grandchild holds stdout; the drain must still kill the group.
     sentinel = tmp_path / "grandchild_ran"
     gate = tmp_path / "gate"
     command = f"( {_gated_grandchild_sh(gate, sentinel)} ) & echo parent-done"

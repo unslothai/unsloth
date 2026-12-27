@@ -15,7 +15,7 @@ export const TestTubeOutlineIcon = TestTube01Icon.slice(
   3,
 ) as typeof TestTube01Icon;
 
-// Spark and bubble only: the last path is the three typing dots.
+// The dropped last path is the three typing dots.
 export const AssistantIcon = BubbleChatSpark01Icon.slice(
   0,
   2,
@@ -39,7 +39,6 @@ export const MessageCircleIcon = BubbleChatIcon.slice(
   1,
 ) as typeof BubbleChatIcon;
 
-// BubbleChatIcon's outline, opened at the top right for MessageAdd01Icon's plus.
 export const BubbleChatAddIcon: IconSvgElement = [
   [
     "path",
@@ -112,7 +111,7 @@ const speechStroke = {
   strokeWidth: "1.5",
 } as const;
 
-// Audio everywhere: ai-speech without its sparkle, the last two bars filled out (5-21, 11-15) into the space it left.
+// ai-speech without its sparkle, with the last two bars lengthened into that space.
 export const AiSpeechIcon: IconSvgElement = [
   ["path", { d: "M12 7V17", ...speechStroke, key: "0" }],
   ["path", { d: "M16 5L16 21", ...speechStroke, key: "1" }],
@@ -121,7 +120,7 @@ export const AiSpeechIcon: IconSvgElement = [
   ["path", { d: "M4 9V15", ...speechStroke, key: "4" }],
 ];
 
-/** `icon` with an accent dot; colours go in `style` because HugeiconsIcon overwrites child stroke attributes. */
+/** Colours go in `style` because HugeiconsIcon overwrites child stroke attributes. */
 export function withNoticeDot(icon: IconSvgElement): IconSvgElement {
   return [
     ...icon,
@@ -143,7 +142,6 @@ export function withNoticeDot(icon: IconSvgElement): IconSvgElement {
   ] as unknown as IconSvgElement;
 }
 
-// Speedometer: open-bottom dial broken where the needle points; HugeIcons' DashboardSpeed icons are framed or half-dial.
 export const SpeedMeterIcon: IconSvgElement = [
   [
     "path",
@@ -249,7 +247,6 @@ export const SiteInfoIcon: IconSvgElement = [
   ],
 ];
 
-// Hugeicons "shield-check" (4.3.5) with "tick-02" at 55%.
 export const ShieldCheckIcon: IconSvgElement = [
   [
     "path",
@@ -400,7 +397,7 @@ const wrapStroke = {
   strokeWidth: "1.5",
 } as const;
 
-// Hugeicons line-wrap / line-wrap-disable (MIT), traced until @hugeicons/core-free-icons ships them (not in 4.4.0).
+// Traced from Hugeicons line-wrap (MIT) until core-free-icons ships them; not in 4.4.0.
 export const LineWrapIcon: IconSvgElement = [
   ["path", { d: "M5 3V21", ...wrapStroke, key: "0" }],
   ["path", { d: "M9 12H20", ...wrapStroke, key: "1" }],

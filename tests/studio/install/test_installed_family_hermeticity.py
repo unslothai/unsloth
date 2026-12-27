@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fakes only importlib.metadata so ROCm/bnb helpers parse fake metadata, not the host's torch install."""
+"""Fakes only importlib.metadata, so ROCm/bnb helpers ignore the host's torch install."""
 
 from __future__ import annotations
 
@@ -61,15 +61,12 @@ AMBIENT_STATES: "dict[str, tuple]" = {
 
 
 class _Dist:
-    """The one attribute _installed_rocm_wheel_family reads off a distribution."""
-
     def __init__(self, name: str):
         self.metadata = {"Name": name}
 
 
 @contextmanager
 def ambient(state: str):
-    """Make importlib.metadata describe ``state`` instead of this interpreter."""
     from importlib import metadata
 
     rocm_reqs, torch_reqs, dists = AMBIENT_STATES[state]
@@ -99,15 +96,11 @@ def _route(
     torch_owns_rocm: bool = False,
     bnb_provenance: "str | None" = None,
 ) -> str:
-    """Every pip argument _ensure_rocm_torch() produced, as one string. ``family`` /
-    ``torch_owns_rocm`` / ``bnb_provenance`` pin what is installed; the defaults are
-    "no ROCm and no keepable bitsandbytes installed"."""
     pip, pip_try = MagicMock(), MagicMock(return_value = True)
     probe = MagicMock(returncode = 0, stdout = _MARK + torch_line + "\n")
     buf = io.StringIO()
 
     stack_mod._invalidate_torch_runtime_probe()
-    # Each call here is its own pass, so reset the per-pass cache.
     stack_mod._BNB_ROCM_PASS_PROVENANCE = None
     with (
         patch.dict(os.environ, env or {}, clear = False),
@@ -125,7 +118,7 @@ def _route(
         patch.object(stack_mod, "_kfd_gfx_targets", return_value = []),
         patch.object(stack_mod, "_installed_rocm_wheel_family", return_value = family),
         patch.object(stack_mod, "_torch_requires_rocm_sdk", return_value = torch_owns_rocm),
-        # Pin bnb provenance too, or the verdict depends on whether the runner has bitsandbytes.
+        # Unpinned, the verdict depends on whether the runner has bitsandbytes.
         patch.object(stack_mod, "_installed_bnb_provenance", return_value = bnb_provenance),
         patch.object(stack_mod.os.path, "isdir", return_value = True),
         patch.object(stack_mod.subprocess, "run", return_value = probe),
@@ -159,8 +152,6 @@ HOSTS = {
 
 @pytest.mark.parametrize("host", sorted(HOSTS))
 def test_pinning_the_pair_makes_this_machine_irrelevant(host):
-    """Pinning them is SUFFICIENT isolation. Not "routing ignores what is installed" --
-    at install time it must not; the claim is that these functions are the only door."""
     gfx, torch_line = HOSTS[host]
     with ambient("bare"):
         expected = _route(gfx, torch_line)
@@ -181,16 +172,14 @@ def test_pinning_the_pair_makes_this_machine_irrelevant(host):
     [
         (None, False, True),
         ("gfx110x-all", True, False),
-        # Orphan family: the running torch is generic with no gfx1103 kernels, so no skip.
+        # Orphan: the running torch is generic with no gfx1103 kernels, so no skip.
         ("gfx110x-all", False, True),
         ("gfx120x-all", True, True),
     ],
     ids = ["no-family", "correct-family", "orphan-metapackage", "wrong-family"],
 )
 def test_the_installed_family_decides_the_skip(family, torch_owns_rocm, expect_reinstall):
-    """The other half: without this, pinning both to None would satisfy the test above while
-    the feature they gate quietly stopped working."""
-    # 2.11.0: gfx110X-all is floored, so a 2.10 build would reinstall for the floor.
+    # gfx110X-all is floored, so a 2.10 build would reinstall for the floor.
     with ambient("bare"):
         calls = _route(
             "gfx1103", "2.11.0+rocm7.13.0|7.13|", family = family, torch_owns_rocm = torch_owns_rocm
@@ -203,7 +192,6 @@ def test_the_installed_family_decides_the_skip(family, torch_owns_rocm, expect_r
 
 
 def test_the_states_are_distinguishable():
-    """Non-vacuity: if the fake metadata said nothing, the test above would pass emptily."""
     with ambient("perarch-gfx1151"):
         assert stack_mod._installed_rocm_wheel_family() == "gfx1151"
         assert stack_mod._torch_requires_rocm_sdk() is True

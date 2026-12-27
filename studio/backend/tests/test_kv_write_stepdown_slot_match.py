@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A KV-write step-down that cuts Studio-chosen slots is recorded, so an explicit request for the
-old count reloads while an Auto request still reuses the process."""
-
 from __future__ import annotations
 
 import sys

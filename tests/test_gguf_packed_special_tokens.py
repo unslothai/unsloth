@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""DeepSeek V4 / V4.1 GGUFs write their special tokens raw, like `<｜tool▁outputs▁end｜>`, outside the byte-level
-alphabet. transformers' GGUF tokenizer skips those as llama.cpp mislabels, so each one is cut into pieces and
-training on chat / tool data sees ids the model never saw. Inside gguf_packed's hooks each one must stay one token,
-with the id the model's tokenizer.json gives it."""
+"""Without gguf_packed's hooks, transformers' GGUF tokenizer splits DeepSeek's raw special tokens."""
 
 import struct
 
@@ -78,7 +65,6 @@ def _fixture(tmp_path):
 
 
 def _reference(tokens, merges):
-    """The tokenizer.json llama.cpp converts from: the same vocabulary, specials raw and added at their ids."""
     from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 
     reference = Tokenizer(

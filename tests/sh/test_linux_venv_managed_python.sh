@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A new Linux venv asks for uv's own Python first (it ships Python.h, which Triton needs), then runs the usual request.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +11,7 @@ trap 'rm -rf "$_WORK"' EXIT
 mkdir -p "$_WORK/home" "$_WORK/toml/.config/uv"
 echo 'python-preference = "only-system"' > "$_WORK/toml/.config/uv/uv.toml"
 _FN="$_WORK/fn.sh"
-# The installer's own retry default is part of the test: it is exported long before the venv is made.
+# The installer's early retry export is part of the test.
 sed -n '/^_UV_HTTP_RETRIES_USER=/p; /^: "${UV_HTTP_RETRIES:=/p; /^export UV_HTTP_RETRIES$/p' "$INSTALL_SH" > "$_FN"
 for _f in _uv_venv_managed_linux _uv_venv_requested _python_request _python_skip_applies \
           _mirror_configured _mirror_uv_project_config; do
@@ -20,7 +19,7 @@ for _f in _uv_venv_managed_linux _uv_venv_requested _python_request _python_skip
     grep -q "^$_f()" "$_FN" || { echo "  FAIL: $_f not found in install.sh"; exit 1; }
 done
 
-# $1 = shell, $2 = exit code of the managed attempt, $3 = shell code that sets the case up, then VAR=value for its environment.
+# $1 shell, $2 managed attempt rc, $3 case setup code, then VAR=value env.
 _run() {
     _sh_bin=$1; _managed_rc=$2; _setup=$3
     shift 3

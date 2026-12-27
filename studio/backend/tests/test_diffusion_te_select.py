@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Selective prompt-encoder hidden states: the requested entries are the stock tensors bitwise, nothing else is kept,
-and anything unexpected falls back to the stock call. Runs on CPU with a random tiny Qwen3-VL."""
-
 from __future__ import annotations
 
 import gc
@@ -22,7 +19,7 @@ FLUX3_LAYERS = (
     4,
     6,
     8,
-)  # FLUX.3's (4, 8, ..., 32) pattern on a 9-layer stack: every one an intermediate state
+)  # FLUX.3's layer pattern, all intermediate states.
 
 
 def _encoder(layers: int = LAYERS):
@@ -66,13 +63,13 @@ def _encoder(layers: int = LAYERS):
 def _inputs(length: int = 37):
     ids = (torch.arange(length)[None] * 13 % (VOCAB - 10)) + 10
     mask = torch.ones_like(ids)
-    mask[:, -5:] = 0  # right padding, as FLUX.3 pads its window
+    mask[:, -5:] = 0  # Right padding, as FLUX.3 pads.
     pos = torch.arange(length)[None].masked_fill(mask == 0, 1)
     return {"input_ids": ids, "attention_mask": mask, "position_ids": pos}
 
 
 def _flux3_embeds(encoder, layers = FLUX3_LAYERS):
-    """diffusers' ``_get_qwen3_vl_prompt_embeds`` read of the encoder output, verbatim."""
+    """Verbatim copy of diffusers' _get_qwen3_vl_prompt_embeds read."""
     output = encoder(**_inputs(), output_hidden_states = True, use_cache = False)
     out = torch.stack([output.hidden_states[k] for k in layers], dim = 1)
     b, c, s, h = out.shape
@@ -80,7 +77,7 @@ def _flux3_embeds(encoder, layers = FLUX3_LAYERS):
 
 
 def _qwen21_final(encoder):
-    """The Qwen-Image-2.1 pipeline's read: ``hidden_states[-1]`` with the final norm neutralized for the call."""
+    """Qwen-Image-2.1's read: hidden_states[-1] with the final norm neutralized."""
     text_model = getattr(encoder.model, "language_model", encoder.model)
     handle = text_model.norm.register_forward_hook(lambda module, args, output: args[0])
     try:
@@ -101,7 +98,7 @@ def test_flux3_layers_are_the_stock_tensors_bitwise():
         stock = _flux3_embeds(encoder)
         before = sel.call_count()
         got = sel.run_selected(encoder, FLUX3_LAYERS, lambda: _flux3_embeds(encoder))
-    assert sel.call_count() == before + 1  # the selective path ran, not the fallback
+    assert sel.call_count() == before + 1
     assert torch.equal(got.view(torch.int32), stock.view(torch.int32))
 
 
@@ -116,7 +113,6 @@ def test_qwen21_final_pre_norm_state_is_the_stock_tensor_bitwise():
 
 
 def test_only_the_requested_states_stay_alive():
-    """Every unrequested layer output is freed during the forward: the recorded states are the only survivors."""
     encoder = _encoder()
     alive: list = []
     hooks = [
@@ -149,7 +145,7 @@ def test_an_unrecorded_read_falls_back_to_the_stock_call():
     def read():
         calls.append(1)
         output = encoder(**_inputs(), output_hidden_states = True, use_cache = False)
-        return output.hidden_states[3]  # not requested
+        return output.hidden_states[3]
 
     with torch.no_grad():
         stock = encoder(**_inputs(), output_hidden_states = True, use_cache = False).hidden_states[3]
@@ -161,9 +157,7 @@ def test_an_unrecorded_read_falls_back_to_the_stock_call():
 def test_unsupported_requests_and_the_kill_switch_run_stock(monkeypatch):
     encoder = _encoder()
     assert sel.plan(encoder, (0, 2)) is None  # embeddings: not handled
-    assert (
-        sel.plan(encoder, (LAYERS,)) is None
-    )  # the final entry without the caller's pre-norm contract
+    assert sel.plan(encoder, (LAYERS,)) is None  # The final entry needs last_pre_norm.
     assert sel.plan(encoder, (-1,), last_pre_norm = True) is not None
     assert sel.plan(torch.nn.Linear(2, 2), (1,)) is None
     monkeypatch.setenv(sel.SELECT_ENV, "0")
@@ -177,7 +171,6 @@ def test_unsupported_requests_and_the_kill_switch_run_stock(monkeypatch):
 
 
 def test_dead_tail_passthroughs_keep_the_selection_exact():
-    """After Studio's dead-tail truncation the trailing slots are passthroughs: the selection still matches."""
     from core.inference.diffusion_te_truncate import _make_passthrough
 
     encoder = _encoder()
@@ -219,7 +212,6 @@ def test_hooks_are_removed_after_the_call():
 
 
 def test_flux3_prompt_helper_matches_bitwise():
-    """diffusers' own FLUX.3 prompt helper (when this diffusers has it), stock vs selective."""
     encoders = pytest.importorskip("diffusers.modular_pipelines.flux3.encoders")
     helper = encoders.Flux3TextEncoderStep._get_qwen3_vl_prompt_embeds
 
@@ -271,7 +263,6 @@ def test_flux3_prompt_helper_matches_bitwise():
 
 @pytest.mark.parametrize("indices, last_pre_norm", [((-1,), True), (FLUX3_LAYERS, False)])
 def test_recorded_states_follow_a_boundary_that_moved_the_output(indices, last_pre_norm):
-    """Recorded states land on the device a multi-GPU boundary moved the output to."""
     encoder = _encoder()
     orig = encoder.forward
 

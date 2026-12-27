@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Guards colab-diff --strict; refresh-colab must not overwrite the pip snapshot before the diff."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 import notebook_validator as nv  # noqa: E402
 
-# A real pin file: a stub missing the R-INST seed packages tests the refusal, not the drift.
+# A real pin file: a stub missing R-INST seed packages tests the refusal, not the drift.
 PIP = (
     "torch==2.10.0\ntorchcodec==0.10.0\npeft==0.19.0\ntorchao==0.16.0\n"
     "transformers==5.1.0\ntokenizers==0.23.0\naccelerate==1.13.0\n"
@@ -38,7 +37,6 @@ UPSTREAM = {
 
 @pytest.fixture
 def oracle(tmp_path, monkeypatch):
-    """Snapshot matches upstream, fetch is stubbed; mutate the returned dict to cause drift."""
     upstream = dict(UPSTREAM)
     for upstream_name, snapshot_name in nv.COLAB_ORACLE_FILES.items():
         (tmp_path / snapshot_name).write_text(UPSTREAM[upstream_name], encoding = "utf-8")
@@ -87,7 +85,6 @@ def test_pip_drift_is_advisory_without_strict(oracle):
     ],
 )
 def test_non_rule_oracles_never_fail_strict(oracle, capsys, name, drifted):
-    """An Ubuntu bump or R release must not turn the cron red: no rule reads these two files."""
     upstream, snapshot_dir = oracle
     upstream[name] = drifted
     assert _diff(snapshot_dir, strict = True) == 0
@@ -97,7 +94,6 @@ def test_non_rule_oracles_never_fail_strict(oracle, capsys, name, drifted):
 
 
 def test_a_capped_listing_says_how_to_see_the_rest(oracle, capsys):
-    """A capped listing must say how to see the rest, as every pip-oracle package is rule-bearing."""
     upstream, snapshot_dir = oracle
     upstream["pip-freeze.gpu.txt"] = "".join(f"pkg{i}=={i}.0\n" for i in range(200)) + PIP
 
@@ -121,12 +117,10 @@ def test_full_lists_every_drifted_entry(oracle, capsys):
 
 
 def test_strict_oracle_is_the_one_lint_pins_against(oracle):
-    """--colab-pin is fed COLAB_FALLBACK_FILE, so the strict oracle must be that same file."""
     assert nv.COLAB_ORACLE_FILES[nv.COLAB_STRICT_ORACLE] == nv.COLAB_FALLBACK_FILE.name
 
 
 def test_refresh_all_writes_every_snapshot(oracle, tmp_path):
-    """One refresh command must clear a drift report, or snapshots rot until --strict fires."""
     upstream, _ = oracle
     for key in upstream:
         upstream[key] = upstream[key].replace("2.10.0", "2.11.0").replace("4.5.3", "4.6.0")
@@ -140,8 +134,7 @@ def test_refresh_all_writes_every_snapshot(oracle, tmp_path):
 
 
 def test_refresh_without_all_still_writes_only_pip(oracle, tmp_path):
-    """Back-compat: notebooks-ci.yml still calls the single-file form to feed
-    `lint --colab-pin` live data."""
+    """notebooks-ci.yml still calls the single-file form to feed `lint --colab-pin`."""
     _, _ = oracle
     dest = tmp_path / "pip_only"
     out = dest / "just_pip.txt"
@@ -152,7 +145,6 @@ def test_refresh_without_all_still_writes_only_pip(oracle, tmp_path):
 
 
 def test_workflow_diffs_before_it_refreshes():
-    """Diff must run before refresh-colab, which overwrites the pip snapshot it compares."""
     wf = (REPO_ROOT / ".github/workflows/notebooks-ci.yml").read_text(encoding = "utf-8")
     for job in ("static", "static-with-pypi"):
         rest = wf.split(f"\n  {job}:", 1)[1]
@@ -174,7 +166,6 @@ def test_workflow_diffs_before_it_refreshes():
 
 
 def test_refresh_all_is_atomic(oracle, tmp_path, monkeypatch):
-    """A failed refresh leaves no mixed snapshot set, since a partial pip write would silence --strict."""
     upstream, snapshot_dir = oracle
     for key in upstream:
         upstream[key] = "REFRESHED\n"
@@ -197,7 +188,6 @@ def test_refresh_all_is_atomic(oracle, tmp_path, monkeypatch):
 
 
 def test_refresh_all_writes_nothing_into_a_fresh_dir_on_failure(oracle, tmp_path, monkeypatch):
-    """On a fresh dir too, no half-written snapshot may survive for --strict to read as clean."""
     upstream, _ = oracle
 
     def dead(url, timeout = None):
@@ -229,32 +219,25 @@ def test_cron_lint_survives_a_strict_drift_failure():
 
 
 def test_a_missing_strict_snapshot_fails_strict(oracle):
-    """A missing strict snapshot must fail --strict; the rules read it, so absence is not no drift."""
     _, snapshot_dir = oracle
     (snapshot_dir / nv.COLAB_ORACLE_FILES["os-info-gpu.txt"]).unlink()
     assert _diff(snapshot_dir, strict = True) == 1
 
 
 def test_a_missing_pip_snapshot_fails_strict(oracle):
-    """A missing pip snapshot must fail --strict; the oracle fixture hands back one directory per test."""
     _, snapshot_dir = oracle
     (snapshot_dir / nv.COLAB_ORACLE_FILES["pip-freeze.gpu.txt"]).unlink()
     assert _diff(snapshot_dir, strict = True) == 1
 
 
 def test_a_missing_advisory_snapshot_stays_advisory(oracle):
-    """apt-list carries no rule-bearing key, so its absence must not redden the cron."""
     _, snapshot_dir = oracle
     (snapshot_dir / nv.COLAB_ORACLE_FILES["apt-list-gpu.txt"]).unlink()
     assert _diff(snapshot_dir, strict = True) == 0
 
 
 def test_a_strict_key_absent_from_both_oracles_fails_strict(oracle):
-    """Present in BOTH, not merely equal in both.
-
-    An upstream format change acknowledged into the snapshot leaves the two parses identical and
-    empty of the key, so the no-drift return fired while `_colab_python_version` answered None and
-    marker evaluation silently replayed every requirement."""
+    """The key must be present in both oracles: matching parses that both lack it must fail."""
     upstream, snapshot_dir = oracle
     without_python = "R version 4.5.3\n"
     upstream["os-info-gpu.txt"] = without_python
@@ -265,7 +248,6 @@ def test_a_strict_key_absent_from_both_oracles_fails_strict(oracle):
 
 
 def test_an_unreadable_strict_value_fails_strict(oracle):
-    """A strict value its consumer cannot parse, such as `Python version 3.14`, must fail --strict."""
     upstream, snapshot_dir = oracle
     reformatted = "Python version 3.14\nR version 4.5.3\n"
     upstream["os-info-gpu.txt"] = reformatted
@@ -276,7 +258,6 @@ def test_an_unreadable_strict_value_fails_strict(oracle):
 
 
 def test_an_advisory_oracle_that_will_not_fetch_does_not_fail_the_refresh(oracle, tmp_path, capsys):
-    """An unfetchable advisory oracle such as apt-list must not block refreshing the other snapshots."""
     upstream, _ = oracle
     real = nv.urllib.request.urlopen
 
@@ -302,7 +283,6 @@ def test_an_advisory_oracle_that_will_not_fetch_does_not_fail_the_refresh(oracle
 
 
 def test_a_rule_bearing_oracle_that_will_not_fetch_still_fails_the_refresh(oracle, tmp_path):
-    """pip is what --colab-pin resolves against, so its absence is fatal and writes nothing."""
     upstream, _ = oracle
 
     def dead(url, timeout = None):
@@ -322,18 +302,14 @@ def test_a_rule_bearing_oracle_that_will_not_fetch_still_fails_the_refresh(oracl
 @pytest.mark.parametrize(
     "name, payload",
     [
-        # An upstream rotation to a format _parse_os_lines cannot read the Python line out of.
         ("os-info-gpu.txt", '{"python": "3.13.15"}\n'),
-        # The Python line present but holding something _marker_environment cannot parse.
         ("os-info-gpu.txt", "Python (unknown)\n"),
-        # An empty pin file resolves every R-INST rule against nothing.
         ("pip-freeze.gpu.txt", "\n"),
     ],
 )
 def test_a_refresh_never_acknowledges_a_payload_the_rules_cannot_read(
     oracle, tmp_path, name, payload
 ):
-    """Refresh must not acknowledge a payload the rules cannot read, or colab-diff goes quiet."""
     upstream, _ = oracle
     upstream[name] = payload
     out_dir = tmp_path / "rotated"
@@ -343,7 +319,6 @@ def test_a_refresh_never_acknowledges_a_payload_the_rules_cannot_read(
 
 
 def test_a_failed_write_restores_the_whole_snapshot_set(oracle, tmp_path, monkeypatch, capsys):
-    """A failed refresh must restore the whole set, not leave new packages beside a stale Python."""
     upstream, snapshot_dir = oracle
     committed = {
         name: (snapshot_dir / name).read_bytes() for name in nv.COLAB_ORACLE_FILES.values()
@@ -372,7 +347,6 @@ def test_a_failed_write_restores_the_whole_snapshot_set(oracle, tmp_path, monkey
 
 
 def test_a_write_failure_removes_a_file_that_was_not_there_before(oracle, tmp_path, monkeypatch):
-    """Nothing to restore: a failed write leaves the fresh dir empty, not the one file landed."""
     upstream, _ = oracle
     out_dir = tmp_path / "fresh"
 
@@ -401,7 +375,6 @@ def test_the_seed_list_is_the_one_the_rules_use():
 
 @pytest.mark.parametrize("dropped", SEED_PACKAGES)
 def test_a_pin_file_missing_a_seed_package_is_not_acknowledged(oracle, tmp_path, dropped):
-    """A pin file missing a seed package must be rejected, or the lint silently skips its rules."""
     upstream, _ = oracle
     upstream["pip-freeze.gpu.txt"] = "\n".join(
         line for line in PIP.splitlines() if not line.startswith(f"{dropped}==")
@@ -413,7 +386,6 @@ def test_a_pin_file_missing_a_seed_package_is_not_acknowledged(oracle, tmp_path,
 
 
 def test_a_rollback_survives_a_filesystem_that_is_still_full(oracle, tmp_path, monkeypatch):
-    """Rollback must survive a still-full disk, since rewriting old bytes can fail and mix generations."""
     upstream, snapshot_dir = oracle
     committed = {
         name: (snapshot_dir / name).read_bytes() for name in nv.COLAB_ORACLE_FILES.values()
@@ -427,7 +399,7 @@ def test_a_rollback_survives_a_filesystem_that_is_still_full(oracle, tmp_path, m
     def full_disk(path, data):
         calls.append(path.name)
         if len(calls) > 1:
-            raise OSError("no space left on device")  # every write from here on, rollback too
+            raise OSError("no space left on device")
         return real_write(path, data)
 
     monkeypatch.setattr(nv, "_atomic_write_bytes", full_disk)
@@ -442,7 +414,6 @@ def test_a_rollback_survives_a_filesystem_that_is_still_full(oracle, tmp_path, m
 
 
 def test_a_dry_run_install_does_not_undo_a_removal():
-    """A `pip install --dry-run` changes nothing, so it must not undo an earlier uninstall."""
     assert nv._removed_by_cell(
         "!pip uninstall -y tokenizers; pip install --dry-run tokenizers", "tokenizers"
     )
@@ -452,7 +423,6 @@ def test_a_dry_run_install_does_not_undo_a_removal():
 
 
 def test_an_unfetchable_rule_bearing_oracle_fails_strict(oracle, capsys):
-    """An unfetchable rule-bearing oracle must fail --strict; a check that never ran is not a pass."""
     upstream, snapshot_dir = oracle
     real = nv.urllib.request.urlopen
 
@@ -470,7 +440,6 @@ def test_an_unfetchable_rule_bearing_oracle_fails_strict(oracle, capsys):
 
 
 def test_an_unfetchable_advisory_oracle_stays_a_warning(oracle, capsys):
-    """apt-list carries no rule-bearing key, so its absence must not redden the cron."""
     upstream, snapshot_dir = oracle
     real = nv.urllib.request.urlopen
 

@@ -75,7 +75,6 @@ def test_rloo_evaluation_stays_out_of_training_buffer(tmp_path, nproc):
         assert not set(train_pids) & set(EVAL_PIDS), result["scored"]
         scored = sorted(p for pids in eval_calls for p in pids)
         assert scored == sorted(EVAL_PIDS * 2 * 2), result["scored"]
-        # Eval leaves trainer._step and the rollout buffer unchanged.
         marks = result["marks"]
         for prev, cur in zip(marks, marks[1:]):
             if cur[0] == "eval":

@@ -42,7 +42,7 @@ test("Ask reuses the real scoped confirmation channel", () => {
 test("legacy and durable streams normalize preload, and history omits UI evidence", () => {
   const legacy = readSrc("features/chat/api/chat-api.ts");
   const durable = readSrc("features/chat/api/chat-generation-api.ts");
-  assert.match(legacy, /parsed.type === "skill_load"/);
+  assert.match(legacy, /normalizeChatGenerationChunkPayload\(parsed\)/);
   assert.match(durable, /frameType === "skill_load"/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(

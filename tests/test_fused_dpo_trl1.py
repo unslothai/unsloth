@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FUSED_PREFERENCE_LOSS=1 on TRL >= 1.0: ``unsloth_fused_dpo_compute_loss_v1`` must
-give TRL's ``DPOTrainer._compute_loss`` loss, gradients and logged metrics (float64, CPU)."""
-
 from __future__ import annotations
 
 import inspect
@@ -20,8 +17,7 @@ trl = pytest.importorskip("trl")
 
 
 def _pristine_dpo_trainer():
-    """TRL's own DPOTrainer, loaded fresh from its file: tests/conftest.py imports unsloth, which
-    replaces trl.DPOTrainer with the compiled UnslothDPOTrainer, and that is not the oracle here."""
+    """Load DPOTrainer fresh: conftest imports unsloth, which replaces trl.DPOTrainer."""
     import importlib.util
     import sys
 
@@ -69,7 +65,7 @@ def _rl_replacements_namespace():
 
 _RR = _rl_replacements_namespace()
 _TRL_SOURCE = inspect.getsource(DPOTrainer._compute_loss)
-# What the installed TRL's _compute_loss does; None = the hook is not installed on this TRL.
+# None means the hook is not installed on this TRL.
 TRL_SEMANTICS = _RR["_dpo_v1_semantics"](_TRL_SOURCE)
 needs_hook = pytest.mark.skipif(TRL_SEMANTICS is None, reason = "the hook does not apply to this TRL")
 
@@ -137,7 +133,7 @@ def _trainer(model, ref_model, **overrides):
         _total_train_tokens = 0,
     )
     if "_tp_size" in _TRL_SOURCE:
-        # Only releases that read it set it (1.13+); older ones would raise on it.
+        # Only TRL 1.13+ reads _tp_size; older releases would raise on it.
         trainer._tp_size = 1
     trainer.args = types.SimpleNamespace(
         gradient_checkpointing_kwargs = None, discopop_tau = 0.05, padding_free = False
@@ -423,17 +419,13 @@ def test_rl_replacement_hooks_installed_trl_compute_loss(monkeypatch):
     )
     assert repr(TRL_SEMANTICS) in patched
     compile(__import__("textwrap").dedent(patched), "<patched>", "exec")
-    # The flags follow the source: a release that reads _tp_size gets it, one that does not never does.
     assert TRL_SEMANTICS["tp_size"] == ("// self._tp_size" in source)
-    # A TRL that logs a metric the replacement does not reproduce keeps its own function.
     extra = source.replace('self._metrics[mode]["entropy"]', 'self._metrics[mode]["entropy_new"]')
     assert hook("_compute_loss", extra) == extra
     assert hook("compute_loss", source) == source
-    # Shapes the replacement does not reproduce keep TRL's function.
     for marker in ("self._truncate_inputs(", "fused_lm_head=True"):
         mutated = source.replace("mode = ", f"{marker}\n        mode = ", 1)
         assert hook("_compute_loss", mutated) == mutated
-    # A release with neither f-divergence spelling keeps TRL's function.
     no_fdiv = source.replace(
         "1 - torch.exp(-chosen_logratios)", "torch.expm1(chosen_logratios)"
     ).replace("-torch.exp(-chosen_logratios)", "torch.expm1(chosen_logratios)")
@@ -441,7 +433,6 @@ def test_rl_replacement_hooks_installed_trl_compute_loss(monkeypatch):
 
 
 def test_semantics_for_recorded_release_spellings():
-    """The three behaviour switches, from the lines that differ between TRL 1.0 and 1.14."""
     sem = _RR["_dpo_v1_semantics"]
     base = _TRL_SOURCE if TRL_SEMANTICS is not None else None
     if base is None:
@@ -468,7 +459,6 @@ def test_semantics_for_recorded_release_spellings():
 
 @needs_hook
 def test_discopop_stays_finite_past_exp_overflow(dpo_module, monkeypatch):
-    """Past exp overflow discopop must equal the sigmoid loss (sigmoid(logits / tau) is 0), not NaN."""
     if not _loss_type_known(dict(loss_types = ["discopop"])):
         pytest.skip(reason = "discopop is not a DPO loss_type in the installed TRL release")
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))

@@ -11,7 +11,6 @@ import type { ReplyOrder } from "./types";
 
 export type CardShape = "portrait" | "square";
 export type ChatAvatarStyle = "portrait" | "square" | "circle" | "hidden";
-/** What read aloud says of a reply: all of it, without *actions*, or only "quoted" speech. */
 export type NarrationMode = "all" | "skipActions" | "dialogue";
 
 export const LORE_SCAN_DEPTH_RANGE = { min: 1, max: 100 } as const;
@@ -77,7 +76,6 @@ export const useCharacterPreferences = create<CharacterPreferences>()(
   ),
 );
 
-/** What the prompt builder reads, outside React (the chat runtime builds prompts in plain functions). */
 export function characterPromptOptions(): CharacterPromptOptions {
   const prefs = useCharacterPreferences.getState();
   return {

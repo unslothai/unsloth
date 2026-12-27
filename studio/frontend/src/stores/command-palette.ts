@@ -6,7 +6,7 @@ import { create } from "zustand";
 
 interface CommandPaletteStore {
   isOpen: boolean;
-  // Passed to the opened dialog, since the palette unmounts before that dialog closes.
+  // Palette unmounts before the dialog.
   opener: HTMLElement | null;
   close: () => void;
   toggle: () => void;

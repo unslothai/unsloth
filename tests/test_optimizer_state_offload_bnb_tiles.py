@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes 32-bit state (the nn.Embedding override under 8-bit optimizers) steps in element ranges."""
-
 import importlib.util
 import os
 
@@ -28,8 +26,7 @@ def _module():
 
 
 class _Model(torch.nn.Module):
-    # Overridden embedding first (tiled), an 8-bit Linear, then a second overridden embedding whose
-    # (group, position) override shifts once ranges take the first one's place.
+    # Tiling the first embedding shifts the second one's (group, position) override.
     def __init__(self):
         super().__init__()
         self.embed = torch.nn.Embedding(8192, 512)
@@ -99,7 +96,6 @@ def _state(optimizer, model):
     return out
 
 
-# How transformers builds adamw_8bit (and lion_8bit): the base classes with optim_bits = 8.
 _CLASSES = [bnb.optim.AdamW, bnb.optim.Lion]
 
 
@@ -117,7 +113,6 @@ def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, overlap):
     assert [k for k, _ in sa] == [k for k, _ in sb]
     for (_, a), (_, b) in zip(sa, sb):
         assert torch.equal(a, b) if isinstance(a, torch.Tensor) else a == b
-    # The overrides survive the ranges: both embeddings fp32, the Linear weights 8-bit.
     assert got_opt.state[got.embed.weight]["state1"].dtype == torch.float32
     assert got_opt.state[got.extra.weight]["state1"].dtype == torch.float32
     assert got_opt.state[got.proj.weight]["state1"].dtype == torch.uint8
@@ -130,7 +125,6 @@ def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, overlap):
         for v in s.values()
         if isinstance(v, torch.Tensor) and v.numel() > 256
     )
-    # 16-32 MiB of fp32 embedding state, staged no more than the cap at a time.
     assert max(peaks) <= _CAP + (8 << 20), [p >> 20 for p in peaks]
     assert offloader.saved_overrides is None
 
@@ -188,7 +182,6 @@ def test_eligibility_on_cpu():
     p = adamw.param_groups[0]["params"][0]
     config = adamw.get_config(0, 0, adamw.param_groups[0])
     assert module._bnb_32bit_keys(adamw, p, config) == ["state1", "state2"]
-    # Per-weight overrides that read a whole-weight norm keep the weight whole.
     assert module._bnb_32bit_keys(adamw, p, {**config, "percentile_clipping": 5}) is None
     assert module._bnb_32bit_keys(adamw, p, {**config, "max_unorm": 1.0}) is None
     big = adamw.param_groups[0]["params"][1]
@@ -205,7 +198,7 @@ def test_overrides_follow_the_ranges_and_come_back_on_cpu():
         optimizer.get_config(0, i, group)["optim_bits"] for i in range(len(group["params"]))
     ]
     before = bits()
-    # embed.weight (32), proj.weight, proj.bias, extra.weight (32), head.weight, head.bias
+    # Order: embed.weight, proj.weight, proj.bias, extra.weight, head.weight, head.bias
     assert before == [32, 8, 8, 32, 8, 8]
     views = [model.embed.weight.detach().view(-1)[a : a + 1024] for a in range(0, 3072, 1024)]
     standins = {model.embed.weight: (views, {})}
