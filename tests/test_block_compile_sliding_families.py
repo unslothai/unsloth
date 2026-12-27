@@ -292,6 +292,16 @@ def test_compiled_router_dispatches_causal_interval_and_segments_for_sliding_fam
         M._IN_BLOCK[0] = M._OFF
 
 
+def test_padded_rows_without_a_head_dim_keep_their_mask():
+    layer, attn = _make_attn("Dots3NoteTextAttention", sliding_window = 32)
+    assert M._is_block_sliding_router_module(attn) and not hasattr(attn, "head_dim")
+    padded = _window_mask(20, 32, (4, 20), (0, 14))
+    padded._unsloth_block_band = padded._unsloth_block_long_band = False
+    kwargs = {"attention_mask": padded}
+    hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
+    assert M._segment_mask(layer, hidden, kwargs) is kwargs
+
+
 @pytest.mark.skipif(
     not M._torch_supported(), reason = "decoder layers are compiled from torch 2.7 on"
 )
@@ -299,7 +309,7 @@ def test_olmo3_block_compile_uses_unmasked_gqa_sdpa_and_matches_gradients(monkey
     pytest.importorskip("triton")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Olmo3Config"):
-        pytest.skip("this transformers has no Olmo3")
+        pytest.skip(reason = "this transformers has no Olmo3")
     pytest.importorskip("unsloth_zoo")
     from torch._dynamo.testing import CompileCounter
     from transformers.models.olmo3 import modeling_olmo3
@@ -415,3 +425,95 @@ def test_olmo3_block_compile_uses_unmasked_gqa_sdpa_and_matches_gradients(monkey
     # All 4 layers (3 sliding + 1 full) must run unmasked GQA SDPA (kv_heads=1, no 4x repeat_kv, is_causal=True).
     assert len(sdpa_records) == 4
     assert all(rec == (1, True, True, True) for rec in sdpa_records), sdpa_records
+
+
+@pytest.mark.skipif(
+    not M._torch_supported(), reason = "decoder layers are compiled from torch 2.7 on"
+)
+@pytest.mark.parametrize("length,padding,route", [(12, 4, "segments"), (24, 0, "interval")])
+def test_every_sliding_layer_of_a_compiled_olmo3_takes_the_fast_route(
+    monkeypatch, length, padding, route
+):
+    pytest.importorskip("triton")
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "Olmo3Config"):
+        pytest.skip(reason = "this transformers has no Olmo3")
+    pytest.importorskip("unsloth_zoo")
+    from unsloth.models import _block_compile as B
+
+    window = 16
+    config = transformers.Olmo3Config(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 1,
+        head_dim = 8,
+        sliding_window = window,
+        layer_types = ["sliding_attention"] * 3 + ["full_attention"],
+        pad_token_id = 0,
+        bos_token_id = 1,
+        eos_token_id = 2,
+        attn_implementation = "sdpa",
+    )
+    torch.manual_seed(0)
+    ref_model = transformers.Olmo3ForCausalLM(config).to(torch.bfloat16).train()
+    torch._dynamo.reset()
+    model = transformers.Olmo3ForCausalLM(config).to(torch.bfloat16).train()
+    model.load_state_dict(ref_model.state_dict())
+
+    routes = []
+
+    def attend(name, q, k, v, mask, scale):
+        routes.append(name)
+        k, v = (x.repeat_interleave(q.shape[1] // k.shape[1], 1) for x in (k, v))
+        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, mask, scale = scale)
+        return out.transpose(1, 2).contiguous()
+
+    def band(size):
+        return _window_mask(size, window, (0, size))
+
+    @torch.compiler.disable
+    def segments(q, k, v, bounds, _window, scale):
+        batch, size = q.shape[0], q.shape[2]
+        owner = torch.bucketize(torch.arange(batch * size), bounds.long(), right = True)
+        owner = owner.view(batch, size)
+        same = owner[:, :, None] == owner[:, None, :]
+        return attend("segments", q, k, v, same[:, None] & band(size), scale)
+
+    @torch.compiler.disable
+    def interval(q, k, v, _window, scale):
+        return attend("interval", q, k, v, band(q.shape[2]), scale)
+
+    monkeypatch.setattr(B, "_segments_supported", lambda *args: True)
+    monkeypatch.setattr(B, "_segment_attention", segments)
+    monkeypatch.setattr(B, "_band_kernel_ready", lambda *args: True)
+    monkeypatch.setattr(B, "_band_kernel_checked", lambda q: True)
+    monkeypatch.setattr(B, "_band_kernel_attention", interval)
+    real_compile = torch.compile
+    with monkeypatch.context() as patch:
+        patch.setattr(B, "_CUDAGRAPH_MODE", "off")
+        patch.setattr(torch.cuda, "is_available", lambda: True)
+        patch.setattr(torch, "compile", lambda fn, **kw: real_compile(fn, backend = "eager"))
+        B.patch_block_compile(model)
+
+    ids = torch.randint(3, 64, (2, length))
+    mask = torch.ones_like(ids)
+    mask[0, :padding] = 0
+    batch = dict(
+        input_ids = ids,
+        attention_mask = mask,
+        labels = ids.masked_fill(mask == 0, -100),
+        use_cache = False,
+    )
+    ref_loss = ref_model(**batch).loss
+    ref_loss.backward()
+    model(**batch)  # the first call of a layer may run it twice (the trial)
+    routes.clear()
+    loss = model(**batch).loss
+    assert routes == [route] * 3
+    loss.backward()
+    torch.testing.assert_close(loss, ref_loss)
+    for (name, want), got in zip(ref_model.named_parameters(), model.parameters()):
+        torch.testing.assert_close(got.grad, want.grad, msg = name)

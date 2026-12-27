@@ -5857,7 +5857,8 @@ def _segment_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     # The layers of a step share the mask, so they share its scan until the SDPA policy changes.
-    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    head_dim = getattr(attn, "head_dim", None)  # Dots3 Note has none
+    key = (mask._version, window, hidden_states.dtype, head_dim, _sdpa_state())
     cached = getattr(mask, _SEGMENTS_CACHE, None)
     if cached is None or cached[0] != key:
         segments = None
