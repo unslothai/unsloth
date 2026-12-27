@@ -43,6 +43,7 @@ FILES = {
     "high": (LAYERS, 5, ()),
     "wide": ([*LAYERS, SINGLE + "attn.to_v"], 4, ()),
     "text": (LAYERS, 4, ("text_encoder.text_model.encoder.layers.0.self_attn.q_proj",)),
+    "mini": (LAYERS[1:4], 2, ()),
 }
 
 
@@ -198,6 +199,16 @@ def test_one_of_two_is_traded():
     _apply(state, [("one", 0.5), ("three", 0.75)])
     assert torch.equal(_picture(state), _picture(_load([("one", 0.5), ("three", 0.75)])))
     assert diff._baked_lora_names(state.pipe) == ["one", "three"]
+
+
+def test_the_loads_pair_comes_back_after_its_small_one_sat_in_the_large_place():
+    pair = [("one", 1.0), ("small", 0.5)]
+    state = _load(pair)
+    first, where = _picture(state), _where(state)
+    for loras in ([("two", 1.0), ("mini", 1.0)], [("small", 1.0)], pair):
+        _apply(state, loras)
+        assert sorted(diff._active_lora_pairs(state.pipe)) == sorted(loras)
+    assert torch.equal(_picture(state), first) and _where(state) == where
 
 
 @pytest.mark.parametrize("beside", [[], [("two", 0.5)]])

@@ -347,6 +347,18 @@ test("Vary is disabled with a reason when the load cannot apply the selected rec
   assert.match(src, /\{varyBlocked \?\? \(/);
 });
 
+test("Vary stays on for an image whose LoRA another request has replaced in the model", async () => {
+  const { varyBuildMismatch } = await import("../src/features/images/lib/sd-controls.ts");
+  const BUILD = { schema_version: 1, engine: "diffusers", model_kind: "gguf", transformer_quant: "int8" };
+  const image = { ...BUILD, baked_loras: ["ink"] };
+  const loaded = { ...BUILD, baked_loras: ["clay"], lora_slots: 1 };
+  assert.equal(varyBuildMismatch(image, loaded), null);
+  assert.match(varyBuildMismatch(image, { ...loaded, lora_slots: 0 }) ?? "", /baked loras/);
+  assert.match(varyBuildMismatch({ ...image, baked_loras: ["ink", "mist"] }, loaded) ?? "", /baked loras/);
+  assert.match(varyBuildMismatch({ ...image, baked_loras: [] }, loaded) ?? "", /baked loras/);
+  assert.match(varyBuildMismatch(image, { ...loaded, transformer_quant: "fp8" }) ?? "", /transformer quant/);
+});
+
 test("Vary is disabled unless the selected image came off the exact loaded build", async () => {
   const { varyBlockedReason } = await import("../src/features/images/lib/sd-controls.ts");
   const loaded = {

@@ -63281,9 +63281,9 @@ def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tupl
 def _load_lora_defaults(status: dict) -> list[tuple[str, float]]:
     """The engine reads a missing selection as "none", which on a bake zeroes the adapters."""
     pairs = []
-    specs = status.get("baked_lora_specs") or (
-        status.get("load_lora_specs") if status.get("supports_lora", True) else None
-    )
+    # The baked set names what is in the model now, which may be another request's.
+    baked, load = status.get("baked_lora_specs"), status.get("load_lora_specs")
+    specs = (load or baked) if baked or status.get("supports_lora", True) else None
     for spec in specs or ():
         try:
             lora_id, weight = str(spec["id"]), float(spec["weight"])

@@ -1487,6 +1487,12 @@ def _record_load_lora_specs(pipe: Any, loras: Any) -> None:
         pass
 
 
+def _default_lora_specs(pipe: Any) -> list:
+    """What a request without ``loras`` gets: the load's own set, also after another request put its LoRAs in place."""
+    load = getattr(pipe, _LOAD_LORA_SPECS_ATTR, ()) or ()
+    return [{"id": i, "weight": w} for (i, w) in load] or _baked_lora_specs(pipe)
+
+
 def _race_adapters_active(pipe: Any) -> bool:
     if pipe is None:
         return False
@@ -20542,6 +20548,11 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 - nothing was written, a reload takes the new set
             if cancel.is_set() or isinstance(exc, LoraSelectionError):
                 raise
+            every = {path: [weight] for (_n, path, weight) in desired}
+            if any(w for (_n, _p, w) in updated) and len(every) == len(desired):
+                # one that stays may sit in the only slot wide enough for the new one: deal all of them out again
+                empty = tuple((n, "", 0.0) for (n, _p, _w) in updated)
+                return self._swap_loras(state, pipe, specs, desired, empty, every, cancel)
             logger.info("diffusion.lora_slot: the new LoRA needs a reload: %s", exc)
             return False
         check()
@@ -21324,7 +21335,7 @@ class DiffusionBackend:
                         raise DiffusionModelReplacedError(expected_load, loaded_id)
                     if expected_load_loras is not None and tuple(
                         expected_load_loras
-                    ) != load_lora_signature(_load_lora_specs(state.pipe)):
+                    ) != load_lora_signature(_default_lora_specs(state.pipe)):
                         raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                     require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                     # Publish active step-0 state before slow setup, so a reload's mount probe does not read idle.
@@ -24724,7 +24735,7 @@ class DiffusionBackend:
             "baked_lora_specs": _baked_lora_specs(state.pipe),
             "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
-            "load_lora_specs": _load_lora_specs(state.pipe),
+            "load_lora_specs": _default_lora_specs(state.pipe),
             "multi_gpu": self._multi_gpu_status(state.pipe),
             "precision_options": precision_options(
                 state.family.name,
