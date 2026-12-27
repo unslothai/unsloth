@@ -407,7 +407,6 @@ def test_completion_drops_without_a_template_keep_the_template_advice():
 
 
 def test_an_automatic_int8_base_does_not_take_the_weights_away(monkeypatch, tmp_path):
-    """On GeForce cards the first step can move the frozen base to int8 and park its weights in host RAM."""
     from unsloth.kernels import fp8_lora, int8_lora
     from unsloth.models import float8_training as f8t
 

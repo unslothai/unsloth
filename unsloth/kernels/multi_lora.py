@@ -633,7 +633,6 @@ def _base_weight_and_quant(base_layer: nn.Module):
 
 
 def _refuse_int8_base(name: str, base: nn.Module) -> None:
-    """bitsandbytes 8-bit would be read as a dense matrix without its scales, a parked weight from host RAM."""
     W = getattr(base, "weight", None)
     if (
         any(cls.__name__ == "Linear8bitLt" for cls in type(base).__mro__)
