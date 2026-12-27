@@ -4,7 +4,6 @@
 """PBKDF2 must stay off the event loop without letting a burst pass the per-account limit."""
 
 import asyncio
-import threading
 import time
 
 import pytest
@@ -13,6 +12,8 @@ from starlette.requests import Request
 
 import routes.auth as auth_routes
 from models.auth import AuthLoginRequest
+
+from ._loop_probe import LoopProbe
 
 
 def _request(ip: str) -> Request:
@@ -45,18 +46,11 @@ def _attempt(ip: str):
 
 
 def test_a_password_check_does_not_freeze_the_event_loop(slow_owner_hash):
-    # The check ends when the loop has ticked, so a slow machine cannot change the answer.
-    ticked = threading.Event()
-    seen_during_check = []
-    slow_owner_hash(lambda: seen_during_check.append(ticked.wait(10)))
+    probe = LoopProbe()
+    slow_owner_hash(probe.block)
 
     async def scenario():
-        async def ticker():
-            for _ in range(20):
-                await asyncio.sleep(0.01)
-            ticked.set()
-
-        tick_task = asyncio.create_task(ticker())
+        tick_task = asyncio.create_task(probe.tick())
         await asyncio.sleep(0)
         with pytest.raises(HTTPException) as raised:
             await _attempt("203.0.113.71")
@@ -64,7 +58,7 @@ def test_a_password_check_does_not_freeze_the_event_loop(slow_owner_hash):
         return raised.value.status_code
 
     assert asyncio.run(scenario()) == 401
-    assert seen_during_check == [True]
+    assert probe.loop_stayed_free
 
 
 def test_a_concurrent_burst_is_still_held_to_the_account_limit(slow_owner_hash):
