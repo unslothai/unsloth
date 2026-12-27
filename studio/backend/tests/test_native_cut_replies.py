@@ -1140,6 +1140,29 @@ def test_the_card_of_a_long_first_call_is_short_and_has_its_name():
     assert name == "terminal" and arguments == {} and len(result) < 1600
 
 
+def test_one_call_whose_arguments_look_like_calls_is_one():
+    nested = json.dumps(
+        {"name": "terminal", "parameters": {"calls": [json.loads(_THREE.split("; ")[0])] * 4}}
+    )
+    assert bare_calls_alone(nested[:-3], {"terminal"}) == []
+
+
+@pytest.mark.parametrize("count, listed", [(1, 0), (2, 0), (3, 3)])
+def test_fewer_than_three_are_no_list_where_one_call_runs(count, listed):
+    cut = CutReplies(8192, 100)
+    said = "; ".join(_THREE.split("; ")[:count])
+    stats = {"finish_reason": "length", "usage": {"prompt_tokens": 100, "completion_tokens": 100}}
+    cut.goes_on(
+        said,
+        stats,
+        calls_in = _read,
+        schemas = {},
+        runs = 1,
+        bare = lambda text: bare_calls_alone(text, {"terminal"}),
+    )
+    assert len(cut.unrun) == listed
+
+
 @pytest.mark.parametrize(
     "rest, count", [("", 3), ('{"na', 3), ('{"name": "sh', 3), ('{"name": "shell", "pa', None)]
 )

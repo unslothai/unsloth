@@ -312,6 +312,8 @@ class CutReplies:
                     return self._ended(spent)
         # A list whose rest cannot run (the whole calls are all a reply may run) or only repeats calls ends here.
         written_calls = bare(said) if bare and runs else None
+        if len(written_calls or ()) < _LIST:
+            written_calls = None
         if (has_room or bare) and runs and max(len(calls), len(written_calls or ())) >= runs:
             # Some formats read only the first call unless the last may be open.
             whole = max(calls[:-1], self._typed(calls_in(said, whole = True)), key = len)

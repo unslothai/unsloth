@@ -3541,7 +3541,8 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 
 
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
-_BARE_JSON_CALL_BEGINS_RE = re.compile(r'\{\s*"(?:name|function)"\s*:\s*"([^"]+)"')
+# Behind another object: one inside the arguments of a call is none.
+_BARE_JSON_CALL_BEGINS_RE = re.compile(r'(?:\A|\})[\s;]*(\{)\s*"(?:name|function)"\s*:\s*"([^"]+)"')
 
 
 _STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
@@ -3731,7 +3732,9 @@ def bare_calls_alone(text: str, enabled_tool_names: Optional[set]) -> Optional[l
         return None
     # A call that is spelled too badly to end hides the ones behind it.
     begins = [
-        call.start() for call in _BARE_JSON_CALL_BEGINS_RE.finditer(rest) if _offered(call.group(1))
+        call.start(1)
+        for call in _BARE_JSON_CALL_BEGINS_RE.finditer(rest)
+        if _offered(call.group(2))
     ]
     return calls + [rest[at:end].rstrip(" \t\n\r;") for at, end in zip(begins, begins[1:])]
 
