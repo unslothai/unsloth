@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""DPO / KTO with precompute_ref_log_probs on two ranks: every rank finds the scores, wherever the dataset lives."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+WORKER = Path(__file__).with_name("_precomputed_reference_ranks_worker.py")
+
+
+@pytest.mark.parametrize("name", ["DPO", "KTO"])
+def test_every_rank_reads_the_precomputed_reference(tmp_path, name):
+    for package in ("torch", "trl", "peft", "datasets"):
+        pytest.importorskip(package)
+    from tests._rendezvous_port import free_port
+
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_FSDP2", "ACCELERATE_"))
+    }
+    env.update(
+        CUDA_VISIBLE_DEVICES = "",
+        OMP_NUM_THREADS = "1",
+        HF_DATASETS_CACHE = str(tmp_path / "datasets"),
+        UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
+        PYTHONPATH = os.pathsep.join([str(WORKER.parents[1]), env.get("PYTHONPATH", "")]),
+    )
+    command = [sys.executable, "-m", "torch.distributed.run", "--nproc-per-node", "2"]
+    command += ["--master-port", str(free_port()), str(WORKER), str(tmp_path), name]
+    proc = subprocess.run(
+        command, env = env, cwd = tmp_path, capture_output = True, text = True, timeout = 900
+    )
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
+    ranks = [json.loads((tmp_path / f"rank{r}.json").read_text(encoding = "utf-8")) for r in (0, 1)]
+    want = ranks[0]["disk"]
+    assert want["scores"][0] and want["scores"][1]
+    for rank in ranks:
+        for case, got in rank.items():
+            assert got == want, case

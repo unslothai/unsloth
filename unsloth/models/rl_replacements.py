@@ -1270,6 +1270,21 @@ def rl_trainer_drop_trainer_reference(call_args, extra_args):
     return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
 
 
+def preference_trainer_private_reference_scores(function_name, function):
+    """Every rank has all scores, but only rank 0 writes them, and an in-memory dataset has a cache path per process."""
+    if function_name != "_precompute_ref_logps" or "Dataset.from_file(cache_file)" not in function:
+        return function
+    if "cache_file_name" not in function:  # TRL 1.7, 1.8: the writer picks another private path
+        path = "new_fingerprint=fingerprint, cache_file_name=cache_file,"
+        function = function.replace("new_fingerprint=fingerprint,", path)
+    return re.sub(
+        r"(?m)^([ \t]*)if self\.accelerator\.is_main_process:(?=\s+def add_ref_logps\()",
+        r"\1from datasets import is_caching_enabled\n"
+        r"\1if self.accelerator.is_main_process or not (is_caching_enabled() and dataset.cache_files):",
+        function,
+    )
+
+
 def preference_trainer_complete_reference_adapter(function_name, function):
     # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
     if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
@@ -1379,6 +1394,7 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_resize_reference_vocab))
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
+    RL_FUNCTIONS[_preference_trainer].append(preference_trainer_private_reference_scores)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
 for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
     RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
