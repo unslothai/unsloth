@@ -19,7 +19,7 @@ in the arbiter the routes call, not here.
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import collections
 import contextvars
 import functools
@@ -22832,9 +22832,10 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
-                            # Weights return in the finally below: first, what the cut step holds leaves the card. The pictures'
-                            # keys and values before the frames, else a layer that the compiler still refers to keeps them all.
-                            _release_prefix_kv(state.pipe)
+                            # Before weights return in the finally below, the cut step leaves the card: first the pictures'
+                            # keys and values, as the compiler may still refer to a layer. No end_render: give_up_room reads it.
+                            with suppress(Exception):
+                                release_prefix_kv(getattr(state.pipe, "transformer", None))
                             _clear_exception_frames(exc)
                             # state.pipe owns the hooks: a workflow pipe's own cleanup moves nothing
                             if pipe is not state.pipe or not isinstance(exc, StopRequested):
