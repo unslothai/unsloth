@@ -2393,7 +2393,7 @@ def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
         kwargs.get("cache") is not None
         or kwargs.get("past_key_values") is not None
         or kwargs.get("cache_implementation") is not None
-        or kwargs.get("synced_gpus")
+        or _uses_synced_gpus(model, kwargs)
         or _wants_attentions(model, kwargs)
         or getattr(model, "_unsloth_bfloat16_mixed_precision", False)
     ):

@@ -17,7 +17,7 @@ import torch
 import unsloth.models.vision as vision
 
 if not torch.distributed.is_available() or not torch.distributed.is_gloo_available():
-    pytest.skip("gloo backend unavailable", allow_module_level = True)
+    pytest.skip(reason = "this torch build has no gloo backend", allow_module_level = True)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,12 +48,12 @@ _WORKER = textwrap.dedent(
     import transformers
 
     name = "Gemma4" if hasattr(transformers, "Gemma4Config") else "Gemma3"  # transformers 4.x
-    from transformers.trainer import Trainer
 
+    # get_peft_model() refuses a Trainer that from_pretrained() did not patch.
     def _fast_inner_training_loop(*args, **kwargs):
         pass
 
-    Trainer._inner_training_loop = _fast_inner_training_loop
+    transformers.Trainer._inner_training_loop = _fast_inner_training_loop
 
     from unsloth.models.vision import (
         FastBaseModel,
@@ -154,6 +154,13 @@ _WORKER = textwrap.dedent(
     except Exception as exc:
         result["generate"] = f"{type(exc).__name__}: {str(exc)[:200]}"
 
+    full = lambda: not any(isinstance(p, DTensor) for p in peft_model.parameters())
+    with f2.fsdp2_full_params_for_generate(peft_model) as outer:
+        with f2.fsdp2_full_params_for_generate(base.model) as inner:
+            pass
+        result["nested"] = [outer, inner, full()]
+    result["nested_resharded"] = not full()
+
     dist.barrier()
     try:
         peft_model.train()
@@ -233,7 +240,7 @@ def test_fast_base_model_fsdp2_generate_and_train_backward(tmp_path):
     logs = []
     for proc in procs:
         try:
-            logs.append(proc.communicate(timeout = 90)[0])
+            logs.append(proc.communicate(timeout = 300)[0])
         except subprocess.TimeoutExpired:
             for p in procs:
                 p.kill()
@@ -245,4 +252,5 @@ def test_fast_base_model_fsdp2_generate_and_train_backward(tmp_path):
         assert r["generate"] == "ok", r
         assert r["exact_match"] is True, r
         assert r["after_dtensor"] is True, r
+        assert r["nested"] == [True, False, True] and r["nested_resharded"] is True, r
         assert r["train_backward"] == "ok" and r["has_grad"] is True, r

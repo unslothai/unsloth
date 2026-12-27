@@ -465,38 +465,31 @@ def fsdp2_full_params_for_generate(module):
     root = None
     if FSDPModule is not None:
         root = next((r for r in list(_FSDP2_ROOTS) if any(m is module for m in r.modules())), None)
-    if root is None:
+    # A nested generate() (CSM's depth decoder) must not reshard weights its parent still reads.
+    if root is None or root.__dict__.get("_unsloth_fsdp2_gathered", False):
         yield False
         return
     units = [m for m in root.modules() if isinstance(m, FSDPModule)]
     # generate() bypasses the root's lazy init, and the first unit whose forward runs would claim the root.
-    root_state = root._get_fsdp_state()
-    if getattr(root_state, "_is_root", None) is None:
-        lazy_init = getattr(root_state, "_lazy_init", None)
-        if lazy_init is not None:
-            lazy_init()
-    saved_groups = []
-    saved_auto = []
+    lazy_init = getattr(root._get_fsdp_state(), "_lazy_init", None)
+    if lazy_init is not None:
+        lazy_init()
+    saved = []
+    root.__dict__["_unsloth_fsdp2_gathered"] = True
     try:
-        # Unshard before turning off reshard_after_forward: FSDP2 may still need the post-forward mesh to all-gather.
+        # Gather first: a unit resharded onto its post-forward mesh gathers through that mesh.
         for unit in units:
             unit.unshard()
         for unit in units:
-            state = unit._get_fsdp_state()
-            auto = getattr(state, "_auto_reshard_after_forward", None)
-            if auto is not None:
-                saved_auto.append((state, auto))
-                state._auto_reshard_after_forward = False
             for group in _param_groups(unit):
                 if hasattr(group, "post_forward_mesh_info"):
-                    saved_groups.append((group, group.post_forward_mesh_info))
+                    saved.append((group, group.post_forward_mesh_info))
                     group.post_forward_mesh_info = None  # no reshard after a block's forward
         yield True
     finally:
-        for group, info in saved_groups:
+        root.__dict__.pop("_unsloth_fsdp2_gathered", None)
+        for group, info in saved:
             group.post_forward_mesh_info = info
-        for state, auto in saved_auto:
-            state._auto_reshard_after_forward = auto
         for unit in reversed(units):
             unit.reshard()
 
