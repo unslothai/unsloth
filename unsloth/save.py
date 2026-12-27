@@ -8750,7 +8750,10 @@ def _push_merged_to_hub_revision(save_kwargs):
                 raise
     with tempfile.TemporaryDirectory(
         prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
-    ) as directory:
+    ) as root:
+        # The Studio mark sits in `root` and must not be uploaded.
+        directory = os.path.join(root, "model")
+        os.mkdir(directory)
         # Past the gate this rank is the writer: the staged save must not skip itself.
         unsloth_generic_save(
             **{
