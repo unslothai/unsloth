@@ -7369,6 +7369,8 @@ def _message_text(content) -> str:
 
 
 def _ask_user_streak(messages) -> int:
+    from core.inference.tool_facts import ASK_USER_SHOWN
+
     streak = 0
     asked = seen_reply = answered = False
     for message in reversed(messages or []):
@@ -7385,7 +7387,7 @@ def _ask_user_streak(messages) -> int:
         seen_reply = True
         text = _message_text(getattr(message, "content", None))
         if role == "tool":
-            asked = asked or (not answered and text.startswith("Asked the user:"))
+            asked = asked or (not answered and text.startswith(ASK_USER_SHOWN))
         elif text and not asked:
             answered = True
     return streak + (1 if seen_reply and asked else 0)
@@ -7609,12 +7611,15 @@ async def _select_request_tools(
         and payload.enabled_tools is not None
         and "ask_user" in payload.enabled_tools
         and (tools_on or getattr(payload, "deep_research_armed", None))
-        and _ask_user_streak(payload.messages) < _ASK_USER_STREAK_LIMIT
     ):
-        from core.inference.tools import ASK_USER_TOOL
+        from core.inference.tools import ASK_USER_TOOL, set_no_question_now
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [ASK_USER_TOOL]
+            asked = _ask_user_streak(payload.messages) >= _ASK_USER_STREAK_LIMIT
+            set_no_question_now(
+                getattr(payload, "no_questions", None) or ("asked" if asked else None)
+            )
     if (
         tools_on
         and ui_events
