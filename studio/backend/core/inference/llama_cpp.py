@@ -18483,6 +18483,8 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+_IDLE_SAVE_REPAIR_MARKER = b"idle save: whole buffers count against --cache-ram"
+
 _QWEN4_VULKAN_ROOM_PINS = tuple(
     _PinOptIn(
         _ALLOC_PLANS_ENV,
@@ -19725,6 +19727,18 @@ _PIN_OPT_INS = (
         when = _idle_chats_stay_on_the_card,
         host = _arm64_windows,
         gpu_only = True,
+    ),
+    # unslothai/llama.cpp#976: an idle server saves its chats early. Without the repair (#1026) they could take more RAM than --cache-ram.
+    _PinOptIn(
+        "LLAMA_SERVER_IDLE_SAVE",
+        "UNSLOTH_SERVER_IDLE_SAVE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _QWEN4_ARCHS,
+        when = _several_slots,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (20 * 1024, 24 * 1024),
+        markers = (_IDLE_SAVE_REPAIR_MARKER,),
     ),
     # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one.
     _PinOptIn(
@@ -44460,6 +44474,13 @@ class LlamaCppBackend:
             return links.get(ids[0]) if len(ids) == 1 else None
 
         _env = dict(env)
+        if (
+            _arch in _QWEN4_ARCHS
+            and _moe_switch("UNSLOTH_SERVER_IDLE_SAVE") != "on"
+            and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        ):
+            # Flash Next has the same architecture and was not measured.
+            rows = tuple(r for r in rows if r.env != "LLAMA_SERVER_IDLE_SAVE")
         # Auto names no card for the child, so count the detected ones.
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
