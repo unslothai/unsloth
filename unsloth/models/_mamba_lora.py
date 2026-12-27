@@ -134,6 +134,7 @@ def _forward_in_16_bit(module, forward, *args, **kwargs):
 
 
 def decode_raw_read_leaves(model):
+    """Layers whose forward torchao tensors cannot compute or train go back to 16 bit."""
     decoded = 0
     for mixer in model.modules():
         if isinstance(mixer, torch.nn.Linear) and not runs_as_plain_linear(mixer):
@@ -150,6 +151,7 @@ def decode_raw_read_leaves(model):
             if weight is None or not _is_torchao(weight):
                 continue
             if module is mixer and weight.device.type == "meta":
+                # Offloaded: the hook brings the packed weight back for every forward.
                 slot = forward_slot(module)
                 run = functools.partial(_forward_in_16_bit, module, getattr(module, slot))
                 setattr(module, slot, run)
