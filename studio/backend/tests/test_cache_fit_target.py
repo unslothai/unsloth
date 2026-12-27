@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -602,7 +603,7 @@ def test_qwen36_keeps_a_users_fit_target(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
-    switch, wait = "UNSLOTH_MOE_PROMPT_FREE_FLOOR", {"lib_names": ("GGML_HIP_FREE_WAIT_MS",)}
+    switch = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
     r9700 = {"card": "AMD Radeon AI PRO R9700"}
     small = {**r9700, "free_mib": 11704, "total_mib": 12272}
     # card, RAM: --fit-target today and new, floor of the prompt groups, room for graphs
@@ -616,28 +617,37 @@ def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
     for key, (card, *_) in want.items():
         name = key.split("|")[-1]
         arms = {
-            "new": {**card, **wait},
-            "off": {**card, **wait, "env": {switch: "0"}},
-            "user": {**card, **wait, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+            "new": card,
+            "off": {**card, "env": {switch: "0"}},
+            "user": {**card, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
         }
         for arm, profile in arms.items():
             profiles[name + arm] = profile
             ids[key, arm] = f"rocm-linux|qwen4_35b_a3b_q4kxl|{key}{arm}"
-    release = {"LAUNCH_PLAN_RELEASE": "1"}
-    plans = H.plan_variants(tmp_path, [(list(ids.values()), {}, release)], profiles)[0]
+    no_wait = json.loads(json.dumps(H.load_release()))
+    for group in no_wait["strings"]:
+        group["has"] = [name for name in group["has"] if name != "GGML_HIP_FREE_WAIT_MS"]
+    assert no_wait != H.load_release()
+    old = tmp_path / "older_release.json"
+    old.write_text(json.dumps(no_wait), encoding = "utf-8")
+    runs = [(list(ids.values()), {}, {"LAUNCH_PLAN_RELEASE": path}) for path in ("1", str(old))]
+    plans, older = H.plan_variants(tmp_path / "plans", runs, profiles)
     limits = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
     for key, (_, today, target, *room) in want.items():
         rows = {arm: plans[ids[key, arm]][0] for arm in ("new", "off", "user")}
+        rows["old"] = older[ids[key, "new"]][0]
         got = {arm: H.flag(row["argv"], "--fit-target") for arm, row in rows.items()}
-        assert (got["new"], got["off"]) == (target, today), key
+        assert (got["new"], got["off"], got["old"]) == (target, today, today), key
         assert [rows["new"]["env_added"].get(x) for x in limits] == room, key
-        assert not any(x in rows[arm]["env_added"] for x in limits for arm in ("off", "user")), key
+        assert not any(
+            x in rows[arm]["env_added"] for x in limits for arm in ("off", "user", "old")
+        ), key
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_qwen4_iq3_on_a_16_gb_radeon_keeps_room_in_a_full_context(tmp_path):
-    wait = {"card": "AMD Radeon AI PRO R9700", "lib_names": ("GGML_HIP_FREE_WAIT_MS",)}
-    arms = {"iq3new": wait, "iq3off": {**wait, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}}}
+    r9700 = {"card": "AMD Radeon AI PRO R9700"}
+    arms = {"iq3new": r9700, "iq3off": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}}}
     cell = "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r{}|{}".format
     ids = [cell(ram, arm) for ram in (32, 64) for arm in arms]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
