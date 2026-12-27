@@ -58985,7 +58985,10 @@ async def _external_image_generation(
     if on_computer:
         return await _remote_unsloth_image_generation(
             body,
-            remote_unsloth_images.RemoteImageRun(
+            external_model,
+            config["display_name"],
+            functools.partial(
+                remote_unsloth_images.RemoteImageRun,
                 _external_http_client(),
                 client.base_url,
                 client._auth_headers(),
@@ -58994,7 +58997,6 @@ async def _external_image_generation(
                 body = remote_unsloth_images.peer_body(body),
                 fit_size = request is None,
             ),
-            external_model,
             request.headers.get("x-unsloth-run-sequence") if request is not None else None,
         )
 
@@ -59183,8 +59185,9 @@ async def _external_image_generation(
 
 async def _remote_unsloth_image_generation(
     body: DiffusionGenerateRequest,
-    run: remote_unsloth_images.RemoteImageRun,
     model: str,
+    name: str,
+    connect: Callable[..., remote_unsloth_images.RemoteImageRun],
     sequence: Optional[str],
 ) -> DiffusionGenerateResponse:
     from core.inference import image_gallery, image_sources
@@ -59192,39 +59195,30 @@ async def _remote_unsloth_image_generation(
     records: list[dict] = []
 
     @image_sources.saving()
-    def _persist(pictures: list) -> None:
+    def _keep(picture: remote_unsloth_images.Picture) -> None:
         kept_sources = _record_image_sources(body)
-        created_at = time.time()
-        items = []
-        for picture in pictures:
-            recipe = remote_unsloth_images.kept_recipe(picture.recipe)
-            image = picture.image
-            image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, image)
-            items.append(
-                (
-                    image,
-                    {
-                        "steps": body.steps,
-                        "guidance": body.guidance,
-                        "seed": 0,
-                        **recipe,
-                        "prompt": str(picture.recipe.get("prompt") or body.prompt),
-                        "width": image.width,
-                        "height": image.height,
-                        "model": model,
-                        "model_kind": "connection",
-                        "provider_id": body.provider_id.strip(),
-                        "provider_name": run.name,
-                        "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
-                        "created_at": created_at,
-                        **snapped,
-                        **({"sources": kept_sources} if kept_sources else {}),
-                    },
-                )
-            )
-        for record in image_gallery.save_many(items):
-            records.append(record)
+        recipe = remote_unsloth_images.kept_recipe(picture.recipe)
+        image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, picture.image)
+        meta = {
+            "steps": body.steps,
+            "guidance": body.guidance,
+            "seed": 0,
+            **recipe,
+            "prompt": str(picture.recipe.get("prompt") or body.prompt),
+            "width": image.width,
+            "height": image.height,
+            "model": model,
+            "model_kind": "connection",
+            "provider_id": body.provider_id.strip(),
+            "provider_name": name,
+            "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
+            "created_at": records[0]["created_at"] if records else time.time(),
+            **snapped,
+            **({"sources": kept_sources} if kept_sources else {}),
+        }
+        records.append(image_gallery.save(image, meta))
 
+    run = connect(keep = functools.partial(contextvars.copy_context().run, _keep))
     owner = current_account_id()
     task = asyncio.create_task(run.run())
     _remote_image_runs[task] = run
@@ -59238,22 +59232,19 @@ async def _remote_unsloth_image_generation(
             raise
         except remote_unsloth_images.RemoteImageError as exc:
             raise HTTPException(status_code = exc.status_code, detail = str(exc)) from None
-        if outcome.pictures:
-            try:
-                await asyncio.to_thread(_persist, outcome.pictures)
-            except Exception as exc:
-                logger.error("diffusion.persist_failed: %s", exc)
-                run.discard(outcome.pictures[: len(records)])
-                made, left = len(outcome.pictures), len(outcome.pictures) - len(records)
-                what = "The image" if made == 1 else f"{left} of {made} images"
-                still = "It is" if left == 1 else "They are"
-                raise HTTPException(
-                    status_code = 500,
-                    detail = f"{what} could not be saved here. {still} still in the gallery on {run.name}.",
-                ) from exc
+        except remote_unsloth_images.NotSaved as exc:
+            logger.error("diffusion.persist_failed: %s", exc.__cause__)
+            run.discard(exc.kept)
+            left = exc.made - len(exc.kept)
+            what = "The image" if exc.made == 1 else f"{left} of {exc.made} images"
+            still = "It is" if left == 1 else "They are"
+            raise HTTPException(
+                status_code = 500,
+                detail = f"{what} could not be saved here. {still} still in the gallery on {name}.",
+            ) from exc
         saved = [GalleryImage(**r) for r in records]
         # Last: whatever fails above leaves the pictures there.
-        run.discard(outcome.pictures)
+        run.discard(outcome.kept)
         if outcome.error is not None:
             raise HTTPException(status_code = outcome.error.status_code, detail = str(outcome.error))
         return DiffusionGenerateResponse(images = saved)
