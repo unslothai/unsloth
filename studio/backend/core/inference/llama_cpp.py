@@ -57943,6 +57943,8 @@ class LlamaCppBackend:
                     or (
                         bool(_detected_gpus)
                         and not self._child_runs_on_cpu(binary, extra_args, os.environ)
+                        # Qwen4 is measured with two chats only.
+                        and (n_parallel == 2 or self._architecture not in _QWEN4_ARCHS)
                     )
                 )
                 if _parking_planned and n_parallel > 1:
