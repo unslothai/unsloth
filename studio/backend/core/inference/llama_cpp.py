@@ -60160,6 +60160,7 @@ class LlamaCppBackend:
                 )
                 # Later retries inherit the last context, so the budget spans the whole load.
                 _warmup_halvings = 0
+                _reduced_contexts: set[str] = set()
 
                 def _restore_fit_retry_mask() -> None:
                     nonlocal _child_gpu_physical_ids, _fit_retry_restore
@@ -61558,8 +61559,11 @@ class LlamaCppBackend:
                                 self._max_context_length = max(
                                     self._max_context_length, effective_ctx
                                 )
-                            if _ctx_halvings:
-                                # A halved context came up: the limits are what it allocated.
+                            if (
+                                _reduced_contexts
+                                and "-c" in run_cmd
+                                and run_cmd[run_cmd.index("-c") + 1] in _reduced_contexts
+                            ):
                                 effective_ctx = int(run_cmd[run_cmd.index("-c") + 1])
                                 self._effective_context_length = effective_ctx
                                 self._max_context_length = effective_ctx
@@ -62054,6 +62058,7 @@ class LlamaCppBackend:
                             )
                             run_cmd = list(run_cmd)
                             run_cmd[run_cmd.index("-c") + 1] = str(_half_ctx)
+                            _reduced_contexts.add(str(_half_ctx))
                             # The context limits follow only a launch that comes up.
                             self._vram_fit_context_length = None
                             self._record_memory_state(run_cmd, env)

@@ -22,6 +22,7 @@ def launch(tmp_path, monkeypatch):
         auto = True,
         extra = None,
         fits = 262144,
+        needs_no_flash = False,
     ):
         backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 400_000, 400_000)], vulkan = vulkan)
         backend._can_estimate_kv = lambda: True
@@ -29,6 +30,8 @@ def launch(tmp_path, monkeypatch):
         backend._context_length = 1048576
 
         def healthy(i, cmd):
+            if needs_no_flash:
+                return h.last(cmd, "--flash-attn") == "off"
             return int(h.last(cmd, "-c")) <= fits
 
         cmds = h.spawns(
@@ -64,6 +67,14 @@ def test_warmup_budget_is_shared_by_all_retries(launch):
     assert not loaded
     assert sorted(set(sizes)) == [123904, 248064, 496384]
     assert sizes.count(123904) > 1
+
+
+def test_later_flash_fallback_reports_the_context_it_inherited(launch):
+    backend, loaded, sizes = launch(needs_no_flash = True)
+    assert loaded is True
+    assert sizes[-1] == 123904
+    assert backend._effective_context_length == backend._max_context_length == sizes[-1]
+    assert backend._kv_cache_context_total == sizes[-1]
 
 
 @pytest.mark.parametrize(
