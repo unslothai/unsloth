@@ -878,6 +878,12 @@ def run_safetensors_tool_loop(
             | (set(_active_tool_names(_loadable_mcp)) if active_tools else set())
         )
 
+        lists_calls = (
+            (lambda text: bare_calls_alone(text, _enabled_names_gate))
+            if tool_protocol_active and auto_heal_tool_calls and _calls_freely
+            else None
+        )
+
         if context_fitter is not None:
             fit_result = context_fitter(
                 conversation, active_tools, _extend_live_branch(conversation)
@@ -933,6 +939,8 @@ def run_safetensors_tool_loop(
 
         detect_state = _state_buffering
         content_buffer = ""
+        # Reading a list of calls again for every token is slow.
+        in_a_call = False
         buffer_in_display = False
         content_accum = ""
         cumulative_display = ""
@@ -1128,6 +1136,9 @@ def run_safetensors_tool_loop(
                 continue
 
             content_buffer += delta
+            if in_a_call and "}" not in delta and len(content_buffer) < _MAX_BARE_JSON_BUFFER:
+                continue
+            in_a_call = False
             stripped = content_buffer.lstrip()
             if not stripped:
                 continue
@@ -1193,8 +1204,12 @@ def run_safetensors_tool_loop(
                 ):
                     detect_state = _state_draining
                     continue
-                elif blocked_bare_json_chain_may_continue(content_buffer, _enabled_tool_names):
+                elif blocked_bare_json_chain_may_continue(content_buffer, _enabled_tool_names) or (
+                    # Also where the first call is spelled too badly to parse.
+                    lists_calls and lists_calls(content_buffer) is not None
+                ):
                     if len(stripped) < _MAX_BARE_JSON_BUFFER:
+                        in_a_call = stripped.rstrip(" \t\n\r;")[-1] != "}"
                         continue
                     # Overflow fails closed; a later peer could make streamed text executable.
                     detect_state = _state_draining
@@ -1309,9 +1324,8 @@ def run_safetensors_tool_loop(
             schemas = _tool_schemas_by_name(active_tools),
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
             runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
-            bare = (lambda text: bare_calls_alone(text, _enabled_names_gate))
-            if tool_protocol_active and auto_heal_tool_calls and _calls_freely
-            else None,
+            # What is on the page already gets no card too.
+            bare = None if last_emitted else lists_calls,
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",

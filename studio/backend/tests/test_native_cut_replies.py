@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from core.inference import tools
+from core.inference import safetensors_agentic, tools
 from core.inference.context_refusal import ContextBudgetExceeded
 from core.inference.cut_replies import CutReplies, _closed, _half_written
 from core.inference.orchestrator import InferenceOrchestrator
@@ -142,6 +142,8 @@ def _count(messages, tools = None):
 
 
 class _Writer:
+    pieces = 200
+
     def __init__(
         self,
         replies,
@@ -225,7 +227,7 @@ class _Writer:
         cut = at + len(said) < len(whole)
         if not cut:
             self.replies.pop(0)
-        for end in range(200, len(said) + 200, 200):
+        for end in range(self.pieces, len(said) + self.pieces, self.pieces):
             yield opener + said[:end]
         stats_holder["stats"] = {
             **(self.cut_as if cut else {}),
@@ -1000,6 +1002,8 @@ _CODE_CALLS = {
     "the same": "; ".join([_call("llama", "echo", "terminal")] * 2000),
     "a broken quote": '{"name": "terminal", "parameters": {"content": """}}; '
     + "; ".join(_call("llama", f"echo {n}", "terminal") for n in range(2000)),
+    # Closed, but no JSON.
+    "bare quotes": "; ".join([_call("llama", 'echo "a"', "terminal").replace('\\"', '"')] * 2000),
 }
 
 
@@ -1027,6 +1031,30 @@ def test_a_cut_list_of_code_calls_without_a_marker_is_one_card_and_answered(
     assert writer.prompts[1][-1]["content"] == end["result"]
     assert calls[: calls.index("}}") + 2] in end["result"] and len(end["result"]) < 1600
     assert re.search(r"None of these \d\d+ calls ran.*(times\)|and \d+ more)", end["result"], re.S)
+
+
+@pytest.mark.parametrize("calls", _CODE_CALLS.values(), ids = _CODE_CALLS)
+@pytest.mark.parametrize("size", [7, 4000])
+def test_no_call_of_the_card_stands_in_the_text_too(monkeypatch, calls, size):
+    writer = _Writer([calls[:9000]] * 2, 4096)
+    monkeypatch.setattr(writer, "pieces", size)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    assert ran == [] and len(_cards(writer)) == 4 and shown == [TRUNCATED_TOOL_TURN_MESSAGE]
+
+
+def test_a_list_that_is_on_the_page_already_gets_no_card(monkeypatch):
+    monkeypatch.setattr(
+        safetensors_agentic, "blocked_bare_json_chain_may_continue", lambda *_: False
+    )
+    read, asked = safetensors_agentic.bare_calls_alone, []
+    monkeypatch.setattr(
+        safetensors_agentic,
+        "bare_calls_alone",
+        lambda *said: read(*said) if asked else asked.append(said),
+    )
+    writer = _Writer([_THREE], 4096)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    assert ran == [] and _cards(writer) == [] and shown[-1] == _THREE
 
 
 def test_a_model_that_writes_such_calls_again_ends(monkeypatch):
