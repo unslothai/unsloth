@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp models Studio offers and the Audio pages each runs on: umbrella folders plus Community
-repos the runtime's model_specs/ pulls from; public data only."""
-
 from __future__ import annotations
 
 import json
@@ -22,6 +19,7 @@ from core.inference.audio_workflows import AUDIO_WORKFLOW_IDS
 from hub.utils.state_dir import state_root
 from loggers import get_logger
 from models.inference import AudioCatalogModel, AudioCatalogResponse
+from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
 
@@ -52,13 +50,13 @@ def forget_audio_catalog() -> None:
 
 
 def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
-    """Every audio.cpp row, unfiltered: the route filters per account. Never raises for Hub/IO."""
+    """Unfiltered rows: the route filters per account. Never raises for Hub/IO."""
     specs_dir = _model_specs_dir()
     try:
         key = (bool(network), str(specs_dir), specs_dir.stat().st_mtime if specs_dir else None)
     except OSError:
         key = (bool(network), None, None)
-    # One build at a time: concurrent cold callers wait for it rather than each listing the Hub.
+    # One build at a time: concurrent cold callers wait rather than each listing the Hub.
     with _build_lock:
         with _cache_lock:
             hit = _cache.get(key)
@@ -70,7 +68,7 @@ def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
             ttl = _LIVE_TTL_SECONDS if live else _DEGRADED_TTL_SECONDS
             with _cache_lock:
                 _cache[key] = (time.monotonic(), ttl, payload)
-    # Downloads change faster than the listing; downloaded_models() keeps its own short cache.
+    # Downloads change faster than the listing, so they are marked outside its cache.
     try:
         ids = {m.id.lower() for m in acm.downloaded_models()}
     except Exception as exc:  # noqa: BLE001 - an unreadable cache marks nothing downloaded
@@ -81,7 +79,6 @@ def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
 
 
 def _model_specs_dir() -> Optional[Path]:
-    """``model_specs/`` beside the installed runtime, found the way ``runtime_spec`` looks."""
     try:
         from core.inference.audio_cpp_server import find_audio_cpp_server_binary
 
@@ -114,11 +111,9 @@ def _spec_index(specs_dir: Optional[Path]) -> dict[str, dict]:
 
 
 def _spec_targets(index: dict[str, dict], folders: Sequence[str]) -> tuple[dict, dict]:
-    """``({umbrella folder: family}, {community repo: family})`` from the specs' gguf packages."""
     by_lower = {f.lower(): f for f in folders}
     umbrella: dict[str, str] = {}
-    # A repo several specs download from (mirek190/audio.cpp: GLM-TTS, Hviske, OuteTTS) is not one
-    # model: its bare id resolves to whichever GGUF ranks first, so only single-family repos list.
+    # A repo shared by several specs is not one model, so only single-family repos list.
     community: dict[str, tuple[str, set[str]]] = {}
     for family, spec in index.items():
         for package in spec_packages.spec_packages(spec):
@@ -143,7 +138,6 @@ def _saved_path(create: bool = False) -> Optional[Path]:
 
 
 def _read_saved() -> dict:
-    """The persisted listing; anything unreadable or malformed reads as none."""
     try:
         path = _saved_path()
         if path is None or path.stat().st_size > _MAX_SAVED_BYTES:
@@ -206,7 +200,6 @@ def _group(files: Sequence[RepoFile]) -> dict[str, list[RepoFile]]:
 
 
 def _bounded(jobs: dict[str, Callable[[], Any]]) -> dict[str, Any]:
-    """Run ``jobs`` on a few workers under one deadline; a late or failed job is left out."""
     out: dict[str, Any] = {}
     if not jobs:
         return out
@@ -256,15 +249,17 @@ def _row(
     names = (model_id, folder, *(Path(f.path).name for f in files if f.path.endswith(".gguf")))
     workflows: list[str] = []
     task, size, smallest, reason = "", None, None, _NO_FAMILY
+    goal = None
     if family:
         try:
             policy = acm.family_policy(family, spec or None, names, display)
             bindings = policy.workflows
             workflows = [w for w in AUDIO_WORKFLOW_IDS if w in bindings]
             task = policy.task if policy.task in _TASKS else ""
+            goal = policy.separation.goal if policy.separation is not None else None
             reason = policy.unsupported or (None if workflows else _NO_PAGE)
             packaged = None
-            # An unread listing (offline, a late answer) says nothing about what the repo publishes.
+            # An unread listing (offline, late) says nothing about what the repo publishes.
             if files and not policy.package and (not folder or family not in acm.FAMILIES):
                 packaged = acm.spec_package_variants(spec or None, repo_id, folder, files)
             if packaged is not None and not packaged:
@@ -315,6 +310,7 @@ def _row(
         display_name = display,
         family = family,
         task = task,
+        separation_goal = goal,
         workflows = [] if reason else workflows,
         description = _text(spec.get("description"), 280),
         languages = None if languages == ["auto"] else languages,
@@ -326,12 +322,12 @@ def _row(
 
 
 def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogResponse, bool]:
-    """The catalog, and whether every family probe answered: a late one leaves a folder unplaced."""
+    """Returns (catalog, whether every family probe answered)."""
     index = _spec_index(specs_dir)
     files: list[RepoFile] = []
     from_hub = False
     try:
-        # Anonymous (False): the repo is public, so neither cache nor saved file holds a token.
+        # Anonymous (False): public repo, so neither cache nor saved file holds a token.
         files, from_hub = acm.list_files(AUDIO_CPP_REPO, "", False, network = network)
     except Exception as exc:  # noqa: BLE001 - no listing at all degrades to the saved one
         logger.debug("audio.cpp catalog: umbrella listing failed: %s", exc)
@@ -351,9 +347,8 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
         snapshots = []
     found: dict[str, tuple[Optional[str], Optional[dict]]] = {}
     probes: dict[str, Callable[[], Any]] = {}
-    online = network and not acm.hub_offline()
-    # A family whose runtime spec places other folders but not this one: the name hint is wrong
-    # (Voxtral-4B-TTS reads as voxtral_realtime), so the header decides instead.
+    online = network and not hf_env_offline()
+    # If a family's spec places other folders only, the name hint is wrong; read the header.
     placed = set(targets.values())
     for name, folder_files in folders.items():
         if name in targets:
@@ -400,7 +395,7 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
             for repo in community
         }
     )
-    # No header probe: a repo the runtime spec names is vouched for (acm.spec_vouched_family).
+    # No header probe: a repo the runtime spec names is vouched for.
     for repo in sorted(community, key = str.lower):
         family = community[repo]
         files = listings.get(repo) or []

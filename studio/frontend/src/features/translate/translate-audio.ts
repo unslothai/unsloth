@@ -13,17 +13,18 @@ import {
   useSettingsDialogStore,
   useVoiceSettingsStore,
 } from "@/features/settings";
+import { isModelDictationLanguage } from "@/features/settings/stores/voice-settings-store";
 import type { useT } from "@/i18n";
 import { MAX_AUDIO_SIZE_LABEL, getAudioSizeError } from "@/lib/audio-utils";
 import { toast } from "@/lib/toast";
 import { segmentsToSrt } from "./translate-subtitles";
 
-/** The transcript of an audio file with the Voice settings model, as chat's audio upload makes it; null after a toast.
- *  With `timed`, an SRT file when the model reports segment timings. */
+/** Returns null after a toast; with `timed`, returns SRT if the model reports segment timings. */
 export async function transcribeAudioFile(
   file: File,
   signal: AbortSignal,
   t: ReturnType<typeof useT>,
+  language: string,
   timed = false,
 ): Promise<string | null> {
   if (file.size === 0 || getAudioSizeError(file.size)) {
@@ -52,6 +53,7 @@ export async function transcribeAudioFile(
     let segments: TranscriptSegment[] = [];
     const transcript = await transcribeAudioBlob(file, {
       model,
+      language: isModelDictationLanguage(model, language) ? language : "",
       ggufVariant,
       signal,
       onSegments: timed

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A --fit on spill larger than RAM warns instead of refusing, since mapped weights page from disk."""
-
 from __future__ import annotations
 
 import sys
@@ -19,7 +17,6 @@ _shortfall = LlamaCppBackend._host_offload_shortfall_message
 
 class TestHostOffloadShortfall:
     def test_field_case_refuses(self):
-        # 13.3 GB GGUF + 1.1 GB mmproj + 1.8 GB KV on a 6 GB card with 4.8 GB free, ~10 GB RAM.
         offload = int(16.2 * _GB) - int(4.8 * _GB)
         msg = _shortfall(offload, 10 * _MIB_PER_GB)
         assert msg is not None
@@ -45,22 +42,18 @@ class TestHostOffloadShortfall:
         assert _shortfall(20 * _GB, 21 * _MIB_PER_GB) is not None
 
     def test_the_warning_says_the_load_goes_ahead(self):
-        """The warning says Loading anyway, not a refusal, and does not name UNSLOTH_ALLOW_HOST_OFFLOAD."""
         msg = _shortfall(20 * _GB, 21 * _MIB_PER_GB)
         assert msg is not None
         assert "Loading anyway" in msg
         assert "UNSLOTH_ALLOW_HOST_OFFLOAD" not in msg
 
     def test_a_refusal_never_prints_a_need_at_or_under_the_usable_figure(self):
-        """Headroom refusals must show 6 GB usable, not read as 7 GB not fitting in 8 GB."""
         msg = _shortfall(7 * _GB, 8 * _MIB_PER_GB)
         assert msg is not None
         assert "About 7 GB" in msg and "6 GB usable" in msg
 
 
 def test_available_ram_is_capped_by_cgroup_v2_remainder(tmp_path, monkeypatch):
-    """A container sees host-wide MemAvailable through psutil, but can only charge
-    memory.max - memory.current before the kernel enforces its own OOM boundary."""
     root = tmp_path / "cgroup"
     leaf = root / "studio.slice"
     leaf.mkdir(parents = True)
@@ -90,7 +83,6 @@ def test_available_ram_is_capped_by_cgroup_v2_remainder(tmp_path, monkeypatch):
 
 
 def test_cgroup_v2_reclaims_inactive_file_cache_for_ram_admission(tmp_path, monkeypatch):
-    """Cached GGUF pages are reclaimable, not another permanent host-RAM charge."""
     root = tmp_path / "cgroup"
     leaf = root / "studio.slice"
     leaf.mkdir(parents = True)

@@ -177,7 +177,8 @@ def current_snapshot(
     logger: Any = None,
     api: Any = None,
 ) -> Optional[str]:
-    """The validated cached commit if still current on the Hub and fully cached, else None. Never raises."""
+    """The validated cached commit if fully cached and still current on the Hub (or the Hub gave no answer: 429,
+    5xx, timeout, no connection), else None. Never raises."""
     try:
         if not enabled() or not _hub_id(repo_id):
             return None
@@ -190,7 +191,25 @@ def current_snapshot(
             return None
         if entry.get("files") != _listing(repo_id, cache_dir, commit):
             return None
-        if _remote_sha(repo_id, token, revision, api) != commit:
+        try:
+            remote = _remote_sha(repo_id, token, revision, api)
+        except Exception as exc:  # noqa: BLE001
+            from . import hub_reachability as reach
+
+            if not reach.hub_unanswered(exc):
+                raise
+            # Rate limited (429), offline or timed out with every validated file on disk: the cache is the
+            # answer, as huggingface_hub's own per-file fallback would give, without one more Hub call per file.
+            if logger is not None:
+                logger.info(
+                    "diffusion.hub_snapshot: %s: the Hub did not answer (%s); reading the validated cached "
+                    "commit %s",
+                    repo_id,
+                    type(exc).__name__,
+                    commit[:10],
+                )
+            return commit
+        if remote != commit:
             return None
         if logger is not None:
             logger.info(

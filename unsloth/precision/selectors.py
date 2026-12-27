@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""High-precision layers chosen by structure: output heads (and tied weights), embeddings, MoE
-routers (by shape and place beside experts; names only a fallback), first / last decoder layers."""
+"""High-precision layers chosen by structure: heads, embeddings, routers, first / last decoder layers."""
 
 from __future__ import annotations
 
@@ -33,7 +32,6 @@ _SUBCONFIG_KEYS = ("text_config", "language_config", "llm_config", "decoder")
 
 
 def num_experts_of(config) -> Optional[int]:
-    """Number of routed experts from a (possibly nested) HF config, None for a dense model."""
     seen = set()
     stack = [config]
     while stack:
@@ -51,8 +49,6 @@ def num_experts_of(config) -> Optional[int]:
 
 
 def _experts_count(module) -> Optional[int]:
-    """Expert count of an experts container: ModuleList / ModuleDict length (SwitchTransformers uses
-    a ModuleDict), num_experts attribute, or leading dim of its 3-D params."""
     if isinstance(module, (torch.nn.ModuleList, torch.nn.ModuleDict)) and len(module) > 1:
         return len(module)
     for key in _EXPERT_COUNT_KEYS:
@@ -73,7 +69,7 @@ def _out_features(module) -> Optional[int]:
 
 
 def _router_width(module) -> Optional[int]:
-    """Router output width: own 2-D weight, else the one inside (GraniteMoE's router.layer)."""
+    """Own 2-D weight, else the single one inside (GraniteMoE's router.layer)."""
     out = _out_features(module)
     if out is not None:
         return out
@@ -82,8 +78,6 @@ def _router_width(module) -> Optional[int]:
 
 
 def _is_stacked_experts(module, n_cfg) -> bool:
-    """A container holding all experts' weights as 3-D parameters [num_experts, ...] (GraniteMoE's
-    ParallelExperts `input_linear`), whatever it is called. Convolutions (Mamba's conv1d) are 3-D too."""
     if not n_cfg or isinstance(module, torch.nn.modules.conv._ConvNd):
         return False
     return any(p.dim() == 3 and p.shape[0] == n_cfg for p in module.parameters(recurse = False))
@@ -96,9 +90,7 @@ def _is_experts_child(name, module, n_cfg) -> bool:
 
 
 def _expert_subtrees(model, n_cfg) -> set:
-    """ids of modules inside an expert or shared expert: subtrees of each experts child and
-    shared-expert MLP. A container routing over stacked expert weights itself (JetMoE's attention
-    experts) is not a collection of experts and stays inspectable."""
+    """A container routing over stacked expert weights (JetMoE's attention experts) is not skipped as an expert."""
     inside = set()
     for _, parent in model.named_modules():
         for name, child in parent.named_children():
@@ -113,17 +105,13 @@ def _expert_subtrees(model, n_cfg) -> set:
 
 
 def find_routers(model) -> Dict[str, str]:
-    """{fqn: reason} for every module that scores tokens over experts: output width equals the
-    expert count, and it sits beside an experts container (a child whose name contains expert,
-    not shared, or one with stacked 3-D expert weights). Without a container, the config's count
-    plus a matching 2-D weight suffices only for a known router leaf name."""
+    """Routers are as wide as the expert count; without an experts container, the leaf name must also match."""
     config = getattr(model, "config", None)
     n_cfg = num_experts_of(config) if config is not None else None
     found = {}
     inside_experts = _expert_subtrees(model, n_cfg)
     for parent_name, parent in model.named_modules():
-        # Inside an expert or shared expert (`experts.3`, `shared_expert`): its projections can be as wide as
-        # the expert count (Qwen3-Next: 512 experts, moe_intermediate_size 512) but never route.
+        # In an expert or shared expert: projections can be expert-count wide but never route.
         if id(parent) in inside_experts:
             continue
         experts = [(n, c) for n, c in parent.named_children() if _is_experts_child(n, c, n_cfg)]
@@ -137,8 +125,7 @@ def find_routers(model) -> Dict[str, str]:
             out = _router_width(child) if counts else _out_features(child)
             if out is None or out not in widths:
                 continue
-            # No experts container beside it: only a router name counts; `gate_proj` is excluded here
-            # because a dense MLP's gate_proj can be as wide as the expert count.
+            # No experts container: router names only; dense gate_proj can be expert-wide.
             if not counts and child_name.lower() not in (
                 "gate",
                 "router",
@@ -217,8 +204,7 @@ _NON_DECODER_PARTS = (
 
 
 def _is_block_stack(module) -> bool:
-    """A non-empty ModuleList whose entries each hold a Linear inside them (not a list of bare Linears such as
-    Gemma3n's `altup_projections`). Hybrid stacks (Jamba, Zamba) mix block classes, which is fine."""
+    """Every entry must contain a Linear: excludes lists of bare Linears such as Gemma3n's altup_projections."""
     if not isinstance(module, torch.nn.ModuleList) or len(module) < 1:
         return False
     return all(
@@ -228,8 +214,7 @@ def _is_block_stack(module) -> bool:
 
 
 def _language_roots(model):
-    """(fqn, module) of the language decoder: the innermost of HF `get_decoder()` (when it names a proper
-    submodule) and the nearest ancestor of the input embedding that holds a block stack; else the model."""
+    """Innermost of get_decoder() and the input embedding's nearest ancestor with a block stack; else the model."""
     modules = dict(model.named_modules())
     roots = []
     get_decoder = getattr(model, "get_decoder", None)
@@ -251,9 +236,7 @@ def _language_roots(model):
             if any(_is_block_stack(m) for m in modules[name].modules()):
                 roots.append((name, modules[name]))
                 break
-    # Keep a root only when no other candidate lies inside it (Idefics3: get_decoder() is the whole
-    # multimodal model, the embedding's ancestor is its text model). Unrelated roots: get_decoder() wins
-    # (T5: the shared embedding sits above both stacks).
+    # Drop roots with a candidate inside (Idefics3); unrelated roots: get_decoder() wins (T5).
     roots = [
         (n, m)
         for n, m in roots
@@ -263,10 +246,7 @@ def _language_roots(model):
 
 
 def decoder_layers(model):
-    """Returns (fqn prefix, number of layers) of the longest ModuleList of blocks holding Linear
-    layers in the language decoder (beside the input embedding, or HF get_decoder()); experts
-    lists and lists nested in another are ignored. Vision / audio / encoder stacks lose to other
-    stacks; an encoder-only model keeps its single stack; (None, 0) when there is none."""
+    """(fqn prefix, layer count) of the longest language block stack; (None, 0) if there is none."""
     root, decoder = _language_roots(model)
     candidates = []
     for name, module in decoder.named_modules():
@@ -276,7 +256,7 @@ def decoder_layers(model):
         if any("expert" in part.lower() for part in name.split(".")):
             continue
         candidates.append((name, len(module)))
-    # A list inside a block of another candidate list (`layers.0.<...>`) is part of that block, not the stack.
+    # A list inside a block of another candidate list is part of that block, not the stack.
     outer = [
         (name, n)
         for name, n in candidates
@@ -326,7 +306,6 @@ def high_precision_layers(model, policy: HPLayerPolicy) -> Dict[str, str]:
 
 
 def hp_filter(model, policy: HPLayerPolicy):
-    """Predicate (module, fqn) -> True when the module (or a block containing it) stays in high precision."""
     keep = high_precision_layers(model, policy)
     exact = set(keep)
 

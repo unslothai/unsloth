@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL 0.29 - 1.14 DPO ``_compute_loss`` scored from hidden states by unsloth_zoo's fused linear op: the rewritten
-TRL body against TRL's own body on the same tiny model (loss, gradients and every logged metric), plus the legacy
-(TRL 1.1 - 1.14) ``_ChunkedLogProbFunction`` signature for the fused-head adapter."""
 
 from __future__ import annotations
 
@@ -26,7 +23,7 @@ H, V = 16, 37
 
 
 def _trl_compute_loss_source():
-    """TRL's own ``DPOTrainer._compute_loss`` read from its file (importing unsloth rebinds DPOTrainer)."""
+    """TRL's own method, read from its file because importing unsloth rebinds DPOTrainer."""
     pytest.importorskip("trl")
     spec = importlib.util.find_spec("trl.trainer.dpo_trainer")
     text = open(spec.origin, encoding = "utf-8").read()
@@ -39,7 +36,7 @@ def _trl_compute_loss_source():
 
 
 class _TinyLM(torch.nn.Module):
-    """Honours ``UNSLOTH_RETURN_HIDDEN_STATES`` like an Unsloth-compiled forward: ``.logits`` holds the hidden states."""
+    """.logits holds the hidden states when UNSLOTH_RETURN_HIDDEN_STATES is set."""
 
     is_gradient_checkpointing = False
 
@@ -122,7 +119,7 @@ def _inputs():
     completion_mask = torch.zeros_like(input_ids)
     for row, (start, end) in enumerate(((5, 13), (4, 10), (6, 12), (3, 13))):
         completion_mask[row, start:end] = 1
-    # Every other next token is the policy's argmax (the model is per-position), so token accuracy is not 0.
+    # Every other next token is the policy's argmax, so token accuracy is not 0.
     policy = _TinyLM(0)
     with torch.no_grad():
         for t in range(0, input_ids.shape[1] - 1, 2):
@@ -166,7 +163,6 @@ def test_compute_loss_is_rewritten_once():
     compile(new, "<dpo>", "exec")
     assert rl.dpo_trainer_compute_loss_chunked("_compute_loss", new) == new
     assert rl.dpo_trainer_compute_loss_chunked("compute_loss", source) == source
-    # Another full-logits reader the rewrite does not know leaves TRL's body alone.
     extra = source.replace(
         "    return (loss, outputs)",
         "    _ = shift_logits.sum()\n    return (loss, outputs)",
@@ -199,19 +195,135 @@ def test_rewritten_compute_loss_matches_trl(loss_types):
     assert 0.0 < got_metrics["mean_token_accuracy"] < 1.0
 
 
-@pytest.mark.parametrize("reason", ["use_weighting", "kill_switch"])
+@pytest.mark.parametrize(
+    "reason", ["use_weighting_old_zoo", "use_weighting_unknown_block", "kill_switch"]
+)
 def test_rewritten_compute_loss_keeps_trl_path(reason, monkeypatch):
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
-    weighting = reason == "use_weighting"
+    weighting = reason.startswith("use_weighting")
     if reason == "kill_switch":
         monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "0")
+    elif reason == "use_weighting_old_zoo":
+        # Hides return_log_sum_sq_probs from the signature, as an older zoo would.
+        kernel = rl._unsloth_fused_linear_logprobs
+        monkeypatch.setattr(
+            rl,
+            "_unsloth_fused_linear_logprobs",
+            lambda hidden, weight, targets, *, bias = None, mask = None, **kw: kernel(
+                hidden, weight, targets, bias = bias, mask = mask, **kw
+            ),
+        )
+    else:
+        assert "log_denom = lse2 - 2.0 * lse1" in source
+        source = source.replace("log_denom = lse2 - 2.0 * lse1", "log_denom = -2.0 * lse1 + lse2")
+        new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
+        assert "_unsloth_dpo_loss_stats" in new
     want_loss, _, want_metrics, _ = _run(source, ["sigmoid"], use_weighting = weighting)
     calls = fused_linear.CALLS["logprobs"]
     got_loss, _, got_metrics, trainer = _run(new, ["sigmoid"], use_weighting = weighting)
     assert fused_linear.CALLS["logprobs"] == calls
     assert trainer._unsloth_dpo_chunked_fallbacks
     assert torch.equal(got_loss, want_loss) and got_metrics == want_metrics
+
+
+class _VocabAllocations:
+    def __init__(self):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        sizes = self.sizes = []
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types_,
+                args = (),
+                kwargs = None,
+            ):
+                out = func(*args, **(kwargs or {}))
+                for t in out if isinstance(out, (tuple, list)) else (out,):
+                    if torch.is_tensor(t) and t.dim() >= 2 and t.shape[-1] == V:
+                        sizes.append(t.numel())
+                return out
+
+        self.mode = Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
+def _run_wpo(
+    source,
+    loss_types,
+    grad_accum = 1,
+    dtype = torch.float32,
+):
+    trainer = _trainer(loss_types, use_weighting = True)
+    trainer.model.to(dtype)
+    trainer.ref_model.to(dtype)
+    inputs = _inputs()
+    groups = [[0, 1, 2, 3]] if grad_accum == 1 else [[0, 2], [1, 3]]
+    fn = _bind(source)
+    losses, counter = [], _VocabAllocations()
+    for rows in groups:
+        with counter:  # forward only: backward's vocab-sized gradients would also be counted
+            loss = fn(trainer, trainer.model, {k: v[rows] for k, v in inputs.items()}, False)
+        (loss / len(groups)).backward()
+        losses.append(loss.detach())
+    grads = {n: p.grad.clone() for n, p in trainer.model.named_parameters()}
+    metrics = {k: sum(v) / len(v) for k, v in trainer._metrics["train"].items()}
+    return torch.stack(losses).mean(), grads, metrics, trainer, max(counter.sizes, default = 0)
+
+
+# Not "sft" / "hinge": TRL's own body raises there, with or without the rewrite.
+@pytest.mark.parametrize("grad_accum", [1, 2])
+@pytest.mark.parametrize("loss_types", [["sigmoid"], ["ipo"]])
+def test_rewritten_compute_loss_wpo_matches_trl(loss_types, grad_accum):
+    source = _trl_compute_loss_source()
+    new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
+    oracle_loss, oracle_grads, _, _, _ = _run_wpo(source, loss_types, grad_accum, torch.float64)
+    want_loss, want_grads, want_metrics, _, want_vocab = _run_wpo(source, loss_types, grad_accum)
+    calls = fused_linear.CALLS["logprobs"]
+    got_loss, got_grads, got_metrics, trainer, got_vocab = _run_wpo(new, loss_types, grad_accum)
+    assert fused_linear.CALLS["logprobs"] == calls + 2 * grad_accum
+    assert trainer._unsloth_dpo_chunked_calls == 2 * grad_accum
+    assert not getattr(trainer, "_unsloth_dpo_chunked_fallbacks", {})
+    rows = 4 // grad_accum
+    full = rows * (_inputs()["input_ids"].shape[1] - 1) * V
+    assert want_vocab >= full and got_vocab < full, (want_vocab, got_vocab, full)
+    torch.testing.assert_close(got_loss, want_loss, atol = 1e-5, rtol = 1e-5)
+    for name, grad in want_grads.items():
+        torch.testing.assert_close(got_grads[name], grad, atol = 1e-5, rtol = 1e-4, msg = name)
+    assert set(got_metrics) == set(want_metrics)
+    for key, value in want_metrics.items():
+        assert got_metrics[key] == pytest.approx(value, rel = 1e-5, abs = 1e-5), key
+    plain, _, _, _ = _run(new, loss_types)
+    if grad_accum == 1:
+        assert not torch.allclose(plain, got_loss, atol = 1e-6)
+
+    def err(loss, grads):
+        g = max(
+            (grads[n].double() - oracle_grads[n]).abs().max().item()
+            / (oracle_grads[n].abs().max().item() + 1e-12)
+            for n in oracle_grads
+        )
+        return (loss.double() - oracle_loss).abs().item(), g
+
+    got_err, want_err = err(got_loss, got_grads), err(want_loss, want_grads)
+    assert got_err[0] <= 4 * want_err[0] + 1e-6 and got_err[1] <= 4 * want_err[1] + 1e-5, (
+        got_err,
+        want_err,
+    )
+    print(
+        f"wpo {loss_types} ga={grad_accum}: loss {got_loss.item():.8f} trl {want_loss.item():.8f} fp64 "
+        f"{oracle_loss.item():.8f} | err vs fp64 (loss, grad) {got_err[0]:.1e} {got_err[1]:.1e} trl fp32 "
+        f"{want_err[0]:.1e} {want_err[1]:.1e} | max V-tensor {got_vocab} vs TRL {want_vocab} (full {full})"
+    )
 
 
 def _run_with(source, setup):
@@ -234,8 +346,7 @@ def _trainable_ref(trainer):
     "setup", [_shared_head, _trainable_ref], ids = ["shared_head", "trainable_ref"]
 )
 def test_reference_pass_gets_no_gradient(setup):
-    """TRL scores the reference under no_grad: neither a trainable reference head nor the policy's own head (adapter
-    disabled reference) may get a gradient from it."""
+    """TRL scores the reference under no_grad, so it must get no gradient."""
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
     want_loss, want = _run_with(source, setup)
@@ -250,7 +361,6 @@ def test_reference_pass_gets_no_gradient(setup):
 
 
 def test_hooked_head_keeps_trl_path():
-    """The fused op reads the head's weight directly: a forward hook on it would be skipped."""
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
 
@@ -267,8 +377,6 @@ def test_hooked_head_keeps_trl_path():
 
 
 class _LegacyKernel:
-    """TRL 1.1 - 1.14's ``_ChunkedLogProbFunction``: no ``outputs`` argument, returns ``(log_probs, entropy)``."""
-
     @staticmethod
     def forward(
         ctx,
@@ -311,7 +419,6 @@ def test_adapter_keeps_the_legacy_kernel_contract():
     )
     (logps.sum() + entropy.sum()).backward()
     assert hidden.grad is not None and hidden.grad.isfinite().all()
-    # A call it cannot reproduce still reaches TRL with TRL's 8 arguments.
     assert adapter.apply(hidden, weight, None, targets, 1.0, 4096, None, 0.0) == (
         "trl_logps",
         "trl_entropy",

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Paths picked by a Hub repo, a dataset row or an unauthenticated URL must not reach a filesystem
-call as a Windows network share: touching one makes Windows sign in to that host (NTLM)."""
+"""Touching a UNC path makes Windows sign in (NTLM)."""
 
 from __future__ import annotations
 
@@ -48,7 +47,7 @@ def test_remote_adapter_base_on_a_share_is_dropped(monkeypatch, tmp_path, base):
 def test_activation_tier_never_probes_a_share_base(monkeypatch, base):
     from utils import transformers_version as tv
 
-    monkeypatch.setattr(tv, "_env_offline", lambda: False)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     monkeypatch.setattr(tv, "_hf_json", lambda url, token: {"base_model_name_or_path": base})
     assert tv._remote_lora_base("someone/lora") is None
     seen = []

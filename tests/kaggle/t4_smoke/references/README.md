@@ -178,6 +178,32 @@ hardware:
 * All four cycles emitted the canary `__UNSLOTH__!!!` exactly.
 * The fp16 scaler skipped steps 1, 2 and 3 on every cycle.
 
+### Recapture of 2026-11-29 (kernel `danielhanchen/unsloth-t4-ci-nb39549a454fc-83f0`)
+
+The file now holds the control trace of that kernel: Kaggle image torch
+2.11.0+cu130 / Python 3.13, unsloth and unsloth_zoo 2026.11.12, the
+`control.txt` pins unchanged. Both of its cycles were bitwise identical, and
+the canary (newest transformers / trl / peft) produced the same ten values.
+
+Why the old band (unsloth 2026.8.19, torch 2.10 / Python 3.12) stopped
+matching, measured on one Kaggle T4 image with the pins held fixed:
+
+* unsloth 2026.8.19 + zoo 2026.8.13 on today's image still reproduces the old
+  reference within the band, so the image alone did not move it.
+* Step 1, computed before any optimizer update, moved three times, each by
+  under 0.05%: unsloth #12740 (per-segment SDPA, 9.58494 -> 9.58587), unsloth
+  #13855 (per-device RoPE cache, -> 9.58116) and unsloth-zoo #1866 (fused
+  linear + loss, -> 9.58078). All three are intended kernel / numerics changes.
+* lr 1e-3 on six rows is chaotic after step 7: four other seeds on the same
+  image spread step 10 from 0.015 to 1.62 on 2026.8.19 and from 0.066 to 1.56
+  on 2026.11.12. Steps 1 to 7 stay within the band, and the old and new final
+  losses sit inside each other's seed spread, so the late divergence is
+  amplification of those step-1 differences rather than a worse optimiser.
+
+The trace no longer reaches its old minimum (smallest loss 0.1616, smallest
+non-NaN grad_norm 7.57), so the absolute floor stays inert; the Tolerance
+section's 0.0871 / 11.2 figures describe the August capture.
+
 The committed file is the `control`-labelled report of that run, per the
 recipe below. Peak
 reserved memory was 0.7 GB per payload and each cycle trained in 15-26 s.

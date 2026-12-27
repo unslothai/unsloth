@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""A launched engine verifies TLS against Studio's certifi bundle, not the one its lock pinned."""
-
 from __future__ import annotations
 
 import inspect
@@ -39,6 +37,6 @@ def test_a_missing_bundle_file_sets_nothing(monkeypatch, tmp_path):
     assert env == {}
 
 
-def test_the_local_launch_applies_it():
+def test_both_local_launches_apply_it():
     source = inspect.getsource(managed_engine)
-    assert source.count("_point_tls_at_studio_ca_bundle(child_env)") == 1
+    assert source.count("_point_tls_at_studio_ca_bundle(child_env)") == 2

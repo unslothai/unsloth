@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Reply owners need the whole repository, and one export per message was quadratic.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -18,7 +16,7 @@ function items(): ExportedReplyItem[] {
     { parentId: null, message: { metadata: {} } },
     { parentId: "prompt-1", message: { metadata: research("run-a") } },
     { parentId: "prompt-2", message: { metadata: {} } },
-    // Branches mean the visible list holds at most one reply, so thread.messages cannot answer.
+    // Branches show at most one reply, so thread.messages cannot answer.
     { parentId: "prompt-1", message: { metadata: research("run-b") } },
   ];
 }

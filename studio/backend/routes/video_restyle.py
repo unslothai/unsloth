@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video restyle routes (Cosmos3-Nano-Sim-Transfer on sd-server)."""
-
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 from typing import Any, Optional
 
@@ -34,6 +33,26 @@ def _save_to_gallery(mp4: bytes, meta: dict) -> Optional[dict]:
         return video_gallery.save(mp4, meta)
     except Exception:  # noqa: BLE001 -- the clip is still served from the job dir
         return None
+
+
+# Uploads are held in memory; counted only on the event loop thread, so no lock.
+MAX_HELD_UPLOADS = 4
+_held_uploads = 0
+
+
+@contextlib.contextmanager
+def _upload_slot():
+    global _held_uploads
+    if _held_uploads >= MAX_HELD_UPLOADS:
+        raise HTTPException(
+            status_code = 429,
+            detail = "Restyle is busy reading other uploads. Please try again in a moment.",
+        )
+    _held_uploads += 1
+    try:
+        yield
+    finally:
+        _held_uploads -= 1
 
 
 async def _read_upload(request: Request) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
@@ -76,7 +95,7 @@ async def restyle_status(current_subject: str = Depends(get_current_subject)):
         try:
             await _require_restyle_installer(current_subject)
         except HTTPException as exc:
-            # Only the owner may run setup; everyone else sees why instead of a button that answers 403.
+            # Only the owner may run setup; others see why instead of a button that answers 403.
             state = {**state, "can_setup": False, "refusal": state.get("refusal") or exc.detail}
     return state
 
@@ -86,8 +105,7 @@ class RestyleSetupRequest(BaseModel):
 
 
 async def _require_restyle_installer(current_subject: str = Depends(get_current_subject)) -> None:
-    """Setup installs sd.cpp and writes ~30 GB into Studio's cache: the installation owner's call, as for every other
-    install (an API key only where full API access is enabled)."""
+    """Owner only; API keys need full API access."""
     from auth import policy
 
     await policy.require_owner()
@@ -138,38 +156,37 @@ async def cancel_restyle_setup(current_subject: str = Depends(get_current_subjec
 
 @router.post("/video/restyle/preview")
 async def preview_restyle(request: Request, current_subject: str = Depends(get_current_subject)):
-    _, files = await _read_upload(request)
-    try:
-        frames, seconds = await _frames_from_upload(files)
-        return await asyncio.to_thread(video_restyle.preview, frames, seconds)
-    except RestyleError as exc:
-        raise HTTPException(status_code = 400, detail = str(exc))
+    with _upload_slot():
+        _, files = await _read_upload(request)
+        try:
+            frames, seconds = await _frames_from_upload(files)
+            return await asyncio.to_thread(video_restyle.preview, frames, seconds)
+        except RestyleError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc))
 
 
 @router.post("/video/restyle")
 async def start_restyle(request: Request, current_subject: str = Depends(get_current_subject)):
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_model_allowed, video_restyle.MODEL_ID)
-    # Receive the upload before reserving: a reservation holds the GPU, so a slow or stalled body
-    # must not keep every model load and training start refused while it trickles in.
-    upload = await _read_upload(request)
-    try:
-        reservation = video_restyle.runner.reserve(current_account_id())
-    except RestyleBusy as exc:
-        raise HTTPException(status_code = 409, detail = str(exc))
-    # Released here until the shielded start takes it over, which then releases it itself:
-    # a cancelled request must not free a reservation that start() is still about to use.
-    lease = {"route": True}
-    try:
-        return await _start_reserved(upload, reservation, lease)
-    finally:
-        if lease["route"]:
-            video_restyle.runner.release(reservation)
+    with _upload_slot():
+        # Read the upload before reserving: a slow body would hold the GPU and keep training start refused.
+        upload = await _read_upload(request)
+        try:
+            reservation = video_restyle.runner.reserve(current_account_id())
+        except RestyleBusy as exc:
+            raise HTTPException(status_code = 409, detail = str(exc))
+        # The route releases until the shielded start takes over, so cancellation can't free it early.
+        lease = {"route": True}
+        try:
+            return await _start_reserved(upload, reservation, lease)
+        finally:
+            if lease["route"]:
+                video_restyle.runner.release(reservation)
 
 
 def _admit_and_start(**kwargs: Any) -> dict[str, Any]:
-    # Same interlock as a video load: refuse beside training, and hold the training admission while
-    # the runner turns active so a training start in between sees it and refuses.
+    # Hold training admission until the runner is active, so a training start sees it and refuses.
     from core.training.diffusion_training_service import TrainingActiveError
     from routes.inference import _diffusion_training_admission
     from routes.video import _guard_video_load_against_training
@@ -195,9 +212,7 @@ def _admit_and_start(**kwargs: Any) -> dict[str, Any]:
 
 
 def _take_the_gpu(mode: Optional[str] = None) -> None:
-    # The restyle sd-server (~30 GB) is video work: chat and image models evict; Create video is
-    # checked in admit under the arbiter lock, then unloaded in register once every other refusal
-    # passed.
+    # Create video is unloaded in register, only after every other refusal has passed.
     from core.inference import gpu_arbiter
     from core.inference.video import generation_account_in_flight, get_video_backend
     from utils.multi_model_settings import get_multi_model_mode
@@ -207,16 +222,34 @@ def _take_the_gpu(mode: Optional[str] = None) -> None:
     video = get_video_backend()
 
     def admit() -> None:
+        from routes.video import queued_video_count
+
+        # Restyle unloads Create video, so it also waits out the video queue.
+        waiting = queued_video_count()
+        behind = (
+            f" {waiting} more {'is' if waiting == 1 else 'are'} queued behind it."
+            if waiting
+            else ""
+        )
         if video.loading_repo_ids():
             raise HTTPException(
-                status_code = 409, detail = "A video model is loading. Try again when it finishes."
+                status_code = 409,
+                detail = f"A video model is loading.{behind} Try again when it finishes.",
+            )
+        if generation_account_in_flight() is not None:
+            raise HTTPException(
+                status_code = 409,
+                detail = f"A video is generating.{behind} Try again when "
+                + ("they finish." if waiting else "it finishes."),
+            )
+        if waiting:
+            raise HTTPException(
+                status_code = 409,
+                detail = f"{waiting} video{'' if waiting == 1 else 's'} {'is' if waiting == 1 else 'are'} "
+                "queued for Create video. Try again when they finish.",
             )
         if not video.status().get("loaded"):
             return
-        if generation_account_in_flight() is not None:
-            raise HTTPException(
-                status_code = 409, detail = "A video is generating. Try again when it finishes."
-            )
         if mode == "always":
             raise HTTPException(
                 status_code = 409,
@@ -284,7 +317,7 @@ async def cancel_restyle(current_subject: str = Depends(get_current_subject)):
 
 @router.post("/video/restyle/unload")
 async def unload_restyle(current_subject: str = Depends(get_current_subject)):
-    # A managed account may only unload a server its own last job loaded (as video unload checks).
+    # A managed account may only unload a server its own last job loaded.
     owner = None
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_model_allowed, video_restyle.MODEL_ID)

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With HF_HUB_OFFLINE=1 an image or video load reads the cache only, as a local_files_only one does: the planner
-asks the Hub nothing (it asked for the FP8 mirror's listing and the FLUX.3 pipeline index) and the pipeline build
-gets local_files_only=True (it got False, so diffusers' revision / model_info lookups raised OfflineModeIsEnabled
-and failed a load whose files were all cached). No GPU, no network: every Hub API call is patched to fail the test
-and the pipeline build is stubbed."""
-
 from __future__ import annotations
 
 import time
@@ -22,6 +16,13 @@ _HUB_API = (
     "file_exists",
     "list_repo_refs",
 )
+
+
+@pytest.fixture(autouse = True)
+def _roomy_host_ram(monkeypatch):
+    """The host RAM check would refuse Wan2.2 on a 16 GB runner."""
+    from core.inference import diffusion_small_host
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
 
 
 @pytest.fixture
@@ -65,6 +66,8 @@ def _run(monkeypatch, media, repo):
         raise _Built("stub build")
 
     monkeypatch.setattr(cls, "load_pipeline", _load_pipeline)
+    # A CPU-only runner's host RAM check would refuse the float32 load before the Hub.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
     backend = cls()
     backend.begin_load(repo)
     deadline = time.monotonic() + 60
@@ -86,7 +89,6 @@ CASES = [
 def test_hf_hub_offline_load_asks_the_hub_nothing(monkeypatch, hub_calls, media, repo):
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     seen, progress = _run(monkeypatch, media, repo)
-    # The stubbed build ran: the load got that far, and offline.
     assert "stub build" in (progress.get("error") or ""), progress
     assert seen == {"local_files_only": True}
     assert hub_calls == []
@@ -116,8 +118,7 @@ def test_online_loads_keep_their_flag(monkeypatch):
 
 
 def test_another_threads_force_offline_window_does_not_make_a_load_cache_only(monkeypatch):
-    """A short force_hf_offline window (an offline-first config resolve, a llama.cpp load) sets HF_HUB_OFFLINE for
-    the whole process; a media load starting inside it must not be cache-only for its whole run."""
+    """force_hf_offline sets HF_HUB_OFFLINE process-wide."""
     from core.inference import hub_reachability
     from utils.utils import force_hf_offline
 

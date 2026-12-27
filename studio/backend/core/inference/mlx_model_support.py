@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse, from config.json alone, an architecture neither installed mlx-vlm nor mlx-lm can build."""
-
 from __future__ import annotations
 
 import re
@@ -13,7 +11,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# mlx-vlm appends "No module named 'mlx_vlm.speculative.drafters.<type>'": a registry search, not a drafter load (#18972).
+# mlx-vlm's "No module named ...drafters.<type>" is no drafter load (#18972).
 _UPSTREAM_UNSUPPORTED = re.compile(r"Model type ([A-Za-z0-9_.\-]+) not supported")
 
 _FAMILY_HINTS = {
@@ -22,7 +20,7 @@ _FAMILY_HINTS = {
         "Use the GGUF build instead: unsloth/Inkling-2-Mini-GGUF."
     ),
 }
-# Kept clear of routes.inference._NOT_SUPPORTED_HINTS, which would wrap this message in a generic one.
+# Must avoid routes.inference._NOT_SUPPORTED_HINTS, which rewraps it.
 _GENERIC_HINT = (
     "Update Unsloth once a newer mlx-vlm or mlx-lm adds it, or use a GGUF build of this model."
 )
@@ -65,10 +63,20 @@ def _lm_builds(config: dict) -> bool:
     return find_spec(f"mlx_lm.models.{package}") is not None
 
 
+def install_mlx_model_aliases() -> None:
+    try:
+        from core.inference.mlx_qwen4_moe import patch_qwen4_moe
+
+        # Unfused: Fast Verify, DFlash2 and MTP target mlx-vlm's qwen4_exp.
+        patch_qwen4_moe(fused_default = False)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("MLX model aliases not installed: %s", exc)
+
+
 def unsupported_model_type(config) -> Optional[str]:
-    """The ``model_type`` neither installed mlx-vlm nor mlx-lm has a module for, else None (also if inconclusive)."""
     if not isinstance(config, dict) or config.get("model_file"):
         return None
+    install_mlx_model_aliases()
     model_type = config.get("model_type")
     if not isinstance(model_type, str) or not model_type:
         return None
@@ -92,6 +100,5 @@ def unsupported_model_type_message(model_type: str, model_name: Optional[str] = 
 
 
 def upstream_unsupported_message(msg: str) -> Optional[str]:
-    """The readable refusal for mlx-vlm's / mlx-lm's own "Model type X not supported" error, or None."""
     match = _UPSTREAM_UNSUPPORTED.search(msg or "")
     return unsupported_model_type_message(match.group(1)) if match else None

@@ -1,23 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention kernel's CUDA source and its loader.
-
-The kernel is compiled at first use with NVRTC, the runtime compiler the CUDA builds of torch already depend on, and
-launched through the CUDA driver on torch's context and current stream. Nothing is built at install time and no
-compiler toolchain is needed. ``diffusion_int8_attention`` owns everything around it (quantisers, configs, the
-dispatch).
-
-A compile is paid once per machine: NVRTC makes the machine code once per architecture and process (every card of
-that architecture loads the same image, so the driver compiles nothing at load), and the image is kept under
-Studio's cache root, keyed by the source, the defines, the register cap, the architecture, NVRTC and the driver's
-CUDA version, for the next process. Where NVRTC is older than the driver, its PTX is kept instead and the driver
-compiles it at load, as before.
-"""
+"""CUDA source of the INT8 attention kernel and its NVRTC loader with a disk cache."""
 
 from __future__ import annotations
 
 import ctypes
+import functools
 import glob
 import hashlib
 import json
@@ -321,10 +310,12 @@ __device__ __forceinline__ u32 bytesum(u32 w, u32 acc) {
   return y;
 }
 
+// fp32 -> bf16, round to nearest even. NaN -> 0x7fff: the rounding bias can carry a NaN payload into Inf or wrap it to -0.
 __device__ __forceinline__ u32 f2bf16(float x) {
   u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
   u += 0x7fffu + ((u >> 16) & 1u);
-  return u >> 16;
+  return nan ? 0x7fffu : u >> 16;
 }
 
 __device__ __forceinline__ u32 f2h(float x) {
@@ -1560,6 +1551,14 @@ extern "C" __global__ void unsloth_i8quant_kv(
 #define RMAGIC_I 0x4b400000
 #define RMAGIC_F 12582912.0f
 
+// Same as the attention kernel's f2bf16.
+__device__ __forceinline__ u32 f2bf16(float x) {
+  u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
+  u += 0x7fffu + ((u >> 16) & 1u);
+  return nan ? 0x7fffu : u >> 16;
+}
+
 // The keys a head clipped (attention sinks, v_range), added back after the attention kernel: each key's exact P,
 // 255 * 2^(score - mref) from the same int8 score as the kernel's (qi . ki, the q scale times the K scale of its
 // lane group) in the frame of the kernel's row maximum mref, times the part of its (v - centre) / gain clipped off,
@@ -1644,9 +1643,7 @@ extern "C" __global__ void unsloth_i8resid(
       } else {
         u16 h;
         if (out_kind == 1) {
-          u32 u = __float_as_uint(y);
-          u += 0x7fffu + ((u >> 16) & 1u);
-          h = (u16)(u >> 16);
+          h = (u16)f2bf16(y);
         } else {
           asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(y));
         }
@@ -1672,9 +1669,7 @@ _CU_FUNC_ATTRIBUTE_NUM_REGS = 4
 _CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8
 _KINDS = ("cubin", "ptx")  # the image kinds, in the order the disk is read
 
-# The compiled kernels are kept on disk, so a process (and every card after the first) loads them instead of running
-# NVRTC and the driver's PTX compiler again. ``UNSLOTH_DIFFUSION_INT8_ATTENTION_CACHE``: a directory, or ``0`` for no
-# disk cache; unset, ``int8-attention`` under Studio's cache root.
+# A directory, or 0 for no disk cache; unset, int8-attention under Studio's cache root.
 CACHE_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_CACHE"
 CACHE_DIR_NAME = "int8-attention"
 # Bumped whenever what goes into an image changes in a way the key below does not see (compile options, the loader).
@@ -1684,9 +1679,7 @@ CACHE_MAX_FILES = 64  # images per version directory
 _MAGIC = b"UI8ATTN1"
 _VERSION_DIR = re.compile(r"^v[0-9]+-[0-9a-f]{16}$")
 _OFF = ("0", "off", "false", "no")
-# cuModuleLoadData results (cuda.h CUresult) meaning the cubin can never load on this driver or GPU: INVALID_IMAGE
-# (200), NO_BINARY_FOR_GPU (209), INVALID_PTX (218), JIT_COMPILER_NOT_FOUND (221), UNSUPPORTED_PTX_VERSION (222).
-# The PTX is then used for that key (``_PTX_ONLY`` persists it). Other results say nothing about the image and are raised.
+# cuModuleLoadData results meaning this driver or GPU can never load the cubin; others are raised.
 _IMAGE_UNUSABLE = frozenset({200, 209, 218, 221, 222})
 _PTX_ONLY = ".ptx-only"  # suffix of the marker next to a key whose cubin this host cannot load
 # (root, version dir) -> whether images may be read from and written to it (``_usable_dir``), checked once per process
@@ -1766,6 +1759,32 @@ def nvrtc() -> Any:
     raise RuntimeError("NVRTC not found: " + "; ".join(errors[:3]))
 
 
+@functools.lru_cache(maxsize = 1)
+def _nvrtc_supported_archs() -> Optional[frozenset]:
+    """SM numbers (75, 80, ...) the installed NVRTC can target, or None when it cannot say."""
+    try:
+        lib = nvrtc()
+        count = ctypes.c_int()
+        if lib.nvrtcGetNumSupportedArchs(ctypes.byref(count)) != 0 or count.value <= 0:
+            return None
+        archs = (ctypes.c_int * count.value)()
+        if lib.nvrtcGetSupportedArchs(archs) != 0:
+            return None
+        return frozenset(int(a) for a in archs)
+    except Exception:  # noqa: BLE001 - no NVRTC, or one too old to list its targets
+        return None
+
+
+def nvrtc_arch_supported(capability: Any) -> bool:
+    """False when NVRTC cannot say: gate only the nearest-family fallback on it, never a card with its own config."""
+    archs = _nvrtc_supported_archs()
+    try:
+        sm = int(capability[0]) * 10 + int(capability[1])
+    except Exception:  # noqa: BLE001
+        return False
+    return archs is not None and sm in archs
+
+
 def nvrtc_version() -> tuple:
     lib = nvrtc()
     major, minor = ctypes.c_int(), ctypes.c_int()
@@ -1776,8 +1795,6 @@ def nvrtc_version() -> tuple:
 def _nvrtc_outputs(
     source: str, arch: str, defines: Optional[dict], extra: tuple, whats: tuple
 ) -> tuple:
-    """``whats`` ("PTX", "CUBIN") of ``source`` compiled once for ``arch``. Raises RuntimeError with the compiler
-    log."""
     lib = nvrtc()
     program = ctypes.c_void_p()
     rc = lib.nvrtcCreateProgram(
@@ -1826,8 +1843,7 @@ def compile_ptx(
     arch: str,
     defines: Optional[dict] = None,
 ) -> bytes:
-    """PTX (NUL-terminated) of ``source`` for ``arch`` such as "sm_89" or "compute_89" (the same PTX; the virtual
-    architecture skips the machine-code pass NVRTC runs for a real one). Raises RuntimeError with the compiler log."""
+    """NUL-terminated PTX; a "compute_89" arch skips the machine-code pass NVRTC runs for "sm_89"."""
     return _nvrtc_outputs(source, arch, defines, (), ("PTX",))[0]
 
 
@@ -1837,9 +1853,7 @@ def compile_cubin(
     defines: Optional[dict] = None,
     max_registers: Optional[int] = None,
 ) -> bytes:
-    """Machine code of ``source`` for a real ``arch`` ("sm_89") from NVRTC's PTX compiler, the same whole-program
-    compile the driver runs on a PTX load. The register cap goes to that compiler alone (``--ptxas-options``): the
-    PTX stays the uncapped PTX, as with ``cap_registers``."""
+    """The register cap goes to the PTX compiler alone, so the PTX stays uncapped."""
     extra = (f"--ptxas-options=--maxrregcount={int(max_registers)}",) if max_registers else ()
     return _nvrtc_outputs(source, arch, defines, extra, ("CUBIN",))[0]
 
@@ -1910,8 +1924,7 @@ def driver_version() -> Optional[tuple]:
 
 
 def toolchain_identity() -> dict:
-    """Image depends on NVRTC version and its library file (a patch release keeps the version
-    number) and the driver CUDA version (picks kind: binary); read once per process"""
+    """The library file is included because an NVRTC patch release keeps the version number."""
     found = _IDENTITY.get("value")
     if found is None:
         drv = driver_version()
@@ -1925,17 +1938,14 @@ def toolchain_identity() -> dict:
 
 
 def machine_code_matches_driver() -> bool:
-    """True if NVRTC is at least the driver version: same instructions bit for bit (checked on sm75
-    sm80 sm89 sm120); a newer driver may schedule them differently, so the driver compiles NVRTC
-    PTX itself"""
+    """A driver newer than NVRTC may schedule instructions differently, so it compiles the PTX itself."""
     identity = toolchain_identity()
     drv = identity.get("driver")
     return not drv or tuple(identity["nvrtc"]) >= tuple(drv)
 
 
 def cache_root() -> Optional[str]:
-    """Where compiled images are kept: ``CACHE_ENV``, else ``int8-attention`` under Studio's cache root; None = no
-    disk cache (switched off, or outside the Studio backend)."""
+    """None = no disk cache (switched off, or outside the Studio backend)."""
     raw = (os.environ.get(CACHE_ENV) or "").strip()
     if raw.lower() in _OFF:
         return None
@@ -1995,8 +2005,7 @@ def _private(info: os.stat_result) -> bool:
 
 
 def _usable_dir(root: str, version: str) -> bool:
-    """Images go to disk only in a user-owned dir, not group/world-writable (POSIX; on Windows the
-    dirs are made and used as is); else memory."""
+    """Images go to disk only in a user-owned dir that is not group/world-writable (POSIX)."""
     key = (root, version)
     found = _TRUSTED.get(key)
     if found is not None:
@@ -2020,8 +2029,7 @@ def _usable_dir(root: str, version: str) -> bool:
 
 
 def _cache_read(path: str) -> Optional[bytes]:
-    """The image at ``path``, or None when it is missing, unreadable, not this user's own private file (POSIX) or
-    does not match its checksum (a torn or corrupt file is then removed and rebuilt)."""
+    """None when missing, unreadable, not this user's private file (POSIX) or failing its checksum."""
     try:
         with open(path, "rb") as f:
             if os.name != "nt" and not _private(os.fstat(f.fileno())):
@@ -2051,8 +2059,7 @@ def _cache_read(path: str) -> Optional[bytes]:
 
 
 def _cache_write(path: str, image: bytes) -> None:
-    """Atomic: a temporary file in the same directory renamed over ``path``, so a reader in another process sees the
-    old file, the new one, or none. Any failure only costs the next process a compile."""
+    """Atomic rename, so a reader in another process never sees a partial file."""
     folder = os.path.dirname(path)
     tmp = None
     try:
@@ -2075,11 +2082,8 @@ def _cache_write(path: str, image: bytes) -> None:
 
 
 def _prune(root: str, current: str) -> None:
-    """Keeps ``CACHE_KEEP`` version directories (``current`` and the most recently used others) and
-    ``CACHE_MAX_FILES`` images in ``current``; drops temporary files left by a killed writer."""
     import shutil
     import time
-
     try:
         with os.scandir(root) as entries:
             # only names this module makes: a cache root pointed at a shared directory loses nothing else
@@ -2139,11 +2143,7 @@ def binary(
     defines: dict,
     max_registers: Optional[int] = None,
 ) -> tuple:
-    """(kind, image) to load ``source`` with ``defines`` from on a card of ``capability``: "cubin" (machine code,
-    ``compile_cubin``) or, where NVRTC cannot make machine code or is older than the driver
-    (``machine_code_matches_driver``), "ptx" (``cap_registers`` on ``compile_ptx``, as before the cache: the driver
-    compiles it at load, through its own cache). Made once per process per architecture, and kept on disk
-    (``cache_root``) for the next process. Needs no card: every card of that architecture loads the same image."""
+    """(kind, image): "cubin", or "ptx" where NVRTC cannot make machine code or is older than the driver."""
     memo = _memo(capability, source, defines, max_registers)
     found = _BINARIES.get(memo)
     if found is not None:
@@ -2185,9 +2185,7 @@ def _forget(
     max_registers: Optional[int],
     replacement: tuple,
 ) -> None:
-    """A cubin this driver or GPU cannot load (``_IMAGE_UNUSABLE``): ``replacement`` (the PTX) is used for the rest
-    of the process and kept on disk under its own key, with a marker that sends the next processes straight to it;
-    the cubin is dropped."""
+    """Use the PTX for an unloadable cubin; the marker sends later processes straight to it."""
     path = _image_path(kind, capability, source, defines, max_registers)
     if path:
         _cache_write(path + _PTX_ONLY, b"ptx")
@@ -2247,8 +2245,7 @@ class Function:
             self._shared_limit = int(nbytes)
 
     def launch(self, grid: tuple, block: int, values: tuple, shared: int, stream: int) -> None:
-        """Launch with arguments given as plain integers: one 8-byte slot each (a pointer, an int64, or the bits of
-        an int32 / fp32 in the low half), kept per thread so a launch builds no ctypes objects."""
+        """One 8-byte slot per argument: a pointer, an int64, or int32 / fp32 bits in the low half."""
         slots = getattr(self._local, "slots", None)
         if slots is None or len(slots) != len(values):
             slots = (ctypes.c_uint64 * len(values))()
@@ -2293,9 +2290,7 @@ def load_module(
     defines: dict,
     max_registers: Optional[int] = None,
 ) -> dict:
-    """``source`` compiled with ``defines`` and loaded on torch's context of ``device_index``: {name: Function},
-    cached per process (the compiled image per architecture, ``binary``; the module per card). Not to be called while
-    a CUDA graph is being captured (compiling and loading are not stream operations)."""
+    """Do not call while a CUDA graph is being captured: compiling and loading are not stream operations."""
     import torch
 
     key = (int(device_index), names, tuple(sorted(defines.items())), max_registers)
@@ -2351,8 +2346,7 @@ def load(
 
 
 def load_quantisers(device_index: int, capability: tuple, defines: dict) -> dict:
-    """The quantiser kernels compiled with ``defines`` (HD, BN, RGX; SINKS adds the attention-sink path and
-    unsloth_i8resid) for this device; cached per process."""
+    """Defines: HD, BN, RGX; SINKS adds the attention-sink path and unsloth_i8resid."""
     names = QUANT_KERNELS + (("unsloth_i8resid",) if "SINKS" in defines else ())
     return load_module(device_index, capability, QUANT_SOURCE, names, defines)
 

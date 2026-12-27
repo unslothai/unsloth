@@ -12,30 +12,41 @@ import {
 } from "@/components/ui/dialog";
 import { usePlatformStore } from "@/config/env";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
+import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { type ReactElement, useState } from "react";
+import { repairRecommendationText } from "./repair-recommendation";
 import { SettingsRow } from "./settings-row";
 
-/**
- * Reruns the bundled installer: `studio update` reuses the environment, so only this re-selects
- * the PyTorch index (e.g. to fix a CPU-only wheel). Desktop-only, and hidden for an external
- * backend, where the refusal would arrive after the shell switched to the repair screen.
- */
+/** Only this re-selects the PyTorch index; `studio update` reuses the environment. */
 export function DesktopRepairControl(): ReactElement | null {
   const t = useT();
   const repair = useTauriRepairController();
-  // Not useFullInstallUpgrade(): a Mac the MLX wheels skip still gets PyTorch, only not Train.
+  // A Mac the MLX wheels skip still gets PyTorch, only not Train.
   const upgradesToFull = usePlatformStore(
     (s) => s.chatOnlyReason === "no_torch" && s.isChatOnly() && !s.capabilitiesUnknown(),
   );
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const canRepair = repair !== null && !repair.isExternalServer;
+  const system = useSystemInfo({ enabled: canRepair });
   if (!repair || repair.isExternalServer) return null;
+  const recommended = repairRecommendationText(system.repair_recommendation, t);
 
   return (
     <>
       <SettingsRow
         label={t("settings.general.repairInstall.label")}
         description={t("settings.general.repairInstall.description")}
+        below={
+          recommended ? (
+            <p
+              className="text-xs text-amber-600 dark:text-amber-400"
+              data-testid="repair-recommended"
+            >
+              {recommended}
+            </p>
+          ) : undefined
+        }
       >
         <Button
           variant="outline"
@@ -67,7 +78,6 @@ export function DesktopRepairControl(): ReactElement | null {
             </Button>
             <Button
               onClick={() => {
-                // Close first, or the dialog would sit on top of the repairing screen.
                 setConfirmOpen(false);
                 void repair.repairInstall();
               }}

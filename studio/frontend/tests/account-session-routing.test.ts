@@ -72,8 +72,7 @@ for (const [desktop, loginMode, change, expected] of [
   });
 }
 
-// A session still owing a password change is refused settings (403) though it holds tokens,
-// so the read gate must follow the route, not token presence.
+// Owing a password change gets 403 despite tokens.
 for (const [desktop, loginMode, token, change, expected] of [
   [false, "single", false, false, false],
   [false, "single", true, true, false],

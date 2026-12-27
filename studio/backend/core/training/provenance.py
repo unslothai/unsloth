@@ -108,9 +108,9 @@ def effective_training_load_in_4bit(
 ) -> bool:
     if not bool(config.get("load_in_4bit")):
         return False
-    from utils.transformers_version import latest_tier_active_for
+    from utils.transformers_version import latest_tier_forces_16bit
 
-    latest_tier_active = latest_tier_active_for(model_load_target, hf_token)
+    latest_tier_active = latest_tier_forces_16bit(model_load_target, hf_token)
     if latest_tier_active and resume_requires_original_load_mode(config):
         raise ExactResumeResourcesUnavailable(
             "This checkpoint requires its original 4-bit model load mode, "
@@ -965,8 +965,7 @@ def exact_resume_resource_requirements(config: dict[str, Any]) -> tuple[bool, bo
 
 
 def local_model_resume_expectation(config: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Base of a stored run whose model is a local folder (a continued adapter); checked once
-    loaded, since pinning it as load target would load the bare base."""
+    """Expected base of a stored run whose model is a local folder; checked once the model is loaded."""
     from utils.paths import is_local_path
 
     if not is_local_path(str(config.get("model_name") or "")):

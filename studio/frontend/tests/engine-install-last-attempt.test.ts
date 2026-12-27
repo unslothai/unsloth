@@ -5,17 +5,15 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let EngineInstall: (props: Record<string, unknown>) => unknown;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   ({ EngineInstall } = await vite.ssrLoadModule(
     "/src/features/model-picker/components/inference-engines.tsx",
   ));
@@ -78,4 +76,34 @@ test("opening the install prompt for a retry hides the previous failure", () => 
   assert.match(source, /const failed = engine\.job\.state === "error" && !confirm && !busy;/);
   assert.match(source, /\{\(error \|\| failed\) && \(/);
   assert.match(source, /\{failed && \(\s*<details>/);
+});
+
+const renderInstalled = (management: boolean) =>
+  renderToStaticMarkup(
+    createElement(EngineInstall as never, {
+      management,
+      engine: {
+        engine: "vllm",
+        version: "0.30.0",
+        installed_version: "0.30.0",
+        installed: true,
+        in_use: false,
+        current: true,
+        can_rollback: true,
+        unsupported_reason: null,
+        job: { phase: null, state: null },
+      },
+    }),
+  );
+
+test("Settings keeps the installed version out of the right-aligned action group", () => {
+  const html = renderInstalled(true);
+  assert.doesNotMatch(html, /Installed/);
+  assert.match(html, /class="[^"]*flex-wrap[^"]*justify-end/);
+});
+
+test("the model picker still shows the installed version beside its actions", () => {
+  const html = renderInstalled(false);
+  assert.match(html, /Installed/);
+  assert.doesNotMatch(html, /justify-end/);
 });

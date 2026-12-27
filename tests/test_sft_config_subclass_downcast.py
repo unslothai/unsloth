@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An SFTConfig subclass such as GKDConfig must survive SFTTrainer.__init__ without being downcast."""
-
 from __future__ import annotations
 
 import ast
@@ -61,7 +59,7 @@ NS = _load()
 
 @pytest.fixture
 def trl_like(monkeypatch):
-    """The helper resolves ``import trl.trainer.sft_trainer`` through the parent package, so the whole chain has to be stood in, not just the leaf ``sys.modules`` entry."""
+    """The helper imports trl.trainer.sft_trainer via its parents, so stub the whole chain."""
     import sys
     import types
 
@@ -71,7 +69,7 @@ def trl_like(monkeypatch):
     class SFTConfig(TrainingArguments):
         pass
 
-    class GKDConfig(SFTConfig):  # a TRL config that builds on SFT
+    class GKDConfig(SFTConfig):
         def __init__(
             self,
             lmbda = 0.5,
@@ -80,13 +78,12 @@ def trl_like(monkeypatch):
             self.lmbda = lmbda
             self.beta = beta
 
-    # `_patch_config_pickle_identity` gives the generated class the pristine module and name.
     patched = type(
         "SFTConfig",
         (SFTConfig,),
         {NS["_UNSLOTH_PATCHED_CONFIG_FLAG"]: True},
     )
-    # Home module (`sft_config`) differs from the guard's (`sft_trainer`); model both.
+    # The home module is sft_config but the guard's is sft_trainer; model both.
     patched.__module__ = "trl.trainer.sft_config"
     patched.__qualname__ = "SFTConfig"
 
@@ -115,7 +112,6 @@ def trl_like(monkeypatch):
 
 
 def _guard_fires(args, module):
-    """TRL's own predicate, verbatim from ``SFTTrainer.__init__``."""
     TrainingArguments = args.__class__.__mro__[-2]
     return isinstance(args, TrainingArguments) and not isinstance(args, module.SFTConfig)
 
@@ -137,7 +133,6 @@ def test_widening_stops_the_downcast(trl_like):
 
 
 def test_plain_training_arguments_are_still_converted(trl_like):
-    """The guard exists to convert a bare TrainingArguments; keep that working."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     assert not isinstance(TrainingArguments(), module.SFTConfig)
@@ -151,7 +146,6 @@ def test_instances_of_the_installed_config_still_match(trl_like):
 
 
 def test_calling_the_name_still_builds_the_unsloth_config(trl_like):
-    """Widening must not cost the generated config: SFTConfig(...) is still ours."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     built = module.SFTConfig()
@@ -160,7 +154,6 @@ def test_calling_the_name_still_builds_the_unsloth_config(trl_like):
 
 
 def test_is_idempotent(trl_like):
-    """``patch_trl_rl_trainers`` can run more than once; do not stack shims."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     assert NS["_widen_sft_config_instance_check"](patched) is True
     first = module.SFTConfig
@@ -169,7 +162,6 @@ def test_is_idempotent(trl_like):
 
 
 def test_noop_when_the_module_still_holds_the_pristine_class(trl_like):
-    """Nothing was replaced, so the guard already behaves and we leave it alone."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     module.SFTConfig = pristine
     assert NS["_widen_sft_config_instance_check"](patched) is False
@@ -177,7 +169,6 @@ def test_noop_when_the_module_still_holds_the_pristine_class(trl_like):
 
 
 def test_shim_keeps_the_name_and_answers_to_where_it_lives(trl_like):
-    """Same name, but its OWN module: see the comment at the rebinding."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     shim = module.SFTConfig
@@ -188,17 +179,15 @@ def test_shim_keeps_the_name_and_answers_to_where_it_lives(trl_like):
 
 
 def test_the_shim_is_reachable_by_pickle_under_its_own_module_and_name(trl_like):
-    """Pickle refuses a class unless the object at its ``__module__`` plus ``__qualname__`` IS it, so a shim advertising the displaced class's home raises PicklingError from ``Trainer._save_checkpoint``."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     shim = module.SFTConfig
     home = sys.modules[shim.__module__]
-    # Exactly the identity check pickle performs before it will save the class.
     assert getattr(home, shim.__qualname__) is shim
 
 
 def test_only_the_guards_own_module_is_rebound(trl_like):
-    """Rebinding every holder of the name is WRONG: the generated class must stay what ``trl.SFTConfig`` resolves to (tests/python/test_rl_config_pickling.py, and the pristine-class walk in tests/version_compat/)."""
+    """trl.SFTConfig must stay the generated class, so never rebind every holder of the name."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     assert module.SFTConfig is not patched, "the guard's module was not widened"
@@ -209,7 +198,6 @@ def test_only_the_guards_own_module_is_rebound(trl_like):
 
 
 def test_the_displaced_class_keeps_its_own_home_and_pickles(trl_like):
-    """Both classes stay reachable by pickle under their own module and name."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     home = sys.modules[patched.__module__]
@@ -217,7 +205,7 @@ def test_the_displaced_class_keeps_its_own_home_and_pickles(trl_like):
 
 
 def test_the_shim_carries_the_patched_config_marker(trl_like):
-    """Callers walk back with ``while "_unsloth_patched_rl_config" in cls.__dict__``, so an inherited marker is not enough: the walk would stop on the shim and read Unsloth's field set as TRL's."""
+    """Walk-back loops check cls.__dict__, so the shim needs its own marker."""
     TrainingArguments, pristine, GKDConfig, patched, module, trl_pkg = trl_like
     NS["_widen_sft_config_instance_check"](patched)
     cls = module.SFTConfig

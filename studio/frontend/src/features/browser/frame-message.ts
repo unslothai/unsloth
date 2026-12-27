@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { PercentBox } from "@/features/chat/utils/document-annotations";
 import type { PageStorageArea } from "./page-storage";
 
 export type FrameMessage =
@@ -18,7 +19,7 @@ export type FrameMessage =
   | { type: "download"; name: string; url: string; askFirst?: true }
   | { type: "loaded"; title: string; favicon: string | null }
   | { type: "title"; title: string }
-  | { type: "url"; url: string }
+  | { type: "url"; url: string; pushed?: true }
   | { type: "reload" | "back" | "forward" }
   | { type: "scroll"; x: number; y: number }
   | { type: "history"; back: boolean; forward: boolean }
@@ -26,17 +27,16 @@ export type FrameMessage =
   | { type: "scriptNavigation" }
   | { type: "needsBrowser" }
   | { type: "typed"; reset?: boolean }
-  /** Find in page: how many matches the query has, and which one is shown (-1: none). */
+  /** active -1: no match is shown. */
   | { type: "findResult"; count: number; active: number }
-  /** The page's current markup, for printing; null when it couldn't be copied or was too large. */
+  /** null when the page couldn't be copied or was too large. */
   | { type: "snapshot"; html: string | null }
   | { type: "shortcut"; key: string; shift: boolean }
   | { type: "zoom"; direction: 1 | -1 | 0; wheel: boolean }
   | { type: "annotate"; event: AnnotateEvent }
-  /** The browser agent's answer to command `id` (agent/page-agent.ts); the panel checks `result`. */
+  /** The panel checks `result`. */
   | { type: "agent"; id: string; installed: boolean; result: Record<string, unknown> | null }
-  /** A fetch or XHR to the page's own site, for the panel to make (routes/browser_network.py);
-   *  `request` is null for one the panel won't make (malformed, too large), which then fails. */
+  /** request is null for one the panel won't make (malformed, too large), which then fails. */
   | { type: "request"; id: string; request: PageRequest | null }
   | { type: "requestAbort"; id: string }
   | {
@@ -59,7 +59,6 @@ export type PageRequest = {
   headers: Array<[string, string]>;
   body: ArrayBuffer | null;
   redirect: RedirectMode;
-  /** Fetch's integrity metadata, checked against the body. */
   integrity: string;
   credentials: CredentialsMode;
 };
@@ -72,7 +71,14 @@ const SAME_SITES = new Set<unknown>(["strict", "lax", "none"]);
 
 export type AnnotateRect = { left: number; top: number; width: number; height: number };
 
-/** What the page reports while annotating (`annotation` in routes/browser.py); it draws its own outlines. */
+type WebDrag = { dx: number; dy: number; width: number; height: number; zoom: number };
+
+export type WebAnchor = {
+  parts: Array<{ path: number[]; tag: string; text: string }>;
+  area?: true;
+  drag?: WebDrag;
+};
+
 export type AnnotateEvent =
   | { kind: "ready" }
   | { kind: "up" }
@@ -86,8 +92,11 @@ export type AnnotateEvent =
       image: boolean;
       alt: string;
       area: boolean;
+      element?: { tag: string; selector: string };
+      box?: PercentBox;
+      anchor?: WebAnchor;
     }
-  | { kind: "rects"; rects: Array<[number, AnnotateRect | null]> };
+  | { kind: "rects"; rects: Array<[id: number, rect: AnnotateRect | null, lost?: true]> };
 
 // Same limits as the fetch endpoint.
 const MAX_URL_CHARS = 8192;
@@ -96,7 +105,7 @@ const MAX_BODY_CHARS = 1024 * 1024;
 const MAX_SNAPSHOT_CHARS = 8 * 1024 * 1024;
 const MAX_TITLE_CHARS = 1024;
 const SHORTCUT_KEYS = new Set(["l", "t", "w", "r", "f", "d"]);
-const MAX_QUOTE_CHARS = 300;
+const MAX_QUOTE_CHARS = 4000;
 export const MAX_MARKS = 500;
 // Far past any screen, so a page can't make the panel draw something huge.
 const MAX_COORD = 1_000_000;
@@ -129,6 +138,50 @@ function rect(value: unknown): AnnotateRect | null {
     : { left, top, width, height };
 }
 
+const TAG_NAME = /^[a-z][\w-]{0,40}$/;
+const SELECTOR = /^(?=.{1,160}$)[\w#.:()-]+( > [\w#.:()-]+)*$/;
+const MAX_ANCHOR_PARTS = 50;
+const MAX_ANCHOR_DEPTH = 100;
+const MAX_ANCHOR_TEXT = 120;
+
+const record = (value: unknown) => (value && typeof value === "object" ? (value as Record<string, unknown>) : null);
+
+function markedElement(value: unknown): { tag: string; selector: string } | null {
+  const { tag, selector } = record(value) ?? {};
+  return typeof tag === "string" && TAG_NAME.test(tag) && typeof selector === "string" && SELECTOR.test(selector)
+    ? { tag, selector }
+    : null;
+}
+
+function percentBox(value: unknown): PercentBox | null {
+  const box = rect(value);
+  return box && Object.values(box).every((side) => side >= 0 && side <= 100) ? box : null;
+}
+
+function webAnchor(value: unknown): WebAnchor | null {
+  const { parts, area, drag } = record(value) ?? {};
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+  const kept = parts.slice(0, MAX_ANCHOR_PARTS).flatMap((part) => {
+    const { path, tag, text: opening } = record(part) ?? {};
+    return Array.isArray(path) &&
+      path.length <= MAX_ANCHOR_DEPTH &&
+      path.every((step) => Number.isInteger(step) && step >= 0) &&
+      typeof tag === "string" &&
+      TAG_NAME.test(tag) &&
+      typeof opening === "string"
+      ? [{ path: path as number[], tag, text: opening.slice(0, MAX_ANCHOR_TEXT) }]
+      : [];
+  });
+  if (kept.length === 0) return null;
+  const { dx, dy, width, height, zoom } = record(drag) ?? {};
+  const sides = [dx, dy, width, height, zoom].map(coord);
+  return {
+    parts: kept,
+    ...(area === true && { area }),
+    ...(sides.every((side) => side !== null) && { drag: { dx, dy, width, height, zoom } as WebDrag }),
+  };
+}
+
 function annotateEvent(message: Record<string, unknown>): AnnotateEvent | null {
   switch (message.event) {
     case "ready":
@@ -142,6 +195,9 @@ function annotateEvent(message: Record<string, unknown>): AnnotateEvent | null {
     case "mark": {
       const id = message.id;
       if (typeof id !== "number" || !Number.isSafeInteger(id)) return null;
+      const element = markedElement(message.element);
+      const box = percentBox(message.box);
+      const anchor = webAnchor(message.anchor);
       return {
         kind: "mark",
         id,
@@ -150,13 +206,16 @@ function annotateEvent(message: Record<string, unknown>): AnnotateEvent | null {
         image: message.image === true,
         alt: typeof message.alt === "string" ? message.alt.slice(0, MAX_QUOTE_CHARS) : "",
         area: message.area === true,
+        ...(element && { element }),
+        ...(box && { box }),
+        ...(anchor && { anchor }),
       };
     }
     case "rects": {
       if (!Array.isArray(message.rects)) return null;
-      const rects = message.rects.slice(0, MAX_MARKS).flatMap((entry): Array<[number, AnnotateRect | null]> => {
+      const rects = message.rects.slice(0, MAX_MARKS).flatMap((entry): Array<[number, AnnotateRect | null, true?]> => {
         if (!Array.isArray(entry) || typeof entry[0] !== "number") return [];
-        return [[entry[0], rect(entry[1])]];
+        return [entry[2] === true ? [entry[0], rect(entry[1]), true] : [entry[0], rect(entry[1])]];
       });
       return { kind: "rects", rects };
     }
@@ -197,7 +256,7 @@ function fileName(value: unknown): string | null {
   return value.slice(0, MAX_TITLE_CHARS - extension.length).replace(/[\uD800-\uDBFF]$/, "") + extension;
 }
 
-/** A message from a page, checked field by field: pages can post anything. */
+/** Checked field by field: pages can post anything. */
 export function parseFrameMessage(data: unknown): FrameMessage | null {
   if (!data || typeof data !== "object") return null;
   const message = data as Record<string, unknown>;
@@ -218,7 +277,7 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
     case "external":
     case "url": {
       const url = text(message.url, MAX_URL_CHARS);
-      return url ? { type: message.type, url } : null;
+      return url ? { type: message.type, url, ...(message.pushed === true && { pushed: true }) } : null;
     }
     case "download": {
       const name = fileName(message.name);
@@ -301,7 +360,7 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
   }
 }
 
-// One notice per tab and kind; needsBrowser comes once per page, so it stays until closed or the page goes.
+// needsBrowser comes once per page, so its notice stays until closed or the page goes.
 export const frameNotice = (type: "upload" | "scriptNavigation" | "needsBrowser", tabId: string) => ({
   id: `browser-${type}-${tabId}`,
   ...(type === "needsBrowser" && { duration: Number.POSITIVE_INFINITY }),
@@ -313,7 +372,7 @@ const isUserAction = (message: FrameMessage) =>
   message.type === "download" ||
   message.type === "shortcut";
 
-// Activation outlives the click that loaded the page, so user actions are also rate limited, per page.
+// Activation outlives the loading click, so user actions are also rate limited per page.
 const USER_ACTION_INTERVAL_MS = 1000;
 
 export function userActionGate(): (message: FrameMessage, active: boolean, now: number) => FrameMessage | null {

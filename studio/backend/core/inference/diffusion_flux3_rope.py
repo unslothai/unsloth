@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bit-identical one-kernel RoPE for FLUX.3's eager attention; off via UNSLOTH_DIFFUSION_FLUX3_FUSED_ROPE=0.
-
-Reuses the FLUX.2 kernel (fp32 products and sum, no FMA contraction) on the fp32 Q / K norm outputs. Compiled blocks
-keep stock, so only eager renders change: before a deferred compile, with LoRA, and speed ``off``.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -15,6 +9,7 @@ import threading
 from typing import Any
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX3_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX3_FUSED_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_flux3"
@@ -23,7 +18,6 @@ _LOCK = threading.Lock()
 _STOCK: dict = {}
 # Survives uninstall so a forward that looked up the patch just before teardown still reaches stock.
 _ORIGINAL: list = [None]
-# Set by the first failed launch (JIT / driver / PTX): the rest of the load runs stock, not one failing JIT per call.
 _FAILED = [False]
 _CALLS = [0]
 
@@ -43,16 +37,22 @@ def _kernel() -> Any:
 
 
 def wanted(device: Any = "cuda") -> bool:
-    """Any load dtype: the processor rotates fp32 Q / K norm outputs either way."""
     if disabled():
         return False
     try:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if not str(device).startswith("cuda") or is_rocm_torch(torch):
+    if not str(device).startswith("cuda"):
+        return False
+    if is_rocm_torch(torch) and _rocm_rope_off():
         return False
     return _kernel() is not None
+
+
+def _rocm_rope_off() -> bool:
+    from .diffusion_rocm_fused import FUSED_ROPE_ENV, _mode
+    return _mode(FUSED_ROPE_ENV) == "off"
 
 
 def _eligible(
@@ -98,6 +98,32 @@ def _log_failed(exc: BaseException) -> None:
         pass
 
 
+def _is_oom(exc: BaseException) -> bool:
+    from .diffusion_batched import is_oom_error
+    from .diffusion_rocm_triton_conv3d import _hip_oom
+
+    # Triton's HIP launcher raises a plain RuntimeError, sometimes only "hipErrorOutOfMemory"
+    return is_oom_error(exc) or _hip_oom(exc)
+
+
+def _must_propagate(exc: BaseException) -> bool:
+    from .video_vae_multigpu import sticky_cuda_error
+    return sticky_cuda_error(exc) or _is_oom(exc)
+
+
+def _recover_from_oom() -> None:
+    """Clears the pending launcher error and half-loaded kernels, so the caller's retry relaunches."""
+    from .host_pinning import consume_cuda_error
+
+    consume_cuda_error()
+    try:
+        from .diffusion_rocm_triton_conv3d import reset_unloaded_kernels
+        from .triton_closure_globals import _kernels_in
+        reset_unloaded_kernels(_kernels_in(_kernel(), set()))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _fused_apply_rotary_emb(
     x,
     freqs_cis,
@@ -105,11 +131,9 @@ def _fused_apply_rotary_emb(
     use_real_unbind_dim: int = -1,
     sequence_dim: int = 2,
 ):
-    import torch
-
     stock = _STOCK.get(_ATTR) or _ORIGINAL[0]
-    # Checked before _kernel(): Dynamo graph-breaks on Triton's import path, so a compiled block stays whole on stock.
-    if torch.compiler.is_compiling():
+    # Checked before _kernel(): Dynamo graph-breaks on Triton's import path.
+    if _thread_compiling():
         return stock(
             x,
             freqs_cis,
@@ -124,7 +148,16 @@ def _fused_apply_rotary_emb(
             _CALLS[0] += 1
             return out
         except Exception as exc:  # noqa: BLE001 -- never fail a render over the fast path
+            # OOM goes to the caller's memory recovery; a poisoned context fails stock too.
+            if _must_propagate(exc):
+                if _is_oom(exc):
+                    _recover_from_oom()
+                raise
             _FAILED[0] = True
+            from .host_pinning import consume_cuda_error
+
+            # a failed HIP / CUDA launch can leave the error pending for stock's next launch
+            consume_cuda_error()
             _log_failed(exc)
     return stock(
         x,
@@ -136,7 +169,6 @@ def _fused_apply_rotary_emb(
 
 
 def install(device: Any = "cuda", logger: Any = None) -> bool:
-    """Idempotent; False (nothing patched) when not wanted or diffusers' symbol is not the expected one."""
     if not wanted(device):
         uninstall()
         return False
@@ -146,7 +178,6 @@ def install(device: Any = "cuda", logger: Any = None) -> bool:
         _FAILED[0] = False
         if _ATTR in _STOCK:
             return True
-        # Only a module already loaded (its transformer is in use) is patched.
         mod = sys.modules.get(_MODULE)
         if mod is None:
             return False

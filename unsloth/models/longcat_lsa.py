@@ -1,24 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""LongCat-Flash-Lite-Sparse (``LongcatCausalLM``, no model_type/auto_map/modeling code) on transformers' ``longcat_flash``.
+"""Runs the LSA model dense, which matches sparse inference only at seq_len <= index_topk."""
 
-At seq_len <= index_topk the LSA indexer selects every causal position, so the model is the dense
-Lite network; the indexer weights are kept frozen only to load/save. Longer sequences train dense
-(differs from sparse inference; warned once). Identity experts are scaled by routed_scaling_factor
-as in transformers/vLLM (SGLang leaves them unscaled). The MTP head is not loaded.
-"""
-
+import inspect
 import sys
 import warnings
 
@@ -34,11 +19,13 @@ __all__ = [
 LONGCAT_LSA_MODEL_TYPE = "longcat_flash_lsa"
 _LONGCAT_LSA_ARCHITECTURES = ("LongcatCausalLM",)
 
-# Plain prefixes (no regex groups) so the mapping also runs backwards on save.
+# Plain prefixes; transformers 4's key_mapping and the save-side `_to_checkpoint_key` use these.
 _OE_RENAMES = (
     ("model.oe_embed_tokens", "model.ngram_embeddings.embedders."),
     ("model.oe_embed_proj", "model.ngram_embeddings.post_projs."),
 )
+# Captures the index: transformers 5.27 no longer matches `oe_embed_tokens` in `oe_embed_tokens7`.
+_OE_WEIGHT_RENAMES = tuple((source + r"(\d+)", target + r"\1") for source, target in _OE_RENAMES)
 
 
 def is_longcat_lsa_config_dict(config_dict) -> bool:
@@ -195,8 +182,7 @@ def _classes():
             self.weights_proj = _FrozenWeight(heads, config.hidden_size)
 
     class LongcatNgramEmbedding(nn.Module):
-        """Lite's ``NgramEmbedding``. Takes embed_tokens' output, not the module: an accelerate
-        hook would otherwise move the whole token table to this card."""
+        """Takes embed_tokens' output, not the module: an accelerate hook would move the table to this card."""
 
         def __init__(self, config):
             super().__init__()
@@ -221,8 +207,7 @@ def _classes():
             shift,
             resets = None,
         ):
-            """``context`` shifted right within each segment, zero outside it. A segment ends at an
-            EOS or a -1 history mark, and starts again where ``resets`` is set."""
+            """Shifts `context` right within segments, zero-filled; EOS, a -1 history mark or `resets` starts a new one."""
             length = context.shape[-1]
             positions = torch.arange(length, device = context.device)
             ends = torch.where(
@@ -281,6 +266,12 @@ def _classes():
                     x = x + projected.to(x.device)
             return x / (1 + self.k * (self.n - 1))
 
+    _PARENT_CACHE_KWARG = (
+        "cache"
+        if "cache" in inspect.signature(LongcatFlashModel.forward).parameters
+        else "past_key_values"
+    )
+
     class LongcatLsaModel(LongcatFlashModel):
         config_class = LongcatLsaConfig
 
@@ -319,6 +310,11 @@ def _classes():
             use_cache = None,
             **kwargs,
         ):
+            # transformers 5.24 callers pass the cache as `cache` (past_key_values is its deprecated alias).
+            for name in ("cache", "past_key_values"):
+                if kwargs.get(name) is not None:
+                    past_key_values = kwargs[name]
+                kwargs.pop(name, None)
             if inputs_embeds is not None:
                 raise ValueError(
                     "Unsloth: LongCat-Flash-Lite-Sparse builds its input embeddings from token ids "
@@ -390,7 +386,7 @@ def _classes():
                 input_ids = None,
                 attention_mask = attention_mask,
                 position_ids = position_ids,
-                past_key_values = past_key_values,
+                **{_PARENT_CACHE_KWARG: past_key_values},
                 inputs_embeds = inputs_embeds,
                 use_cache = use_cache,
                 **kwargs,
@@ -469,7 +465,7 @@ def _register_conversions():
         return
     renames = [
         WeightRenaming(source_patterns = source, target_patterns = target)
-        for source, target in _OE_RENAMES
+        for source, target in _OE_WEIGHT_RENAMES
     ]
     base = get_checkpoint_conversion_mapping("longcat_flash") or []
     register_checkpoint_conversion_mapping(

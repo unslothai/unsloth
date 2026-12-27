@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fast CausalLM forwards honour UNSLOTH_RETURN_HIDDEN_STATES, so GRPO's fallback wrapper must not wrap them.
-
-The wrapper forces ``output_hidden_states=True`` and keeps every layer's state alive until the forward returns. The
-fast forwards (``CausalLM_fast_forward`` in llama.py, ``MistralForCausalLM_fast_forward``) return the head input
-directly. On CPU the fast forward runs over the stock transformers decoder body, so the head logic under test is
-the real one, and the wrapped stock forward and the native fast forward are compared on the same weights.
-"""
+"""Fast CausalLM forwards honour UNSLOTH_RETURN_HIDDEN_STATES, so GRPO must not wrap them."""
 
 import contextlib
 import os
@@ -15,6 +9,7 @@ import os
 import pytest
 
 torch = pytest.importorskip("torch")
+from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
 import unsloth  # noqa: F401,E402  (must be imported before transformers)
 from transformers import MistralConfig, Qwen2Config  # noqa: E402
@@ -32,6 +27,8 @@ from unsloth.models.rl_replacements import (  # noqa: E402
     _unsloth_grpo_returns_hidden_states,
     _unsloth_pref_returns_hidden_states,
 )
+
+from tests._flag_blind import flag_blind  # noqa: E402
 
 _WRAPPED = "_unsloth_grpo_hidden_states_forward_wrapped"
 _CONFIG = dict(
@@ -70,13 +67,12 @@ FAMILIES = {
 
 
 def _pair(family):
-    """The stock class and its fast-forward subclass, same weights."""
     stock_cls, fast_factory, config_cls = FAMILIES[family]
     config = config_cls(**_CONFIG)
     if family == "mistral":
         config.sliding_window = None
     torch.manual_seed(0)
-    stock = stock_cls(config).eval()
+    stock = flag_blind(stock_cls(config).eval())
     fast = fast_factory()(config).eval()
     fast.load_state_dict(stock.state_dict())
     return stock, fast
@@ -96,14 +92,13 @@ def _return_hidden_states(value):
 
 
 def _logps(hidden, head, ids, logits_to_keep):
-    """TRL's per-token logps: drop the last position, score the completion window."""
     logits = head(hidden)[:, :-1, :].float()
     targets = ids[:, -logits_to_keep:]
     return torch.log_softmax(logits, dim = -1).gather(-1, targets.unsqueeze(-1)).squeeze(-1)
 
 
 def test_fast_forward_functions_carry_the_marker():
-    # The marker is the function itself, so functools.wraps copies of it are told apart by identity.
+    # The marker is the function itself, so functools.wraps copies are told apart by identity.
     fast_forward = CausalLM_fast_forward(LlamaModel_fast_forward_inference)
     assert getattr(fast_forward, "__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__", None) is fast_forward
     assert (
@@ -127,8 +122,6 @@ def test_wrapper_installed_on_stock_forward_skipped_on_fast_forward(family):
 
 
 def test_fast_forward_under_an_adapter_is_skipped():
-    """A PEFT-shaped holder: the wrap target is the head owner, whose forward is the fast one."""
-
     class Holder(torch.nn.Module):
         def __init__(self, inner):
             super().__init__()
@@ -149,7 +142,6 @@ def test_fast_forward_under_an_adapter_is_skipped():
 
 
 def test_replaced_forward_loses_the_marker():
-    """The marker lives on the function, so a model whose forward is swapped out gets the wrapper again."""
     _, fast = _pair("qwen2")
     original = fast.forward
 
@@ -170,7 +162,7 @@ def test_native_hidden_states_and_logps_match_the_wrapper(family, grad):
     generator = torch.Generator().manual_seed(1)
     ids = torch.randint(0, _CONFIG["vocab_size"], (3, 24), generator = generator)
     mask = torch.ones_like(ids)
-    mask[0, :5] = 0  # left padding, as GRPO batches have
+    mask[0, :5] = 0
     logits_to_keep = 9
     context = contextlib.nullcontext() if grad else torch.no_grad()
     with context, _return_hidden_states("1"):
@@ -204,8 +196,6 @@ def test_native_hidden_states_and_logps_match_the_wrapper(family, grad):
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_return_dict_false_still_returns_hidden_states(family):
-    # The wrapper used to force return_dict = True; without it, a model configured with return_dict = False must
-    # still hand GRPO its hidden states in .logits, the same ones as with return_dict = True.
     _, fast = _pair(family)
     ids = torch.randint(
         0, _CONFIG["vocab_size"], (2, 12), generator = torch.Generator().manual_seed(2)
@@ -220,20 +210,19 @@ def test_return_dict_false_still_returns_hidden_states(family):
 
 
 def _square_pair(family = "qwen2"):
-    """A square head (vocab_size == hidden_size): only the capability signal can tell hidden states from logits."""
+    """With a square head, only the capability signal can tell hidden states from logits."""
     stock_cls, fast_factory, config_cls = FAMILIES[family]
     config = config_cls(**{**_CONFIG, "vocab_size": _CONFIG["hidden_size"]})
     if family == "mistral":
         config.sliding_window = None
     torch.manual_seed(0)
-    stock = stock_cls(config).eval()
+    stock = flag_blind(stock_cls(config).eval())
     fast = fast_factory()(config).eval()
     fast.load_state_dict(stock.state_dict())
     return stock, fast
 
 
 def _gated_cls(family = "qwen2"):
-    """The class shape pre_patch leaves behind: the fast forward behind the _unsloth_fast_path gate."""
     from unsloth.models.llama import _gated_method
 
     stock_cls, fast_factory, _ = FAMILIES[family]
@@ -243,7 +232,7 @@ def _gated_cls(family = "qwen2"):
 
 
 def _amp_prepare(model):
-    """What Accelerator.prepare_model does for native AMP (accelerate/accelerator.py): autocast, then fp32 outputs."""
+    """Mimics Accelerate's native AMP prepare: autocast, then fp32 outputs."""
     from types import MethodType
 
     from accelerate.utils.operations import convert_outputs_to_fp32
@@ -257,7 +246,6 @@ def _amp_prepare(model):
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_decorated_logits_forward_does_not_inherit_capability(family):
-    """functools.wraps copies the marker onto a replacement that returns real logits: it must still be wrapped."""
     from functools import wraps
 
     stock, fast = _square_pair(family)
@@ -273,7 +261,7 @@ def test_decorated_logits_forward_does_not_inherit_capability(family):
     ids = torch.arange(8).unsqueeze(0)
     with torch.no_grad(), _return_hidden_states("1"):
         actual = fast(input_ids = ids).logits
-    # The fallback could not get hidden states (output_hidden_states forced off), so it says this call is logits.
+    # output_hidden_states is forced off, so the fallback reports this call as logits.
     assert _unsloth_grpo_hidden_states_signal(fast) is False
     with torch.no_grad(), _return_hidden_states("0"):
         expected = stock(input_ids = ids).logits
@@ -281,10 +269,9 @@ def test_decorated_logits_forward_does_not_inherit_capability(family):
 
 
 def test_marked_descendant_does_not_override_the_wrappers_call_status():
-    """A fast forward on an auxiliary child must not outvote the installed fallback's per-call degradation."""
     stock, fast = _square_pair()
     assert rl._install_grpo_hidden_states_forward_wrapper(stock) is True
-    stock.module = fast  # an auxiliary .module that the signal's chain walk visits
+    stock.module = fast  # The signal's chain walk visits this auxiliary .module.
     stock._unsloth_grpo_hidden_states_degraded = True
     assert _unsloth_grpo_hidden_states_signal(stock) is False
     stock._unsloth_grpo_hidden_states_degraded = False
@@ -324,7 +311,6 @@ def test_loader_gate_counts_only_on_fast_path_instances(family):
 
 
 def test_amp_prepared_fast_forward_keeps_the_bypass():
-    """Accelerate's AMP prepare hides the marker behind convert_outputs_to_fp32 and autocast; both pass through."""
     pytest.importorskip("accelerate")
     _, fast = _square_pair()
     _amp_prepare(fast)
@@ -340,8 +326,6 @@ def test_amp_prepared_fast_forward_keeps_the_bypass():
 
 
 def test_amp_prepared_logits_forward_is_still_wrapped():
-    """The AMP wrappers are followed only to what they really call: a functools.wraps copy under them, or a stock
-    instance behind the gate, still gets the fallback."""
     from functools import wraps
 
     pytest.importorskip("accelerate")
@@ -361,7 +345,7 @@ def test_amp_prepared_logits_forward_is_still_wrapped():
 
 
 def test_device_hook_follows_the_live_delegate():
-    """Accelerate's device hook copies the marker onto its partial; only its current _old_forward counts."""
+    """Accelerate's device hook copies the marker onto its partial; only current _old_forward counts."""
     hooks = pytest.importorskip("accelerate.hooks")
     stock, fast = _square_pair()
     hooks.add_hook_to_module(
@@ -374,14 +358,13 @@ def test_device_hook_follows_the_live_delegate():
     hooks.add_hook_to_module(
         stale, hooks.AlignDevicesHook(execution_device = "cpu", io_same_device = True)
     )
-    stale._old_forward = stock.forward  # the hook now delegates to a forward that returns logits
+    stale._old_forward = stock.forward
     assert rl._model_supports_unsloth_return_hidden_states(stale) is False
     assert _unsloth_grpo_hidden_states_signal(stale) is None
     assert rl._install_grpo_hidden_states_forward_wrapper(stale) is True
 
 
 def test_data_parallel_wrapper_reaches_the_fast_forward():
-    """DataParallel runs its .module: the installer and the scorer both look through it."""
     _, fast = _square_pair()
     parallel = torch.nn.DataParallel(fast)
     assert rl._model_supports_unsloth_return_hidden_states(parallel) is True
@@ -391,7 +374,6 @@ def test_data_parallel_wrapper_reaches_the_fast_forward():
 
 @pytest.mark.parametrize("device_hook", [False, True])
 def test_square_head_scoring_dispatch(device_hook):
-    """Square head end to end: the signal routes the native hidden states into the head exactly once."""
     _, fast = _square_pair()
     if device_hook:
         hooks = pytest.importorskip("accelerate.hooks")
@@ -415,7 +397,6 @@ def test_square_head_scoring_dispatch(device_hook):
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_scoring_does_not_collect_the_layer_history(family):
-    """config.output_hidden_states = True must not make the decoder keep every layer's state while scoring."""
     _, fast = _pair(family)
     fast.config.output_hidden_states = True
     requested = []
@@ -445,7 +426,6 @@ def test_none_logits_to_keep_means_every_position(family, name):
 
 
 def test_unsloth_delegate_wrapper_counts_only_for_itself():
-    """A wrapper naming its delegate in _unsloth_forward_delegate passes through; a functools.wraps copy does not."""
     from functools import wraps
 
     stock, fast = _square_pair()
@@ -467,7 +447,7 @@ def test_unsloth_delegate_wrapper_counts_only_for_itself():
 
 
 def test_trl_fused_lm_head_passes_through_to_the_fast_forward():
-    """TRL >= 1.15 GRPO puts add_fused_lm_head's forward on every model, copying type(model).forward's metadata."""
+    """TRL >= 1.15 add_fused_lm_head copies type(model).forward's metadata onto every model."""
     trl_utils = pytest.importorskip("trl.trainer.utils")
     if not hasattr(trl_utils, "add_fused_lm_head"):
         pytest.skip("TRL < 1.15 has no add_fused_lm_head")
@@ -488,8 +468,7 @@ def test_trl_fused_lm_head_passes_through_to_the_fast_forward():
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_fallback_over_an_unrecognised_wrapper_keeps_its_hidden_states(family):
-    """A fast forward behind a wrapper the predicate does not know gets the fallback, which asks for
-    output_hidden_states explicitly: scoring mode must honour that request, or every call degrades."""
+    """The fallback asks for output_hidden_states explicitly, so scoring mode must honour it."""
     _, fast = _square_pair(family)
     original = fast.forward
 
@@ -506,3 +485,127 @@ def test_fallback_over_an_unrecognised_wrapper_keeps_its_hidden_states(family):
     assert getattr(fast, "_unsloth_grpo_hidden_states_warning_issued", False) is False
     assert scored.shape == (1, 5, _CONFIG["hidden_size"])
     assert torch.equal(scored, native)
+
+
+class _CountEqual(TorchDispatchMode):
+    """On CUDA each aten::equal reads its result back to the host."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        if func is torch.ops.aten.equal.default:
+            self.calls += 1
+        return func(*args, **(kwargs or {}))
+
+
+def _equal_calls_over_three_scoring_calls(model):
+    ids = torch.arange(10).unsqueeze(0)
+    counter = _CountEqual()
+    with torch.no_grad(), _return_hidden_states("1"):
+        for _ in range(3):
+            with counter:
+                scored = model(input_ids = ids, logits_to_keep = 5).logits
+            assert scored.shape == (1, 5, _CONFIG["hidden_size"])
+    return counter.calls
+
+
+@pytest.mark.parametrize("wrapper", ["verified_stock", "unrecognised_fast"])
+def test_fallback_compares_head_input_once_per_model(wrapper):
+    stock, fast = _square_pair()
+    if wrapper == "verified_stock":
+        model = stock
+    else:
+        model = fast
+        original = fast.forward
+
+        def other_forward(*args, **kwargs):
+            return original(*args, **kwargs)
+
+        fast.forward = other_forward
+    assert rl._install_grpo_hidden_states_forward_wrapper(model) is True
+    assert _equal_calls_over_three_scoring_calls(model) == 1
+    assert _unsloth_grpo_hidden_states_signal(model) is True
+    assert getattr(model, "_unsloth_grpo_hidden_states_unsafe", False) is False
+
+
+class _PreHeadScaledLM(torch.nn.Module):
+    def __init__(
+        self,
+        vocab_size,
+        pre_scale,
+        eval_returns_head_input = False,
+    ):
+        super().__init__()
+        self.config = Qwen2Config(**{**_CONFIG, "hidden_size": 4, "vocab_size": vocab_size})
+        self.pre_scale = pre_scale
+        self.eval_returns_head_input = eval_returns_head_input
+        self.lm_head = torch.nn.Linear(4, vocab_size, bias = False)
+        with torch.no_grad():
+            self.lm_head.weight.copy_(torch.arange(4 * vocab_size).reshape(vocab_size, 4) / 8 + 1)
+            if vocab_size == 4:
+                self.lm_head.weight.copy_(torch.eye(4))
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+    def forward(
+        self,
+        inputs_embeds,
+        logits_to_keep = 0,
+        output_hidden_states = False,
+        return_dict = True,
+    ):
+        from transformers.modeling_outputs import CausalLMOutputWithPast
+
+        hidden = inputs_embeds
+        if self.eval_returns_head_input and not self.training:
+            logits = hidden
+        else:
+            logits = self.lm_head(hidden * self.pre_scale)
+        return CausalLMOutputWithPast(
+            logits = logits[:, -logits_to_keep:],
+            hidden_states = (hidden,) if output_hidden_states else None,
+        )
+
+
+def _scoring_logits(model, embeds):
+    with _return_hidden_states("1"):
+        out = model(inputs_embeds = embeds, logits_to_keep = 1).logits
+    if getattr(model, "_unsloth_grpo_hidden_states_unsafe", False):
+        return out
+    return model.lm_head(out)
+
+
+def test_coincidental_head_input_match_does_not_skip_the_head_check():
+    """A match on an all-zero row proves nothing, so the next input must be checked."""
+    model = _PreHeadScaledLM(vocab_size = 4, pre_scale = 2.0)
+    assert rl._install_grpo_hidden_states_forward_wrapper(model) is True
+    with torch.no_grad():
+        _scoring_logits(model, torch.zeros(1, 2, 4))
+        x = torch.tensor([[[0.0, 1.0, 2.0, 3.0]]])
+        got = _scoring_logits(model, x)
+        want = model.lm_head(x * 2.0)
+    assert getattr(model, "_unsloth_grpo_hidden_states_unsafe", False) is True
+    torch.testing.assert_close(got, want, rtol = 0, atol = 0)
+
+
+def test_head_input_verdict_is_kept_per_train_eval_mode():
+    model = _PreHeadScaledLM(vocab_size = 6, pre_scale = 2.0, eval_returns_head_input = True)
+    assert rl._install_grpo_hidden_states_forward_wrapper(model) is True
+    x = torch.tensor([[[0.0, 1.0, 2.0, 3.0]]])
+    with torch.no_grad():
+        model.eval()
+        torch.testing.assert_close(_scoring_logits(model, x), model.lm_head(x), rtol = 0, atol = 0)
+        model.train()
+        got = _scoring_logits(model, x)
+        want = model.lm_head(x * 2.0)
+    assert getattr(model, "_unsloth_grpo_hidden_states_unsafe", False) is True
+    torch.testing.assert_close(got, want, rtol = 0, atol = 0)

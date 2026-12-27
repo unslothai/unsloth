@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seeds old turns over REST, skipping the streaming path; equivalence to streaming is checked."""
-
 from __future__ import annotations
 
 import time
@@ -22,11 +20,11 @@ def _now_ms() -> int:
 
 
 def _assistant_content(unit: Unit) -> list[dict]:
-    """Reasoning must be a `reasoning` part: a `<think>` inside a text part is not re-parsed on load."""
+    """A `<think>` inside a text part is not re-parsed on load."""
     parts: list[dict] = []
     if unit.reasoning:
         parts.append({"type": "reasoning", "text": unit.reasoning})
-    # Tool calls go between reasoning and answer; order decides which component renders them.
+    # Part order decides which component renders tool calls.
     for call in unit.tool_calls:
         parts.append(dict(call))
     if unit.content:
@@ -35,7 +33,7 @@ def _assistant_content(unit: Unit) -> list[dict]:
 
 
 def turn_marker(index: int, unit_index: int) -> str:
-    """Single source for the user-turn marker: the readiness gate matches this exact string in the DOM."""
+    """The readiness gate matches this exact string in the DOM."""
     return f"studiobench turn {index}: continue with unit {unit_index}"
 
 
@@ -56,7 +54,6 @@ class Seeder:
     auth: StudioAuth
     model_id: str
     log: Callable[[str], None] = print
-    # Sent whole: a partial PUT with pruneMissing would delete everything not in the batch.
     batch_note: str = field(default = "one transaction, pruneMissing", init = False)
 
     def _url(self, path: str) -> str:
@@ -64,7 +61,7 @@ class Seeder:
 
     def create_thread(self, title: str = "studiobench") -> str:
         thread_id = str(uuid.uuid4())
-        # Authenticated helper because the run outlives the 60-minute access token.
+        # The run outlives the 60-minute access token.
         auth_request_json(
             self.auth,
             self._url("/api/chat/threads"),
@@ -85,7 +82,6 @@ class Seeder:
         plan: RungPlan,
         thread_id: Optional[str] = None,
     ) -> SeededThread:
-        """Write every unit except the streamed one into the thread, as user/assistant pairs."""
         thread_id = thread_id or self.create_thread()
         messages: list[dict] = []
         created = _now_ms() - len(plan.seeded_units) * 2000
@@ -125,7 +121,7 @@ class Seeder:
             parent = assistant_id
         started = time.monotonic()
         if messages:
-            # pruneMissing replaces the thread, else every rung after the first would be cumulative.
+            # Without pruneMissing, rungs after the first would be cumulative.
             auth_request_json(
                 self.auth,
                 self._url(f"/api/chat/threads/{thread_id}/messages"),
@@ -160,7 +156,6 @@ class Seeder:
 
 
 def dom_signature(page) -> dict:
-    """What the app BUILT, read from the DOM. The only fair comparison between the two paths."""
     return page.evaluate("() => window.__sb.dom.counts()")
 
 
@@ -169,8 +164,7 @@ def compare_signatures(
     seeded: dict,
     tolerance: float = EQUIVALENCE_TOLERANCE,
 ) -> dict:
-    """Element count is not gated: a streamed reply has usage and timing labels a seeded one lacks."""
-    # Gate on content only: collapsed reasoning panes in seeded threads do not mount their spans.
+    # Seeded collapsed reasoning panes do not mount their spans.
     keys = ("assistant_messages", "content_code_blocks", "content_spans", "reasoning_panes")
     fields: dict = {}
     equivalent = True
@@ -231,7 +225,6 @@ def compare_signatures(
 def measure_chars_per_token(
     text: str, base_url: str, auth: Optional[StudioAuth], model_id: str
 ) -> dict:
-    """Measured chars per token, never an assumed 4.0; the answering source is reported with it."""
     sample = text[:200_000]
     if not sample:
         return {
@@ -274,7 +267,6 @@ def measure_chars_per_token(
                 }
         except Exception:  # noqa: BLE001
             pass
-    # Last resort: word counting is off by tens of percent on code, so the result is labelled.
     words = len(sample.split())
     punct = sum(1 for c in sample if not c.isalnum() and not c.isspace())
     est = max(1, words + punct // 2)

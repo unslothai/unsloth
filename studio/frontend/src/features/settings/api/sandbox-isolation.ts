@@ -20,7 +20,6 @@ export type SandboxToolStatus = {
 
 export type TerminalShell = "bash" | "cmd_isolated" | "cmd_fallback";
 
-// MXC needs x64 or ARM64 Windows 11 build 26100 or newer.
 export type RuntimeUnsupported = "arch" | "build";
 
 export type WindowsSandboxStatus = {
@@ -32,12 +31,9 @@ export type WindowsSandboxStatus = {
   persistentReadGrants: boolean;
   persistentReadGrantsSaved: boolean;
   grantsLockedByEnvironment: boolean;
-  // null: MXC could not tell which host preparation steps are missing.
   hostPrepMissing: string[] | null;
   prepareRepeatsAfterRestart: boolean;
-  // true: MXC runs in Windows' built-in container; false: this Windows has none; null: unknown.
   builtinContainer: boolean | null;
-  // Set only when a Windows update adds the built-in container: this PC's build and the first with it.
   windowsBuild: string | null;
   builtinContainerBuild: string | null;
 };
@@ -50,16 +46,22 @@ export type SandboxSetupPlan = {
   canRun: boolean;
 };
 
-// null on backends without the setting.
 export type SandboxMemoryStatus = {
-  // null: no cap.
   limitGb: number | null;
   savedGb: number;
   defaultGb: number;
-  // true: follows half of this computer's RAM (defaultGb). null: a backend without the choice.
   auto: boolean | null;
   minGb: number;
   maxGb: number;
+  lockedByEnvironment: boolean;
+};
+
+export type SandboxFileSizeStatus = {
+  limitMb: number;
+  savedMb: number;
+  defaultMb: number;
+  minMb: number;
+  maxMb: number;
   lockedByEnvironment: boolean;
 };
 
@@ -70,6 +72,7 @@ export type SandboxStatus = {
   terminalShell: TerminalShell | null;
   windows: WindowsSandboxStatus | null;
   memory: SandboxMemoryStatus | null;
+  fileSize: SandboxFileSizeStatus | null;
   setup: SandboxSetupPlan | null;
   checkedAt: number;
   restored?: number;
@@ -80,6 +83,7 @@ export type SandboxSettingsUpdate = {
   persistentReadGrants?: boolean;
   memoryLimitGb?: number;
   memoryLimitAuto?: true;
+  fileSizeLimitMb?: number;
 };
 
 export type HostPrepState =
@@ -104,7 +108,6 @@ type ApiToolStatus = {
   available?: boolean;
   reason?: string;
   limitations?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   protection_state?: string | null;
   remediation?: string | null;
 };
@@ -112,55 +115,43 @@ type ApiToolStatus = {
 type ApiSetupPlan = {
   action?: string | null;
   elevation?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   manual_command?: string | null;
   reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_run?: boolean;
 };
 
 type ApiWindowsStatus = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   runtime_installed?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   runtime_unsupported?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_dacl_fallback?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_dacl_fallback_saved?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   dacl_locked_by_environment?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   persistent_read_grants?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   persistent_read_grants_saved?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   grants_locked_by_environment?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   host_prep_missing?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   prepare_repeats_after_restart?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   builtin_container?: boolean | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   windows_build?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   builtin_container_build?: string | null;
 };
 
 type ApiMemoryStatus = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   limit_gb?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   saved_gb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_gb?: number;
   auto?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_gb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_gb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
+  locked_by_environment?: boolean;
+};
+
+type ApiFileSizeStatus = {
+  limit_mb?: number;
+  saved_mb?: number;
+  default_mb?: number;
+  min_mb?: number;
+  max_mb?: number;
   locked_by_environment?: boolean;
 };
 
@@ -168,27 +159,21 @@ type ApiSandboxStatus = {
   platform?: string;
   python?: ApiToolStatus;
   terminal?: ApiToolStatus;
-  // biome-ignore lint/style/useNamingConvention: API schema
   terminal_shell?: TerminalShell | null;
   windows?: ApiWindowsStatus | null;
   memory?: ApiMemoryStatus | null;
+  file_size?: ApiFileSizeStatus | null;
   setup?: ApiSetupPlan | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   checked_at?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   grants_restored?: number | null;
 };
 
 type ApiHostPrepJob = {
   id?: string | null;
   state?: HostPrepState;
-  // biome-ignore lint/style/useNamingConvention: API schema
   started_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   finished_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   exit_code?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   output_tail?: string[];
   steps?: string[];
 };
@@ -247,6 +232,20 @@ function windowsFromApi(
   };
 }
 
+function fileSizeFromApi(
+  fileSize: ApiFileSizeStatus | null | undefined,
+): SandboxFileSizeStatus | null {
+  if (!fileSize || typeof fileSize.saved_mb !== "number") return null;
+  return {
+    limitMb: fileSize.limit_mb ?? fileSize.saved_mb,
+    savedMb: fileSize.saved_mb,
+    defaultMb: fileSize.default_mb ?? 4096,
+    minMb: fileSize.min_mb ?? 1,
+    maxMb: fileSize.max_mb ?? 1048576,
+    lockedByEnvironment: fileSize.locked_by_environment ?? false,
+  };
+}
+
 function memoryFromApi(
   memory: ApiMemoryStatus | null | undefined,
 ): SandboxMemoryStatus | null {
@@ -270,6 +269,7 @@ export function statusFromApi(status: ApiSandboxStatus): SandboxStatus {
     terminalShell: status.terminal_shell ?? null,
     windows: windowsFromApi(status.windows),
     memory: memoryFromApi(status.memory),
+    fileSize: fileSizeFromApi(status.file_size),
     setup: setupFromApi(status.setup),
     checkedAt: status.checked_at ?? 0,
   };
@@ -289,7 +289,6 @@ export function jobFromApi(job: ApiHostPrepJob): HostPrepJob {
   };
 }
 
-// Older backends lack these routes; report that apart from a failure.
 async function checked(
   res: Response,
   route: string,
@@ -329,6 +328,9 @@ export async function updateSandboxSettings(
   }
   if (update.memoryLimitAuto) {
     body.memory_limit_auto = true;
+  }
+  if (update.fileSizeLimitMb !== undefined) {
+    body.file_size_limit_mb = update.fileSizeLimitMb;
   }
   const res = await authFetch(ROUTE, {
     method: "PUT",

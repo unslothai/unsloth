@@ -8,6 +8,15 @@ import {
   buildConversationHtmlDocument,
   markdownToHtml,
 } from "../src/features/chat/utils/conversation-html.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
+
+const chat = (title: string, question: string, answer: string) => ({
+  title,
+  messages: [
+    { role: "user", content: question },
+    { role: "assistant", content: answer },
+  ],
+});
 
 test("renders markdown with role sections", () => {
   const body = buildConversationHtmlBody([
@@ -68,6 +77,21 @@ test("the system prompt keeps its text as typed", () => {
   assert.doesNotMatch(body, /<strong>|<ol>|<h1>|<p>/);
 });
 
+test("a reply keeps the line breaks the model wrote", () => {
+  assert.equal(
+    markdownToHtml("Kind regards,\n**Anna Miller**\r\n12 Hill Street"),
+    "<p>Kind regards,<br><strong>Anna Miller</strong><br>12 Hill Street</p>\n",
+  );
+  assert.equal(
+    markdownToHtml("- Roses are red  \n  Violets are blue\n\n> one\n> two\n"),
+    "<ul>\n<li>Roses are red<br>Violets are blue</li>\n</ul>\n<blockquote>\n<p>one<br>two</p>\n</blockquote>\n",
+  );
+  const blocks = markdownToHtml(
+    "# Title\n```\na\nb\n```\n| A |\n| --- |\n| 1 |\n\n- x\n- y\n",
+  );
+  assert.doesNotMatch(blocks, /<br>/);
+});
+
 test("raw HTML from a model is shown as text, except the thinking wrapper", () => {
   const html = markdownToHtml(
     '<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n<details>\n<summary>thinking</summary>\n\nhmm\n\n</details>',
@@ -114,4 +138,89 @@ test("the document is standalone and locks out scripts and remote loads", () => 
   );
   assert.match(doc, /<title>A &lt;\/title&gt;&lt;script&gt;<\/title>/);
   assert.match(doc, /<p>x<\/p>/);
+});
+
+test("each reply names the model that wrote it", () => {
+  const body = buildConversationHtmlBody([
+    {
+      title: "Chat",
+      messages: [
+        { role: "user", content: "Compare" },
+        { role: "assistant", content: "First", model: "gemma-4-E2B-it", quant: "UD-Q4_K_XL" },
+        { role: "assistant", content: "Second", model: "gpt-5 <pro>" },
+        { role: "assistant", content: "Unrecorded" },
+      ],
+    },
+  ]);
+  assert.match(body, /<h3 class="role model-name">gemma-4-E2B-it <span class="quant">UD-Q4_K_XL<\/span><\/h3>/);
+  assert.match(body, /<h3 class="role model-name">gpt-5 &lt;pro&gt;<\/h3>/);
+  assert.equal(body.match(/<h3 class="role">Assistant<\/h3>/g)?.length, 1);
+  assert.match(body, /<h3 class="role">User<\/h3>/);
+});
+
+test("a reply is named as its details sheet names it, audio replies by their stamp", () => {
+  const reply = (custom: Record<string, unknown>) => ({ id: "a", role: "assistant", metadata: { custom } });
+  const stamp = { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF", label: "orpheus-3b-0.1-ft" };
+  assert.deepEqual(
+    replyModel(reply({ modelStamp: stamp, responseDetails: { modelId: "x", modelLabel: "Qwen3-8B-GGUF" } })),
+    { name: "Qwen3-8B-GGUF" },
+  );
+  assert.deepEqual(replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "", responseModelId: "gpt-5" } })), { name: "gpt-5" });
+  assert.deepEqual(replyModel(reply({ modelStamp: stamp })), { name: "orpheus-3b-0.1-ft" });
+  assert.deepEqual(replyModel(reply({ modelStamp: { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF" } })), { name: "unsloth/orpheus-3b-0.1-ft-GGUF" });
+  assert.equal(replyModel(reply({})), undefined);
+});
+
+test("a GGUF reply carries its quant once, without the GGUF suffix the quant implies", () => {
+  const reply = (custom: Record<string, unknown>) => ({ id: "a", role: "assistant", metadata: { custom } });
+  const details = { modelId: "unsloth/gemma-4-E2B-it-GGUF", modelLabel: "gemma-4-E2B-it-GGUF" };
+  const stamp = (ggufVariant: string) => ({ modelId: "unsloth/gemma-4-E2B-it-GGUF", ggufVariant });
+  assert.deepEqual(
+    replyModel(reply({ responseDetails: details, modelStamp: stamp("UD-Q4_K_XL") })),
+    { name: "gemma-4-E2B-it", quant: "UD-Q4_K_XL" },
+  );
+  assert.deepEqual(replyModel(reply({ responseDetails: details, modelStamp: stamp("Q4_K_M") })), { name: "gemma-4-E2B-it", quant: "Q4_K_M" });
+  assert.deepEqual(
+    replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "gemma-4-E2B-it-UD-Q4_K_XL" }, modelStamp: stamp("UD-Q4_K_XL") })),
+    { name: "gemma-4-E2B-it-UD-Q4_K_XL" },
+  );
+  assert.deepEqual(replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "Qwen3-0.6B" } })), { name: "Qwen3-0.6B" });
+});
+
+test("Arabic, Hebrew and Persian chats keep their reading order, as on the chat page", () => {
+  const arabic = chat(
+    "كم سعر PyCharm؟",
+    "كم سعر PyCharm Pro؟",
+    [
+      "## سعر PyCharm",
+      "يمكنك تثبيت Python أولًا.",
+      "1. حمّل PyCharm\n2. English item\n   - Nested item",
+      "> اقتباس من Windows",
+      "| الاسم | Pro |\n| --- | --- |\n| خبز | 2 |",
+      "```\nx = 'سعر'\n```",
+      "- [x] `x` بند",
+    ].join("\n\n"),
+  );
+  const body = buildConversationHtmlBody([arabic, chat("Hello", "Hi", "Hey")]);
+  for (const part of [
+    '<h2 class="conversation-title" dir="auto">كم',
+    '<div class="content" dir="auto">كم',
+    '<h2 dir="auto">سعر',
+    '<p dir="auto">يمكنك',
+    '<ol dir="rtl">\n<li><span dir="auto">حمّل PyCharm</span></li>',
+    '<li><span dir="ltr">English item</span><ul dir="ltr">',
+    '<blockquote dir="rtl">\n<p dir="auto">',
+    '<th dir="auto">الاسم',
+    '<td dir="auto">خبز',
+    "<pre><code>x",
+    '<ul dir="rtl">\n<li><input checked',
+  ]) {
+    assert.ok(body.includes(part), part);
+  }
+  assert.doesNotMatch(body.split("<hr>")[1], / dir=/);
+  const page = buildConversationHtmlDocument("שלום Docker", body);
+  assert.match(page, /<h1 dir="auto">שלום Docker<\/h1>/);
+  assert.match(page, /pre, code, \.formula, \.katex \{ direction: ltr;/);
+  assert.match(page, /\ntable \{ direction: ltr;/);
+  assert.match(page, /\nli > :is\(p, .*text-align: match-parent;/);
 });

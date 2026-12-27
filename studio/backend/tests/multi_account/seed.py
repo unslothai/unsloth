@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frozen pre-account data. Seeding uses sqlite and files, never product storage APIs."""
+"""Seeding uses sqlite and files, never product storage APIs."""
 
 import hashlib
 import json
@@ -67,7 +67,7 @@ def seed_studio_db(path: Path, *, populated: bool = True) -> None:
                 "INSERT INTO app_settings VALUES (?,?,?)",
                 ("legacy-owner-setting", '{"preserve":true}', "2026-01-01"),
             )
-            # Fixed AES-GCM vector: key bytes(range(32)), nonce bytes(range(12)), AAD b'unsloth-studio-credential\0hf_token\0default', plaintext b'hf_legacy_private'.
+            # AES-GCM key bytes(range(32)), AAD unsloth-studio-credential\0hf_token\0default, plain hf_legacy_private
             conn.execute(
                 "INSERT INTO credential_secrets VALUES (?,?,?,?,?,?,?)",
                 (
@@ -130,7 +130,6 @@ def seed_legacy_install(home: Path) -> dict[str, bytes]:
 
 
 def legacy_studio_columns() -> dict[str, tuple[str, ...]]:
-    """Every table in the frozen studio.db schema, with the columns it had then."""
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.executescript(
             Path(__file__).with_name("legacy_studio_schema.sql").read_text(encoding = "utf-8")
@@ -149,7 +148,7 @@ def legacy_studio_columns() -> dict[str, tuple[str, ...]]:
 
 
 def legacy_studio_rows(path: Path) -> dict[str, list[tuple]]:
-    """Read legacy tables through their legacy columns only, so a dropped or renamed column raises here."""
+    """Selects only legacy columns, so a dropped or renamed column raises."""
     rows = {}
     with closing(sqlite3.connect(f"file:{path}?mode=ro", uri = True)) as conn:
         for table, columns in legacy_studio_columns().items():

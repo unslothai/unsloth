@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Health probes reuse one TLS context instead of loading the CA bundle per probe."""
-
 from __future__ import annotations
 
 import http.server
@@ -86,6 +84,6 @@ def test_probes_share_one_tls_context(server, monkeypatch):
     assert b._wait_for_health(timeout = 10.0, interval = 0.01) is True
     assert server.requests == 5
     assert len(built) <= 1, f"{len(built)} TLS contexts for {server.requests} probes"
-    # Unchanged from a bare httpx.get: a fresh connection and cookie jar per probe.
+    # As with a bare httpx.get: a fresh connection and cookie jar per probe.
     assert server.connections == 5
     assert server.cookies_seen == [None] * 5

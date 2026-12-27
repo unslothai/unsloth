@@ -44,8 +44,7 @@ def _x2(
 
 def _plan(layer, small, large):
     cut._NATIVE_PLAN[(None, int(layer.weight_q.shape[0]), int(layer.weight_q.shape[1]))] = {
-        min(cut._RACE_M): small,
-        max(cut._RACE_M): large,
+        m: small if m < cut._NATIVE_LARGE_M else large for m in cut._NATIVE_RACE_M
     }
 
 
@@ -191,7 +190,7 @@ def test_large_inputs_keep_the_row_budget(monkeypatch):
     layer = _layer()
     _plan(layer, 2, 4)
     monkeypatch.setattr(
-        nq, "_INT_MM_FUSED_CHUNK_ELEMS", 512 * 1536
+        nq, "_CUT16_CHUNK_BYTES", 3 * 512 * 1536
     )  # 1536 rows per chunk at 512 features
     calls = []
     nq._FUSED_STATE["codes"] = lambda x2, rot_h: (
@@ -210,11 +209,69 @@ def test_large_inputs_keep_the_row_budget(monkeypatch):
     assert nq._CUT16_CALLS[0] == 3
 
 
+@pytest.mark.parametrize(
+    "in_f, out_f, rows",
+    [
+        (
+            9216,
+            3072,
+            4176,
+        ),  # FLUX.3 klein ff.linear_out at 1024^2
+        (512, 16384, 4096),
+    ],
+)
+def test_cutlass_rows_are_budgeted_by_codes_not_int32(monkeypatch, in_f, out_f, rows):
+    layer = _layer(rot = None, in_f = in_f, out_f = out_f)
+    _plan(layer, 2, 4)
+    calls = []
+    nq._FUSED_STATE["codes"] = lambda x2, rot_h: (
+        calls.append(x2.shape[0])
+        or torch.zeros(x2.shape[0], 1, dtype = torch.int8).expand(-1, x2.shape[1]),
+        torch.ones(x2.shape[0], 1),
+    )
+    monkeypatch.setattr(cut, "native_tile", lambda *a: 4)
+    seen = []
+
+    def gemm(xq, wq, xs, ws, tile):
+        seen.append(xq.shape[0])
+        return torch.zeros(1, 1, dtype = torch.float16).expand(xq.shape[0], wq.shape[0])
+
+    monkeypatch.setattr(cut, "native_gemm", gemm)
+    x2 = torch.zeros(1, 1, dtype = torch.float16).expand(rows, in_f)
+    out = layer._forward_cutlass16(x2, None, rows)
+    assert calls == seen == [rows]
+    assert out.shape == (rows, out_f)
+
+
+def test_cutlass_budget_still_splits_huge_row_counts(monkeypatch):
+    layer = _layer(rot = None, in_f = 9216, out_f = 64)
+    _plan(layer, 2, 4)
+    limit = nq._CUT16_CHUNK_BYTES // (3 * 9216)
+    assert 4608 < limit < 16384
+    calls = []
+    nq._FUSED_STATE["codes"] = lambda x2, rot_h: (
+        calls.append(x2.shape[0])
+        or torch.zeros(x2.shape[0], 1, dtype = torch.int8).expand(-1, x2.shape[1]),
+        torch.ones(x2.shape[0], 1),
+    )
+    monkeypatch.setattr(cut, "native_tile", lambda *a: 4)
+    monkeypatch.setattr(
+        cut,
+        "native_gemm",
+        lambda xq, wq, *a: torch.zeros(xq.shape[0], wq.shape[0], dtype = torch.float16),
+    )
+    rows = 16384
+    x2 = torch.zeros(1, 1, dtype = torch.float16).expand(rows, 9216)
+    out = layer._forward_cutlass16(x2, None, rows)
+    assert len(calls) == -(-rows // limit) and max(calls) <= limit and sum(calls) == rows
+    assert out.shape == (rows, 64)
+
+
 def test_a_chunk_whose_race_kept_cublas_declines_before_any_code(monkeypatch):
     """Chunks below the large-M race read the small slot: if it kept cuBLAS, the whole call declines up front."""
     layer = _layer()
     _plan(layer, None, 4)
-    monkeypatch.setattr(nq, "_INT_MM_FUSED_CHUNK_ELEMS", 512 * 800)  # chunks of under 1024 rows
+    monkeypatch.setattr(nq, "_CUT16_CHUNK_BYTES", 3 * 512 * 800)
     calls = []
     nq._FUSED_STATE["codes"] = _codes_spy(calls)
     monkeypatch.setattr(cut, "native_gemm", lambda *a: pytest.fail("no CUTLASS launch"))
@@ -245,7 +302,7 @@ def test_the_fused_forward_routes_through_the_cutlass_path(monkeypatch):
 
 def _two_plans(layer):
     shape = (int(layer.weight_q.shape[0]), int(layer.weight_q.shape[1]))
-    plan = {min(cut._RACE_M): 2, max(cut._RACE_M): 4}
+    plan = {m: 2 if m < cut._NATIVE_LARGE_M else 4 for m in cut._NATIVE_RACE_M}
     cut._NATIVE_PLAN[(None, *shape)] = dict(plan)
     cut._NATIVE_PLAN[(1, 64, 64)] = dict(plan)  # another device / shape
     return {k: dict(v) for k, v in cut._NATIVE_PLAN.items()}
@@ -298,6 +355,38 @@ def test_cutlass16_gemm_fault_still_falls_back(monkeypatch):
     assert out.shape == (64, 128) and out.dtype == torch.float16
     assert seen == [((64, 512), (512, 128))]
     assert cut._NATIVE_PLAN == {}
+
+
+@pytest.mark.parametrize("ineligible", [True, False])
+def test_int_mm_fallback_keeps_the_int32_row_budget(monkeypatch, ineligible):
+    layer = _layer(rot = None, in_f = 512, out_f = 16384)
+    _plan(layer, 2, 4)
+    nq._FUSED_STATE["codes"] = lambda x2, rot_h: (
+        torch.ones(x2.shape[0], x2.shape[1], dtype = torch.int8),
+        torch.arange(1, x2.shape[0] + 1, dtype = torch.float32)[:, None],
+    )
+
+    def fault(*_a):
+        raise RuntimeError("ui8_gemm status 3")
+
+    monkeypatch.setattr(cut, "native_tile", lambda *a: None if ineligible else 2)
+    monkeypatch.setattr(cut, "native_gemm", fault)
+    seen = []
+
+    def int_mm(a, b):
+        seen.append(a.shape[0])
+        return torch.full((a.shape[0], b.shape[1]), 3, dtype = torch.int32)
+
+    monkeypatch.setattr(torch, "_int_mm", int_mm)
+    rows = 4096
+    out = layer._forward_cutlass16(torch.zeros(rows, 512, dtype = torch.float16), None, rows)
+    limit = nq._INT_MM_FUSED_CHUNK_ELEMS // 16384
+    assert len(seen) > 1 and max(seen) <= limit and sum(seen) == rows
+    ws = layer.weight_scale.view(torch.float32)
+    want = (torch.full((rows, 16384), 3.0) * torch.arange(1, rows + 1.0)[:, None] * ws).to(
+        torch.float16
+    )
+    assert torch.equal(out, want)
 
 
 def test_eager_native_gemm_oom_propagates_and_keeps_plans(monkeypatch):
