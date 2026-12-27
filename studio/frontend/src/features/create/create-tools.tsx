@@ -9,6 +9,8 @@ import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
+import { type ToolMenu, useCreateView } from "./create-store";
+
 export interface CreateTool {
   id: string;
   label: string;
@@ -46,10 +48,11 @@ export interface ToolList {
 const SURFACE =
   "create-pane bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
 
-export const TOOL_RAIL_PANE =
-  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1))]";
-export const TOOL_RAIL_OVER =
-  "-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
+// Always open, the names need room of their own.
+const RAIL_NAMES =
+  "has-[>[data-tool-menu=open]]:[--rail-names:calc(100px*var(--ui-space-scale,1))]";
+export const TOOL_RAIL_PANE = `-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
+export const TOOL_RAIL_OVER = `-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
 
 function ToolButtons({
   tools,
@@ -58,7 +61,11 @@ function ToolButtons({
   fix,
   apart,
   rail = false,
-}: Omit<ToolList, "label" | "dataTour"> & { rail?: boolean }) {
+  menu = "hover",
+}: Omit<ToolList, "label" | "dataTour"> & {
+  rail?: boolean;
+  menu?: ToolMenu;
+}) {
   const button = (tool: CreateTool, open: () => void) => {
     const on = value === tool.id;
     return (
@@ -68,7 +75,11 @@ function ToolButtons({
         type="button"
         aria-pressed={on}
         aria-disabled={tool.blocked ? true : undefined}
-        title={tool.blocked}
+        title={
+          rail && menu === "closed"
+            ? [tool.label, tool.blocked].filter(Boolean).join(": ")
+            : tool.blocked
+        }
         onClick={() =>
           tool.blocked
             ? toast.info(tool.blocked, {
@@ -104,7 +115,7 @@ function ToolButtons({
             className={rail ? "size-4.5" : "size-icon"}
           />
         </span>
-        <span className={rail ? RAIL_NAME : undefined}>{tool.label}</span>
+        <span className={rail ? RAIL_NAME[menu] : undefined}>{tool.label}</span>
       </button>
     );
   };
@@ -129,8 +140,12 @@ function ToolButtons({
   );
 }
 
-const RAIL_NAME =
-  "max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,padding,opacity] duration-200 ease-out group-hover/rail:max-w-32 group-hover/rail:pr-4 group-hover/rail:opacity-100 group-hover/rail:delay-75 group-focus-visible/tool:max-w-32 group-focus-visible/tool:pr-4 group-focus-visible/tool:opacity-100 motion-reduce:transition-none";
+const RAIL_NAME: Record<ToolMenu, string> = {
+  open: "whitespace-nowrap pr-4",
+  closed: "sr-only",
+  hover:
+    "max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,padding,opacity] duration-200 ease-out group-hover/rail:max-w-32 group-hover/rail:pr-4 group-hover/rail:opacity-100 group-hover/rail:delay-75 group-focus-visible/tool:max-w-32 group-focus-visible/tool:pr-4 group-focus-visible/tool:opacity-100 motion-reduce:transition-none",
+};
 
 export function ToolRail({
   label,
@@ -140,8 +155,10 @@ export function ToolRail({
 }: ToolList & {
   floating?: boolean;
 }) {
+  const menu = useCreateView((s) => s.toolMenu);
   return (
     <div
+      data-tool-menu={menu}
       className={cn(
         "create-rail-clear pointer-events-none absolute top-(--create-top) z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
         floating
@@ -161,7 +178,7 @@ export function ToolRail({
             floating && "create-rail-over",
           )}
         >
-          <ToolButtons {...list} rail={true} />
+          <ToolButtons {...list} rail={true} menu={menu} />
         </div>
       </div>
     </div>

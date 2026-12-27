@@ -11,6 +11,7 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
+  SidebarLeft01Icon,
   ApiIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -28,7 +29,14 @@ import {
 import { MenuIcon, StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
-import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenuCheckboxItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Slider } from "@/components/ui/slider";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import { useSidebar } from "@/components/ui/sidebar";
@@ -61,7 +69,7 @@ import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
-import { TILE_HEIGHT, useCreateView } from "./create-store";
+import { TILE_HEIGHT, type ToolMenu, useCreateView } from "./create-store";
 import type { ToolList } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
@@ -299,6 +307,40 @@ const HEADER_CIRCLE =
 
 const TOOL_MENU_SHOWN = "not (pointer: coarse), (max-height: 30rem)";
 
+const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
+  { value: "hover", label: "Expand on hover" },
+  { value: "open", label: "Always expanded" },
+  { value: "closed", label: "Always collapsed" },
+];
+
+/** How the tools at the side show their names; only where they are at the side. */
+export function ToolMenuChoice() {
+  const { isMobile } = useSidebar();
+  const toolMenu = useCreateView((s) => s.toolMenu);
+  const setToolMenu = useCreateView((s) => s.setToolMenu);
+  if (isMobile || !matchMedia(TOOL_MENU_SHOWN).matches) return null;
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        <MenuIcon icon={SidebarLeft01Icon} />
+        Side menu
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-52">
+        <DropdownMenuRadioGroup
+          value={toolMenu}
+          onValueChange={(value) => setToolMenu(value as ToolMenu)}
+        >
+          {TOOL_MENUS.map(({ value, label }) => (
+            <DropdownMenuRadioItem key={value} value={value}>
+              {label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
     origin: asked,
@@ -389,6 +431,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
           Full width
         </DropdownMenuCheckboxItem>
       )}
+      <ToolMenuChoice />
     </StripMenu>
   );
 }
@@ -758,7 +801,7 @@ export function RatioTiles({
 
 export const TOOL_STAGE_PANE = "[--dock-rail:0px]";
 export const TOOL_STRIP_PANE =
-  "[--dock-rail:0px] @[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
+  "[--dock-rail:0px] @[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1)+var(--rail-names,0px))]";
 
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 

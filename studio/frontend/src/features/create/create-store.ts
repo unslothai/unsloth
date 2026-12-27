@@ -11,6 +11,9 @@ import type { WallOrigin } from "./wall-items";
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
 export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
+/** The tools at the side: named while pointed at, always, or never. */
+export type ToolMenu = "hover" | "open" | "closed";
+
 interface CreateView {
   tileHeight: number;
   setTileHeight: (tileHeight: number) => void;
@@ -32,6 +35,8 @@ interface CreateView {
   setStacked: (stacked: boolean) => void;
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
+  toolMenu: ToolMenu;
+  setToolMenu: (toolMenu: ToolMenu) => void;
   showNew: () => void;
   picked: StripSelection;
   setPicked: (picked: StripSelection) => void;
@@ -65,6 +70,8 @@ export const useCreateView = create<CreateView>()(
       setStacked: (stacked) => set({ stacked }),
       fullWidth: false,
       setFullWidth: (fullWidth) => set({ fullWidth }),
+      toolMenu: "hover",
+      setToolMenu: (toolMenu) => set({ toolMenu }),
       showNew: () =>
         set({ starred: false, origin: "all", favorites: false, query: "" }),
       picked: NO_SELECTION,
@@ -89,6 +96,7 @@ export const useCreateView = create<CreateView>()(
         stacked,
         everything,
         fullWidth,
+        toolMenu,
       }) => ({
         tileHeight,
         panelOpen,
@@ -96,6 +104,7 @@ export const useCreateView = create<CreateView>()(
         stacked,
         everything,
         fullWidth,
+        toolMenu,
       }),
     },
   ),
