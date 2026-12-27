@@ -6409,13 +6409,14 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
 
 
 def _stopped_and_server_gone(cancel_event, llama_backend) -> Callable[[], bool]:
-    """Stopped chats keep their slot until the server URL changes; unstopped chats follow the new URL."""
+    """Stopped chats keep their slot until a reload or eject; a crash recovery's server is still theirs."""
     served_by = getattr(llama_backend, "base_url", None)
 
     def _gone() -> bool:
         nonlocal served_by
         current = getattr(llama_backend, "base_url", None)
-        if cancel_event is None or not cancel_event.is_set():
+        recovered = current == getattr(llama_backend, "_crash_recovery_url", None)
+        if recovered or cancel_event is None or not cancel_event.is_set():
             served_by = current
         return current != served_by
 

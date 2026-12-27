@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 from auth.authentication import get_current_subject
 from core.inference import llama_admission
+from core.inference.llama_cpp import LlamaCppBackend, _automatic_recovery_load
 import routes.inference as inference_route
 from state import active_generations
 from .llama_backend_double import FakeLlamaCppBackend
@@ -152,6 +153,31 @@ def test_a_running_chat_survives_a_new_server_address(monkeypatch, route):
         assert await _until(chat.done)
 
     _run(monkeypatch, route, _scenario)
+
+
+@_every_route
+def test_a_chat_stopped_right_after_a_crash_recovery_keeps_its_slot(monkeypatch, route):
+    async def _scenario(backend, chat):
+        # No poll sees the new address before the stop.
+        backend.base_url = backend._crash_recovery_url = "http://127.0.0.1:50002"
+        active_generations.cancel_all()
+        await asyncio.sleep(0.3)
+        assert not chat.done()
+        assert (_slots_held(), active_generations.count()) == (1, 1)
+        backend.base_url = "http://127.0.0.1:None"
+        assert await _until(chat.done)
+        assert (_slots_held(), active_generations.count()) == (0, 0)
+
+    _run(monkeypatch, route, _scenario)
+
+
+def test_only_a_crash_recovery_marks_its_new_address():
+    backend = object.__new__(LlamaCppBackend)
+    with _automatic_recovery_load():
+        backend._take_new_port()
+    assert backend._crash_recovery_url == backend.base_url
+    backend._take_new_port()
+    assert backend._crash_recovery_url is None
 
 
 @_every_route
