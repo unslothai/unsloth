@@ -7766,10 +7766,8 @@ def _torch_ordinal_physical_ids(device_count: int) -> Optional[list[int]]:
     return list(physical_ids)
 
 
-def _rocm_torch_kernel_gaps() -> tuple[dict[int, int], bool]:
-    """Torch ordinal to physical id of each GPU without kernels, and whether that is every GPU.
-
-    Gates on the presented arch, so HSA_OVERRIDE_GFX_VERSION works (#7624); uncertainty fails open."""
+def rocm_ordinals_without_torch_kernels() -> set[int]:
+    """Use torch's presented arch even under HSA_OVERRIDE_GFX_VERSION (#7624)."""
     try:
         import torch
 
@@ -7777,9 +7775,9 @@ def _rocm_torch_kernel_gaps() -> tuple[dict[int, int], bool]:
             getattr(torch.version, "hip", None) is not None
             or "rocm" in getattr(torch, "__version__", "").lower()
         ):
-            return {}, False
+            return set()
         if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
-            return {}, False
+            return set()
 
         tokens = [
             token
@@ -7793,26 +7791,16 @@ def _rocm_torch_kernel_gaps() -> tuple[dict[int, int], bool]:
         unknown = sorted(t for t in tokens if not _CONCRETE_GFX_ARCH.match(t))
         if unknown:
             logger.debug("torch arch list carries non-concrete tokens %s; not gating", unknown)
-            return {}, False
+            return set()
         if not tokens:
-            return {}, False
+            return set()
         supported = set(tokens)
         packs = _torch_kernel_pack_arches(torch)
         if packs is not None:
             supported &= packs
 
-        if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
-            logger.debug("Skipping torch arch gate: torch ordinals are renumbered by a mask")
-            return {}, False
-
-        device_count = torch.cuda.device_count()
-        physical_ids = _torch_ordinal_physical_ids(device_count)
-        if physical_ids is None:
-            return {}, False
-
-        gaps: dict[int, int] = {}
-        readable = 0
-        for ordinal in range(device_count):
+        gaps: set[int] = set()
+        for ordinal in range(torch.cuda.device_count()):
             try:
                 props = torch.cuda.get_device_properties(ordinal)
             except Exception:
@@ -7821,33 +7809,39 @@ def _rocm_torch_kernel_gaps() -> tuple[dict[int, int], bool]:
             if not arch:
                 logger.debug("Torch arch gate: device %s reports no arch; not gating it", ordinal)
                 continue
-            readable += 1
             if arch not in supported:
-                gaps[ordinal] = physical_ids[ordinal]
-
-        # Count ordinals, as a mask may repeat an id.
-        return gaps, bool(readable) and readable == device_count and len(gaps) >= readable
+                gaps.add(ordinal)
+        return gaps
     except Exception as e:
         logger.debug("torch arch coverage probe failed: %s", e)
-        return {}, False
+        return set()
 
 
 def rocm_gpu_ids_without_torch_kernels() -> set[int]:
-    gaps, every_gpu = _rocm_torch_kernel_gaps()
-    # Never drop every device (silent CPU).
-    if every_gpu:
+    # Renumbering invalidates only the physical mapping, not torch's own ordinals.
+    if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
+        return set()
+    gaps = rocm_ordinals_without_torch_kernels()
+    if not gaps:
+        return set()
+    try:
+        import torch
+
+        count = torch.cuda.device_count()
+        physical_ids = _torch_ordinal_physical_ids(count)
+        if physical_ids is None:
+            return set()
+        if len(gaps) < count:
+            return {physical_ids[o] for o in gaps}
+        # Never hide every device from training (silent CPU fallback).
         logger.warning(
             "The installed PyTorch build has no kernels for any GPU on this host "
             "(built for %s); leaving device selection alone.",
             _torch_kernel_arch_tokens(),
         )
-        return set()
-    return set(gaps.values())
-
-
-def rocm_ordinals_without_torch_kernels() -> set[int]:
-    """Torch ordinals, every GPU included: a caller must refuse, not fall back to one of these."""
-    return set(_rocm_torch_kernel_gaps()[0])
+    except Exception as e:
+        logger.debug("Could not map torch devices to physical ids: %s", e)
+    return set()
 
 
 def _torch_kernel_arch_tokens() -> list[str]:

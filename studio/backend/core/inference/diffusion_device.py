@@ -628,8 +628,16 @@ def _faster_card(
 
 
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
-    outgoing = _outgoing_vram_bytes()
     missing = _ordinals_without_torch_kernels()
+    return _rank_by_free_vram([o for o in ordinals if o not in missing]) + sorted(
+        o for o in ordinals if o in missing
+    )
+
+
+def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
+    if len(ordinals) < 2:
+        return ordinals
+    outgoing = _outgoing_vram_bytes()
 
     def _free_vram(ordinal: int) -> int:
         try:
@@ -645,7 +653,7 @@ def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
         except Exception:  # noqa: BLE001 -- an unreadable card sorts last rather than failing the load
             return -(1 << 62)
 
-    return sorted(ordinals, key = lambda ordinal: (ordinal in missing, -_free_vram(ordinal), ordinal))
+    return sorted(ordinals, key = lambda ordinal: (-_free_vram(ordinal), ordinal))
 
 
 def _ordinals_without_torch_kernels() -> set[int]:
@@ -657,18 +665,13 @@ def _ordinals_without_torch_kernels() -> set[int]:
 
 
 def rocm_card_with_torch_kernels() -> Optional[int]:
-    """AMD's Windows torch installs kernels per arch, so card 0 may have none; None keeps the current device."""
+    missing = _ordinals_without_torch_kernels()
+    if not missing:
+        return None
+    if 0 not in missing:
+        # A pooled worker may still be pinned to an uncovered card.
+        return 0
     try:
-        from utils.hardware import hardware as hw
-
-        # Resolve first: a cold get_device() is what sets IS_ROCM.
-        if hw.get_device() != hw.DeviceType.CUDA or not hw.IS_ROCM:
-            return None
-        if len(hw.get_parent_visible_gpu_ids()) < 2:
-            return None
-        missing = _ordinals_without_torch_kernels()
-        if 0 not in missing:
-            return None
         import torch
 
         from .host_pinning import device_integrated_status
@@ -676,7 +679,7 @@ def rocm_card_with_torch_kernels() -> Optional[int]:
         covered = [o for o in range(int(torch.cuda.device_count())) if o not in missing]
         # An APU's free reading is the host pool, so it would outbid a discrete card.
         discrete = [o for o in covered if device_integrated_status(o) is False]
-        ranked = rank_cuda_ordinals(discrete or covered)
+        ranked = _rank_by_free_vram(discrete or covered)
         return ranked[0] if ranked else None
     except Exception:  # noqa: BLE001 -- automatic placement falls back to the current device
         return None

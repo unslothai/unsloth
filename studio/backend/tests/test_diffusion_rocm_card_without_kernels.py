@@ -76,14 +76,29 @@ def test_automatic_load_moves_to_the_card_with_kernels(host):
 
 def test_the_route_plans_the_same_card(host):
     from routes import inference as routes
+
     host(REPORTED, ["gfx1030"])
-    assert asyncio.run(routes._selected_gpu_ordinal(None)) == 1
+
+    async def plan():
+        assert await routes._selected_gpu_ordinal(None) == 1
+        assert media_locality.planned_gpu_ordinal() == (True, 1)
+
+    asyncio.run(plan())
 
 
-def test_a_covered_first_card_is_left_alone(host):
+def test_a_covered_first_card_wins_even_on_a_worker_pinned_elsewhere(host, monkeypatch):
     host(REPORTED, ["gfx1102"])
-    assert dd.auto_cuda_ordinal_for_load() is None
-    dd.refuse_card_without_torch_kernels(None)
+    monkeypatch.setattr(sys.modules["torch"].cuda, "current_device", lambda: 1)
+    assert dd.auto_cuda_ordinal_for_load() == 0
+
+
+def test_renumbered_torch_devices_need_no_physical_mapping(host, monkeypatch):
+    host(REPORTED, ["gfx1030"])
+    monkeypatch.setenv("GPU_DEVICE_ORDINAL", "2,0,1")
+    assert hw.rocm_gpu_ids_without_torch_kernels() == set()
+    assert dd.auto_cuda_ordinal_for_load() == 1
+    with pytest.raises(ValueError, match = "gfx1102"):
+        dd.refuse_card_without_torch_kernels(0)
 
 
 def test_a_discrete_card_beats_an_integrated_one_with_more_memory(host):
@@ -92,11 +107,13 @@ def test_a_discrete_card_beats_an_integrated_one_with_more_memory(host):
 
 
 def test_no_card_with_kernels_is_refused_with_the_fix(host):
+    from core.inference.video import assert_video_precision_available
+
     # The reporter's second install: the gfx1100 pack, on a PC with no gfx1100 card.
     host(REPORTED, ["gfx1100"])
     assert dd.auto_cuda_ordinal_for_load() is None
     with pytest.raises(ValueError) as refused:
-        dd.refuse_card_without_torch_kernels(None)
+        assert_video_precision_available(None, model_kind = "pipeline")
     message = str(refused.value)
     assert "AMD Radeon RX 7600M XT (gfx1102)" in message
     assert "kernels for gfx1100 only" in message
