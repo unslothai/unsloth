@@ -25,7 +25,7 @@ LAYERS, STEPS, LENGTHS = (
     4,
     5,
     (70, 100, 20),
-)  # two rows each: the third micro-batch has under 128 tokens
+)
 
 
 @pytest.fixture(autouse = True)

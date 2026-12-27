@@ -1652,7 +1652,6 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                     and dequant_cache._WINDOW_GGUF_ENABLED
                 ):
                     device, transient = next(iter(peak.items()))
-                    # As in _fits, leave the step peak, all window inputs and a tenth of usable memory.
                     room = int(0.9 * _usable_cuda_bytes(device)) - transient - need - (256 << 20)
                     if room > 0:
                         vote["provider"] = dequant_cache._WindowGGUF(device, room)

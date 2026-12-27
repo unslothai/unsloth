@@ -900,7 +900,6 @@ def _gguf_bytes(shape, dtype):
     return int(shape[0]) * int(shape[1]) * (torch.finfo(dtype).bits // 8)
 
 
-# Weights unpacked in one layer-major window, kept until the layer ends: its swap slot's address is reused.
 _WINDOW_GGUF = None
 _WINDOW_GGUF_ENABLED = (
     os.environ.get("UNSLOTH_GGUF_WINDOW_REUSE", "1").strip().lower() not in _OFF
