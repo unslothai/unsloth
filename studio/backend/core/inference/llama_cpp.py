@@ -6715,7 +6715,8 @@ class _AsAutoPlan(Exception):
             if same and same_kv and self._only_repeats(auto):
                 if not rest:
                     return
-                own, rest = auto, (*(t for t in rest if not t.own_settings), self.now)
+                if not auto.same_server(own):
+                    own, rest = auto, (*(t for t in rest if not t.own_settings), self.now)
             raise self.again(own = own, tries = rest)
         if self.now.ctx_cap:
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
@@ -45343,12 +45344,12 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.auto_batch:
             n_batch = n_ubatch = None
         load_mode = intent.load_mode
-        # Mapping set by hand: said again in a launch that Auto leaves mapped.
-        _as_auto_maps = False
+        # Set by hand and repeated by Auto: still the user's, so no retry may drop it.
+        _as_auto_mode = None
         if _as_auto_trial:
-            _as_auto_maps = "mmap" in (
-                _normalized_load_mode(load_mode) if _as_auto_try.auto_load else None,
-                _last_flag_value(_as_auto_try.extra_args, frozenset({"--load-mode", "-lm"})),
+            _as_auto_mode = _normalized_load_mode(
+                _last_flag_value(_as_auto_try.extra_args, frozenset({"--load-mode", "-lm"}))
+                or (load_mode if _as_auto_try.auto_load else None)
             )
             if _as_auto_try.auto_load:
                 load_mode = None
@@ -60020,9 +60021,9 @@ class LlamaCppBackend:
                         _fit_load_mode,
                     )
                     _fit_load_mode = None
-                _resolved_load_mode = (
-                    load_mode or _fit_load_mode or ("mmap" if _as_auto_maps else None)
-                )
+                _resolved_load_mode = load_mode or _fit_load_mode
+                if not _resolved_load_mode and _as_auto_mode == "mmap":
+                    _resolved_load_mode = "mmap"
                 if (
                     _pin_ram_notice
                     and not load_mode
@@ -60132,7 +60133,9 @@ class LlamaCppBackend:
 
                 # Only when the fit chose the load mode: a user's own pick survives every fallback.
                 self._fit_load_mode_flags = (
-                    list(_load_mode_managed) if (_fit_load_mode and not load_mode) else []
+                    list(_load_mode_managed)
+                    if (_fit_load_mode and not load_mode and not _as_auto_mode)
+                    else []
                 )
                 # An unreadable Vulkan probe must not mark the lock inapplicable: weights may be host-backed.
                 self._memory_mlock_applicable = _mem_host_resident or (

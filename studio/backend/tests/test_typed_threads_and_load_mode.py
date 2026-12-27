@@ -28,6 +28,7 @@ VALUES = {
     "map_arg": {"extra_args": ["--load-mode", "mmap"]},
     "map_t8": {"load_mode": "mmap", "extra_args": ["-t", "8"]},
     "none": {"load_mode": "none"},
+    "none_arg": {"extra_args": ["--load-mode", "none"]},
     "lock": {"load_mode": "mlock"},
 }
 Q4_16 = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|"
@@ -146,6 +147,15 @@ def test_a_load_mode_that_auto_does_not_use_stays_the_users_plan(plans):
         assert on[cell][2] == off[cell][2], cell
     assert _launch(on[Q4_16 + "none"]) == _launch(on[Q4_16 + "auto"])
     assert _launch(off[Q4_16 + "none"]) != _launch(on[Q4_16 + "auto"])
+
+
+def test_a_retry_keeps_the_load_mode_set_by_hand(plans):
+    on, _off = plans
+    assert on[Q4_16 + "auto"][0]["droppable_load_mode"] == ["--load-mode", "none"]
+    for name in ("none", "none_arg"):
+        assert _launch(on[Q4_16 + name]) == _launch(on[Q4_16 + "auto"]), name
+        assert H.flag(on[Q4_16 + name][2], "--load-mode") == "none", name
+        assert on[Q4_16 + name][0]["droppable_load_mode"] == [], name
 
 
 def test_the_thread_default_needs_a_known_count():
