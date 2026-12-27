@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-// The desktop app, before api-base.ts looks for it.
 const page = { hidden: false, documentElement: { classList: { contains: () => false } }, querySelectorAll: () => [{}] };
 const nothing = () => undefined;
 const saved = new Map<string, string>();

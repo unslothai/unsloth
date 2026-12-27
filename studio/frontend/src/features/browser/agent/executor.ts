@@ -1719,7 +1719,7 @@ async function screenshot(tab: BrowserTab, context: Run): Promise<Result> {
   if (entry.kind === "file" && kind === "image") return imageFile(entry);
   if (entry.kind === "file" && !chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
   if (!isTauri) return { ok: false, error: "screenshots of the browser panel need the desktop app; use browser_snapshot." };
-  // A minimised or tray window shows no page either. A file can still have the view of the page before it.
+  // A file can still have the view of the page before it, so only a web entry counts.
   const hidden = entry.kind === "web" && (document.hidden || !chatOnScreen(context)) && hasNativeView(tab.id);
   const pages = document.querySelectorAll<HTMLElement>("[data-browser-page]");
   const element = pages[pages.length - 1];

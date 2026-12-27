@@ -103,8 +103,7 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Call around each picture of the page: a hidden one is drawn from `begins` until the last ends.
-/// True if it has yet to paint.
+/// Opens or closes a picture of the page; true if it opens a hidden page that has yet to paint.
 #[cfg(windows)]
 pub async fn picture<R: tauri::Runtime>(webview: &tauri::Webview<R>, begins: bool) -> bool {
     let Ok(window) = webview.window().hwnd().map(|window| window.0 as isize) else {
@@ -188,7 +187,6 @@ mod follower {
         }
     }
 
-    /// On the window's own thread, like `attach`.
     pub fn picture(window: HWND, begins: bool) -> bool {
         let mut follower = 0;
         // SAFETY: a window that still has the subclass still has its `Follower`.
@@ -320,8 +318,7 @@ mod follower {
     }
 
     impl Follower {
-        /// Tauri gives the page the size in WM_SIZE, which for a minimised window is that of a title
-        /// bar. Pictures of the page and web pages opened meanwhile need the size it has.
+        /// A minimised window's WM_SIZE is its title bar's size; pictures need the page's own.
         unsafe fn page_size(&self) -> Option<LPARAM> {
             let mut bounds = Default::default();
             self.controller.Bounds(&mut bounds).ok()?;

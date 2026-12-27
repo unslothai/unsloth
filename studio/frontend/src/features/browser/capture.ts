@@ -185,7 +185,6 @@ function intersects(a: DOMRect, b: DOMRect): boolean {
   return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
 
-/** The next frame. A minimised or tray window gets none, so there it is over at once. */
 function painted(): Promise<void> {
   return new Promise((resolve) => {
     if (document.hidden) {
