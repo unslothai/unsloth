@@ -30,7 +30,9 @@ function request(init?: RequestInit): Promise<void> {
   };
   const run = queue.then(async () => {
     check();
-    const response = await authFetch(ENDPOINT, init);
+    const response = await authFetch(ENDPOINT, init, {
+      beforeRetry: check,
+    });
     if (!response.ok) throw new Error(`Request failed (${response.status})`);
     const answer = await response.json();
     check();

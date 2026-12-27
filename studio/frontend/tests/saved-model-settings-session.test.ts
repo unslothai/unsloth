@@ -15,6 +15,7 @@ const SIGNED_OUT = "unsloth:auth-session-cleared";
 test("a save still waiting at sign-out is not sent, and a late answer is not shown", async () => {
   const sent: string[] = [];
   const errors: string[] = [];
+  let retry = () => {};
   let answer = (_: Response) => {};
   const { saveModelSettings } = loadWithStubs<typeof Settings>(
     new URL("../src/features/media-catalog/saved-model-settings.ts", import.meta.url),
@@ -22,7 +23,8 @@ test("a save still waiting at sign-out is not sent, and a late answer is not sho
       react: {},
       "@/features/auth": {
         AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT,
-        authFetch: (_url: string, init: RequestInit) => {
+        authFetch: (_url: string, init: RequestInit, options: { beforeRetry: () => void }) => {
+          retry = options.beforeRetry;
           sent.push(JSON.parse(String(init.body)).model);
           return new Promise<Response>((resolve) => {
             answer = resolve;
@@ -36,7 +38,9 @@ test("a save still waiting at sign-out is not sent, and a late answer is not sho
   const recipe = { steps: 9, guidance: 1 };
   const saves = ["a/one", "a/two"].map((model) => saveModelSettings("image", model, null, recipe));
   await new Promise((resolve) => setTimeout(resolve));
+  assert.doesNotThrow(retry);
   fireWindowEvent(SIGNED_OUT, {});
+  assert.throws(retry);
   answer(Response.json({ image: [{ model: "a/one", ...recipe }], video: [] }));
   const next = saveModelSettings("image", "b/mine", null, recipe);
   assert.deepEqual(await Promise.all(saves), [false, false]);
