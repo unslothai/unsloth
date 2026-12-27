@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Needs includeObjectsCollectedByMajorGC; without it, survivors-only profiles hide transient garbage."""
+"""Without includeObjectsCollectedByMajorGC, survivors-only profiles hide transient garbage."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any, Iterable
 
 from ..analysis import CellFailure
 
-# Bytes between samples: resolves per-sibling allocations without perturbing the allocator.
+# Bytes between samples.
 DEFAULT_SAMPLING_INTERVAL = 4096
 
 # includeObjectsCollectedBy*GC needs V8 10.8 (Chrome 108); older builds silently ignore it.
@@ -35,8 +35,6 @@ class HeapFrame:
 
 @dataclass
 class HeapProfile:
-    """Flattened sampling profile: bytes attributed to allocation sites."""
-
     self_bytes: dict[tuple[str, str, int, int], int] = field(default_factory = dict)
     frames: dict[tuple[str, str, int, int], HeapFrame] = field(default_factory = dict)
     total_bytes: int = 0
@@ -100,7 +98,6 @@ class SamplingHeapProfiler:
         self._running = False
 
     def assert_gc_flags_supported(self) -> int:
-        """Checked by version (V8 10.8 / Chrome 108), since older browsers silently ignore the GC flags."""
         version = self.cdp.send("Browser.getVersion") or {}
         product = str(version.get("product", ""))
         major = 0
@@ -153,7 +150,6 @@ class SamplingHeapProfiler:
         return profile
 
     def peek(self) -> HeapProfile:
-        """Reads without stopping: the profiler keeps accumulating, so it is non-destructive."""
         if not self._running:
             raise RuntimeError("SamplingHeapProfiler.peek without start")
         return self._parse(self.cdp.send("HeapProfiler.getSamplingProfile"))
@@ -176,7 +172,6 @@ class SamplingHeapProfiler:
 def survival_ratio(
     allocated: HeapProfile, survivors: HeapProfile, needles: Iterable[str]
 ) -> dict[str, Any]:
-    """Two arms, since one session cannot see both allocation and survival; near zero means churn."""
     needles = tuple(needles)
     if not allocated.included_major_gc:
         raise CellFailure(
@@ -214,8 +209,6 @@ from . import register_instrument  # noqa: E402
 
 
 class HeapInstrument:
-    """Sampling allocation profile per window, including collected objects."""
-
     name = "heap"
     level = 3
 

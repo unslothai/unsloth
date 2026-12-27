@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Block diffusion decoding (SDAR, LLaDA2) with exact prefix KV cache; committed KV computed once."""
+"""Block diffusion decoding (SDAR, LLaDA2) with an exact prefix KV cache."""
 
 import math
 import sys
@@ -31,7 +21,7 @@ from .diffusion_infer import (
 
 __all__ = ["cached_block_sample"]
 
-# The sampler kwargs cached_block_sample takes; other family kwargs are dropped as the recompute sampler does.
+# The sampler kwargs cached_block_sample takes; others are dropped, as the recompute sampler does.
 _CACHED_BLOCK_KWARGS = (
     "max_new_tokens",
     "temperature",
@@ -47,8 +37,6 @@ _CACHED_BLOCK_KWARGS = (
 
 
 class _Frames:
-    """Throttled canvas snapshots and cancellation, host side and outside any compiled region."""
-
     def __init__(
         self,
         on_frame,
@@ -57,7 +45,7 @@ class _Frames:
         progress = None,
     ):
         self.on_frame, self.check_stop, self.interval = on_frame, check_stop, interval
-        # generate_text's Progress: its own throttle, and the GPU never waits for a frame's host copy.
+        # generate_text's Progress, which has its own throttle.
         self.progress = progress
         self.last = -math.inf  # the first frame always goes out, however recently the clock started
 
@@ -100,7 +88,7 @@ class _Frames:
 
 
 class _PrefixCache:
-    """Committed keys / values per layer. A denoising step reads them without writing, so nothing is cropped."""
+    """Committed keys / values per layer; a denoising step reads them without writing."""
 
     def __init__(self):
         self.keys, self.values, self.commit = {}, {}, False
@@ -123,19 +111,17 @@ class _PrefixCache:
         return self.keys[layer_idx].shape[-2] if layer_idx in self.keys else 0
 
     def crop(self, tokens_to_remove):
-        # Negative: drop that many trailing tokens (what DynamicCache.crop does with a negative value).
+        # Negative: drop that many trailing tokens, as DynamicCache.crop does.
         for layer_idx in self.keys:
             self.keys[layer_idx] = self.keys[layer_idx][..., :tokens_to_remove, :]
             self.values[layer_idx] = self.values[layer_idx][..., :tokens_to_remove, :]
 
 
 def _llada2_runner(base, ids, mask, position_ids, cache):
-    """LLaDA2's model forward only takes a square [B, 1, L, L] mask, so a cached step drives its layers directly
-    with the same mask preparation and logits dtype as its forward."""
+    """Calls LLaDA2 layers directly with its forward's [B, 1, L, L] mask prep and logits dtype."""
     inner = base.model
     hidden = inner.word_embeddings(ids)
-    # LLaDA2.0's remote code prepares the 4D additive mask with this helper; LLaDA2.1's dropped it
-    # (create_bidirectional_mask) and its layers add the 4D mask as given, as the graph path passes it.
+    # LLaDA2.0 builds the 4D mask here; LLaDA2.1 dropped it, so layers take the mask as is.
     prepare = getattr(
         sys.modules.get(type(inner).__module__), "_prepare_4d_causal_attention_mask_for_sdpa", None
     )
@@ -156,8 +142,7 @@ def _llada2_runner(base, ids, mask, position_ids, cache):
 
 
 class _StaticPrefixCache:
-    """Fixed-capacity keys / values per layer, written at `rows` (absolute positions). Positions after the
-    active block hold stale values, which the block-causal mask never lets a query read."""
+    """Positions after the active block hold stale values, which the block-causal mask never lets a query read."""
 
     def __init__(self, capacity):
         self.capacity, self.keys, self.values, self.rows = capacity, {}, {}, None
@@ -182,8 +167,7 @@ class _StaticPrefixCache:
 
 
 class _Llada2Graph:
-    """One LLaDA2 block forward (embed, layers, head) over a static cache, captured as a CUDA graph. Shapes
-    depend only on (batch, block, capacity), so a graph serves every request that fits."""
+    """Shapes depend only on (batch, block, capacity), so a graph serves every request that fits."""
 
     def __init__(self, base, batch, block_length, capacity, dtype, device):
         inner = base.model
@@ -226,7 +210,7 @@ class _Llada2Graph:
                     forward()
             torch.cuda.current_stream().wait_stream(stream)
             self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self.graph, stream = stream):
+            with torch.cuda.graph(self.graph, stream = stream, capture_error_mode = "thread_local"):
                 self.logits = forward()
 
     def __call__(self, ids, start):
@@ -238,16 +222,14 @@ class _Llada2Graph:
 
 
 def _llada2_graph(base, batch, block_length, total_length, dtype, device):
-    """A cached graph for this shape, or None when graphs are off, unavailable, or the model carries adapters
-    (capture would freeze their enabled / disabled state)."""
+    """None if graphs are off or adapters would freeze in capture."""
     if any(hasattr(module, "lora_A") for module in base.modules()):
-        # Adapters were added (typically for training): free any graph captured before, with its pool and cache.
+        # Adapters were added: free any graph captured before, with its pool and cache.
         base.__dict__.pop("_unsloth_llada2_graphs", None)
         return None
     if graphs_disabled() or device.type != "cuda":
         return None
-    # Decide the grouped MoE dispatch now (it is otherwise decided on the first forward): an expert loop that
-    # copies counts to the host cannot be captured, so it is not attempted.
+    # Decide MoE dispatch now, not at the first forward; host-copying loops can't be captured.
     from .remote_moe_shims import _grouped_experts
 
     for module in base.modules():
@@ -260,8 +242,7 @@ def _llada2_graph(base, batch, block_length, total_length, dtype, device):
     capacity = -(-capacity // block_length) * block_length
     key = (batch, block_length, capacity, dtype, device)
     graphs = base.__dict__.setdefault("_unsloth_llada2_graphs", {})
-    # A graph replays raw weight addresses: once any parameter or buffer was re-pointed (`model.to(...)` there
-    # and back, a reload with assign, a re-stacked MoE), every captured graph would read freed memory.
+    # Graphs replay raw addresses; any re-pointed parameter or buffer would read freed memory.
     if graphs.get("weights") not in (None, _weight_addresses(base)):
         graphs.clear()
     graph = graphs.get(key)
@@ -286,7 +267,7 @@ def _llada2_graph(base, batch, block_length, total_length, dtype, device):
         graphs[key] = graph
         # Taken after capture: its warm-up may re-point weights (the MoE shim stacks experts lazily).
         graphs["weights"] = _weight_addresses(base)
-        # model.to("cpu") does not see this dict: drop the graphs, their pool and static cache with the move.
+        # model.to("cpu") does not see this dict, so drop the graphs on a move.
         drop_on_move(base, "_unsloth_llada2_graphs")
     return graph
 
@@ -309,8 +290,7 @@ def _sdar_runner(base, ids, mask, position_ids, cache, store_kv):
 
 
 def _select(logits, mask_index, temperature, top_k, top_p, count, threshold):
-    """The block sampler's per-step choice, on the device: sample / argmax, then accept every masked token above
-    `threshold`, or else the `count` most confident (never more than the masks left)."""
+    """Accept masked tokens over threshold, else top-count by confidence, capped at masks left."""
     if temperature > 0:
         logits = logits / temperature
         if top_k and top_k > 0:
@@ -427,8 +407,7 @@ def cached_block_sample(
     cache = _PrefixCache() if family == "llada2" else DynamicCache()
 
     def commit_then_step(commit_start, start, end):
-        """Commit x[:, commit_start:start] and run the first denoising step of x[:, start:end] in one forward,
-        then drop the active block's keys / values again: the active rows attend exactly as in a step forward."""
+        """Commit prefix and first step at once; crop active KV so rows match a step forward."""
         logits = run(x[:, commit_start:end], commit_start, end, cache, True)
         cache.crop(-(end - start))
         return logits[:, start - commit_start :]
@@ -486,8 +465,7 @@ def _graph_block_sample(
     confidence_threshold,
     frames,
 ):
-    """cached_block_sample's loop on a captured block forward. A finished block is committed by one more
-    forward of its final tokens (same graph); prompt blocks are committed the same way."""
+    """A finished block is committed by one more forward of its final tokens."""
     first = prompt_length // block_length
     for block in range(first):
         frames.check()  # replay runs no forward hooks, so the stop check is explicit
@@ -499,7 +477,6 @@ def _graph_block_sample(
             mask_index = window == mask_id
             if not bool(mask_index.any()):
                 break
-            # In-block frames keep step < total; the block end sends step == total once.
             frames.step(x, prompt_length, end, block, min(step, steps - 1), steps, mask_id)
             logits = graph(window, start)
             x0, transfer = _select(
@@ -516,6 +493,6 @@ def _graph_block_sample(
         if eos is not None and bool(torch.isin(x[:, prompt_length:end], eos).any()):
             return x[:, prompt_length:end]
         if block + 1 < num_blocks:
-            frames.check()  # replay runs no forward hooks: a stop asked for at the block-end frame lands here
+            frames.check()  # replay runs no forward hooks, so the stop check is explicit
             graph(window, start)
     return x[:, prompt_length:]

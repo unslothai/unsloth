@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training downloads share the Hub registry; cancel kills the loader subprocess, not a queued
-signal; progress covers current files only and leaving a load phase never verifies the full repo."""
+"""Cancel kills the loader subprocess. Progress covers current files; ending a load phase verifies no full repo."""
 
 from __future__ import annotations
 

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Desktop prints and screenshots natively (src-tauri/src/browser_capture.rs), no share prompt; the
-// web build prints a copy of a framed page and uses region capture where available (Chromium).
-
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { callNative } from "./native-support";
 import { cropTargets } from "./screenshot-support";
@@ -19,14 +16,13 @@ function nativePageOf(tab: BrowserTab): boolean {
   return currentEntry(tab).kind === "web" && hasNativeView(tab.id);
 }
 
-/** Whether a framed page can print. The desktop app's macOS webview drops `print()` from frames. */
+/** The desktop app's macOS webview drops print() from frames. */
 export function canPrintFrames(): boolean {
   return !(isTauri && isMac);
 }
 
 export async function printPage(tab: BrowserTab): Promise<boolean> {
   if (!nativePageOf(tab)) return printFramePage(tab.id);
-  // The menu that asked hides the view; print what the reader sees once it's back.
   await whenNativeViewShown(tab.id);
   return callNative("browser_view_print", { tabId: tab.id }).then(
     () => true,
@@ -34,7 +30,7 @@ export async function printPage(tab: BrowserTab): Promise<boolean> {
   );
 }
 
-// The page's sandbox can't open the print dialog, so a copy prints from a frame that can.
+// The page's sandbox can't print, so a copy prints from a frame that can.
 export async function printFramePage(tabId: string): Promise<boolean> {
   const html = await requestFrameSnapshot(tabId);
   if (!html) return false;
@@ -42,7 +38,7 @@ export async function printFramePage(tabId: string): Promise<boolean> {
   frame.setAttribute("sandbox", "allow-scripts allow-modals");
   frame.setAttribute("aria-hidden", "true");
   frame.tabIndex = -1;
-  // Kept on screen at a pixel: a frame with no size may never lay out its images.
+  // A frame with no size may never lay out its images.
   frame.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none";
   frame.src = apiUrl("/api/browser/print");
   return new Promise((resolve) => {
@@ -52,7 +48,6 @@ export async function printFramePage(tabId: string): Promise<boolean> {
       finished = true;
       window.removeEventListener("message", listener);
       clearTimeout(timer);
-      // print() returns as the dialog closes; a moment more for engines that spool after it.
       setTimeout(() => frame.remove(), 1000);
       resolve(printed);
     };
@@ -63,7 +58,7 @@ export async function printFramePage(tabId: string): Promise<boolean> {
         frame.contentWindow?.postMessage({ type: "unsloth:browser-print", html }, "*");
       } else if (event.data.type === "printed") finish(true);
     };
-    // Only until the copy arrives: the dialog itself stays open as long as the reader wants.
+    // Times out only the copy's arrival, not the print dialog.
     const timer = setTimeout(() => finish(false), PRINT_TIMEOUT_MS);
     window.addEventListener("message", listener);
     document.body.appendChild(frame);
@@ -74,7 +69,6 @@ type CroppableTrack = MediaStreamTrack & { cropTo: (target: unknown) => Promise<
 
 export class OtherSurfaceError extends Error {}
 
-/** Null if nothing captured or sharing stopped; rejects NotAllowedError or OtherSurfaceError. */
 export async function screenshotPage(tab: BrowserTab, element: HTMLElement): Promise<Blob | null> {
   if (isTauri) return nativeScreenshot(tab, element);
   return regionScreenshot(element);
@@ -82,7 +76,6 @@ export async function screenshotPage(tab: BrowserTab, element: HTMLElement): Pro
 
 const png = (bytes: ArrayBuffer) => (bytes.byteLength > 0 ? new Blob([bytes], { type: "image/png" }) : null);
 
-/** A PNG of a native page that isn't on screen (its chat isn't shown); the app shows it off the window for the shot. */
 export async function captureHiddenPage(tab: BrowserTab): Promise<Blob | null> {
   if (!nativePageOf(tab)) return null;
   return png(await callNative<ArrayBuffer>("browser_capture", { tabId: tab.id }));
@@ -90,7 +83,7 @@ export async function captureHiddenPage(tab: BrowserTab): Promise<Blob | null> {
 
 async function nativeScreenshot(tab: BrowserTab, element: HTMLElement): Promise<Blob | null> {
   if (nativePageOf(tab)) {
-    // A native view sits over the DOM and hides under the menu: capture it once it's back.
+    // A native view hides under the menu: capture it once it's back.
     if (!(await whenNativeViewShown(tab.id))) return null;
     return png(await callNative<ArrayBuffer>("browser_capture", { tabId: tab.id }));
   }
@@ -105,7 +98,8 @@ async function nativeScreenshot(tab: BrowserTab, element: HTMLElement): Promise<
           y: rect.top,
           width: rect.width,
           height: rect.height,
-          viewportWidth: window.innerWidth,
+          // innerWidth is rounded down, which can push the crop past the window.
+          viewportWidth: window.visualViewport?.width ?? window.innerWidth,
         },
       }),
     );
@@ -138,7 +132,6 @@ async function regionScreenshot(element: HTMLElement): Promise<Blob | null> {
     await video.play();
     await clearOfOverlays(element);
     return await withChromeHidden(async () => {
-      // The prompt has to leave the screen, and the sharing bar resizes the tab, before the shot.
       if (!(await steadyFrames(video, track, element))) return null;
       const canvas = document.createElement("canvas");
       canvas.width = video.videoWidth;
@@ -154,7 +147,6 @@ async function regionScreenshot(element: HTMLElement): Promise<Blob | null> {
 
 function nextFrame(video: HTMLVideoElement): Promise<void> {
   return new Promise((resolve) => {
-    // Bounded: a video that stops producing frames would otherwise never answer.
     const timer = setTimeout(resolve, 250);
     const done = () => {
       clearTimeout(timer);
@@ -169,7 +161,6 @@ const STEADY_MIN_MS = 250;
 const STEADY_MAX_MS = 2000;
 const STEADY_FRAMES = 3;
 
-/** Wait until frame and page size hold steady (sharing bar settled); false if sharing stopped. */
 async function steadyFrames(video: HTMLVideoElement, track: MediaStreamTrack, element: HTMLElement): Promise<boolean> {
   const started = performance.now();
   let last = "";
@@ -186,7 +177,6 @@ async function steadyFrames(video: HTMLVideoElement, track: MediaStreamTrack, el
   return track.readyState !== "ended" && video.videoWidth > 0;
 }
 
-// Studio UI the shot shouldn't keep: menus closing, dialogs, popovers.
 const OVERLAY_SELECTOR = '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"]';
 
 function intersects(a: DOMRect, b: DOMRect): boolean {
@@ -210,7 +200,6 @@ async function clearOfOverlays(element: HTMLElement, timeoutMs = 1000): Promise<
   await frame();
 }
 
-// Floating UI over the page, hidden while the shot is taken. Annotation marks stay.
 const CAPTURE_STYLE =
   "[data-sonner-toaster],[role=tooltip],[data-radix-popper-content-wrapper]:has([role=tooltip]),.browser-file-toolbar,[data-annotate-chrome]{visibility:hidden!important}";
 

@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """UNSLOTH_OFFLOAD_OPTIMIZER_STATE: loaded from its file so the CPU cases need no GPU unsloth import."""
 
@@ -492,6 +479,51 @@ def test_load_state_dict_keeps_state_on_host(fused):
     assert _state_devices(optimizer) == {"cpu"}
 
 
+def _bf16_adamw():
+    path = os.path.join(_ROOT, "unsloth", "optimizers", "bf16_adamw.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_state_offload_bf16_adamw", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_bf16_adamw_load_state_dict_keeps_state_on_host():
+    pytest.importorskip("triton")
+    module = _module()
+    AdamWBF16 = _bf16_adamw().AdamWBF16
+    params = [
+        torch.nn.Parameter(torch.randn(1 << 20, device = "cuda", dtype = torch.bfloat16))
+        for _ in range(4)
+    ]
+    source = AdamWBF16(params, lr = 1e-3)
+    for p in params:
+        p.grad = torch.ones_like(p)
+    source.step()
+    buffer = io.BytesIO()
+    torch.save(source.state_dict(), buffer)
+    buffer.seek(0)
+    saved = torch.load(buffer, map_location = "cpu", weights_only = True)
+    clones = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    optimizer = AdamWBF16(clones, lr = 1e-3)
+    module.offload_optimizer_state(optimizer, chunk_bytes = 9 << 20)
+    torch.cuda.synchronize()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    optimizer.load_state_dict(saved)
+    torch.cuda.synchronize()
+    assert torch.cuda.max_memory_allocated() - base < 1 << 20
+    assert _state_devices(optimizer) == {"cpu"}
+    for p, q in zip(params, clones):
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+    source.step()
+    optimizer.step()
+    for p, q in zip(params, clones):
+        assert torch.equal(p, q)
+    assert _state_devices(optimizer) == {"cpu"}
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_resumed_bitsandbytes_first_step_stays_chunked():
     bnb = pytest.importorskip("bitsandbytes")
@@ -525,6 +557,68 @@ def test_resumed_bitsandbytes_first_step_stays_chunked():
     assert _state_devices(optimizer) == {"cpu"}
 
 
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_bitsandbytes_load_state_dict_keeps_state_on_host():
+    bnb = pytest.importorskip("bitsandbytes")
+    module = _module()
+    params = _big_params()
+    source = bnb.optim.AdamW8bit(params, lr = 1e-3)
+    for p in params:
+        p.grad = torch.ones_like(p)
+    source.step()
+    buffer = io.BytesIO()
+    torch.save(source.state_dict(), buffer)
+    buffer.seek(0)
+    saved = torch.load(buffer, map_location = "cpu", weights_only = False)
+    clones = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    optimizer = bnb.optim.AdamW8bit(clones, lr = 1e-3)
+    module.offload_optimizer_state(optimizer, chunk_bytes = 3 << 20)
+    torch.cuda.synchronize()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    optimizer.load_state_dict(saved)
+    torch.cuda.synchronize()
+    assert torch.cuda.max_memory_allocated() - base < 1 << 20
+    assert _state_devices(optimizer) == {"cpu"}
+    for p, q in zip(params, clones):
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+    source.step()
+    optimizer.step()
+    for p, q in zip(params, clones):
+        assert torch.equal(p, q)
+    assert _state_devices(optimizer) == {"cpu"}
+
+
+def test_takes_move_to_device_follows_forwarding_wrappers():
+    module = _module()
+
+    class Stock(torch.optim.SGD):
+        def load_state_dict(
+            self,
+            state_dict,
+            move_to_device = True,
+        ):
+            pass
+
+    class Forwarding(Stock):
+        def load_state_dict(self, state_dict, *args, **kwargs):
+            return super().load_state_dict(state_dict, *args, **kwargs)
+
+    class Strict(Stock):
+        def load_state_dict(self, state_dict):
+            pass
+
+    p = [torch.nn.Parameter(torch.zeros(2))]
+    for cls, expected in ((Stock, True), (Forwarding, True), (Strict, False)):
+        optimizer = cls(p, lr = 0.1)
+        assert module._takes_move_to_device(optimizer.load_state_dict, optimizer) is expected
+    plain = torch.optim.SGD(p, lr = 0.1)
+    assert module._takes_move_to_device(plain.load_state_dict, plain) is False
+    forwarding = Forwarding(p, lr = 0.1)
+    assert module._takes_move_to_device(lambda state_dict: None, forwarding) is False
+
+
 def test_unstepped_chunk_size_counts_the_ademamix_double_moment():
     module = _module()
     n = 1000
@@ -550,8 +644,7 @@ def test_mps_synchronize_takes_no_device(monkeypatch):
 
 
 def _q_galore(monkeypatch):
-    # Loaded by path under its real module name (so _chunk_safe sees unsloth.optimizers.*),
-    # without importing the full unsloth package.
+    # Real module names matter to _chunk_safe.
     pytest.importorskip("bitsandbytes")
     for name, path in (
         ("unsloth", [os.path.join(_ROOT, "unsloth")]),
@@ -808,3 +901,32 @@ def test_load_state_dict_tracks_dtensor_state_on_host():
         assert state["exp_avg"]._local_tensor.device.type == "cpu"
     finally:
         dist.destroy_process_group()
+
+
+def test_pinned_state_asks_for_exact_pinned_blocks(monkeypatch):
+    # Asked once, before the first pinned buffer; never for pageable state.
+    module = _module()
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    real_empty = torch.empty
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            calls.append("pin")
+        return real_empty(*args, **kwargs)
+
+    monkeypatch.setattr(module.torch, "empty", empty)
+    p = torch.nn.Parameter(torch.zeros(8))
+    offloader = module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_memory = True)
+    for key in ("exp_avg", "exp_avg_sq"):
+        offloader._host_buffer(p, key, torch.ones(8))
+    assert calls == ["exact", "pin", "pin"]
+    pageable = module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_memory = False)
+    pageable._host_buffer(p, "other", torch.ones(8))
+    assert calls == ["exact", "pin", "pin"]

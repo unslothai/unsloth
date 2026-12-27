@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A custom UNSLOTH_STUDIO_HOME keeps uv, its cache and the uv-managed Python inside the home
-(#11327), so a home on another drive leaves nothing large on the profile drive."""
-
 from __future__ import annotations
 
 import os
@@ -34,11 +31,11 @@ def _between(source: str, start: str, end: str) -> str:
 def _uv_stub(directory: Path) -> None:
     name = "uv.exe" if os.name == "nt" else "uv"
     directory.mkdir(parents = True, exist_ok = True)
-    (directory / name).write_text("#!/bin/sh\n")
+    # uv is refused as another program unless --help lists venv, as astral's does (#21474).
+    (directory / name).write_text(
+        '#!/bin/sh\n[ "$1" = --help ] && echo "  venv  Create a virtual environment"\nexit 0\n'
+    )
     (directory / name).chmod(0o755)
-
-
-# ── install.ps1 ──
 
 
 def _ps1_private_uv(
@@ -62,6 +59,7 @@ $studioUsesLegacyLayout = ${str(legacy).lower()}
 function Test-StudioHomeIsCustom {{ return ${str(not profile_default).lower()} }}
 function Write-StudioRootOwnerMarker {{ param($Root) $script:claimedBeforePython = -not (Test-Path (Join-Path $Root "python")) }}
 function Test-UvCandidateVersion {{ param($exe) return ${str(private_ok).lower()} }}
+function Test-UvVersionOk {{ return $true }}
 $script:claimedBeforePython = $null
 {block}
 "claimed=$($script:claimedBeforePython)"
@@ -95,10 +93,8 @@ def test_ps1_custom_home_installs_uv_into_its_own_dir(shell, tmp_path):
     found = _ps1_private_uv(shell, tmp_path)
     assert found["keeps"] == "True"
     assert Path(found["dir"]) == Path(bin_dir)
-    # Nothing there yet, so PATH is untouched until a uv lands in it.
     assert bin_dir not in found["path"]
 
-    # The root is claimed before python\ is created in it.
     assert found["claimed"] == "True"
     assert (tmp_path / "python").is_dir()
 
@@ -106,7 +102,6 @@ def test_ps1_custom_home_installs_uv_into_its_own_dir(shell, tmp_path):
     (tmp_path / "uv" / "uv.exe").write_bytes(b"")
     found = _ps1_private_uv(shell, tmp_path)
     assert (found["stale"], found["path"].startswith(bin_dir)) == ("False", True)
-    # A stale private uv is not put first; the installer replaces it instead.
     found = _ps1_private_uv(shell, tmp_path, private_ok = False)
     assert (found["stale"], found["path"].startswith(bin_dir)) == ("True", False)
 
@@ -133,7 +128,7 @@ def test_ps1_private_uv_skips_winget_and_the_user_path():
         "            Add-ToUserPath" in install
     )
     assert "if ($script:WingetAvailable -and -not $script:StudioPrivateUvDir) {" in INSTALL_PS1
-    # Both guards on the way to Install-UvFromRelease honour the stale flag, not only the outer one.
+    # Both guards on the way to Install-UvFromRelease must honour the stale flag.
     block = _between(
         INSTALL_PS1,
         "    if ($script:StudioPrivateUvStale -or -not (Test-UvVersionOk)) {",
@@ -147,7 +142,6 @@ def test_ps1_custom_home_isolates_a_usable_cache_and_the_python_store():
         "Set-StudioUvCacheEnvironment -StudioRoot $StudioHome -Isolated $IsolateUvCache"
     )
     isolate = INSTALL_PS1.rindex("if ($script:StudioKeepsTools -and", 0, configured)
-    # An unusable Studio cache falls through to the selector, as it does without the override.
     assert "Test-StudioUvCacheUsable -Cache" in INSTALL_PS1[isolate:configured]
     python = _between(
         INSTALL_PS1,
@@ -165,9 +159,6 @@ def test_ps1_custom_home_isolates_a_usable_cache_and_the_python_store():
     assert "Env:UV_PYTHON_INSTALL_DIR" in restore
 
 
-# ── install.sh ──
-
-
 def _sh(
     home: Path,
     studio_home: Path,
@@ -181,9 +172,15 @@ def _sh(
         '_STUDIO_UV_DIR=""\n',
         'if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE"',
     )
+    is_astral = "\n".join(
+        _between(INSTALL_SH, f"{name}() {{", "\n}\n") + "\n}"
+        for name in ("_uv_signal_target", "_uv_probe_terminate", "_uv_probe_exec", "_uv_is_astral")
+    )
     script = f"""
 set -e
-_uv_version_ok() {{ "$1" --version >/dev/null 2>&1; }}
+{is_astral}
+_uv_version_ok() {{ _uv_is_astral "$1" && "$1" --version >/dev/null 2>&1; }}
+_uv_below_cap() {{ return 0; }}
 _STUDIO_HOME_REDIRECT={redirect}
 STUDIO_HOME='{studio_home}'
 {keeps}
@@ -214,7 +211,6 @@ def test_sh_custom_home_keeps_uv_and_python(tmp_path):
     _uv_stub(studio / "uv")
     found = _sh(tmp_path / "home", studio)
     assert (found["stale"], found["path"].startswith(f"{studio}/uv:")) == ("false", True)
-    # A stale private uv is not put first; the installer replaces it instead.
     (studio / "uv" / "uv").write_text("#!/bin/sh\nexit 1\n")
     found = _sh(tmp_path / "home", studio)
     assert (found["stale"], found["path"].startswith(f"{studio}/uv:")) == ("true", False)
@@ -259,9 +255,6 @@ def test_sh_custom_home_isolates_a_usable_cache_and_unmanaged_fallback():
     )
 
 
-# ── backend and CLI ──
-
-
 def test_backend_points_on_demand_installs_at_the_home(tmp_path, monkeypatch):
     sys.path.insert(0, str(REPO_ROOT / "studio" / "backend"))
     try:
@@ -277,13 +270,16 @@ def test_backend_points_on_demand_installs_at_the_home(tmp_path, monkeypatch):
     monkeypatch.delenv("UV_PYTHON_INSTALL_DIR", raising = False)
 
     legacy = home / ".unsloth" / "studio"
-    _uv_stub(legacy / "uv")
     monkeypatch.setattr(storage_roots, "studio_root", lambda: legacy)
     storage_roots._use_studio_uv_tools()
     assert os.environ["PATH"] == str(mine)
+    _uv_stub(legacy / "uv")
+    storage_roots._use_studio_uv_tools()
+    assert os.environ["PATH"] == str(legacy / "uv") + os.pathsep + str(mine)
     assert "UV_PYTHON_INSTALL_DIR" not in os.environ
+    monkeypatch.setenv("PATH", str(mine))
 
-    # A custom root the opt-in installer never touched (UNSLOTH_HOME alone, say) is left alone.
+    # A custom root the opt-in installer never touched is left alone.
     studio = tmp_path / "drive" / "studio"
     studio.mkdir(parents = True)
     monkeypatch.setattr(storage_roots, "studio_root", lambda: studio)
@@ -296,15 +292,13 @@ def test_backend_points_on_demand_installs_at_the_home(tmp_path, monkeypatch):
     assert os.environ["PATH"] == str(mine)
     assert os.environ["UV_PYTHON_INSTALL_DIR"] == str(studio / "python")
 
-    # The installer only places a uv here when PATH had none or an old one, so it goes first,
-    # also when it is already further down PATH, and only once.
+    # The private uv goes first on PATH, even if already further down, and only once.
     _uv_stub(studio / "uv")
     monkeypatch.setenv("PATH", os.pathsep.join([str(mine), str(studio / "uv")]))
     storage_roots._use_studio_uv_tools()
     storage_roots._use_studio_uv_tools()
     assert os.environ["PATH"] == str(studio / "uv") + os.pathsep + str(mine)
 
-    # The engine installer's child keeps the Python store.
     sys.path.insert(0, str(REPO_ROOT / "studio" / "backend"))
     try:
         from core.inference import engine_install
@@ -319,8 +313,7 @@ def test_backend_points_on_demand_installs_at_the_home(tmp_path, monkeypatch):
 
 
 def test_cli_update_points_setup_at_the_home(tmp_path, monkeypatch):
-    # `unsloth studio update` runs setup directly. setup uses a uv on PATH as is, and otherwise
-    # version-checks UV_UNMANAGED_INSTALL and installs the pinned uv there, with no profile edit.
+    # setup uses a uv on PATH as is, else installs the pinned uv at UV_UNMANAGED_INSTALL.
     sys.path.insert(0, str(REPO_ROOT))
     try:
         from unsloth_cli.commands import studio as studio_cli
@@ -333,7 +326,6 @@ def test_cli_update_points_setup_at_the_home(tmp_path, monkeypatch):
     monkeypatch.setattr(studio_cli, "_STUDIO_HOME_IS_CUSTOM", True)
     env = {"PATH": str(tmp_path / "mine")}
 
-    # Not opted in: a custom root the opt-in installer never touched.
     assert studio_cli._with_studio_uv(env) is env
 
     (home / "python").mkdir()
@@ -343,7 +335,6 @@ def test_cli_update_points_setup_at_the_home(tmp_path, monkeypatch):
         "UV_UNMANAGED_INSTALL": str(home / "uv"),
     }
     assert env == {"PATH": str(tmp_path / "mine")}
-    # The caller's own choices win.
     mine = {"PATH": "p", "UV_INSTALL_DIR": "/mine/bin", "UV_PYTHON_INSTALL_DIR": "/mine/py"}
     assert studio_cli._with_studio_uv(mine) == mine
 

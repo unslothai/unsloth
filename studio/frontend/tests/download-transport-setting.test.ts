@@ -65,7 +65,7 @@ test("choosing a transport saves it for the install too", () => {
 
 test("the General tab carries the transport row", () => {
   assert.match(GENERAL_TAB, /<DownloadTransportRow \/>/);
-  assert.match(GENERAL_TAB, /settings\.general\.downloads\.sectionTitle/);
+  assert.match(GENERAL_TAB, /<HubSettingsSection>\s*<DownloadTransportRow \/>/);
 });
 
 test("the row offers HTTPS and Xet, and says which one is in force", () => {
@@ -135,8 +135,6 @@ test("the untranslated health reason is not folded into a translated sentence", 
 });
 
 test("the health reason shows only when Auto falls back to HTTPS", () => {
-  // On Xet the reason is the health cache's bookkeeping ("Xet download succeeded"), which read
-  // as a stray status line under the toggle.
   assert.match(
     ROW,
     /const statusReason =\s*!speedLimited &&\s*mode === "auto" && settings\?\.autoResolvesTo === "http"/,

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sync_chat_messages skips rows the thread already stores unchanged.
-
-The client resends the whole thread on every run start and end, so the stored state after any
-sequence of syncs must match a sync that rewrites every row, while unchanged rows cost no writes
-and no attachment inventory rebuild.
-"""
+"""Skipping unchanged rows must leave stored state equal to a full rewrite."""
 
 import base64
 import copy
@@ -23,8 +18,11 @@ from utils.paths import studio_db_path
 _THREAD = "thread-sync"
 # Wall-clock columns that differ between two runs of the same operations.
 _CLOCK_COLUMNS = {
+    "app_settings": {"updated_at"},
     "chat_attachment_inventory_state": {"backfilled_at"},
     "chat_attachment_tombstones": {"deleted_at"},
+    # Counts writes, and skipping unchanged rows is meant to make fewer.
+    "chat_history_revisions": {"revision"},
 }
 
 
@@ -105,8 +103,6 @@ def _edit(rng: random.Random, message: dict) -> dict:
 
 
 def _ops(seed: int, steps: int) -> list[tuple]:
-    """A deterministic client session: syncs with edits, branches, prunes, duplicates, uploads deleted
-    through the Data tab, single-message saves and a dirty inventory."""
     rng = random.Random(seed)
     client: dict[str, dict] = {}
     ops: list[tuple] = []
@@ -215,10 +211,26 @@ def _run(path, monkeypatch, ops, *, rewrite_all: bool) -> dict:
     path.mkdir()
     _use_home(path, monkeypatch)
     if rewrite_all:
-        # Nothing looks stored, so every row is upserted and its inventory rebuilt: the old behaviour.
-        monkeypatch.setattr(
-            studio_db, "_stored_chat_message_values", lambda *args: {}, raising = False
-        )
+
+        class RewriteRow(tuple):
+            def __eq__(self, other):
+                return False
+
+        class RewriteRows(dict):
+            def get(
+                self,
+                key,
+                default = None,
+            ):
+                row = super().get(key)
+                return RewriteRow(row) if row is not None else default
+
+        stored_values = studio_db._stored_chat_message_values
+
+        def rewrite_rows(*args):
+            return RewriteRows(stored_values(*args))
+
+        monkeypatch.setattr(studio_db, "_stored_chat_message_values", rewrite_rows)
     studio_db.upsert_chat_thread(_thread())
     for op in ops:
         try:
@@ -272,7 +284,6 @@ def _thread_messages(count: int) -> list[dict]:
 
 
 def _row_write(sql: str) -> bool:
-    """A statement writing message or inventory rows (thread bump and inventory state excluded)."""
     words = " ".join(sql.split())
     return any(
         marker in words
@@ -375,7 +386,7 @@ def test_two_tabs_syncing_concurrently_keep_inventory_consistent(tmp_path, monke
         try:
             for _ in range(15):
                 studio_db.sync_chat_messages(_THREAD, copy.deepcopy(snapshot))
-        except BaseException as exc:  # surfaced below
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target = tab, args = (s,)) for s in (tab_a, tab_b)]

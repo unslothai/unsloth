@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A clip belongs to the account that reserved the job, from the moment the reservation is taken."""
-
 from __future__ import annotations
 
 import threading
@@ -39,8 +37,6 @@ CLIP = {
 
 
 class ReservingVideoBackend:
-    """Reserves the job under its own lock, then resolves inputs, as the real backend does."""
-
     def __init__(self):
         self.cancelled: list[str] = []
         self.reserved = threading.Event()
@@ -70,7 +66,9 @@ class ReservingVideoBackend:
         return {"queued": 1, "width": 512, "height": 512, "num_frames": 49, "fps": 24}
 
     def generate_progress(self):
-        return {"active": True, "phase": "denoising", "step": 2, "total": 5, "video": CLIP}
+        # Busy from the reservation on, so a request made before it is not queued behind it.
+        active = self.reserved.is_set()
+        return {"active": active, "phase": "denoising", "step": 2, "total": 5, "video": CLIP}
 
     def cancel_generate(self, *args, **kwargs):
         from utils.account_context import current_account
@@ -188,7 +186,7 @@ def test_the_real_backend_records_the_account_inside_the_locked_reservation():
 
 
 def test_cancel_rechecks_the_authorized_reservation_under_the_lock():
-    """The route authorizes on the loop and cancels in a thread; a successor that reserved in between must not receive the stale cancel."""
+    """A successor that reserved in between must not receive the stale cancel."""
     import threading
 
     from core.inference.video import VideoBackend

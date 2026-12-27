@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import { readFastApiError } from "@/lib/format-fastapi-error";
 import { hubTokenHeader } from "@/features/hub";
 import {
   getHfDatasetsServerBase,
@@ -21,8 +22,6 @@ import {
 
 export type { HfSplitEntry } from "./hf-dataset-split-sources";
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 export interface HfSplitsResponse {
   splits: HfSplitEntry[];
   pending: unknown[];
@@ -133,11 +132,8 @@ async function fetchHubSplits({
     signal,
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
     throw new Error(
-      typeof body?.detail === "string"
-        ? body.detail
-        : `Failed to read dataset options (${response.status})`,
+      await readFastApiError(response, "Failed to read dataset options"),
     );
   }
   const payload = (await response.json()) as { splits?: unknown };
@@ -150,8 +146,6 @@ const DEFAULT_FETCHERS: DatasetSplitFetchers = {
   hub: fetchHubSplits,
 };
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 export function useHfDatasetSplits(
   datasetName: string | null,
   selectedSubset: string | null,

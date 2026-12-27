@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for Apple Silicon GPU sensors (SMC temperature + IOReport power)."""
-
 import ctypes
 import platform
 import time
@@ -62,6 +60,11 @@ class TestSmcStructLayout:
 class TestLiveSensors:
     def test_gpu_temperature_in_plausible_range(self):
         temp = apple.read_gpu_temperature_c()
+        assert temp is not None
+        assert 0.0 < temp <= 150.0
+
+    def test_cpu_temperature_in_plausible_range(self):
+        temp = apple.read_cpu_temperature_c()
         assert temp is not None
         assert 0.0 < temp <= 150.0
 

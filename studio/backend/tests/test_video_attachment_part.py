@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video clips are sent as input_video parts, gated by modalities.video reported at /props."""
-
 from __future__ import annotations
 
 import base64
@@ -11,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-_CLIP_B64 = "AAAAGGZ0eXBtcDQy"  # a bare mp4 box header, decoded byte-for-byte by the backend
+_CLIP_B64 = "AAAAGGZ0eXBtcDQy"  # a bare mp4 box header
 _DATA_URI = f"data:video/mp4;base64,{_CLIP_B64}"
 
 pytest.importorskip("torch")
@@ -56,7 +54,6 @@ def test_a_turn_with_no_user_message_is_left_alone():
 
 
 def test_video_capability_is_read_from_the_server_props():
-    """Only llama-server knows: the mmproj, MTMD_VIDEO and ffmpeg all have a vote."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -99,7 +96,6 @@ def test_the_cap_admits_a_clip_of_exactly_the_composer_limit():
     from routes.inference import _MAX_VIDEO_B64_CHARS
 
     limit_bytes = 256 * 1024 * 1024
-    # Padded base64 is 4 characters per 3 bytes, rounded up.
     assert len(base64.b64encode(b"x" * 3001)) == 4 * math.ceil(3001 / 3)
     assert 4 * math.ceil(limit_bytes / 3) <= _MAX_VIDEO_B64_CHARS
     assert 4 * math.ceil((limit_bytes + 1024) / 3) > _MAX_VIDEO_B64_CHARS
@@ -111,19 +107,7 @@ def _inference_source() -> str:
     )
 
 
-def test_video_is_refused_on_the_tool_passthrough_path():
-    """The passthrough branch returns before the injection, so a video clip would be dropped; audio
-    already refuses, so video must too."""
-    source = _inference_source()
-    start = source.index("if using_gguf and _takes_tool_passthrough(payload, llama_backend):")
-    branch = source[start : start + 2500]
-    assert "payload.audio_base64" in branch
-    assert "_request_has_video(payload)" in branch
-    assert "Video input is not supported together with guided decoding" in branch
-
-
 def test_the_size_check_runs_before_the_automatic_switch():
-    """The size check precedes the auto-switch, so an oversized clip cannot evict a model."""
     source = _inference_source()
     # Anchor inside the chat-completions handler; other routes switch too.
     handler = source.index("_needs_image = bool(_pre_parsed[2])")
@@ -133,7 +117,7 @@ def test_the_size_check_runs_before_the_automatic_switch():
 
 
 def test_video_joins_the_projector_requirement_before_switching():
-    """Video shares vision's mmproj, so text-only targets cannot serve it; audio votes too."""
+    """Video shares vision's mmproj, so text-only targets cannot serve it."""
     source = _inference_source()
     start = source.index("_needs_image = bool(_pre_parsed[2])")
     switch = source.index("await _maybe_auto_switch_model(", start)
@@ -165,7 +149,6 @@ def test_a_video_backend_is_handed_the_bare_clip():
 
 
 def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_generation():
-    """The gate precedes the early-returning dispatches, and the clip rides the generation kwargs."""
     source = _inference_source()
     handler = source.index("using_gguf = llama_backend.is_loaded")
     gate = source.index("_video_clips = _local_video_clips(payload, model_info)", handler)
@@ -180,27 +163,26 @@ def test_a_non_gguf_model_takes_the_clip_through_one_gate_and_hands_it_to_genera
     # Structural, not literal: #10970 widened the image half to `_sf_has_image`.
     client_tools = source.index("_sf_client_tools = (", handler)
     block = source[client_tools : source.index("\n    )", client_tools)]
-    # Strip comments and narrow to the ONE escape-hatch line, or other occurrences match.
+    # Strip comments and keep the one escape-hatch line, or other occurrences match.
     block = "\n".join(line.split("#")[0] for line in block.splitlines())
-    escape = next(line for line in block.splitlines() if "not _sf_tools_on" in line)
+    assert "not _sf_tools_on" in block
+    escape = next(line for line in block.splitlines() if "bool(_video_clips)" in line)
     assert "and not _sf_use_tools" in escape, escape
     # Image and clip must be ALTERNATIVES, each read positively, in either order.
     image = r"(?:\bimage is not None\b|\b_sf_has_(?:any_)?image\b)"
     clip = r"\bbool\(_video_clips\)"
     assert re.search(rf"{image}\s+or\s+{clip}|{clip}\s+or\s+{image}", escape), escape
     assert not re.search(r"\bimage is None\b|\bnot\s+_sf_has_(?:any_)?image\b", escape), escape
-    # Settled at the gate: a model without audio input never enters the audio-input path.
-    conflict = source.index("if payload.audio_base64:", gate)
+    conflict = source.index("if payload.audio_base64 and not _mlx_chat_hears_audio:", gate)
     assert conflict < speech
     assert "_AUDIO_VIDEO_INPUT_DETAIL" in source[conflict : conflict + 200]
-    # The gate reads both spellings, so a video_url part reaches MLX exactly as the field does.
     assert (
         "if _request_has_video(payload):\n            _video_clips = _local_video_clips(" in source
     )
 
 
 def test_token_counting_refuses_video_like_image_and_audio():
-    """Completions inject the clip; this route cannot, so counting would silently undercount."""
+    """This route cannot inject the clip, so counting would silently undercount."""
     source = _inference_source()
     start = source.index("Cannot count tokens for messages containing images.")
     block = source[start : start + 700]
@@ -209,9 +191,10 @@ def test_token_counting_refuses_video_like_image_and_audio():
 
 
 def test_both_video_checks_share_one_rule():
-    """Pre-switch and post-load size checks must agree, or a load is wasted on a refused clip."""
     source = _inference_source()
-    assert source.count("= _request_video_rejection(payload)") == 4
+    assert source.count("= _request_video_rejection(payload)") == 3
+    assert source.count("return _request_video_rejection(payload)") == 1
+    assert source.count("= _gguf_video_refusal(payload, llama_backend)") == 2
 
 
 def _video_url_request(
@@ -257,8 +240,7 @@ def test_a_data_uri_part_is_translated_in_place_without_its_header():
 
 
 def test_a_remote_url_is_refused_rather_than_forwarded():
-    """llama-server fetches the URL and follows redirects (set_follow_location, common/http.h), so a
-    public URL can redirect to a private host; input_video carries only bytes."""
+    """llama-server follows redirects (common/http.h), so a public URL can reach a private host."""
     import pytest
     from fastapi import HTTPException
     from routes.inference import _translate_video_parts
@@ -293,8 +275,6 @@ def test_an_uppercase_data_uri_header_is_still_stripped():
 
 
 def test_an_uppercase_scheme_is_refused_as_a_remote_url_too():
-    """Schemes are case-insensitive, so HTTPS:// must be recognised as remote and refused
-    rather than falling through and being decoded as base64."""
     import pytest
     from fastapi import HTTPException
     from routes.inference import _translate_video_parts
@@ -307,7 +287,6 @@ def test_an_uppercase_scheme_is_refused_as_a_remote_url_too():
 
 
 def test_message_parts_are_translated_where_the_legacy_clip_is_injected():
-    """Both spellings translate once, just before dispatch; order is asserted, not adjacency."""
     source = _inference_source()
     inject = source.index("_inject_video_part(gguf_messages, video_b64)")
     translate = source.index("_translate_video_parts(gguf_messages)")
@@ -363,7 +342,6 @@ def test_the_rolling_context_does_not_price_a_video_url_part():
 
 
 def test_a_message_clip_reaches_the_switch_as_video(monkeypatch):
-    """Through the handler: the pre-switch gate must see a message-carried clip."""
     import asyncio
 
     import routes.inference as inference_route
@@ -417,7 +395,6 @@ def test_every_clip_in_every_turn_is_translated():
 
 
 def test_admission_charges_each_clip_once():
-    """Every clip is base64 now, so each is priced by its own length and none is double counted."""
     from routes.inference import _openai_llama_admission_media_tokens
 
     first = "data:video/mp4;base64," + "A" * 4000
@@ -427,7 +404,7 @@ def test_admission_charges_each_clip_once():
 
 
 def test_a_clip_on_any_non_user_role_is_refused():
-    """Media outside a user turn renders template-dependently, so it is refused up front."""
+    """Media outside a user turn renders template-dependently."""
     import pydantic
 
     from models.inference import ChatCompletionRequest

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Chunked vocabs (> 65536): in-place ops on the forward output zeroed compiled grads (torch 2.11)."""
-
 import pytest
 import torch
 
@@ -22,7 +20,6 @@ _TORCH = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
 @pytest.mark.parametrize("dynamic", [None, True])
 def test_compiled_grads_match_the_fp64_reference(vocab, fullgraph, dynamic):
     if dynamic and _TORCH < (2, 10):
-        # torch 2.6 Dynamo also rejects bool() of the symbolic softcap int; checked from 2.10 on.
         pytest.skip("dynamic=True Triton cross entropy is checked on torch 2.10+")
     torch._dynamo.reset()
     generator = torch.Generator(device = "cuda").manual_seed(vocab)
@@ -41,7 +38,7 @@ def test_compiled_grads_match_the_fp64_reference(vocab, fullgraph, dynamic):
     )
     expected.backward()
     x = logits.clone().requires_grad_(True)
-    # dynamic=True: the vocab size is symbolic, so the host-side chunk counts must trace (no divmod).
+    # Chunk counts must trace: no divmod.
     compiled = torch.compile(ce_mod.fast_cross_entropy_loss, fullgraph = fullgraph, dynamic = dynamic)
     loss = compiled(x, labels)
     loss.backward()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HF_HOME must seed HF_HUB_CACHE and HF_XET_CACHE, since both download workers follow HF_HUB_CACHE."""
-
 import contextlib
 import importlib.util
 import sys
@@ -31,7 +29,7 @@ _STORAGE_ROOTS_PATH = Path(__file__).resolve().parent.parent / "utils/paths/stor
 @pytest.fixture(autouse = True)
 def _isolate_studio_home(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
-    # _setup_cache_env writes os.environ directly, so a portable test would leak these forward.
+    # _setup_cache_env writes os.environ directly, so these would leak between tests.
     for key in ("UNSLOTH_HOME", "UNSLOTH_PORTABLE", "TORCH_HOME"):
         monkeypatch.delenv(key, raising = False)
 
@@ -81,7 +79,6 @@ def _clear_hf_env(monkeypatch):
 
 
 def _portable_install(monkeypatch, tmp_path):
-    """Turn the fixture's studio home into a portable one and return its root."""
     monkeypatch.delenv("UNSLOTH_STUDIO_HOME", raising = False)
     monkeypatch.delenv("UNSLOTH_PORTABLE", raising = False)
     master = tmp_path / "portable"
@@ -139,7 +136,6 @@ def test_whitespace_hf_home_falls_back_to_default(monkeypatch, tmp_path):
 
 
 def test_explicit_hf_home_keeps_the_datasets_and_assets_caches(monkeypatch, tmp_path):
-    # One user-named HF_HOME means one cache: assets and datasets must derive from it.
     _clear_hf_env(monkeypatch)
     master = _portable_install(monkeypatch, tmp_path)
     chosen = tmp_path / "bigdisk" / "huggingface"
@@ -267,7 +263,7 @@ def test_a_normal_install_leaves_the_xet_cache_in_the_host_home(monkeypatch, tmp
 
 
 def test_the_libraries_really_derive_these_caches_from_hf_home(monkeypatch, tmp_path):
-    # Ask a fresh interpreter: huggingface_hub and datasets snapshot their constants at import.
+    # Use a fresh interpreter: huggingface_hub and datasets snapshot constants at import.
     pytest.importorskip("datasets")
     _clear_hf_env(monkeypatch)
     _portable_install(monkeypatch, tmp_path)
@@ -302,7 +298,6 @@ def test_the_libraries_really_derive_these_caches_from_hf_home(monkeypatch, tmp_
 
 
 def test_unwritable_hf_home_does_not_crash(monkeypatch, tmp_path):
-    # HF_HOME under a regular file: mkdir fails but startup must not crash.
     blocker = tmp_path / "blocker"
     blocker.write_text("not a dir")
     unwritable = blocker / "hf"

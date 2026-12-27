@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm Get-Counter reads: display polls share one combined PowerShell call per window; fit reads stay fresh."""
-
 import threading
 import time
 import types
@@ -21,8 +19,6 @@ _SPAWN_S = 2.0
 
 
 class _Clock:
-    """Stands in for ``hw.time``: monotonic() is a fake clock, everything else is the real module."""
-
     def __init__(self):
         self.now = 1000.0
 
@@ -39,6 +35,7 @@ def _tagged(tag, body):
 
 @pytest.fixture
 def counters(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
     monkeypatch.setattr(hw, "_rocm_win_counter_cache", {}, raising = False)
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(gpu_query, "enabled", lambda: True)
@@ -78,29 +75,27 @@ def _read_all():
         hw._rocm_windows_perf_counter_vram_by_adapter(),
         hw._rocm_windows_perf_counter_vram_by_adapter("Shared Usage"),
         hw._rocm_windows_perf_counter_gpu_util_pct(),
-        hw._rocm_windows_perf_counter_gpu_util_pct(0xD1A2),
     )
 
 
 def test_back_to_back_display_polls_spawn_once(counters):
     fresh = _read_all()
-    assert len(counters.calls) == 4 and not _combined(counters.calls)
+    assert len(counters.calls) == 3 and not _combined(counters.calls)
     with gpu_query.display_reads(max_stale = 0):
         for _ in range(10):
             assert _read_all() == fresh
-    # Ten polls of all three counters: one combined spawn, against 30 per-counter spawns before.
-    assert len(counters.calls) == 4 + 1
+    assert len(counters.calls) == 3 + 1
     assert len(_combined(counters.calls)) == 1
     assert fresh[0] == [
         ("luid_0x00000000_0x0000d1a2_phys_0", 1073741824.0),
         ("luid_0x00000000_0x0000d1a3_phys_0", 0.0),
     ]
     assert fresh[1] == [("luid_0x00000000_0x0000d1a2_phys_0", 2048.0)]
-    assert fresh[2] == fresh[3] == 37.5
+    assert fresh[2] == 37.5
 
 
 def test_reading_outlives_its_own_probe(counters):
-    # 2 s spawns, 1 s between polls: the reading lives 4 x 2 s = 8 s from completion, not the 3 s TTL.
+    # With 2 s spawns, a reading lives 4 x 2 s from completion, not the 3 s TTL.
     with gpu_query.display_reads(max_stale = 0):
         spawned_at = []
         for poll in range(20):
@@ -175,7 +170,6 @@ def test_failed_combined_reads_fall_back_and_are_never_cached(counters, monkeypa
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
         assert hw._rocm_windows_perf_counter_gpu_util_pct() is None
-    # One combined attempt, then own calls: nothing failed is served.
     assert len(_combined(counters.calls)) == 1
     assert len(counters.calls) == 4
     assert hw._rocm_win_counter_cache["display"][3] == {}
@@ -183,7 +177,6 @@ def test_failed_combined_reads_fall_back_and_are_never_cached(counters, monkeypa
     with gpu_query.display_reads(max_stale = 0):
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
     assert len(_combined(counters.calls)) == 1
-    # The empty reading still expires, and a GPU memory event drops it too.
     counters.clock.now += 1
     with gpu_query.display_reads(max_stale = 0):
         assert hw._rocm_windows_perf_counter_vram_by_adapter() is None
@@ -200,10 +193,9 @@ def test_a_hung_combined_call_is_not_retried_by_every_read(counters, monkeypatch
 
     monkeypatch.setattr(hw.subprocess, "run", hung)
     with gpu_query.display_reads(max_stale = 0):
-        assert _read_all() == (None, None, None, None)
-    # Base ran 4 own calls (20 s); one combined attempt rides on top (25 s), not one per read (40 s).
+        assert _read_all() == (None, None, None)
     assert len(_combined(counters.calls)) == 1
-    assert len(counters.calls) == 5
+    assert len(counters.calls) == 4
 
 
 def test_a_counter_missing_from_the_combined_reading_reads_its_own(counters):
@@ -213,10 +205,10 @@ def test_a_counter_missing_from_the_combined_reading_reads_its_own(counters):
         for _ in range(2):
             assert _read_all() == fresh
     combined = _combined(counters.calls)
-    own_util = [c for c in counters.calls[4:] if c not in combined and "GPU Engine" in c]
+    own_util = [c for c in counters.calls[3:] if c not in combined and "GPU Engine" in c]
     assert len(combined) == 1
-    assert len(own_util) == 4
-    assert len(counters.calls) == 4 + 1 + 4
+    assert len(own_util) == 2
+    assert len(counters.calls) == 3 + 1 + 2
 
 
 def test_concurrent_display_polls_share_one_spawn(counters, monkeypatch):

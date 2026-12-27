@@ -17,20 +17,22 @@ import { cn } from "@/lib/utils";
 import { CpuIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
+import { engineDisplayName } from "@/lib/managed-engine";
 import { isEngineReady } from "../api/engines";
 import { useManagedEngineOfferStore } from "../hooks/managed-engine-offer";
 import { useEngines } from "../hooks/use-engines";
 import { EngineInstall } from "./inference-engines";
 
-const ENGINE_NAMES = { vllm: "vLLM", sglang: "SGLang" };
 const QUANTIZATION_NAMES: Record<string, string> = {
   "compressed-tensors": "compressed-tensors",
   awq: "AWQ",
   gptq: "GPTQ",
   "auto-round": "AutoRound",
+  fbgemm_fp8: "FBGEMM FP8",
+  exl3: "EXL3",
 };
 
-/** Root-mounted: a Default-engine load only vLLM / SGLang can run waits here for an engine. */
+/** Default-engine loads that only vLLM / SGLang can run wait here. */
 export function ManagedEngineOfferDialog() {
   const open = useManagedEngineOfferStore((s) => s.open);
   const modelName = useManagedEngineOfferStore((s) => s.modelName);
@@ -42,8 +44,7 @@ export function ManagedEngineOfferDialog() {
     return engine ? [engine] : [];
   });
   const ready = offered.filter((engine) => isEngineReady(engine));
-  // Install sections stay mounted while open, so even an install that finishes between polls
-  // still reaches its success effect and hands the load to that engine.
+  // Install sections stay mounted so an install finishing between polls still fires its success effect.
   const [shown, setShown] = useState<readonly string[]>([]);
   const unshown = offered
     .filter((engine) => !shown.includes(engine.engine))
@@ -54,7 +55,11 @@ export function ManagedEngineOfferDialog() {
   const visible = offered.filter(
     (engine) => ready.length === 0 || shown.includes(engine.engine),
   );
-  const names = (offer?.engines ?? []).map((name) => ENGINE_NAMES[name]);
+  const nameOf = (id: string) =>
+    engines.some((row) => row.engine === id && row.name?.trim())
+      ? engineDisplayName(id, engines)
+      : (offer?.names?.[id] ?? engineDisplayName(id, engines));
+  const names = (offer?.engines ?? []).map(nameOf);
   const displayName = modelName?.split("/").pop() || "This model";
   const quantization =
     QUANTIZATION_NAMES[offer?.quantization ?? ""] ?? offer?.quantization;
@@ -84,7 +89,6 @@ export function ManagedEngineOfferDialog() {
         </AlertDialogHeader>
         {offered.length === 0 ? (
           error ? (
-            // The check keeps retrying; say why it is stuck rather than spinning silently.
             <p role="alert" className="text-center text-ui-12 text-destructive">
               Could not check installed engines: {error}
             </p>
@@ -99,8 +103,7 @@ export function ManagedEngineOfferDialog() {
             {visible.map((engine) => (
               <section
                 key={engine.engine}
-                aria-label={ENGINE_NAMES[engine.engine]}
-                // The title already names a lone engine; a choice of two needs each labelled.
+                aria-label={nameOf(engine.engine)}
                 className={cn(
                   "space-y-2",
                   visible.length > 1 && "rounded-2xl border p-3",
@@ -108,7 +111,7 @@ export function ManagedEngineOfferDialog() {
               >
                 {visible.length > 1 && (
                   <p className="text-center text-ui-13 font-medium">
-                    {ENGINE_NAMES[engine.engine]}
+                    {nameOf(engine.engine)}
                   </p>
                 )}
                 <EngineInstall
@@ -128,7 +131,7 @@ export function ManagedEngineOfferDialog() {
               key={engine.engine}
               onClick={() => resolve(engine.engine)}
             >
-              Load with {ENGINE_NAMES[engine.engine]}
+              Load with {nameOf(engine.engine)}
             </AlertDialogAction>
           ))}
         </AlertDialogFooter>

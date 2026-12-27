@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   contextUsageRows,
@@ -36,7 +37,7 @@ test("counts from a million up switch to an M suffix instead of a four-digit k",
 
 test("a negative or non-finite used count reads as not counted", () => {
   for (const used of [-5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const state = deriveContextUsageBar({ used, total: 32768 });
+    const state = deriveContextUsageBar({ used, total: 32768 }, enText);
     assert.ok(state);
     assert.equal(state.percent, null);
     assert.equal(state.face, "— / 32.8k");
@@ -44,7 +45,7 @@ test("a negative or non-finite used count reads as not counted", () => {
 });
 
 test("a count past the window still caps the ratio at one hundred percent", () => {
-  const state = deriveContextUsageBar({ used: 2_345_678, total: 32768 });
+  const state = deriveContextUsageBar({ used: 2_345_678, total: 32768 }, enText);
   assert.ok(state);
   assert.equal(state.face, "2.3M / 32.8k");
   assert.equal(state.percent, 100);

@@ -127,6 +127,15 @@ test("the live request and token-count paths mark ownership after replay", () =>
   assert.ok(surviveFn >= 0 && surviveFn < helper);
   assert.ok(serializeGate > surviveFn);
   assert.ok(first >= 0 && second > first);
+  // A connection request marks its replayed Studio tool calls too (#21920).
+  const external = adapter.indexOf("model: externalSelection.modelId,");
+  const externalEnd = adapter.indexOf("...externalReasoningFields,", external);
+  const externalMarker = adapter.indexOf(
+    "...studioToolHistoryRequestFieldsAfterReplay(",
+    external,
+  );
+  assert.ok(external >= 0 && externalEnd > external);
+  assert.ok(externalMarker > external && externalMarker < externalEnd);
   assert.equal(
     adapter.indexOf("...studioToolHistoryRequestFields(survivingMessages)"),
     -1,

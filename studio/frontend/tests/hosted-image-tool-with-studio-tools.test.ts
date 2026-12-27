@@ -6,7 +6,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// The body is built deep in the adapter's run closure, so this reads the branch out of the source.
 const SOURCE = readSrc("features/chat/api/chat-adapter.ts");
 
 function studioToolsBranch(): string {
@@ -17,9 +16,7 @@ function studioToolsBranch(): string {
   return SOURCE.slice(start, end);
 }
 
-// Images and Fetch have their own toggles and no local implementation, so the Unsloth-tools branch
-// must still ask for them: Search, Tools, MCP or project RAG can now pick that branch, and a purely
-// local list would drop a lit Images pill.
+// Unsloth cannot run Images or Fetch, so this branch asks.
 test("the Unsloth-tools branch still asks for the hosted tools Unsloth cannot run", () => {
   const branch = studioToolsBranch();
 
@@ -29,7 +26,6 @@ test("the Unsloth-tools branch still asks for the hosted tools Unsloth cannot ru
   assert.match(branch, /"web_fetch"/);
 });
 
-// Code is not in this set: code-tool-placement.ts decides between provider sandbox and local.
 test("it does not ask the provider for the tools Unsloth is running locally", () => {
   const branch = studioToolsBranch();
 

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The reply notification is opt in and only fires while the window is in the background.
-// runtime-provider.tsx and chat-tab.tsx are .tsx, which node's type stripping cannot import,
-// so their wiring is pinned from source.
+// runtime-provider.tsx and chat-tab.tsx are .tsx, which node cannot import.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -11,8 +9,7 @@ import test, { mock } from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-// Same "?bust=N" resolver as model-load-native-notifications.test.ts: api-base reads `isTauri`
-// at evaluation, so each case re-evaluates the module graph under its own globals.
+// api-base reads `isTauri` at evaluation, so each case re-evaluates the module graph.
 register("./helpers/notification-resolver.mjs", import.meta.url);
 
 const MODULE = new URL(
@@ -133,9 +130,7 @@ async function load(env: Env) {
 
 mock.timers.enable({ apis: ["setTimeout"] });
 
-// Past the settle window, then until `expected` sends land: notifyNative resolves its plugin
-// through dynamic imports, which take a variable number of turns. A case expecting none still
-// waits out a short window, so a send that should not happen has time to show up.
+// notifyNative's dynamic imports take variable turns; expecting none still waits a window.
 async function settle(sent: () => number = () => 0, expected = 0) {
   mock.timers.tick(3_000);
   const deadline = Date.now() + (expected === 0 ? 1_000 : 10_000);
@@ -233,8 +228,7 @@ test("replies finishing together send one notification", async () => {
 });
 
 test("Windows Desktop: the switch turns on and notifies although the plugin shim says denied", async () => {
-  // tauri-apps/plugins-workspace#3512: the shim stamps "denied" at startup on Windows while
-  // the desktop backend grants.
+  // tauri-apps/plugins-workspace#3512: the Windows shim says "denied" though the backend grants.
   const { mod, control } = await load({
     tauri: true,
     enabled: true,
@@ -316,6 +310,35 @@ test("the browser notifies only with permission already granted", async () => {
     env.mod.notifyReplyFinished();
     await settle(() => env.created.length, 0);
     assert.equal(env.created.length, 0, permission);
+  }
+});
+
+test("the notification is written in the display language", async () => {
+  const { ja } = (await import("../src/i18n/locales/ja.ts")) as {
+    ja: { notifications?: { replyFinished: string; replyFinishedBody: string } };
+  };
+  for (const tauri of [true, false]) {
+    const { mod, control, created } = await load({
+      tauri,
+      enabled: true,
+      permission: "granted",
+      pluginGranted: true,
+    });
+    const i18n = await import(
+      `${new URL("../src/i18n/locale-store.ts", import.meta.url).href}?bust=${generation}`
+    );
+    Object.assign(document, { documentElement: {} });
+    await i18n.setLocale("ja");
+    mod.notifyReplyFinished();
+    const sent = () => (tauri ? control.sent : created);
+    await settle(() => sent().length, 1);
+    const [notification] = sent() as { title: string; body?: string; options?: { body?: string } }[];
+    assert.notEqual(notification.title, "Reply finished");
+    assert.equal(notification.title, ja.notifications?.replyFinished);
+    assert.equal(
+      notification.body ?? notification.options?.body,
+      ja.notifications?.replyFinishedBody,
+    );
   }
 });
 

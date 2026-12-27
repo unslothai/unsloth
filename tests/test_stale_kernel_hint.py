@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A flash-attn / causal-conv1d build for another torch fails with "undefined symbol" and Unsloth
-falls back to slower kernels; the hint says how to get matching ones back."""
-
 import importlib.util
 import pathlib
 import sys
@@ -84,6 +81,16 @@ def test_a_published_cell_names_our_matching_wheel(monkeypatch, fixes, package, 
     )
 
 
+@pytest.mark.parametrize("torch_version", ["2.15.0+cu132", "2.16.0+cu132"])
+def test_newer_torch_is_pointed_at_the_torch_2_14_wheel(monkeypatch, fixes, torch_version):
+    _host(monkeypatch, fixes, torch_version = torch_version, cuda = "13.2")
+    hint = fixes.stale_kernel_hint("flash_attn", _STALE)
+    assert f"built for a different torch than {torch_version}" in hint
+    assert hint.endswith(
+        "prebuilt-wheels-cu13/flash_attn-2.8.4+cu13torch2.14cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
+    )
+
+
 def test_the_wheel_names_are_the_published_ones(fixes):
     # Kept in step with the release the prebuilt workflow publishes (wheel_utils.py).
     source = (_REPO_ROOT / "studio" / "backend" / "utils" / "wheel_utils.py").read_text(
@@ -110,6 +117,7 @@ def test_the_wheel_names_are_the_published_ones(fixes):
         {"free_threaded": True},
         {"torch_version": "2.14.0.dev20260901+cu130"},
         {"torch_version": "2.13.0rc1+cu130"},
+        {"torch_version": "2.17.0+cu132", "cuda": "13.2"},
     ],
 )
 def test_anywhere_else_it_names_a_source_rebuild(monkeypatch, fixes, host):

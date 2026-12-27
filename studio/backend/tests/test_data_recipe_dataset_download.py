@@ -329,6 +329,7 @@ def test_build_in_memory_job_dataset_download_pages_all_rows(monkeypatch, tmp_pa
             *,
             limit: int,
             offset: int = 0,
+            raw: bool = False,
         ):
             self.calls.append((limit, offset))
             page = self.rows[offset : offset + limit]
@@ -595,8 +596,7 @@ def test_jsonl_reader_preserves_a_high_precision_decimal_number(tmp_path: Path, 
 
 
 def test_to_jsonable_maps_pandas_missing_sentinels_to_none():
-    """NaT isoformat()s to "NaT" and NA hits the str() fallback as "<NA>", either of which writes
-    a real value where the dataset had none."""
+    """NaT and NA must become None, not the strings 'NaT' and '<NA>'."""
     pd = pytest.importorskip("pandas")
     from core.data_recipe.jsonable import to_jsonable, to_preview_jsonable
 
@@ -901,8 +901,6 @@ def test_jsonl_reader_preserves_columns_named_like_old_reader_helpers(tmp_path: 
 
 
 def test_minting_refuses_a_run_whose_shards_are_gone(tmp_path: Path, monkeypatch):
-    """A historical run's artifact path comes from the client, and nothing confirmed it still held
-    anything: the link minted fine and the browser then failed invisibly against it."""
     dataset_path = tmp_path / "recipe-datasets" / "job-swept"
     (dataset_path / "parquet-files").mkdir(parents = True)
     monkeypatch.setattr(
@@ -1041,8 +1039,7 @@ def test_jsonl_reader_preserves_hugging_face_image_struct_bytes(tmp_path: Path):
 
 
 def test_a_row_is_not_mistaken_for_an_image(tmp_path: Path):
-    """to_preview_jsonable's image detection matches any mapping with bytes or path, and a row is
-    one, so passing whole rows replaced every column (labels included) with a JPEG preview."""
+    """Whole rows match the image detector, which would replace every column with a preview."""
     pyarrow = pytest.importorskip("pyarrow")
     import pyarrow.parquet as pyarrow_parquet
     from PIL import Image
@@ -1218,3 +1215,22 @@ def test_a_plain_row_is_written_without_the_per_value_walk(monkeypatch):
 
     assert _json_dumps_row(row) == json.dumps(row, ensure_ascii = False)
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("range_header", "status"), [("bytes=garbage", 400), ("bytes=999999-", 416)]
+)
+def test_rejected_download_ranges_leave_no_generated_file(
+    monkeypatch, tmp_path, range_header, status
+):
+    from fastapi.testclient import TestClient
+    from routes.data_recipe import jobs
+
+    app, token = _download_app(monkeypatch, tmp_path, jobs)
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/data-recipe/jobs/job-1/download",
+            headers = {"Authorization": f"Bearer {token}", "Range": range_header},
+        )
+    assert response.status_code == status
+    assert not (tmp_path / "out.jsonl").exists()

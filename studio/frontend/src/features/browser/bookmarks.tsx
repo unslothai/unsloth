@@ -21,11 +21,11 @@ import {
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
+import { ChevronRightDoubleStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  ArrowRightDoubleIcon,
   Edit03Icon,
   StarIcon,
 } from "@hugeicons/core-free-icons";
@@ -54,7 +54,6 @@ const HOVER_WASH =
 
 const ICON_PX = 32;
 
-/** A tab's icon (a data: URL) as the small PNG a bookmark keeps, so it shows without a fetch. */
 function bookmarkIcon(src: string): Promise<string | null> {
   return new Promise((resolve) => {
     const image = new Image();
@@ -68,7 +67,6 @@ function bookmarkIcon(src: string): Promise<string | null> {
           resolve(null);
           return;
         }
-        // Fitted, so a wide icon keeps its shape. An SVG with no size of its own fills the square.
         const width = image.naturalWidth || ICON_PX;
         const height = image.naturalHeight || ICON_PX;
         const scale = ICON_PX / Math.max(width, height);
@@ -98,7 +96,6 @@ function tabAddress(tab: BrowserTab): string | null {
   return entry.kind === "web" ? (tab.displayUrl ?? entry.url) : null;
 }
 
-// A bookmarked page's icon, whenever a tab gets one (framed or native), so a changed icon follows.
 useBrowserStore.subscribe((state, previous) => {
   if (state.tabs === previous.tabs) return;
   for (const tab of state.tabs) {
@@ -132,7 +129,6 @@ function openBookmark(url: string, tabId: string | undefined, newTab: boolean): 
   else store.navigate(tabId, { url });
 }
 
-/** The bookmark editor: edits apply as it closes unless cancelled; cancelling a new bookmark removes it. */
 function BookmarkEditor({
   bookmark,
   isNew,
@@ -149,7 +145,7 @@ function BookmarkEditor({
   const [folder, setFolder] = useState(bookmark.folder);
   const draft = useRef({ title, folder, discard: false });
   draft.current = { ...draft.current, title, folder };
-  // Applies on unmount, so a click outside the panel keeps the edits as Firefox's does.
+  // On unmount, so a click outside keeps the edits.
   useEffect(
     () => () => {
       const { title: name, folder: place, discard } = draft.current;
@@ -308,12 +304,11 @@ export function BookmarkStar({
   const pressRef = useRef(press);
   pressRef.current = press;
   useEffect(() => {
-    // Each ⌘D once: the bar remounts per tab, and a later tab shouldn't answer an earlier press.
+    // The bar remounts per tab; a later tab must not answer an earlier press.
     if (sequence === handledBookmarkSequence) return;
     handledBookmarkSequence = sequence;
     pressRef.current();
   }, [sequence]);
-  // A bookmark made before icons were kept, or whose tab had none yet, takes this one.
   const missingIcon = bookmark !== undefined && !bookmark.icon;
   useEffect(() => {
     if (missingIcon && url) saveBookmarkIcon(url, favicon);
@@ -341,7 +336,6 @@ export function BookmarkStar({
                 bookmark && "text-primary hover:text-primary [&_path]:fill-current",
               )}
             >
-              {/* Optically centred: the star's points weigh it low. */}
               <HugeiconsIcon icon={StarIcon} strokeWidth={1.75} className="size-3.75 -translate-y-[0.5px]" />
             </button>
           </PopoverAnchor>
@@ -361,7 +355,6 @@ function BookmarkItem({
 }: {
   bookmark: Bookmark;
   tabId: string | undefined;
-  /** Cut off by the bar's end: kept in place so it can be measured, shown under » instead. */
   hidden: boolean;
 }) {
   const t = useT();
@@ -379,7 +372,6 @@ function BookmarkItem({
         url={bookmark.url}
         tabId={tabId}
         onCloseAutoFocus={(event) => {
-          // Focus stays in the editor the menu opened.
           if (!editChosen.current) return;
           editChosen.current = false;
           event.preventDefault();
@@ -493,7 +485,7 @@ function BookmarkMenu({
   );
 }
 
-/** Bar items cut off by its end, measured on resize: an IntersectionObserver misread them as the panel opened and under CSS zoom. */
+// Measured on resize: an IntersectionObserver misread items as the panel opened and under CSS zoom.
 function useClippedItems(ids: string): [RefObject<HTMLDivElement | null>, Set<string>] {
   const ref = useRef<HTMLDivElement>(null);
   const [clipped, setClipped] = useState<Set<string>>(() => new Set());
@@ -554,7 +546,7 @@ export function BookmarksBar({ tab }: { tab: BrowserTab | undefined }) {
       {overflow.length > 0 ? (
         <BookmarkMenu
           label={t("browser.bookmarks.more")}
-          icon={ArrowRightDoubleIcon}
+          icon={ChevronRightDoubleStandardIcon}
           bookmarks={overflow}
           tabId={tab?.id}
         />

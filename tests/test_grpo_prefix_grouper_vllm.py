@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO PrefixGrouper under vLLM, and verified signatures surviving one self-verify outlier."""
-
 import ast
 import inspect
 import re
@@ -72,7 +70,7 @@ def _run(
 def test_zoo_vllm_gate_patch_engages_under_vllm():
     patched = patch_vllm_gate(_ZOO_LIKE)
     assert patched != _ZOO_LIKE
-    assert patch_vllm_gate(patched) == patched  # idempotent
+    assert patch_vllm_gate(patched) == patched
     assert _run(patched, True, use_vllm = True) == "pg"
     assert _run(patched, True, use_vllm = False) == "pg"
     assert _run(patched, False, use_vllm = True) is None
@@ -168,7 +166,7 @@ def _verify(source, verified, diff):
 def test_grad_kill_spares_a_verified_signature():
     patched = patch_kill(_ZOO_VERIFY)
     assert patched != _ZOO_VERIFY
-    assert patch_kill(patched) == patched  # idempotent
+    assert patch_kill(patched) == patched
     assert _verify(patched, None, 6.4) == {(1, (8,))}
     assert _verify(patched, {(2, (8, 8)): (100, 50)}, 6.4) == {(1, (8,))}
     assert _verify(patched, {(1, (8,)): (5642, 2576)}, 6.4) is None
@@ -207,3 +205,31 @@ def test_nograd_kill_spares_a_verified_signature():
         r"if _pg_diff >= _PG_TOL_KILL and _pg_layout\.signature not in \(\s*_pg_v if isinstance\(_pg_v, dict\) else \{\}",
         source,
     )
+
+
+def test_nograd_verify_envelope_is_rounded_up_to_a_power_of_two():
+    # An exact-max envelope re-ran the no-grad self-verify on about half the steps.
+    node = next(
+        n
+        for n in ast.parse(TEXT).body
+        if isinstance(n, ast.FunctionDef)
+        and n.name == "grpo_trainer__get_per_token_logps_and_entropies"
+    )
+    source = ast.get_source_segment(TEXT, node)
+    m = re.search(r"\n\s*_pg_vT = (.+?)\n\s*_pg_vS = (.+?)\n", source)
+    assert m, "no-grad self-verify envelope store not found"
+
+    class _T:
+        def __init__(self, n, m):
+            self.shape, self._m = (1, n), m
+
+        def max(self):
+            return self._m
+
+    def env(T, maxpos):
+        layout = type("L", (), {"flat_ids": _T(T, None), "position_ids": _T(None, maxpos)})()
+        ns = {"_pg_layout": layout, "int": int}
+        return eval(m.group(1), ns), eval(m.group(2), ns)
+
+    assert env(1000, 700) == (1024, 1024)
+    assert env(1025, 1024) == (2048, 2048)

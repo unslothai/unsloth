@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU checks for diffusion_flux3_attn: cuDNN selection is a no-op, so this verifies the math, gates and trace, not cuDNN."""
-
 from __future__ import annotations
 
 import contextlib
@@ -74,6 +72,24 @@ def test_strided_processor_matches_the_cudnn_dispatch_bitwise(dtype, batch, seq)
     assert torch.equal(got, want)
 
 
+def test_strided_processor_hands_sdpa_the_projection_views(monkeypatch):
+    # a restored .contiguous() must fail this
+    attn, _stock = _attn()
+    seen = []
+    real = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(q, k, v, *a, **k2):
+        seen.append(tuple(t.is_contiguous() for t in (q, k, v)))
+        return real(q, k, v, *a, **k2)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
+    new = fa.strided_processor_class()()
+    new._attention_backend = "_native_cudnn"
+    with torch.no_grad():
+        new(attn, torch.randn(2, 12, 64), None, _rope(12))
+    assert seen == [(False, False, False)]
+
+
 def test_masks_and_other_backends_take_the_stock_call(monkeypatch):
     attn, stock = _attn()
     new = fa.strided_processor_class()()
@@ -98,8 +114,6 @@ def test_masks_and_other_backends_take_the_stock_call(monkeypatch):
 
 
 def test_calls_below_the_int8_floor_take_the_stock_call(monkeypatch):
-    """A native-backend processor routed to the INT8 kernel runs calls below its token floor (raised where a plan
-    decided torch's attention) through the stock call, the same as before the install, not the strided SDPA."""
     attn, stock = _attn()
     new = fa.strided_processor_class()()
     new._attention_backend = None
@@ -145,7 +159,7 @@ def test_install_swaps_every_cudnn_processor_and_keeps_its_backend(monkeypatch):
     for attn in fa._attention_modules(pipe.transformer):
         assert type(attn.processor) is cls
         assert fa._backend_value(attn.processor._attention_backend) == "_native_cudnn"
-    assert fa.install(pipe, "_native_cudnn", target) == 0  # idempotent
+    assert fa.install(pipe, "_native_cudnn", target) == 0
 
 
 def test_install_declines(monkeypatch):
@@ -206,9 +220,7 @@ def test_layer_split_probes_every_secondary_card(monkeypatch, secondary_ok):
 
 
 def test_layer_split_keeps_native_int8_processors_where_cudnn_cannot_run(monkeypatch):
-    """T4 (sm75): no card runs cuDNN attention, so the load picks native and the strided processors exist only to carry
-    the INT8 kernel. The split's per-card cuDNN probe must leave them alone (on 2x T4 it reset all 43 to stock, so
-    INT8 ran on neither card)."""
+    """On T4 (sm75) cuDNN never runs, so the split's probe must leave strided INT8 processors alone."""
     from core.inference import diffusion_layer_split_plan as lsp
 
     pipe = SimpleNamespace(transformer = _tiny())
@@ -232,11 +244,10 @@ def test_layer_split_keeps_native_int8_processors_where_cudnn_cannot_run(monkeyp
     for attn in fa._attention_modules(pipe.transformer):
         assert type(attn.processor) is cls
         assert attn.processor._unsloth_int8
-    assert seen == []  # no cuDNN processor, nothing to probe
+    assert seen == []
 
 
 def test_layer_split_reverts_only_the_cudnn_processors(monkeypatch):
-    """A failed secondary probe resets the cuDNN-backed strided processors; native-backed ones keep their class."""
     pipe = _pipe()
     target = _cuda_target(monkeypatch)
     n = fa.install(pipe, "_native_cudnn", target)

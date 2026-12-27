@@ -11,7 +11,7 @@ from typing import Optional
 
 
 class FakeClock:
-    """Stands in for the time module in loggers.handlers; any call other than perf_counter raises."""
+    """Any time call other than perf_counter raises."""
 
     def __init__(self, start: float = 1000.0) -> None:
         self.now = start
@@ -31,8 +31,6 @@ class FakeClock:
 
 
 class LogCapture:
-    """Collects what the middleware logged, in order."""
-
     def __init__(self) -> None:
         self.events: list[tuple[str, str, dict]] = []
 
@@ -58,7 +56,6 @@ class Request:
     path: str
     status: int = 200
     query: bytes = b""
-    # Suppressors key on status, not duration, so this lets scenarios express slow 200s.
     duration_ms: float = 0.0
 
 
@@ -78,7 +75,7 @@ def _app_returning(
     clock: "FakeClock | None" = None,
 ):
     async def app(scope, receive, send):
-        # Advance BEFORE responding: the middleware stamps its window on the end time.
+        # Advance before responding: the window is stamped on the end time.
         if duration_ms and clock is not None:
             clock.advance(duration_ms / 1000.0)
         await send({"type": "http.response.start", "status": status, "headers": []})
@@ -100,7 +97,6 @@ def install(
     monkeypatch,
     clock: Optional[FakeClock] = None,
 ) -> FakeClock:
-    """Point the middleware at a virtual clock. Returns the clock."""
     clock = clock or FakeClock()
     monkeypatch.setattr(handlers, "time", clock)
     return clock
@@ -115,7 +111,6 @@ def replay(
     clock: Optional[FakeClock] = None,
     durations: Optional[dict] = None,
 ) -> ReplayResult:
-    """One middleware instance per run: dedup state lives on it, and a fresh one suppresses nothing."""
     from loggers.handlers import LoggingMiddleware
 
     clock = install(handlers, monkeypatch, clock)
@@ -147,7 +142,6 @@ def replay(
         send_request(Request(method = method, path = path, status = status))
         clock.advance(0.05)
 
-    # Each registry period lands on an exact tick, so expectation and replay agree by construction.
     tick = 0.5
     started_at = clock.now
     next_due = {path: 0.0 for path in polled}

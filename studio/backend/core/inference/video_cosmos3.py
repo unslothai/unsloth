@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cosmos3 pipeline; load refuses a missing guardrail, opt out with UNSLOTH_COSMOS3_SAFETY_CHECKER=0."""
-
 from __future__ import annotations
 
 import contextlib
@@ -12,13 +10,26 @@ import importlib
 import importlib.util
 import json
 import os
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loggers import get_logger
+from utils.utils import hf_env_offline
+
+from .video_color import sdr_image, tagged_rgb_kwargs
+from .video_frames import (
+    decoded_frames,
+    default_video_track,
+    frame_threads_first,
+    square_pixels,
+)
 
 logger = get_logger(__name__)
+
+_DEFAULT_TRACK_ENV = "UNSLOTH_COSMOS3_DEFAULT_VIDEO_TRACK"
 
 SAFETY_CHECKER_ENV = "UNSLOTH_COSMOS3_SAFETY_CHECKER"
 # Passed as None to from_pretrained: Studio renders video only.
@@ -27,8 +38,9 @@ GUARDRAIL_PACKAGE = "cosmos_guardrail"
 GUARDRAIL_REPO = "nvidia/Cosmos-1.0-Guardrail"
 _GUARDRAIL_STEPS = (
     f"accept its licence at https://huggingface.co/{GUARDRAIL_REPO}, add that account's Hugging Face token in "
-    f"Settings, and load again. Or set {SAFETY_CHECKER_ENV}=0 to run without it at your own responsibility."
+    f"Settings, and load again. Or unset {SAFETY_CHECKER_ENV} (the checker is off by default) to load without it."
 )
+_CHECKER_ON = f"The Cosmos safety checker is on ({SAFETY_CHECKER_ENV}=1)"
 # Fallback when the index is not on disk yet (validation is network-free).
 _BASE_SAFETY_CHECKER = {
     "nvidia/cosmos3-nano": True,
@@ -37,15 +49,15 @@ _BASE_SAFETY_CHECKER = {
 
 
 def is_cosmos3_listing(names: Iterable[str]) -> bool:
-    """Whether a Diffusers repo listing has Cosmos3's layout: a ``text_tokenizer/`` and no ``text_encoder/``."""
     names = list(names)
     return any(n.startswith("text_tokenizer/") for n in names) and not any(
         n.startswith("text_encoder/") for n in names
     )
 
 
-def safety_checker_opted_out() -> bool:
-    return os.environ.get(SAFETY_CHECKER_ENV, "").strip().lower() in ("0", "false", "no", "off")
+def safety_checker_requested() -> bool:
+    """Cosmos guardrail is off by choice (OpenMDW 1.1 has no clause); UNSLOTH_COSMOS3_SAFETY_CHECKER=1 enables it."""
+    return os.environ.get(SAFETY_CHECKER_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def guardrail_installed() -> bool:
@@ -56,7 +68,7 @@ def guardrail_installed() -> bool:
 
 
 def _cached_model_index(repo_id: str) -> Optional[dict]:
-    """The pipeline index from a local folder or the Hub cache; never the network."""
+    """Never uses the network."""
     path: Optional[Path] = None
     local = Path(repo_id).expanduser()
     if local.is_dir():
@@ -78,7 +90,6 @@ def _cached_model_index(repo_id: str) -> Optional[dict]:
 
 
 def checkpoint_enables_safety_checker(repo_id: str, index: Optional[dict] = None) -> bool:
-    """``enable_safety_checker`` from the model_index.json, else the base repo's shipped value; on when unknown."""
     if index is None:
         index = _cached_model_index(repo_id)
     if index is not None:
@@ -93,7 +104,6 @@ _TE_QUANT_UNSET = frozenset({"", "auto", "none", "off"})
 def load_request_refusal(
     family: str, kind: str, text_encoder_quant: Optional[str]
 ) -> Optional[str]:
-    """Refuse non-pipeline picks (no ``from_single_file``) and an explicit text-encoder precision (none exists)."""
     if kind != "pipeline":
         return (
             f"{family} loads only as its full Diffusers pipeline (nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge): "
@@ -108,24 +118,127 @@ def load_request_refusal(
     return None
 
 
-def guardrail_refusal(repo_id: str, index: Optional[dict] = None) -> Optional[str]:
-    """Why this load cannot start, or None: the checkpoint enables the guardrail and the package is missing."""
-    if safety_checker_opted_out() or guardrail_installed():
+def guardrail_refusal(repo_id: str) -> Optional[str]:
+    if not safety_checker_requested() or guardrail_installed():
         return None
-    if not checkpoint_enables_safety_checker(repo_id, index):
+    from .cosmos_guardrail_install import manual_install_command
+    return (
+        f"{_CHECKER_ON} for '{repo_id}', and it needs NVIDIA's gated Cosmos guardrail. Install it with Install "
+        f"guardrail on the Video page or run `{manual_install_command()}`, then {_GUARDRAIL_STEPS}"
+    )
+
+
+def refresh_guardrail_import() -> bool:
+    """Diffusers reads the guardrail's presence once at import and keeps a stub that raises."""
+    importlib.invalidate_caches()
+    if not guardrail_installed():
+        return False
+    utils = sys.modules.get("diffusers.utils.import_utils")
+    stale_flag = utils is not None and not getattr(utils, "_cosmos_guardrail_available", True)
+    stale = [
+        module
+        for name, module in list(sys.modules.items())
+        if name.startswith("diffusers.pipelines.cosmos.")
+        and module is not None
+        and str(getattr(getattr(module, "CosmosSafetyChecker", None), "__module__", "")).startswith(
+            "diffusers."
+        )
+    ]
+    if not stale_flag and not stale:
+        return True
+    real = getattr(importlib.import_module(GUARDRAIL_PACKAGE), "CosmosSafetyChecker", None)
+    if real is None:
+        return False
+    if stale_flag:
+        try:
+            from importlib.metadata import version
+            utils._cosmos_guardrail_version = version("cosmos-guardrail")
+        except Exception:  # noqa: BLE001
+            pass
+        utils._cosmos_guardrail_available = True
+    for module in stale:
+        module.CosmosSafetyChecker = real
+    return True
+
+
+GUARDRAIL_PROBE_FILES = ("blocklist/custom/branding", "face_blur_filter/Resnet50_Final.pth")
+_PROBE_TIMEOUT_S = 10.0
+# A granted probe is remembered per token, so the route's check and the load's own send one request.
+_PROBE_OK_TTL_S = 60.0
+_probe_ok: dict[str, float] = {}
+_probe_lock = threading.Lock()
+
+
+def _guardrail_cached() -> bool:
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except Exception:  # noqa: BLE001
+        return False
+    for name in GUARDRAIL_PROBE_FILES:
+        try:
+            if not isinstance(try_to_load_from_cache(GUARDRAIL_REPO, name), str):
+                return False
+        except Exception:  # noqa: BLE001 -- an unreadable cache is a miss
+            return False
+    return True
+
+
+def _probe_key(token: Any) -> str:
+    import hashlib
+    return hashlib.sha256(repr(token).encode("utf-8")).hexdigest()
+
+
+def guardrail_access_preflight(
+    repo_id: str,
+    hf_token: Any = None,
+    *,
+    local_files_only: bool = False,
+) -> Optional[str]:
+    """Only a 401 / 403 refuses; cached weights, offline mode and network errors let the load go on."""
+    if not safety_checker_requested() or not guardrail_installed():
         return None
-    return f"'{repo_id}' needs NVIDIA's gated Cosmos guardrail: pip install cosmos-guardrail, restart, {_GUARDRAIL_STEPS}"
+    if local_files_only or hf_env_offline() or _guardrail_cached():
+        return None
+    if isinstance(hf_token, str):
+        hf_token = hf_token.strip() or None
+    key = _probe_key(hf_token)
+    now = time.monotonic()
+    with _probe_lock:
+        if _probe_ok.get(key, 0.0) > now:
+            return None
+    try:
+        from huggingface_hub import get_hf_file_metadata, hf_hub_url
+        get_hf_file_metadata(
+            hf_hub_url(GUARDRAIL_REPO, GUARDRAIL_PROBE_FILES[0]),
+            token = hf_token,
+            timeout = _PROBE_TIMEOUT_S,
+        )
+    except Exception as exc:  # noqa: BLE001 -- only an access refusal stops the load
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        gated = any(cls.__name__ == "GatedRepoError" for cls in type(exc).__mro__)
+        if gated or status in (401, 403):
+            logger.warning("video.cosmos3: guardrail access refused before the download: %s", exc)
+            return (
+                f"{_CHECKER_ON} for '{repo_id}', and it needs NVIDIA's gated Cosmos guardrail, but this Hugging Face "
+                f"token has no access: {_GUARDRAIL_STEPS}"
+            )
+        logger.info(
+            "video.cosmos3: guardrail access check skipped (%s: %s)", type(exc).__name__, exc
+        )
+        return None
+    with _probe_lock:
+        _probe_ok[key] = now + _PROBE_OK_TTL_S
+    return None
 
 
 def guardrail_access_refusal(repo_id: str, exc: BaseException) -> Optional[str]:
-    """The load error for a gated-repo refusal of the guardrail's own weights, else None."""
     from .diffusion import _HUB_REPO_RE, _gated_in_chain
 
     gated = _gated_in_chain(exc)
     found = _HUB_REPO_RE.search(str(gated)) if gated is not None else None
     if found is None or found.group(1).rstrip(".").lower() != GUARDRAIL_REPO.lower():
         return None
-    return f"'{repo_id}' needs NVIDIA's gated Cosmos guardrail: {_GUARDRAIL_STEPS}"
+    return f"{_CHECKER_ON} for '{repo_id}', and it needs NVIDIA's gated Cosmos guardrail: {_GUARDRAIL_STEPS}"
 
 
 _UNSET = object()
@@ -149,14 +262,13 @@ def _token_bound(download: Any) -> Any:
 
 @contextlib.contextmanager
 def guardrail_hub_token(token: Any):
-    """cosmos_guardrail downloads without a token argument; a permanent wrapper sends this load's token from a
-    context variable, so overlapping loads never share one. None keeps the ambient login."""
+    """cosmos_guardrail takes no token argument; a context variable keeps overlapping loads' tokens apart."""
     if isinstance(token, str):
         token = token.strip() or None
     module = None
     if token is not None:
         try:
-            # Written out (GUARDRAIL_PACKAGE twice) so the risky-loader lint sees a fixed module.
+            # Written out so the risky-loader lint sees a fixed module.
             module = importlib.import_module("cosmos_guardrail.cosmos_guardrail")
             with _wrap_lock:
                 if not getattr(module.snapshot_download, "_unsloth_load_token", False):
@@ -174,22 +286,32 @@ def guardrail_hub_token(token: Any):
 
 
 def pipeline_kwargs(repo_id: str, index: Optional[dict] = None) -> dict[str, Any]:
-    """``from_pretrained`` kwargs: no sound tokenizer; guardrail off only on the explicit opt-out."""
     kwargs: dict[str, Any] = dict.fromkeys(NONE_COMPONENTS)
-    if safety_checker_opted_out():
-        kwargs["enable_safety_checker"] = False
-        if checkpoint_enables_safety_checker(repo_id, index):
-            logger.warning(
-                "video.cosmos3: %s=0, so '%s' loads without the Cosmos guardrail its checkpoint runs by default",
-                SAFETY_CHECKER_ENV,
-                repo_id,
-            )
+    if safety_checker_requested():
+        try:
+            refresh_guardrail_import()
+        except Exception as exc:  # noqa: BLE001 -- the pipeline's own import error names the package
+            logger.info("video.cosmos3: could not refresh the guardrail import: %s", exc)
+        kwargs["enable_safety_checker"] = True
+        logger.info(
+            "video.cosmos3: the Cosmos guardrail safety checker is on for '%s' (%s=1)",
+            repo_id,
+            SAFETY_CHECKER_ENV,
+        )
+        return kwargs
+    kwargs["enable_safety_checker"] = False
+    card = " (its model card runs it)" if checkpoint_enables_safety_checker(repo_id, index) else ""
+    logger.info(
+        "video.cosmos3: the Cosmos guardrail safety checker is off for '%s'%s; set %s=1 to turn it on",
+        repo_id,
+        card,
+        SAFETY_CHECKER_ENV,
+    )
     return kwargs
 
 
 def install_untiled_encode(pipe: Any, logger: Any = None) -> bool:
-    """Run ``pipe.vae.encode`` untiled, tiled only on out-of-memory: every step attends to the encoded i2v clip,
-    so tiling's small shift grows across it (Nano i2v vs diffusers: 24.7 dB tiled)."""
+    """Encodes untiled, tiled only on OOM: every step attends to the i2v clip, so tiling's small shift grows."""
     vae = getattr(pipe, "vae", None)
     encode = getattr(vae, "encode", None)
     if vae is None or not callable(encode):
@@ -211,7 +333,7 @@ def install_untiled_encode(pipe: Any, logger: Any = None) -> bool:
                 raise
         finally:
             vae.use_tiling = tiling
-        # Retried outside the handler so the failed attempt's tensors (held by the traceback) are gone first.
+        # Retried outside the handler so the failed attempt's tensors are freed first.
         import torch
 
         torch.cuda.empty_cache()
@@ -228,14 +350,13 @@ def install_untiled_encode(pipe: Any, logger: Any = None) -> bool:
     return True
 
 
-# Wan@16x seam audit floor (test_vae_tile_geometry): >= 4-latent overlaps, >= 8-latent edge tiles.
+# Wan@16x seam audit floor, in latents (test_vae_tile_geometry).
 _MIN_OVERLAP_LATENTS = 4
 _MIN_EDGE_LATENTS = 8
 
 
 def seam_safe_tile(length: int, tile: int, stride: int) -> tuple[int, int]:
-    """(tile, stride) latents over ``length`` whose last tile keeps >= 8 latents: stock when it does, else the smallest
-    tile (up to 8 past stock) with the largest stride that does; stock if none."""
+    """Picks (tile, stride) in latents whose last tile keeps >= 8 latents; stock if none does."""
     if length <= tile:
         return tile, stride
     for t in range(tile, min(length - 1, tile + 8) + 1):
@@ -247,7 +368,7 @@ def seam_safe_tile(length: int, tile: int, stride: int) -> tuple[int, int]:
 
 @contextlib.contextmanager
 def seam_safe_tile_strides(pipe: Any, height: int, width: int):
-    """Tiles for this canvas while tiling runs: stock Wan@16x tiles leave a 4-latent edge tile at 480 / 832 px."""
+    """Stock Wan@16x tiles leave a 4-latent edge tile at 480 / 832 px."""
     vae = getattr(pipe, "vae", None)
     keys = (
         ("tile_sample_min_height", "tile_sample_stride_height"),
@@ -271,25 +392,25 @@ def seam_safe_tile_strides(pipe: Any, height: int, width: int):
             setattr(vae, stride_key, stride)
 
 
-# Same caps as a MiniMax-H3 reference video and a keyframe image: 15 s of source, 4096 px a side.
 CONTINUATION_MAX_SECONDS = 15.0
 CONTINUATION_MAX_SIDE = 4096
 
 
 def _upright(image: Any, frame: Any) -> Any:
-    # PyAV's rotation is counterclockwise degrees, the same sense as PIL's rotate (matches ffmpeg autorotate).
+    # PyAV's rotation is counterclockwise degrees, the same sense as PIL's rotate.
     rotation = int(getattr(frame, "rotation", 0) or 0) % 360
     return image.rotate(rotation, expand = True) if rotation else image
 
 
+@frame_threads_first
 def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) -> list:
-    """Frames land on that clock by whole-frame drop and duplicate, picked by presentation time so a variable-frame-rate
-    clip keeps even spacing; a clip already at ``fps`` passes through unchanged."""
+    """Drops or duplicates whole frames by presentation time; no-op at fps."""
     import collections
     import math
 
     import av
 
+    from .video_cosmos3_timing import frame_interval
     from .video_minimax_h3 import _open_reference_media
 
     picked: Any = [] if keep == "first" else collections.deque(maxlen = count)
@@ -300,7 +421,8 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
     with container:
         if not container.streams.video:
             raise ValueError("That clip carries no video track.")
-        stream = container.streams.video[0]
+        track = default_video_track(container, _DEFAULT_TRACK_ENV)
+        stream = container.streams.video[track]
         source_fps = float(stream.average_rate or stream.guessed_rate or fps)
         if source_fps <= 0:
             source_fps = float(fps)
@@ -318,15 +440,16 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                 next_target += 1
 
         try:
-            for index, frame in enumerate(container.decode(video = 0)):
+            for index, frame in enumerate(decoded_frames(container, stream)):
                 decoded = index + 1
                 stamp = frame.time if frame.time is not None else index / source_fps
                 if origin is None:
                     origin = stamp
+                start, duration = frame_interval(frame, stamp - origin, source_fps)
                 # Count and timestamps both: a VFR clip's average rate can understate a long gap.
                 if (
                     decoded > max_source_frames
-                    or stamp - origin + 1 / source_fps > CONTINUATION_MAX_SECONDS + 1e-6
+                    or start + duration > CONTINUATION_MAX_SECONDS + 1e-6
                 ):
                     raise ValueError(
                         f"The clip to continue runs longer than {CONTINUATION_MAX_SECONDS:g} seconds. Trim it first."
@@ -338,16 +461,20 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                     )
                 # "first" still decodes to the end, so both ends are held to the same limits.
                 if held is not None:
-                    _take(held, max(stamp - origin, 0.0))
+                    _take(held, max(start, 0.0))
                 held = frame
             if held is not None:
-                # The last frame lasts one nominal frame, as the clip's duration counts it.
-                _take(held, max(stamp - origin, 0.0) + 1 / source_fps)
+                _take(held, max(start, 0.0) + duration)
         except av.error.FFmpegError as exc:
             raise ValueError("That clip could not be decoded.") from exc
         frames = [
-            _upright(frame.to_image().convert("RGB"), frame) for frame in list(picked)[:count]
+            _upright(
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB"), stream),
+                frame,
+            )
+            for frame in list(picked)[:count]
         ]
+        frames = [sdr_image(frame, stream) for frame in frames]
     if len(frames) < count:
         raise ValueError(
             f"This clip has {len(frames)} frames at {fps} fps, and continuing it needs at least {count}. "
@@ -357,7 +484,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
 
 
 def fit_continuation_frames(frames: list, width: int, height: int) -> list:
-    """The pipeline resizes onto the canvas itself, so a clip already at the canvas aspect passes through untouched."""
+    """The pipeline resizes onto the canvas itself, so a clip at its aspect passes through."""
     if not frames:
         return frames
     src_w, src_h = frames[0].size

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// tests/fixtures/audio-edit-requests.json pins the run bodies built here against the backend.
+// A test fixture pins these run bodies to the backend.
 
 import type { AudioOptionValues } from "./audio-options";
 import type {
@@ -18,7 +18,6 @@ import {
 import type { AudioModelContext } from "./tools/types";
 
 export const FIRERED_MAX_CHANGES = 5;
-/** The route's limit on one FireRedAudio instruction. */
 const FIRERED_INSTRUCTION_MAX_CHARS = 300;
 
 export const EDIT_TOO_LONG = `Keep the transcript under ${EDIT_DIFF_MAX_WORDS} words.`;
@@ -31,7 +30,6 @@ export const DOTS_BAD_CHARACTERS =
   "Remove quotes and angle brackets from the changed words for DotTTS Edit.";
 export const DOTS_ANGLE_BRACKETS =
   "Remove angle brackets from the transcript for DotTTS Edit.";
-/** Mirrors `AudioRunEdit.markup` (max_length = 8000) so the cap is a hint here, not a 422. */
 export const DOTS_MARKUP_MAX_CHARS = 8000;
 export const DOTS_MARKUP_TOO_LONG =
   "Make fewer changes at once for DotTTS Edit, or shorten the transcript.";
@@ -58,23 +56,22 @@ export interface EditAdapter {
   family: string;
   label: string;
   style: "markup" | "sentence" | "instructions";
-  /** Spec options the adapter sets itself, which Advanced leaves out. */
+  /** Options the adapter sets itself; Advanced leaves them out. */
   claims: readonly string[];
   maxChanges: number | null;
-  /** Speed [min, max, step] and raise-only pitch steps [min, max]; null without delivery control. */
+  /** speed is [min, max, step], raise-only pitchSteps [min, max]; null without delivery control. */
   delivery: {
     speed: readonly [number, number, number];
     pitchSteps: readonly [number, number];
   } | null;
   howItEdits: (changes: number) => string;
-  /** Zero changes is not an error here: editBlocker reports it with its own action. */
+  /** Zero changes is not an error here; editBlocker reports it. */
   validateWords: (original: string, edited: string) => string | null;
   buildEdit: (
     input: Pick<EditRunInput, "transcript" | "edited" | "mode" | "delivery">,
   ) => AudioRunEditPart;
 }
 
-/** DotTTS Edit markup: transcript words joined by single spaces, each change wrapped. */
 export function markupFor(original: string, edited: string): string | null {
   const ops = diffWords(original, edited);
   if (!ops) return null;
@@ -103,7 +100,6 @@ export function markupFor(original: string, edited: string): string | null {
   return pieces.join(" ");
 }
 
-/** Null for an insert with no word after it: FireRedAudio can only insert before an anchor. */
 function fireredInstruction(change: EditChange): string | null {
   const old = change.old.join(" ");
   const added = change.new.join(" ");
@@ -124,7 +120,7 @@ const isUnchangedSpeed = (speed: number | null | undefined): boolean =>
   !Number.isFinite(speed) ||
   Math.abs(speed - 1) < 1e-6;
 
-/** Mirrors the backend's `delivery_instructions` (Python `{x:g}` formatting). */
+/** Mirrors the backend's delivery_instructions (Python {x:g} formatting). */
 export function deliveryInstructions(
   speed: number | null | undefined,
   pitchSteps: number | null | undefined,
@@ -240,7 +236,7 @@ export const EDIT_ADAPTERS: Readonly<Record<string, EditAdapter>> = {
   },
 };
 
-/** Needs the edit workflow too: DotTTS-MF is dots_tts but cannot edit. */
+/** DotTTS-MF is dots_tts but cannot edit. */
 export function editAdapterFor(
   ctx: Pick<AudioModelContext, "audioFamily" | "audioWorkflows">,
 ): EditAdapter | null {

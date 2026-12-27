@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""nvfp4 / mxfp8 layers with no native runtime, kept packed and widened per forward, bit-identical to
-``dequant_block`` at load. All state is integer buffers so a module-wide ``.to(dtype)`` never casts it."""
+"""Packed nvfp4 / mxfp8 layers; packed state is integer buffers so a module-wide .to(dtype) never casts it."""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import threading
 from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PACKED_BLOCK_ENV = "UNSLOTH_DIFFUSION_PACKED_BLOCK_FALLBACK"
 PACKED_BLOCK_ATTR = "_unsloth_packed_block"
@@ -32,7 +32,7 @@ def packed_block_enabled() -> bool:
 
 
 def packed_block_layers(model: Any) -> int:
-    """How many nvfp4 / mxfp8 Linears of ``model`` are kept packed (they cannot carry LoRA adapters)."""
+    """Packed Linears cannot carry LoRA adapters."""
     try:
         return int(getattr(model, PACKED_BLOCK_ATTR, 0) or 0)
     except (TypeError, ValueError):
@@ -40,13 +40,12 @@ def packed_block_layers(model: Any) -> int:
 
 
 def fp8_casts(device: Any) -> bool:
-    """Whether float8 tensors cast on ``device`` (CPU / CUDA / ROCm); elsewhere nvfp4 scales go by table and mxfp8
-    layers are not kept packed."""
+    """float8 casts on CPU/CUDA/ROCm only; else nvfp4 uses a table; mxfp8 stays unpacked."""
     return getattr(device, "type", str(device).split(":")[0]) in ("cpu", "cuda")
 
 
 def packed_block_runs_on(fmt: str, target: Any) -> bool:
-    """Whether a ``fmt`` layer kept packed can widen on ``target``'s device (unknown: the host's rule)."""
+    """Whether a packed fmt layer can widen on target's device; an unknown device follows the host's rule."""
     device = getattr(target, "torch_device", None) or getattr(target, "device", None) or "cpu"
     return fmt == NVFP4 or fp8_casts(device)
 
@@ -147,8 +146,7 @@ def _triton_widen(
 def widen_packed(
     fmt: str, codes: Any, scale: Any, row_scale: Any, pre_quant: Any, dtype: Any
 ) -> Any:
-    """The dense ``[N, K]`` weight of packed ``codes`` / ``scale`` (uint8 buffers), bit-identical to the load-time
-    widen; Triton on CUDA / ROCm for nvfp4, row-chunked torch otherwise."""
+    """codes / scale are uint8 buffers; the result is bit-identical to the load-time widen."""
     if fmt not in BLOCK_SIZES:
         raise ValueError(f"not a block-scaled format: {fmt!r}")
     if (
@@ -172,7 +170,7 @@ def _eager_widen(
 
 
 def _widen_op() -> Any:
-    """``torch.ops.unsloth_packed_block.widen``: opaque to the compiler (shape-only fake), one per process."""
+    """Opaque to the compiler (shape-only fake); registered once per process."""
     with _OP_LOCK:
         if "op" in _OP:
             return _OP["op"]
@@ -208,8 +206,6 @@ def packed_block_linear_class():
     _widen_op()
 
     class PackedBlockLinear(nn.Module):
-        """A Linear whose nvfp4 / mxfp8 weight stays packed; each forward widens it to the compute dtype."""
-
         def __init__(
             self,
             fmt: str,
@@ -249,11 +245,7 @@ def packed_block_linear_class():
 
         def dequantized_weight(self, dtype: Any = None) -> Any:
             # eager calls the widen directly; a compiled graph sees the op (no graph break, no recompile)
-            widen = (
-                torch.ops.unsloth_packed_block.widen
-                if torch.compiler.is_compiling()
-                else _eager_widen
-            )
+            widen = torch.ops.unsloth_packed_block.widen if _thread_compiling() else _eager_widen
             w = widen(
                 self.weight_q,
                 self.weight_sf,
@@ -265,8 +257,7 @@ def packed_block_linear_class():
             return w if dtype is None or dtype == w.dtype else w.to(dtype)
 
         def _apply(self, fn, *args, **kwargs):
-            # the packed buffers are integer, so a module-wide .to(dtype) / .half() / .float() leaves them as they
-            # are: the widen target follows the cast the way a dense Linear's weight would
+            # Integer buffers ignore .to(dtype) / .half(), so compute_dtype follows the cast as a dense weight would.
             out = super()._apply(fn, *args, **kwargs)
             probe = fn(torch.empty(0, dtype = self.compute_dtype, device = self.weight_q.device))
             if isinstance(probe, torch.Tensor) and probe.dtype in (
@@ -302,9 +293,7 @@ def is_packed_block_linear(module: Any) -> bool:
 
 
 def packed_block_args(parts: list) -> Optional[tuple]:
-    """``(codes, scale, row_scale, pre_quant)`` holding the row segments ``parts`` exactly, else None (segments with
-    different input smoothing need one weight each). ``row_scale`` / ``pre_quant`` are None when absent everywhere;
-    a segment without a tensor scale gets 1.0, which leaves its product bit-identical."""
+    """None when segments differ in input smoothing; a segment without a tensor scale gets 1.0, which is exact."""
     import torch
 
     from .diffusion_single_file_converters import charge_host_ram

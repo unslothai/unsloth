@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Extra working memory of a LoRA set attached at load, so placement keeps the base build's measured peak.
-Adapter weights are already in the loaded sizes; only the unfused PEFT forward is added: the widest layer's
-``B(A(x))`` plus its scaled copy (2 x out_features + rank per token), per guidance branch and image. Merged, DoRA,
-LoKR and non-LoRA tuners are unpriced and keep the flat placement; ``UNSLOTH_DIFFUSION_LORA_MEASURED=0`` disables."""
+"""Prices a load-time LoRA set's unfused PEFT forward; adapter weights are already in the loaded sizes."""
 
 from __future__ import annotations
 
@@ -17,7 +14,7 @@ from typing import Any, Optional
 LORA_MEASURED_ENV = "UNSLOTH_DIFFUSION_LORA_MEASURED"
 PRICED_ATTR = "_unsloth_lora_priced"
 _DENOISERS = ("transformer", "transformer_2", "unconditional_transformer", "unet")
-# DiT: one image token per 16x16 pixels plus joint text tokens (longer pipeline max_sequence_length wins)
+# DiT: one image token per 16x16 pixels plus joint text tokens
 _DIT_PIXELS_PER_TOKEN = 16 * 16
 _DIT_TEXT_TOKENS = 1024
 _UNET_PIXELS_PER_TOKEN = 8 * 8
@@ -27,7 +24,7 @@ _DEFAULT_SIDE = 1024
 
 @dataclass(frozen = True)
 class LoraPricing:
-    """``mib`` is the reserve at the default 1024x1024 single image."""
+    """mib is the reserve at the default 1024x1024 single image."""
 
     signature: tuple
     bytes_per_token: int
@@ -79,6 +76,8 @@ def _widest_layer_bytes_per_token(
     widest = 0
     for layer in module.modules():
         lora_a = getattr(layer, "lora_A", None)
+        # A PEFT Embedding keeps its factors in lora_embedding_A/B (Parameters), not lora_A/B
+        embed_a = getattr(layer, "lora_embedding_A", None) or {}
         is_tuner = BaseTunerLayer is not None and isinstance(layer, BaseTunerLayer)
         if lora_a is None:
             if is_tuner:
@@ -86,13 +85,21 @@ def _widest_layer_bytes_per_token(
             continue
         if getattr(layer, "merged", False):
             return None
-        active = [a for a in (getattr(layer, "active_adapters", None) or ()) if a in lora_a]
+        active = [
+            a
+            for a in (getattr(layer, "active_adapters", None) or ())
+            if a in lora_a or a in embed_a
+        ]
         if not active:
             continue
         if any(bool((getattr(layer, "use_dora", None) or {}).get(a, False)) for a in active):
             return None  # DoRA rebuilds the weight norm per forward
         base = layer.get_base_layer() if callable(getattr(layer, "get_base_layer", None)) else None
-        out = getattr(base, "out_features", None) or getattr(base, "out_channels", None)
+        out = (
+            getattr(base, "out_features", None)
+            or getattr(base, "out_channels", None)
+            or getattr(base, "embedding_dim", None)
+        )
         if not out:
             return None
         rank = 0
@@ -100,19 +107,21 @@ def _widest_layer_bytes_per_token(
         adapter_elem = 0
         mismatch = False
         for a in active:
-            down = lora_a[a]
-            up = getattr(layer, "lora_B", {})[a]
-            rank += int(
-                getattr(down, "out_features", None) or getattr(down, "out_channels", None) or 0
-            )
-            elem = max(
-                elem, _element_bytes(getattr(down, "weight", None), getattr(up, "weight", None))
-            )
-            adapter_elem = max(
-                adapter_elem,
-                _element_bytes(getattr(down, "weight", None), getattr(up, "weight", None)),
-            )
-            for w in (getattr(down, "weight", None), getattr(up, "weight", None)):
+            if a in embed_a:
+                # embedding(x, A.T) is [tokens, rank], then @ B.T is [tokens, out]
+                down_w = embed_a[a]
+                up_w = getattr(layer, "lora_embedding_B", {})[a]
+                rank += int(down_w.shape[0])
+            else:
+                down = lora_a[a]
+                up = getattr(layer, "lora_B", {})[a]
+                down_w, up_w = getattr(down, "weight", None), getattr(up, "weight", None)
+                rank += int(
+                    getattr(down, "out_features", None) or getattr(down, "out_channels", None) or 0
+                )
+            elem = max(elem, _element_bytes(down_w, up_w))
+            adapter_elem = max(adapter_elem, _element_bytes(down_w, up_w))
+            for w in (down_w, up_w):
                 dt = getattr(w, "dtype", None)
                 if dt is None:
                     continue
@@ -151,7 +160,7 @@ def _tokens(
     text_tokens: int = _DIT_TEXT_TOKENS,
     extra_pixels: int = 0,
 ) -> int:
-    """``extra_pixels``: condition / reference images that join the denoiser's sequence (edit references, layers)."""
+    """extra_pixels: condition / reference images that join the denoiser's sequence."""
     w = max(64, int(width or _DEFAULT_SIDE))
     h = max(64, int(height or _DEFAULT_SIDE))
     pixels = w * h + max(0, int(extra_pixels or 0))
@@ -187,7 +196,6 @@ def price_attached_loras(
     compute_bytes: Optional[int] = None,
     compute_dtype: Any = None,
 ) -> Optional[LoraPricing]:
-    """Price and record the attached LoRA set; None (nothing recorded) when it cannot be priced."""
     if not enabled() or not getattr(pipe, "_unsloth_loras", None):
         return None
     try:
