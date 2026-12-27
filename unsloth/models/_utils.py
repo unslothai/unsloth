@@ -18917,7 +18917,8 @@ def _raise_if_no_lora_targets_left(
 
 
 def counted_processes(trainer):
-    """Factor for a loss the Trainer divides by its token count: num_processes over TP if the count leaves TP out."""
+    """Factor for a loss divided by the Trainer's token count. Transformers >= 5.19 counts a batch that tensor parallel
+    ranks share once; older ones do so only with a parallelism_config (accelerate >= 1.10)."""
     accelerator = getattr(trainer, "accelerator", None)
     name, names = "_get_num_items_in_batch", ()
     for counter in (
