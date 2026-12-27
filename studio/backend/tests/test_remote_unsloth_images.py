@@ -575,7 +575,7 @@ def test_stop_ends_only_this_job_there(studios):
     queue = "/api/inference/images/queue"
     studios.client.post(queue, json = {"prompt": "theirs", "seed": 1}, headers = OWN)
     stopped = studios.client.post(f"{GENERATE}/cancel?target=connection").json()
-    assert stopped == {"cancelled": True}
+    assert stopped == {"cancelled": True, "ordered": 0}
     thread.join(5)
     assert box[0].status_code == 409 and box[0].json()["detail"] == DIFFUSION_CANCELLED_MSG
     studios.engine.gate.set()
@@ -610,7 +610,7 @@ def test_stop_in_one_tab_spares_the_run_another_tab_ordered_there(studios):
     # Checked last: a failure with an order still open never ends.
     studios.engine.gate.set()
     tabs[0].join(5)
-    assert replies == [{"cancelled": False}, {"cancelled": True}]
+    assert [reply["cancelled"] for reply in replies] == [False, True]
     assert stopped == {"b": 409}
     assert done == {"a": 200, "b": 409}
 

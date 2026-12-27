@@ -112,6 +112,12 @@ export const vi = {
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
+  imageStop: {
+    oneOrdered: "Đã dừng. Một hình ảnh đã được đặt và vẫn sẽ được lưu.",
+    manyOrdered: "Đã dừng. {count} hình ảnh đã được đặt và vẫn sẽ được lưu.",
+    temporaryOrdered: "Đã dừng. Một hình ảnh đã được đặt. Hình ảnh chỉ được giữ lại nếu bạn lưu cuộc trò chuyện này.",
+    failed: "Không thể tạo hình ảnh bạn đã dừng: {reason}",
+  },
   imageViewer: {
     title: "Hình ảnh",
     description:

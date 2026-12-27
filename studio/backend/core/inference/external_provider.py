@@ -7700,23 +7700,12 @@ class ExternalProviderClient:
             response.raise_for_status()
             return hosted_images.gemini_image(response.json())
 
-        # Each picture is its own paid call: neither a refusal nor a Stop may lose the others.
-        calls = [asyncio.create_task(_one()) for _ in range(max(1, n))]
-        try:
-            await asyncio.gather(*calls, return_exceptions = True)
-        except asyncio.CancelledError:
-            pictures = [
-                call.result()
-                for call in calls
-                if call.done() and not call.cancelled() and call.exception() is None
-            ]
-            if not pictures:
-                raise
-            return pictures
-        failed = [call.exception() for call in calls if call.exception() is not None]
-        if len(failed) == len(calls):
-            raise failed[0]
-        return [call.result() for call in calls if call.exception() is None]
+        # Each picture is its own paid call: a refusal may not lose the others.
+        answers = await asyncio.gather(*(_one() for _ in range(max(1, n))), return_exceptions = True)
+        pictures = [answer for answer in answers if isinstance(answer, str)]
+        if not pictures:
+            raise answers[0]
+        return pictures
 
     async def create_images(
         self,
