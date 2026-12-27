@@ -93,6 +93,7 @@ test("a legacy `off` is never read as always expanded", async () => {
     collapseToolActivityByDefault: false,
   });
   const state = useChatPreferencesStore.getState();
+  // `false` was thinking's default, so it takes the new one.
   assert.equal(state.thinkingVisibility, "collapsed");
   assert.equal(state.toolVisibility, "auto");
   await rehydrateFrom(LEGACY_STATE);
