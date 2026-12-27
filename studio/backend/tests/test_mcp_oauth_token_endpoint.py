@@ -6,6 +6,7 @@
 import asyncio
 import time
 
+import pytest
 from mcp.client.auth import oauth2
 from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
 
@@ -61,6 +62,67 @@ def test_refresh_uses_the_discovered_token_endpoint(tmp_path, monkeypatch):
 
     assert str(request.url) == TOKEN_ENDPOINT
     assert b"grant_type=refresh_token" in request.content
+
+
+def _no_discovery(auth, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a stored sign-in must refresh without asking the MCP server again")
+
+    monkeypatch.setattr(auth, "httpx_client_factory", refuse)
+
+
+@pytest.mark.parametrize("expires_in", [1, 3600])
+@pytest.mark.parametrize("auth_server", [None, "https://login.example.com"])
+def test_a_stored_sign_in_can_refresh_after_a_restart(
+    tmp_path, monkeypatch, auth_server, expires_in
+):
+    _studio(tmp_path, monkeypatch)
+    endpoint = "https://login.example.com/oauth/token"
+
+    async def sign_in():
+        auth = mcp_client._oauth(URL)
+        await auth._initialize()
+        auth.context.client_info = OAuthClientInformationFull(
+            client_id = "client",
+            redirect_uris = ["http://localhost:1/callback"],
+            token_endpoint_auth_method = "none",
+        )
+        await auth.token_storage_adapter.set_client_info(auth.context.client_info)
+        auth.context.auth_server_url = auth_server
+        auth.context.oauth_metadata = OAuthMetadata(
+            issuer = "https://login.example.com",
+            authorization_endpoint = "https://login.example.com/authorize",
+            token_endpoint = endpoint,
+        )
+        body = {
+            "access_token": "old",
+            "refresh_token": "r0",
+            "token_type": "Bearer",
+            "expires_in": expires_in,
+        }
+        await auth._handle_token_response(
+            http.Response(200, json = body, request = http.Request("POST", endpoint))
+        )
+
+    async def after_restart():
+        auth = mcp_client._oauth(URL)
+        _no_discovery(auth, monkeypatch)
+        gen = auth.async_auth_flow(http.Request("POST", URL))
+        try:
+            sent = await gen.asend(None)
+            if expires_in > 1:
+                assert sent.headers["Authorization"] == "Bearer old"
+                sent = await gen.asend(http.Response(401, request = sent))
+            return sent
+        finally:
+            await gen.aclose()
+
+    asyncio.run(sign_in())
+    if expires_in == 1:
+        time.sleep(1.1)
+    sent = asyncio.run(after_restart())
+    assert str(sent.url) == endpoint
+    assert b"refresh_token=r0" in sent.content
 
 
 def test_clearing_tokens_forgets_the_endpoint(tmp_path, monkeypatch):

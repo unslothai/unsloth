@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""unsloth/kernels/utils.py must not query CUDA streams at import: the first stream query opens a CUDA context on the
-current card, which in a worker that picks its card after `import unsloth` (torch.multiprocessing.spawn +
-set_device) is GPU 0. Static: module-level code only (function bodies run later, on the caller's card)."""
+"""Import-time stream queries can open GPU 0."""
 
 import ast
 from pathlib import Path

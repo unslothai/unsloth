@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Setup installs flash-attn but not causal-conv1d or mamba-ssm: those (~550 MB) install when a
-model that needs them is trained or loaded (core/training/worker.py, utils/ssm_runtime.py), and
-`unsloth install-kernels` still provisions them ahead of time for offline images. After torch
-moves, setup still removes an installed copy whose compiled extension no longer imports."""
-
 from __future__ import annotations
 
 import ast
@@ -52,8 +47,7 @@ def test_flash_attn_and_the_stale_kernel_check_run_at_all_three_sites():
 
 
 class _Kernels:
-    """Which SSM distributions are installed and how their extension import ends: True loads,
-    False raises ImportError, None hangs, an int is a raw exit code (negative = signal)."""
+    """Extension import: True loads, False raises ImportError, None hangs, int is exit code."""
 
     def __init__(
         self,
@@ -79,7 +73,7 @@ class _Kernels:
             return subprocess.CompletedProcess(
                 cmd, 1, stderr = "OSError: libtorch_cuda.so: cannot open shared object file"
             )
-        assert "import torch" in code  # the extension probe proves torch imports too
+        assert "import torch" in code
         extension = "causal_conv1d_cuda" if "causal_conv1d_cuda" in code else "selective_scan_cuda"
         distribution = "causal-conv1d" if extension == "causal_conv1d_cuda" else "mamba-ssm"
         state = self.installed[distribution]
@@ -120,7 +114,7 @@ def _run_stale_check(monkeypatch, host: _Kernels, **flags):
     installs = []
     monkeypatch.setattr(ips, "install_prebuilt", lambda *a, **k: installs.append(a) or "installed")
     ips._remove_stale_ssm_kernels()
-    assert installs == []  # never installs anything
+    assert installs == []
     return warnings
 
 
@@ -129,7 +123,6 @@ def test_stale_kernels_that_no_longer_import_are_removed(monkeypatch):
     warnings = _run_stale_check(monkeypatch, host)
     assert host.removed == ["causal-conv1d", "mamba-ssm"]
     assert len(warnings) == 2
-    # The probe's stderr tail says why.
     assert "undefined symbol" in warnings[0] and "selective_scan_cuda" in warnings[1]
 
 
@@ -160,7 +153,6 @@ def test_no_torch_or_macos_skips_the_check(monkeypatch):
 
 @pytest.mark.parametrize("torch_imports", [False, None])
 def test_a_torch_that_does_not_import_keeps_every_kernel(monkeypatch, torch_imports):
-    # A torch that fails to import says nothing about the kernels, so none are removed.
     host = _Kernels({"causal-conv1d": False, "mamba-ssm": False}, torch_imports = torch_imports)
     warnings = _run_stale_check(monkeypatch, host)
     assert host.removed == []
@@ -171,7 +163,7 @@ def test_a_torch_that_does_not_import_keeps_every_kernel(monkeypatch, torch_impo
 
 @pytest.mark.parametrize("exit_code", [-9, -11, 1, 2])
 def test_a_killed_or_unrelated_failure_is_inconclusive(monkeypatch, exit_code):
-    # A signal (OOM killer, segfault) or an exit that is not the extension's ImportError / OSError.
+    # A signal (OOM killer, segfault) or unrelated exit is inconclusive.
     host = _Kernels({"causal-conv1d": exit_code, "mamba-ssm": exit_code})
     warnings = _run_stale_check(monkeypatch, host)
     assert host.removed == []
@@ -190,7 +182,7 @@ def test_the_kernel_cli_still_provisions_both_ahead_of_time():
 
 
 def test_a_busy_install_lock_keeps_the_kernel(monkeypatch):
-    # A Studio load verifying a fresh install holds this lock: never remove it underneath that.
+    # A Studio load verifying a fresh install holds this lock: never remove underneath it.
     @contextlib.contextmanager
     def _busy(name, **kwargs):
         yield False
@@ -202,8 +194,6 @@ def test_a_busy_install_lock_keeps_the_kernel(monkeypatch):
 
 
 def test_a_kernel_reinstalled_while_waiting_on_the_lock_is_kept(monkeypatch):
-    # Broken when first probed, but a Studio load / `unsloth install-kernels` held the lock and
-    # reinstalled it: the re-probe under the lock loads, so nothing is removed.
     host = _Kernels({"causal-conv1d": False})
 
     @contextlib.contextmanager
@@ -215,7 +205,7 @@ def test_a_kernel_reinstalled_while_waiting_on_the_lock_is_kept(monkeypatch):
     assert host.removed == []
     assert any("now loads" in message and "kept it" in message for message in warnings)
     extension_probes = [code for code in host.probes if code != "import torch"]
-    assert len(extension_probes) == 2  # probed again under the lock
+    assert len(extension_probes) == 2
 
 
 def test_an_inconclusive_re_probe_under_the_lock_keeps_the_kernel(monkeypatch):
@@ -241,7 +231,7 @@ def _real_probe(extension, path):
     )
 
 
-# Stand-ins for selective_scan_cuda / causal_conv1d_cuda: a CUDA build on the host cannot interfere.
+# Fake extension names, so a CUDA build on the host cannot interfere.
 _FAKE_SCAN, _FAKE_CONV = "unsloth_test_selective_scan_ext", "unsloth_test_causal_conv1d_ext"
 
 
@@ -249,10 +239,9 @@ def test_the_probe_passes_an_extension_free_mamba_ssm_only(monkeypatch, tmp_path
     pytest.importorskip("torch")
     monkeypatch.setattr(ips, "_SSM_EXTENSION_OPTIONAL", {_FAKE_SCAN})
     assert _real_probe(_FAKE_SCAN, tmp_path).returncode == 0
-    # causal_conv1d has no extension-free wheel: a missing causal_conv1d_cuda is still broken.
+    # causal_conv1d has no extension-free wheel, so a missing extension is still broken.
     missing = _real_probe(_FAKE_CONV, tmp_path)
     assert missing.returncode == ips._SSM_EXTENSION_BROKEN_EXIT, missing.stderr
-    # A build for another torch: the module is there but does not load.
     (tmp_path / f"{_FAKE_SCAN}.py").write_text("raise ImportError('undefined symbol: _ZN3c10')\n")
     broken = _real_probe(_FAKE_SCAN, tmp_path)
     assert broken.returncode == ips._SSM_EXTENSION_BROKEN_EXIT, broken.stderr
@@ -260,7 +249,7 @@ def test_the_probe_passes_an_extension_free_mamba_ssm_only(monkeypatch, tmp_path
 
 
 def test_setup_keeps_the_extension_free_mamba_ssm(monkeypatch, tmp_path):
-    # Removing it on every update leaves an offline Mamba-2 load without mamba_ssm.
+    # Removing it on update leaves an offline Mamba-2 load without mamba_ssm.
     pytest.importorskip("torch")
     monkeypatch.setattr(ips, "_SSM_KERNEL_EXTENSIONS", {"mamba_ssm": _FAKE_SCAN})
     monkeypatch.setattr(ips, "_SSM_EXTENSION_OPTIONAL", {_FAKE_SCAN}, raising = False)

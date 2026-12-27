@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Test which repo id a chat load is handed, and when Unsloth's mapper picks it."""
-
 from __future__ import annotations
 
 import importlib
@@ -27,7 +25,6 @@ def _stub_if_missing(
     attrs = (),
     named_spec = False,
 ):
-    """Stub dependencies unavailable in backend CI so inference can be imported."""
     if name in sys.modules:
         return
     try:
@@ -79,7 +76,6 @@ UNSLOTH_16BIT = "unsloth/Qwen3-VL-4B-Instruct"
 
 @pytest.fixture
 def mapper(monkeypatch):
-    """Stub the mapper with one model."""
     loader_utils = types.ModuleType("unsloth.models.loader_utils")
     loader_utils.FLOAT_TO_INT_MAPPER = {UPSTREAM.lower(): PREQUANT, UNSLOTH_16BIT.lower(): PREQUANT}
     loader_utils.MAP_TO_UNSLOTH_16bit = {UPSTREAM.lower(): UNSLOTH_16BIT}
@@ -167,7 +163,7 @@ def test_cached_swap_target_keeps_the_swap(mapper, hub_cache, load_in_4bit):
 def test_a_differently_cased_swap_target_is_loaded_under_its_cached_spelling(
     mapper, hub_cache, load_in_4bit
 ):
-    """Load the cached spelling: a lowercased mapper target re-downloads the copy already on disk."""
+    """A lowercased mapper target re-downloads the copy already on disk."""
     target = (PREQUANT if load_in_4bit else UNSLOTH_16BIT).upper()
     _cache_repo(hub_cache, UPSTREAM)
     _cache_repo(hub_cache, target)
@@ -183,7 +179,6 @@ def test_a_differently_cased_target_short_a_shard_still_loads_as_named(mapper, h
 
 
 def test_without_bitsandbytes_the_16bit_target_decides(mapper, hub_cache):
-    # The loader drops 4-bit here, so an unusable cached prequant does not count.
     mapper.loader.ALLOW_BITSANDBYTES = False
     _cache_repo(hub_cache, UPSTREAM)
     _cache_repo(hub_cache, PREQUANT)
@@ -242,7 +237,6 @@ def test_known_bad_repo_keeps_the_swap(mapper, hub_cache):
 
 @pytest.mark.parametrize("load_in_4bit", [True, False])
 def test_quantized_checkpoint_keeps_the_swap(mapper, hub_cache, load_in_4bit):
-    # MXFP4 weights cannot satisfy the requested 4-bit or 16-bit load as-is.
     _cache_repo(hub_cache, UPSTREAM, config = {"quantization_config": {"quant_method": "mxfp4"}})
 
     assert _exact_model_name_for_load(_config(), load_in_4bit) is None
@@ -264,7 +258,7 @@ def test_local_and_adapter_loads_are_untouched(mapper, hub_cache, overrides):
 
 
 def test_load_model_hands_the_verdict_to_both_loaders():
-    """Both loaders get the verdict; model_name must carry the cached spelling, never config.path."""
+    """model_name must carry the cached spelling, never config.path."""
     import ast
 
     source = (_BACKEND / "core/inference/inference.py").read_text(encoding = "utf-8")
@@ -289,13 +283,13 @@ def test_load_model_hands_the_verdict_to_both_loaders():
         and v.func.id == "_exact_model_name_for_load"
     )
     assert verdicts, "load_model never calls _exact_model_name_for_load"
-    # Values must be computed from the verdict, so a hardcoded True or config.path fails.
+    # Values must derive from the verdict, so a hardcoded True or config.path fails.
     derived = verdicts | assigned_from(
         lambda v: any(isinstance(n, ast.Name) and n.id in verdicts for n in ast.walk(v))
     )
 
     def loader(node):
-        # Direct `FastX.from_pretrained(...)`, or the same bound method handed to the offload fallback.
+        # The offload fallback is handed the bound from_pretrained method.
         if not isinstance(node, ast.Call):
             return None
         func = node.func

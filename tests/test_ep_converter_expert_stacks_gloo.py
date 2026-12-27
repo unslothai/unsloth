@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""expert_parallel_loading of a quantized checkpoint whose routed expert stacks transformers' own converters build
-(gpt-oss native MXFP4, gloo CPU, 2 ranks): each stack is cut to this rank's experts as soon as it is set, so a rank
-never holds every expert. Dequantized (no MXFP4 kernels; here to the fp32 load dtype): bitwise the full load's rows, and one LoRA
-step after apply_expert_parallel matches the full load's (loss and every gradient). Kept packed (zoo's
-Mxfp4ExpertParam): the codes and scales are the full stack's rows, marked, logical shape whole, and
-apply_expert_parallel shards it."""
 
 import json
 import multiprocessing
@@ -39,7 +33,6 @@ def _modules():
 
 
 def _write_checkpoint(path):
-    """gpt-oss's released MXFP4 layout: ``experts.{gate_up,down}_proj_{blocks,scales}`` and 16-bit biases."""
     from safetensors.torch import save_file
     from transformers import GptOssConfig, GptOssForCausalLM
 
@@ -90,7 +83,7 @@ def _write_checkpoint(path):
 
 
 def _keep_packed():
-    """zoo's keep-packed branch of transformers' MXFP4 converter (what Unsloth installs where grouped_mm decodes)."""
+    """zoo's keep-packed branch of transformers' MXFP4 converter."""
     import transformers.integrations.mxfp4 as mx
     from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
     from unsloth_zoo.temporary_patches import moe_utils
@@ -99,8 +92,8 @@ def _keep_packed():
         patch_peft_param_wrapper_mxfp4,
     )
 
-    patch_mxfp4_packed_expert_shape_check()  # packed (E, N, G, 16) blocks against the logical stack shape
-    patch_peft_param_wrapper_mxfp4()  # PEFT's expert LoRA over the packed stack's logical shape
+    patch_mxfp4_packed_expert_shape_check()
+    patch_peft_param_wrapper_mxfp4()
     moe_utils.patch_param_wrapper_for_moe()
 
     def dequantize_convertops(blocks, scales, *args, **kwargs):
@@ -110,10 +103,14 @@ def _keep_packed():
 
 
 def _load(path):
-    from transformers import AutoModelForCausalLM
+    from transformers import AutoModelForCausalLM, Mxfp4Config
 
+    # transformers 5.27.1 keeps CPU loads packed when `kernels` is installed; EP loading cannot cut that.
     model = AutoModelForCausalLM.from_pretrained(
-        path, dtype = torch.float32, attn_implementation = "eager"
+        path,
+        dtype = torch.float32,
+        attn_implementation = "eager",
+        quantization_config = Mxfp4Config(dequantize = True),
     )
     model.config._attn_implementation = "eager"
     return model
@@ -217,7 +214,6 @@ def _case(rank, world, tmp, packed):
         "held": _held(have),
         "whole": _held(want),
     }
-    # Saving the whole model before apply would write only this rank's experts: refused before anything is written.
     dest = tempfile.mkdtemp()
     with open(os.path.join(dest, "keep.txt"), "w") as f:
         f.write("x")
@@ -227,7 +223,7 @@ def _case(rank, world, tmp, packed):
     except RuntimeError as exc:
         out["unapplied_save"] = str(exc)
     out["save_dir"] = sorted(os.listdir(dest))
-    # A one-token no-grad eval forward (zoo's fused gpt-oss decode reads the stacks directly) is refused too.
+    # zoo's fused gpt-oss decode reads the stacks directly, so eval forward must be refused too.
     try:
         with torch.no_grad():
             model.eval()(input_ids = torch.zeros(1, 1, dtype = torch.long))
@@ -243,8 +239,7 @@ def _case(rank, world, tmp, packed):
                 if hasattr(params[n], "_original_shape")
             }
         )
-        # A forward before apply is refused up front; PEFT sizes the expert LoRA as for the full load; PEFT and
-        # apply_expert_parallel accept the cut packed stacks (no training step: zoo's grouped decode is GPU only).
+        # No training step for packed stacks: zoo's grouped decode is GPU only.
         try:
             model(input_ids = torch.zeros(1, 3, dtype = torch.long))
             out["unapplied_forward"] = "ran"
@@ -384,8 +379,7 @@ def test_ep_mxfp4_packed_stacks_cut_on_load():
 
 
 def test_converter_cut_setter_is_installed_once_and_skips_offloading_maps():
-    """One permanent set_param_for_module wrapper (overlapping loads never restore it out of order); a device map
-    that offloads keeps the whole stacks for its dispatch."""
+    """One permanent wrapper, so overlapping loads never restore it out of order."""
     require_core_model_loading()
     import transformers.core_model_loading as loading
 
@@ -405,7 +399,6 @@ def test_converter_cut_setter_is_installed_once_and_skips_offloading_maps():
 
 
 def test_held_bytes_counts_mxfp4_scales():
-    """Zoo's Mxfp4ExpertParam keeps its scales beside the codes: the per-rank byte counters include them."""
     zoo = pytest.importorskip("unsloth_zoo.mxfp4_dequant")
     tpn, _ = _modules()
     blocks = torch.zeros(E, 2 * I, H // 32, 16, dtype = torch.uint8)
@@ -415,8 +408,6 @@ def test_held_bytes_counts_mxfp4_scales():
 
 
 def test_quantizing_load_counts_packed_scales():
-    """The quantize-on-load setter (expert parallel) counts a packed stack's scales in loaded and kept bytes, so
-    a cut never reports less than the rank holds."""
     zoo = pytest.importorskip("unsloth_zoo.mxfp4_dequant")
     require_core_model_loading()
     import transformers.core_model_loading as loading
@@ -494,8 +485,7 @@ class _Mesh:
 
 
 def test_tensor_parallel_cut_uses_tensor_parallel_eligibility(monkeypatch):
-    """The load-time cut asks the same eligibility question apply asks: packed (zoo stacks, swapped LoRA factors)
-    only under expert parallel. Tensor parallel 4-bit loading keeps a block apply_tensor_parallel would refuse."""
+    """Packed stacks are eligible only under expert parallel, not tensor parallel."""
     tpn, _ = _modules()
     asked = []
 
@@ -519,8 +509,7 @@ def test_tensor_parallel_cut_uses_tensor_parallel_eligibility(monkeypatch):
 
 
 def test_ep_packed_load_runs_under_the_sharded_load_memory_guard(monkeypatch):
-    """transformers' load inside _ep_packed_load materializes synchronously (no async prefetch of every layer's
-    blocks onto the card) and with the rank-sized allocator warmup, as the quantize-on-load path does."""
+    """EP load must materialize synchronously, with no async prefetch onto the card."""
     from transformers import PreTrainedModel
 
     from unsloth_models_loader import load_models_module

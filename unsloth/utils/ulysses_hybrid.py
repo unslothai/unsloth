@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP for HF attention (via ALL_ATTENTION_FUNCTIONS) and hybrid models (Gated DeltaNet, Kimi
-delta, MiniMax Lightning), whose scans need full sequences so they run on heads."""
+"""Ulysses CP for HF registry attention and hybrid mixers, whose scans need full sequences and so run on heads."""
 
 import bisect
 import builtins
 import functools
 import inspect
+import sys
 import os
+import weakref
 
 import torch
 import torch.distributed as dist
@@ -34,7 +35,7 @@ __all__ = [
     "hf_attention_forward",
 ]
 
-# Hybrid full attention layers: Hugging Face forwards that call ALL_ATTENTION_FUNCTIONS after RoPE.
+# Full attention layers of hybrid models: HF forwards that call ALL_ATTENTION_FUNCTIONS after RoPE.
 GATED_DELTA_ATTENTION_CLASSES = (
     "Qwen3NextAttention",
     "Qwen3_5Attention",
@@ -114,8 +115,10 @@ def _kernel_params(fn):
 
 def _gated_delta_kernels(module):
     # transformers 4.57 binds the kernels on the instance; 5.x calls module globals.
+    from .packing import _mixer_globals
+
     attrs = vars(module)
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+    globs = _mixer_globals(module)
     conv = attrs.get("_unsloth_varlen_orig_conv") or attrs.get(
         "causal_conv1d_fn", globs.get("causal_conv1d_fn")
     )
@@ -146,6 +149,29 @@ def _packed_boundaries(kwargs, total, device):
     return built
 
 
+class _PeerExchange(torch.autograd.Function):
+    """all_to_all_single over a leading [peer] axis of equal splits; the exchange is its own inverse."""
+
+    @staticmethod
+    def forward(ctx, send, group):
+        ctx.group = group
+        received = torch.empty_like(send)
+        dist.all_to_all_single(received, send, group = group)
+        return received
+
+    @staticmethod
+    def backward(ctx, grad):
+        return _PeerExchange.apply(grad.contiguous(), ctx.group), None
+
+
+def _exchange_mixer_inputs(pieces, group):
+    """pieces [B, T/N, N, w_i] -> [B, T, sum w_i], packed directly in wire order [N, B, T/N, sum w]."""
+    send = torch.cat([p.movedim(2, 0) for p in pieces], dim = -1)
+    if send.shape[0] > 1:
+        send = _PeerExchange.apply(send, group)
+    return send.transpose(0, 1).flatten(1, 2)
+
+
 def ulysses_gated_delta_forward(
     module,
     hidden_states,
@@ -155,7 +181,6 @@ def ulysses_gated_delta_forward(
     group,
     **kwargs,
 ):
-    """Training forward of a Qwen3-Next / Qwen3.5 GatedDeltaNet on a contiguous sequence shard."""
     if cache_params is not None or kwargs.get("cache") is not None:
         raise RuntimeError("Unsloth: Ulysses context parallelism does not support a cache.")
     if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
@@ -186,8 +211,8 @@ def ulysses_gated_delta_forward(
     # Heads are contiguous per rank, so v head h keeps k head h // (num_v_heads // num_k_heads).
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, b, a)]
     widths = [p.shape[-1] for p in pieces]
-    mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
-    q, k, v, b, a = torch.split(mixed, widths, dim = -1)
+    mixed = _exchange_mixer_inputs(pieces, group)
+    del pieces, q, k, v
 
     weight = module.conv1d.weight.squeeze(1)
     bias = module.conv1d.bias
@@ -212,7 +237,14 @@ def ulysses_gated_delta_forward(
                 "Unsloth: Ulysses context parallelism with packing needs a gated delta rule kernel "
                 "that takes cu_seqlens (install flash-linear-attention or use unsloth_zoo's kernels)."
             )
-    mixed_qkv = torch.cat([q, k, v], dim = -1).transpose(1, 2)
+    qkv_width = sum(widths[:3])
+    if boundaries is not None and getattr(conv, "_unsloth_triton_causal_conv1d", False):
+        # Marked conv takes the q|k|v prefix of mixed as a strided view; other kernels may need dense rows.
+        mixed_qkv, b, a = torch.split(mixed, [qkv_width, widths[3], widths[4]], dim = -1)
+    else:
+        q, k, v, b, a = torch.split(mixed, widths, dim = -1)
+        mixed_qkv = torch.cat([q, k, v], dim = -1)
+    mixed_qkv = mixed_qkv.transpose(1, 2)
     if conv is None:
         mixed_qkv = F.conv1d(
             mixed_qkv.to(weight.dtype),
@@ -314,8 +346,7 @@ def _kda_gate(f, A_log, dt_bias, lower_bound):
 
 
 def _torch_kda(q, k, v, g, beta):
-    """Exact token-by-token KDA delta rule (CPU reference); q, k, g [B, T, H, K], v [B, T, H, V],
-    beta [B, T, H]."""
+    """Token-by-token KDA delta rule; q, k, g [B, T, H, K], v [B, T, H, V], beta [B, T, H]."""
     # fla's use_qk_l2norm_in_kernel: x * rsqrt(sum(x ** 2) + 1e-6), not F.normalize.
     q, k = q.float(), k.float()
     q = q * torch.rsqrt(q.pow(2).sum(-1, keepdim = True) + 1e-6) * q.shape[-1] ** -0.5
@@ -359,7 +390,6 @@ def _caller_pad_lengths(manager, bsz, total):
 
 
 def _real_positions(lengths, positions):
-    # [bsz, len(positions)] True where the position is one of the row's caller tokens.
     limit = torch.tensor(lengths, device = positions.device)
     return positions[None, :] < limit[:, None]
 
@@ -374,9 +404,7 @@ def ulysses_kimi_delta_forward(
     caller_lengths = None,
     **kwargs,
 ):
-    """Training forward of a Kimi-Linear / Kimi K3 KimiDeltaAttention on a contiguous sequence shard.
-    caller_lengths (per row, the real length of the whole sequence): the output is zero past it, as the
-    hub layer's pad_input leaves caller padding when it unpads on the 2D mask."""
+    """Output is zero past caller_lengths, as the hub layer's pad_input leaves caller padding."""
     if cache_params is not None or kwargs.get("cache") is not None:
         raise RuntimeError("Unsloth: Ulysses context parallelism does not support a cache.")
     if kwargs.get("packed_seq_lengths") is not None or kwargs.get("cu_seqlens") is not None:
@@ -403,7 +431,6 @@ def ulysses_kimi_delta_forward(
     else:
         f = module.f_proj(hidden_states)
     b = module.b_proj(hidden_states)
-    # Kimi-Linear projects the output gate through a low rank; K3 (use_full_rank_gate) does not.
     if hasattr(module, "g_a_proj"):
         gate = module.g_b_proj(module.g_a_proj(hidden_states))
     else:
@@ -411,7 +438,7 @@ def ulysses_kimi_delta_forward(
 
     pieces = [x.reshape(bsz, local_len, size, -1) for x in (q, k, v, f, b)]
     widths = [p.shape[-1] for p in pieces]
-    mixed = _AllToAll.apply(torch.cat(pieces, dim = -1), 2, 1, group).squeeze(2)
+    mixed = _exchange_mixer_inputs(pieces, group)
     q, k, v, f, b = torch.split(mixed, widths, dim = -1)
 
     rows = torch.arange(rank * heads * dim, (rank + 1) * heads * dim, device = q.device)
@@ -446,7 +473,6 @@ def ulysses_lightning_forward(
     group,
     **kwargs,
 ):
-    """Training forward of a MiniMax LightningAttention on a contiguous sequence shard."""
     if past_key_values is not None or kwargs.get("cache") is not None:
         raise RuntimeError("Unsloth: Ulysses context parallelism does not support a cache.")
     if kwargs.get("packed_seq_lengths") is not None:
@@ -479,10 +505,14 @@ def ulysses_lightning_forward(
 
     state = v.new_zeros(bsz, heads, dim, dim)
     outs = []
-    for start in range(0, total, block):
-        end = min(start + block, total)
-        n = end - start
-        qb, kb, vb = q[:, :, start:end], k[:, :, start:end], v[:, :, start:end]
+    # One backward join per tensor instead of expanding every block gradient to the full sequence.
+    blocks = (
+        zip(q.split(block, dim = 2), k.split(block, dim = 2), v.split(block, dim = 2))
+        if total > block
+        else ((q, k, v),)
+    )
+    for qb, kb, vb in blocks:
+        n = qb.shape[2]
         intra = torch.matmul(
             torch.matmul(qb, kb.transpose(-1, -2)) * diagonal_decay[:, :, :n, :n], vb
         )
@@ -496,6 +526,10 @@ def ulysses_lightning_forward(
     out = module.norm(out.reshape(bsz, local_len, -1))
     out = torch.sigmoid(module.output_gate(hidden_states)) * out
     return module.out_proj(out), None
+
+
+# Looked up per call, so tests can replace a forward. Not globals(): torch.compile breaks the graph there.
+_FORWARDS = sys.modules[__name__]
 
 
 def _wrap_ulysses_forward(module, get_cp_manager, name) -> None:
@@ -519,7 +553,7 @@ def _wrap_ulysses_forward(module, get_cp_manager, name) -> None:
                     manager, hidden.shape[0], hidden.shape[1] * manager.size
                 )
         # Looked up per call so tests can substitute the exchange.
-        return globals()[name](module, *args, group = manager.group, **kwargs)
+        return getattr(_FORWARDS, name)(module, *args, group = manager.group, **kwargs)
 
     module._unsloth_cp_orig_forward = forward
     module.forward = wrapped
@@ -537,7 +571,7 @@ def wrap_ulysses_mixer_forward(module, get_cp_manager) -> None:
     return wrap_gated_delta_forward(module, get_cp_manager)
 
 
-# Keyword arguments that describe the local sequence shard: rebuilt for the whole sequence after the exchange.
+# Kwargs that describe the local sequence shard: rebuilt for the whole sequence after the exchange.
 _SHARD_LOCAL_KWARGS = (
     "position_ids",
     "cu_seq_lens_q",
@@ -549,8 +583,7 @@ _SHARD_LOCAL_KWARGS = (
 
 
 def _registry_caller(function, hops = 1):
-    """`function` or the single function it delegates to (unsloth_zoo's compiled `<Class>_forward`) that reads
-    ALL_ATTENTION_FUNCTIONS, else None. A forward calling several functions is not a delegate (fast forwards)."""
+    """`function`, or the single function it delegates to, that reads ALL_ATTENTION_FUNCTIONS; else None."""
     try:
         function = inspect.unwrap(function)
     except Exception:
@@ -579,10 +612,7 @@ def _calls_attention_registry(function) -> bool:
 
 
 def hf_attention_forward(module):
-    """The Hugging Face forward of this attention class that calls ALL_ATTENTION_FUNCTIONS (eager falls back to
-    the modeling module's eager_attention_forward): the class forward, or the original unsloth_zoo stashed when
-    it patched the class (`_original_<module>_<Class>_forward`, e.g. Gemma3's fp32 SDPA forward). None for
-    Unsloth's fast forwards and custom kernels."""
+    """The registry-calling HF forward: the class forward or the original unsloth_zoo stashed; else None."""
     cls = type(module)
     forward = getattr(cls, "forward", None)
     if _calls_attention_registry(forward):
@@ -607,8 +637,7 @@ def _forward_globals(module) -> dict:
 
 
 def _route_hf_forward(module, get_cp_manager) -> None:
-    """When the class forward is unsloth_zoo's replacement, run the stashed Hugging Face forward on this module
-    while a Ulysses manager is active (so attention goes through the registry), and the class forward otherwise."""
+    """Under Ulysses, run the stashed HF forward so attention goes through the registry."""
     hf_forward = hf_attention_forward(module)
     if hf_forward is None or hf_forward is getattr(type(module), "forward", None):
         return
@@ -631,8 +660,7 @@ def _route_hf_forward(module, get_cp_manager) -> None:
 
 
 class _HeadShard:
-    """The attention module as its own attention function sees it on a head shard: the local key / value
-    group count and the local heads' sinks; everything else is the module's."""
+    """The attention module as its attention function sees it on a head shard, with local overrides."""
 
     # Plain attribute access only: torch.compile cannot trace object.__getattribute__ / object.__setattr__.
     def __init__(self, module, **overrides):
@@ -642,7 +670,6 @@ class _HeadShard:
             setattr(self, name, value)
 
     def __getattr__(self, name):
-        # Only called for names the shard does not hold itself.
         if name == "_unsloth_module":
             raise AttributeError(name)
         return getattr(self._unsloth_module, name)
@@ -660,8 +687,7 @@ def _sliding_window(module, kwargs):
 
 
 def _refuse_non_causal(module, is_causal = None) -> None:
-    # The rebuilt whole-sequence mask is causal, and bidirectional windows differ per model (Gemma3 `<`, the
-    # generic overlay `<=`), so non-causal attention would silently train causal.
+    # The rebuilt whole-sequence mask is causal, so non-causal attention would silently train causal.
     if is_causal is None:
         is_causal = getattr(module, "is_causal", True)
     if is_causal is False:
@@ -673,18 +699,11 @@ def _refuse_non_causal(module, is_causal = None) -> None:
 
 
 def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
-    """Additive [1, 1, T, T] mask over the gathered sequence: causal, the sliding window (key > query - window,
-    as transformers' masks), and packed documents closed off from one another (padding past
-    cu_seqlens[-1] is one more segment).
-
-    Peak memory is the [T, T] bool plus the output (3 bytes per element for 16-bit): every comparison
-    broadcasts two [T] vectors straight to bool, and the bool is combined and inverted in place, so no
-    [T, T] int64 difference or extra bool copy is ever allocated."""
+    """Additive [1, 1, T, T] mask: causal, sliding window, packed documents isolated; builds no [T, T] int64."""
     idx = torch.arange(total, device = device)
     allowed = idx[None, :] <= idx[:, None]
     if window is not None and window < total:
-        # key > query - window is query - key < window, with the subtraction on [T] only. A window of T or
-        # more keeps every causal key (and could not be subtracted in int64 past 2**63), so it is skipped.
+        # Subtract on [T] only; a window of T or more keeps every causal key and could overflow int64.
         allowed &= idx[None, :] > (idx - window)[:, None]
     if cu_seqlens is not None:
         doc = torch.bucketize(idx, cu_seqlens[1:].to(device = device, dtype = idx.dtype), right = True)
@@ -693,9 +712,35 @@ def _whole_sequence_mask(total, device, dtype, window, cu_seqlens):
     return mask.masked_fill_(allowed.logical_not_(), torch.finfo(dtype).min)[None, None]
 
 
-# Masked sdpa past this many tokens runs in query chunks, not one [T, T] mask (12 GiB at 64K in 16-bit).
+def _shares_window_mask(implementation, query, cu_seqlens) -> bool:
+    # is_compiling first: Dynamo can't trace is_inference_mode_enabled. Plain tensors only: no FakeTensor cached.
+    return (
+        not torch.compiler.is_compiling()
+        and implementation == "sdpa"
+        and type(query) is torch.Tensor
+        and query.device.type == "cpu"
+        and cu_seqlens is None
+        and torch.is_grad_enabled()
+        and not torch.is_inference_mode_enabled()
+    )
+
+
+def _shared_window_mask(owner, total, query, window):
+    """Only a weak reference is kept, so no [T, T] tensor outlives its graph."""
+    key = (total, query.device, query.dtype, window)
+    cached = getattr(owner, "_window_mask", None)
+    base = cached[1]() if cached is not None and cached[0] == key else None
+    if base is not None:
+        return base[None, None]
+    mask = _whole_sequence_mask(total, query.device, query.dtype, window, None)
+    # Weakref the [T, T] root, not the view: saved slices (transformers 4.x sdpa) keep only the root alive.
+    owner._window_mask = (key, weakref.ref(mask if mask._base is None else mask._base))
+    return mask
+
+
+# Masked sdpa past this many tokens runs in query chunks, not one [T, T] mask.
 _DENSE_MASK_MAX_TOKENS = 8192
-# Elements of one chunk's [rows, keys] mask: 384 MiB at 16-bit (bool plus the additive mask).
+# Elements of one chunk's [rows, keys] mask.
 _MASK_CHUNK_ELEMENTS = 1 << 27
 
 
@@ -708,9 +753,7 @@ def _env_int(name, default):
 
 
 def _mask_chunk_rows(implementation, total) -> int:
-    """Query rows per chunk for the masked sdpa path, or 0 for the dense mask. UNSLOTH_CP_CHUNKED_MASK = 0
-    turns chunking off; UNSLOTH_CP_DENSE_MASK_MAX_TOKENS and UNSLOTH_CP_MASK_CHUNK_ROWS move the threshold
-    and the chunk size."""
+    """Query rows per chunk for the masked sdpa path, or 0 for the dense mask."""
     if implementation != "sdpa" or os.environ.get("UNSLOTH_CP_CHUNKED_MASK", "1") == "0":
         return 0
     if torch.compiler.is_compiling():
@@ -725,7 +768,7 @@ def _mask_chunk_rows(implementation, total) -> int:
 
 
 def _chunk_mask(lo, hi, key_lo, device, dtype, window, cu_seqlens):
-    """Rows lo:hi and keys key_lo:hi of _whole_sequence_mask, built from [rows] and [keys] vectors."""
+    """Rows lo:hi and keys key_lo:hi of _whole_sequence_mask."""
     rows = torch.arange(lo, hi, device = device)
     keys = torch.arange(key_lo, hi, device = device)
     allowed = keys[None, :] <= rows[:, None]
@@ -755,9 +798,7 @@ def _document_starts(seq_info):
 
 
 def _torch_checkpoint():
-    """torch's own checkpoint, also once unsloth_zoo's smart gradient checkpointing has replaced
-    torch.utils.checkpoint.checkpoint with its forced-reentrant, CPU-offloading version: chunk loops nested
-    in a checkpointed layer need non-reentrant recompute (one replay per backward, closed-over grads)."""
+    """Nested chunk loops need torch's non-reentrant checkpoint, not unsloth_zoo's forced-reentrant patch."""
     import torch.utils.checkpoint as module
 
     for func in (
@@ -773,17 +814,30 @@ def _torch_checkpoint():
 def _chunked_masked_attention(
     shard, query, key, value, attention_fn, kwargs, window, cu_seqlens, starts, rows
 ):
-    """attention_fn per query chunk, against only the keys the chunk can see, with its mask slice. sdpa saves
-    its mask for backward, so each chunk is checkpointed: otherwise the slices add back up to [T, T]."""
+    """sdpa saves its mask for backward: without checkpointing each chunk, the slices add back up to [T, T]."""
     checkpoint = _torch_checkpoint()
 
     total = query.shape[2]
     grad = torch.is_grad_enabled() and any(x.requires_grad for x in (query, key, value))
-    if grad and query.dtype in (torch.float16, torch.bfloat16):
-        # dk / dv sum over chunks: in 16-bit the error grows with the chunk count (1.5x dense at 64 chunks).
+    bands = None
+    if (
+        grad
+        and window is not None
+        and window <= rows
+        and rows % 16 == 0
+        and total >= 8 * rows
+        and query.dtype == key.dtype == value.dtype
+        and query.dtype in (torch.float16, torch.bfloat16)
+    ):
+        # Each KV row gets at most two chunk contributions, so 16-bit gradients see only one rounded addition.
+        sizes = [rows] + [min(2 * rows, total - i) for i in range(rows, total, 2 * rows)]
+        bands = [(x.split(sizes, dim = 2), x.split(2 * rows, dim = 2)) for x in (key, value)]
+    elif grad and query.dtype in (torch.float16, torch.bfloat16):
+        # dk / dv sum over chunks: in 16-bit the error grows with the chunk count.
         key, value = key.float(), value.float()
     outs = []
-    for lo in range(0, total, rows):
+    # One split: each slice's backward would write a full-length dq that autograd sums across chunks.
+    for lo, q_rows in zip(range(0, total, rows), query.split(rows, dim = 2)):
         hi = min(total, lo + rows)
         key_lo = 0
         if window is not None and window < total:
@@ -803,8 +857,89 @@ def _chunked_masked_attention(
             mask = _chunk_mask(lo, hi, key_lo, q.device, q.dtype, window, cu_seqlens)
             return attention_fn(shard, q, k.to(q.dtype), v.to(q.dtype), mask, **kwargs)[0]
 
-        args = (query[:, :, lo:hi], key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        if bands is None:
+            args = (q_rows, key[:, :, key_lo:hi], value[:, :, key_lo:hi])
+        else:
+            i = lo // rows
+            offset = key_lo - max(0, lo - rows)
+            args = (q_rows, *(pair[i % 2][i // 2].narrow(2, offset, hi - key_lo) for pair in bands))
         outs.append(checkpoint(run, *args, use_reentrant = False) if grad else run(*args))
+    return torch.cat(outs, dim = 1)
+
+
+ULYSSES_INT32_SPLIT_STATS = {"split": 0}
+
+
+@functools.lru_cache(maxsize = 1)
+def _flash_attn_dq_accum_int32() -> bool:
+    # flash-attn < 2.8.0 offsets dq_accum in int32 (fixed by Dao-AILab/flash-attention#1500).
+    try:
+        from importlib.metadata import version
+        from packaging.version import Version
+        return Version(version("flash_attn")) < Version("2.8.0")
+    except Exception:
+        return False
+
+
+def _flash_int32_groups(module, implementation, seq_info, cu, total, local_heads, head_dim):
+    """Int32-safe document groups or None; keyed on training / grad mode so checkpoint's recompute agrees."""
+    from .attention_dispatch import (
+        _VARLEN_INT32_GUARD_DISABLED,
+        _varlen_backward_dq_accum_elements,
+        _varlen_backward_overflows_int32,
+    )
+
+    if (
+        _VARLEN_INT32_GUARD_DISABLED
+        or implementation != "flash_attention_2"
+        or not (getattr(module, "training", False) or torch.is_grad_enabled())
+    ):
+        return None
+    n_segments = cu.numel() - 1
+    if not _varlen_backward_overflows_int32(n_segments, total, local_heads, head_dim):
+        return None
+    if not _flash_attn_dq_accum_int32():
+        return None
+    from .hf_packed_attention import _int32_safe_groups
+    from .packing import packed_segment_lengths
+
+    groups = _int32_safe_groups(packed_segment_lengths(seq_info, total), local_heads, head_dim)
+    if groups is None:
+        elements = _varlen_backward_dq_accum_elements(n_segments, total, local_heads, head_dim)
+        raise RuntimeError(
+            f"Unsloth: Ulysses flash attention over {total} tokens and {local_heads} heads per rank "
+            f"has one document whose flash-attn 2 backward alone indexes past int32 "
+            f"({elements:,} elements in the row), which faults with 'CUDA error: an illegal memory "
+            "access was encountered'. Use more context parallel ranks (fewer heads per rank) or "
+            "shorter documents."
+        )
+    return groups
+
+
+def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups, offsets):
+    """Exact: documents attend only inside themselves. `offsets` is the [2, N] Q / K cu_seqlens pair."""
+    outs = []
+    for first, end, start, stop, longest in groups:
+        # One subtraction keeps Q / K distinct tensors (Flash rejects a duplicate input under compile).
+        group_cu = offsets[:, first : end + 1] - start
+        group_kwargs = {
+            **kwargs,
+            "cu_seq_lens_q": group_cu[0],
+            "cu_seq_lens_k": group_cu[1],
+            "max_length_q": longest,
+            "max_length_k": longest,
+        }
+        rows = slice(start, stop)
+        out, _ = attention_fn(
+            shard,
+            query[:, :, rows],
+            key[:, :, rows],
+            value[:, :, rows],
+            None,
+            **group_kwargs,
+        )
+        outs.append(out)
+    ULYSSES_INT32_SPLIT_STATS["split"] += 1
     return torch.cat(outs, dim = 1)
 
 
@@ -825,11 +960,10 @@ def _ulysses_hf_attention(
     implementation,
     packed_seq_lengths = None,
     caller_lengths = None,
+    _mask_owner = None,
     **kwargs,
 ):
-    """Ulysses around the model's own attention function: q / k / v go from sequence shards to head shards,
-    the function runs over the whole sequence with its own scaling, softcap, sliding window and the local
-    heads' sinks, and the output goes back to sequence shards."""
+    """Runs the model's attention function on head shards with its own scaling, softcap and sliding window."""
     from .packing import get_packed_info_from_kwargs
     from .ulysses import head_to_seq, seq_to_head, ulysses_head_plan
 
@@ -870,30 +1004,38 @@ def _ulysses_hf_attention(
 
     window = _sliding_window(module, kwargs)
     chunk_rows = 0
+    int32_groups = offsets = None
     if _is_flash(implementation):
         # Flash takes the window and the softcap as arguments, and documents as cu_seqlens.
         mask = None
         if cu_seqlens is not None:
-            from .packing import cover_padded_cu_seqlens
+            from .packing import cover_padded_cu_seqlens_qk
 
-            # Padding to the cp multiple sits after the last document: its own segment. Host lengths, cached
-            # per batch: no device read per layer.
-            cu, longest = cover_padded_cu_seqlens(seq_info, total)
-            cu = cu.to(device = query.device, dtype = torch.int32)
+            # Padding to the cp multiple is its own segment. Cached host lengths avoid a device read per layer.
+            offsets, longest = cover_padded_cu_seqlens_qk(seq_info, total)
+            offsets = offsets.to(device = query.device, dtype = torch.int32)
+            cu = offsets[0]
             kwargs.update(
-                cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest
+                cu_seq_lens_q = cu,
+                cu_seq_lens_k = offsets[1],
+                max_length_q = longest,
+                max_length_k = longest,
+            )
+            # flash-attn < 2.8 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
+            int32_groups = _flash_int32_groups(
+                module, implementation, seq_info, cu, total, plan.local_heads, query.shape[-1]
             )
     elif implementation == "sdpa" and cu_seqlens is None and window is None:
         mask = None  # sdpa's is_causal path
     else:
-        # Long sdpa sequences run in query chunks (no [T, T] mask); eager and short ones keep the dense mask.
         chunk_rows = _mask_chunk_rows(implementation, total)
         # No data-dependent padding check here: it graph-broke compiled packed attention.
-        mask = (
-            None
-            if chunk_rows
-            else _whole_sequence_mask(total, query.device, query.dtype, window, cu_seqlens)
-        )
+        if chunk_rows:
+            mask = None
+        elif _mask_owner is not None and _shares_window_mask(implementation, query, cu_seqlens):
+            mask = _shared_window_mask(_mask_owner, total, query, window)
+        else:
+            mask = _whole_sequence_mask(total, query.device, query.dtype, window, cu_seqlens)
     if chunk_rows:
         out = _chunked_masked_attention(
             shard,
@@ -906,6 +1048,10 @@ def _ulysses_hf_attention(
             cu_seqlens,
             None if seq_info is None else _document_starts(seq_info),
             chunk_rows,
+        )
+    elif int32_groups is not None:
+        out = _flash_document_groups(
+            shard, query, key, value, attention_fn, kwargs, int32_groups, offsets
         )
     else:
         out, _ = attention_fn(shard, query, key, value, mask, **kwargs)
@@ -930,34 +1076,40 @@ def _ulysses_hf_attention(
 def _caller_padding_rows(
     out, shard, query, key, value, lengths, window, implementation, attention_fn, kwargs
 ):
-    """The rows of right padded positions as one process computes them from the caller's 2D mask, so
-    the MoE routes them alike (real rows never attend padding, so they are unchanged). Flash unpads:
-    padding rows are zero. sdpa / eager mask the padded keys: a padding query attends the row's real
-    keys only. Left as is: a row without real tokens, and sdpa / eager with a sliding window (a
-    padding query past the window has no key at all, which softmax turns into NaN)."""
+    """Match one process on right padding; sdpa / eager with a sliding window stay as is (no key gives NaN)."""
     total = out.shape[1]
     if _is_flash(implementation):
         real = _real_positions(lengths, torch.arange(total, device = out.device))
         return out.masked_fill(~real[:, :, None, None], 0)
     if window is not None:
         return out
+    # Split Q/K/V only when several rows reuse them; one correction would join unused rows in backward.
+    output_rows = out.unbind(0)
+    split_qkv = sum(0 < n < total for n in lengths) > 1
+    if split_qkv:
+        q_rows, k_rows, v_rows = (x.split(1, dim = 0) for x in (query, key, value))
     rows = []
     for row, length in enumerate(lengths):
         if length <= 0 or length >= total:
-            rows.append(out[row])
+            rows.append(output_rows[row])
             continue
-        # Every real key precedes the padding queries: no mask and is_causal = False, so no
-        # [pad, real] mask is materialised (sdpa and eager both honour the explicit flag).
+        # Every real key precedes the padding queries: no mask and is_causal = False are exact.
+        if split_qkv:
+            q, k, v = q_rows[row], k_rows[row], v_rows[row]
+        elif len(lengths) == 1:
+            q, k, v = query, key, value
+        else:
+            q, k, v = (x[row : row + 1] for x in (query, key, value))
         pad, _ = attention_fn(
             shard,
-            query[row : row + 1, :, length:],
-            key[row : row + 1, :, :length],
-            value[row : row + 1, :, :length],
+            q[:, :, length:],
+            k[:, :, :length],
+            v[:, :, :length],
             None,
             **{**kwargs, "is_causal": False},
         )
         pad = pad.reshape(total - length, out.shape[2], -1)
-        rows.append(torch.cat([out[row, :length], pad.to(out.dtype)], dim = 0))
+        rows.append(torch.cat([output_rows[row][:length], pad.to(out.dtype)], dim = 0))
     return torch.stack(rows, dim = 0)
 
 
@@ -985,6 +1137,7 @@ def _ulysses_attention_wrapper(current, implementation, get_cp_manager):
             group = manager.group,
             attention_fn = current,
             implementation = implementation,
+            _mask_owner = manager,
             caller_lengths = _caller_pad_lengths(
                 manager, query.shape[0], query.shape[2] * manager.size
             ),
@@ -996,8 +1149,7 @@ def _ulysses_attention_wrapper(current, implementation, get_cp_manager):
 
 
 def install_hf_attention_wrapper(module, implementation, get_cp_manager) -> None:
-    """Route this module's attention function (ALL_ATTENTION_FUNCTIONS[implementation], or the modeling
-    module's eager_attention_forward for "eager") through Ulysses while a Ulysses manager is active."""
+    """Route this module's attention function through Ulysses while a Ulysses manager is active."""
     _refuse_non_causal(module)
     _route_hf_forward(module, get_cp_manager)
     if implementation == "eager":

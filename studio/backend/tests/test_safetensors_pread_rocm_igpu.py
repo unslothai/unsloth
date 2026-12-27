@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reader decision table: integrated NVIDIA always pread (#19905), a ROCm integrated GPU pread only under host-memory
-pressure, discrete GPUs mmap, UNSLOTH_SAFETENSORS_PREAD=auto|pread|mmap wins. Checksums unchanged. CPU only."""
-
 from __future__ import annotations
 
+import ast
 import functools
 import os
 import sys
+from pathlib import Path
 
 import pytest
 from torch.torch_version import TorchVersion
@@ -26,11 +25,13 @@ import safetensors.torch  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 
 from core.inference import diffusion  # noqa: E402
+from core.inference import diffusion_anima, diffusion_moss_image  # noqa: E402
+from core.inference.diffusion_families import detect_family  # noqa: E402
 
 GiB = sp.GiB
 MMAP = {None, "mmap"}
 PLENTY = (100 * GiB, 128 * GiB)  # Strix Halo 128 GB, idle
-TIGHT = (20 * GiB, 128 * GiB)  # 20 GiB free < 32 GiB headroom before the load
+TIGHT = (20 * GiB, 128 * GiB)  # free is under the 32 GiB headroom
 
 requires_backend = pytest.mark.skipif(
     not sp._supports_backend(modeling_utils.safe_open),
@@ -58,7 +59,7 @@ def _gpu(
 ):
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(torch.version, "hip", "7.13" if vendor == "rocm" else None, raising = False)
-    # is_rocm_torch also reads the build tag, which a real ROCm wheel carries in __version__
+    # is_rocm_torch also reads the build tag in __version__.
     monkeypatch.setattr(
         torch,
         "__version__",
@@ -124,7 +125,7 @@ def _run(monkeypatch, tmp_path):
         te, dit = _load(shards)
     for got in (te, dit):
         assert set(got) == {"a", "b"}
-        assert all(torch.equal(got[k], _expected(k)) for k in got)  # checksums unchanged
+        assert all(torch.equal(got[k], _expected(k)) for k in got)
     return {backend for _, backend in seen}
 
 
@@ -137,11 +138,11 @@ def _run(monkeypatch, tmp_path):
             PLENTY,
             None,
             "pread",
-        ),  # integrated NVIDIA (#19905): unchanged, memory never read
+        ),  # integrated NVIDIA (#19905): memory never read
         ("cuda", True, TIGHT, None, "pread"),
         ("cuda", True, PLENTY, "0", "mmap"),
-        ("rocm", True, PLENTY, None, "mmap"),  # ROCm APU, memory free: speed unchanged
-        ("rocm", True, TIGHT, None, "pread"),  # ROCm APU under pressure
+        ("rocm", True, PLENTY, None, "mmap"),
+        ("rocm", True, TIGHT, None, "pread"),
         ("rocm", True, None, None, "mmap"),  # memory unreadable: keep mmap
         ("rocm", True, PLENTY, "pread", "pread"),  # override forces
         ("rocm", True, PLENTY, "1", "pread"),
@@ -149,7 +150,7 @@ def _run(monkeypatch, tmp_path):
         ("rocm", True, TIGHT, "0", "mmap"),
         ("rocm", True, TIGHT, "auto", "pread"),
         ("rocm", False, TIGHT, None, "mmap"),  # discrete Radeon / Instinct
-        ("cuda", False, TIGHT, None, "mmap"),  # discrete NVIDIA
+        ("cuda", False, TIGHT, None, "mmap"),
         ("rocm", None, TIGHT, None, "mmap"),  # unclassifiable
     ],
 )
@@ -174,7 +175,7 @@ def test_rocm_pressure_logs_reason_and_drops_pages(monkeypatch, tmp_path):
     decision = sp.last_reader_decision
     assert decision["reader"] == "pread" and decision["mode"] == "auto"
     assert "< headroom 32.0 GiB" in decision["reason"]
-    # Windows has no posix_fadvise: pread still runs there, the page drop is skipped by design.
+    # Windows has no posix_fadvise: pread runs, page drop is skipped.
     expected_drops = 2 if hasattr(os, "posix_fadvise") else 0  # the diffusers shard's two tensors
     assert sp.fadvise_calls - before == expected_drops
 
@@ -215,7 +216,7 @@ def test_integrated_nvidia_never_drops_pages(monkeypatch, tmp_path):
         (57, 128, 24.3, False),
         (40, 64, 24.3, True),  # 15.7 < 16 (floor beats 25% of 64)
         (41, 64, 24.3, False),
-        (30, 32, 4, False),  # small load on a small box: 26 >= 16
+        (30, 32, 4, False),  # 26 >= 16
     ],
 )
 def test_pressure_rule(available, total, load, pread):
@@ -280,7 +281,7 @@ def test_rocm_is_integrated(monkeypatch, hip, status, expected):
     monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: status)
     assert host_pinning.rocm_is_integrated("cuda") is expected
     if hip:
-        assert host_pinning.cuda_is_integrated("cuda") is False  # NVIDIA rule never sees a ROCm APU
+        assert host_pinning.cuda_is_integrated("cuda") is False
 
 
 def _fp32_shard(tmp_path, name = "text_encoder"):
@@ -368,7 +369,7 @@ def test_integrated_nvidia_converting_fp32_shard_still_pread(monkeypatch, tmp_pa
 
 @requires_backend
 def test_windows_rocm_ample_memory_keeps_the_commit_rule(monkeypatch, tmp_path):
-    # Windows converting loads read through pread for commit (#14513), as on main; the reason says so
+    # Windows converting loads use pread for commit charge (#14513), even with ample memory.
     _gpu(monkeypatch, "rocm", True, PLENTY, platform = "win32")
     sp.last_reader_decision = None
     path = _fp32_shard(tmp_path)
@@ -377,3 +378,129 @@ def test_windows_rocm_ample_memory_keeps_the_commit_rule(monkeypatch, tmp_path):
         backends = _open_through_transformers(seen, path)
     assert backends == {"pread"}
     assert "Windows converting loads still read through pread" in sp.last_reader_decision["reason"]
+
+
+CUSTOM_LOADERS = (
+    "load_flux3_pipeline",
+    "load_krea2_pipeline",
+    "load_moss_image_pipeline",
+    "load_anima_pipeline",
+    "load_ideogram4_pipeline",
+    "load_ideogram46_pipeline",
+)
+
+
+def _modular_snapshot(tmp_path):
+    (tmp_path / "modular_model_index.json").write_text("{}", encoding = "utf-8")
+    out = {}
+    for comp in ("vae", "transformer"):
+        d = tmp_path / comp
+        d.mkdir()
+        out[comp] = d / "diffusion_pytorch_model.safetensors"
+        save_file({"a": _expected("a"), "b": _expected("b")}, str(out[comp]))
+    return out
+
+
+def test_checkpoint_bytes_counts_a_modular_snapshot(tmp_path):
+    shards = _modular_snapshot(tmp_path)
+    whole = sum(p.stat().st_size for p in shards.values())
+    assert sp.checkpoint_bytes(shards["vae"]) == whole
+
+
+@requires_backend
+@pytest.mark.parametrize("tight", [True, False])
+def test_rocm_gate_weighs_the_whole_modular_snapshot(monkeypatch, tmp_path, tight):
+    shards = _modular_snapshot(tmp_path)
+    whole = sum(p.stat().st_size for p in shards.values())
+    # One component alone stays above the 16 GiB floor; only the whole snapshot crosses it.
+    available = 16 * GiB + whole - (1 if tight else -1024)
+    _gpu(monkeypatch, "rocm", True, (available, 64 * GiB))
+    seen = _spy(monkeypatch)
+    with diffusion._converted_shards_pread(torch.bfloat16, None, "cuda"):
+        got = [mlu.load_state_dict(str(shards[c])) for c in ("vae", "transformer")]
+    assert all(torch.equal(g[k], _expected(k)) for g in got for k in ("a", "b"))
+    want = "pread" if tight else "mmap"
+    assert sp.last_reader_decision["reader"] == want
+    assert seen and {b or "mmap" for _, b in seen} == {want}
+
+
+def _assemble(monkeypatch, tmp_path, family):
+    shards = _snapshot(tmp_path)
+    seen = _spy(monkeypatch)
+    loaded = []
+
+    class _Pipe:
+        def to(self, *_a, **_kw):
+            return self
+
+    def fake_loader(*_a, **_kw):
+        te, dit = _load(shards)
+        loaded.append(all(torch.equal(d[k], _expected(k)) for d in (te, dit) for k in ("a", "b")))
+        return _Pipe()
+
+    for name in ("load_flux3_pipeline", "load_krea2_pipeline"):
+        monkeypatch.setattr(diffusion, name, fake_loader)
+    monkeypatch.setattr(diffusion_moss_image, "load_moss_image_pipeline", fake_loader)
+    monkeypatch.setattr(diffusion_anima, "load_anima_pipeline", fake_loader)
+    monkeypatch.setattr(diffusion, "supplied_component_pipe_kwargs", lambda *a, **kw: {})
+
+    def run():
+        seen.clear()
+        diffusion.DiffusionBackend._assemble_pipe(
+            _Pipe,
+            str(tmp_path),
+            object(),
+            torch.bfloat16,
+            None,
+            "cuda:0",
+            base_local_dir = str(tmp_path),
+            fam = detect_family("", override = family),
+            fetch_base = str(tmp_path),
+            local_files_only = True,
+        )
+        assert loaded.pop() is True
+        return {b for _, b in seen}
+
+    return run
+
+
+@requires_backend
+@pytest.mark.parametrize("family", ["flux.3-klein", "krea-2", "moss-image", "anima"])
+def test_integrated_cuda_custom_assembly_reads_through_pread(monkeypatch, tmp_path, family):
+    _gpu(monkeypatch, "cuda", True, PLENTY)
+    run = _assemble(monkeypatch, tmp_path, family)
+    assert run() == {"pread"}
+    monkeypatch.setenv(diffusion.CUSTOM_PIPELINE_PREAD_ENV, "0")
+    assert run() <= MMAP
+
+
+@requires_backend
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("family", ["flux.3-klein", "krea-2"])
+def test_discrete_hosts_keep_their_reader(monkeypatch, tmp_path, family, platform):
+    _gpu(monkeypatch, "cuda", False, PLENTY, platform = platform)
+    run = _assemble(monkeypatch, tmp_path, family)
+    head = run()
+    monkeypatch.setenv("UNSLOTH_CUSTOM_PIPELINE_PREAD", "0")
+    assert head == run() <= MMAP
+    assert sp._depth == 0
+
+
+def test_every_custom_assembler_call_is_scoped():
+    tree = ast.parse(Path(diffusion.__file__).read_text(encoding = "utf-8"))
+    scoped, bare = set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With) and any(
+            getattr(getattr(item.context_expr, "func", None), "id", None)
+            == "_custom_pipeline_pread"
+            for item in node.items
+        ):
+            scoped |= {id(n) for n in ast.walk(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in CUSTOM_LOADERS:
+            if id(node) not in scoped:
+                bare.append(node.lineno)
+            else:
+                bare.append(None)
+    assert [n for n in bare if n is not None] == [], "unscoped custom assembler calls"
+    assert len(bare) == 14

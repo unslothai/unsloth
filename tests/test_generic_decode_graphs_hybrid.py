@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decode CUDA graphs for hybrid linear-attention models (Qwen3.5 / Qwen3.6), on the host stand-in backend."""
-
 import os
 import sys
 import types
@@ -26,7 +24,7 @@ from transformers import cache_utils  # noqa: E402
 if getattr(cache_utils, "LinearAttentionLayer", None) is None:
     pytest.skip("transformers without LinearAttentionLayer", allow_module_level = True)
 if not getattr(qwen3_5.modeling_qwen3_5.Qwen3_5ForCausalLM, "_can_compile_fullgraph", False):
-    # Before 5.17 generate() never builds the static hybrid cache these tests decode over.
+    # Before transformers 5.17, generate() never builds the static hybrid cache.
     pytest.skip("transformers without static-cache Qwen3.5 generate", allow_module_level = True)
 
 
@@ -124,12 +122,14 @@ def _generate(
     new,
     trace = None,
 ):
-    """`trace` collects every linear-attention state after every decode step."""
     handle = None
     if trace is not None:
 
         def hook(module, args, kwargs, output):
+            # transformers 5.24 renamed the forward kwarg past_key_values to cache.
             cache = kwargs.get("past_key_values")
+            if cache is None:
+                cache = kwargs.get("cache")
             if cache is not None:
                 trace.append(
                     [t.clone() for layer in _linear_layers(cache) for t in GG._linear_states(layer)]
@@ -178,7 +178,6 @@ def test_hybrid_decode_replays_with_eager_tokens_and_states(host, request, which
 
 @host_only
 def test_state_comparison_catches_a_double_advance(host, dense, monkeypatch):
-    # Not vacuous: a snapshot skipping linear states advances them twice.
     real = GG._snapshot
 
     def without_linear(cache, rows = True):
@@ -306,17 +305,18 @@ def test_real_capture_matches_eager_hybrid(which, monkeypatch):
     assert torch.equal(eager, graphed), s
     assert s["captures"] == 1 and s["replays"] == 46 and not s["refusals"], s
     assert s["check"]["mismatches"] == 0, s
+    assert len(eager_trace) == len(graph_trace) == 48
     for a, b in zip(eager_trace, graph_trace):
         for x, y in zip(a, b):
             if which:
-                # Graph path uses zoo's routed MoE kernels, eager uses grouped_mm: different summation order.
+                # Graph path uses zoo's routed MoE kernels, eager uses grouped_mm: summation order differs.
                 assert torch.allclose(x.float(), y.float(), atol = 5e-2, rtol = 0), s
             else:
                 assert torch.equal(x, y), s
 
 
 def test_linear_layer_layouts():
-    # LinearAttentionLayer layouts: dict per state index (5.17+), else one tensor per kind + one bool.
+    # LinearAttentionLayer in 5.17+ keeps a dict per state index, not one tensor per kind.
     states = (torch.zeros(1, 2, 3), torch.zeros(1, 2, 4, 4))
     new = types.SimpleNamespace(
         conv_states = {0: states[0]}, recurrent_states = {0: states[1]}, has_previous_state = {0: True}

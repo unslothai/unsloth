@@ -13,6 +13,12 @@ from threading import Event, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from own_thread_clock import patch_own_clock
+
+try:
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
 
 from core.training import decision_trainer as decision
 from utils.account_context import AccountContext, bind_account, current_account_id, reset_account
@@ -131,6 +137,7 @@ def fake_decision_runtime(monkeypatch):
     unsloth.FastDecisionModel = model
     unsloth.is_bfloat16_supported = lambda: False
     monkeypatch.setitem(sys.modules, "unsloth", unsloth)
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     transformers = ModuleType("transformers")
     transformers.TrainingArguments = object
@@ -138,6 +145,7 @@ def fake_decision_runtime(monkeypatch):
     trainer = ModuleType("core.training.trainer")
     trainer._drop_hf_stdout_callbacks = lambda *_a: None
     trainer._hf_stdout_progress_disabled = lambda: True
+    trainer._set_wandb_env = lambda *_a: None
     trainer.normalize_gradient_checkpointing = lambda value: value
     monkeypatch.setitem(sys.modules, "core.training.trainer", trainer)
     worker = ModuleType("core.training.worker")
@@ -510,7 +518,7 @@ def _frontend_regex(name):
 
 def test_preparing_rows_reports_counted_dataset_progress(monkeypatch):
     clock = iter(range(0, 10_000, 2))
-    monkeypatch.setattr(decision.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, decision.time, "monotonic", lambda: next(clock))
     messages, stops = [], []
     rows = decision._ProgressRows(
         [{"state": i} for i in range(5)],

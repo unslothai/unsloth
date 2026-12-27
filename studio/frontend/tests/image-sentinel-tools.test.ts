@@ -24,7 +24,6 @@ test("only the tools that emit the image envelope are in the set", () => {
   for (const sandbox of SANDBOX_RUN_TOOLS) {
     assert.ok(IMAGE_SENTINEL_TOOLS.has(sandbox), `${sandbox} emits both envelopes`);
   }
-  // edit_file emits the file envelope only.
   assert.ok(!IMAGE_SENTINEL_TOOLS.has("edit_file"));
 });
 
@@ -42,7 +41,7 @@ test("a file edit_file created gets the files row", () => {
   assert.ok(!hasCreatedFiles("mcp__fs__write_file", wrapped));
 });
 
-// Only tools that emit the envelope may be sliced; otherwise the card fetches a file never written.
+// Slicing output from a tool without the envelope makes the card fetch a file never written.
 test("the adapter slices the image envelope only for the tools that emit it", () => {
   const source = readSrc("features/chat/api/chat-adapter.ts");
   const gate = source.indexOf(
@@ -65,7 +64,6 @@ test("the media chat tools emit the file envelope, and generate_image the image 
     assert.ok(!SANDBOX_RUN_TOOLS.has(tool), `${tool} runs no code`);
   }
   assert.ok(IMAGE_SENTINEL_TOOLS.has("generate_image"));
-  // The video is a file, never an __IMAGES__ entry.
   assert.ok(!IMAGE_SENTINEL_TOOLS.has("generate_video"));
   assert.ok(
     hasCreatedFiles("generate_video", {
@@ -86,8 +84,7 @@ test("the frontend media tool set matches the backend's", () => {
 });
 
 test("the hosted image tool name is never stripped as a local media tool, nor the reverse", () => {
-  // SERVER_SIDE_BUILTIN_TOOL_NAMES drops a part from outbound history; the local tools' results
-  // are real tool messages the model must see again.
+  // SERVER_SIDE_BUILTIN_TOOL_NAMES drops parts from history; the model must still see local tool results.
   for (const path of ["features/chat/utils/provider-compaction.ts", "features/chat/api/chat-adapter.ts"]) {
     const source = readSrc(path);
     const start = source.indexOf("const SERVER_SIDE_BUILTIN_TOOL_NAMES");

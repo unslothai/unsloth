@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A refused cudaHostRegister must not leave its error pending for the thread's next kernel launch."""
+import sys
 
 import pytest
 
@@ -61,9 +61,46 @@ def test_the_resolver_asks_the_runtime_torch_runs_on(monkeypatch, tmp_path, hip,
     monkeypatch.setattr(torch, "__file__", str(tmp_path / "__init__.py"))
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(ctypes, "CDLL", _Lib)
+    # a real Windows host maps its own runtime: this case pins the torch\lib fallback
+    monkeypatch.setattr(hp, "_loaded_windows_modules", lambda prefix: [])
     assert hp._resolve_get_last_error() == want
     if platform == "win32":
         assert len(opened) == 1 and str(lib) in opened[0]
+
+
+@pytest.mark.parametrize("hip, dll", [("7.1", "amdhip64_7.dll"), (None, "cudart64_13.dll")])
+def test_windows_resolver_uses_the_runtime_dll_the_process_mapped(monkeypatch, tmp_path, hip, dll):
+    import ctypes
+    import sys
+
+    (tmp_path / "lib").mkdir()
+    mapped = str(tmp_path / "sdk" / "bin" / dll)
+    opened = []
+
+    class _Lib:
+        def __init__(self, path):
+            opened.append(path)
+
+        def __getattr__(self, name):
+            return name
+
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "CDLL", _Lib)
+    monkeypatch.setattr(
+        hp,
+        "_loaded_windows_modules",
+        lambda prefix: [mapped] if dll.startswith(prefix) else [],
+        raising = False,
+    )
+    assert hp._resolve_get_last_error() == ("hipGetLastError" if hip else "cudaGetLastError")
+    assert opened == [mapped]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "lists the real mapped DLLs on Windows")
+def test_windows_module_list_never_raises_off_windows():
+    assert hp._loaded_windows_modules("amdhip64") == []
 
 
 @pytest.mark.parametrize(
@@ -89,7 +126,7 @@ def test_the_resolver_opens_the_runtime_torch_links_not_another_mapped_one(
             self.path = path
 
         def __getattr__(self, name):
-            # torch's extension does not reach the symbol here (a static runtime): fall back to the maps
+            # A static runtime hides the symbol from torch's extension, so fall back to the maps.
             if self.path == torch._C.__file__:
                 raise AttributeError(name)
             return name
@@ -146,7 +183,7 @@ def test_the_next_kernel_after_a_refused_registration_runs():
     # registering the same range again is refused (cudaErrorHostMemoryAlreadyRegistered)
     with pytest.raises(RuntimeError, match = "cudaHostRegister failed"):
         holder.register()
-    _launch()  # raised the stale "part or all of the requested memory range is already mapped" before
+    _launch()  # A stale error from the refusal would surface at this launch.
     del holder
 
 
@@ -221,7 +258,7 @@ def test_h3_residency_registers_host_copies_only_on_linux(monkeypatch, platform,
     src = torch.ones(3000, dtype = torch.uint8)
     assert torch.equal(res._pin_host_tensor(src), src)
     assert (len(registered), len(pinned)) == ((1, 0) if registers else (0, 1))
-    # the compaction prices what the pin takes: page-exact when registered, else the allocator's power of two
+    # Pin cost is page-exact when registered, else the allocator's power of two.
     assert res._pin_cost(torch.ones(9000, dtype = torch.uint8)) == (12288 if registers else 16384)
 
 
@@ -229,10 +266,10 @@ def test_h3_residency_registers_host_copies_only_on_linux(monkeypatch, platform,
 def test_the_next_kernel_after_a_failed_unregister_runs():
     holder = mem._RegisteredHostBuffer(1 << 20)
     holder.register()
-    # unregister behind the holder's back: its own unregister then fails (cudaErrorHostMemoryNotRegistered)
+    # Unregister first, so the holder's own unregister fails.
     assert int(holder._cudart.cudaHostUnregister(holder.ptr)) == 0
     holder.__del__()
-    _launch()  # raised the stale "pointer does not correspond to a registered memory region" before
+    _launch()
 
 
 @needs_cuda
@@ -247,7 +284,6 @@ def test_the_training_stream_next_kernel_after_a_failed_unregister_runs():
 
 
 def _allocator_pin_on_cpu(monkeypatch, pinned_storages: set):
-    """torch's semantics without a GPU: pin_memory() returns an already-pinned tensor itself, else a pinned copy."""
     real_empty_like = torch.empty_like
 
     def pin_memory(self, *_a, **_k):
@@ -307,12 +343,11 @@ def test_off_linux_compaction_moves_weights_off_the_slab_it_reports_freed(monkey
     slab = torch.zeros(16 << 20, dtype = torch.float32)  # 64 MiB pinned slab
     pinned.add(slab.untyped_storage().data_ptr())
     host = slab[:256]
-    weight = torch.empty(256)  # the device weight stands apart from its host copy
+    weight = torch.empty(256)
     group = types.SimpleNamespace(cpu_param_dict = {weight: host})
     freed = res.compact_host_slabs([group])
     assert freed == slab.untyped_storage().nbytes()
     moved = group.cpu_param_dict[weight]
-    # the slab is freed only when no surviving copy still points into it
     slab_ptr, moved_ptr = slab.untyped_storage().data_ptr(), moved.untyped_storage().data_ptr()
     assert moved_ptr != slab_ptr
     assert bool(torch.equal(moved, host))

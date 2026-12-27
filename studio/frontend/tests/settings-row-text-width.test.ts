@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -33,5 +34,5 @@ test("a settings row's info icon sits inline on the label's baseline, like a gly
     "features/settings/components/settings-row.tsx",
   );
 
-  assert.match(source, /aria-label=\{hint\}\s*className="[^"]*\binline-flex align-baseline\b/);
+  assert.match(source, /aria-label=\{hint\}\s*className=\{cn\(\s*"[^"]*\binline-flex align-baseline\b/);
 });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cache hit after a network error must not publish an incomplete snapshot."""
-
 import json
 import subprocess
 import sys
@@ -21,7 +19,7 @@ def test_reused_file_and_failed_update_keep_old_weights_loadable(tmp_path, kind,
         for commit in (_OLD, _NEW):
             hub.commits[commit]["mmproj-F16.gguf"] = b"GGUF" + b"shared" * 16
         if same_size:
-            # Presence and size verification cannot distinguish these old and new weights.
+            # Presence and size checks cannot tell these old and new weights apart.
             for name in ("model.safetensors", "model-Q4_K_M.gguf"):
                 size = len(hub.commits[_OLD][name])
                 hub.commits[_NEW][name] = hub.commits[_NEW][name][:size]
@@ -49,7 +47,6 @@ def test_reused_file_and_failed_update_keep_old_weights_loadable(tmp_path, kind,
         assert (repo / "snapshots" / _NEW / reused).is_file(), result.stderr
         assert not (repo / "snapshots" / _NEW / weights).exists()
         assert ref.read_text() == _OLD, result.stderr
-        # Exercise the real offline repo-ID resolver, not just the ref's contents.
         offline = subprocess.run(
             [
                 sys.executable,

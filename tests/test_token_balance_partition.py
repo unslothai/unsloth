@@ -1,17 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain DDP token balancing: `equal_size_partition` (equal-size differencing or longest-first, then
-1-for-1 swaps) evens per-rank tokens on long-tailed lengths where equal-size differencing alone leaves
-the slowest rank 4-17% over the mean. Ranks in lockstep (FSDP, PP, TP, CP, EP) keep the differencing
-layout. Every optimizer step keeps its rows, so a two-rank gloo DDP run has the same losses and
-weights with either layout. CPU only."""
-
 from __future__ import annotations
 
 import importlib.util
 import multiprocessing
 import os
+import queue as queue_module
 import random
 import statistics
 import sys
@@ -133,7 +128,6 @@ def test_lockstep_is_only_off_for_plain_ddp(monkeypatch):
         assert tb._lockstep_ranks(trainer) is True
 
 
-# Two-rank gloo DDP: same losses and weights whichever layout the sampler picks.
 _WS, _GA, _BS, _STEPS, _VOCAB = 2, 4, 2, 4, 32
 
 
@@ -205,7 +199,8 @@ def _ddp_worker(rank, init_file, lockstep, queue):
 
 
 def _ddp_run(lockstep):
-    ctx = multiprocessing.get_context("fork")
+    # spawn, not fork: forking after torch has run can deadlock a rank on its first parallel op.
+    ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     with tempfile.TemporaryDirectory() as tmp:
         init_file = os.path.join(tmp, "pg")
@@ -215,15 +210,27 @@ def _ddp_run(lockstep):
         ]
         for proc in procs:
             proc.start()
-        results = dict(queue.get(timeout = 120) for _ in procs)
-        for proc in procs:
-            proc.join(timeout = 60)
+        results = {}
+        try:
+            for _ in procs:
+                rank, result = queue.get(timeout = 180)
+                results[rank] = result
+        except queue_module.Empty:
+            missing = sorted(set(range(_WS)) - set(results))
+            codes = {r: proc.exitcode for r, proc in enumerate(procs)}
+            pytest.fail(f"gloo DDP ranks {missing} never reported (exit codes {codes})")
+        finally:
+            for proc in procs:
+                proc.join(timeout = 60)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join()
     for rank, result in results.items():
         assert isinstance(result, dict), f"rank {rank} failed: {result}"
     return results
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason = "fork + gloo")
+@pytest.mark.skipif(sys.platform != "linux", reason = "gloo file rendezvous")
 def test_gloo_ddp_losses_and_weights_match_across_layouts():
     dist = pytest.importorskip("torch.distributed")
     if not dist.is_available() or not dist.is_gloo_available():
@@ -233,7 +240,6 @@ def test_gloo_ddp_losses_and_weights_match_across_layouts():
     assert old[1]["losses"] == pytest.approx(new[0]["losses"], rel = 1e-12, abs = 1e-12)
     for rank in range(_WS):
         assert old[rank]["params"] == pytest.approx(new[rank]["params"], rel = 1e-10, abs = 1e-12)
-    # The layouts really differ, and the new one is at least as even.
     assert [old[r]["tokens"] for r in range(_WS)] != [new[r]["tokens"] for r in range(_WS)]
     heaviest = lambda res: sum(max(res[r]["tokens"][s] for r in range(_WS)) for s in range(_STEPS))
     assert heaviest(new) <= heaviest(old)

@@ -5,8 +5,6 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-// Chats use the browser tools side by side, each in its own tab. A chat off screen works on in the
-// background (native pages), leaving the user's tabs alone, and its questions wait in its own bar.
 register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction, STOPPED } = await import("../src/features/browser/agent/executor.ts");
 const { agentChat, endBrowserAgentRun, stopBrowserAgent, useBrowserAgentStore } = await import(
@@ -26,7 +24,6 @@ const answer = (op: Record<string, unknown>) =>
   op.op === "status"
     ? { ok: true, quietMs: 1000, doc: "d1" }
     : { ok: true, text: "page", links: [], width: 800, height: 600, doc: "d1" };
-// The page of a native view answers through browser_view_agent; a framed one through the frame.
 globals.__callNative = async (command: string, args: { command: { op: Record<string, unknown> } }) =>
   command === "browser_view_agent" ? { installed: true, result: answer(args.command.op) } : null;
 globals.__frameAgent = async (_tabId: string, op: Record<string, unknown>) => ({ installed: true, result: answer(op) });
@@ -60,17 +57,14 @@ test("two chats browse at once, each in its own tab; the one off screen leaves t
   const here = agentChat(chatKeyOfThread("shown")).tabId;
   assert.equal(urlOf(away), "https://away.example/");
   assert.equal(urlOf(here), "https://here.example/");
-  // The chat on screen shows its own agent tab beside the user's; the other chat's tab is not in its strip.
   assert.deepEqual(
     chatTabs(useBrowserStore.getState()).map((tab) => tab.id),
     [mine, here],
   );
   assert.equal(useBrowserStore.getState().activeTabId, here);
-  // The background page stays open while its run lasts, and is let go when it ends.
   assert.ok(kept.includes(away ?? ""));
   endBrowserAgentRun("run-away");
   assert.ok((globals.__released as string[]).includes(away ?? ""));
-  // Going back to that chat shows its agent tab in an open panel.
   store.showChat(chatKeyOfThread("away"));
   assert.equal(useBrowserStore.getState().activeTabId, away);
   assert.equal(useBrowserStore.getState().open, true);
@@ -95,7 +89,6 @@ test("a question in a chat off screen waits in that chat, with a toast; Stop the
   assert.equal(agentChat(chatKeyOfThread("shown")).question, null, "the chat on screen isn't asked");
   const toasts = (globals.__toasts ?? []) as { options?: { id?: string } }[];
   assert.ok(toasts.some((toast) => toast.options?.id === `browser-agent-question:${away}`));
-  // Stop in the shown chat's bar leaves the other chat's question open.
   stopBrowserAgent(chatKeyOfThread("shown"));
   assert.equal(agentChat(away).question?.id, question?.id);
   stopBrowserAgent(away);
@@ -135,7 +128,6 @@ test("a new chat's run keeps its page when the chat is saved between actions", a
   store.adoptChat("single:draft", chatKeyOfThread("saved"));
   assert.equal(agentChat(chatKeyOfThread("saved")).tabId, tabId);
   assert.equal("single:draft" in useBrowserAgentStore.getState().chats, false);
-  // The next action names the saved chat and reads the same page, not a second one.
   await runBrowserAction(
     { id: "d2", sessionId: "s", op: "snapshot", direction: "down", policy },
     { runKey: "run-__default", scope: "saved", userText: "" },
@@ -160,7 +152,7 @@ test("a new chat's run stays in it after a switch, and Stop in the saved chat en
   assert.equal(useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.chat, "single:draft2");
   assert.equal(chatTabs(useBrowserStore.getState()).length, 0);
 
-  // Saved while an action waits on the user: Stop there ends it, and its question goes with it.
+  // Saved while an action waits on the user: Stop there ends it and its question.
   useBrowserAgentStore.setState({ scriptAccess: "ask" });
   const pending = runBrowserAction(
     { id: "b2", sessionId: "s", op: "evaluate", script: "return 1;", direction: "down", policy },

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding for full finetuning. CPU; bitsandbytes on CUDA only."""
-
 import copy
 import importlib.util
 from pathlib import Path
@@ -10,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 STEPS = 30
 
@@ -138,7 +136,7 @@ def test_bf16_state_from_a_checkpoint_is_upcast(sr):
     assert p.grad.dtype == torch.bfloat16
 
 
-def test_trainer_hook_enables_full_finetuning_only(sr):
+def test_trainer_hook_enables_unsloth_models_only(sr):
     class Trainer:
         def create_scheduler(
             self,
@@ -166,8 +164,9 @@ def test_trainer_hook_enables_full_finetuning_only(sr):
         t.create_scheduler(10)
         return getattr(t.optimizer, "_unsloth_bf16_stochastic_rounding", 0)
 
-    assert run(True) == 2
-    assert run(False) == 0 and run(None) == 0
+    # Full finetuning and LoRA loads (stamped False) are covered; models Unsloth did not load are not.
+    assert run(True) == 2 and run(False) == 2
+    assert run(None) == 0
 
 
 @pytest.mark.gpu
@@ -198,6 +197,118 @@ def test_bitsandbytes_keeps_the_float32_update(sr, name):
     kept = {m: (train(m) @ ref / (ref @ ref)).item() for m in ("bf16", "sr")}
     assert kept["bf16"] < 0.5, kept
     assert abs(kept["sr"] - 1) < 0.1, kept
+
+
+@pytest.mark.parametrize("name", ["AdamW8bit", "AdamW4bit"])
+def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
+    # torchao's own 8/4-bit AdamW step rounds stochastically once its flag is set.
+    optim = pytest.importorskip("torchao.optim")
+    cls = getattr(optim, name)
+    g = torch.Generator().manual_seed(0)
+    weights = [torch.randn(64, 128, generator = g) * 0.05]  # >= 4096 elements: quantized states
+
+    def train(mode, rng = 0):
+        dtype = torch.float32 if mode == "fp32" else torch.bfloat16
+        params = [torch.nn.Parameter(w.to(torch.bfloat16).to(dtype)) for w in weights]
+        start = [p.detach().float().clone() for p in params]
+        opt = cls(params, lr = 1e-5, weight_decay = 0.0)
+        assert not opt.bf16_stochastic_round
+        if mode == "sr":
+            assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 1
+            assert opt.bf16_stochastic_round
+        torch.manual_seed(rng)  # e.g. what each DDP rank's dropout left behind
+        for step in range(STEPS):
+            grad = torch.randn(64, 128, generator = torch.Generator().manual_seed(100 + step)) * 1e-3
+            params[0].grad = grad.to(dtype)
+            before = torch.get_rng_state()
+            opt.step()
+            if mode == "sr":  # the rounding draws from its own (seed, step) stream
+                assert torch.equal(torch.get_rng_state(), before)
+            opt.zero_grad(set_to_none = True)
+        assert params[0].dtype == dtype
+        return (params[0].detach().float() - start[0]).flatten().double()
+
+    ref = train("fp32")
+    delta = {m: train(m) for m in ("bf16", "sr")}
+    kept = {m: (d @ ref / (ref @ ref)).item() for m, d in delta.items()}
+    changed = {m: (d != 0).double().mean().item() for m, d in delta.items()}
+    print(name, "kept", kept, "changed", changed, "fp32 changed", (ref != 0).double().mean().item())
+    assert kept["bf16"] < 0.5, kept
+    assert abs(kept["sr"] - 1) < 0.15, kept
+    assert changed["sr"] > 2 * changed["bf16"], changed
+    # Replicas whose RNG streams differ still round alike, so DDP weights stay in sync.
+    assert torch.equal(train("sr", rng = 1), delta["sr"])
+    # A weight that stops getting gradients does not freeze the other weights' draws at its step.
+    idle, live = (torch.nn.Parameter(weights[0].to(torch.bfloat16)) for _ in range(2))
+    opt = cls([idle, live], lr = 1e-5, weight_decay = 0.0)
+    seeds, step = [], opt.step
+    opt.step = lambda closure = None: (seeds.append(torch.initial_seed()), step(closure))[1]
+    sr.enable_bf16_stochastic_rounding(opt, verbose = False)
+    for i in range(3):
+        idle.grad = torch.full_like(idle, 1e-3) if i == 0 else None
+        live.grad = torch.full_like(live, 1e-3)
+        opt.step()
+    assert len(set(seeds)) == 3, seeds
+    monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
+    opt = cls([torch.nn.Parameter(weights[0].to(torch.bfloat16))], lr = 1e-5)
+    assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 0
+    assert not opt.bf16_stochastic_round
+
+
+@pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit"])
+def test_hf_trainer_torchao_optim_rounds_stochastically(sr, optim, tmp_path):
+    # transformers 5 passes bf16_stochastic_round as int 0, not bool; rounding must still engage.
+    pytest.importorskip("torchao.optim")
+    transformers = pytest.importorskip("transformers")
+
+    class Trainer(transformers.Trainer):
+        pass
+
+    sr.patch_trainer_bf16_stochastic_rounding(Trainer)
+    config = transformers.LlamaConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        max_position_embeddings = 64,
+    )
+    ids = [[(k + i) % 128 for i in range(16)] for k in range(4)]
+    rows = [{"input_ids": x, "labels": x} for x in ids]
+
+    def run(optim_args):
+        torch.manual_seed(0)
+        model = transformers.LlamaForCausalLM(config).to(torch.bfloat16)
+        model._unsloth_full_finetuning = True  # what an Unsloth load stamps
+        trained = sum(1 for p in model.parameters() if p.requires_grad)
+        args = transformers.TrainingArguments(
+            output_dir = str(tmp_path / optim / str(optim_args)),
+            optim = optim,
+            optim_args = optim_args,
+            learning_rate = 1e-4,
+            max_steps = 2,
+            per_device_train_batch_size = 2,
+            use_cpu = True,
+            report_to = "none",
+            save_strategy = "no",
+            seed = 3,
+        )
+        trainer = Trainer(model = model, args = args, train_dataset = rows)
+        trainer.train()
+        opt = trainer.optimizer
+        while not type(opt).__module__.startswith("torchao.") and hasattr(opt, "optimizer"):
+            opt = opt.optimizer
+        assert type(opt).__module__.startswith("torchao."), type(opt)
+        return (
+            getattr(opt, "_unsloth_bf16_stochastic_rounding", 0),
+            bool(opt.bf16_stochastic_round),
+            trained,
+        )
+
+    covered, flag, trained = run(None)
+    assert covered == trained and flag, (covered, flag, trained)
+    assert run("bf16_stochastic_round=False")[:2] == (0, False)
 
 
 def test_noncontiguous_weights_are_left_to_the_optimizer(sr):
@@ -253,8 +364,7 @@ def test_resume_draws_what_an_uninterrupted_run_draws(sr):
 
 
 def _inactive_first_resume(sr, opt_fn, device, cut):
-    """3 weights; step 0 only the last has a gradient, step 1 the last two, then all. Run 4 steps straight,
-    or `cut` steps, save weights + optimizer state, and continue in a fresh optimizer: same bits."""
+    """3 weights gain gradients one step apart; a resume after `cut` steps must give the same bits."""
     active = lambda step: range(max(0, 2 - step), 3)
 
     def run(steps, state = None):

@@ -3,10 +3,12 @@
 
 """mlx-audio speech-to-text checkpoints on the Transformers dictation engine (Apple Silicon)."""
 
+import io
 import json
 import queue
 import sys
 import threading
+import wave
 from types import SimpleNamespace
 
 import numpy as np
@@ -237,7 +239,7 @@ def spawned_mlx_host(mlx_host, monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(float32 = "float32"))
-    monkeypatch.setattr(stt_sidecar_module, "ensure_stt_available", lambda: None)
+    monkeypatch.setattr(stt_sidecar_module, "ensure_stt_available", lambda *, mlx = False: None)
     monkeypatch.setattr(stt_sidecar_module, "_pick_device", lambda _p = None: ("cpu", "float32"))
     return tmp_path / "hub"
 
@@ -262,6 +264,37 @@ def test_a_spawned_worker_transcribes_a_cached_mlx_checkpoint_end_to_end(spawned
         "heard 240000 samples from models--mlx-community--Qwen3-ASR-0.6B-8bit in English"
     )
     assert sidecar.loaded_model is None
+
+
+@pytest.mark.parametrize(("placement", "device"), [("cpu", "cpu"), ("gpu", "mps")])
+def test_cached_mlx_transcribes_without_pytorch(mlx_host, monkeypatch, tmp_path, placement, device):
+    _install_fake_mlx(tmp_path, monkeypatch)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setenv("UNSLOTH_AUDIO_DEVICE", placement)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(stt_sidecar_module, "_training_active", lambda: False)
+    _write_snapshot(tmp_path / "hub", _REPO, _QWEN3_ASR_CONFIG)
+
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x01\x00" * 16000)
+
+    sidecar = WhisperSttSidecar(keep_alive_seconds = 0)
+    try:
+        for _ in range(2):
+            result = sidecar.transcribe(audio.getvalue(), model = _REPO, language = "en")
+            assert result["text"] == (
+                "heard 16000 samples from models--mlx-community--Qwen3-ASR-0.6B-8bit in English"
+            )
+        assert not stt_sidecar_module.is_available()
+        assert stt_sidecar_module.is_available(_REPO)
+        assert sidecar.device == device
+        with pytest.raises(stt_sidecar_module.SttUnavailableError, match = "PyTorch"):
+            sidecar.load(stt_sidecar_module.DEFAULT_STT_MODEL)
+    finally:
+        sidecar.unload()
 
 
 def test_an_mlx_load_failure_reaches_the_caller(spawned_mlx_host):

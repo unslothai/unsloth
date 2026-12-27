@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion training hot loop: no per-micro-step host syncs, one decode per cached image, batched EMA, conditioning
-placement and the streamed int8 load. Every change here must leave the numbers bit-identical."""
+"""Every change here must stay bit-identical."""
 
 from __future__ import annotations
 

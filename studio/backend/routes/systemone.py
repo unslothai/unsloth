@@ -151,8 +151,7 @@ async def system_one(
     checkpoint = await asyncio.to_thread(catalog.resolve, payload.model)
     from auth.authentication import request_admitted_without_credential
 
-    # Same rule as the OpenAI routes: a keyless caller never downloads or swaps in another model.
-    # Checked before the unknown-model answer, so it cannot tell which owner fine-tunes exist.
+    # Keyless callers never swap models; checked before unknown-model so owner fine-tunes stay hidden.
     if checkpoint != await asyncio.to_thread(catalog.default_checkpoint):
         if await asyncio.to_thread(request_admitted_without_credential, request):
             raise _error(
@@ -168,8 +167,7 @@ async def system_one(
                 "permission_error",
                 "Inference only API keys can only use the configured Decision API model.",
             )
-        # Another checkpoint downloads into the shared cache and evicts the owner's resident model,
-        # which the owner-only settings, unload and resolve routes already keep from other accounts.
+        # Owner only: another checkpoint evicts the owner's resident model.
         if not is_owner_context():
             raise _error(
                 403,
@@ -351,9 +349,14 @@ async def _decide(
         _refuse_state_playlists(state)
     if images:
         _validate_images(images)
-        if isinstance(checkpoint, catalog.Connection):
+        if isinstance(checkpoint, catalog.Connection) and "image" not in (
+            await asyncio.to_thread(laya_runtime.input_modalities, checkpoint)
+        ):
             raise _error(
-                400, "api_usage_error", "Images are not forwarded to Decision API connections"
+                400,
+                "api_usage_error",
+                "This Decision API connection is not declared to read images. "
+                "Turn on Send images for it in Settings > API if the remote model reads them.",
             )
     if audio:
         _validate_audio(audio)
@@ -367,6 +370,7 @@ async def _decide(
             checkpoint,
             state,
             {name: q.model_dump(exclude_unset = True) for name, q in questions.items()},
+            images or None,
         )
     try:
         result = await run_in_threadpool(
@@ -390,7 +394,10 @@ async def _decide(
 
 
 async def _connection_decide(
-    connection: catalog.Connection, state: JSONContent, questions: dict[str, dict[str, Any]]
+    connection: catalog.Connection,
+    state: JSONContent,
+    questions: dict[str, dict[str, Any]],
+    images: list[str] | None = None,
 ) -> dict:
     # Connection and key are the owner's; the URL check and request run as the caller (egress policy).
     provider_id = connection.provider_id
@@ -412,7 +419,7 @@ async def _connection_decide(
             f"'{connection.model}' is no longer enabled on '{config['display_name']}'. Pick another model in Settings > API.",
         )
     if not config["is_enabled"]:
-        raise _error(503, "api_usage_error", f"Connection '{config['display_name']}' is disabled.")
+        raise _error(503, "api_usage_error", f"Provider '{config['display_name']}' is turned off.")
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
@@ -426,7 +433,7 @@ async def _connection_decide(
         **({"extra_headers": headers} if headers else {}),
     )
     try:
-        result = await client.create_decision(connection.model, state, questions)
+        result = await client.create_decision(connection.model, state, questions, images)
     except httpx.HTTPStatusError as exc:
         raise _upstream_error(config["display_name"], exc.response) from None
     except (httpx.HTTPError, ValueError) as exc:
@@ -445,7 +452,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
     async with provider_config_guard(provider_id):
         current = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if current is None or any(current.get(f) != config.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
         try:
             api_key = await asyncio.to_thread(
                 resolve_provider_api_key_or_400, provider_id, None, prefer_saved_key = True
@@ -454,7 +461,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
             raise _error(500, "api_error", exc.detail) from None
         latest = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if latest is None or any(latest.get(f) != current.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
     return api_key
 
 
@@ -536,11 +543,7 @@ def _upstream_error(name: str, response: httpx.Response) -> HTTPException:
 
 
 async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[str, Any]:
-    """Ask Unsloth's decision model typed questions about a state (text or JSON).
-    questions maps a name you pick to {"type", "instructions", "criteria"}, for example
-    {"urgent": {"type": "noul", "instructions": "Does this need a reply within the hour?"}}.
-    "noul" is yes/no and answers a probability; "choice" needs criteria mapping each option name
-    to a description; "score" needs criteria listing 1 to 10 levels, lowest first."""
+    """name->{type,instructions,criteria}; noul: yes/no odds; choice: {option: desc}; score: 1-10 levels, low first"""
     try:
         await asyncio.to_thread(_require_enabled)
         checkpoint = await asyncio.to_thread(catalog.default_checkpoint)

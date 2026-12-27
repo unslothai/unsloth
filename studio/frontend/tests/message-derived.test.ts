@@ -12,7 +12,7 @@ import {
   partsHaveRenderableRenderHtmlTool,
   partsPrecedingText,
   partsSearchImagesSignature,
-  partsTextKey,
+  partsImageTokens,
 } from "../src/components/assistant-ui/message-derived.ts";
 import {
   shouldShowCompactionNotice,
@@ -53,10 +53,7 @@ const parts = [
 ];
 
 test("cached part values equal the uncached computations", () => {
-  assert.equal(
-    partsTextKey(parts),
-    JSON.stringify(["first answer", "", "second answer"]),
-  );
+  assert.equal(partsImageTokens(parts), "");
   assert.equal(partsHaveRenderableRenderHtmlTool(parts), true);
   assert.equal(partsHaveRenderableRenderHtmlTool(parts.slice(0, 2)), false);
   assert.equal(partsHaveNonEmptyText(parts), true);
@@ -96,13 +93,14 @@ test("preceding text matches the uncached join on random part mixes, and is one 
 
 test("an appended part is a new array and is not served the old answer", () => {
   const streamed = [{ type: "text", text: "a" }];
-  assert.equal(partsTextKey(streamed), '["a"]');
-  const next = [{ type: "text", text: "ab" }];
-  assert.equal(partsTextKey(next), '["ab"]');
-  assert.equal(partsPrecedingText(next, 1), "ab");
+  const token = "[[img:0123456789ab]]";
+  const next = [...streamed, { type: "text", text: token }];
+  assert.equal(partsImageTokens(streamed), "");
+  assert.equal(partsImageTokens(next), token);
+  assert.equal(partsPrecedingText(next, 1), "a");
 });
 
-// The walk AssistantMessage did per message before #12552, kept here as the oracle.
+// The per-message walk from before #12552, kept as the oracle.
 function walk(
   messages: readonly { id: string; role: string; metadata?: unknown }[],
   messageId: string,
@@ -190,7 +188,6 @@ test("compaction notice ids match the per-message walk", () => {
     assert.equal(ids.has(message.id), walk(messages, message.id), message.id);
   }
   assert.deepEqual([...ids], ["a1", "a3", "a4"]);
-  // The context meter's compaction count is this set's size.
   assert.equal(ids.size, 3);
   assert.equal(ids.has("missing"), false);
   assert.equal(compactionNoticeMessageIds(messages), ids);
@@ -213,7 +210,7 @@ test("each compaction draws one divider, above the prompt whose request compacte
     { id: "u1", role: "user" },
     { id: "a1", role: "assistant", metadata: compacted(2) },
     { id: "u2", role: "user" },
-    // A replayed boundary is not a new compaction: no divider.
+    // A replayed boundary is not a new compaction.
     { id: "a2", role: "assistant", metadata: compacted(2) },
     { id: "u3", role: "user" },
     { id: "a3", role: "assistant" },
@@ -227,10 +224,9 @@ test("each compaction draws one divider, above the prompt whose request compacte
     (messages[2].metadata as { custom: { contextTruncation: unknown } }).custom
       .contextTruncation,
   );
-  // One divider per compaction, so the meter's count is the number of dividers on screen.
   assert.equal(compactionNoticeMessageIds(messages).size, rows.size);
   assert.equal(compactionDividerRows(messages), rows);
-  // A thread that never compacted shares one empty result rather than building one per token.
+  // A never-compacted thread shares one empty result rather than building one per token.
   const plain = [
     { id: "u", role: "user" },
     { id: "a", role: "assistant" },
@@ -260,10 +256,20 @@ test("memoOnArrayByKey caches per array and per key", () => {
   assert.notEqual(memoOnArrayByKey([...messages], "k", () => new Set()), first, "a new array computes anew");
 });
 
-test("a message with search images lists its texts while it runs, so a card placed later stops an earlier part repeating it", () => {
-  assert.match(
-    readSrc("components/assistant-ui/markdown-text.tsx"),
-    /const messageTextKey = useAuiState\(\(\{ message \}\) =>\s*allowSearchImages && partsSearchImagesSignature\(message\.parts\) !== ""\s*\? partsTextKey\(message\.parts\)\s*: "\[\]",\s*\);/,
-    "without images the texts change nothing, so only then may a running reply skip serialising them",
-  );
+test("only settled parts with images subscribe to placement context", () => {
+  const src = readSrc("components/assistant-ui/markdown-text.tsx");
+  assert.match(src, /const placeImages = status.type !== "running" && searchImagesKey !== ""/);
+  assert.match(src, /placeImages \? partsPrecedingText/);
+  assert.match(src, /placeImages \? partsImageTokens/);
+});
+
+test("only complete image tokens outside code change the placement key", () => {
+  const token = "[[img:0123456789ab]]";
+  const reply = [{ type: "reasoning", text: token }, { type: "text", text: "```" }];
+  const key = (text: string) => partsImageTokens([...reply, { type: "text", text }]);
+  assert.equal(key(token.slice(0, -1)), "");
+  assert.equal(key(token), token);
+  assert.equal(key(token + "x".repeat(100_000)), token);
+  assert.equal(key("`" + token + "`"), "");
+  assert.equal(key("```\n" + token + "\n```\n" + token), token);
 });

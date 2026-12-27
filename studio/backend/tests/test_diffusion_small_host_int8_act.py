@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""act_int8 runs torch._int_mm on per-row int8 activations; CPU uses an exact integer reference."""
-
 from __future__ import annotations
 
 import types
@@ -14,8 +12,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 
 import core.inference.diffusion_small_host as sh
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# Studio also reads ROCm from a "+rocm" version tag, so faking NVIDIA must clear it and torch.version.hip.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 
@@ -102,6 +99,29 @@ def test_device_gate_turing_only(monkeypatch):
         assert not sh.int8_act_device_ok("cuda"), cap
 
 
+@pytest.mark.parametrize("cap", [(7, 5), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (12, 0)])
+def test_only_turing_shares_the_prepared_input(monkeypatch, cap):
+    class OnCard(torch.Tensor):
+        is_cuda = property(lambda self: True)
+
+    torch.manual_seed(0)
+    monkeypatch.setattr(sh, "_INT8_MIN_ELEMENTS", 1)
+    block = torch.nn.ModuleList(torch.nn.Linear(256, 128) for _ in range(2))
+    sh.quantize_int8_weight_(
+        block, compute_dtype = torch.float32, work_device = "cpu", act_int8 = True, rot_group = 16
+    )
+    x = torch.randn(1, 20, 256)
+    want = [layer._forward_int8_act(x) for layer in block] if cap == (7, 5) else None
+    device_ok = sh.int8_act_device_ok
+    monkeypatch.setattr(sh, "int8_act_device_ok", lambda device: device_ok("cuda"))
+    _fake_cuda(monkeypatch, cap = cap)
+    got = sh.shared_int8_linears(x.as_subclass(OnCard), tuple(block))
+    if want is None:
+        assert got is None
+    else:
+        assert all(torch.equal(a, b) for a, b in zip(got, want))
+
+
 def test_device_gate_refuses_rocm_cpu_and_a_wrong_or_failing_kernel(monkeypatch):
     _fake_cuda(monkeypatch, hip = "6.2")
     assert not sh.int8_act_device_ok("cuda")
@@ -164,7 +184,6 @@ def test_forward_routes_by_dtype_rows_alignment_and_device(monkeypatch):
     layer.out_features = 128
     monkeypatch.setattr(sh, "int8_act_device_ok", lambda dev: False)
     assert not layer._int8_act_ok(cuda_x)
-    # CPU float32 takes the dequantised path, bit-identical to a layer without the flag
     x = torch.randn(32, 256)
     off, _ = _layer(k = 256, n = 128, act_int8 = False)
     assert torch.equal(layer(x), off(x))
@@ -172,7 +191,7 @@ def test_forward_routes_by_dtype_rows_alignment_and_device(monkeypatch):
 
 
 def test_armed_layer_compiles_once_and_still_counts_eager_calls():
-    """Counting under a trace used to recompile per call (recompile limit, then eager fallback or fullgraph failure)."""
+    """Counting under a trace used to recompile on every call."""
     from torch._dynamo.testing import CompileCounter
 
     layer, _ = _layer(k = 64, n = 64)
