@@ -48,12 +48,18 @@ def test_an_extra_arg_reaches_the_child(tmp_path):
     assert cmd[cmd.index("--top-k") + 1] == "20"
 
 
-@pytest.mark.parametrize("value", ["auto", "all"])
-def test_gpu_layer_keywords_reach_the_auto_launcher_verbatim(tmp_path, value):
-    args = ["-ngl", value]
-    cmd = _cmd(tmp_path, extra_args = args)
+def test_all_gpu_layers_reach_the_auto_launcher_verbatim(tmp_path):
+    assert _cmd(tmp_path, extra_args = ["-ngl", "all"])[-2:] == ["-ngl", "all"]
 
-    assert cmd[-len(args) :] == args
+
+@pytest.mark.parametrize("value", ["auto", "-1"])
+def test_auto_gpu_layers_give_the_launch_without_them(tmp_path, value):
+    from core.inference.llama_server_args import last_flag_text
+
+    cmd = _cmd(tmp_path, extra_args = ["-ngl", value])
+
+    assert _stable(cmd) == _stable(_cmd(tmp_path, extra_args = []))
+    assert last_flag_text(cmd, ("-ngl", "--gpu-layers", "--n-gpu-layers")) in (None, "auto", "-1")
 
 
 @pytest.mark.parametrize("value, layers", [("auto", -1), ("all", 2147483647)])

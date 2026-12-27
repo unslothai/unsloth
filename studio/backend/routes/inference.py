@@ -7369,6 +7369,8 @@ def _message_text(content) -> str:
 
 
 def _ask_user_streak(messages) -> int:
+    from core.inference.tool_facts import ASK_USER_SHOWN
+
     streak = 0
     asked = seen_reply = answered = False
     for message in reversed(messages or []):
@@ -7385,7 +7387,7 @@ def _ask_user_streak(messages) -> int:
         seen_reply = True
         text = _message_text(getattr(message, "content", None))
         if role == "tool":
-            asked = asked or (not answered and text.startswith("Asked the user:"))
+            asked = asked or (not answered and text.startswith(ASK_USER_SHOWN))
         elif text and not asked:
             answered = True
     return streak + (1 if seen_reply and asked else 0)
@@ -7609,12 +7611,15 @@ async def _select_request_tools(
         and payload.enabled_tools is not None
         and "ask_user" in payload.enabled_tools
         and (tools_on or getattr(payload, "deep_research_armed", None))
-        and _ask_user_streak(payload.messages) < _ASK_USER_STREAK_LIMIT
     ):
-        from core.inference.tools import ASK_USER_TOOL
+        from core.inference.tools import ASK_USER_TOOL, set_no_question_now
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [ASK_USER_TOOL]
+            asked = _ask_user_streak(payload.messages) >= _ASK_USER_STREAK_LIMIT
+            set_no_question_now(
+                getattr(payload, "no_questions", None) or ("asked" if asked else None)
+            )
     if (
         tools_on
         and ui_events
@@ -58121,17 +58126,42 @@ def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         )
 
 
+_LORA_CHECK_SECONDS = 20.0
+
+
 def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     # Loading anyway would drop the adapter from every request that omits ``loras`` and render the plain model.
     from core.inference.diffusion_lora import lora_unavailable_reason
+
     reason = lora_unavailable_reason(
         engine = "sd_cpp",
         family = getattr(fam, "name", None),
         model_kind = "gguf",
         transformer_quant = None,
     )
-    if reason and _has_active_loras(request.loras):
+    if not _has_active_loras(request.loras):
+        return
+    if not reason:
+        from core.inference.diffusion_compat import flux2_inner_dim_for_pick
+        from core.inference.diffusion_lora import native_lora_refusal
+
+        name, token = getattr(fam, "name", None), request.hf_token
+        width = None
+        if name == "flux.2-klein":
+            width = flux2_inner_dim_for_pick(request.model_path, request.gguf_filename, token)
+        reason = native_lora_refusal(request.loras, name, token, width)
+    if reason:
         raise HTTPException(status_code = 400, detail = reason)
+
+
+async def _refuse_sd_cpp_loras_in_time(request: DiffusionLoadRequest, fam: Any) -> None:
+    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(_refuse_sd_cpp_loras, request, fam), _LORA_CHECK_SECONDS
+        )
+    except asyncio.TimeoutError:
+        logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
 
 class MediaLoadCardsRequest(BaseModel):
@@ -58270,7 +58300,7 @@ async def diffusion_download_plan(
         refuse_diffusers_without_torch(fam, kind, predicted)
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
-            _refuse_sd_cpp_loras(request, fam)
+            await _refuse_sd_cpp_loras_in_time(request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
 
             planner = get_sd_cpp_backend()
@@ -58786,7 +58816,7 @@ async def load_diffusion_model_gated(
             if pending_name == ENGINE_MLX:
                 _refuse_mlx_loras(request, fam)
             else:
-                _refuse_sd_cpp_loras(request, fam)
+                await _refuse_sd_cpp_loras_in_time(request, fam)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -58879,7 +58909,7 @@ async def load_diffusion_model_gated(
                 if activated == ENGINE_MLX:
                     _refuse_mlx_loras(request, fam)
                 else:
-                    _refuse_sd_cpp_loras(request, fam)
+                    await _refuse_sd_cpp_loras_in_time(request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -60309,14 +60339,8 @@ async def _generate_diffusion_image_run(
         else None
     )
     # An edit naming no size matches Image 1, not the schema's 1024 square default.
-    size_omitted = request.workflow == "edit" and not (
-        {"width", "height"} & request.model_fields_set
-    )
-    txt2img_size_omitted = (
-        request.workflow is None
-        and request.init_image is None
-        and not ({"width", "height"} & request.model_fields_set)
-    )
+    size_unset = not ({"width", "height"} & request.model_fields_set)
+    size_omitted = request.workflow == "edit" and size_unset
     localized_edit = (
         LocalizedEdit(mode = request.localized_edit.mode, image = request.localized_edit.image)
         if request.localized_edit is not None
@@ -60528,7 +60552,7 @@ async def _generate_diffusion_image_run(
                     if loaded
                     else load_identity(None, None, None)
                 )
-        if txt2img_size_omitted:
+        if request.workflow is None and size_unset:
             if status is None:
                 status = probe.pop("status", None) if attempt == 0 else None
             if status is None:
@@ -60538,13 +60562,14 @@ async def _generate_diffusion_image_run(
                     logger.debug(
                         "images.generate: status read for the omitted size failed: %s", exc
                     )
-            size = (
-                default_txt2img_size(status)
-                if status is not None and status.get("loaded")
-                else None
+            loaded = status is not None and status.get("loaded")
+            size = default_txt2img_size(status) if loaded and request.init_image is None else None
+            size_omitted = bool(
+                loaded and request.init_image is not None and status.get("workflows") == ["edit"]
             )
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
+            if size is not None or size_omitted:
                 if expected_load is None:
                     expected_load = load_identity(
                         status.get("repo_id"), status.get("base_repo"), status.get("family")

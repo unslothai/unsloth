@@ -5047,9 +5047,14 @@ from ._large_file_maps import patch_private_file_maps
 patch_private_file_maps()
 
 # The lazy gate keeps this import fork-safe (no CUDA init); UNSLOTH_DISABLE_UMA_CLONE_LOAD=1 opts out.
-from ._uma_safetensors import patch_unified_memory_safetensors_load
+from ._uma_safetensors import (
+    cuda_mem_get_info,
+    patch_shared_memory_device_maps,
+    patch_unified_memory_safetensors_load,
+)
 
 patch_unified_memory_safetensors_load()
+patch_shared_memory_device_maps()
 
 
 def _all_missing_keys_are_position_ids(record_str):
@@ -11519,12 +11524,13 @@ def _qat_embedding_unsupported(module: torch.nn.Module):
     return None
 
 
-class _SkipExcludedEmbeddings:
+class _SkipExcludedModules:
     def __init__(self, filter_fn):
         self.filter_fn = filter_fn
 
     def __call__(self, module, fqn):
-        return not getattr(module, "_unsloth_qat_excluded", False) and self.filter_fn(module, fqn)
+        filter_fn = self.filter_fn or _default_qat_linear_filter
+        return not getattr(module, "_unsloth_qat_excluded", False) and filter_fn(module, fqn)
 
 
 def _exclude_unsupported_qat_embeddings(model: torch.nn.Module, torchao_config) -> None:
@@ -11545,9 +11551,7 @@ def _exclude_unsupported_qat_embeddings(model: torch.nn.Module, torchao_config) 
     torchao_config.base_config_and_filter_fns = [
         (
             c,
-            f
-            if f is None or isinstance(f, _SkipExcludedEmbeddings)
-            else _SkipExcludedEmbeddings(f),
+            f if f is None or isinstance(f, _SkipExcludedModules) else _SkipExcludedModules(f),
         )
         for c, f in configs
     ]
@@ -12749,6 +12753,27 @@ def _is_lora_adapter_name(fqn: str) -> bool:
     return any(part.startswith("lora_") for part in fqn.split("."))
 
 
+def _exclude_tied_head_from_qat(model, torchao_config) -> None:
+    """The merged export saves one 16-bit table for a head tied to its embedding, so train with that table too.
+    Cactus itself rounds that table to int8, so its head stays rounded."""
+    if os.environ.get("UNSLOTH_QAT_QUANTIZE_TIED_HEAD", "0") == "1":
+        return
+    if torchao_config.qat_scheme == "cactus":
+        return
+    if not hasattr(model, "peft_config") or not _model_ties_embeddings(model):
+        return
+    head, embedding = model.get_output_embeddings(), model.get_input_embeddings()
+    if type(head) is not torch.nn.Linear or not isinstance(embedding, torch.nn.Embedding):
+        return
+    if head.weight is not embedding.weight or head.weight.requires_grad:
+        return
+    head._unsloth_qat_excluded = True
+    torchao_config.base_config_and_filter_fns = [
+        (base_config, _SkipExcludedModules(filter_fn))
+        for base_config, filter_fn in torchao_config.base_config_and_filter_fns
+    ]
+
+
 def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
     """Adapters are merged before quantization, so only base weights are fake-quantized."""
     if os.environ.get("UNSLOTH_QAT_FAKE_QUANTIZE_LORA", "0") == "1":
@@ -12989,6 +13014,9 @@ def _prepare_model_for_qat(
         # Built here from the scheme name, so save-time export hints may assume its exact recipe.
         torchao_config._unsloth_builtin_recipe = True
         _exclude_lora_adapters_from_qat(model, torchao_config)
+        # int8-int4 unties the head and saves it quantized.
+        if torchao_config.prequantization_transform is None:
+            _exclude_tied_head_from_qat(model, torchao_config)
     else:
         torchao_config = qat_scheme
 
@@ -15902,7 +15930,7 @@ patch_gradient_checkpointing_enable_kwargs()
 
 def usable_cuda_bytes(device):
     """Free card memory plus unused blocks in torch's caching allocator, capped by the process memory fraction."""
-    free, total = torch.cuda.mem_get_info(device)
+    free, total = cuda_mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
     fraction = _memory_fraction(device)
@@ -15912,7 +15940,7 @@ def usable_cuda_bytes(device):
 
 
 def capped_cuda_free_bytes(device):
-    free, total = torch.cuda.mem_get_info(device)
+    free, total = cuda_mem_get_info(device)
     fraction = _memory_fraction(device)
     if 0.0 < fraction < 1.0:
         free = max(
@@ -15989,7 +16017,7 @@ def _host_embedding_saves_nothing(model, device, need):
     """On a GPU that shares memory with the CPU, the host copy takes the same RAM; it still helps under a cap."""
     if not _shares_host_memory(device) or _offload_device_caps(model):
         return False
-    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    free = cuda_mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
     return free - torch.cuda.memory_allocated(device) < need
 
 
@@ -18909,6 +18937,27 @@ def _raise_if_no_lora_targets_left(
             '`target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", '
             '"gate_proj", "up_proj", "down_proj"]`.'
         )
+
+
+def counted_processes(trainer):
+    """Factor for a loss divided by the Trainer's token count. Transformers >= 5.19 counts a batch that tensor parallel
+    ranks share once; older ones do so only with a parallelism_config (accelerate >= 1.10)."""
+    accelerator = getattr(trainer, "accelerator", None)
+    name, names = "_get_num_items_in_batch", ()
+    for counter in (
+        getattr(trainer, name, None),
+        *(vars(c).get(name) for c in type(trainer).__mro__),
+    ):
+        if counter is not None:
+            names = getattr(getattr(inspect.unwrap(counter), "__code__", None), "co_names", ())
+            if name not in names:
+                break
+    tp_size = 1
+    if "get_tp_size" in names:
+        tp_size = trainer.get_tp_size()
+    elif "non_data_parallel_size" in names:
+        tp_size = getattr(getattr(accelerator, "parallelism_config", None), "tp_size", 1)
+    return int(getattr(accelerator, "num_processes", 1) or 1) // max(int(tp_size or 1), 1)
 
 
 def _model_ties_embeddings(model):

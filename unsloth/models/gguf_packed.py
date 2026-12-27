@@ -250,6 +250,28 @@ IN_RECORDED_STEP = [False]
 
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
+# Radeon chips where prompts and evaluation of GGUF models were timed.
+_TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
+
+
+@functools.cache
+def _timed_radeon(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
+
+
+def _inference_ops(device):
+    return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
+
+
+@functools.cache
+def _eval_joins_lora(device):
+    """Whether outside training the LoRA joins the base product before it is rounded."""
+    switch = os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower()
+    return switch not in ("0", "false", "no", "off") and _timed_radeon(device)
+
 
 def _token_in_one_launch(module, x, bias):
     """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
@@ -301,7 +323,16 @@ def _cached_matmul(
     compiling = torch.compiler.is_compiling()
     # Eager inference (generate) skips the cached op.
     if not compiling and torch.is_inference_mode_enabled():
-        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+        return _packed_matmul(
+            x,
+            packed,
+            ggml_type,
+            shape,
+            inverse,
+            bias,
+            transposed,
+            _inference_ops(packed.device),
+        )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     x2 = x.reshape(-1, x.shape[-1])
@@ -315,8 +346,12 @@ def _cached_matmul(
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     compiling = torch.compiler.is_compiling()
-    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
+    if not _gguf_route(packed):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    if not compiling and torch.is_inference_mode_enabled():
+        return _effective_weight(
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+        )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
         return torch.ops.unsloth.gguf_cached_dense(*args)
@@ -842,9 +877,12 @@ class UnslothGGUFLinear(nn.Linear):
         if (
             not self.training
             and x.is_cuda
-            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+            and (
+                (_ON_ROCM and (_compiling() or not _eval_joins_lora(x.device)))
+                or not getattr(gguf_ops(), "fused_bias_per_value", True)
+            )
         ):
-            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1155,12 +1193,28 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`."""
-        if not self.module.training:
+        joins = (
+            not self.module.training
+            and not (torch.is_grad_enabled() or _compiling())
+            and W is not None
+            and not _is_transposed(W)
+            and _eval_joins_lora(X.device)
+        )
+        if not self.module.training and not joins:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
-        if W is not None and _is_transposed(W):
+        if joins:
+            weight = _cached_weight(
+                self.packed,
+                self.ggml_type,
+                self.shape,
+                X.dtype,
+                self.module._inverse_permutation(),
+                _rows(X),
+            )
+            result = delta.addmm_(X, weight.t())
+        elif W is not None and _is_transposed(W):
             result = self.dgrad_accum(X, W.t(), delta)
         else:
             result = GgufPackedState.matmul(self, X, W, delta = delta)
@@ -7660,10 +7714,11 @@ def _base_state_items_of(
             elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
-        if name in seen:
-            continue
-        seen.add(name)
-        yield name, value
+        if name not in seen:
+            seen.add(name)
+            yield name, value
+        # Freed before the next weight is decoded: the card never holds two.
+        del value
     # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
     # save_pretrained: without their decoded rows the saved model reloads a random table.
     for name, module, out_dtype, nbytes in tables:
@@ -8043,6 +8098,88 @@ def _write_gguf_dense_base(
     return directory
 
 
+_MERGE_BASE_PREFIX = ".unsloth_gguf_dense_base_"
+_IN_USE = "in_use"
+
+
+def _lock_merge_base(handle):
+    try:
+        try:
+            import fcntl
+        except ImportError:
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _this_machine():
+    import platform
+
+    boot = ""
+    with contextlib.suppress(OSError):
+        with open("/proc/sys/kernel/random/boot_id", encoding = "ascii") as file:
+            boot = file.read().strip()
+    return f"{platform.node()} {boot}\n".encode()
+
+
+def _lock_excludes_others(path):
+    """Some network drives grant every lock, also one that is held."""
+    try:
+        with open(path, "r+b", buffering = 0) as second:
+            return not _lock_merge_base(second)
+    except OSError:
+        return False
+
+
+def _hold_merge_base(root):
+    handle = open(os.path.join(root, _IN_USE), "w+b", buffering = 0)
+    if _lock_merge_base(handle) and _lock_excludes_others(handle.name):
+        handle.write(_this_machine())
+        return handle
+    handle.close()
+    # Without a mark no later export removes this copy. Windows may refuse to delete a mark another export reads.
+    with contextlib.suppress(OSError):
+        os.remove(handle.name)
+    return None
+
+
+def _remove_killed_merge_bases(parent):
+    import shutil
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith(_MERGE_BASE_PREFIX):
+            continue
+        root = os.path.join(parent, name)
+        # Never through a link or a Windows junction.
+        if os.path.realpath(root) != os.path.join(os.path.realpath(parent), name):
+            continue
+        try:
+            with open(os.path.join(root, _IN_USE), "r+b", buffering = 0) as handle:
+                if not _lock_merge_base(handle):
+                    continue
+                handle.seek(0)
+                if handle.read() != _this_machine():
+                    continue
+        except OSError:
+            continue
+        model = os.path.join(root, "model")
+        shutil.rmtree(model, ignore_errors = True)
+        if os.path.lexists(model):
+            continue
+        shutil.rmtree(root, ignore_errors = True)
+        if os.path.exists(root):
+            continue
+        print(f"Unsloth: removed the temporary 16-bit model of a stopped export: `{root}`")
+
+
 @contextlib.contextmanager
 def gguf_dense_base_for_merge(
     model,
@@ -8059,8 +8196,13 @@ def gguf_dense_base_for_merge(
 
     parent = os.path.dirname(os.path.abspath(os.fspath(save_directory))) or "."
     os.makedirs(parent, exist_ok = True)
-    directory = tempfile.mkdtemp(prefix = ".unsloth_gguf_dense_base_", dir = parent)
+    _remove_killed_merge_bases(parent)
+    root = tempfile.mkdtemp(prefix = _MERGE_BASE_PREFIX, dir = parent)
+    directory = os.path.join(root, "model")
+    in_use = None
     try:
+        in_use = _hold_merge_base(root)
+        os.mkdir(directory)
         print(
             "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
             if dense
@@ -8079,4 +8221,6 @@ def gguf_dense_base_for_merge(
         resolver.is_temporary_copy = True
         yield resolver
     finally:
-        shutil.rmtree(directory, ignore_errors = True)
+        if in_use is not None:
+            in_use.close()
+        shutil.rmtree(root, ignore_errors = True)

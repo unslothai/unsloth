@@ -137,6 +137,7 @@ class DiffusionFamily:
     # Never infer from reference: a reference family is not necessarily trained to edit.
     unified_edit: bool = False
     reference_edit: bool = False
+    edit_output_size: bool = False
     layer_count: int = 0
     layer_resolution: int = 640
     # Includes the init image; overflow is refused, never sliced.
@@ -788,7 +789,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "fp8",
         aliases = ("flux.1-kontext-dev", "flux1-kontext", "flux-kontext", "kontext"),
         edit = True,
+        edit_output_size = True,
         max_condition_images = 1,
+        # Measured on a Radeon 8060S: 0.03 at 2048x1536, 0.08 at 1920x1088.
+        condition_pixel_weight = 0.08,
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,
@@ -834,6 +838,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "qwenimageedit",
         ),
         edit = True,
+        # QwenImageEditPlusPipeline renders at calculate_dimensions(1024 * 1024) on a 32 px grid.
+        edit_output_size = True,
+        dimension_multiple = 32,
         max_condition_images = 3,
         # The original Qwen-Image-Edit was trained on the source alone.
         max_condition_images_variants = (

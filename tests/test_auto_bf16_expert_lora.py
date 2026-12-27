@@ -95,7 +95,7 @@ def test_auto_lora_dtype_guards():
         "torch.cuda.is_available()",
         "_float16_frozen_weights(model)",
         '".experts." in name',
-        "torch.cuda.mem_get_info(device)",
+        " cuda_mem_get_info(device)",
         "if is_distributed():",
         "torch.cuda.is_bf16_supported()",
     ):

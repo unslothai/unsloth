@@ -16654,8 +16654,12 @@ class VideoBackend:
             and not _ltx_dev_gguf(fam, gguf_filename, repo_id, display_repo_id, variant_id)
         ):
             from . import diffusion_gguf_w8a8
-            if diffusion_gguf_w8a8.install(
-                getattr(pipe, "transformer", None),
+
+            denoisers = [getattr(pipe, "transformer", None)]
+            if getattr(pipe, "transformer_2", None) is not None:
+                denoisers.append(pipe.transformer_2)
+            if diffusion_gguf_w8a8.install_all(
+                denoisers,
                 fam,
                 target,
                 requested = transformer_quant_requested,
