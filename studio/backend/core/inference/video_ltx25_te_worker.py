@@ -216,8 +216,13 @@ def _load(config: dict) -> tuple[Any, Any]:
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
         from core.inference.diffusion_fast_load import mapped_upload
-        with mapped_upload([model], config["device"], logger = _StderrLog()):
+
+        # A plain .to() reads mapped weights on one thread on a Radeon that shares the PC's memory.
+        with mapped_upload(
+            [model], config["device"], logger = _StderrLog(), shared_radeon = True
+        ) as staged:
             model.to(config["device"])
+        config["_staged_tensors"] = staged
     else:
         # ROCm: each onload from the checkpoint's private mapping would leave an anonymous copy of the encoder.
         from core.inference.rocm_shared_mapping import share_mapped_weights
@@ -2530,6 +2535,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                 # "hosted" (the unsloth file), "quantized_at_load" (built from the dense encoder) or None (bf16).
                 "te_source": config.get("_te_source"),
                 "weights_mib": _weights_mib_or_none(model),
+                "staged_tensors": config.get("_staged_tensors", 0),
                 # video_ltx25.lend_resident_dit_for_encode lends resident denoiser blocks up to this.
                 "stream_need_mib": _stream_need_mib_or_none(config, model),
                 "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
