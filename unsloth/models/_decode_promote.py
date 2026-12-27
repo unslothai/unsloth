@@ -33,7 +33,7 @@ _WS = "_unsloth_decode_working_set"
 _CALL = "_unsloth_decode_call"
 _PROMOTED = "_unsloth_decode_promoted"
 _RETURN = "_unsloth_layers_return"
-# Reading experts wastes about 40% of a small generate; a return costs its copy and the reader made again later.
+# Reading experts wastes ~40% of a small generate, so a return waits for this multiple of its cost.
 _RETURN_PAYBACK = 5
 
 
@@ -325,7 +325,7 @@ def _layers_fit_again(swapper, room):
 
 
 def _return_layers(swapper, room):
-    """The first return is free; later ones wait, or large and small generates in turn copy all layers each time."""
+    """The first return is free; later ones wait, or alternating generates copy all layers each time."""
     fits = _layers_fit_again(swapper, room)
     state = swapper.__dict__.get(_RETURN)
     if state is None:
