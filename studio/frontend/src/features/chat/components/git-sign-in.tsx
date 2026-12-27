@@ -18,8 +18,8 @@ import {
   gitCancelSignIn,
   gitSignIn,
 } from "../api/project-git-api";
-import { signInDone, signInErrorText, signInStep } from "../lib/git-actions";
-import { useSignInRefused } from "../lib/sign-in-refused";
+import { signInErrorText, signInStep } from "../lib/git-actions";
+import { updateSignIn, useSignInRefused } from "../lib/sign-in-refused";
 import { RowAction } from "./edits";
 import { useGitAction } from "./git-common";
 
@@ -38,22 +38,10 @@ export function GitSignIn({
   const reading = refusal === "read";
   const needed = sending || Boolean(refusal);
   const [account, setAccount] = useState<GithubAccount | null>(null);
-  const started = useRef(false);
   const request = useRef<AbortController | null>(null);
   const waiting = Boolean(account?.code);
   const signedIn = Boolean(account?.signedIn);
 
-  const show = useCallback(
-    (found: GithubAccount) => {
-      setAccount(found);
-      const done = started.current && signInDone(found);
-      started.current = Boolean(found.code);
-      if (!done) return;
-      useSignInRefused.setState({ [projectId]: undefined });
-      toast.success(t("chatExtras.git.signedIn"));
-    },
-    [projectId, t],
-  );
   const refresh = useCallback(
     async (action?: "start" | "cancel" | "check") => {
       if (!action && request.current) return;
@@ -68,13 +56,14 @@ export function GitSignIn({
               ? await gitCancelSignIn(projectId, reading)
               : await gitAccount(projectId, controller.signal, reading);
         if (controller.signal.aborted) return;
-        if (action) started.current = action === "start";
-        show(found);
+        setAccount(found);
+        if (updateSignIn(projectId, found, action))
+          toast.success(t("chatExtras.git.signedIn"));
       } finally {
         if (request.current === controller) request.current = null;
       }
     },
-    [projectId, reading, show],
+    [projectId, reading, t],
   );
   const again = useCallback(
     () => void refresh().catch(() => undefined),

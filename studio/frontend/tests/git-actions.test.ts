@@ -6,7 +6,7 @@ import test from "node:test";
 
 import type { GithubAccount, GitState } from "../src/features/chat/api/project-git-api.ts";
 import { type FolderRead, afterFailedRead, branchNameFor, canCreatePull, commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInDone, signInErrorText, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
-import { onRemote, useSignInRefused } from "../src/features/chat/lib/sign-in-refused.ts";
+import { onRemote, updateSignIn, useSignInRefused } from "../src/features/chat/lib/sign-in-refused.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -83,6 +83,26 @@ test("a refused sign-in stands until the same kind of command gets through", asy
     await run(kind, code);
     assert.equal(useSignInRefused.getState().p, left);
   }
+});
+
+test("returning to a project consumes its completed login once and preserves later refusals", async () => {
+  const code = { github: true, code: "AB12-CD34" };
+  const done = { github: true, completed: true, signedIn: true };
+  const refuse = () =>
+    assert.rejects(onRemote("p", "push", async () => {
+      throw { code: "sign_in" };
+    }));
+  await refuse();
+  assert.equal(updateSignIn("p", code, "start"), false);
+  assert.equal(updateSignIn("q", done), false);
+  assert.equal(updateSignIn("p", done), true);
+  assert.equal(useSignInRefused.getState().p, undefined);
+  await refuse();
+  assert.equal(updateSignIn("p", done), false);
+  updateSignIn("p", code, "start");
+  await refuse();
+  assert.equal(updateSignIn("p", done), false);
+  assert.equal(useSignInRefused.getState().p, "push");
 });
 
 test("a commit says what it waits for", () => {
