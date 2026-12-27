@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The offload path's VAE tile covers the family's largest output (one tile = the untiled decode) when the budget holds
-that measured whole decode; otherwise, and for unmeasured families, the per-tile ladder is unchanged."""
-
 from __future__ import annotations
 
 import sys
@@ -91,11 +88,11 @@ def test_other_families_keep_the_ladder(family):
 
 
 def test_prices_are_the_measured_buffers():
-    """ggml VAE compute buffer of one whole decode on the pinned build (L4): FLUX.2 / FLUX.1 / Qwen-Image 2.1."""
+    """ggml VAE compute buffers of one whole decode, measured on an L4 with the pinned build."""
     assert dict(whole_vae_tiles("flux.2-klein")) == {2048: 17040, 1536: 6336, **SMALL}
     assert dict(whole_vae_tiles("z-image")) == {2048: 17028, 1536: 6336, **SMALL}
     assert dict(whole_vae_tiles("qwen-image-2.1")) == {2048: 15552, 1536: 8748}
-    # Every whole tile costs more than the ladder's own 1024 px tile, so a budget that only held 1024 still gets it.
+    # Whole tiles cost more than the 1024 px tile, so a 1024-only budget still gets it.
     for family in MEASURED:
         for side in (2048, 1536):
             assert _price(family, side, GPU_WHOLE_VAE_MARGIN) > args_mod.GPU_VAE_DECODE_MIB_PER_MPX
@@ -105,7 +102,6 @@ def test_prices_are_the_measured_buffers():
 @pytest.mark.parametrize(
     "family, vae, free, want",
     [
-        # Idle L4 (22563 free less the card reserve): klein / Z-Image / Qwen-Image 2.1 decode a 2048 px image whole.
         ("flux.2-klein", 320, L4_FREE_MIB - CARD_RESERVE_MIB, 2048),
         ("z-image", 319, L4_FREE_MIB - CARD_RESERVE_MIB, 2048),
         ("qwen-image-2.1", 644, L4_FREE_MIB - CARD_RESERVE_MIB, 2048),
@@ -136,7 +132,6 @@ def test_cpu_whole_tile_follows_spare_ram(family, spare, want):
 
 @pytest.mark.parametrize("family", FLUX_VAE)
 def test_a_card_or_pc_with_room_for_1024_px_does_not_tile_it(family):
-    """The room one 1024 px decode of the FLUX VAEs needs, not the larger one of Qwen-Image 2.1."""
     need = int(3315 * GPU_WHOLE_VAE_MARGIN) + 2 * VAE_MIB
     pick = lambda free, where = "cuda": gpu_vae_tile_size(  # noqa: E731
         free, VAE_MIB, env = {}, whole_tiles = whole_vae_tiles(family, where)
@@ -146,7 +141,6 @@ def test_a_card_or_pc_with_room_for_1024_px_does_not_tile_it(family):
     cpu, need = whole_vae_tiles(family, "cpu"), int(2818 * CPU_WHOLE_VAE_MARGIN)
     assert cpu_vae_tile_size(need, env = {}, whole_tiles = cpu) == 1024
     assert cpu_vae_tile_size(need - 1, env = {}, whole_tiles = cpu) == 768
-    # Never a smaller tile than the plain ladder gives.
     for room in range(0, 9000, 250):
         assert (pick(room) or 0) >= (gpu_vae_tile_size(room, VAE_MIB, env = {}) or 0)
         assert (cpu_vae_tile_size(room, env = {}, whole_tiles = cpu) or 0) >= (
@@ -165,14 +159,13 @@ def pixel_tiles(monkeypatch):
 @pytest.mark.parametrize(
     "family, tile, size, want",
     [
-        ("flux.3-klein", 1024, (1024, 1024), None),  # the load's tile already covers it
+        ("flux.3-klein", 1024, (1024, 1024), None),
         ("flux.3-klein", 1024, (1536, 640), (1536, 640)),  # no more pixels than the tile: whole
         ("z-image", 1024, (768, 1360), (768, 1360)),
         ("z-image", 768, (1001, 500), (1008, 512)),
         ("qwen-image-2.1", 1024, (1360, 768), (1360, 768)),
         ("flux.3-klein", 1024, (1536, 1024), None),
         ("flux.3-klein", 1536, (2048, 1024), (2048, 1024)),
-        # Not priced per family: their tile stays what it was.
         ("minimax-h3-image", 512, (640, 384), None),
         ("sdxl", 1024, (1536, 640), None),
         (None, 1024, (1536, 640), None),
@@ -209,7 +202,6 @@ def shared_norm(pixel_tiles, monkeypatch):
         ("flux.3-klein", 512, (1536, 1536), (384, 384, None)),
         ("flux.3-klein", 512, (2048, 2048), None),
         ("flux.3-klein", 256, (1024, 1024), None),
-        # What fits is still decoded whole.
         ("flux.3-klein", 1024, (1024, 1024), None),
         ("flux.3-klein", 1024, (1536, 640), (1536, 640, None)),
         # VAEs the engine still normalizes tile by tile.
@@ -268,7 +260,7 @@ def test_the_engine_cuts_as_few_strips_as_planned(tile):
             assert (got[0] == w16 or got[1] == h16) and side % 16 == 0
             for cell in (8, 16):
                 spots = _engine_tiles(cut // cell, side // cell, got[2])
-                # 64 px of overlap, less at most one latent of rounding, and no strip more than needed.
+                # 64 px overlap, less at most one latent of rounding, and no extra strip.
                 assert all(a + side // cell - b >= 64 // cell - 1 for a, b in zip(spots, spots[1:]))
                 assert (len(spots) - 1) * (side - 64) < cut - 64 or len(spots) == 2
 
@@ -322,7 +314,6 @@ def test_the_request_carries_the_tile():
 
 
 def test_the_cpu_backend_keeps_its_own_tile(pixel_tiles, monkeypatch):
-    """After a move to the CPU the server runs with a tile sized from RAM; the state still has the card's flags."""
     state = SimpleNamespace(
         device = "cuda", offload_flags = (*FLAGS, "1024"), family = SimpleNamespace(name = "z-image")
     )
@@ -365,7 +356,6 @@ def test_the_cpu_price_needs_direct_conv(
 
 @pytest.mark.parametrize("family", ["qwen-image-2.1"])
 def test_tight_budgets_are_unchanged(family):
-    """Below the 1536 px whole decode both choosers give exactly what they gave without whole tiles."""
     tiles = whole_vae_tiles(family)
     for free in [None, -1, 0, 100, 1000, 2000, 4000, 6000, _gpu_need(family, 1536) - 1]:
         assert gpu_vae_tile_size(free, VAE_MIB, env = {}, whole_tiles = tiles) == gpu_vae_tile_size(
@@ -417,7 +407,6 @@ def test_idle_l4_decodes_klein_whole_on_the_card(tmp_path, card, policy):
         policy, _files(tmp_path), "/bin/sd-server", "cuda", 0, family = "flux.2-klein"
     )
     assert "--vae-on-cpu" not in flags and _tile(flags) == "2048"
-    # Same card, unmeasured family or no family: the 1024 px tile it had.
     for family in ("minimax-h3-image", "qwen-image", None):
         flags = backend_mod._offload_vae_flags(
             policy, _files(tmp_path), "/bin/sd-server", "cuda", 0, family = family
@@ -434,8 +423,6 @@ def test_a_vulkan_card_keeps_the_tile_ladder(tmp_path, card):
 
 
 def test_cpu_vae_and_cpu_restart_take_the_family_tile(tmp_path, card, monkeypatch):
-    """A card too small for any GPU tile keeps the CPU VAE, sized for the family; a restart onto the CPU backend
-    re-sizes the RAM tile for the family too."""
     calls = []
 
     def ram_tile(
@@ -484,7 +471,6 @@ def _sized(tmp_path, name, mib):
 
 @pytest.mark.parametrize("family_name, want", [("z-image", "2048"), ("sdxl", "1024")])
 def test_a_load_passes_its_family_to_the_tile_choice(tmp_path, monkeypatch, family_name, want):
-    """Through _run_load: a roomy host gives Z-Image the whole-image CPU tile, SDXL (unmeasured) the 1024 px one."""
     from core.inference import diffusion_small_host
     from core.inference.diffusion_families import detect_family
 

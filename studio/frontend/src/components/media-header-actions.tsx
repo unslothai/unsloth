@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 export const MEDIA_HEADER_TIGHT_ATTR = "data-media-header-tight";
-// Set one step later than the tight one: the link labels go only once compact tabs are not enough.
+// Link labels go one step after compact tabs.
 export const MEDIA_HEADER_ICONS_ATTR = "data-media-header-icons";
 
 type HeaderStep = 0 | 1 | 2 | 3;
@@ -20,8 +20,7 @@ function pickStep(need: (number | undefined)[], room: number): HeaderStep {
   return 3;
 }
 
-// Steps down as space runs short: pill off centre, then compact tabs, then link labels dropped, then
-// the links hidden.
+// Steps: pill off centre, compact tabs, link labels dropped, links hidden.
 export function MediaHeaderActions({
   className,
   groupClassName,

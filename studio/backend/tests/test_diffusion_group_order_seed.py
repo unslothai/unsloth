@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""install_group_prefetch seeds a block_level streamed module's prefetch order (top group, then its block list) so
-the first forward prefetches too. CPU checks use fake groups; CUDA checks use real diffusers stream groups."""
-
 from __future__ import annotations
 
 import copy
@@ -32,7 +29,7 @@ def _clean_env(monkeypatch):
 
 
 class _Block(torch.nn.Module):
-    """A Wan-like block: registers attn2 before norm2 and ffn before norm3 (leaf order != run order)."""
+    """Wan-like: registers attn2 before norm2 and ffn before norm3, so leaf order is not run order."""
 
     def __init__(self, width: int = 4) -> None:
         super().__init__()
@@ -81,7 +78,6 @@ def test_leaf_level_groups_are_never_seeded():
     model = _Model()
     leaves = [m for m in model.modules() if isinstance(m, (torch.nn.Linear, torch.nn.LayerNorm))]
     assert op.seeded_group_order(model, [_group(m) for m in leaves]) == []
-    # even a leaf group per block member list in registration order (attn2 before norm2) is refused
     block_leaves = [m for b in model.blocks for m in b.children()]
     assert op.seeded_group_order(model, [_group(m) for m in block_leaves]) == []
 
@@ -89,7 +85,6 @@ def test_leaf_level_groups_are_never_seeded():
 def test_other_layouts_record_the_first_forward():
     model = _Model()
     blocks = list(model.blocks)
-    # out of order, a group spanning two blocks, a group outside the list, no groups
     assert op.seeded_group_order(model, [_group(blocks[1]), _group(blocks[0])]) == []
     assert op.seeded_group_order(model, [_group(blocks[0], blocks[1])]) == []
     assert op.seeded_group_order(model, [_group(blocks[0]), _group(model.proj_out)]) == []
@@ -116,7 +111,7 @@ def _cpu_prefetcher(
     depth = 2,
     nbytes = 10,
 ):
-    """A GroupPrefetcher whose copies are logged, not made (no CUDA)."""
+    """Copies are logged, not made (no CUDA)."""
     groups = [_Named(n) for n in names]
     pf = op.GroupPrefetcher.__new__(op.GroupPrefetcher)
     pf.module = None
@@ -332,7 +327,7 @@ def test_wan_seed_is_the_order_its_first_forward_runs(offload_type, monkeypatch)
     torch.cuda.synchronize()
     assert torch.equal(got, want)
     if offload_type == "block_level":
-        assert seeded and seeded == pf.order  # what the first forward recorded
+        assert seeded and seeded == pf.order
         assert pf.stats["prefetched"] > 0 and pf.stats["missed"] == 0
     else:
         assert seeded == [] and pf.stats["prefetched"] == 0

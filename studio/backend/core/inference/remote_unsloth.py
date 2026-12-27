@@ -52,7 +52,9 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "rag_scope",
         "use_adapter",
         "image_generator",
+        "confirm_paid_images",
         "create_image_server",
+        "temporary_chat",
         "run_tools_locally",
     }
 )
@@ -66,12 +68,18 @@ def chat_url(base_url: str) -> str:
     return _native_server_path(base_url, "/v1/chat/completions")
 
 
-def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
+def build_handshake(
+    *,
+    studio_version: str,
+    tools: bool,
+    images: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     return {
         "object": HANDSHAKE_OBJECT,
         "protocol_version": PROTOCOL_VERSION,
         "studio_version": studio_version,
         "capabilities": {"tools": bool(tools)},
+        **({"images": images} if images is not None else {}),
     }
 
 
@@ -231,7 +239,9 @@ async def stream_remote_chat(
         timeout = timeout,
     ) as response:
         if response.status_code != 200:
-            text = (await response.aread()).decode("utf-8", "replace")
+            text = (await _read_capped(response, _ANSWER_MAX_BYTES) or b"").decode(
+                "utf-8", "replace"
+            )
             raise RemoteUnslothError(_error_message(response.status_code, text))
         # Forward ':' heartbeats: they keep a durable run's lease alive.
         async for line in aiter_sse_lines(response):
@@ -319,14 +329,25 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
     return session_id in _remote_sessions.get(account_id, {})
 
 
+# Largest honest answer: a full image queue (121 jobs, 20,000-letter prompts): 9.7 MB.
+_ANSWER_MAX_BYTES = 32 * 1024 * 1024
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
+FILE_CHANGED_HEADER = "X-Unsloth-File-Changed"
 
 
 # follow_redirects=False: never send our Authorization header to a redirect target.
-def _peer_transport(headers: dict, json_body: Any, params: Optional[dict], timeout: Any) -> dict:
+def _peer_transport(
+    headers: dict,
+    json_body: Any,
+    params: Optional[dict],
+    timeout: Any,
+    content: Optional[bytes] = None,
+) -> dict:
     kwargs: dict = {"headers": headers, "timeout": timeout, "follow_redirects": False}
     if json_body is not None:
         kwargs["json"] = json_body
+    if content is not None:
+        kwargs["content"] = content
     if params is not None:
         kwargs["params"] = params
     return kwargs
@@ -341,8 +362,17 @@ async def _peer_request(
     json_body: Any = None,
     params: Optional[dict] = None,
     timeout: Any = _PROBE_TIMEOUT,
+    content: Optional[bytes] = None,
 ) -> httpx.Response:
-    return await http.request(method, url, **_peer_transport(headers, json_body, params, timeout))
+    kwargs = _peer_transport(headers, json_body, params, timeout, content)
+    async with http.stream(method, url, **kwargs) as response:
+        data = await _read_capped(response, _ANSWER_MAX_BYTES)
+    if data is None:
+        raise httpx.DecodingError("The answer is too long.", request = response.request)
+    kind = {k: v for k, v in response.headers.items() if k == "content-type"}
+    return httpx.Response(
+        response.status_code, headers = kind, content = data, request = response.request
+    )
 
 
 @asynccontextmanager
@@ -371,8 +401,13 @@ async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optiona
 
 
 async def fetch_remote_sandbox_file(
-    http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
-) -> Optional[bytes]:
+    http: httpx.AsyncClient,
+    session_id: str,
+    filename: str,
+    account_id: str,
+    chat: Optional[str] = None,
+    method: str = "GET",
+) -> "Optional[tuple[bytes, bool]]":
     from urllib.parse import quote
 
     if (
@@ -387,14 +422,15 @@ async def fetch_remote_sandbox_file(
         try:
             async with _peer_stream(
                 http,
-                "GET",
+                method,
                 _native_server_path(base_url, path),
-                params = {"session": session_id},
+                params = {"session": session_id, **({"chat": chat} if chat else {})},
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _REMOTE_FILE_TIMEOUT,
             ) as response:
                 if response.status_code == 200:
-                    return await _read_capped(response)
+                    data = await _read_capped(response)
+                    return None if data is None else (data, FILE_CHANGED_HEADER in response.headers)
         except httpx.HTTPError:
             continue
     return None

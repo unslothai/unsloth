@@ -69,9 +69,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -97,8 +95,7 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
             sha="$REF"
           else
-            # Retried because github.com occasionally 500s. Query exact refs and pick one (branch over tag,
-            # peeled commit) so sha never contains a newline that breaks GITHUB_OUTPUT.
+            # Query exact refs and pick one, so sha never contains a newline that breaks GITHUB_OUTPUT.
             resolve_ref() {
               local ref="$1" out want line uniq found
               out="$(git ls-remote https://github.com/unslothai/unsloth-zoo \
@@ -290,12 +287,7 @@ jobs:
           python -m pytest -v --tb=short tests/test_callback_signature_drift.py
 
       - name: python floor compatibility (HARD GATE)
-        # Every job pins 3.12, so this AST check guards the requires-python floor from pyproject.
-        # One leg: it reads only pyproject.toml and the .py files on disk under the packaged roots
-        # (unsloth/, unsloth_cli/, studio/) through ast/compile, never an installed package, so
-        # every leg computed the same verdict. !cancelled() plus the pytest fallback and
-        # --noconftest (the conftest imports unsloth) keep the verdict when setup failed on this
-        # leg, which the other legs used to cover.
+        # Every job pins 3.12, so this AST check guards the requires-python floor even when setup failed.
         if: ${{ !cancelled() && matrix.combo.id == 'pyproject' }}
         run: |
           python -c 'import pytest' 2> /dev/null || python -m pip install pytest==9.0.3
@@ -331,6 +323,14 @@ jobs:
           PYTHONPATH=studio/backend python -m pytest -v --tb=short \
             studio/backend/tests/test_dataset_map_num_proc.py \
             studio/backend/tests/test_compressed_tensors_signature_drift.py
+
+      - name: Studio prices a training run as Core does, without importing it (HARD GATE)
+        # Studio backend CI has no TRL, so Core does not import there and the comparison skips.
+        env:
+          UNSLOTH_REQUIRE_CORE: '1'
+        run: |
+          python -m pytest -v --tb=short \
+            studio/backend/tests/test_gpu_estimate_without_core.py
 
       - name: unsloth Bucket-A — CPU tests not in Repo tests (CPU)
         run: |
@@ -2143,15 +2143,8 @@ jobs:
         exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
-    # PYTEST_TIMEOUT names a hung test; this job cap only bounds the cell.
-    # ubuntu-24.04 hands out several runner generations (Xeon 6975P-C, Xeon 8370C, EPYC 7763 / 9V74).
-    # On 2026-11-26/27 the same pytest selection took 30-42 min on a fast runner and 44-48 min on a
-    # slow one, so a slow cell needed 52-57 min and was cancelled at 79-99% of the old 50 minute cap
-    # with nothing failing. 65 kept about 8 minutes over the slowest cell seen. By 2026-12-03 green
-    # cells took 41 to 64 minutes, so the suite now runs as two shards per combo (`shard` above).
+    # ubuntu-24.04 mixes fast and slow runner generations; a tighter cap cancelled healthy cells.
     timeout-minutes: 65
-    # Same contract as `consolidated`: no job-level or per-step
-    # `continue-on-error`, so a failing test fails the cell.
     env:
       UNSLOTH_ZOO_REF: ${{ needs.resolve-zoo-ref.outputs.sha }}
       MATRIX_COMBO_ID: ${{ matrix.combo.id }}
@@ -2171,13 +2164,7 @@ jobs:
 
       - name: Restore the pip cache
         id: pip-cache
-        # `consolidated`'s entry, read-only: this job has no pip-cache-save. The
-        # install is the same core-cpu-setup call on the same matrix (asserted by
-        # tests/studio/test_zoo_suite_parallel_isolation.py), so a separate entry
-        # held the same ~1.4 GiB of wheels twice. A shared name is only a defect
-        # when both jobs save, since then the first to finish wins and the other's
-        # extras are never written; with one writer there is nothing to lose.
-        # tests/studio/test_pip_cache_naming.py allows exactly this borrower.
+        # Read-only borrower of `consolidated`'s entry: only one job may save under a shared name.
         uses: ./.github/actions/pip-cache-restore
         with:
           name: consolidated
@@ -2195,23 +2182,11 @@ jobs:
           torch-spec: ${{ matrix.combo.torch_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
 
-      # The zoo suite's CPU compile tests rebuild every Inductor kernel with g++ on every run.
-      # A warm cache cut the 25 heaviest zoo files by ~14.5% in a same-runner A/B (cold, warm,
-      # cold on Intel Xeon 6975P-C and AMD EPYC 7763, identical pass/skip/fail IDs). The cache
-      # is ~50-80 MB per leg. Inductor keys entries by graph, config and torch version, so a
-      # generation saved for an older zoo SHA only costs misses. Saved on main only, like pip.
       - name: Point Inductor at a restorable cache dir
         id: inductor-stack
         run: |
           echo "TORCHINDUCTOR_CACHE_DIR=$RUNNER_TEMP/inductor-cache" >> "$GITHUB_ENV"
-          # The installed compiler stack resolves at run time; a new torch, triton or transformers starts a
-          # fresh cache rather than restoring one whose entries it can never hit.
-          #
-          # Inductor builds its CPU kernels with -march=native, and its own cache key does not name the
-          # CPU, so a cache saved on one runner model hands its shared objects to another. GitHub mixes
-          # Intel Xeon and AMD EPYC generations under ubuntu-24.04; a cross-model restore crashed pytest
-          # workers (free(): invalid pointer, buffer overflow detected) in every leg. Key on the target
-          # gcc resolves for -march=native, so a cache is only ever restored on the CPU that built it.
+          # Inductor's key omits the CPU, yet kernels use -march=native: a cross-model restore crashes pytest workers.
           native=$(gcc -march=native -Q --help=target 2>/dev/null)
           if [ -z "$native" ]; then
             echo "::error::gcc -march=native -Q --help=target printed nothing; cannot key the Inductor cache"
@@ -2232,45 +2207,14 @@ jobs:
           restore-keys: zoo-inductor-v2-${{ matrix.combo.id }}-s${{ matrix.shard }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-
 
       - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — full pytest (CPU)
-        # 106 of 111 test_* in unsloth_zoo are CPU-only. The CUDA-skip case
-        # below auto-skips on a GPU-less runner; deselect it explicitly so the
-        # no-CUDA outcome is "deselected", not "skipped", making intent
-        # visible in the report. Env inherited from job block.
-        #
-        # -rs prints every skip reason, so a dependency that goes missing and
-        # turns a module into a skip shows up in the log instead of only in
-        # the skipped count.
-        #
-        # A test that hangs rather than fails used to consume the whole job
-        # budget and report nothing usable: the job ended as "cancelled", with
-        # no test name, no traceback, and every later step marked skipped. That is
-        # how unsloth_zoo's gather_qmm guard walking a chain forever under the mlx
-        # shim presented. PYTEST_TIMEOUT is read by pytest-timeout on every pytest
-        # invocation in this step, so one setting covers the xdist run and each
-        # serial file below, instead of the same flag on six command lines.
-        #
-        # 5 minutes. The slowest honest test in the suite is about 48s locally
-        # (test_fla_hopper_tile.py), and CI runs roughly 1.65x slower than that
-        # box, measured on the one test long enough to compare, so call it 80s
-        # here. That leaves well over 3x headroom, while a genuine hang is now
-        # named and stack-dumped in 5 minutes rather than silently eating the
-        # job's whole 25 minute cap.
-        #
-        # This only became a sane number once unsloth_zoo stopped rebuilding
-        # dir(transformers.models) on every call (unsloth-zoo#1139): before that,
-        # test_every_shipped_model_type_accepted alone ran past 600s, so any
-        # useful timeout would have failed a passing test.
+        # PYTEST_TIMEOUT applies to every pytest run in this step, so a hung test is named before the job cap.
         env:
           PYTEST_TIMEOUT: 300
           PYTEST_FILE_SHARD: ${{ matrix.shard }}/2
           PYTHONPATH: ${{ github.workspace }}/.github/scripts:${{ github.workspace }}/studio
         working-directory: ${{ runner.temp }}/unsloth-zoo
         run: |
-          # --durations=50 lists the slowest tests, so a test that grows the suite is named in the log.
-          # Keep tests within each file on one worker. MLX shims contaminate sys.modules,
-          # so exclude that family from xdist and run it separately below. The other
-          # ignores either leak process state or use timing assertions that need a quiet
-          # process.
+          # MLX shims contaminate sys.modules; the other ignored files leak process state or need a quiet process.
           python -m pytest -q -rs --tb=short -n 4 --max-worker-restart=0 --dist loadfile tests/ -p pytest_file_shard --durations=50 \
             --ignore-glob='tests/test_mlx_*.py' \
             --ignore=tests/test_moe_bnb4bit_per_expert_conversions.py \
@@ -2310,8 +2254,6 @@ jobs:
           exit "$rc"
 
       - name: Save the Inductor cache
-        # Only after a green suite, so a run cut short never stores a partial cache under a key
-        # that later runs cannot overwrite.
         # Pushes only: a dispatch can pin a candidate unsloth_zoo_ref, and PRs would then restore its kernels.
         if: >-
           github.event_name == 'push'
@@ -2325,8 +2267,7 @@ jobs:
 
       - name: unsloth_zoo — test_apply_fused_lm_head (lives in compiler.py)
         if: matrix.shard == 1
-        # test_apply_fused_lm_head lives in unsloth_zoo/compiler.py, so run it via a shim in tests/
-        # to get conftest.py's full GPU spoof (gpt_oss reads mem_get_info at import).
+        # The shim in tests/ gets conftest.py's GPU spoof: gpt_oss reads mem_get_info at import.
         run: |
           set -euxo pipefail
           cat > tests/_zoo_apply_fused_lm_head_shim.py <<'PY'
@@ -2361,8 +2302,7 @@ jobs:
           echo "  - unsloth_zoo.compiler.test_apply_fused_lm_head"
 
   llama-cpp-smoke:
-    # Built once outside the matrix: the result does not depend on the HF stack version.
-    # Probes unsloth_zoo.llama_cpp, so it follows the zoo suite gate.
+    # Outside the matrix: the result does not depend on the HF stack version.
     needs: resolve-zoo-ref
     if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     name: llama.cpp build + smoke
@@ -2431,8 +2371,7 @@ jobs:
       - name: llama.cpp install via unsloth_zoo.llama_cpp + CLI `--help` smoke
         # Bounds the apt preamble: 2 x 300s attempts plus a lock wait, leaving time for the build.
         timeout-minutes: 22
-        # Runs the real install_llama_cpp flow used by GGUF export, then --help-probes the first of
-        # llama-cli / llama-mtmd-cli / llama-server present (upstream target sets drift).
+        # --help-probes the first of llama-cli / llama-mtmd-cli / llama-server present; upstream target sets drift.
         run: |
           set -euxo pipefail
           # Needed for llama.cpp HTTPS support; preinstall so the requirement check is a no-op.

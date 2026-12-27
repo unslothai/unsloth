@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Training on inputs_embeds under reentrant gradient checkpointing (#2178)."""
-
 import pytest
 
 transformers = pytest.importorskip("transformers")
@@ -26,7 +24,6 @@ def _model():
     )
     model = LlamaForCausalLM(config).float()
     model.requires_grad_(False)
-    # Stand-in for a LoRA weight: trainable, inside a checkpointed layer.
     trainable = model.model.layers[0].self_attn.q_proj.weight
     trainable.requires_grad_(True)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
@@ -47,7 +44,7 @@ def test_precomputed_inputs_embeds_match_input_ids():
     model, trainable = _model()
     ids = torch.arange(12).reshape(2, 6)
     loss_ids, grad_ids = _grad(model, trainable, input_ids = ids)
-    # F.embedding skips the embedding's own hook, as a precomputed tensor would.
+    # F.embedding skips the embedding's own hook.
     embeds = torch.nn.functional.embedding(ids, model.get_input_embeddings().weight)
     loss_embeds, grad_embeds = _grad(model, trainable, inputs_embeds = embeds)
     assert torch.equal(loss_ids, loss_embeds)
@@ -75,7 +72,7 @@ def test_hook_is_registered_once_and_removed_by_disable():
             for hook in module._forward_pre_hooks.values()
         )
 
-    assert count() == 2  # LlamaForCausalLM and LlamaModel, once each
+    assert count() == 2
     model.disable_input_require_grads()
     assert count() == 0
 
@@ -88,3 +85,18 @@ def test_no_grad_forward_is_untouched():
     with torch.no_grad():
         out = model(inputs_embeds = embeds)
     assert not out.logits.requires_grad
+
+
+def test_repeated_enable_replaces_only_owned_embedding_hooks(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DEDUP_INPUT_GRAD_HOOKS", raising = False)
+    model, _ = _model()
+    embedding = model.get_input_embeddings()
+    user = embedding.register_forward_hook(lambda module, args, out: None)
+    for _ in range(4):
+        model.enable_input_require_grads()
+    ids = torch.tensor([[1, 2]])
+    assert embedding(ids).requires_grad
+    assert len(embedding._forward_hooks) == 2
+    model.disable_input_require_grads()
+    assert list(embedding._forward_hooks) == [user.id]
+    assert not embedding(ids).requires_grad

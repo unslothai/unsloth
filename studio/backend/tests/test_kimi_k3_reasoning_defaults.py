@@ -15,7 +15,7 @@ if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
 
 
-# Slice of the Kimi-K3 template: reasoning_effort pre-pass plus enable_thinking gate.
+# Slice of the Kimi-K3 template.
 KIMI_K3_TEMPLATE = """
 {%- set rens = namespace(off = false, effort = none) -%}
 {%- if reasoning_effort is defined and reasoning_effort is not none -%}

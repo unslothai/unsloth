@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Fixed sleeps are wrong both ways, so wait_for_settled is tested against real headless Chromium."""
 
 from __future__ import annotations
 
@@ -18,7 +17,7 @@ from _playwright_robust import (  # noqa: E402
     wait_for_settled,
 )
 
-# Not importorskip: in the CPU job another module's stub answers to playwright.sync_api.
+# Not importorskip: in CPU CI another module's stub answers to playwright.sync_api.
 sync_api = usable_sync_api()
 if sync_api is None:
     pytest.skip("playwright is not installed here", allow_module_level = True)
@@ -29,7 +28,7 @@ def page():
     with sync_api.sync_playwright() as p:
         try:
             browser = p.chromium.launch(headless = True, args = chromium_launch_args())
-        except Exception as exc:  # no browser build on this machine
+        except Exception as exc:
             pytest.skip(f"chromium unavailable: {exc}")
         page = browser.new_page()
         yield page

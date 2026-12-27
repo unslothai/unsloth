@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 
-// The expander refetches companion sizes when the resolver changes identity: a stable forwarder hides that.
+// The expander refetches on resolver identity change, which a stable forwarder hides.
 const path = "../src/features/model-picker/components/model-selector/pickers.tsx";
 const source = ts.createSourceFile(
   path,

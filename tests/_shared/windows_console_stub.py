@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Build a runnable console .exe from distlib's launcher; a renamed system binary trips AV heuristics."""
+"""A renamed system binary would trip AV heuristics."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ def _launcher_dir() -> Path | None:
 
 
 def console_stub_bytes(exit_code: int = 0, *, source: str | None = None) -> bytes | None:
-    """Launcher + shebang + zip, or None where no distlib launcher ships. `source` replaces the exit-only body."""
     directory = _launcher_dir()
     if directory is None:
         return None

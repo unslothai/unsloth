@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes 4-bit weights under Unsloth's native FSDP2 wrap (fully_shard per block, then the root,
-MixedPrecisionPolicy(param_dtype = compute dtype, reduce_dtype = float32)), two gloo ranks on CPU.
-
-`fsdp2_native_quant.native_quant_context` around the fully_shard calls: a pre-quantized (uint8) 4-bit
-weight is repacked as the compute dtype and sharded, the all-gathered weight is a Params4bit with its
-QuantState and exact packed bytes inside the block's forward, the forward equals the unsharded model and
-the trainable gradients equal the full-batch reference. Without it (control) the all-gathered weight is a
-plain Parameter with no quant_state. A 16-bit model is left untouched. The modules are loaded from their files.
-"""
-
 import importlib.util
 import os
 import sys
@@ -20,8 +10,7 @@ from pathlib import Path
 import pytest
 import torch
 
-# Spawned gloo ranks re-import this module: keep them on the CPU (deterministic on GPU hosts; CUDA
-# reads the mask at its lazy first use, after this).
+# Keep spawned gloo ranks on CPU; CUDA reads the mask at its lazy first use.
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
@@ -41,7 +30,7 @@ if (
 
 
 def _load_models_package():
-    """unsloth.models.fsdp2_native_quant and its relative imports, without importing unsloth."""
+    """Loads these modules without importing unsloth."""
     pkg = types.ModuleType("_b_models")
     pkg.__path__ = [str(_ROOT / "unsloth" / "models")]
     sys.modules["_b_models"] = pkg
@@ -196,7 +185,6 @@ def _case(rank, world_size, mods, case):
         got = model(xs[rank])
     out["forward_equal"] = torch.equal(got, ref_out)
     out["seen"] = sorted({s for l in model.layers for s in l.seen})
-    # Exact packed bytes on the all-gathered weight, inside the block's unshard.
     exact = []
     for l, r in zip(model.layers, raw):
         l.unshard()
@@ -275,12 +263,9 @@ def test_native_fsdp2_shards_4bit_and_keeps_quant_state():
 
 
 def test_without_native_quant_context_the_gathered_weight_is_not_4bit():
-    # Control with no 4-bit handling: bnb's Linear4bit forward recovers by re-reading the module's
-    # own QuantState copy, but the all-gathered weight is a plain Parameter without quant_state,
-    # which Unsloth's fused LoRA kernels and zoo MoE 4-bit paths read as dense or crash on.
+    # Control: bnb's forward recovers, but the gathered weight is a Parameter without quant_state.
     pytest.importorskip("bitsandbytes")
-    # torch < 2.12 cannot shard the uint8 weight at all ("only Tensors of floating point dtype can
-    # require gradients"); later torch shards it but gathers a plain Parameter.
+    # torch < 2.12 cannot shard the uint8 weight at all; later torch gathers a plain Parameter.
     results = _run("control")
     for r in results.values():
         raised = isinstance(r["forward_equal"], str) and "floating point" in r["forward_equal"]

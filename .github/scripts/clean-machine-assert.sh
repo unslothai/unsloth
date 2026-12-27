@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Assert the clean-machine contract after an install attempt.
-#   absent       the toolchain really was absent for the whole run
-#   notools      the trace shows no compiler/git/brew use beyond the allowed uv operations
-#   nodylibtool  no install_name_tool call escaped the CLT-absent guard
-#   dylibpatch   a CLT-present control saw only exact libpython self-ID patches
-#   nobuild      no source builds; needs UNSLOTH_VERBOSE=1 or uv output is discarded
-#   macho        every Mach-O is the host arch and every main executable is signed
-# Usage: bash .github/scripts/clean-machine-assert.sh absent nodylibtool notools dylibpatch nobuild macho
 set -uo pipefail
 
 LOG="${INSTALL_LOG:-logs/install.log}"
@@ -57,12 +49,9 @@ _git_line_remotes() {
     | sed 's/\.git$//'
 }
 
-# Every `submodule update` with these arguments ran inside one of uv's checkouts, read from
-# the working directories the git wrapper records beside the trace. It fetches what that
-# checkout's .gitmodules names, which is the pinned requirement's own content only there.
-# No record, or any run elsewhere, is a no.
-_ran_in_uv_checkout() { # the traced argument string
-  # git-v0 up to uv 0.12, git-v1 from 0.13 (the pinned release).
+# `submodule update` fetches what .gitmodules names, which is the pinned requirement's own only in uv's checkouts.
+_ran_in_uv_checkout() {
+  # git-v0 up to uv 0.12, git-v1 from 0.13.
   _ran_under "$1" "${UV_CACHE_DIR%/}/git-v1/checkouts/" \
     || _ran_under "$1" "${UV_CACHE_DIR%/}/git-v0/checkouts/"
 }
@@ -90,16 +79,15 @@ _in_checkout_of() {
   done < "$TRACE.git-cwd"
 }
 
-# A git line with no remote is allowed only in uv's exact cache-checkout shapes: a bare fetch origin
-# reads its URL from config, so nothing may reach the network or leave $UV_CACHE_DIR.
-_is_uv_git_cache_op() { # the traced argument string
+# A bare fetch origin reads its URL from config, so allow only uv's exact cache-checkout shapes.
+_is_uv_git_cache_op() {
   _cache="${UV_CACHE_DIR%/}/git-v1"
   _is_uv_git_cache_op_in "$1" && return 0
   _cache="${UV_CACHE_DIR%/}/git-v0"
   _is_uv_git_cache_op_in "$1"
 }
 
-_is_uv_git_cache_op_in() { # the traced argument string; $_cache is the git bucket to check
+_is_uv_git_cache_op_in() {
   case "$1" in
     init|rev-parse|"rev-parse "*) _ran_under "$1" "$_cache/" ; return ;;
     "submodule update --recursive --init") _ran_in_uv_checkout "$1"; return ;;
@@ -126,7 +114,6 @@ _is_allowed_git_remote() {
   [ -n "$1" ] && printf '%s\n' "$2" | grep -qxF -- "${1%.git}"
 }
 
-# Match uv's exact fetch or submodule argv against an allowed remote, parsed as git reads it.
 _is_allowed_remote_git_line() {
   _line=$1
   _allowed=$2
@@ -173,7 +160,7 @@ _is_allowed_remote_git_line() {
   return 1
 }
 
-_is_uv_libpython_self_id_patch() { # argc, operation, source, destination, extra
+_is_uv_libpython_self_id_patch() {
   [ "$1" = "3" ] && [ "$2" = "-id" ] && [ -n "$3" ] && [ "$3" = "$4" ] \
     && [ -z "$5" ] || return 1
   _patch_name=${3##*/}
@@ -187,7 +174,7 @@ _is_uv_libpython_self_id_patch() { # argc, operation, source, destination, extra
     _patch_root=${3%%/uv/python/*}/uv/python
   fi
 
-  # Resolve physically: a lexical glob would accept ../ and symlink escapes.
+  # Resolve physically: a lexical glob accepts ../ and symlink escapes.
   _patch_root=$(CDPATH= cd "$_patch_root" 2>/dev/null && pwd -P) || return 1
   _patch_dir=$(CDPATH= cd "$_patch_dir" 2>/dev/null && pwd -P) || return 1
   case "$_patch_dir" in "$_patch_root"/*/lib) ;; *) return 1 ;; esac
@@ -202,17 +189,15 @@ for check in "$@"; do
   case "$check" in
 
     absent)
-      # NOT `command -v`: on a virgin Mac /usr/bin/{git,cc} exist as CLT stubs that fail when run.
+      # Not `command -v`: a virgin Mac has /usr/bin/{git,cc} CLT stubs that fail when run.
       if xcode-select -p >/dev/null 2>&1; then
         fail "xcode-select -p still resolves to $(xcode-select -p 2>/dev/null); not a clean Mac"
       else
         ok "xcode-select -p fails (the gate a virgin Mac hits)"
       fi
-      # Check the full set clean-machine-env.sh moves aside; it only warns on a failed move.
       for tool in git cc clang cmake gcc g++ make ninja cargo rustc; do
         command -v "$tool" >/dev/null 2>&1 || { ok "$tool not on PATH"; continue; }
         if "$tool" --version >/dev/null 2>&1; then
-          # Intel's /usr/bin/git is not CLT-provided, so report it rather than fail.
           case " ${UNSLOTH_CLEAN_ALLOW_WORKING:-} " in
             *" $tool "*)
               echo "[assert] NOTE $tool still works ($(command -v "$tool")); allowed on this runner"
@@ -282,7 +267,6 @@ for check in "$@"; do
         fail "notools requested but no trace file (\$UNSLOTH_TOOL_TRACE=$TRACE)"
       else
         allow="${UNSLOTH_ALLOW_TOOLS:-}"
-        # Git is allowed only for uv fetching the requirement files' pinned git+ remotes.
         allowed_remotes=$(_allowed_git_remotes)
         git_fetched_allowed=false
         if [ -n "$allowed_remotes" ]; then
@@ -297,7 +281,6 @@ for check in "$@"; do
         hits=""
         while IFS=$'\t' read -r tool argc_or_rest arg1 arg2 arg3 extra; do
           [ -n "$tool" ] || continue
-          # The only permitted developer-tool use; keep it structural.
           if [ "$tool" = "install_name_tool" ]; then
             operation=""; source=""; destination=""
             if _decode_trace_arg "$arg1" operation \
@@ -324,7 +307,6 @@ for check in "$@"; do
               continue
             fi
           fi
-          # `xcode-select -p` only asks; `--install` is still a hit.
           if [ "$tool" = "xcode-select" ]; then
             case "$argc_or_rest" in
               -p|--print-path|-v|--version|"") continue ;;
@@ -342,13 +324,11 @@ for check in "$@"; do
       ;;
 
     nobuild)
-      # Pure-Python sdists (no compiled extensions); keep in sync with assert-nobuild.ps1.
-      # Drop diffusers once a release has the wheel pin. UNSLOTH_ALLOW_SDIST extends the list.
+      # Keep in sync with assert-nobuild.ps1.
       _allow="$(printf '%s' "openai-whisper argbind randomname antlr4-python3-runtime claude-agent-sdk triton-kernels diffusers ${UNSLOTH_ALLOW_SDIST:-}" | tr 'A-Z_' 'a-z-')"
       if [ ! -f "$LOG" ]; then
         fail "nobuild requested but $LOG is missing"
       else
-        # Match both pip and uv build lines; `==`/` @ ` skips frontend text. Local file:// builds are ignored.
         _esc=$(printf '\033')
         _built="$(sed -E "s/${_esc}\[[0-9;]*[A-Za-z]//g" "$LOG" 2>/dev/null \
                   | grep -viE "building [a-z0-9._-]+ @ file://" \
@@ -376,23 +356,15 @@ for check in "$@"; do
       ;;
 
     macho)
-      # Rosetta 2 hides x86_64-only payloads; scan all of $MACHO_ROOT; exclude named paths only
+      # Rosetta 2 hides x86_64-only payloads.
       root="${MACHO_ROOT:-${UNSLOTH_STUDIO_HOME:-$HOME/.unsloth}}"
       want="$(uname -m)"
       [ "$want" = "aarch64" ] && want=arm64
       if [ ! -d "$root" ]; then
         fail "macho requested but $root does not exist"
       else
-        # SCOPE, part 2: the two payloads the install RUNS ON can live outside $root (a custom
-        # UNSLOTH_STUDIO_HOME keeps both under it, #11327). `uv
-        # venv` links <venv>/bin/python at its base interpreter and the find below has no
-        # -L, so the interpreter that ran every step is invisible to it; the uv that
-        # fetched it lands in $HOME/.local/bin. Both are what Rosetta 2 hides: an x86_64
-        # one runs green here and dies on the factory-fresh Mac this stands in for.
-        # -L follows that symlink; -maxdepth keeps this a bin/ lookup, not a second walk
-        # of site-packages through the venv's lib64 link -- depth 4 covers
-        # <root>/unsloth_studio, the .venv_t5_* sidecars and <root>/studio/unsloth_studio.
-        # In a variable so it can be counted separately from uv.
+        # Also check base Python (-L: venv symlink) and uv, maybe outside $root (#11327): Rosetta 2 hides x86_64 ones.
+        # Depth 4 covers <root>/unsloth_studio, .venv_t5_* and <root>/studio/unsloth_studio without walking site-packages via lib64.
         base_py="$(find -L "$root" -maxdepth 4 -type f -path '*/bin/python' 2>/dev/null)"
         _macho_targets() {
           find "$root" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \) 2>/dev/null
@@ -420,18 +392,17 @@ $f
             *) bad_arch="$bad_arch $f [$desc]" ;;
           esac
 
-          # Signature check applies to main executables only; dylibs and bundles legitimately ship unsigned.
+          # Dylibs and bundles legitimately ship unsigned.
           _is_exe=0
           case "$desc" in *executable*) _is_exe=1 ;; esac
           case "$desc" in *"shared library"*|*bundle*) _is_exe=0 ;; esac
           case "$f" in *.app/Contents/MacOS/*) _is_exe=1 ;; esac
           [ "$_is_exe" = 1 ] && nexe=$((nexe + 1))
 
-          # arm64 only: the kernel refuses unsigned arm64 main binaries, x86_64 does not.
+          # The kernel refuses unsigned arm64 main binaries, not x86_64 ones.
           if [ "$want" = "arm64" ] && [ "$_is_exe" = 1 ]; then
-            # Ad-hoc counts as signed.
             if ! codesign -v "$f" >/dev/null 2>&1; then
-              # Captured, not piped: codesign -dvv exits non-zero on unsigned files, breaking pipefail.
+              # Not piped: codesign -dvv exits non-zero on unsigned files, breaking pipefail.
               _sig="$(codesign -dvv "$f" 2>&1 || true)"
               case "$_sig" in
                 *"not signed at all"*) unsigned="$unsigned $f" ;;
@@ -445,7 +416,6 @@ $f
         elif [ "$nbase" = "0" ]; then
           fail "no */bin/python under $root was classified as Mach-O, so the venv's base interpreter went unchecked (found: ${base_py:-none})"
         elif [ "$nuv" = "0" ]; then
-          # uv is in $HOME/.local/bin, PATH or $root; no Mach-O match leaves its arch unproven.
           fail "no uv was classified as Mach-O, so uv's arch went unproven"
         elif [ -n "$bad_arch" ]; then
           fail "Mach-O is not $want, so it runs here only under Rosetta 2, which a fresh Mac does not have:$bad_arch"

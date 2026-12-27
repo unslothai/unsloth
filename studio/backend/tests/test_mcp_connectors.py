@@ -2594,6 +2594,71 @@ def test_provider_file_previews():
         asyncio.run(extract(b"\x00", 0))
 
 
+def test_dropbox_office_file_is_parsed_once_for_all_its_parts(provider_api, monkeypatch):
+    import io
+    import zipfile
+    from collections import OrderedDict
+    from core.inference import mcp_provider_files as files, tools
+    from .fixtures.mcp_provider_api import http
+
+    def workbook(word):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            cells = "".join(
+                f'<c r="A{n}" t="inlineStr"><is><t>{word} {n}</t></is></c>' for n in range(1, 4001)
+            )
+            archive.writestr("xl/worksheets/sheet1.xml", f"<worksheet>{cells}</worksheet>")
+        return data.getvalue()
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    original = provider_api.handle
+    content, status, downloads, parses = workbook("first"), 200, [], []
+
+    def handle(request):
+        if request.url.path.endswith("/files/download"):
+            downloads.append(request)
+            return http.Response(status, content = content)
+        return original(request)
+
+    office_text = files._office_text
+    monkeypatch.setattr(provider_api, "handle", handle)
+    monkeypatch.setattr(files, "_office_text", lambda a: parses.append(1) or office_text(a))
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict())
+
+    def read(offset = 0):
+        return json.loads(_chat(server, "read_file", path = "/book.xlsx", offset = offset))
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = read(offset)
+        text, offset, reads = text + part["text"], part["next_offset"], reads + 1
+    assert text == "sheet1\n" + "".join(f"A{n} first {n}\n" for n in range(1, 4001))
+    # Dropbox decides on every part whether this account may still read the file.
+    assert reads > 3 and len(downloads) == reads and len(parses) == 1
+    status = 403
+    assert "Access denied" in _chat(server, "read_file", path = "/book.xlsx", offset = 0)
+    status, content = 200, workbook("second")
+    assert "A1 second 1" in read()["text"] and len(parses) == 2
+    for n in range(tools._WEB_PDF_TEXTS_MAX + 1):
+        content = workbook(f"file{n}")
+        assert f"A1 file{n} 1" in read()["text"]
+    assert len(tools._WEB_PDF_TEXTS) == tools._WEB_PDF_TEXTS_MAX
+
+
+def test_an_unreadable_office_file_fails_on_every_read():
+    import io
+    import zipfile
+    from core.inference import mcp_provider_files as files
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("ppt/presentation.xml", "<p/>")
+    for _ in range(2):
+        with pytest.raises(ValueError, match = "Could not read the file"):
+            asyncio.run(files.extract(data.getvalue(), 0))
+
+
 def test_provider_pdf_reads_pages_past_the_web_fetch_cap(monkeypatch):
     import fitz
     from core.inference.mcp_provider_files import extract

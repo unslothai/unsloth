@@ -10,6 +10,7 @@ export const AUDIO_WORKSPACE_FILES = [
   "features/audio/hooks/use-audio-gallery.tsx",
   "features/audio/hooks/use-audio-model-slot.ts",
   "features/audio/hooks/use-speech-generation.ts",
+  "features/audio/hooks/use-generation-run.ts",
   "features/audio/hooks/use-audio-handoff.ts",
   "features/audio/pages/tts-workspace.tsx",
   "features/audio/pages/speak-page.tsx",

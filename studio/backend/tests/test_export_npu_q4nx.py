@@ -613,8 +613,7 @@ def test_existing_gguf_without_tokenizer_config_fails_before_converting(monkeypa
 
 @pytest.mark.parametrize("pruned", [True, False])
 def test_q4nx_folder_carries_the_current_reap_report(monkeypatch, tmp_path, pruned):
-    # The NPU folder is deployed on its own, so its pruning provenance travels with it; a stale
-    # report from an earlier pruned conversion never survives an unpruned one.
+    # A stale report must not survive an unpruned run.
     import importlib.util
     import sys
 

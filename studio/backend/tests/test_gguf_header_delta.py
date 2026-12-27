@@ -106,8 +106,7 @@ def cache_with_old(
 @pytest.fixture(autouse = True)
 def _small_ranges(monkeypatch, tmp_path):
     monkeypatch.delenv(delta.DELTA_ENV, raising = False)
-    # The blob-layout tests build a symlinked cache themselves, so Hub must agree symlinks work here,
-    # whatever an earlier test in this worker did to its process-wide symlink switch.
+    # Reset Hub's process-wide symlink state, which an earlier test may have changed.
     from huggingface_hub import constants, file_download
 
     monkeypatch.setattr(constants, "HF_HUB_DISABLE_SYMLINKS", False, raising = False)
@@ -555,8 +554,7 @@ def test_only_the_images_and_video_paths_opt_in():
 
 
 def test_a_chat_gguf_download_never_reaches_the_delta(tmp_path, monkeypatch):
-    # Called the way llama_cpp._download_gguf / the mmproj fetch call it: no opt-in. Even with an older snapshot
-    # present and the target missing, neither the delta, a HEAD nor a Range request is made.
+    # Called without opt-in, as llama_cpp does.
     repo_dir = cache_with_old(tmp_path, symlinks = True)
     (repo_dir / "refs" / "main").write_text(COMMIT_NEW)
     seen = {}

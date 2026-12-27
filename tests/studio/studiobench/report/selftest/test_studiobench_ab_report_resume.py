@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A resumed A/B that measured nothing must not overwrite the ab.md table the measuring run wrote."""
-
 from __future__ import annotations
 
 import json
@@ -72,8 +70,6 @@ def test_a_fully_resumed_ab_keeps_the_table_the_measured_run_wrote(tmp_path):
 
 
 def test_a_run_that_measured_still_rewrites_the_table(tmp_path):
-    """The control: refusing to overwrite must not turn into refusing to report."""
-
     paths = _payload(tmp_path / "run", MEASURED)
     (paths.out / "ab.md").write_text("stale table from an older run\n", encoding = "utf-8")
 
@@ -85,15 +81,12 @@ def test_a_run_that_measured_still_rewrites_the_table(tmp_path):
 
 
 def test_a_first_run_with_no_readings_still_gets_a_table(tmp_path):
-    """The other control: with no prior report there is nothing to preserve, so render."""
-
     paths = _payload(tmp_path / "run", MEASURED)
     _render_ab(paths, SIDES, RESUMED, "c0ffee")
     assert "NO READING" in (paths.out / "ab.md").read_text(encoding = "utf-8")
 
 
 def _probe_rows(session: str, probe: str) -> list:
-    """What a PROBE run records: the metadata field and the failed gate, then its cells."""
     return [
         {"row_type": "run_meta", "session_id": session, "probe_init_script": probe},
         {
@@ -111,8 +104,6 @@ def _probe_rows(session: str, probe: str) -> list:
 
 
 def test_a_resumed_probe_replaces_the_clean_table_it_inherited(tmp_path):
-    """A resumed probe must replace the clean ab.md it inherited rather than keep it over a bad payload."""
-
     paths = _payload(tmp_path / "run", MEASURED)
     _render_ab(paths, SIDES, MEASURED, "c0ffee")
     clean = (paths.out / "ab.md").read_text(encoding = "utf-8")
@@ -135,8 +126,6 @@ def test_a_resumed_probe_replaces_the_clean_table_it_inherited(tmp_path):
 
 
 def test_a_clean_fully_resumed_ab_still_keeps_its_table(tmp_path):
-    """The control the fix must not break: no probe, no cells, table kept."""
-
     paths = _payload(tmp_path / "run", MEASURED)
     _render_ab(paths, SIDES, MEASURED, "c0ffee")
     measured = (paths.out / "ab.md").read_text(encoding = "utf-8")

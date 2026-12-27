@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** `Model | date time | Seed: N` bar on the exported copy only, so the stored file stays clean and
- *  re-exporting never stacks. */
+import { type ConnectionRun, isCloudRun } from "./connection-run.ts";
 
-export interface StampSource {
+/** `Model | date time | Seed: N` bar, on exports only, so stored files stay clean and bars never stack. */
+
+export interface StampSource extends ConnectionRun {
   model: string | null;
   seed: number;
   created_at: number;
-  // A Connection run sends no seed to its provider, so none is stamped.
-  model_kind?: string | null;
 }
 
 const BRAND = "Unsloth";
@@ -18,10 +17,9 @@ const GGUF_SUFFIX = /(\.gguf|-gguf)$/i;
 const FONT_FAMILY =
   'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 
-/** Repo or file basename without a trailing -GGUF: `unsloth/FLUX.2-klein-4B-GGUF` -> `FLUX.2-klein-4B`. */
 export function stampModelName(model: string | null | undefined): string {
   const base = (model ?? "").trim().split(PATH_SEP).filter(Boolean).pop() ?? "";
-  return base.replace(GGUF_SUFFIX, "");
+  return base.split(":")[0].replace(GGUF_SUFFIX, "");
 }
 
 export function stampDateTime(epochSeconds: number): string {
@@ -37,7 +35,7 @@ export function infoStampText(image: StampSource): string {
   const parts = [
     stampModelName(image.model),
     stampDateTime(image.created_at),
-    image.model_kind === "connection" ? "" : `Seed: ${image.seed}`,
+    isCloudRun(image) ? "" : `Seed: ${image.seed}`,
   ];
   return parts.filter(Boolean).join(" | ");
 }
@@ -53,7 +51,6 @@ export interface StampContext {
 }
 
 export interface StampLayout {
-  /** Shortened from the model, then the date, so the seed is never clipped. */
   text: string;
   fontPx: number;
   barHeight: number;
@@ -61,7 +58,6 @@ export interface StampLayout {
   showBrand: boolean;
 }
 
-/** Font scales with the short side; a long line shrinks to fit, dropping the brand first. */
 export function layoutInfoStamp(
   ctx: StampContext,
   width: number,

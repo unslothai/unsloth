@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model folder granted to the jails whole must not be (or hold) an HF home."""
-
 import os
 
 import pytest
@@ -70,7 +68,7 @@ def _native(*parts):
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
 def test_an_hf_home_spelled_in_another_case_is_still_inside(monkeypatch, platform):
-    # macOS realpath keeps the spelling it was given, so /users/alice/models must still hold /Users/Alice/....
+    # macOS realpath keeps the given spelling, so /users/alice/models must hold /Users/Alice paths.
     monkeypatch.setattr(os_sandbox.sys, "platform", platform)
     home, library = (
         _native("Users", "Alice", "models", "huggingface"),
@@ -100,7 +98,7 @@ def test_an_ordinary_model_folder_and_the_hub_under_an_hf_home_are_granted(roots
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_the_capability_text_says_loopback_is_reachable(monkeypatch, platform):
-    # Imported under the real platform first, so nothing caches the faked one.
+    # Import under the real platform first, so nothing caches the faked one.
     from core.inference import sandbox_linux, sandbox_macos, sandbox_probe  # noqa: F401
 
     monkeypatch.setattr(os_sandbox.sys, "platform", platform)

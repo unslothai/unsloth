@@ -21,7 +21,7 @@ export function ensureServedWindow(
   const key = JSON.stringify([provider.id, servedWindowBaseUrl(provider.baseUrl)]);
   const last = readAt.get(key);
   if (last !== undefined && now - last < SERVED_WINDOW_FRESH_MS) return;
-  // Set on failure too, so an offline server is not asked every render.
+  // Set on failure too: no retry on every render.
   readAt.set(key, now);
   listProviderModels({
     providerType: toExternalBackendProviderType(provider.providerType),

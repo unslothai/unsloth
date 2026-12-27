@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ScheduledTask } from "../src/features/scheduled-tasks/api.ts";
 import * as schedule from "../src/features/scheduled-tasks/schedule.ts";
 import type * as TaskDialogModule from "../src/features/scheduled-tasks/task-dialog.tsx";
+import * as sandboxLevel from "../src/features/chat/sandbox-level.ts";
 import * as thinkingLevels from "../src/features/chat/thinking-levels.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -73,7 +74,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       listSkills: async () => [],
       useSkillsCatalog: () => ({ skills: NOTES, initialized: true, error: null, loading: false, ...fake }),
       providerModelDisplayName: (model: string) => model,
-      useChatProjects: () => ({ projects: [{ id: "proj-1", name: "Reports", archived: false }] }),
+      useChatProjects: () => ({ projects: [{ id: "proj-1", name: "Reports", archived: false, ...(fake.project ?? {}) }] }),
       useModelDisplayNamesVersion: () => 0,
       useChatRuntimeStore: (select: (state: unknown) => unknown) =>
         select({ params: { checkpoint: null }, supportsReasoning: false, reasoningStyle: "", reasoningAlwaysOn: false }),
@@ -82,6 +83,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
     },
     "@/features/chat/components/thinking-note": { ThinkingNote: none },
     "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },
+    "@/features/chat/sandbox-level": sandboxLevel,
     "@/features/chat/thinking-levels": thinkingLevels,
     "@/features/hub": {
       useDeviceInventorySources: () => ({ localModels: { rows: [] }, cachedGguf: { rows: [] } }),
@@ -157,6 +159,21 @@ test("Access and Sandbox show only once Code or computer use is on, with the Ful
   const full = render({ task: savedTask({ tools: ["code"], access: "full" }) });
   assert.ok(full.includes("scheduledTasks.form.fullAccessWarning"));
   assert.ok(!full.includes("scheduledTasks.form.sandboxHigh"));
+});
+
+test("the Sandbox row says where High is off in the task's project", () => {
+  const picked = { workingFolder: "/work/app", sandboxWorkingFolder: false };
+  for (const [name, project, changes, off] of [
+    ["a picked folder", picked, {}, true],
+    ["a picked folder on Low", picked, { sandboxLevel: "low" }, false],
+    ["a picked folder that keeps the sandbox", { ...picked, sandboxWorkingFolder: true }, {}, false],
+    ["Unsloth's own folder", {}, {}, false],
+    ["no project", picked, { projectId: null }, false],
+  ] as const) {
+    const html = render({ task: savedTask({ tools: ["code"], access: "sandboxed", ...changes }) }, { project });
+    assert.equal(html.includes("settings.sandbox.levelHighFolderShort"), off, name);
+    assert.equal(html.includes("scheduledTasks.form.sandboxHint"), !off, name);
+  }
 });
 
 test("computer use is locked with the reason where it can't run, unless the task already has it", () => {

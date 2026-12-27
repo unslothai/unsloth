@@ -436,7 +436,9 @@ def test_cmd_probe_runs_from_the_drive_alias_like_production(monkeypatch, tmp_pa
 def test_a_stuck_probe_is_ended_by_its_container_before_studio_aborts_it(monkeypatch, tmp_path):
     monkeypatch.setattr(mxc_policy, "dacl_fallback_enabled", lambda: False)
     seen = _cmd_probe(monkeypatch, tmp_path, quoted_file = True, alias_root = "Z:\\")[2]
-    assert seen["plan"].timeout_seconds + mxc_policy._CLOCK_MARGIN_S == 20
+    assert (
+        seen["plan"].timeout_seconds + mxc_policy._CLOCK_MARGIN_S == mxc_probe.PROBE_SECONDS == 60
+    )
 
 
 def test_the_probe_holds_the_read_grants_until_its_workload_is_released(monkeypatch, tmp_path):

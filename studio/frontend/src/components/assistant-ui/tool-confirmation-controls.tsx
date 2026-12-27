@@ -22,6 +22,7 @@ import {
   ToolApprovalGoneError,
 } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import { mcpToolFromProvenance } from "@/features/chat/utils/mcp-tool-name";
 import { alwaysAllowMcpTool } from "@/features/chat/mcp-tool-permission";
 import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
@@ -67,7 +68,7 @@ export function ToolConfirmationControls({
   );
   const grantChatFullAccess = useChatRuntimeStore((s) => s.grantChatFullAccess);
   const chatFullAccess = useChatRuntimeStore((s) =>
-    fullAccessAllowed && confirmation && !confirmation.imageDisclosure &&
+    fullAccessAllowed && confirmation && !confirmation.imageDisclosure && !confirmation.quoted && !confirmation.paidPicture &&
     hasChatFullAccess(s.chatFullAccessGrants, confirmation.threadId, confirmation.runId),
   );
   const allowToolAlways = useChatRuntimeStore((s) => s.allowToolAlways);
@@ -76,6 +77,8 @@ export function ToolConfirmationControls({
   );
   const autoAllowKey = confirmation?.autoAllowKey ?? "";
   const disclosure = confirmation?.imageDisclosure;
+  const quoted = !!confirmation?.quoted;
+  const paid = confirmation?.paidPicture;
   // The server decides when a computer call asks, so only an app can be always allowed.
   const computer = toolName === COMPUTER_USE_TOOL;
   const computerAsk = computer ? confirmation?.computerUse : undefined;
@@ -83,6 +86,8 @@ export function ToolConfirmationControls({
   const autoAllowed = useChatRuntimeStore(
     (s) =>
       !disclosure &&
+      !quoted &&
+      !paid &&
       !computer &&
       s.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) === (confirmation?.mcpConnection ?? ""),
   );
@@ -134,6 +139,11 @@ export function ToolConfirmationControls({
             });
           }
           // Only after the backend accepted, or a failed press auto-approves.
+          if (alsoAlways && confirmation.paidPicture) {
+            // The question about the bill, not this tool in this chat.
+            useCreateImageStore.getState().setAskBeforePaid(false);
+            alsoAlways = false;
+          }
           if (alsoAlways && autoAllowKey && sameChoice) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
           if (alsoAlways) void alwaysAllowMcpTool(toolName, mcpTool);
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
@@ -176,6 +186,8 @@ export function ToolConfirmationControls({
   const selectionActive = useChatNavigationStore((s) => s.selectionActive);
   const keyboardReady =
     !disclosure &&
+    !quoted &&
+    !paid &&
     chatActive &&
     !fullAccessOpen &&
     soleRequest &&
@@ -211,8 +223,8 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && (!computer || !!alwaysApp);
-  const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
+  const offerAlways = !disclosure && !quoted && (!computer || !!alwaysApp);
+  const offerFullAccess = !disclosure && !quoted && !paid && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
   if (!showControls) return null;
@@ -255,11 +267,21 @@ export function ToolConfirmationControls({
           The server may keep it.
         </p>
       ) : null}
+      {paid ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="paid-picture-ask">
+          {t("paidPicture.ask", { model: paid.model, provider: paid.provider, count: paid.limit })}
+        </p>
+      ) : null}
       {computer && !disclosure ? (
         <p className="w-full text-xs text-muted-foreground" data-slot="computer-use-ask">
           {computerReasons.length > 0
             ? t("computerUse.approval.because", { reasons: computerReasons.join("; ") })
             : t("computerUse.approval.note")}
+        </p>
+      ) : null}
+      {quoted ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="quoted-call">
+          {t("toolApproval.quoted")}
         </p>
       ) : null}
       {sandboxPaths ? (
@@ -274,7 +296,7 @@ export function ToolConfirmationControls({
           size="xs"
           variant="dark"
           className={fullAccessMenu && !offerAlways ? "rounded-r-none" : undefined}
-          aria-keyshortcuts={disclosure ? undefined : "Enter"}
+          aria-keyshortcuts={disclosure || quoted || paid ? undefined : "Enter"}
           disabled={pending !== null || failure === "gone"}
           onClick={() => void resolve("allow")}
         >
@@ -302,7 +324,7 @@ export function ToolConfirmationControls({
         size="xs"
         variant="ghost"
         className="text-muted-foreground"
-        aria-keyshortcuts={disclosure ? undefined : "Escape"}
+        aria-keyshortcuts={disclosure || quoted || paid ? undefined : "Escape"}
         disabled={pending !== null || failure === "gone"}
         onClick={() => void resolve("deny")}
       >

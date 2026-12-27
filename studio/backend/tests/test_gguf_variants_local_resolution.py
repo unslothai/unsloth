@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load-path parity for /api/models/gguf-variants local resolution."""
-
 import asyncio
 import os
 import struct
@@ -40,7 +38,6 @@ def test_direct_gguf_file_is_a_loadable_variant(in_tmp_cwd):
     response = _variants(os.fspath(gguf))
     assert [v.filename for v in response.variants] == ["foo-Q4_K_M.gguf"]
     assert response.variants[0].quant == "Q4_K_M"
-    # The file is the model; an empty shard scan must not mark it partial.
     assert response.variants[0].downloaded is True
     assert response.variants[0].partial is False
 
@@ -59,7 +56,7 @@ def test_nonexistent_local_syntax_path_still_returns_empty(in_tmp_cwd):
 
 
 def test_direct_gguf_file_in_marked_dir_still_lists_siblings(in_tmp_cwd):
-    # Load resolves a .gguf in a marked dir to the dir, so siblings and the vision flag stay listed.
+    # Load resolves a .gguf in a marked dir to the dir, so siblings stay listed.
     (in_tmp_cwd / "config.json").write_text("{}")
     (in_tmp_cwd / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
     (in_tmp_cwd / "model-Q8_0.gguf").write_bytes(b"GGUF" * 2)
@@ -72,7 +69,6 @@ def test_direct_gguf_file_in_marked_dir_still_lists_siblings(in_tmp_cwd):
 
 
 def test_an_audio_only_projector_does_not_flag_vision(in_tmp_cwd):
-    """Audio-only projectors (ultravox, Voxtral, Qwen3-ASR) must not flag vision."""
     import struct
 
     (in_tmp_cwd / "config.json").write_text("{}")
@@ -92,7 +88,6 @@ def test_an_audio_only_projector_does_not_flag_vision(in_tmp_cwd):
 
 
 def test_online_only_projector_is_not_opened(in_tmp_cwd, monkeypatch):
-    """Projector discovery skips content only when metadata marks it unhydrated."""
     from hub.utils import gguf
 
     (in_tmp_cwd / "config.json").write_text("{}")
@@ -128,7 +123,6 @@ def test_online_only_projector_is_not_opened(in_tmp_cwd, monkeypatch):
     ],
 )
 def test_direct_auxiliary_gguf_file_is_not_a_variant(in_tmp_cwd, relpath):
-    # detect_gguf_model refuses companions and big-endian builds; listing them offers impossible loads.
     from utils.models.model_config import detect_gguf_model
 
     target = in_tmp_cwd / relpath
@@ -140,7 +134,6 @@ def test_direct_auxiliary_gguf_file_is_not_a_variant(in_tmp_cwd, relpath):
 
 
 def test_direct_gguf_file_quant_round_trips_through_the_load_path(in_tmp_cwd):
-    # Clients echo the quant back as gguf_variant, so it must resolve.
     from utils.models.model_config import ModelConfig
 
     gguf = in_tmp_cwd / "foo-Q4_K_M.gguf"
@@ -155,7 +148,7 @@ def test_direct_gguf_file_quant_round_trips_through_the_load_path(in_tmp_cwd):
 
 
 def test_direct_gguf_file_quant_round_trips_case_insensitively(in_tmp_cwd):
-    # llama.cpp matches quant labels case-insensitively; a miss here evicts the resident model first.
+    # A quant case mismatch here would evict the resident model before failing.
     from utils.models.model_config import ModelConfig
 
     gguf = in_tmp_cwd / "foo-Q4_K_M.gguf"
@@ -173,7 +166,7 @@ def test_direct_gguf_file_quant_round_trips_case_insensitively(in_tmp_cwd):
 
 
 def test_direct_gguf_label_is_the_load_resolvers_label(in_tmp_cwd):
-    # Extractors disagree on F16-checkpoint-Q4_K_M; advertise what the echoed load resolves.
+    # Extractors disagree on this name; advertise what the echoed load resolves.
     from utils.models.model_config import ModelConfig
 
     gguf = in_tmp_cwd / "F16-checkpoint-Q4_K_M.gguf"
@@ -219,7 +212,6 @@ def test_variantless_pick_prefers_a_complete_candidate(in_tmp_cwd):
 
 
 def test_parent_quant_does_not_resolve_a_different_basename_quant(in_tmp_cwd):
-    # Q8_0/model-Q4_K_M.gguf is the Q4_K_M file; matching it for Q8_0 serves wrong weights.
     from utils.models.model_config import ModelConfig, _find_local_gguf_by_variant
 
     marked = in_tmp_cwd / "m"
@@ -269,7 +261,7 @@ def test_local_listing_filters_what_the_local_detector_refuses(in_tmp_cwd):
 
 
 def test_short_shard_like_name_is_not_a_torn_split(in_tmp_cwd):
-    # The split grammar is exactly five digits, so -001-of-002 is an ordinary file.
+    # The split grammar is exactly five digits.
     lone = in_tmp_cwd / "model-Q4_K_M-001-of-002.gguf"
     lone.write_bytes(b"GGUF")
 
@@ -309,7 +301,6 @@ def test_direct_gguf_bpw_label_round_trips_through_the_load_path(in_tmp_cwd):
 
 
 def test_torn_direct_split_is_not_offered_as_downloaded(in_tmp_cwd):
-    # llama.cpp resolves siblings from the main shard's dir, so a lone shard is not ready.
     shard = in_tmp_cwd / "model-Q4_K_M-00001-of-00002.gguf"
     shard.write_bytes(b"GGUF")
 
@@ -323,7 +314,6 @@ def test_torn_direct_split_is_not_offered_as_downloaded(in_tmp_cwd):
 
 
 def test_local_answers_report_what_a_load_would_serve(in_tmp_cwd):
-    # Resolvable paths can still fail llama-server: empty bytes or a torn split.
     def _mk(name, *files):
         d = in_tmp_cwd / name
         d.mkdir()
@@ -358,7 +348,7 @@ def test_local_answers_report_what_a_load_would_serve(in_tmp_cwd):
 
 
 def test_symlink_outside_the_tree_keeps_its_relative_alias(in_tmp_cwd):
-    # The resolver reads the snapshot-relative spelling; resolving symlinks first loses BF16/model.
+    # Resolving symlinks first would lose the snapshot-relative BF16/model spelling.
     from utils.models.model_config import _find_local_gguf_by_variant
 
     pool = in_tmp_cwd / "pool"
@@ -376,7 +366,6 @@ def test_symlink_outside_the_tree_keeps_its_relative_alias(in_tmp_cwd):
 
 
 def test_a_missing_direct_path_is_not_loadable(in_tmp_cwd):
-    # The resolver trusts the extension even for missing paths, so check existence first.
     response = _variants(os.fspath(in_tmp_cwd / "typo-Q4_K_M.gguf"))
     assert response.loadable is False
 
@@ -388,7 +377,6 @@ def test_a_missing_direct_path_is_not_loadable(in_tmp_cwd):
 
 
 def test_relative_identifiers_keep_their_relative_alias(in_tmp_cwd):
-    # The resolver returns an absolute path, so resolve relative ids the same way.
     from utils.models.model_config import _find_local_gguf_by_variant
 
     (in_tmp_cwd / "models" / "qwen" / "BF16").mkdir(parents = True)
@@ -402,7 +390,6 @@ def test_relative_identifiers_keep_their_relative_alias(in_tmp_cwd):
 
 
 def test_loadable_variants_include_the_relative_fallback_label(in_tmp_cwd):
-    # snapshot-relative stems accepted by the resolver must remain advertised.
     from utils.models.model_config import _find_local_gguf_by_variant
 
     (in_tmp_cwd / "config.json").write_text("{}")
@@ -416,7 +403,7 @@ def test_loadable_variants_include_the_relative_fallback_label(in_tmp_cwd):
 
 
 def test_a_torn_split_keeps_its_quant_partial(in_tmp_cwd):
-    # an HF snapshot lists one build per quant, so the earlier torn split hides the ready short shard.
+    # An HF snapshot lists one build per quant, so the torn split hides the ready short shard.
     snapshot = in_tmp_cwd / "models--org--Model-GGUF" / "snapshots" / "rev1"
     snapshot.mkdir(parents = True)
     (snapshot / "config.json").write_text("{}")
@@ -465,7 +452,7 @@ def test_parent_quant_short_shard_reads_ready(in_tmp_cwd):
 
 
 def test_symlinked_split_target_with_a_different_total_is_checked(in_tmp_cwd):
-    # The load launches the target's declared set, so a torn target is torn whatever the alias.
+    # The load launches the symlink target's declared shard set.
     real = in_tmp_cwd / "real"
     real.mkdir()
     (real / "m-Q4_K_M-00001-of-00003.gguf").write_bytes(b"GGUF")
@@ -516,7 +503,6 @@ def test_split_named_symlink_to_a_plain_target_is_ready(in_tmp_cwd):
 
 
 def test_high_count_split_is_still_checked(in_tmp_cwd):
-    # Shard counts above the old cap are still real splits.
     lone = in_tmp_cwd / "m-Q4_K_M-00001-of-01001.gguf"
     lone.write_bytes(b"GGUF")
 
@@ -557,7 +543,6 @@ def test_symlinked_split_follows_its_target_set(in_tmp_cwd):
 
 
 def test_stray_over_indexed_shard_does_not_complete_a_split(in_tmp_cwd):
-    # Completeness is the declared index set, not a count.
     shard = in_tmp_cwd / "model-Q4_K_M-00001-of-00002.gguf"
     shard.write_bytes(b"GGUF")
     (in_tmp_cwd / "model-Q4_K_M-00003-of-00002.gguf").write_bytes(b"GGUF")
@@ -567,7 +552,6 @@ def test_stray_over_indexed_shard_does_not_complete_a_split(in_tmp_cwd):
 
 
 def test_zero_byte_split_sibling_does_not_complete_a_split(in_tmp_cwd):
-    # An empty sibling is an interrupted copy, not the shard.
     shard = in_tmp_cwd / "model-Q4_K_M-00001-of-00002.gguf"
     shard.write_bytes(b"GGUF")
     (in_tmp_cwd / "model-Q4_K_M-00002-of-00002.gguf").write_bytes(b"")
@@ -585,7 +569,6 @@ def test_zero_byte_direct_gguf_is_partial(in_tmp_cwd):
 
 
 def test_local_dir_answer_ignores_the_hub_cache_of_the_same_name(in_tmp_cwd, monkeypatch):
-    # Existing dirs win over a same-named HF cache: any cache row would read as a GGUF model.
     from types import SimpleNamespace
 
     hub_cache = in_tmp_cwd / "hub"
@@ -609,8 +592,7 @@ def test_local_dir_answer_ignores_the_hub_cache_of_the_same_name(in_tmp_cwd, mon
 
 
 def test_wsl_drive_path_is_normalized_like_the_load(in_tmp_cwd, monkeypatch):
-    # from_identifier normalizes WSL paths first; the loader hardcodes /mnt while hub.utils.paths
-    # honours [automount] root, so the loader's mapping is stood in here.
+    # The loader hardcodes /mnt but hub.utils.paths honours [automount] root, so stub the mapping.
     from hub.utils import paths as hub_paths
     from hub.services.models import gguf_variants
     from utils.paths import normalize_path as loader_normalize_path
@@ -652,8 +634,7 @@ def test_wsl_drive_path_is_normalized_like_the_load(in_tmp_cwd, monkeypatch):
 def test_will_serve_only_treats_definite_absence_as_unloadable(
     in_tmp_cwd, monkeypatch, error, serves
 ):
-    # Only 'no such file' is definite; read errors (Windows sharing violation) stay unknown.
-    # exists() can't express that: on 3.14 it swallows every OSError.
+    # On Python 3.14, exists() swallows every OSError, so it cannot detect read errors.
     from hub.services.models import gguf_variants
 
     gguf = in_tmp_cwd / "foo-Q4_K_M.gguf"
@@ -663,13 +644,12 @@ def test_will_serve_only_treats_definite_absence_as_unloadable(
         raise error
 
     monkeypatch.setattr(gguf_variants.Path, "stat", raising_stat)
-    # Emulates Python 3.14, where exists() swallows the error.
     monkeypatch.setattr(gguf_variants.Path, "exists", lambda self: False)
     assert gguf_variants._will_serve(os.fspath(gguf)) is serves
 
 
 def test_loadable_variants_stays_unanswered_for_an_unstatable_direct_file(in_tmp_cwd, monkeypatch):
-    # An empty list is authoritative at the attach gate, so a locked direct file stays unanswered.
+    # An empty list is authoritative at the attach gate, so a locked file stays unanswered.
     from hub.services.models import gguf_variants
     from hub.utils.gguf import list_local_gguf_variants
 

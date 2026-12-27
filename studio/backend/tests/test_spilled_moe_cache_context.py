@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto context for a spilled Qwen4 under the expert cache keeps a minimum cache share (_QWEN4_SPILL_MIN_CACHE_SHARE)."""
-
 from __future__ import annotations
 
 import sys
@@ -60,17 +58,16 @@ def _search(
 
 
 def test_the_cache_share_search():
-    # 6 GiB of cache room over 10 GiB of experts: 0.4 holds while the KV takes at most 2 GiB (131072 cells).
+    # 6 GiB cache room over 10 GiB experts: share 0.4 holds while KV is at most 2 GiB (131072 cells).
     assert _search(100_000) == (100_000, pytest.approx(0.6 - 100_000 * 16384 / (10 * GIB)))
     ctx, share = _search(200_000)
     assert ctx == 131072 and share == pytest.approx(0.4)
     # MTP's draft KV is charged like the target's.
     assert _search(200_000, mtp = 1 * GIB)[0] == 65536
-    # Below the share already at the floor: the floor, never under it, never above the request.
+    # Below the share at the floor: return the floor, never under it, never above the request.
     ctx, share = _search(200_000, dense_gib = 5)
     assert ctx == 32768 and share < 0.4
     assert _search(16384, dense_gib = 5)[0] == 16384
-    # Unpriceable: unchanged.
     assert _search(200_000, experts_gib = 0) == (200_000, None)
 
 
@@ -112,7 +109,7 @@ def _spilled_qwen4(tmp_path, **load_kwargs):
 
 
 def test_the_floor_is_per_serving_slot(tmp_path, _moe_cache_host, _cache_share_binds):
-    # Two default slots under a capped spill: the cap stops at two reasoning floors, not one.
+    # Two default slots: the cap stops at two reasoning floors, not one.
     _, cmd = _spilled_qwen4(tmp_path, n_parallel = 2, caps_extra = {"supports_kv_unified": True})
     assert _flag(cmd, "--parallel") == "2", cmd
     assert _ctx(cmd) >= 2 * lc._REASONING_SLOT_CTX_FLOOR, cmd
@@ -124,7 +121,7 @@ def _ctx(cmd):
 
 @pytest.fixture
 def _cache_share_binds(monkeypatch):
-    # The fake card's cache holds about 0.75 of its experts at the 25% context; ask for more so the cap binds.
+    # The fake cache holds about 0.75 of experts at 25% context; ask more so the cap binds.
     monkeypatch.setattr(lc, "_QWEN4_SPILL_MIN_CACHE_SHARE", 0.9)
     monkeypatch.setattr(lc, "_QWEN4_SPILL_CTX_CACHE_SHARE_CUDA", 0.9)
 
@@ -169,7 +166,7 @@ def test_a_chosen_speculative_mode_keeps_the_context(
 def test_only_qwen4_trades_context_for_the_cache(
     tmp_path, _moe_cache_host, _cache_share_binds, monkeypatch
 ):
-    # Other qwen4exp models keep the 25% rule alone: the switch does not move them.
+    # Other qwen4exp models keep the 25% rule alone.
     _, on = _arch(tmp_path / "on", "unsloth/Qwen3.8-Flash-Next-GGUF")
     monkeypatch.setenv(lc._QWEN4_SPILL_CACHE_CTX_ENV, "off")
     _, off = _arch(tmp_path / "off", "unsloth/Qwen3.8-Flash-Next-GGUF")
@@ -341,7 +338,7 @@ def test_a_32gb_host_trades_context_for_the_cache_on_a_mapped_load(
     _, uncapped = _spilled_qwen4(tmp_path / "ctx_off", ram_mib = 28 * 1024)
     assert placement._has_moe_cache(capped), capped
     assert lc._REASONING_SLOT_CTX_FLOOR <= _ctx(capped) < _ctx(wide), (capped, wide)
-    # Mapped gate off: the cap never fires, so this is the pre-change Auto context.
+    # With the mapped gate off the cap never fires.
     assert _ctx(wide) == _ctx(uncapped), (wide, uncapped)
 
 
