@@ -17636,6 +17636,17 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 1184,
         hip_archs = frozenset({"gfx1200", "gfx1201"}),
     ),
+    # At the end of a full context this launch left 45 MiB. The floor alone keeps 417, so the expert cache stays.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        544,
+        384,
+        launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
+        fit_target = 992,
+        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
 )
 
 

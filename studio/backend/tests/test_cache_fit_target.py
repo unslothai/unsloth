@@ -630,3 +630,21 @@ def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
         assert (got["new"], got["off"]) == (target, today), key
         assert [rows["new"]["env_added"].get(x) for x in limits] == room, key
         assert not any(x in rows[arm]["env_added"] for x in limits for arm in ("off", "user")), key
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_iq3_on_a_16_gb_radeon_keeps_room_in_a_full_context(tmp_path):
+    wait = {"card": "AMD Radeon AI PRO R9700", "lib_names": ("GGML_HIP_FREE_WAIT_MS",)}
+    arms = {"iq3new": wait, "iq3off": {**wait, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}}}
+    cell = "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r{}|{}".format
+    ids = [cell(ram, arm) for ram in (32, 64) for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    room = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "544", "GGML_CUDA_GRAPH_RESERVE_MIB": "384"}
+    for ram in (32, 64):
+        new, off = (plans[cell(ram, arm)][0] for arm in arms)
+        assert H.flag(new["argv"], "--fit-target") == "992"
+        assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None), ram
+        before = {k: v for k, v in off["env_added"].items() if k != "UNSLOTH_MOE_PROMPT_FREE_FLOOR"}
+        assert not set(room) & set(before), ram
+        assert new["env_added"] == {**before, **room}, ram
