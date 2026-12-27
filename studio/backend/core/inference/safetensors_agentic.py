@@ -839,7 +839,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     cut_replies = cut_replies or CutReplies(None)
-    told_unrun = False
+    told_unrun, unrun_card = False, None
     _calls_freely = not client_tool_names and tool_choice in (None, "auto")
     for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -1380,6 +1380,7 @@ def run_safetensors_tool_loop(
                     "content": result,
                 }
             )
+            unrun_card = conversation[-1]
             continue
 
         if detect_state == _state_buffering and _only_bare_calls(content_buffer):
@@ -1863,7 +1864,9 @@ def run_safetensors_tool_loop(
                     decision = tool_controller.reprepare_call(
                         decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
-            quoted = tool_controller.quotes_a_call(decision, tc, _extend_live_branch(conversation))
+            # The card lists the model's own calls.
+            chat = [m for m in _extend_live_branch(conversation) if m is not unrun_card]
+            quoted = tool_controller.quotes_a_call(decision, tc, chat)
             if quoted:
                 _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
                 if not can_ask_the_user(

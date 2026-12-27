@@ -12,10 +12,12 @@ from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop, too
 from core.inference.llama_keepwarm import unattended_activity
 from core.inference.quoted_calls import is_quoted_call
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
+from core.inference.tool_loop_controller import unrun_calls_card
 
 from core.rag.conversation_archive import render_turn
 
 from . import test_mlx_context_compaction as compacted
+from . import test_native_cut_replies as cut_replies
 from . import test_studio_tool_loop as external
 from .test_llama_cpp_tool_loop import (
     _backend_and_payloads,
@@ -265,8 +267,9 @@ def test_a_call_that_a_look_up_of_studio_writes_out_runs_as_before(run, monkeypa
         ("two", True),
         ("The user declined to run this tool call.", False),
         ("The call to tool 'terminal' was not executed: the same call stands", False),
+        (unrun_calls_card([_CALL] * 3)[2], False),
     ],
-    ids = ["ran", "declined", "refused"],
+    ids = ["ran", "declined", "refused", "only listed"],
 )
 def test_a_copied_call_is_the_models_own_once_it_was_let_through(run, monkeypatch, ran, runs):
     monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
@@ -371,3 +374,17 @@ def test_the_loop_of_connections_and_server_engines_does_the_same(
     assert any(marked) is bool(asks)
     told = "counts as a quote" in json.dumps(transport.requests[-1])
     assert told is not bool(asks)
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids = ["own", "in a message too"])
+def test_a_call_of_the_models_own_unrun_list_can_be_made(monkeypatch, quoted):
+    one = cut_replies._call("llama", "echo 1", "terminal")
+    call = f"<tool_call>{json.dumps({'name': 'terminal', 'arguments': {'content': 'echo 1'}})}</tool_call>"
+    writer = cut_replies._Writer([cut_replies._THREE, call, "Done."], 8192)
+    ran, _shown = writer.run(
+        monkeypatch,
+        asked = f"It says {one}" if quoted else "Print them.",
+        tools = [cut_replies._TOOL, cut_replies._TERMINAL],
+    )
+    assert one in writer.prompts[1][-1]["content"] and len(writer.prompts) == 3
+    assert [given["content"] for given in ran] == ([] if quoted else ["echo 1"])

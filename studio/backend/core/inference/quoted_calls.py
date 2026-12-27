@@ -17,7 +17,9 @@ QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
 _UNICODE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
 # An edit that did not fit its file was let through too.
-_REFUSED = {"not executed", *_DID_NOT_RUN_MARKERS} - {"nothing was written"}
+_REFUSED = {"not executed", "calls ran, because they were written as", *_DID_NOT_RUN_MARKERS} - {
+    "nothing was written"
+}
 # White space, quotes and JSON escaping, once or more: they change when a call is copied.
 _LOOSE = re.compile(r"(?:\\+[nrtbf]?|[\s\"'`\u201c\u201d]|<\|\"\|>|</?escape>)+")
 _WORD = re.compile(r"[A-Za-z0-9_.:-]+")
