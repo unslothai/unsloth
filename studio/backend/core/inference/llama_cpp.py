@@ -16048,6 +16048,7 @@ def _card24_fit_target_argv(
 # 256 tokens a step make it 360 MiB, and the target keeps the saved memory free: as expert cache it slowed 8K prompts by 25%.
 _NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
 _NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
+_NEMOCHONK_CARD24_PLANNED_MIB = 736
 _NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
 
 
@@ -16069,7 +16070,7 @@ def _nemochonk_card24_fit_target_argv(
         or not _x86_64_linux()
         or _is_wsl()
         or not lends
-        or not 0 < have < _NEMOCHONK_CARD24_FIT_TARGET_MIB
+        or have <= 0
         or free_mib is None
         or len(free_mib) != 1
         or not _KV_LEND_FREE_MIB_24[0] < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
@@ -16082,7 +16083,11 @@ def _nemochonk_card24_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(_NEMOCHONK_CARD24_FIT_TARGET_MIB)
+    want = _NEMOCHONK_CARD24_FIT_TARGET_MIB
+    if have > _LLAMA_FIT_TARGET_DEFAULT_MIB:
+        # A restart after running out of memory asks for more: keep that on top.
+        want += have - _NEMOCHONK_CARD24_PLANNED_MIB
+    out[at] = str(want)
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 

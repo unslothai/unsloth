@@ -66,8 +66,11 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     cmd = [*_cmd("736"), *ub]
     base = {"cmd": cmd, "env": LEND, "arch": "nemochonk", "free_mib": (24100,)}
     assert raised(**base) == [*_cmd("1815"), *ub, *small]
+    assert raised(**{**base, "cmd": [*_cmd("1024"), *ub]}) == [*_cmd("1815"), *ub, *small]
+    for retry, want in (("1760", "2839"), ("2784", "3863")):
+        assert raised(**{**base, "cmd": [*_cmd(retry), *ub]}) == [*_cmd(want), *ub, *small]
     for other in (
-        {"cmd": [*_cmd("1815"), *ub]},
+        {"cmd": raised(**base)},
         {"cmd": [*cmd, "--spec-draft-n-ubatch", "512"]},
         {"cmd": [*cmd, "--ubatch-size", "512"]},
         {"cmd": [*_cmd("736", spec = ()), *ub]},
