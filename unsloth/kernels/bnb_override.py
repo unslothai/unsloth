@@ -180,7 +180,6 @@ def _eligible(self, x, weight, quant_state):
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or _ROCM
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -268,7 +267,7 @@ def _forward(self, x):
         and _bnb_fused_takes(self, x, quant_state)
     ):
         return _FALLBACK["forward"](self, x)
-    if not self.compute_type_is_set or not _eligible(self, x, weight, quant_state):
+    if _ROCM or not self.compute_type_is_set or not _eligible(self, x, weight, quant_state):
         return _FALLBACK["forward"](self, x)
     dtype = quant_state.dtype
     if dtype is torch.float32 and x.numel() < 8 * x.shape[-1]:
@@ -343,10 +342,20 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+# Radeon chips where whole 4-bit LoRA steps were timed with the LoRA inside the product.
+_ROCM_LORA_ADD = ("gfx1151", "gfx1201")
+
+
 def _lora_add_wanted():
-    if _LINEAR == "0" or _ROCM:
+    if _LINEAR == "0":
         return False
     n = torch.cuda.device_count()
+    if _ROCM:
+        names = [
+            str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", "") or "").split(":")[0]
+            for i in range(n)
+        ]
+        return n > 0 and all(name in _ROCM_LORA_ADD for name in names)
     return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
 
 

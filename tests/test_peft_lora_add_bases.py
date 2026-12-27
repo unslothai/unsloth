@@ -122,6 +122,11 @@ def test_detaching_the_int8_base_removes_it(tensors):
         ((8, 6), "auto", False, True),  # bitsandbytes >= 0.50 keeps its forward
         ((8, 6), "0", False, False),
         ((7, 0), "auto", False, False),
+        ("gfx1201", "auto", False, True),
+        ("gfx1151:xnack-", "auto", False, True),
+        ("gfx1201", "0", False, False),
+        ("gfx1200", "auto", False, False),  # not timed
+        ("", "auto", False, False),
     ],
 )
 def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward, lora_add):
@@ -131,13 +136,21 @@ def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward,
     O.uninstall_bnb_nf4_override()
     before = Linear4bit.forward
     monkeypatch.setattr(O, "_LINEAR", linear)
-    monkeypatch.setattr(O, "_ROCM", False)
-    monkeypatch.setattr(O, "is_rocm_torch", lambda _: False)
+    chip = card if isinstance(card, str) else None
+    monkeypatch.setattr(O, "_ROCM", chip is not None)
+    monkeypatch.setattr(O, "is_rocm_torch", lambda _: chip is not None)
     monkeypatch.setattr(O, "_bnb_has_fused_gemm", lambda: True)
     monkeypatch.setattr(O._U, "_USE_NF4_KERNELS", True)
     monkeypatch.setattr(O._U, "_SHIM_ROWS", False)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_capability",
+        lambda index = None: (11, 5) if chip is not None else card,
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda index = 0: types.SimpleNamespace(gcnArchName = chip)
+    )
     try:
         assert O.install_bnb_nf4_override() is forward
         assert (Linear4bit.forward is not before) is forward
@@ -145,3 +158,17 @@ def test_every_card_adds_the_lora_term_first(monkeypatch, card, linear, forward,
     finally:
         O.uninstall_bnb_nf4_override()
     assert Linear4bit.forward is before and not hasattr(Linear4bit, "_unsloth_lora_add")
+
+
+def test_radeon_takes_the_term_but_keeps_bitsandbytes_forward(tensors, monkeypatch):
+    w, x, delta, exact, dy = tensors
+    packed = torch.zeros(N * K // 2, 1, dtype = torch.uint8)
+    packed.quant_state = types.SimpleNamespace(dtype = BF16)
+    layer = types.SimpleNamespace(weight = packed, compute_type_is_set = True, bias = None)
+    monkeypatch.setattr(BNB, "_ROCM", True)
+    monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+    monkeypatch.setattr(BNB, "_eligible", lambda *args: True)
+    monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: w)
+    monkeypatch.setitem(BNB._FALLBACK, "forward", lambda module, x: "bitsandbytes")
+    _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
+    assert BNB._forward(layer, x) == "bitsandbytes"
