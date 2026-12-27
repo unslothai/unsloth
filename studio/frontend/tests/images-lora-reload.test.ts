@@ -127,8 +127,11 @@ test("another LoRA is tried in the place of the loaded one, and more of them tha
 test("a tried LoRA that does not fit reloads and generates by itself", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /const tryLoras = loraCapable && !queueWaiting && lorasMayFit\(status, loras\);/);
-  assert.match(page, /err instanceof LoraReloadRefusalError && tryLoras && !compare && !vary\) \{\s*setLoraReloadQueued\(true\);/);
-  assert.match(page, /if \(!loraReloadQueued \|\| busy !== null\) return;\s*setLoraReloadQueued\(false\);\s*reloadWithLoras\(true\);/);
+  assert.match(page, /err instanceof LoraReloadRefusalError && !compare && !vary\) \{\s*setLoraRefusal\(msg\);/);
+  assert.match(page, /setLoraRefusal\(null\);\s*if \(tryLoras\) reloadWithLoras\(true\);\s*else offerLoraReload\(loraRefusal\);/);
+  // A queued run cannot reload the model.
+  const queue = page.slice(page.indexOf("const handleQueue = useCallback("));
+  assert.match(queue.slice(0, queue.indexOf("handleGenerate(true)")), /if \(tryLoras\) \{\s*offerLoraReload\(/);
   const models = readText("../../backend/models/inference.py");
   const start = models.indexOf("class DiffusionStatusResponse(BaseModel):");
   assert.match(models.slice(start, models.indexOf("\nclass ", start + 1)), /\n    lora_slots: int = Field\(/);
@@ -140,7 +143,7 @@ test("the Images page routes Generate, Queue, Compare and refusals through the r
   // The Reapply load keeps the selection even for a resident model another client loaded.
   assert.match(page, /currentLoadAdvanced\(l\.repoId, true, keepLoras\)/);
   assert.match(page, /if \(!reapplyLoad\(true\)\)/);
-  assert.match(page, /const reloadReason = toQueue && tryLoras \? loraReloadReason\(status, loras\) : loraReload;\s*if \(!external && reloadReason\) \{\s*toast\.error\(LORA_RELOAD_TITLE/);
+  assert.match(page, /if \(!external && loraReload\) \{\s*toast\.error\(LORA_RELOAD_TITLE/);
   assert.match(page, /err instanceof LoraReloadRefusalError/);
   const api = readSrc("features/images/api.ts");
   assert.match(api, /isLoraReloadRefusal\(response\.status, response\.headers\.get\(MEMORY_REFUSAL_HEADER\)\)/);

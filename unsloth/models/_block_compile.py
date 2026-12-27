@@ -8085,6 +8085,13 @@ def patch_block_compile(model):
         else:
             layer.__dict__["_unsloth_forced_float32"] = bool(forced)
     forced = env if forced is None else forced
+    if getattr(model, "_unsloth_load_env", None):
+        from ._load_env import load_disables_compile
+        if load_disables_compile(model):
+            # Another model may have wrapped the class of these layers.
+            for layer, _ in layers:
+                layer.__dict__["_unsloth_block_mode"] = _OFF
+            return []
     if (
         forced
         or not _enabled()

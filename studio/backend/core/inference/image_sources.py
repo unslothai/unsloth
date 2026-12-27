@@ -82,6 +82,7 @@ def record(
     init_image: Optional[str],
     init_id: Optional[str] = None,
     mask_image: Optional[str] = None,
+    marks: Optional[str] = None,
     reference_images: Iterable[str] = (),
     init_is_built: bool = False,
 ) -> Optional[dict[str, Any]]:
@@ -100,6 +101,10 @@ def record(
                 key = _store(directory, mask_image)
                 if key:
                     out["mask"] = {"key": key}
+            if marks and not init_is_built:
+                key = _store(directory, marks)
+                if key:
+                    out["marks"] = {"key": key}
             keys = [_store(directory, item) for item in reference_images]
             if keys and all(keys):
                 out["references"] = [{"key": key} for key in keys]
@@ -122,7 +127,7 @@ def entry(sources: Any, slot: str) -> Optional[dict[str, str]]:
             return None
         found = items[int(index)]
     else:
-        found = sources.get(slot) if slot in ("init", "mask") else None
+        found = sources.get(slot) if slot in ("init", "mask", "marks") else None
     return found if isinstance(found, dict) else None
 
 
@@ -136,7 +141,8 @@ def path_for(directory: Path, key: Any) -> Optional[Path]:
 def keys_of(sources: Any) -> set[str]:
     if not isinstance(sources, dict):
         return set()
-    entries = [sources.get("init"), sources.get("mask"), *(sources.get("references") or [])]
+    entries = [sources.get(slot) for slot in ("init", "mask", "marks")]
+    entries += sources.get("references") or []
     return {e["key"] for e in entries if isinstance(e, dict) and isinstance(e.get("key"), str)}
 
 

@@ -700,7 +700,9 @@ def _unsloth_reset_stray_compile_cache(self):
         if _nxt is None:
             _nxt = getattr(_curr, "module", None)
         _curr = _nxt
-    if seen and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") != "1":
+    from ._load_env import load_env
+
+    if seen and load_env(model, "UNSLOTH_COMPILE_DISABLE") != "1":
         try:
             import torch._dynamo as _dynamo
             _dynamo.reset()

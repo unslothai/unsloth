@@ -25,11 +25,12 @@ const read = async (id: string, slot: string) =>
 export async function readImageSources(
   id: string,
   slots: RestoreSlots,
-): Promise<{ init: string | null; mask: string | null; references: string[] }> {
-  const [init, mask, ...references] = await Promise.all([
+): Promise<{ init: string | null; mask: string | null; marks: string | null; references: string[] }> {
+  const [init, mask, marks, ...references] = await Promise.all([
     slots.init ? read(id, slots.init) : null,
     slots.mask ? read(id, slots.mask) : null,
+    slots.marks ? read(id, slots.marks) : null,
     ...slots.references.map((slot) => read(id, slot)),
   ]);
-  return { init, mask, references: references.filter((r): r is string => r !== null) };
+  return { init, mask, marks, references: references.filter((r): r is string => r !== null) };
 }
