@@ -150,7 +150,7 @@ def test_full_install_staging_pipeline_with_mock_transport_and_no_registry_activ
     assert (root / "instances" / record["candidate_id"] / "bin/llama-server.exe").read_bytes() == b"test"
     installed = jobs.activate_candidate("session", root, record["job_id"], release, catalog_version = 1,
         expected_sequence = review["sequence"], approved_digest = review["review"]["bundle_digest"],
-        credential_guard = nullcontext, probe = lambda _: jobs.profiles.ProbeEvidence("ready", 123))
+        credential_guard = nullcontext, probe = lambda _: jobs.profiles.ProbeEvidence("ready", 123, 1, (("Vulkan0", "AMD gfx1101"),)))
     assert installed["phase"] == "installed"
 
 

@@ -124,3 +124,51 @@ def test_successful_probe_reaps_helper_that_closed_inherited_output(tmp_path):
     # The synthetic helper is finite even on failure; it touches only this test's tmp_path.
     time.sleep(3)
     assert not marker.exists(), "probe helper survived after successful parent exit"
+
+
+@pytest.mark.parametrize("failure", ["overflow", "read_error", None])
+def test_completed_probe_rechecks_reader_terminal_flags(tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+    from utils import llama_runtime_probe as probe
+    events = []
+
+    class Event:
+        def __init__(self):
+            self.value = False
+            self.index = len(events)
+            events.append(self)
+        def set(self):
+            self.value = True
+        def is_set(self):
+            if self.index == 0 and self.value and failure:
+                events[1 if failure == "overflow" else 2].set()
+            return self.value
+
+    class Thread:
+        def __init__(self, target, **kw):
+            self.target = target
+        def start(self):
+            self.target()
+        def join(self, timeout):
+            pass
+
+    class Stream:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def fileno(self):
+            return 1
+
+    proc = SimpleNamespace(pid=123, stdout=Stream(), poll=lambda: 0, wait=lambda **kw: 0)
+    monkeypatch.setattr(probe, "threading", SimpleNamespace(Event=Event, Thread=Thread))
+    monkeypatch.setattr(probe.process_lifetime, "spawn_on_lifetime_thread", lambda _: proc)
+    monkeypatch.setattr(probe.process_lifetime, "adopt_pid", lambda _: None)
+    monkeypatch.setattr(probe.process_lifetime, "terminate_pid", lambda *a, **k: None)
+    chunks = iter([b"valid", b""])
+    monkeypatch.setattr(probe, "os", SimpleNamespace(name="posix", read=lambda *a: next(chunks)))
+    if failure:
+        with pytest.raises(OSError, match="output limit|could not be read"):
+            probe._bounded_command(["fake"], {}, tmp_path, timeout=1, limit=5)
+    else:
+        assert probe._bounded_command(["fake"], {}, tmp_path, timeout=1, limit=5).stdout == "valid"

@@ -162,7 +162,7 @@ def _probe_local_candidate(candidate, *, credential_guard = nullcontext):
     rows = _listed_device_rows(probe(("--list-devices",)))
     if rows is None or len(rows) > 256 or len({ident.casefold() for ident, _ in rows}) != len(rows):
         raise RuntimeError("Runtime validation device list is incomplete")
-    return profiles.ProbeEvidence("ready", build, len(rows))
+    return profiles.ProbeEvidence("ready", build, len(rows), tuple(rows))
 
 
 def _profile_options(registry):

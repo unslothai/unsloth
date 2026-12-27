@@ -501,6 +501,44 @@ def _prepare_review_under_lock(root, job_id, release, *, catalog_version, check 
     return _public(latest)
 
 
+# Only known device identifiers are positive accelerator observations. Unknown
+# format/family requires a qualified adapter, not a guessed GPU identity.
+_MANAGED_GPU_IDS = {
+    "vulkan": r"vulkan[0-9]+", "hip": r"(?:rocm|hip)[0-9]+", "cuda": r"cuda[0-9]+",
+    "metal": r"(?:metal|mtl)[0-9]*", "sycl": r"sycl[0-9]+", "opencl": r"opencl[0-9]+",
+}
+_SOFTWARE_DEVICE = re.compile(
+    r"llvmpipe|lavapipe|softpipe|swiftshader|microsoft basic render|"
+    r"software (?:rasterizer|renderer|device)", re.I,
+)
+
+
+def _require_managed_device_evidence(release, evidence):
+    """Match backend and restricted family on the same observed device."""
+    if release.accelerator == "cpu":
+        return
+    pattern = _MANAGED_GPU_IDS.get(release.accelerator)
+    rows = evidence.device_rows
+    if not pattern or not isinstance(rows, tuple) or not rows or len(rows) != evidence.device_count:
+        raise RuntimeError("Runtime validation requires a matching observed device")
+    for row in rows:
+        if not isinstance(row, tuple) or len(row) != 2 or any(not isinstance(value, str) for value in row):
+            raise RuntimeError("Runtime validation device evidence is incomplete")
+    if len({ident.casefold() for ident, _ in rows}) != len(rows):
+        raise RuntimeError("Runtime validation device evidence is incomplete")
+    for ident, description in rows:
+        if not re.fullmatch(pattern, ident, re.I) or not description.strip() or _SOFTWARE_DEVICE.search(description):
+            continue
+        # Require a separately delineated, explicit family token. A display
+        # name alone is not a trustworthy mapping to a restricted device family.
+        if not release.device_families or any(
+            re.search(r"(?<![A-Za-z0-9_])" + re.escape(family) + r"(?![A-Za-z0-9_])", description, re.I)
+            for family in release.device_families
+        ):
+            return
+    raise RuntimeError("Runtime validation requires a matching observed device")
+
+
 def _publication(registry, record, candidate, release, evidence):
     from utils.prebuilt.runtime_catalog import release_content_fingerprint
     target = record["target_id"] or str(uuid.uuid4())
@@ -511,8 +549,12 @@ def _publication(registry, record, candidate, release, evidence):
         history.append(previous["active_instance_id"])
     instance_id = record["candidate_id"]
     _verify_retained(registry, record, candidate, release)
+    validated_at = datetime.now(timezone.utc).isoformat()
     if record["action"] == "rollback":
         history.remove(instance_id)
+        # Publish the fresh observation with the pointer and generation, while
+        # preserving the retained instance identity and reviewed provenance.
+        registry["instances"][instance_id].update(validated_at = validated_at, last_probe = evidence)
     else:
         registry["instances"][instance_id] = dict(
             kind = "managed", owning_profile_uuid = target, canonical_root = candidate.canonical_root,
@@ -525,7 +567,7 @@ def _publication(registry, record, candidate, release, evidence):
                 reviewed_sequence = release.reviewed_sequence, platform = release.platform,
                 architecture = release.architecture, accelerator = release.accelerator,
                 device_families = list(release.device_families)),
-            validated_at = datetime.now(timezone.utc).isoformat(), last_probe = evidence,
+            validated_at = validated_at, last_probe = evidence,
         )
     registry["entries"][target] = dict(kind = "managed", label = record["label"] if previous is None else previous["label"],
         approval_generation = generation, active_instance_id = instance_id, history = history)
@@ -575,6 +617,7 @@ def activate_candidate(session, root, job_id, release, *, catalog_version, expec
             if not isinstance(evidence, profiles.ProbeEvidence):
                 raise RuntimeError("Runtime validation failed")
             observation = evidence.record()
+            _require_managed_device_evidence(release, evidence)
             _active_job(job_id, release, catalog_version, "validating", sequence)
             if _checked_candidate(root, record, release) != candidate:
                 raise ValueError("Runtime bundle changed during validation")

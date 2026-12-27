@@ -274,7 +274,7 @@ def test_second_approval_atomically_publishes_and_retries_idempotently(tmp_path,
     seen = []
     def probe(candidate):
         seen.append(candidate)
-        return jobs.profiles.ProbeEvidence("ready", 123)
+        return _gpu_evidence((("Vulkan0", "AMD gfx1101"),))
     kwargs = dict(catalog_version = 1, expected_sequence = review["sequence"],
                   approved_digest = review["review"]["bundle_digest"], probe = probe, credential_guard = nullcontext)
     with pytest.raises(PermissionError):
@@ -298,7 +298,7 @@ def test_cancellation_during_validation_never_changes_active_registry(tmp_path, 
     root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
     def probe(candidate):
         jobs.request_cancel("session", record["job_id"])
-        return jobs.profiles.ProbeEvidence("ready", 123)
+        return _gpu_evidence((("Vulkan0", "AMD gfx1101"),))
     with pytest.raises(RuntimeError, match = "cancel"):
         jobs.activate_candidate("session", root, record["job_id"], release,
             catalog_version = 1, expected_sequence = review["sequence"],
@@ -324,7 +324,7 @@ def _activate(root, record, release, review, *, guard = None, probe = None):
     from utils.prebuilt import runtime_install as jobs
     return jobs.activate_candidate("session", root, record["job_id"], release, catalog_version = 1,
         expected_sequence = review["sequence"], approved_digest = review["review"]["bundle_digest"],
-        probe = probe or (lambda _: jobs.profiles.ProbeEvidence("ready", 123)), credential_guard = guard or nullcontext)
+        probe = probe or (lambda _: _gpu_evidence((("Vulkan0", "AMD gfx1101"),))), credential_guard = guard or nullcontext)
 
 
 def test_repair_retains_old_instance_then_rollback_uses_exact_old_bytes(tmp_path, monkeypatch, registry_db, signed_owner):
@@ -348,7 +348,8 @@ def test_repair_retains_old_instance_then_rollback_uses_exact_old_bytes(tmp_path
     assert result == dict(profile_id = target, instance_id = first_id, generation = 3)
     registry = jobs.profiles.read_registry()
     assert registry["revision"] == 3 and registry["entries"][target]["history"] == [second_id]
-    assert registry["instances"][first_id] == original_record
+    retained = registry["instances"][first_id]
+    assert retained == dict(original_record, validated_at=retained["validated_at"])
     assert (root / "instances" / second_id / "bin/llama-server.exe").exists()
 
 
@@ -365,7 +366,7 @@ def test_lost_authority_after_probe_prevents_activation(tmp_path, monkeypatch, r
     def probe(_):
         nonlocal revoked
         revoked = True
-        return jobs.profiles.ProbeEvidence("ready", 123)
+        return _gpu_evidence((("Vulkan0", "AMD gfx1101"),))
     with pytest.raises(PermissionError, match = "revoked"):
         _activate(root, record, release, review, guard = guard, probe = probe)
     assert jobs.profiles.read_registry()["entries"] == {}
@@ -415,3 +416,115 @@ def test_update_rejects_variant_switch_and_nonincreasing_sequence(tmp_path, monk
             jobs._active_job(record["job_id"], candidate, 1, "confirmed")
         cancelled = jobs.request_cancel("session", record["job_id"])
         jobs.advance_job(record["job_id"], cancelled["sequence"], "cancelled")
+
+
+def _gpu_evidence(rows, build=123):
+    from utils import llama_runtime_profiles as profiles
+    return profiles.ProbeEvidence("ready", build, len(rows), tuple(rows))
+
+
+@pytest.mark.parametrize("action", ["add", "update", "rollback"])
+@pytest.mark.parametrize("rows", [
+    (),
+    (("CUDA0", "AMD gfx1101"),),
+    (("Vulkan0", "llvmpipe gfx1101"),),
+    (("Vulkan0", "AMD gfx1102"),),
+    (("Vulkan0", "AMD Radeon RX 7800 XT"),),
+    (("Vulkan0", "AMD gfx11010"),),
+    (("Vulkan0", "AMD gfx1102"), ("CUDA0", "AMD gfx1101")),
+    (("Vulkan0", "AMD gfx1101"),),
+])
+def test_managed_activation_requires_specific_observed_device(tmp_path, monkeypatch, registry_db, signed_owner, action, rows):
+    from dataclasses import replace
+    from utils.prebuilt import runtime_install as jobs
+
+    good = lambda _: _gpu_evidence((("Vulkan0", "AMD gfx1101"),))
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    if action != "add":
+        first = _activate(root, record, release, review, probe=good)["result"]
+        newer = replace(release, key="sample-r2-win-x64-vulkan", reviewed_sequence=2)
+        root, record, _, review = _ready_candidate(tmp_path, monkeypatch, action="update",
+            target_id=first["profile_id"], revision=1, generation=1, prior_release=newer)
+        if action == "rollback":
+            _activate(root, record, newer, review, probe=good)
+            root, record, _, review = _ready_candidate(tmp_path, monkeypatch, action="rollback",
+                target_id=first["profile_id"], revision=2, generation=2,
+                retained_id=first["instance_id"], prior_release=release)
+        else:
+            release = newer
+    before = jobs.profiles.read_registry()
+    probe = lambda _: _gpu_evidence(rows)
+    if rows == (("Vulkan0", "AMD gfx1101"),):
+        assert _activate(root, record, release, review, probe=probe)["phase"] == "installed"
+        assert jobs.profiles.read_registry()["revision"] == before["revision"] + 1
+    else:
+        with pytest.raises(RuntimeError, match="device"):
+            _activate(root, record, release, review, probe=probe)
+        assert jobs.profiles.read_registry() == before
+        assert jobs.get_job(record["job_id"])["phase"] == "failed"
+
+
+def test_gpu_activation_rejects_count_without_device_identity(tmp_path, monkeypatch, registry_db, signed_owner):
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match="device"):
+        _activate(root, record, release, review, probe=lambda _: jobs.profiles.ProbeEvidence("ready", 123, 1))
+    assert jobs.profiles.read_registry()["revision"] == 0
+
+
+@pytest.mark.parametrize("publication_failure", [False, True])
+def test_rollback_has_fresh_evidence_and_timestamp(tmp_path, monkeypatch, registry_db, signed_owner, publication_failure):
+    from dataclasses import replace
+    from datetime import timedelta
+    from utils.prebuilt import runtime_install as jobs
+    good = lambda _: _gpu_evidence((("Vulkan0", "AMD gfx1101"),), 123)
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    first = _activate(root, record, release, review, probe=good)["result"]
+    newer = replace(release, key="sample-r2-win-x64-vulkan", reviewed_sequence=2)
+    root, record, _, review = _ready_candidate(tmp_path, monkeypatch, action="update",
+        target_id=first["profile_id"], revision=1, generation=1, prior_release=newer)
+    second = _activate(root, record, newer, review, probe=good)["result"]
+    original = jobs.profiles.read_registry()
+    root, record, _, review = _ready_candidate(tmp_path, monkeypatch, action="rollback",
+        target_id=first["profile_id"], revision=2, generation=2,
+        retained_id=first["instance_id"], prior_release=release)
+    # Use a distinguishable wall clock without relying on elapsed clock resolution.
+    now = jobs._now() + timedelta(seconds=1)
+    class TestClock(jobs.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+    monkeypatch.setattr(jobs, "datetime", TestClock)
+    if publication_failure:
+        with registry_db() as conn:
+            conn.execute("CREATE TRIGGER fail_rollback BEFORE UPDATE ON app_settings "
+                "WHEN NEW.key = 'llama_runtime_install_jobs_v1' AND NEW.value_json LIKE '%\"phase\": \"installed\"%' "
+                "BEGIN SELECT RAISE(ABORT, 'injected rollback failure'); END")
+    later = lambda _: _gpu_evidence((("Vulkan0", "AMD gfx1101"),), 456)
+    if publication_failure:
+        with pytest.raises(Exception, match="injected rollback failure"):
+            _activate(root, record, release, review, probe=later)
+        assert jobs.profiles.read_registry() == original
+    else:
+        _activate(root, record, release, review, probe=later)
+        registry = jobs.profiles.read_registry()
+        assert registry["entries"][first["profile_id"]]["history"] == [second["instance_id"]]
+        old = original["instances"][first["instance_id"]]
+        new = registry["instances"][first["instance_id"]]
+        assert new == dict(old, validated_at=now.isoformat(), last_probe={"state":"ready", "build":456, "device_count":1})
+
+
+def test_managed_device_validation_leaves_cpu_and_unrestricted_gpu_policy_independent():
+    from dataclasses import replace
+    from utils.prebuilt import runtime_install as jobs
+    release = _parse(_manifest()).distributions[0].releases[0]
+    jobs._require_managed_device_evidence(replace(release, accelerator="cpu"),
+                                          jobs.profiles.ProbeEvidence("ready", 123, 0))
+    unrestricted = replace(release, device_families=())
+    jobs._require_managed_device_evidence(unrestricted, _gpu_evidence((("Vulkan0", "AMD Radeon RX 7800 XT"),)))
+    hip = replace(release, accelerator="hip")
+    jobs._require_managed_device_evidence(hip, _gpu_evidence((("ROCm0", "AMD Radeon gfx1101"),)))
+    with pytest.raises(RuntimeError, match="device"):
+        jobs._require_managed_device_evidence(unrestricted, _gpu_evidence((("Vulkan0", ""),)))
+    with pytest.raises(RuntimeError, match="device"):
+        jobs._require_managed_device_evidence(unrestricted, _gpu_evidence((("Vulkan0", "software renderer"),)))

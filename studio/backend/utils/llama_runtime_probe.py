@@ -146,6 +146,12 @@ def _bounded_command(argv, env, cwd, *, timeout, limit):
                 failure = "Runtime probe output could not be read"
                 break
             if finished.is_set() and proc.poll() is not None:
+                # The reader sets its terminal flags before finished. They may
+                # have changed since the first checks in this iteration.
+                if overflow.is_set():
+                    failure = "Runtime probe output limit exceeded"
+                elif read_error.is_set():
+                    failure = "Runtime probe output could not be read"
                 break
             if time.monotonic() >= deadline:
                 failure = "Runtime probe time limit exceeded"

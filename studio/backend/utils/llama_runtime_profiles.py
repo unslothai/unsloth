@@ -515,6 +515,9 @@ class ProbeEvidence:
     build: int | None = None
     # Last-known enumerated devices, not a hardware qualification or VRAM claim.
     device_count: int | None = None
+    # Private per-probe observations, consumed only by managed activation.
+    # Never persist or expose native device descriptions.
+    device_rows: tuple[tuple[str, str], ...] | None = None
 
     def record(self):
         if self.state != "ready" or (
