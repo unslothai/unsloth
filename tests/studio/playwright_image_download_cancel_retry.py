@@ -475,7 +475,9 @@ def main() -> None:
             )
             print("companion timeout state:", json.dumps(state, default = str, indent = 2))
             print(page.locator("body").inner_text()[:8_000])
-        assert state["starts"] == expected_initial_starts, state["starts"]
+        # Requested together, so they can arrive in any order.
+        assert sorted(state["starts"]) == sorted(expected_initial_starts), state["starts"]
+        expected_initial_starts = list(state["starts"])
         companion_row = page.locator(".hub-download-panel").filter(has_text = COMPANION_REPO)
         companion_row.wait_for(state = "visible", timeout = 10_000)
         panel_text = companion_row.inner_text()
