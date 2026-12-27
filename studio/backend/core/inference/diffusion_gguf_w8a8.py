@@ -17,9 +17,8 @@ SPEED_OPTIM = "gguf_int8_matmul"
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
 WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b"})
 WAN_ARCHS = frozenset({"gfx1151"})
-_WAN_MAX_BITS = (
-    5.4  # mean bits per weight: Q4_K_M 5.3, Q5_K_S 5.5; wider files were picked for precision
-)
+# Mean bits per weight: Q4_K_M 5.3, Q5_K_S 5.5. Wider files were picked for their precision.
+_WAN_MAX_BITS = 5.4
 VIDEO_FAMILIES = FAMILIES | WAN_FAMILIES
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 # gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
