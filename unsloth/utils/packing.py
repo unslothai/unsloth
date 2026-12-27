@@ -766,7 +766,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
 
     block_compile = sys.modules.get("unsloth.models._block_compile")
     if block_compile is None or load_disables_compile(model):
-        return None  # nothing compiles
+        return None
     keep = [i for i, row in enumerate(rows) if len(row) > 1]
     if _uncompiled_scores_are_dense(model):
         # Short rows keep dense scores small; the noise rules below need 64 scored tokens.

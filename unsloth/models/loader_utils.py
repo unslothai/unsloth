@@ -7669,14 +7669,14 @@ def _note_offline_retry(error, retry_error):
         pass
 
 
-# A load sets these for its own model; if they stay set, another family gets wrong dtypes or trains uncompiled.
+# If left set past their load, they give the next model family wrong dtypes or uncompiled training.
 LOAD_SCOPED_ENV_VARS = (
     "UNSLOTH_HIGH_PRECISION_LAYERNORM",
     "UNSLOTH_FORCE_CUSTOM_DTYPE",
     "UNSLOTH_COMPILE_DISABLE",
     "UNSLOTH_DISABLE_STATIC_GENERATION",
 )
-# A load's model still reads these after it, so only the next load restores them: {name: (before, after)}.
+# The loaded model still reads these, so the next load restores them: {name: (before, after)}.
 _LAST_LOAD_ENV = {}
 _NEXT_LOAD_RESETS = (
     "UNSLOTH_FORCE_FLOAT32",
