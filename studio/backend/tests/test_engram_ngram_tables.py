@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Standalone tables published as ngram/<model>-ngram-<PRECISION>.gguf, with no table shard
-(ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF, unslothai/unsloth#22460)."""
+"""Standalone ngram/ tables with no table shard (unslothai/unsloth#22460)."""
 
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ from test_engram_tables import (  # noqa: E402
     _write,
     real_repo_snapshots,  # noqa: F401 -- autouse: no lookup reaches this machine's Hub cache
 )
-from test_openai_auto_download import _Info, hub  # noqa: E402,F401 -- hub is a fixture
+from test_openai_auto_download import _Info, hub  # noqa: E402,F401
 
 from core.inference import engram_tables as et  # noqa: E402
 from core.inference.engram_tables import (  # noqa: E402
@@ -47,7 +46,6 @@ BF16_TABLE = "ngram/Qwen4-35B-A3B-ngram-BF16.gguf"
 Q8_TABLE = "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
 BF16 = 30
 
-# The repo's GGUFs as the Hub lists them (2026-12-09): no quant publishes its second shard.
 ISTA_LISTING = {
     "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf": 13386391840,
     "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf": 16613949728,
