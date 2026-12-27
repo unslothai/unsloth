@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib
 import importlib.util
 import inspect
 import os
@@ -29,6 +30,18 @@ def _clean_sliding_env(monkeypatch):
         "UNSLOTH_BLOCK_SLIDING_KERNEL",
     ):
         monkeypatch.delenv(key, raising = False)
+
+
+def _clean_router(monkeypatch, block_compile):
+    """Another test file's copy of _block_compile may have left its router installed."""
+    from transformers.integrations.sdpa_attention import sdpa_attention_forward
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    zoo = importlib.import_module(block_compile._FLASH_MODULE)
+    monkeypatch.setattr(zoo, "_ORIG_SDPA", [None])
+    monkeypatch.setattr(block_compile, "_BAND_CHECK", [None])
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", sdpa_attention_forward)
+    zoo.patch_gemma4_flash_sliding()
 
 
 def _window_mask(length, window, *real):
@@ -313,7 +326,6 @@ def test_olmo3_block_compile_uses_unmasked_gqa_sdpa_and_matches_gradients(monkey
     pytest.importorskip("unsloth_zoo")
     from torch._dynamo.testing import CompileCounter
     from transformers.models.olmo3 import modeling_olmo3
-    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
     from unsloth.models import _block_compile as B
 
     # Simulate patch_transformers_masks(): compiled create_sliding_window_causal_mask always returns a 4D bool mask.
@@ -367,10 +379,7 @@ def test_olmo3_block_compile_uses_unmasked_gqa_sdpa_and_matches_gradients(monkey
     model = transformers.Olmo3ForCausalLM(config).float().train()
     model.load_state_dict(ref_model.state_dict())
 
-    router = ALL_ATTENTION_FUNCTIONS["sdpa"]
-    if getattr(router, "_unsloth_block_band", False) and B._BAND_CHECK[0] is None:
-        monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", router.__wrapped__)
-
+    _clean_router(monkeypatch, B)
     counter, real_compile = CompileCounter(), torch.compile
     with monkeypatch.context() as patch:
         patch.setattr(B, "_CUDAGRAPH_MODE", "off")
@@ -491,6 +500,7 @@ def test_every_sliding_layer_of_a_compiled_olmo3_takes_the_fast_route(
     monkeypatch.setattr(B, "_band_kernel_ready", lambda *args: True)
     monkeypatch.setattr(B, "_band_kernel_checked", lambda q: True)
     monkeypatch.setattr(B, "_band_kernel_attention", interval)
+    _clean_router(monkeypatch, B)
     real_compile = torch.compile
     with monkeypatch.context() as patch:
         patch.setattr(B, "_CUDAGRAPH_MODE", "off")
