@@ -17136,6 +17136,11 @@ def _x86_64_windows() -> bool:
     return sys.platform == "win32" and _x86_64_linux_or_windows()
 
 
+def _arm64_windows() -> bool:
+    import platform
+    return sys.platform == "win32" and platform.machine().lower() == "arm64"
+
+
 def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """The two launches these were timed on: UD-Q4_K_XL with MTP, UD-IQ3_XXS with DFlash."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
@@ -18767,6 +18772,17 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
+    ),
+    # RTX Spark: beside an idle 32K chat a step takes 0.82 of the time.
+    _PinOptIn(
+        "LLAMA_KV_RANGE",
+        "UNSLOTH_INKLING_KV_RANGE",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = frozenset({"unified"}),
+        when = _idle_chats_stay_on_the_card,
+        host = _arm64_windows,
+        gpu_only = True,
     ),
     # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one.
     _PinOptIn(
