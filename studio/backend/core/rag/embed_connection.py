@@ -195,7 +195,7 @@ class ConnectionEmbeddingBackend:
                 f"(HTTP {response.status_code}): {detail}"
             )
         try:
-            items = sorted(response.json()["data"], key = lambda d: d.get("index", 0))
+            items = response.json()["data"]
             rows = [item["embedding"] for item in items]
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ConnectionEmbedderError(
@@ -205,6 +205,15 @@ class ConnectionEmbeddingBackend:
             raise ConnectionEmbedderError(
                 f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
             )
+        if any("index" in item for item in items):
+            indexes = [item.get("index") for item in items]
+            positions = range(len(texts))
+            if any(type(index) is not int for index in indexes) or set(indexes) != set(positions):
+                raise ConnectionEmbedderError(
+                    f"The connection {label!r} returned invalid embedding indexes for {model!r}."
+                )
+            by_index = dict(zip(indexes, rows))
+            rows = [by_index[position] for position in positions]
         return rows, connection_destination(provider)
 
     def encode(
