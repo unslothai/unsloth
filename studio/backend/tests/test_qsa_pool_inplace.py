@@ -122,7 +122,6 @@ def test_only_the_measured_launch_gets_more_context(tmp_path):
             env_before |= {_ENV: "1", _COMPACT: "1", _FLOOR: "320"}
             before[before.index("-c") + 1] = str(ctx)
             if "--preempt-ram" in before:
-                # The RAM for parked chats follows the context.
                 at = before.index("--preempt-ram") + 1
                 assert int(H.flag(argv, "--preempt-ram")) == pytest.approx(
                     int(before[at]), rel = 0.02
