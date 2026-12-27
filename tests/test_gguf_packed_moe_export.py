@@ -446,8 +446,8 @@ def test_a_studio_export_moves_the_files_into_its_premade_folder(
     import unsloth.save as S
 
     class Tokenizer:
-        def save_pretrained(self, folder, **kwargs):
-            (Path(folder) / "tokenizer.json").write_text("{}", encoding = "utf-8")
+        def save_pretrained(self, save_directory, **kwargs):
+            (Path(save_directory) / "tokenizer.json").write_text("{}", encoding = "utf-8")
 
     out, moved, move = tmp_path / "exports" / "model", [], S._move_merged_model
 
