@@ -748,21 +748,22 @@ function sendDocumentAnnotations(
     .catch(() => false);
 }
 
-function useStoredChatTitle(threadId: string | null): string | undefined {
-  const [title, setTitle] = useState<{ id: string; title: string } | null>(
-    null,
-  );
+function useStoredChatSummary(threadId: string | null) {
+  const [summary, setSummary] = useState<Pick<ThreadRecord, "id" | "title" | "modelId" | "modelGgufVariant">>();
   useEffect(() => {
     if (!threadId) return;
-    let live = true;
+    let revision = 0;
     const load = () => {
+      const read = ++revision;
       getStoredChatThread(threadId)
         .then((thread) => {
-          if (!live || !thread) return;
-          setTitle((current) =>
-            current?.id === threadId && current.title === thread.title
+          if (revision !== read || !thread) return;
+          const { id, title, modelId, modelGgufVariant } = thread;
+          setSummary((current) =>
+            current?.id === id && current.title === title &&
+            current.modelId === modelId && current.modelGgufVariant === modelGgufVariant
               ? current
-              : { id: threadId, title: thread.title },
+              : { id, title, modelId, modelGgufVariant },
           );
         })
         .catch(() => undefined);
@@ -773,11 +774,11 @@ function useStoredChatTitle(threadId: string | null): string | undefined {
     load();
     window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistoryUpdated);
     return () => {
-      live = false;
+      revision++;
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistoryUpdated);
     };
   }, [threadId]);
-  return title && title.id === threadId ? title.title : undefined;
+  return summary?.id === threadId ? summary : undefined;
 }
 
 // WebKitGTK restyles the whole thread on constraint re-register: keep constraints stable, resize once.
@@ -1081,9 +1082,9 @@ const SingleContent = memo(function SingleContent({
   }, [browserFullView]);
 
   const showChatDock = browserFullView && (!splitThreadId || mainHost);
-  const fullViewChatTitle = useStoredChatTitle(
+  const fullViewChatTitle = useStoredChatSummary(
     showChatDock ? artifactPanelThread : null,
-  );
+  )?.title;
 
   // Kept at one place in the tree in every layout, so switching layouts never remounts the thread.
   const threadPane = (
@@ -5340,9 +5341,20 @@ export function ChatPage({
     ],
   );
 
-  const passivePicker = useMemo(
-    () => ({ ...focusedPicker, open: false, configRequest: null }),
-    [focusedPicker],
+  const inactiveChat = useStoredChatSummary(
+    splitShown ? (splitFocused ? activeThreadId : splitThreadId ?? null) : null,
+  );
+  const passivePicker = useMemo<ComposerModelPickerSource>(
+    () => ({
+      ...focusedPicker,
+      open: false,
+      configRequest: null,
+      selection: {
+        id: inactiveChat?.modelId ?? "",
+        ggufVariant: inactiveChat?.modelGgufVariant ?? null,
+      },
+    }),
+    [focusedPicker, inactiveChat],
   );
   const composerPickerSource = splitFocused ? passivePicker : focusedPicker;
 

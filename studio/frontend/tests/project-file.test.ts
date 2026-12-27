@@ -11,7 +11,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("a project file holds Send until it is attached, and skipped and failed attachments cancel the waiting send", async () => {
   const read = { fails: false, folder: undefined as number | undefined };
-  const { attachProjectFile, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
+  const { attachProjectFile, beginComposerFileLoad, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
     zustand: { create },
     "./chat-api": { readProjectFile: async (_project: string, _path: string, folder?: number) => {
       read.folder = folder;
@@ -35,7 +35,13 @@ test("a project file holds Send until it is attached, and skipped and failed att
   assert.deepEqual([await failed(true), await failed(undefined), await failed(false)], [0, 1, 2]);
   read.fails = true;
   assert.equal(await failed(true), 3);
-  assert.equal(of("b").failed, 0);
+  const first = beginComposerFileLoad("b");
+  const second = beginComposerFileLoad("b");
+  first(true);
+  assert.deepEqual(of("b"), { loading: 1, failed: 0 });
+  second(false);
+  assert.deepEqual(of("b"), { loading: 0, failed: 1 });
+  assert.deepEqual(of("a"), { loading: 0, failed: 3 });
 });
 
 test("an attached file is the picked one only from the same project", () => {

@@ -651,7 +651,7 @@ import {
   isTemporaryDraft,
   temporaryDraftId,
 } from "@/features/chat/utils/composer-draft";
-import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
+import { beginComposerFileLoad, projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
@@ -2598,21 +2598,26 @@ function usePaneFiles(
   const paired = useChatRuntimeStore((s) =>
     !s.threadScopedSettingsPending && s.activeThreadId === threadId,
   );
-  const pendingDrop = useMemo(() => new Array<File>(), [runtimeThreadId]);
+  const fileLoadKey = useFileLoadKey(threadId);
+  const pendingDrop = useMemo(
+    () => new Array<{ files: File[]; finish: (ok: boolean) => void }>(),
+    [runtimeThreadId],
+  );
+  useEffect(() => () => {
+    for (const drop of pendingDrop.splice(0)) drop.finish(false);
+  }, [pendingDrop]);
   const attachDropped = (files: File[]) => {
     if (!detached && useChatSplitStore.getState().split && (!chatActive || !paired)) {
-      pendingDrop.push(...files);
+      pendingDrop.push({ files, finish: beginComposerFileLoad(fileLoadKey) });
       return;
     }
     addFiles(files);
   };
-  const addFiles = useCallback((files: File[]) => {
-    for (const file of files) {
-      aui
-        .composer()
-        .addAttachment(file)
-        .catch(() => {});
-    }
+  const addFiles = useCallback((files: File[], finish?: (ok: boolean) => void) => {
+    const attachments = files.map((file) => aui.composer().addAttachment(file));
+    void Promise.allSettled(attachments).then((results) =>
+      finish?.(results.every((r) => r.status === "fulfilled")),
+    );
   }, [aui]);
   // The first send remounts the composer, not the thread list item.
   const filesPanel = useMemo(() => ({ hidden: false }), [runtimeThreadId]);
@@ -2624,7 +2629,8 @@ function usePaneFiles(
     };
   }, [filesPanel, chatActive, detached, hideComposer]);
   useEffect(() => {
-    if (chatActive && paired && pendingDrop.length) addFiles(pendingDrop.splice(0));
+    if (!chatActive || !paired) return;
+    for (const { files, finish } of pendingDrop.splice(0)) addFiles(files, finish);
   }, [chatActive, paired, addFiles, pendingDrop]);
   const onDragOver = (e: ReactDragEvent) => {
     if (!isTauri && e.dataTransfer.types.includes("Files")) e.preventDefault();

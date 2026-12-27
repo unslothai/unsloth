@@ -22,23 +22,28 @@ export const useProjectFilesLoading = create(() => ({}) as Record<string, Loadin
 
 export const projectFilesOf = (state: Record<string, Loading>, chat: string): Loading => state[chat] ?? NONE;
 
-export async function attachProjectFile(
-  chat: string,
-  projectId: string,
-  path: string,
-  attach: (file: File) => Promise<boolean | undefined>,
-): Promise<boolean | undefined> {
+export function beginComposerFileLoad(chat: string) {
   const count = (loading: number, failed: number) =>
     useProjectFilesLoading.setState((state) => {
       const now = projectFilesOf(state, chat);
       return { [chat]: { loading: now.loading + loading, failed: now.failed + failed } };
     });
   count(1, 0);
+  return (attached: boolean) => count(-1, attached ? 0 : 1);
+}
+
+export async function attachProjectFile(
+  chat: string,
+  projectId: string,
+  path: string,
+  attach: (file: File) => Promise<boolean | undefined>,
+): Promise<boolean | undefined> {
+  const finish = beginComposerFileLoad(chat);
   let attached: boolean | undefined = false;
   try {
     attached = await attach(await projectFile(projectId, path));
     return attached;
   } finally {
-    count(-1, attached ? 0 : 1);
+    finish(Boolean(attached));
   }
 }
