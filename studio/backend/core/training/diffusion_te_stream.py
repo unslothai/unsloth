@@ -344,7 +344,9 @@ def place_text_encoders(pipe: Any, device: str) -> list[str]:
             cands.append((attr, enc, layers))
         if not cands:
             return []
-        free, _total = torch.cuda.mem_get_info()
+        from core.inference.diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info()
         need = sum(_module_bytes(enc) for _a, enc, _l in cands)
         if mode == "auto" and need + _MARGIN_BYTES <= free:
             return []
