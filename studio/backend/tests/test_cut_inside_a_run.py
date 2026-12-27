@@ -136,6 +136,7 @@ class Chat:
         calls = 0,
         notice_at = None,
         stop_after = None,
+        **asked,
     ):
         """One message; returns the prompts sent for it and the merged report the page saves."""
         self._save("user", _text(text))
@@ -165,6 +166,7 @@ class Chat:
             context_overflow = "truncate_oldest",
             max_tokens = WINDOW,
             nudge_tool_calls = True,
+            **asked,
             **({"thread_id": CHAT} if self.saved else {}),
         ):
             if event.get("type") == "context_truncated":
@@ -244,7 +246,8 @@ def test_a_message_without_tools_goes_on_from_it_too(chat, saved):
     assert role == "user" and text.endswith("Thanks.")
 
 
-def test_the_open_steps_of_the_plan_stay_when_its_call_goes(chat):
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_open_steps_of_the_plan_stay_when_its_call_goes(chat, refused):
     steps = [
         {"step": f"Step {index}", "status": "completed" if index < 2 else "pending"}
         for index in range(5)
@@ -276,6 +279,12 @@ def test_the_open_steps_of_the_plan_stay_when_its_call_goes(chat):
         {"role": "assistant", "content": "", "tool_calls": [call]},
         {"role": "tool", "tool_call_id": "p", "content": "Task list updated: 2 of 5 done."},
     ]
+    if refused:
+        wrong = {**call, "id": "q", "function": {"name": "update_todos", "arguments": "{}"}}
+        plan += [
+            {"role": "assistant", "content": "", "tool_calls": [wrong]},
+            {"role": "tool", "tool_call_id": "q", "content": "Error: todos must be a list."},
+        ]
     run = [asked, *plan, *(row for index in range(40) for row in made(index))]
     record = turn_record.TurnRecord(lambda: run)
     fitted, _ = llama_cpp._fit_context(
@@ -592,3 +601,47 @@ def test_another_chat_never_gets_the_prompt(monkeypatch):
         turn_record.TurnRecord(list, ("me", "a")).goes_on([{**asked, "content": "x"}, *run[1:]])
         is None
     )
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_run_made_again_never_gets_the_prompt_of_the_first(chat, saved):
+    chat = chat(saved = saved, ids = "call_0")
+    chat.say("Read all files.", calls = CALLS)
+    chat.history, chat.rows = [], 0
+    sent, _ = chat.say("Read all files.", calls = 1)
+    before = [*sent[-1], ("assistant", "Done.", [])]
+    sent, _ = chat.say("Make a commit.")
+    assert sent[0] == [*before, ("user", "Make a commit.", [])]
+
+
+@pytest.mark.parametrize("reads_again", [True, False])
+def test_thinking_switched_after_the_run(chat, reads_again):
+    chat = chat(template = "{% if enable_thinking %}[on]{% endif %}" * reads_again + KEEPS)
+    chat.say("Read all files.", calls = CALLS, enable_thinking = True)
+    _, report = chat.say("Make a commit.", enable_thinking = False)
+    assert report["checkpoint_started"] == reads_again
+
+
+def test_what_was_looked_up_inside_a_question_stays_there(chat, monkeypatch):
+    monkeypatch.setitem(globals(), "TOOLS", TOOLS[:1])
+    chat = chat(reserve = 1000)
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Give me a recipe for pea soup. " * 8)
+    chat.say("Read all files about the allotment key.", calls = 37)
+    for text in ("Make a commit about the allotment key.", "Thanks.", "Bye."):
+        before, first = chat.payloads[-1]["messages"], len(chat.payloads)
+        assert "<recalled_conversation>" in str(before)
+        chat.say(text)
+        assert chat.payloads[first]["messages"][: len(before)] == before
+
+
+def test_a_compaction_that_removes_a_look_up_keeps_the_same_calls_later(chat):
+    chat = chat(reserve = 2048)
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Read all files about the allotment key.", calls = 45)
+    assert _look_ups(chat.payloads[-1]["messages"])
+    sent, report = chat.say("Read all files.", calls = 10)
+    assert report["checkpoint_started"]
+    before = _own(sent[-1])
+    sent, report = chat.say("Thanks.")
+    assert not report["checkpoint_started"] and _own(sent[0])[: len(before)] == before

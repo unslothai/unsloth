@@ -23,6 +23,7 @@ from core.inference import instruction_pin, task_list
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
     _ARG_COMPACTION_TOTAL_FLOOR_CHARS,
+    AskedAgain,
     SentAgain,
     _counted_overflow,
     _reply_floor,
@@ -1060,14 +1061,18 @@ def _standins(exchange: _Exchange) -> tuple[dict, dict]:
 
 def _open_plan(dropped: list[_Exchange], live: list[_Exchange], chars: float) -> list[dict]:
     """The newest task list, when its call went and steps are open: its result does not name them."""
-    plans = [exchange for exchange in (*dropped, *live) if exchange.name == task_list.TOOL_NAME]
+    plans = [
+        exchange
+        for exchange in (*dropped, *live)
+        if exchange.name == task_list.TOOL_NAME and not is_tool_error(exchange.body)
+    ]
     if not plans or plans[-1] is dropped[-1] or any(plans[-1] is exchange for exchange in live):
         return []
     plan, steps = plans[-1], plans[-1].arguments.get("todos")
     is_open = isinstance(steps, list) and any(
         isinstance(step, dict) and step.get("status") != "completed" for step in steps
     )
-    if not is_open or is_tool_error(plan.body) or len(json.dumps(steps)) > chars:
+    if not is_open or len(json.dumps(steps)) > chars:
         return []
     host, reply = _standins(plan)
     return [host, {**reply, "content": plan.body}]
@@ -1161,11 +1166,13 @@ class _Sent(NamedTuple):
     cut: Optional[dict]
     said: list[tuple]
     before: list[dict]
+    request: dict
     between: list[dict]
     # What the reset saved with its boundary, for a later message that is not sent this way.
     boundary: dict
-    # The chat is known to be longer than this many tokens.
+    # The chat is longer than this many tokens.
     over: int
+    thinking: Optional[tuple]
 
 
 # By account and chat. In memory: without this process the server's prompt cache is gone too.
@@ -1179,12 +1186,14 @@ class TurnRecord:
         self,
         branch: Callable[[], list[dict]],
         chat: Optional[tuple] = None,
-        extends: Callable[[bool], bool] = lambda _thought: True,
+        extends: Callable[[bool, Optional[tuple]], bool] = lambda _thought, _then: True,
+        thinking: Optional[tuple] = None,
     ):
-        """``extends``: whether the template leaves a run, with thoughts or without, as it was in the next prompt."""
+        """``extends``: whether the next prompt starts with a run that had thoughts or not and was sent with these settings."""
         self._branch = branch
         self._chat = chat
         self._extends = extends
+        self._thinking = thinking
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
         self.boundary: dict = {}
@@ -1231,7 +1240,14 @@ class TurnRecord:
         if source and (start or end > 1) and (cut.get("id") if cut else left):
             self._request = sent[start]
             self._sent = _Sent(
-                cut, _said(source), sent[:start], sent[start + 1 : end], boundary or {}, over
+                cut,
+                _said(source),
+                sent[:start],
+                sent[start],
+                sent[start + 1 : end],
+                boundary or {},
+                over,
+                self._thinking,
             )
         self._store()
 
@@ -1254,7 +1270,11 @@ class TurnRecord:
         if self._sent is None:
             at = next((i for i, m in enumerate(prompt) if source_of(m) is request), len(prompt))
             return None, prompt[at + 1 :]
-        front = {id(m) for m in (self._request, *self._sent.between)} if self._sent else ()
+        if self._request is not None and not any(m is self._request for m in prompt):
+            # An inline look-up puts what it found into a copy of the request.
+            at = _followup_index(prompt, [request]) if request else None
+            self._request = self._request if at is None else prompt[at]
+        front = {id(m) for m in (self._request, *self._sent.between)}
         place = max((i for i, message in enumerate(prompt) if id(message) in front), default = None)
         if place is None:
             return None, []
@@ -1262,16 +1282,18 @@ class TurnRecord:
         if asked is not None:
             # Look-ups of earlier turns can leave between the cut and this.
             self._sent = self._sent._replace(
-                before = prompt[:asked], between = prompt[asked + 1 : place + 1]
+                before = prompt[:asked],
+                request = prompt[asked],
+                between = prompt[asked + 1 : place + 1],
             )
             self._store()
-        if not self._stays(prompt[place + 1 :]):
+        if not self._stays(prompt[place + 1 :], self._thinking):
             return None, []
         return self._sent.cut, prompt[place + 1 :]
 
-    def _stays(self, run: list[dict]) -> bool:
+    def _stays(self, run: list[dict], then: Optional[tuple]) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
-        return self._extends(any(message.get("reasoning_content") for message in run))
+        return self._extends(any(message.get("reasoning_content") for message in run), then)
 
     def _run(self, messages: list[dict]) -> Optional[tuple[_Sent, int, list[dict]]]:
         """How the finished run was sent, where its request stands and what is left of it; None when not in the cache."""
@@ -1288,8 +1310,14 @@ class TurnRecord:
                 return None
         else:
             return None
+        if asked + 1 == len(messages):
+            # Made again: the calls of the new run can have the same ids.
+            with _SENT_LOCK:
+                if _SENT.get(self._chat) is sent:
+                    del _SENT[self._chat]
+            return None
         run = rows_after_cut(messages[asked + 1 :], sent.cut)
-        return (sent, asked, run) if run and self._stays(run) else None
+        return (sent, asked, run) if run and self._stays(run, sent.thinking) else None
 
     def request_of_run(self, messages: list[dict]) -> Optional[int]:
         found = self._run(messages)
@@ -1307,7 +1335,10 @@ class TurnRecord:
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
         )
         self._made.update((id(message), message) for message in (*before, *between))
-        return [*before, messages[asked], *between, *run]
+        request = messages[asked]
+        if _text_of(request) != _text_of(sent.request):
+            request = AskedAgain(request, content = sent.request.get("content"))
+        return [*before, request, *between, *run]
 
     def originals(self, messages: list[dict]) -> list[dict]:
         return [message for message in messages if id(message) not in self._made]

@@ -51116,8 +51116,10 @@ def _count_chat_context_tokens(
             backend,
             thread_id,
             messages,
-            (template_kwargs or {}).get("enable_thinking"),
-            (template_kwargs or {}).get("preserve_thinking"),
+            tuple(
+                (template_kwargs or {}).get(name)
+                for name in ("enable_thinking", "preserve_thinking", "reasoning_effort")
+            ),
         )
         if sticky > 0 or recap.get("sticky_thoughts") or earlier.goes_on(messages):
             fitted, truncation = _fit_with_instruction_pins(

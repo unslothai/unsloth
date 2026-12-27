@@ -82,6 +82,7 @@ from core.inference.context_window import (
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
+    AskedAgain,
     SentAgain,
     WithoutThought,
     counted_without_thoughts,
@@ -2193,7 +2194,7 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
         default = max(0, len(messages) - 1),
     )
     if any(isinstance(message, SentAgain) for message in conversation):
-        # Saved as after the run itself: only what left before its request, the first message that is not one of them.
+        # As after the run itself: only what left before its request.
         request = source_of(next((m for m in conversation if not isinstance(m, SentAgain)), {}))
         cutoff = next((at for at, m in enumerate(messages) if m is request), cutoff)
     is_live = _live_test(conversation, messages)
@@ -3268,7 +3269,7 @@ def _sticky_key(thread_id: str) -> tuple[str, str]:
 
 
 def _record_key(backend, thread_id: Optional[str], messages: list[dict]) -> tuple:
-    # With the process: another one, for a new model or after a reload, has nothing of it in its cache.
+    # Another process has nothing of it in its cache.
     process = getattr(backend, "_process", None)
     server = id(process), getattr(process, "pid", None)
     if thread_id:
@@ -3278,27 +3279,27 @@ def _record_key(backend, thread_id: Optional[str], messages: list[dict]) -> tupl
     return *_sticky_key(""), _message_digest({"content": opening}), server
 
 
-def _earlier_record(backend, thread_id, messages, enable_thinking, preserve_thinking):
-    """For a message without tools: it calls none, but goes on from a run that did."""
+def _earlier_record(
+    backend,
+    thread_id,
+    messages,
+    thinking: tuple,
+    branch = list,
+):
+    """Without ``branch`` for a message without tools: it calls none, but goes on from a run that did."""
     from core.inference.turn_record import TurnRecord
-
-    template = _rendered_chat_template(backend)
     return TurnRecord(
-        list,
+        branch,
         _record_key(backend, thread_id, messages),
-        lambda thought: _next_message_extends(
-            template, thought, enable_thinking, preserve_thinking
+        lambda thought, then: _next_message_extends(
+            _rendered_chat_template(backend), thought, then, thinking
         ),
+        thinking,
     )
 
 
 @functools.lru_cache(maxsize = 32)
-def _next_message_extends(
-    template: Optional[str],
-    thought: bool,
-    enable_thinking: Optional[bool],
-    preserve_thinking: Optional[bool],
-) -> bool:
+def _next_message_extends(template: Optional[str], thought: bool, then: tuple, now: tuple) -> bool:
     """Whether the prompt of a run is the start of the next message's prompt; if not, the server reads all of it."""
     from core.inference.chat_template_helpers import render_template_probe
 
@@ -3315,14 +3316,21 @@ def _next_message_extends(
         {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
     ]
     after = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
-    asked = {"bos_token": "", "eos_token": "", "add_generation_prompt": False}
-    if enable_thinking is not None:
-        asked["enable_thinking"] = enable_thinking
-    if preserve_thinking is not None:
-        asked["preserve_thinking"] = preserve_thinking
+
+    def render(messages: list[dict], thinking: tuple) -> str:
+        names = "enable_thinking", "preserve_thinking", "reasoning_effort"
+        asked = {name: value for name, value in zip(names, thinking) if value is not None}
+        return render_template_probe(
+            template,
+            messages = messages,
+            bos_token = "",
+            eos_token = "",
+            add_generation_prompt = False,
+            **asked,
+        )
+
     try:
-        first = render_template_probe(template, messages = run, **asked)
-        return render_template_probe(template, messages = [*run, *after], **asked).startswith(first)
+        return render([*run, *after], now).startswith(render(run, then))
     except Exception:  # noqa: BLE001 -- unknown: the run is compacted as it would be without this
         return False
 
@@ -3334,6 +3342,8 @@ def _stored_recall_prefixes(thread_id: str) -> list[str]:
 
 
 def _without_recall(message: dict, prefixes: list[str]) -> dict:
+    if isinstance(message, AskedAgain):
+        return message.source
     if not prefixes or message.get("role") != "user":
         return message
     content = message.get("content")
@@ -68889,7 +68899,10 @@ class LlamaCppBackend:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 _record = _earlier_record(
-                    self, thread_id, openai_messages, enable_thinking, preserve_thinking
+                    self,
+                    thread_id,
+                    openai_messages,
+                    (enable_thinking, preserve_thinking, reasoning_effort),
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -69852,13 +69865,12 @@ class LlamaCppBackend:
         ]
         from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
 
+        _thinking = enable_thinking, preserve_thinking, reasoning_effort
         _earlier = EarlierRecalls(
             thread_id,
             conversation,
             _model_key,
-            _earlier_record(
-                self, thread_id, conversation, enable_thinking, preserve_thinking
-            ).request_of_run(conversation),
+            _earlier_record(self, thread_id, conversation, _thinking).request_of_run(conversation),
         )
         conversation = list(_earlier.messages)
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
@@ -69924,12 +69936,12 @@ class LlamaCppBackend:
             return _live_branch
 
         # Read only when a fit resets, which is before the branch gets the messages it drops.
-        _turn_record = TurnRecord(
+        _turn_record = _earlier_record(
+            self,
+            thread_id,
+            conversation,
+            _thinking,
             lambda: [*_live_branch, *_new_to_branch(conversation)],
-            _record_key(self, thread_id, conversation),
-            lambda thought: _next_message_extends(
-                _rendered_chat_template(self), thought, enable_thinking, preserve_thinking
-            ),
         )
 
         def _keep_recalled(anchored: list[dict]) -> None:
@@ -70946,6 +70958,12 @@ class LlamaCppBackend:
                             conversation, (_request_branch, _live_branch, _before_fit)
                         )
                         if _shorter is not conversation:
+                            if truncation.get("boundary_exchanges"):
+                                # Else the next message keeps older calls in their place.
+                                _gone = (len(conversation) - len(_shorter)) // 2
+                                truncation["boundary_exchanges"] = max(
+                                    0, truncation["boundary_exchanges"] - _gone
+                                )
                             conversation = _shorter
                             truncation["prompt_tokens_after"] = _fit_count_tokens(
                                 conversation, safe_tools, _reasoning_kw
