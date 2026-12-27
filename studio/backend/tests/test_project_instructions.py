@@ -78,7 +78,6 @@ def test_the_file_stands_in_for_the_typed_text_and_survives_reload(env):
     project = studio_db.get_chat_project("p1")
     assert project["instructionsFile"] == "docs/agent.md"
     assert pi.project_instructions_text(project) == f"Run tests in {folder}."
-    # Edits to the file are picked up on the next read.
     (folder / "docs/agent.md").write_text("Use pnpm.", encoding = "utf-8")
     assert pi.project_instructions_text(studio_db.get_chat_project("p1")) == "Use pnpm."
 
@@ -98,7 +97,6 @@ def test_a_missing_or_empty_file_falls_back_to_the_typed_text_and_says_why(env):
         "instructions.md could not be read or is empty.",
     )
     assert pi.project_instructions_text(project) == "Typed rules."
-    # A folder at that name is not a file either.
     (folder / "instructions.md").unlink()
     (folder / "instructions.md").mkdir()
     assert pi.project_instructions_text(project) == "Typed rules."

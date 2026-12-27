@@ -1444,7 +1444,6 @@ export type ProjectInstructionsRecord = {
   fileError?: string | null;
 };
 
-/** What a project's chats are sent as its instructions, and why a set file is not used. */
 export async function getChatProjectInstructions(
   projectId: string,
 ): Promise<ProjectInstructionsRecord> {
