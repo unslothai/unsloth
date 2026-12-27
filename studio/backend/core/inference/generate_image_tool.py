@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .diffusion_conditioning import MAX_REQUEST_SIDE, default_txt2img_size
+from .media_chat_tools import CANNOT_EDIT
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +45,6 @@ ENOUGH_ORDERED = (
     "account. {made} arrived; they are in this chat and in the Images gallery. Do not order another one in "
     "this reply. Tell the user in plain words how many pictures were made, that you stopped so the bill does not "
     "grow unnoticed, and that you can make up to {ordered} more if they ask for more in their next message."
-)
-# Nor this one: another way would be a new picture passed off as the changed one.
-CANNOT_EDIT = (
-    "The image model in use makes new pictures only and cannot change one. No picture was made. Do not call another "
-    "tool: tell the user this in text, and that a model that can edit is picked on the Images page."
 )
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
