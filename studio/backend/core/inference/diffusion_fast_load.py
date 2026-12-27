@@ -864,7 +864,8 @@ def mapped_tensors_to_device(tensors: Sequence[Any], device: Any) -> Optional[li
             return None
         held = [False] * len(tensors)
         if sys.platform == "linux":
-            held = _all_in_page_table(tensors)
+            with contextlib.suppress(OSError, IndexError):  # no pagemap in some containers
+                held = _all_in_page_table(tensors)
         ring = iter(_ring_copy([t for t, ok in zip(tensors, held) if not ok], device))
         return [t.to(device) if ok else next(ring) for t, ok in zip(tensors, held)]
     except Exception:  # noqa: BLE001 - the stock copy is slow there, never wrong

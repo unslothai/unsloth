@@ -422,6 +422,14 @@ def test_only_a_shared_memory_chip_copies_through_the_ring(monkeypatch):
     assert len(fast.mapped_tensors_to_device([torch.ones(2)], "cuda")) == 1
     assert calls == [1]
 
+    def unreadable(_tensors):
+        raise PermissionError("pagemap")
+
+    monkeypatch.setattr(fast.sys, "platform", "linux")
+    monkeypatch.setattr(fast, "_all_in_page_table", unreadable)
+    assert len(fast.mapped_tensors_to_device([torch.ones(2)], "cuda")) == 1
+    assert calls == [1, 1]
+
     def broken(*_a):
         raise RuntimeError("no pinned memory")
 

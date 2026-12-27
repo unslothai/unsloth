@@ -2180,7 +2180,10 @@ def _run_encode_on(
         from core.inference.diffusion_te_embed_host import set_device
         set_device(model, device)
     # Restores by repointing; on unified memory Module.to("cpu") would replace the file view with a private copy.
-    repoints = _discrete_card(device) or _staged_from_file(config) or _shares_ram(device)
+    # Module.to would also skip the bounce buffer.
+    repoints = (
+        _discrete_card(device) or _staged_from_file(config) or _shares_ram(device) or _BOUNCE["on"]
+    )
     whole = _Onload(device) if onloaded and repoints and _onloads_whole(model) else None
     try:
         if whole is None and onloaded:

@@ -117,6 +117,28 @@ def test_a_dgx_spark_always_uses_the_buffer(monkeypatch):
     assert worker._bounce_for_encode(None, "cuda") is False
 
 
+@pytest.mark.parametrize("bounce", [True, False])
+def test_a_whole_onload_on_a_dgx_spark_reaches_the_buffer(monkeypatch, mapped, bounce):
+    _, views = mapped
+    monkeypatch.setattr(worker, "_bounce_for_encode", lambda *_a: bounce)
+    monkeypatch.setattr(worker, "_discrete_card", lambda _d: False)
+    monkeypatch.setattr(worker, "_shares_ram", lambda _d: False)
+    monkeypatch.setattr(worker, "_forward_to_host", lambda *a, **k: (1, 2))
+    monkeypatch.setattr(worker, "_empty_accelerator_cache", lambda _d: None)
+    monkeypatch.setitem(worker._BOUNCE, "on", False)
+    real = worker._Onload
+    monkeypatch.setattr(worker, "_Onload", lambda _device: real("cpu"))
+    module = _module(views)
+    moved = []
+    monkeypatch.setattr(module, "to", lambda d: moved.append(str(d)))
+    worker._BOUNCED["bytes"] = 0
+    worker._run_encode_on(module, {"device": "cuda:0", "resident": False}, None, "cuda:0", None)
+    total = sum(t.numel() * t.element_size() for t in views.values())
+    assert worker._BOUNCED["bytes"] == (total if bounce else 0)
+    assert bool(moved) is not bounce
+    assert all(getattr(module, n) is views[n] for n in views)
+
+
 def test_file_backed_spans_read_proc_maps(tmp_path):
     maps = tmp_path / "maps"
     maps.write_text(
