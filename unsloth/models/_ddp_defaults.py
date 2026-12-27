@@ -734,6 +734,18 @@ def _grad_accum_steps(trainer, accelerator):
     return 1
 
 
+def _handler_sets_lazy_buckets(handler):
+    """A user's own handler class that names lazy_bucket_allocation keeps its value; UNSLOTH_DDP_LAZY_BUCKETS=1 wins."""
+    from accelerate.utils import DistributedDataParallelKwargs
+
+    if os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower() in ("1", "true", "on", "yes"):
+        return False
+    return _LAZY_KWARG in handler.to_kwargs() or (
+        _LAZY_KWARG in type(handler).__dataclass_fields__
+        and _LAZY_KWARG not in DistributedDataParallelKwargs.__dataclass_fields__
+    )
+
+
 def _lazy_buckets_handler(handler):
     """accelerate's DDP kwargs dataclass has no lazy_bucket_allocation field, so a to_kwargs subclass adds it."""
     from accelerate.utils import DistributedDataParallelKwargs
@@ -803,6 +815,8 @@ def _prepare_ddp_handler(
         _note("hook_bad", f"Unsloth: UNSLOTH_DDP_COMM_HOOK={hook} ignored (use bf16 or fp16).")
     # torch >= 2.15: lazy buckets are freed after backward, not held beside the next micro-batch's gradients.
     lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum, grpo_peft)
+    if lazy is None and _handler_sets_lazy_buckets(handler):
+        lazy = "off"
     if lazy is None:
         handler = _lazy_buckets_handler(handler)
         changed = True
