@@ -31,10 +31,7 @@ export interface SidebarDragItem {
   section: SidebarSection;
   scope: string;
   projectId: string | null;
-  /** A saved single chat, which can also be dropped on the chat page to open it in a split view. */
   splittable?: boolean;
-  /** The row's title, for the split pane header. */
-  title?: string;
 }
 
 export interface SidebarDropZone {

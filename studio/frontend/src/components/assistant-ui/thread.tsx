@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import "@/i18n/en/surfaces";
+import { ChatActiveContext } from "@/features/chat/runtime-provider";
+import { mainThreadId, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
@@ -2566,7 +2568,10 @@ function useShownThreadId(): string | null {
   const detached = useInDetachedChat();
   const own = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? threadListItem.id);
   const active = useChatRuntimeStore((s) => s.activeThreadId);
-  return detached ? own : active;
+  const shown = useChatSplitStore((state) =>
+    state.split?.threadId === own ? own : mainThreadId(active, state),
+  );
+  return detached ? own : shown;
 }
 
 export const Thread: FC<{
@@ -2788,7 +2793,10 @@ export const Thread: FC<{
     }
   };
   const detached = useInDetachedChat();
-  const chatActive = useChatActive();
+  const otherPaneFocused = useChatSplitStore((s) =>
+    !detached && s.returnTo !== undefined && s.split?.threadId !== targetThreadId,
+  );
+  const chatActive = useChatActive() && !otherPaneFocused;
   const windowDragging = useWindowFileDrop(
     chatActive && !hideComposer && !detached,
     () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR),
@@ -2802,6 +2810,7 @@ export const Thread: FC<{
   );
 
   return (
+    <ChatActiveContext.Provider value={chatActive}>
     <GeneratedImageOverlayProvider key={runtimeThreadId} threadId={threadId}>
       <PageDragContext.Provider value={pageDragging || windowDragging}>
       <IntentAwareScrollProvider value={autoScrollContext}>
@@ -2939,6 +2948,7 @@ export const Thread: FC<{
       <DeleteMessageDialogMount />
       </PageDragContext.Provider>
     </GeneratedImageOverlayProvider>
+    </ChatActiveContext.Provider>
   );
 });
 Thread.displayName = "Thread";

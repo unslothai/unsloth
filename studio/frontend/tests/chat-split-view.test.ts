@@ -4,67 +4,79 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  closeChatSplit,
-  openChatInSplit,
-  splitThreadId,
-  useChatSplitStore,
-} from "../src/features/chat/stores/chat-split-store.ts";
+import { changeSplit, focusPane, mainThreadId, useChatSplitStore } from "../src/features/chat/stores/chat-split-store.ts";
+import { reservePreStreamRun, releasePreStreamRunReservation } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
+import { readSrc } from "./helpers/kit.ts";
 
-test("opening, replacing and closing the split pane", () => {
-  closeChatSplit();
-  assert.equal(splitThreadId(), null);
-  openChatInSplit({ threadId: "t1", projectId: null, title: "First" });
-  assert.equal(splitThreadId(), "t1");
-  openChatInSplit({ threadId: "t2", projectId: "p1", title: "Second" });
-  assert.deepEqual(useChatSplitStore.getState().split, {
-    threadId: "t2",
-    projectId: "p1",
-    title: "Second",
-  });
-  closeChatSplit();
-  assert.equal(useChatSplitStore.getState().split, null);
+const chat = (threadId: string) => ({ threadId, projectId: null, title: threadId });
+
+function runtime(active: string | null) {
+  useChatSplitStore.setState(useChatSplitStore.getInitialState());
+  return {
+    activeThreadId: active,
+    runningByThreadId: {} as Record<string, boolean>,
+    setActiveThreadId(id: string | null) { this.activeThreadId = id; },
+  };
+}
+
+test("focus changes the settings owner but not the route or a materialized draft", () => {
+  for (const id of [null, "A", "__LOCALID_saved"]) {
+    const store = runtime(id);
+    if (id) assert.equal(changeSplit(store, chat(id)), false);
+    assert.ok(changeSplit(store, chat("B")));
+    focusPane(store, true);
+    focusPane(store, true);
+    assert.equal(store.activeThreadId, "B");
+    assert.equal(mainThreadId(store.activeThreadId, useChatSplitStore.getState()), id);
+    if (id) assert.equal(changeSplit(store, chat(id)), false);
+    assert.ok(changeSplit(store, chat("C")));
+    assert.equal(store.activeThreadId, id);
+    focusPane(store, true);
+    assert.ok(changeSplit(store, null));
+    assert.equal(store.activeThreadId, id);
+  }
 });
 
-test("the drag flag only notifies on a change", () => {
-  const store = useChatSplitStore;
-  store.getState().setDragging(false);
-  let calls = 0;
-  const stop = store.subscribe(() => {
-    calls += 1;
-  });
-  store.getState().setDragging(true);
-  store.getState().setDragging(true);
-  store.getState().setDragging(false);
-  stop();
-  assert.equal(calls, 2);
+test("leaving the split does not undo a newer navigation", () => {
+  const store = runtime("A");
+  changeSplit(store, chat("B"));
+  focusPane(store, true);
+  store.setActiveThreadId("C");
+  focusPane(store, false);
+  assert.equal(store.activeThreadId, "C");
+  assert.equal(useChatSplitStore.getState().returnTo, undefined);
 });
 
-test("the split pane's runtime leaves the store-wide syncs to the main view", async () => {
-  const { readSrcAsync } = await import("./helpers/kit.ts");
-  const provider = await readSrcAsync("features/chat/runtime-provider.tsx");
-  // A second ThreadScopedSettingsSync would reset or pair the focused chat's settings twice.
-  assert.match(
-    provider,
-    /\{splitPane \? null : \(\s*<>\s*<ThreadScopedSettingsSync/,
-  );
-  const pane = await readSrcAsync("features/chat/split-chat-pane.tsx");
+test("a pending send or live reply blocks both close and replacement", () => {
+  const store = runtime("A");
+  changeSplit(store, chat("B"));
+  const token = reservePreStreamRun(["B"]);
+  assert.ok(token);
+  try {
+    for (const next of [null, chat("C")]) assert.equal(changeSplit(store, next), false);
+  } finally {
+    releasePreStreamRunReservation(token);
+  }
+  store.runningByThreadId.B = true;
+  for (const next of [null, chat("C")]) assert.equal(changeSplit(store, next), false);
+  assert.equal(useChatSplitStore.getState().split?.threadId, "B");
+  store.runningByThreadId.B = false;
+  assert.ok(changeSplit(store, null));
+});
+
+test("the split uses its own thread and leaves global syncs to the main runtime", () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /!splitPane && \(\s*<>[\s\S]*?<ThreadScopedSettingsSync[\s\S]*?<ThreadContextUsageRecount[\s\S]*?<\/>/);
+  const pane = readSrc("features/chat/split-chat-pane.tsx");
   assert.match(pane, /splitPane=\{true\}/);
+  assert.match(pane, /targetThreadId=\{split.threadId\}/);
   assert.match(pane, /syncActiveThreadId=\{false\}/);
+  assert.match(provider, /backgroundedRef.current = passive;/);
+  assert.match(provider, /backgrounded=\{passive\}/);
 });
 
-test("the base view is wrapped by an element that is always rendered", async () => {
-  const { readSrcAsync } = await import("./helpers/kit.ts");
-  const page = await readSrcAsync("features/chat/chat-page.tsx");
-  // Wrapping only while split would remount the base runtime and cancel its reply (#8908).
+test("opening the second pane never replaces the base wrapper", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /data-chat-split-root=""[\s\S]{0,200}: "contents"/);
   assert.doesNotMatch(page, /\{splitShown \? \(\s*<div[^>]*data-chat-split-root/);
-});
-
-test("only saved single chats can be dropped into the split", async () => {
-  const { readSrcAsync } = await import("./helpers/kit.ts");
-  const sidebar = await readSrcAsync("components/app-sidebar.tsx");
-  assert.match(sidebar, /splittable: item\.type === "single"/);
-  const drag = await readSrcAsync("features/chat/hooks/use-sidebar-drag.ts");
-  assert.match(drag, /dragged\.kind !== "chat" \|\| !dragged\.splittable/);
 });

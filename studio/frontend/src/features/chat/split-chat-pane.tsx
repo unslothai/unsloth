@@ -4,7 +4,7 @@
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect } from "react";
 
 import { Thread } from "@/components/assistant-ui/thread";
 import { Spinner } from "@/components/ui/spinner";
@@ -15,21 +15,17 @@ import { cn } from "@/lib/utils";
 import { ChatRuntimeProvider } from "./runtime-provider";
 import {
   type ChatSplit,
+  changeSplit,
   CHAT_SPLIT_DROP_ATTR,
   useChatSplitStore,
 } from "./stores/chat-split-store";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { type SplitPaneStatus, useSplitPaneStatus } from "./split-pane-status";
+import type { SplitPaneStatus } from "./split-pane-status";
 import { trackThreadScroll } from "./thread-scroll-flag";
-import { getStoredChatThread } from "./utils/chat-history-storage";
+import { subscribeChatHistoryUpdated } from "./api/chat-api";
+import { onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
 
-export function SplitPaneStatusChip({
-  status,
-  className,
-}: {
-  status: SplitPaneStatus;
-  className?: string;
-}): ReactElement | null {
+function SplitPaneStatusChip({ status }: { status: SplitPaneStatus }): ReactElement | null {
   const t = useT();
   if (status === "idle") return null;
   const label =
@@ -45,7 +41,6 @@ export function SplitPaneStatusChip({
         status === "approval"
           ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
           : "bg-muted text-muted-foreground",
-        className,
       )}
     >
       {status === "generating" ? (
@@ -58,40 +53,31 @@ export function SplitPaneStatusChip({
   );
 }
 
-/** The record's title once read, so a rename or an auto-title after the split opened still shows. */
-function useSplitTitle(split: ChatSplit): string | null {
-  const [title, setTitle] = useState<string | null>(split.title);
-  const generating = useChatRuntimeStore((state) =>
-    Boolean(state.runningByThreadId[split.threadId]),
-  );
-  useEffect(() => {
-    let cancelled = false;
-    void getStoredChatThread(split.threadId).then(
-      (record) => {
-        if (!cancelled && record?.title) setTitle(record.title);
-      },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-    // Reread when a reply ends: that is when an untitled chat gets its title.
-  }, [split.threadId, generating]);
-  return title;
-}
-
 export function SplitChatPane({
   split,
   focused,
+  status,
 }: {
   split: ChatSplit;
   focused: boolean;
+  status: SplitPaneStatus;
 }): ReactElement {
   const t = useT();
-  const title = useSplitTitle(split);
-  const status = useSplitPaneStatus(split.threadId);
-  const close = useChatSplitStore((state) => state.close);
-  // Unmounting the runtime cancels its reply, so the pane stays open until the reply ends.
+  const { title, threadId } = split;
+  useEffect(() => {
+    const stop = subscribeChatHistoryUpdated(({ thread }) => {
+      if (thread?.id !== threadId) return;
+      if (thread.archived) {
+        changeSplit(useChatRuntimeStore.getState(), null);
+      } else if (thread.title !== title || (thread.projectId ?? null) !== split.projectId) {
+        useChatSplitStore.setState({ split: { threadId, title: thread.title, projectId: thread.projectId ?? null } });
+      }
+    });
+    const unwatch = onChatThreadsDeleted((ids) => {
+      if (ids.includes(threadId)) changeSplit(useChatRuntimeStore.getState(), null);
+    });
+    return () => { stop(); unwatch(); };
+  }, [threadId, title, split.projectId]);
   const closeBlocked = status !== "idle";
   const closeLabel = closeBlocked
     ? t("shell.splitView.closeWhileGenerating")
@@ -127,7 +113,7 @@ export function SplitChatPane({
               aria-label={closeLabel}
               aria-disabled={closeBlocked || undefined}
               onClick={() => {
-                if (!closeBlocked) close();
+                if (!closeBlocked) changeSplit(useChatRuntimeStore.getState(), null);
               }}
               className={cn(
                 "flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-[10px] text-nav-fg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -147,7 +133,7 @@ export function SplitChatPane({
       <div
         ref={trackThreadScroll}
         data-thread-scroll-host=""
-        className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden"
+        className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
         <ChatRuntimeProvider
           modelType="base"
@@ -157,7 +143,7 @@ export function SplitChatPane({
           listThreads={false}
           splitPane={true}
         >
-          <Thread hideWelcome={true} />
+          <Thread hideWelcome={true} targetThreadId={split.threadId} />
         </ChatRuntimeProvider>
       </div>
     </section>

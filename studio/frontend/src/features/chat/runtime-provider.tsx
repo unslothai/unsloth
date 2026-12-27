@@ -4806,11 +4806,12 @@ export function ChatRuntimeProvider({
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
 }): ReactElement {
-  const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached && !splitPane;
+  const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
   // Ref so memo never rebuilds the runtime; side chats never publish as active.
-  const backgroundedRef = useRef(backgrounded || detached);
-  backgroundedRef.current = backgrounded || detached;
+  const passive = backgrounded || detached || !syncActiveThreadId;
+  const backgroundedRef = useRef(passive);
+  backgroundedRef.current = passive;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
     activeNonce: null,
     hasSwitched: false,
@@ -4860,21 +4861,25 @@ export function ChatRuntimeProvider({
       <ToolPaneScopeContext.Provider value={detached ? SIDE_CHAT_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
         <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
         <DetachedChatContext.Provider value={detached}>
-        {detached || splitPane ? null : <NewThreadIdRegistrar />}
-        <ActiveThreadSync enabled={ownsActiveChat && !newThreadNonce && !initialThreadId} />
-        {/* Compare clears activeThreadId; only this restores it for nonce chats. */}
-        <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
-        {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
-        {detached || splitPane ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
-        <ActiveBranchRegistrar enabled={ownsActiveChat} />
-        <ThreadContextUsageRecount enabled={ownsActiveChat} />
+        {!splitPane && (
+          <>
+            {detached ? null : <NewThreadIdRegistrar />}
+            <ActiveThreadSync enabled={ownsActiveChat && syncActiveThreadId && !newThreadNonce && !initialThreadId} />
+            {/* Compare clears activeThreadId; only this restores it for nonce chats. */}
+            <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
+            {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
+            {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
+            <ActiveBranchRegistrar enabled={ownsActiveChat} />
+            <ThreadContextUsageRecount enabled={ownsActiveChat} />
+          </>
+        )}
         {onCompactionCountChange ? (
           <CompactionCountRegistrar onCountChange={onCompactionCountChange} />
         ) : null}
         <ThreadBackendAutosave
           modelType={modelType}
           pairId={pairId}
-          backgrounded={backgrounded || detached}
+          backgrounded={passive}
           newThreadSwitchStateRef={newThreadSwitchStateRef}
         />
         <CancelRegistrar />

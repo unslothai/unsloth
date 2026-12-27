@@ -56,8 +56,8 @@ import {
   watchApprovalWaiting,
 } from "@/features/chat/utils/approval-waiting";
 import { keepOpenedChats, touchOpenedChat } from "@/features/chat/utils/opened-chats";
-import { openChatInSplit, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
-import { focusSplitComposer } from "@/features/chat/split-pane-status";
+import { changeSplit, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
+import { focusSplitComposer, useMainThreadId, useSplitPaneStatus } from "@/features/chat/split-pane-status";
 import { liveThreadBranch } from "@/features/chat/utils/live-thread-head";
 import { isAssistantLocalThreadId } from "@/features/chat/utils/thread-ids";
 import {
@@ -1818,7 +1818,7 @@ export function AppSidebar() {
   const sectionFiledChatIds = useMemo(() => Object.keys(sectionByChatId), [sectionByChatId]);
   const [openFolderIds, setOpenFolderIds] = useState<readonly string[]>([]);
   // the last 20 opened chats and every running one load their rows, so row lookups never miss them
-  const slotStoreThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const slotStoreThreadId = useMainThreadId();
   const runningThreadKey = useChatRuntimeStore((s) =>
     Object.keys(s.runningByThreadId)
       .filter((id) => s.runningByThreadId[id])
@@ -2139,16 +2139,17 @@ export function AppSidebar() {
       else next.add(id);
       return next;
     });
-  const storeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const storeThreadId = slotStoreThreadId;
   const setActiveThreadId = useChatRuntimeStore((s) => s.setActiveThreadId);
   const runningByThreadId = useChatRuntimeStore((s) => s.runningByThreadId);
   // Watched here, not by the tool cards: only the open chat mounts those.
   const waitingInStore = useApprovalWaitingStore((s) => s.threadIds);
-  // The chat beside the main one in a split view: on screen too, though not the route's chat.
   const splitThreadIdInStore = useChatSplitStore((s) => s.split?.threadId ?? null);
-  const visibleSplitThreadId =
-    isChatRoute && !search.compare ? splitThreadIdInStore : null;
-  // The split chat's card is on screen too, so it waits nowhere else either.
+  const temporaryChat = useChatRuntimeStore((s) => s.incognito);
+  const splitAvailable = !isMobile && !temporaryChat;
+  const splitBusy = useSplitPaneStatus(splitThreadIdInStore) !== "idle";
+  const visibleSplitThreadId = isChatRoute && !search.compare && splitAvailable
+    ? splitThreadIdInStore : null;
   const approvalWaitingThreadIds = useMemo(
     () =>
       visibleSplitThreadId && waitingInStore.has(visibleSplitThreadId)
@@ -2241,7 +2242,6 @@ export function AppSidebar() {
       const activeItem = allChatItems.find((item) => item.id === activeThreadId);
       visible.push(...(activeItem ? getSidebarItemThreadIds(activeItem) : [activeThreadId]));
     }
-    // A reply that ends in the split pane was watched, so it is not news.
     if (visibleSplitThreadId && !visible.includes(visibleSplitThreadId)) {
       visible.push(visibleSplitThreadId);
     }
@@ -3129,6 +3129,10 @@ export function AppSidebar() {
   );
   const dnd = useSidebarDrag({
     context: dropContext,
+    onSplit: (drag) => {
+      const item = allChatItems.find((row) => row.id === drag.id);
+      if (item?.type === "single") openChatItemInSplit(item);
+    },
     onSpringOpen: (zone) => {
       if (zone.folderId) {
         if (collapsedProjectIds.has(zone.folderId)) {
@@ -4504,7 +4508,6 @@ export function AppSidebar() {
     clearSelection();
     clearChatNotifications(item);
     noteViewed(item.id);
-    // Already beside the main chat: opening it there too would run one chat in two views.
     if (item.type === "single" && item.id === visibleSplitThreadId && focusSplitComposer()) {
       closeMobileIfOpen();
       return;
@@ -5684,14 +5687,20 @@ export function AppSidebar() {
     );
   }
 
+  function canSplit(item: SidebarItem) {
+    return splitAvailable && !splitBusy && item.type === "single" &&
+      item.id !== activeThreadId && item.id !== splitThreadIdInStore;
+  }
+
   function openChatItemInSplit(item: SidebarItem) {
-    clearSelection();
-    openChatInSplit({
+    if (!canSplit(item) || !changeSplit(useChatRuntimeStore.getState(), {
       threadId: item.id,
       projectId: item.projectId ?? null,
       title: item.title,
-    });
-    // The split sits beside the chat view, so bring that view up when it is not on screen.
+    })) return;
+    clearSelection();
+    clearChatNotifications(item);
+    noteViewed(item.id);
     if (!isChatRoute || search.compare) navigateFromRow({ to: "/chat" });
   }
 
@@ -5714,16 +5723,12 @@ export function AppSidebar() {
       item.type === "compare"
         ? (item.threadIds ?? []).some((id) => Boolean(runningByThreadId[id]))
         : Boolean(runningByThreadId[item.id]);
-    // The main chat cannot also sit beside itself, and a compare chat already has two panes.
-    const splitDisabled =
-      (isChatRoute && !search.compare && search.thread === item.id) ||
-      item.id === visibleSplitThreadId;
     return (
       <>
-            {item.type === "single" && (
+            {splitAvailable && item.type === "single" && (
               <>
                 <P.Item
-                  disabled={splitDisabled}
+                  disabled={!canSplit(item)}
                   onSelect={() => openChatItemInSplit(item)}
                 >
                   <HugeiconsIcon icon={LayoutTwoColumnIcon} strokeWidth={1.75} className="size-icon" />
@@ -5973,8 +5978,7 @@ export function AppSidebar() {
                 section: list.section,
                 scope: list.scope,
                 projectId: item.projectId ?? null,
-                splittable: item.type === "single",
-                title: item.title,
+                splittable: canSplit(item),
               },
               orderedIds: list.orderIds ?? list.ids,
               sort: list.sort,

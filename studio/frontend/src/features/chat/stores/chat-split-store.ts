@@ -3,44 +3,57 @@
 
 import { create } from "zustand";
 
-/** The chat shown beside the main one. Not persisted: a reload returns to the single view. */
+import { hasPreStreamRunReservation } from "../utils/pre-stream-run-reservation.ts";
+
 export type ChatSplit = {
   threadId: string;
   projectId: string | null;
-  /** The sidebar's title at open time, so the pane header is never blank while the record loads. */
   title: string | null;
+};
+
+type Runtime = {
+  activeThreadId: string | null;
+  setActiveThreadId: (id: string | null) => void;
+  runningByThreadId: Record<string, boolean>;
 };
 
 type ChatSplitState = {
   split: ChatSplit | null;
-  /** A saved single chat is being dragged from the sidebar, so the chat page shows its drop zone. */
+  returnTo: string | null | undefined;
   dragging: boolean;
-  open: (split: ChatSplit) => void;
-  close: () => void;
-  setDragging: (dragging: boolean) => void;
 };
 
-export const useChatSplitStore = create<ChatSplitState>((set) => ({
+export const useChatSplitStore = create<ChatSplitState>(() => ({
   split: null,
+  returnTo: undefined,
   dragging: false,
-  open: (split) => set({ split }),
-  close: () => set({ split: null }),
-  setDragging: (dragging) =>
-    set((state) => (state.dragging === dragging ? state : { dragging })),
 }));
 
-export function openChatInSplit(split: ChatSplit): void {
-  useChatSplitStore.getState().open(split);
+export function mainThreadId(active: string | null, { split, returnTo }: ChatSplitState) {
+  return split?.threadId === active && returnTo !== undefined ? returnTo : active;
 }
 
-export function closeChatSplit(): void {
-  useChatSplitStore.getState().close();
+export function focusPane(runtime: Runtime, right: boolean) {
+  const state = useChatSplitStore.getState();
+  if (!state.split) return;
+  const main = mainThreadId(runtime.activeThreadId, state);
+  const next = right ? state.split.threadId : main;
+  if (runtime.activeThreadId !== next) {
+    useChatSplitStore.setState({ returnTo: right ? main : undefined });
+    runtime.setActiveThreadId(next);
+  } else if (!right && state.returnTo !== undefined) {
+    useChatSplitStore.setState({ returnTo: undefined });
+  }
 }
 
-/** The thread on screen in the split pane, if any. */
-export function splitThreadId(): string | null {
-  return useChatSplitStore.getState().split?.threadId ?? null;
+export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
+  const state = useChatSplitStore.getState();
+  const id = state.split?.threadId;
+  if (id && (runtime.runningByThreadId[id] || hasPreStreamRunReservation([id]))) return false;
+  if (next && (next.threadId === id || next.threadId === mainThreadId(runtime.activeThreadId, state))) return false;
+  focusPane(runtime, false);
+  useChatSplitStore.setState({ split: next });
+  return true;
 }
 
-/** Marks the drop target on the chat page; the sidebar drag opens the chat there on release. */
 export const CHAT_SPLIT_DROP_ATTR = "data-chat-split-drop";

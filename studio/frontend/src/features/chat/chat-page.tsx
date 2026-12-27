@@ -440,7 +440,8 @@ import { ExportFormatItems } from "./components/export-format-items";
 import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { SplitChatPane, SplitDropZone } from "./split-chat-pane";
-import { useChatSplitStore } from "./stores/chat-split-store";
+import { useMainThreadId, useSplitPaneStatus } from "./split-pane-status";
+import { focusPane, changeSplit, useChatSplitStore } from "./stores/chat-split-store";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
 
 // Not lazy(): a Suspense reveal can be held up to 300 ms, delaying the pane's first open.
@@ -799,7 +800,7 @@ const SingleContent = memo(function SingleContent({
   threadId?: string;
 }): ReactElement {
   const t = useT();
-  const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const activeThreadId = useMainThreadId();
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
   // The hidden Compare base view must leave the fix prompt to SharedComposer.
@@ -2324,7 +2325,7 @@ function ProjectLanding({
   const navigate = useNavigate();
   const active = useChatActive();
   const wasActiveRef = useRef(active);
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const activeThreadId = useMainThreadId();
   // Captured in render: an earlier sibling's mount effect blanks activeThreadId first.
   const [initialActiveThreadId] = useState(
     () => useChatRuntimeStore.getState().activeThreadId,
@@ -3341,7 +3342,7 @@ export function ChatPage({
   const failedModelLoad = useChatRuntimeStore((state) => state.failedModelLoad);
   const modelLoading = useChatRuntimeStore((state) => state.modelLoading);
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
-  const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const activeThreadId = useMainThreadId();
   const [compactionSnapshot, setCompactionSnapshot] = useState<{
     threadId: string;
     count: number;
@@ -5634,63 +5635,23 @@ export function ChatPage({
       ? hubRepoIdFor(inferenceCheckpoint)
       : null;
 
-  // Split view: a second saved chat beside the main one. The pane with focus owns activeThreadId,
-  // so the header, the run settings and the chat's own permissions follow the chat being typed in.
   const chatSplit = useChatSplitStore((state) => state.split);
-  const closeChatSplit = useChatSplitStore((state) => state.close);
-  const mainSplitThreadId = baseView?.mode === "single" ? baseView.threadId ?? null : null;
-  const splitShown =
-    chatSplit !== null &&
-    !isMobile &&
-    !baseBackgrounded &&
-    baseView !== null &&
-    chatSplit.threadId !== mainSplitThreadId;
-  const splitThreadRunning = useChatRuntimeStore((state) =>
-    chatSplit ? Boolean(state.runningByThreadId[chatSplit.threadId]) : false,
-  );
-  // The main view moved onto the split's chat (a link, search, Back): one chat, one view. A reply
-  // still streaming in the pane would end with it, so that waits for the reply to finish.
-  useEffect(() => {
-    if (chatSplit && chatSplit.threadId === mainSplitThreadId && !splitThreadRunning) {
-      closeChatSplit();
+  const mainId = baseView?.mode === "single"
+    ? baseView.threadId ?? newChatShownId ?? activeThreadId
+    : projectChatShownId;
+  const sameChat = chatSplit !== null && chatSplit.threadId === mainId;
+  const splitShown = chatSplit !== null && active && !isMobile && !incognito &&
+    !baseBackgrounded && !sameChat;
+  const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
+  const splitFocused = useChatRuntimeStore((s) => splitShown && s.activeThreadId === chatSplit?.threadId);
+  const focusMainPane = () => focusPane(useChatRuntimeStore.getState(), false);
+  const focusSplitPane = () => focusPane(useChatRuntimeStore.getState(), true);
+  useLayoutEffect(() => {
+    if (!splitFocused || (search.thread && search.thread !== activeThreadId)) {
+      focusPane(useChatRuntimeStore.getState(), false);
     }
-  }, [chatSplit, closeChatSplit, mainSplitThreadId, splitThreadRunning]);
-  // The main chat's id while the split pane has focus, to hand back when the main pane does, and
-  // the split chat that took it (still known after the split closes).
-  const mainActiveThreadIdRef = useRef<string | null>(null);
-  const splitClaimRef = useRef<string | null>(null);
-  const focusSplitPane = useCallback(() => {
-    if (!chatSplit) return;
-    const store = useChatRuntimeStore.getState();
-    if (store.activeThreadId === chatSplit.threadId) return;
-    mainActiveThreadIdRef.current = store.activeThreadId;
-    splitClaimRef.current = chatSplit.threadId;
-    store.setActiveThreadId(chatSplit.threadId);
-  }, [chatSplit]);
-  const focusMainPane = useCallback(() => {
-    const store = useChatRuntimeStore.getState();
-    const claimed = splitClaimRef.current;
-    // Only undoes the split's claim; a switch the main view made since is its own.
-    if (claimed === null || store.activeThreadId !== claimed) return;
-    splitClaimRef.current = null;
-    store.setActiveThreadId(mainActiveThreadIdRef.current ?? mainSplitThreadId);
-  }, [mainSplitThreadId]);
-  // Closing or replacing the split hands the main chat its id back, or the header keeps the gone chat's.
-  const shownSplitThreadId = chatSplit?.threadId ?? null;
-  useEffect(() => {
-    if (splitClaimRef.current !== shownSplitThreadId) focusMainPane();
-  }, [shownSplitThreadId, focusMainPane]);
-  const [splitFocused, setSplitFocused] = useState(false);
-  useEffect(() => {
-    if (!chatSplit) {
-      setSplitFocused(false);
-      return;
-    }
-    const sync = () =>
-      setSplitFocused(useChatRuntimeStore.getState().activeThreadId === chatSplit.threadId);
-    sync();
-    return useChatRuntimeStore.subscribe(sync);
-  }, [chatSplit]);
+    if (sameChat && splitStatus === "idle") changeSplit(useChatRuntimeStore.getState(), null);
+  }, [sameChat, splitFocused, splitStatus, search.thread, activeThreadId]);
 
   return (
     <ChatActiveContext.Provider value={active}>
@@ -5947,6 +5908,7 @@ export function ChatPage({
                 }
                 listThreads={false}
                 backgrounded={baseBackgrounded}
+                syncActiveThreadId={!splitFocused}
                 onInitialHistoryReady={
                   baseView.mode === "project"
                     ? markProjectRuntimeReady
@@ -6072,16 +6034,16 @@ export function ChatPage({
                 : "hidden"
             }
             inert={!splitShown || undefined}
-            onFocusCapture={focusSplitPane}
-            onPointerDownCapture={focusSplitPane}
+            onFocusCapture={splitShown ? focusSplitPane : undefined}
+            onPointerDownCapture={splitShown ? focusSplitPane : undefined}
           >
-            <ChatActiveContext.Provider value={active && splitShown}>
-              <SplitChatPane split={chatSplit} focused={splitShown && splitFocused} />
+            <ChatActiveContext.Provider value={splitFocused}>
+              <SplitChatPane split={chatSplit} focused={splitFocused} status={splitStatus} />
             </ChatActiveContext.Provider>
           </div>
         ) : null}
         </div>
-        {active && view.mode !== "compare" ? <SplitDropZone /> : null}
+        {active && !isMobile && !incognito && !baseBackgrounded && splitStatus === "idle" ? <SplitDropZone /> : null}
         {view.mode === "compare" ? (
           <CompareContent
             key={view.pairId}
