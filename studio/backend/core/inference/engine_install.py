@@ -877,18 +877,20 @@ def support_reason(
             if not rows:
                 return f"{server.name} requires an NVIDIA GPU."
         elif server.rocm_gfx:
-            reason = _server_rocm_reason(server, gpu_id, wait)
+            from utils.hardware import hardware
+
+            visible = (
+                hardware.get_parent_visible_gpu_ids()
+                if hardware.DETECTION_COMPLETE.is_set()
+                else None
+            )
+            reason = _server_rocm_reason(server, gpu_id, wait, visible) or server.install_reason()
             if reason:
                 return reason
-        reason = server.install_reason()
-        if reason or gpu != "rocm":
-            return reason
-        from utils.hardware import hardware
-
-        # KFD lists an APU's iGPU even when Unsloth's torch cannot use it, so the load would find no GPU.
-        if hardware.DETECTION_COMPLETE.is_set() and not hardware.get_parent_visible_gpu_ids():
-            return f"Unsloth has no AMD GPU it can assign to {server.name}."
-        return None
+            if visible == []:
+                return f"Unsloth has no AMD GPU it can assign to {server.name}."
+            return None
+        return server.install_reason()
     if wsl_host.active():
         # WSL itself is not a prerequisite: installing the engine sets it up.
         reason = wsl_host.support_reason()
@@ -1061,7 +1063,6 @@ def _host_rocm_reason() -> str | None:
 
 
 def _gfx_from_gpu_name(name: str) -> str | None:
-    """The DirectX registry leaves AdapterFamily blank for some cards; the marketing name still names the arch."""
     from utils.hardware.hardware import _GPU_NAME_GFX_TABLE
     return next(
         (arch for pattern, arch in _GPU_NAME_GFX_TABLE if re.search(pattern, name, re.I)), None
@@ -1075,23 +1076,34 @@ def _torch_gpu_count() -> int:
         return 0
 
 
-def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
-    """Refuses a server engine on AMD GPUs it ships no build for; an unknown target passes."""
+def _server_rocm_reason(
+    server, gpu_id: int | None, wait: bool, visible: list[int] | None
+) -> str | None:
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
 
-    # Strata picks its build by the kernel's target and ignores HSA_OVERRIDE_GFX_VERSION, which torch follows.
+    # Strata uses KFD order and ignores HSA_OVERRIDE_GFX_VERSION.
     arches = dict(enumerate(amd_kfd_gpu_gfx_targets() or ()))
-    if not arches:
+    if arches:
+        if gpu_id is None and len(arches) > 1:
+            # Before detection, resolving the full inventory would initialize torch on a status poll.
+            if visible is None:
+                mask = os.getenv(
+                    "HIP_VISIBLE_DEVICES",
+                    os.getenv("ROCR_VISIBLE_DEVICES", os.getenv("CUDA_VISIBLE_DEVICES", "")),
+                )
+                if re.fullmatch(r"[0-9]+(?:,[0-9]+)*", mask):
+                    visible = [int(i) for i in mask.split(",")]
+            if visible:
+                arches = {i: arches.get(i) for i in visible}
+    else:
         arches = _known_rocm_gpu_arches(wait = wait)
         if arches and gpu_id is None and len(arches) < _torch_gpu_count():
-            # torch left a GPU unnamed, and the inventory can omit one too.
             return None
     if not arches:
         from utils.hardware import hardware
 
         devices = hardware.get_physical_gpu_inventory(block = wait).get("devices") or []
         if hardware._physical_gpu_inventory_cache is None:
-            # The first read runs in the background; until it lands, nothing names the cards.
             return "Checking for a supported AMD GPU."
         amd = [d for d in devices if d.get("vendor") == "amd"]
         # The inventory's order names a pick only on a one-AMD-GPU host.
@@ -1099,19 +1111,12 @@ def _server_rocm_reason(server, gpu_id: int | None, wait: bool) -> str | None:
             arches = dict(
                 enumerate(d.get("gfx") or _gfx_from_gpu_name(d.get("name") or "") for d in amd)
             )
-    if gpu_id is not None:
-        selected = [arches[gpu_id]] if arches.get(gpu_id) else []
-    elif not all(arches.values()):
-        # A GPU with no known target may be one the engine supports.
-        return None
-    else:
-        selected = list(arches.values())
-    if not selected or any(target in server.rocm_gfx for target in selected):
+    selected = {arches.get(gpu_id)} if gpu_id is not None else set(arches.values())
+    if not selected or not all(selected) or selected.intersection(server.rocm_gfx):
         return None
     return (
-        f"{server.name} has no build for this AMD GPU (found {', '.join(sorted(set(selected)))}). "
-        "It runs on Radeon RX 6600 to 6950, RX 7000 and RX 9000 cards, Radeon 740M to 780M, 880M "
-        f"and 890M graphics, and Ryzen AI Max ({', '.join(server.rocm_gfx)})."
+        f"{server.name} has no build for this AMD GPU (found {', '.join(sorted(selected))}). "
+        "Choose Default or select a supported GPU."
     )
 
 

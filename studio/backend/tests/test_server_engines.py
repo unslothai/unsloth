@@ -2419,13 +2419,19 @@ def strata_on_rocm(monkeypatch):
     from utils.hardware import amd, hardware
 
     strata = engine_specs.SERVER_ENGINES["strata"]
+    for name in (
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
     monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(engine_install, "gpu_platform", lambda: "rocm")
     monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {})
     monkeypatch.setattr(type(strata), "install_reason", lambda self: None)
-    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [0])
-    # The first inventory read has landed; tests stub what it returns.
+    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
     monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (0.0, {}))
 
     def kfd(*targets):
@@ -2456,6 +2462,21 @@ def test_strata_checks_the_picked_amd_gpu_on_an_apu_with_a_card(strata_on_rocm):
     assert engine_install.support_reason("strata", 1) is None
 
 
+def test_strata_status_ignores_a_hidden_supported_card(strata_on_rocm, monkeypatch, tmp_path):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx90c", "gfx1100")
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    assert "found gfx90c" in engine_install.status("strata")["unsupported_reason"]
+    hardware.DETECTION_COMPLETE.set()
+    assert "found gfx90c" in engine_install.status("strata")["unsupported_reason"]
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+    assert engine_install.status("strata")["unsupported_reason"] is None
+
+
 def test_strata_auto_load_skips_an_apu_it_has_no_build_for(strata_on_rocm, monkeypatch):
     from core.inference import managed_engine
 
@@ -2473,8 +2494,6 @@ def test_strata_auto_load_skips_an_apu_it_has_no_build_for(strata_on_rocm, monke
     )
     monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
     monkeypatch.setattr(managed_engine, "_card_numbers", card_numbers)
-    for name in ("GPU_DEVICE_ORDINAL", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
-        monkeypatch.delenv(name, raising = False)
     with pytest.raises(Reached) as reached:
         managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
     assert reached.value.args == ([1],)
@@ -2496,7 +2515,6 @@ def test_strata_is_not_offered_when_unsloth_can_use_no_amd_gpu(strata_on_rocm, m
 
     strata_on_rocm("gfx1100")
     monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [])
-    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
     assert engine_install.support_reason("strata") is None
     hardware.DETECTION_COMPLETE.set()
     assert "no AMD GPU it can assign" in engine_install.support_reason("strata")
@@ -2507,12 +2525,9 @@ def test_strata_is_offered_where_a_mask_names_the_gpu_cpu_torch_cannot_see(
 ):
     from utils.hardware import hardware
 
-    visible = lambda: list(hardware._get_parent_visible_gpu_spec()["numeric_ids"] or [])
     strata_on_rocm("gfx1100")
-    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", visible)
     monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
     monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: 0)
-    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
     hardware.DETECTION_COMPLETE.set()
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
@@ -2532,7 +2547,8 @@ def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, mo
 
 
 def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
-    # Windows leaves gfx blank for some cards; it may be a supported one.
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert "found gfx1034" in engine_install.support_reason("strata")
     _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": None})
     assert engine_install.support_reason("strata") is None
 
@@ -2546,7 +2562,8 @@ def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, m
 
 
 def test_strata_cannot_map_a_pick_through_a_multi_gpu_inventory(strata_on_rocm, monkeypatch):
-    # The inventory's order says nothing about which GPU a pick is.
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
     _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": "gfx1100"})
     assert engine_install.support_reason("strata", 0) is None
 

@@ -222,15 +222,7 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    if gpu_ids:
-        gpu_ids = resolve_requested_gpu_ids(gpu_ids)
-    else:
-        gpu_ids = resolve_requested_gpu_ids(None)
-        if (
-            engine not in STACK_ENGINES
-            or getattr(request, "engine_parallelism", "tensor") == "tensor"
-        ):
-            gpu_ids = gpu_ids[:1]
+    gpu_ids = resolve_requested_gpu_ids(gpu_ids or None)
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
     server = SERVER_ENGINES.get(engine)
@@ -238,13 +230,13 @@ def validate_load(engine: str, request) -> list[int]:
         # Before the support checks below, so they read the card the engine will run on.
         usable = _windows_rows_matching_hip()
         if not request.gpu_ids:
-            picks = resolve_requested_gpu_ids(None)
+            picks = gpu_ids
             if usable:
                 picks = sorted((i for i in picks if i in usable), key = lambda i: not usable[i])
             if len(picks) > 1:
-                # The first GPU may be an integrated one the engine has no build for.
-                picks = [i for i in picks if support_reason(engine, i) is None] or picks
-            gpu_ids = picks[:1] or gpu_ids
+                gpu_ids = [next((i for i in picks if support_reason(engine, i) is None), picks[0])]
+            elif picks:
+                gpu_ids = picks
         elif usable and not usable.keys() >= set(gpu_ids):
             refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
             raise ValueError(
@@ -252,6 +244,10 @@ def validate_load(engine: str, request) -> list[int]:
                 f"GPUs in a different order than ROCm, and {server.name} would start on "
                 f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
             )
+    if not request.gpu_ids and (
+        engine not in STACK_ENGINES or getattr(request, "engine_parallelism", "tensor") == "tensor"
+    ):
+        gpu_ids = gpu_ids[:1]
     from . import wsl_host
 
     if len(gpu_ids) > 1 and wsl_host.active() and profile(engine)["platform"] == "rocm":
