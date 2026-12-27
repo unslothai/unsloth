@@ -538,6 +538,37 @@ def test_pending_usage_counts_before_and_after_writer_commit():
     assert _used() == 10
 
 
+def test_decision_tool_error_refunds_an_unused_override(monkeypatch):
+    from routes import systemone
+
+    _reach_cap()
+    token_limit.grant_override()
+    provider = systemone.catalog.Connection("decisions", "jev-latest")
+    monkeypatch.setattr(systemone.catalog, "default_checkpoint", lambda: provider)
+    monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
+
+    async def unavailable(*args):
+        raise systemone._error(503, "overloaded", "Try again")
+
+    monkeypatch.setattr(systemone, "_connection_decide", unavailable)
+    app = systemone.decisions_mcp.http_app(path = "/", stateless_http = True, json_response = True)
+    question = {"urgent": {"type": "noul", "instructions": "Reply today?"}}
+    with TestClient(token_limit.OverrideRefundMiddleware(app)) as client:
+        response = client.post(
+            "/",
+            headers = {"Accept": "application/json, text/event-stream"},
+            json = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "decide", "arguments": {"state": "x", "questions": question}},
+            },
+        )
+    assert response.status_code == 200 and response.json()["result"]["isError"]
+    assert "Try again" in response.text
+    assert token_limit.status()["override"] == "granted"
+
+
 def test_one_winner_for_concurrent_requests():
     from concurrent.futures import ThreadPoolExecutor
 

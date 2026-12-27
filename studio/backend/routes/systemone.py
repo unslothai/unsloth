@@ -581,8 +581,16 @@ async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[s
         result = await _decide(checkpoint, state, questions)
         result.pop("_backend", None)
         return result
-    except HTTPException as exc:
+    except Exception as exc:
+        # MCP returns tool errors inside HTTP 200, invisible to the refund middleware.
+        from core.inference.api_monitor import override_claim
+
+        if (claim := override_claim()) is not None:
+            claim["failed"] = True
+        if not isinstance(exc, HTTPException):
+            raise
         from fastmcp.exceptions import ToolError
+
         raise ToolError(exc.detail["message"]) from None
 
 
