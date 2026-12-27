@@ -591,11 +591,11 @@ def args_repeat(
         inherited = (os.environ.get(name) or "").strip()
         if inherited in ("", value) or (inherited, value) == ("-1", "auto"):
             has.setdefault(key, [value])
-    # -tb follows -t: with no -t typed, the thread count fills the missing ones.
+    # -tb follows -t: with no -t typed, the count fills the missing ones.
     if threads and _THREAD_COUNTS[0] not in has:
         for key in _THREAD_COUNTS:
             has.setdefault(key, [str(threads)])
-    # MTP drafters take the main counts; DFlash runs on one thread unless a count is typed.
+    # MTP drafters take the main counts; DFlash defaults to one thread.
     if has.get("--spec-type", [""])[-1] == "draft-mtp":
         main = has.get(_THREAD_COUNTS[0])
         for key, counts in zip(_DRAFT_THREAD_COUNTS, (main, has.get(_THREAD_COUNTS[1]) or main)):

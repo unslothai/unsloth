@@ -6600,7 +6600,6 @@ class _AsAutoTry(NamedTuple):
     only_args: bool = False
     own_settings: bool = False
     all_auto: bool = False
-    # Auto sets only the load mode; other settings are unset, or kept with own_settings.
     only_load: bool = False
 
 
@@ -45724,7 +45723,7 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.auto_batch:
             n_batch = n_ubatch = None
         load_mode = intent.load_mode
-        # Set by hand and repeated by Auto: still the user's, so no retry may drop it.
+        # Set by hand and repeated by Auto: no retry may drop it.
         _as_auto_mode = None
         if _as_auto_trial:
             _as_auto_mode = _normalized_load_mode(
