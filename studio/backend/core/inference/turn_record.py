@@ -1197,17 +1197,6 @@ _SENT_CHATS = 32
 _SENT_LOCK = threading.Lock()
 
 
-def forget(gone: Callable[[tuple], bool]) -> None:
-    with _SENT_LOCK:
-        for chat in [chat for chat in _SENT if gone(chat)]:
-            del _SENT[chat]
-
-
-def _deleted(thread_id: str) -> bool:
-    from storage.studio_db import chat_thread_deleted
-    return bool(thread_id) and chat_thread_deleted(thread_id)
-
-
 class TurnRecord:
     def __init__(
         self,
@@ -1287,11 +1276,8 @@ class TurnRecord:
         if self._chat is None:
             return
         with _SENT_LOCK:
-            known = _SENT.pop(self._chat, None)
-        # A reply that was still ending when its chat was deleted.
-        keep = self._sent and (known or not _deleted(self._chat[1]))
-        with _SENT_LOCK:
-            if keep:
+            _SENT.pop(self._chat, None)
+            if self._sent:
                 _SENT[self._chat] = self._sent
             while len(_SENT) > _SENT_CHATS:
                 _SENT.popitem(last = False)

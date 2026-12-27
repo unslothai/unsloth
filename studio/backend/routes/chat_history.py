@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+from functools import partial
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -1295,14 +1296,16 @@ def end_temporary_chats(
             continue
         if thread_id in busy or not remove_tool_outputs(thread_id):
             kept.append(thread_id)
-        else:
-            _forget_prompts([thread_id])
+        _forget_prompts([thread_id])
     return {"kept": kept}
 
 
 def _forget_prompts(thread_ids) -> None:
+    """A reply that still runs would put them back, so its chat is forgotten when it ends."""
     from core.inference.llama_cpp import forget_chats
-    forget_chats(current_account_id(), thread_ids)
+    from state.active_generations import when_idle
+
+    when_idle(thread_ids, partial(forget_chats, current_account_id()))
 
 
 def _forget_claude_agent_sessions(thread_ids) -> None:

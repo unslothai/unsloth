@@ -6,11 +6,12 @@
 import asyncio
 import collections
 import json
+import threading
 
 import pytest
 import test_llama_cpp_tool_loop as loop
 
-from core.inference import llama_cpp, turn_record
+from core.inference import cloud_compaction, cut_thought, llama_cpp, tools, turn_record
 from core.inference.context_window import counted_without_thoughts
 from core.rag import config as rag_config
 
@@ -547,6 +548,20 @@ def test_a_look_up_leaves_only_when_little_stands_after_it(chat, monkeypatch, ca
         assert after[: len(before)] == before
 
 
+def stores_of_chats(monkeypatch):
+    monkeypatch.setattr(cloud_compaction, "_memory_summaries", collections.OrderedDict())
+    monkeypatch.setattr(cut_thought, "_pending", {})
+    monkeypatch.setattr(cut_thought, "_taken", {})
+    return (
+        llama_cpp._STICKY_RECALL,
+        llama_cpp._LIVE_TOOL_TURNS,
+        turn_record._SENT,
+        cloud_compaction._memory_summaries,
+        cut_thought._pending,
+        cut_thought._taken,
+    )
+
+
 @pytest.mark.parametrize(
     "way", ["deleted", "all deleted", "temporary chat ended", "account deleted"]
 )
@@ -557,9 +572,9 @@ def test_memory_keeps_nothing_of_a_chat_that_is_gone(chat, monkeypatch, way):
     chat = chat()
     chat.say("The allotment key hangs behind the blue watering can.")
     chat.say("Read all files.", calls = CALLS)
-    kept = llama_cpp._STICKY_RECALL, llama_cpp._LIVE_TOOL_TURNS, turn_record._SENT
-    for store in kept[1:]:
+    for store in (llama_cpp._LIVE_TOOL_TURNS, turn_record._SENT):
         assert [key[1] for key in store] == [CHAT]
+    kept = stores_of_chats(monkeypatch)
     account = next(iter(turn_record._SENT))[0]
     for store in kept:
         store[account, CHAT] = store[account, "other"] = store["another account", CHAT] = {}
@@ -588,21 +603,30 @@ def test_memory_keeps_nothing_of_a_chat_that_is_gone(chat, monkeypatch, way):
         assert studio_db.chat_thread_deleted(CHAT)
 
 
-def test_a_reply_that_ends_after_its_chat_was_deleted_leaves_nothing(chat):
-    from storage import studio_db
+@pytest.mark.parametrize("way", ["deleted", "temporary chat ended"])
+def test_a_reply_that_ends_after_its_chat_leaves_nothing(chat, monkeypatch, way):
+    from routes import chat_history
+    from state.active_generations import ActiveGeneration
 
-    chat = chat()
-    chat.say("Read all files.", calls = CALLS)
-    (key, sent), *_ = turn_record._SENT.items()
-    record = turn_record.TurnRecord(list, key)
-    record._sent = sent
-    llama_cpp.forget_chats(key[0], [CHAT])
-    record._store()
-    assert list(turn_record._SENT) == [key]
-    llama_cpp.forget_chats(key[0], [CHAT])
-    studio_db.delete_chat_threads([CHAT])
-    record._store()
-    assert not turn_record._SENT
+    chat = chat(saved = way == "deleted")
+    kept = stores_of_chats(monkeypatch)
+    key = llama_cpp._sticky_key(CHAT)
+    monkeypatch.setattr(tools, "remove_tool_outputs", lambda _id: False)
+    first, second = (ActiveGeneration(threading.Event(), thread_id = CHAT) for _ in range(2))
+    with first:
+        with second:
+            if way == "deleted":
+                chat_history._forget_prompts([CHAT])
+            else:
+                payload = chat_history.TemporaryChatsEnded(ids = [CHAT])
+                chat_history.end_temporary_chats(payload, current_subject = "me")
+            for store in kept:
+                store[key] = store["another account", CHAT] = {}
+        assert all(key in store for store in kept)
+    assert all(list(store) == [("another account", CHAT)] for store in kept)
+    with first:
+        kept[0][key] = {}
+    assert key in kept[0]
 
 
 def test_after_a_restart_the_chat_compacts_as_before(chat):

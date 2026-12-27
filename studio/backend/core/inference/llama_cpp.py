@@ -3655,21 +3655,26 @@ _LIVE_TOOL_TURN_THREADS = 32
 _LIVE_TOOL_TURNS_PER_THREAD = 64
 
 
-def forget_chats(account_id: str, thread_ids: Optional[Sequence[str]] = None) -> None:
+def forget_chats(account_id: str, thread_ids: Optional[Iterable[str]] = None) -> None:
     """Drops what memory keeps of deleted and ended chats, or of all chats of the account."""
-    from core.inference import turn_record
+    from core.inference import cloud_compaction, cut_thought, turn_record
+
+    ids = None if thread_ids is None else set(thread_ids)
 
     def gone(key: tuple) -> bool:
-        return key[0] == account_id and (thread_ids is None or key[1] in thread_ids)
+        return key[0] == account_id and (ids is None or key[1] in ids)
 
     for lock, kept in (
         (_STICKY_RECALL_LOCK, _STICKY_RECALL),
         (_LIVE_TOOL_TURNS_LOCK, _LIVE_TOOL_TURNS),
+        (turn_record._SENT_LOCK, turn_record._SENT),
+        (cloud_compaction._memory_lock, cloud_compaction._memory_summaries),
+        (cut_thought._lock, cut_thought._pending),
+        (cut_thought._lock, cut_thought._taken),
     ):
         with lock:
             for key in list(filter(gone, kept)):
                 del kept[key]
-    turn_record.forget(gone)
 
 
 def _exact_tool_replay_enabled() -> bool:
