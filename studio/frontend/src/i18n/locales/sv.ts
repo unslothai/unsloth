@@ -8594,6 +8594,7 @@ export const sv = {
     turnOff: "Stäng av interaktiva svar",
     needsPrompt: "Lägg till en systemprompt för att använda interaktiva svar här. Studio kan inte läsa modellens egen prompt här och ersätter den inte.",
     unsupported: "Den här modellen tar inte emot någon systemprompt, så interaktiva svar fungerar inte med den.",
+    needsContext: "Den här modellens kontextlängd är för liten för interaktiva svar. Ladda den med en större.",
     names: {
       drawing: "Teckning",
       page: "Sida",
@@ -8603,6 +8604,7 @@ export const sv = {
     failed: "Det här kunde inte visas.",
     unreadable: "Den här teckningen går inte att läsa, så här är dess kod.",
     hiddenPart: "En del av teckningen skulle inte synas, så här är dess kod.",
+    tooLarge: "Den här teckningen är för stor för att visas, så här är dess kod.",
     saveFailed: "Det gick inte att spara filen.",
     page: {
       show: "Visa sidan",

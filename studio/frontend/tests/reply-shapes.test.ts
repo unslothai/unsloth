@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 const { chartOf, datedListOf, figuresIn, galleryOf } = await import(
@@ -141,6 +142,18 @@ test("a chart is a line over dates or an ordered range, otherwise bars", () => {
   const latestFirst = chart([["Month", "Sales"], ["June 2026", "5"], ["May 2026", "4"], ["December 2025", "3"]]);
   assert.deepEqual(latestFirst?.positions, [2, 1, 0]);
   assert.deepEqual(chart([["Model", "Sales"], ["Qwen", "5"], ["Llama", "4"]])?.positions, [0, 1]);
+
+  const positions = (...labels: string[]) => chart([["x", "y"], ...labels.map((label) => [label, "5"])])?.positions;
+  assert.deepEqual(positions("11.2024", "12.2024", "01.2025"), [0, 1, 2]);
+  assert.deepEqual(positions("01.2025", "12.2024", "11.2024"), [2, 1, 0]);
+  assert.deepEqual(positions("11.24", "12.24", "01.25"), [0, 1, 2]);
+  assert.deepEqual(positions("3000 BCE", "2000 BCE", "500 BCE"), [0, 1, 2]);
+  assert.deepEqual(positions("1500", "1650", "1990"), [1500, 1650, 1990]);
+  assert.deepEqual(positions("1990s", "2000s", "2020s"), [1990, 2000, 2020]);
+  assert.deepEqual(positions("1.5", "2", "10"), [1.5, 2, 10]);
+  assert.deepEqual(positions("10.25", "12.50", "20.00"), [10.25, 12.5, 20]);
+  const german = chart([["Monat", "Umsatz"], ["11.2024", "1.250"], ["12.2024", "1.430"]], "de");
+  assert.deepEqual(german?.panels[0].series[0].values, [1250, 1430]);
 });
 
 test("a table without a column of numbers in one unit has no chart", () => {
@@ -250,3 +263,47 @@ const rendered: Promise<Record<string, string>> = promisify(execFile)(
   { env: { ...process.env, ALL, ORDINARY }, maxBuffer: 20_000_000, timeout: 120_000 },
 ).then(({ stdout }) => JSON.parse(stdout));
 rendered.catch(() => undefined);
+
+test("the edge with hidden columns fades, also where a table begins at the right", () => {
+  const fades = (direction: "ltr" | "rtl", scrollLeft: number) => {
+    const scroller = {
+      scrollWidth: 500,
+      clientWidth: 300,
+      scrollLeft,
+      style: { setProperty: () => undefined },
+      on: new Set<string>(),
+      toggleAttribute: (name: string, on: boolean) => on && scroller.on.add(name),
+      addEventListener: () => undefined,
+    };
+    Object.assign(globalThis, {
+      getComputedStyle: () => ({ direction }),
+      ResizeObserver: class {
+        observe() {}
+      },
+    });
+    loadWithStubs<{ SidewaysScroll: (props: object) => unknown }>(
+      new URL("../src/components/assistant-ui/markdown-table.tsx", import.meta.url),
+      {
+        "react/jsx-runtime": { jsx: () => null },
+        react: { useRef: () => ({ current: scroller }), useLayoutEffect: (run: () => void) => run() },
+        "react-dom": {},
+        streamdown: {},
+        "@/components/ui/dialog": {},
+        "@/i18n": {},
+        "@/lib/toast": {},
+        "@/lib/utils": {},
+        "@/lib/copy-icon": {},
+        "@/lib/expand-icons": {},
+        "@hugeicons/core-free-icons": {},
+        "@hugeicons/react": {},
+        "./rehype-auto-direction": {},
+        "./reply-shape-blocks": {},
+        "./reply-shapes": {},
+        "./reply-shapes-context": {},
+      },
+    ).SidewaysScroll({});
+    return [...scroller.on].map((name) => (name === "data-fade-start" ? "left" : "right"));
+  };
+  assert.deepEqual([0, 100, 200].map((at) => fades("ltr", at)), [["right"], ["left", "right"], ["left"]]);
+  assert.deepEqual([0, -100, -200].map((at) => fades("rtl", at)), [["left"], ["left", "right"], ["right"]]);
+});

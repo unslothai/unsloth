@@ -139,10 +139,12 @@ const DRAWING_FAULTS: Record<DrawingFault, string> = {
   unreadable: "its SVG can't be read",
   hiddenPart:
     "part of it wouldn't show, because a shape stands inside another shape or outside the drawing",
+  tooLarge: "it has too many parts, arrows or CSS rules",
 };
 
 export function buildDrawingFixPrompt(title: string, fault: DrawingFault): string {
-  return `The drawing "${promptTitle(title)}" can't be shown: ${DRAWING_FAULTS[fault]}. Return the whole corrected drawing in one \`\`\`svg live block.`;
+  const wanted = fault === "tooLarge" ? "a simpler drawing with far fewer of them" : "the whole corrected drawing";
+  return `The drawing "${promptTitle(title)}" can't be shown: ${DRAWING_FAULTS[fault]}. Return ${wanted} in one \`\`\`svg live block.`;
 }
 
 const errorCount = (errors: readonly CanvasConsoleEntry[]) =>

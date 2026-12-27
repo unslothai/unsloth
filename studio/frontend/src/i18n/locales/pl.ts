@@ -8805,6 +8805,7 @@ export const pl = {
     turnOff: "Wyłącz interaktywne odpowiedzi",
     needsPrompt: "Dodaj prompt systemowy, aby używać tu interaktywnych odpowiedzi. Studio nie może tu odczytać własnego promptu modelu i go nie zastąpi.",
     unsupported: "Ten model nie przyjmuje promptu systemowego, więc interaktywne odpowiedzi z nim nie działają.",
+    needsContext: "Długość kontekstu tego modelu jest za mała na interaktywne odpowiedzi. Załaduj go z większą.",
     names: {
       drawing: "Rysunek",
       page: "Strona",
@@ -8814,6 +8815,7 @@ export const pl = {
     failed: "Nie udało się tego pokazać.",
     unreadable: "Nie można odczytać tego rysunku, więc oto jego kod.",
     hiddenPart: "Część tego rysunku nie byłaby widoczna, więc oto jego kod.",
+    tooLarge: "Ten rysunek jest zbyt duży, aby go wyświetlić, więc oto jego kod.",
     saveFailed: "Nie udało się zapisać pliku.",
     page: {
       show: "Pokaż stronę",

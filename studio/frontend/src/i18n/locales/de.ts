@@ -8445,6 +8445,7 @@ export const de = {
     turnOff: "Interaktive Antworten ausschalten",
     needsPrompt: "Interaktive Antworten brauchen hier einen System-Prompt. Studio kann den eigenen Prompt des Modells hier nicht lesen und ersetzt ihn nicht.",
     unsupported: "Dieses Modell nimmt keinen System-Prompt an, daher funktionieren interaktive Antworten damit nicht.",
+    needsContext: "Die Kontextlänge dieses Modells ist zu klein für interaktive Antworten. Lade es mit einer größeren.",
     names: {
       drawing: "Zeichnung",
       page: "Seite",
@@ -8454,6 +8455,7 @@ export const de = {
     failed: "Das konnte nicht angezeigt werden.",
     unreadable: "Diese Zeichnung ist nicht lesbar, daher steht hier ihr Code.",
     hiddenPart: "Ein Teil dieser Zeichnung wäre nicht zu sehen, daher steht hier ihr Code.",
+    tooLarge: "Diese Zeichnung ist zu groß, um angezeigt zu werden, daher steht hier ihr Code.",
     saveFailed: "Die Datei konnte nicht gespeichert werden.",
     page: {
       show: "Seite anzeigen",

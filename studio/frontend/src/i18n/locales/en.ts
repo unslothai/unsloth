@@ -8408,6 +8408,7 @@ export const en = {
       "Add a system prompt to use live replies here. Studio can't read the model's own prompt here and won't replace it.",
     unsupported:
       "This model takes no system prompt, so live replies don't work with it.",
+    needsContext: "This model's context length is too small for live replies. Load it with a larger one.",
     names: {
       drawing: "Drawing",
       page: "Page",
@@ -8417,6 +8418,7 @@ export const en = {
     failed: "This couldn't be shown.",
     unreadable: "This drawing can't be read, so here is its code.",
     hiddenPart: "Part of this drawing wouldn't show, so here is its code.",
+    tooLarge: "This drawing is too large to show, so here is its code.",
     saveFailed: "Couldn't save the file.",
     page: {
       show: "Show page",

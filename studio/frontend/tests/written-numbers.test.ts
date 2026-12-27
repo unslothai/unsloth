@@ -132,6 +132,20 @@ test("reads whole columns and settles a two-mark cell from the columns around it
     { unit: "", values: [1.5] },
     { unit: "", values: [1.234] },
   ]);
+  const values = (column: string[], fallback: "." | ",") => readWrittenColumns([column], fallback)[0]?.values;
+  for (const fallback of [".", ","] as const) {
+    assert.deepEqual(values(["1,250", "980", "1,430"], fallback), [1250, 980, 1430]);
+    assert.deepEqual(values(["€1.250", "€980", "€1.430"], fallback), [1250, 980, 1430]);
+  }
+  assert.deepEqual(values(["1.250", "980", "1.430"], ","), [1250, 980, 1430]);
+  assert.deepEqual(values(["2.125", "64", "512"], "."), [2.125, 64, 512]);
+  assert.deepEqual(
+    readWrittenColumns([["1.500", "400"], ["1.234", "1.108"]], ".").map((column) => column?.values),
+    [[1.5, 400], [1.234, 1.108]],
+  );
+  assert.deepEqual(values(["1,250", "12", "8"], "."), [1250, 12, 8]);
+  assert.deepEqual(values(["1.125", "2", "2.875"], "."), [1.125, 2, 2.875]);
+  assert.deepEqual(values(["1.234", "2.345"], "."), [1.234, 2.345]);
   assert.deepEqual(readWrittenColumns([["850 MB", "1.2 GB"]], "."), [null]);
   assert.deepEqual(readWrittenColumns([["850 MB", "900 MB"]], "."), [{ unit: "MB", values: [850, 900] }]);
   assert.deepEqual(readWrittenColumns([["5", "n/a"]], "."), [null]);

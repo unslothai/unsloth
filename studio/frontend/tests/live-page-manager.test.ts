@@ -215,6 +215,7 @@ test("a page whose Run was pressed before its file was there starts without anot
 
 const NEEDS_CLICK: Record<string, [(w: ReturnType<typeof world>) => object, string]> = {
   "with its mark": [(w) => (w.server.rows.set("reply a", { messageId: "reply", pageKey: "a", startMark: true, height: null, data: null }), {}), "stoppedBefore"],
+  "with its mark, whose file had to load again": [(w) => (w.store.hold("chat"), { clicked: true }), "stoppedBefore"],
   "in a chat that froze": [(w) => (w.store.hold("chat"), {}), "stoppedBefore"],
   "in any chat, if nobody knows which one froze": [(w) => (w.store.hold(), {}), "stoppedBefore"],
   "in a reply without the mark for pages": [() => ({ startsItself: false }), "pressRun"],
@@ -314,6 +315,90 @@ for (const answer of ["noAnswer", "notSaved"] as const) {
     assert.deepEqual([a.shows(), w.given[0].data], ["running", { best: "7" }]);
   });
 }
+
+for (const answer of ["noAnswer", "never", "notSaved"] as const) {
+  test(`the last progress of a page isn't lost when its save fails (${answer})`, async () => {
+    const w = world({ rows: [{ data: { best: "1" } }] });
+    const a = w.open("a");
+    await w.pass(15_000);
+    w.server.save = answer;
+    a.say({ event: "storage", data: { best: "9" } });
+    a.page.stop();
+    await w.pass(6000);
+    await w.store.read("chat");
+    assert.deepEqual(w.store.row(a.page.id)?.data, { best: "9" });
+    assert.equal(w.store.row(a.page.id)?.startMark, true, "nor that the reader stopped it");
+
+    w.server.save = "ok";
+    a.page.run();
+    await w.pass(START_MS);
+    assert.deepEqual([w.given.at(-1)?.data, w.server.rows.get("reply a")?.data], [{ best: "9" }, { best: "9" }]);
+    w.server.saves.length = 0;
+    a.say({ event: "height", height: 80 });
+    await w.pass(2000);
+    assert.deepEqual(w.server.saves.map(({ changes }) => changes), [{ height: 80 }], "it is sent once");
+  });
+}
+
+test("a window that closes sends what an ended page couldn't save", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(15_000);
+  w.server.save = "noAnswer";
+  a.say({ event: "storage", data: { best: "9" } });
+  a.page.stop();
+  await w.pass(100);
+  w.server.save = "ok";
+  w.server.saves.length = 0;
+  w.manager.close();
+  assert.deepEqual(w.server.saves, [{ page: "a", changes: { data: { best: "9" }, startMark: true }, keepalive: true }]);
+});
+
+test("a window that the browser brings back doesn't send its last save again", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(15_000);
+  a.say({ event: "storage", data: { best: "1" } });
+  w.manager.close();
+  await w.pass(100);
+  w.server.saves.length = 0;
+  await w.store.save(a.page.id, { startMark: true });
+  assert.deepEqual(w.server.saves.map(({ changes }) => changes), [{ startMark: true }]);
+});
+
+test("progress saved while its chat is read again stays", async () => {
+  const w = world({ rows: [{ data: { best: "1" } }] });
+  const a = w.open("a");
+  await w.pass(15_000);
+  w.server.save = "noAnswer";
+  await w.store.save(a.page.id, { data: { best: "9" } });
+  w.server.save = "ok";
+  w.server.readDelay = 1000;
+  const reading = w.store.read("chat");
+  await w.pass(0);
+  await w.store.save(a.page.id, { height: 80 });
+  assert.deepEqual(w.server.rows.get("reply a")?.data, { best: "9" });
+  await w.pass(1000);
+  await reading;
+  assert.deepEqual(w.store.row(a.page.id)?.data, { best: "9" });
+});
+
+test("progress that the server refuses isn't sent again, and no other save brings an old mark", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.save = "tooLarge";
+  a.say({ event: "storage", data: { best: "9" } });
+  await w.pass(1600);
+  w.server.save = "noAnswer";
+  await w.pass(9000);
+  assert.equal(w.marks("a").at(-1), false, "its mark couldn't be cleared");
+  w.server.save = "ok";
+  w.server.saves.length = 0;
+  a.say({ event: "height", height: 80 });
+  await w.pass(1600);
+  assert.deepEqual(w.server.saves.map(({ changes }) => changes), [{ height: 80 }]);
+});
 
 test("a page that starts without its progress doesn't replace the good copy", async () => {
   const w = world({ rows: [{ data: { best: "7" } }] });

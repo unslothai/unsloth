@@ -325,6 +325,13 @@ function readings(texts: string[]): number[][] {
   });
 }
 
+/** "2024", "1990s" and "800 CE" are placed by their number, unlike "01.2025" or "300 BC". */
+export function isYearOrDecade(text: string): boolean {
+  const whole = trimmed(text);
+  if (/^(?:\d{4}|\d{1,4} CE)$/.test(whole)) return true;
+  return /\d{4}/.test(whole) && withDigits().decades.some((decade) => decade.test(whole));
+}
+
 export function runsBackwards(texts: string[]): boolean {
   const ends = texts.map((text) => {
     const whole = trimmed(text);

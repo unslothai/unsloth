@@ -337,6 +337,7 @@ function livePage({ data, close, network }: PageSetup) {
     if (theme && colors) {
       const names = Object.entries(theme.colors).map(([name, value]) => `--${name}:${value}`);
       colors.textContent = `@layer unsloth{:root{color-scheme:${theme.scheme};${names.join(";")}}}`;
+      if (loadedAt !== Number.POSITIVE_INFINITY) sendGround();
     }
     if (animation) {
       held = animation === "off";
@@ -362,21 +363,60 @@ function livePage({ data, close, network }: PageSetup) {
     const [first] = /\b(?:rgba?|(?:ok)?l(?:ab|ch)|color)\([^()]*\)/.exec(backgroundImage ?? "") ?? [];
     return (backgroundColor && hexOf(backgroundColor)) || (first ? hexOf(first) : null);
   };
+  const groundOf = (element: Element) => paintOf(element) ?? paintOf(document.documentElement);
+  const groundParts = (element: Element) => [document.documentElement, document.body, element];
+  const isMoving = (element: Element) =>
+    groundParts(element)
+      .flatMap((part) => part.getAnimations())
+      .some((move) => {
+        if (move.playState !== "running") return false;
+        const steps = (move.effect as KeyframeEffect | null)?.getKeyframes() ?? [];
+        return "transitionProperty" in move || steps.some((step) => "backgroundColor" in step);
+      });
+  /** Whether the ground is made of Studio's colours: only then others change it. The reader sees nothing of it. */
+  const isThemed = (element: Element): boolean => {
+    if (!colors) return false;
+    const css = colors.textContent ?? "";
+    const others = css
+      .replace(/:#\w+/g, ":#f0f")
+      .replace(/(scheme:)(\w+)/, (_, name, scheme) => name + (scheme === "dark" ? "light" : "dark"));
+    // A transition would hide the change, and then show the way back. Those of other parts must run on.
+    const parts = groundParts(element);
+    for (const part of parts) part.setAttribute("data-unsloth-still", "");
+    const groundWith = (text: string) => {
+      colors.textContent = `@layer unsloth{[data-unsloth-still]{transition:none!important}}${text}`;
+      void document.documentElement.offsetHeight;
+      return groundOf(element);
+    };
+    const themed = groundWith(css) !== groundWith(others);
+    groundWith(css);
+    for (const part of parts) part.removeAttribute("data-unsloth-still");
+    colors.textContent = css;
+    return themed;
+  };
   const edge = document.createElement("style");
   document.currentScript?.after(edge);
   let groundBefore: string | null = null;
+  let groundChecked: string | null = null;
+  let themed = false;
   const sendGround = () => {
-    const { documentElement: root, body } = document;
+    const { body } = document;
     if (!body) return;
     const box = [...body.children].find((child) => {
       const { width, height } = child.getBoundingClientRect();
       return height > 0 && width >= body.clientWidth - 1 && height >= body.clientHeight - 1 && paintOf(child);
     });
     edge.textContent = box ? "@layer unsloth{body{margin:0!important;background:none!important}}" : "";
-    const color = paintOf(box ?? body) ?? paintOf(root);
-    if (color === groundBefore) return;
+    const element = box ?? body;
+    const color = groundOf(element);
+    const themedBefore = themed;
+    if (color !== groundChecked && !isMoving(element)) {
+      groundChecked = color;
+      themed = color !== null && isThemed(element);
+    }
+    if (color === groundBefore && themed === themedBefore) return;
     groundBefore = color;
-    post("ground", { color });
+    post("ground", { color, themed });
   };
 
   let sent = 0;

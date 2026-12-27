@@ -16,7 +16,7 @@ export type PageError = CanvasConsoleEntry & {
 export type FrameMessage =
   | { event: "loaded" | "alive" }
   | { event: "height"; height: number }
-  | { event: "ground"; color: string | null }
+  | { event: "ground"; color: string | null; themed: boolean }
   | { event: "storage"; data: Record<string, string> }
   | { event: "ask"; text: string }
   | { event: "error"; error: PageError }
@@ -71,7 +71,8 @@ export function readFrameMessage(
     }
     case "ground": {
       const { color } = fields;
-      return color === null || (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color)) ? { event, color } : null;
+      const fits = color === null || (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color));
+      return fits ? { event, color, themed: fields.themed === true } : null;
     }
     case "storage": {
       if (typeof fields.data !== "object" || fields.data === null || Array.isArray(fields.data)) return null;

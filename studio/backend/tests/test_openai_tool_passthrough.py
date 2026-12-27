@@ -6937,6 +6937,7 @@ class TestGgufVisionToolRouting:
             generate = _generate,
             backend_kwargs = {
                 "is_vision": True,
+                "context_length": 32768,
                 "reasoning_always_on": False,
                 "chat_template": template,
                 "chat_template_override": template if case == "override" else None,

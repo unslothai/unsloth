@@ -30,7 +30,7 @@ export function safeSvg(
   return harmless ? svg : null;
 }
 
-const RUNS = new Set(["script", "iframe", "embed", "object", "meta", "base"]);
+const RUNS = new Set(["script", "iframe", "frame", "embed", "object", "meta", "base"]);
 
 /** Takes out what could run once a drawing is a file of its own. Words in a foreignObject stay. */
 export function removeCode(svg: Element): void {

@@ -12,14 +12,16 @@ export const LIVE_BLOCKS_EXCEPTION: Readonly<Record<LiveMark, string>> = {
     "This does not apply to ```svg live and ```html live blocks. Studio shows them itself, so use them when they help.",
 };
 
-export type LiveRepliesState = "ready" | "needs_prompt" | "unsupported";
+export type LiveRepliesState = "ready" | "needs_prompt" | "unsupported" | "needs_context";
 
 export function liveRepliesNote(
   state: LiveRepliesState | null,
   hasSystemPrompt: boolean,
-): "needsPrompt" | "unsupported" | null {
+): "needsPrompt" | "unsupported" | "needsContext" | null {
+  if (state === "needs_context") return "needsContext";
+  if (hasSystemPrompt) return null;
   if (state === "unsupported") return "unsupported";
-  return state === "needs_prompt" && !hasSystemPrompt ? "needsPrompt" : null;
+  return state === "needs_prompt" ? "needsPrompt" : null;
 }
 
 export function liveMarkOf(metadata: unknown): LiveMark | null {

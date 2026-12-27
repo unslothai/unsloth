@@ -209,6 +209,30 @@ _GUIDES = {
 }
 
 
+# Common tokenizers read 3.3 to 3.6 characters of a guide as one token.
+_CHARS_PER_TOKEN = 3.5
+# The chat and the answer need the rest of the window.
+_WINDOW_SHARE = 1 / 3
+
+
+def guide_fits(window: Optional[int], pages: Optional[str] = None) -> bool:
+    """Whether a context window has room for a guide. One that nobody knows counts as large enough."""
+    return not window or len(_GUIDES[pages, False]) / _CHARS_PER_TOKEN <= window * _WINDOW_SHARE
+
+
+def fit_live_replies(payload: Any, window: Optional[int]) -> None:
+    """Take out of a request what the context window has no room to teach: first pages, then drawings.
+
+    Only the window counts, not the length of the chat, so that every turn starts with the same prompt.
+    """
+    if not getattr(payload, "live_replies", None):
+        return
+    if payload.live_pages and not guide_fits(window, payload.live_pages):
+        payload.live_pages = None
+    if not guide_fits(window):
+        payload.live_replies = None
+
+
 def live_replies_prompt(payload: Any, python: bool = False) -> str:
     """The guide for a chat or token count request, or "" when it didn't ask for live replies.
 

@@ -69,8 +69,10 @@ export function SidewaysScroll({ children }: { children: ReactNode }) {
     }
     const update = () => {
       const max = el.scrollWidth - el.clientWidth;
-      el.toggleAttribute("data-fade-start", el.scrollLeft > 1);
-      el.toggleAttribute("data-fade-end", el.scrollLeft < max - 1);
+      // From the left edge, as the fades are. Right to left, scrollLeft counts down from 0 at the right edge.
+      const left = el.scrollLeft + (getComputedStyle(el).direction === "rtl" ? max : 0);
+      el.toggleAttribute("data-fade-start", left > 1);
+      el.toggleAttribute("data-fade-end", left < max - 1);
       el.style.setProperty(
         "--md-table-scrollbar",
         `${el.offsetHeight - el.clientHeight}px`,

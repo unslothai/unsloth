@@ -3544,8 +3544,9 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] The reply may hold live drawings: a short guide that teaches the model "
-            "about them joins the system prompt, and the stored reply is marked as live. Leaving "
-            "it out leaves the guide out."
+            "about them joins the system prompt, and the stored reply is marked as live. A small "
+            "context window gets no guide, or one without live_pages. Leaving it out leaves the "
+            "guide out."
         ),
     )
     live_pages: Optional[Literal["offline", "network"]] = Field(

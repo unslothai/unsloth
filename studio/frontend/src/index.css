@@ -5730,24 +5730,23 @@ html[data-chat-font] .aui-root {
 		box-shadow: none;
 	}
 
+	/* As high as its buttons before they come too, or a drawing would move as it finishes. The buttons fill
+	   the gap to the next block. At the end of a reply, where the last margins are reset, they keep their own. */
 	.aui-live-below {
 		display: flex;
 		align-items: flex-start;
 		justify-content: flex-end;
 		gap: calc(var(--spacing) * 3);
+		min-height: calc(var(--spacing) * 8);
+		margin-bottom: calc(var(--spacing) * -4);
+	}
+
+	.aui-live-below:has(> :first-child:not(:empty, .aui-live-actions)) {
+		margin-bottom: 0;
 	}
 
 	.aui-live-below > .aui-live-actions {
 		flex-shrink: 0;
-	}
-
-	.aui-live-below > :is(:first-child, :empty + .aui-live-actions).aui-live-actions {
-		margin-bottom: calc(var(--spacing) * -5);
-	}
-
-	/* What the row of buttons above takes, or a drawing would move as it finishes. */
-	.aui-live-below:empty {
-		height: calc(var(--spacing) * 3);
 	}
 
 	.aui-live-view {

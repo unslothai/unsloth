@@ -16,7 +16,7 @@ export type Drawing = {
   viewBox: readonly [x: number, y: number, width: number, height: number];
   width: number;
 };
-export type DrawingFault = "unreadable" | "hiddenPart";
+export type DrawingFault = "unreadable" | "hiddenPart" | "tooLarge";
 
 const HTML_NAMES = "b|i|u|br|sub|sup|span|p|div|strong|em|small|code|ul|li";
 const HTML_NAME_RE = new RegExp(`^(?:${HTML_NAMES})$`, "i");
@@ -31,6 +31,7 @@ const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g;
 const SHAPES = new Set(
   "path rect circle ellipse line polyline polygon image use g text".split(" "),
 );
+const KEYFRAMES_RE = /@(?:-webkit-)?keyframes[^{}@]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi;
 const LENGTH_RE = /^\s*\+?((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?\s*$/i;
 const PX: Record<string, number> = {
   px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6,
@@ -110,7 +111,7 @@ function hidesPart(svg: Element): boolean {
   });
 }
 
-function pixels(value: string | null): number | null {
+export function pixels(value: string | null): number | null {
   const [, amount, unit = "px"] = LENGTH_RE.exec(value ?? "") ?? [];
   const size = Number(amount) * PX[unit.toLowerCase()];
   return size > 0 && Number.isFinite(size) ? size : null;
@@ -142,9 +143,11 @@ export function readDrawing(source: string, writing = false): Drawing | DrawingF
   const svg = readXml(clean) ?? readHtml(writing ? withoutLastTag(clean) : clean);
   if (!svg) return "unreadable";
   unwrapHtml(svg);
-  if (isTooMuch(svg)) return "unreadable";
+  if (isTooMuch(svg)) return "tooLarge";
   if (!writing && hidesPart(svg)) return "hiddenPart";
   const viewBox = layOut(svg, viewBoxOf(svg), writing);
+  // Again, because a box or an arrow becomes several parts.
+  if (!viewBox || isTooMuch(svg)) return "tooLarge";
   const width = widthOf(svg, viewBox);
   svg.setAttribute("viewBox", viewBox.join(" "));
   svg.setAttribute("width", String(width));
@@ -162,14 +165,13 @@ export function readDrawing(source: string, writing = false): Drawing | DrawingF
 function isTooMuch(svg: Element): boolean {
   const all = elementsIn(svg);
   if (all.length > 3000) return true;
-  const count = (name: string) => svg.getElementsByTagName(name).length;
-  if (count("arrow") > 60) return true;
-  let depth = 0;
+  let steps = 0;
   for (const element of all) {
-    let steps = 0;
     for (let up: Node | null = element; up && up !== svg; up = up.parentNode) steps += 1;
-    depth = Math.max(depth, steps);
   }
-  const css = Array.from(svg.getElementsByTagName("style"), ({ textContent }) => textContent ?? "").join("");
-  return all.length * depth * (css.split("{").length + 8) > 200_000;
+  const css = Array.from(svg.getElementsByTagName("style"), ({ textContent }) => textContent ?? "")
+    .join("")
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ")
+    .replace(KEYFRAMES_RE, " ");
+  return steps * (css.split("{").length + 8) > 120_000;
 }

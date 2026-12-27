@@ -8354,6 +8354,7 @@ export const zhTW = {
     turnOff: "關閉互動回覆",
     needsPrompt: "若要在這裡使用互動回覆，請新增系統提示詞。Studio 在這裡無法讀取模型本身的提示詞，也不會取代它。",
     unsupported: "此模型不接受系統提示詞，因此無法使用互動回覆。",
+    needsContext: "此模型的上下文長度太小，無法使用互動回覆。請以更大的上下文長度載入它。",
     names: {
       drawing: "圖形",
       page: "頁面",
@@ -8363,6 +8364,7 @@ export const zhTW = {
     failed: "無法顯示此內容。",
     unreadable: "無法讀取此圖形，因此在這裡顯示其程式碼。",
     hiddenPart: "此圖形有一部分無法顯示，因此在這裡顯示其程式碼。",
+    tooLarge: "此圖形太大，無法顯示，因此在這裡顯示其程式碼。",
     saveFailed: "無法儲存檔案。",
     page: {
       show: "顯示頁面",

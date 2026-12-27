@@ -8819,6 +8819,7 @@ export const nl = {
     turnOff: "Interactieve antwoorden uitschakelen",
     needsPrompt: "Voeg een systeemprompt toe om hier interactieve antwoorden te gebruiken. Studio kan de eigen prompt van het model hier niet lezen en vervangt die niet.",
     unsupported: "Dit model accepteert geen systeemprompt, dus interactieve antwoorden werken er niet mee.",
+    needsContext: "De contextlengte van dit model is te klein voor interactieve antwoorden. Laad het met een grotere.",
     names: {
       drawing: "Tekening",
       page: "Pagina",
@@ -8828,6 +8829,7 @@ export const nl = {
     failed: "Dit kan niet worden weergegeven.",
     unreadable: "Deze tekening kan niet worden gelezen, dus hier staat de code.",
     hiddenPart: "Een deel van deze tekening zou niet zichtbaar zijn, dus hier staat de code.",
+    tooLarge: "Deze tekening is te groot om weer te geven, dus hier staat de code.",
     saveFailed: "Kan het bestand niet opslaan.",
     page: {
       show: "Pagina tonen",

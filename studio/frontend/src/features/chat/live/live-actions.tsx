@@ -21,18 +21,20 @@ import { CodeXmlIcon, Download01Icon, MoreHorizontalIcon } from "@hugeicons/core
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import { canExpand } from "./live-expand";
+import { useLiveReply } from "./live-reply";
 
 export function useCodeView() {
   const place = useRef<HTMLDivElement>(null);
   const [showCode, setCodeShown] = useState(false);
   const detachFromBottom = useDetachThreadFromBottom();
+  const { running = false } = useLiveReply() ?? {};
   // The button that was pressed goes away, so the block takes the keyboard. A menu or the large view
   // hands it back to that button as it closes, hence the wait.
   const keepFocus = useCallback(() => {
     window.setTimeout(() => place.current?.focus({ preventScroll: true }));
   }, []);
   const setShowCode = (code: boolean) => {
-    detachFromBottom();
+    if (code && !running) detachFromBottom();
     setCodeShown(code);
     keepFocus();
   };

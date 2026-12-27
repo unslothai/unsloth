@@ -18,6 +18,7 @@ export function LivePageFrame({
   frame,
   built,
   ground,
+  themed,
   title,
   height,
   animated,
@@ -28,6 +29,7 @@ export function LivePageFrame({
   frame: NonNullable<PageView["frame"]>;
   built: BuiltPage | null;
   ground: PageView["ground"];
+  themed: boolean;
   title: string;
   height: number | "100%";
   animated: boolean;
@@ -38,7 +40,7 @@ export function LivePageFrame({
   const element = useRef<HTMLIFrameElement>(null);
   const colors = useSyncExternalStore(subscribeLiveColors, liveColors, liveColors);
   const light = built?.light === true;
-  const scheme = ground ? (hexLuminance(ground) < 0.2 ? "dark" : "light") : light ? "light" : colors.scheme;
+  const scheme = ground && !themed ? (hexLuminance(ground) < 0.2 ? "dark" : "light") : light ? "light" : colors.scheme;
   const inTheme = scheme === colors.scheme && (scheme === "dark" || !light);
   const theme = inTheme ? colors.page : scheme === "dark" ? colors.dark : colors.white;
   // The page hears of a new theme by message. Until then its frame would show the old one's ground.

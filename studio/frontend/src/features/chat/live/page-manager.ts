@@ -24,6 +24,8 @@ export type PageView = {
   built: BuiltPage | null;
   height: number | null;
   ground: string | null;
+  /** The ground is made of Studio's colours and changes with them. */
+  themed: boolean;
   ran: boolean;
   errors: readonly PageError[];
   hosts: readonly string[];
@@ -99,6 +101,7 @@ type Frame = {
   /** Neither the read nor the save brought its progress, so saving now would replace the good copy. */
   blind: boolean;
   ground: string | null;
+  themed: boolean;
   abort: AbortController;
   errors: readonly PageError[];
   hosts: readonly string[];
@@ -134,6 +137,7 @@ export const newView = (height: number | null): PageView => ({
   built: null,
   height,
   ground: null,
+  themed: false,
   ran: false,
   errors: NONE,
   hosts: NONE,
@@ -170,6 +174,7 @@ export function createPageManager(deps: PageManagerDeps) {
     built: page.built,
     height: page.height,
     ground: page.frame?.ground ?? null,
+    themed: page.frame?.themed ?? false,
     ran: page.ran,
     errors: page.frame?.errors ?? NONE,
     hosts: page.frame?.hosts ?? NONE,
@@ -271,6 +276,7 @@ export function createPageManager(deps: PageManagerDeps) {
       settled: false,
       blind: false,
       ground: null,
+      themed: false,
       abort: new AbortController(),
       errors: NONE,
       hosts: NONE,
@@ -361,8 +367,9 @@ export function createPageManager(deps: PageManagerDeps) {
     const row = store.row(page.id);
     page.height = row?.height ?? null;
     page.state = "stopped";
-    if (page.clicked) page.state = "waiting";
-    else if (row?.startMark || store.isHeld(page.chatId)) page.line = { line: "stoppedBefore" };
+    // Also after a click: that was on a card that couldn't tell of it yet.
+    if (row?.startMark || store.isHeld(page.chatId)) page.line = { line: "stoppedBefore" };
+    else if (page.clicked) page.state = "waiting";
     else if (!page.startsItself || store.isLocal(page.chatId) || !store.isRead(page.chatId)) page.line = { line: "pressRun" };
     else page.state = "waiting";
     publish(page);
@@ -417,6 +424,7 @@ export function createPageManager(deps: PageManagerDeps) {
       case "ground":
         if (message.color === frame.ground) return;
         frame.ground = message.color;
+        frame.themed = message.themed;
         publishSoon(page);
         return;
       case "storage":

@@ -8768,6 +8768,7 @@ export const cs = {
     turnOff: "Vypnout interaktivní odpovědi",
     needsPrompt: "Chcete-li tu používat interaktivní odpovědi, přidejte systémový prompt. Studio zde nemůže přečíst vlastní prompt modelu a nenahradí ho.",
     unsupported: "Tento model nepřijímá systémový prompt, proto s ním interaktivní odpovědi nefungují.",
+    needsContext: "Délka kontextu tohoto modelu je pro interaktivní odpovědi příliš malá. Načtěte ho s větší.",
     names: {
       drawing: "Nákres",
       page: "Stránka",
@@ -8777,6 +8778,7 @@ export const cs = {
     failed: "Tohle nelze zobrazit.",
     unreadable: "Tento nákres nelze přečíst, proto je tu jeho kód.",
     hiddenPart: "Část tohoto nákresu by nebyla vidět, proto je tu jeho kód.",
+    tooLarge: "Tento nákres je na zobrazení příliš velký, proto je tu jeho kód.",
     saveFailed: "Soubor se nepodařilo uložit.",
     page: {
       show: "Zobrazit stránku",

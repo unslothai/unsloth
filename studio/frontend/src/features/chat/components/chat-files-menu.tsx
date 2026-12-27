@@ -279,7 +279,12 @@ async function finishedLiveFile({ live }: ChatFile): Promise<string | null> {
   return typeof drawing === "string" ? null : styledDrawing(drawing, liveColors().white, { file: true });
 }
 
-async function saveChatFile(file: ChatFile): Promise<void> {
+/** What the model wrote can hold scripts, which run in a file named .svg. */
+function unfinishedName({ name, live }: ChatFile): string {
+  return live?.kind === "drawing" ? name.replace(/\.svg$/, ".txt") : name;
+}
+
+export async function saveChatFile(file: ChatFile): Promise<void> {
   if (file.sandbox) {
     await saveSandboxFile(file.sandbox.sessionId, file.sandbox.name, file.name);
   } else if (file.dataUrl) {
@@ -288,7 +293,7 @@ async function saveChatFile(file: ChatFile): Promise<void> {
     const finished = await finishedLiveFile(file);
     await downloadFile(
       finished ?? file.text,
-      file.name,
+      finished ? file.name : unfinishedName(file),
       finished && file.live?.kind === "drawing"
         ? `${SVG_TYPE};charset=utf-8`
         : file.kind === "html"
@@ -379,7 +384,7 @@ export async function openChatFile(
   const opaque = !blob.type || blob.type === "application/octet-stream";
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff, ...(plainText && { plainText }) });
+  openFileInBrowser({ blob, name: plainText ? unfinishedName(file) : file.name, contentType, key, diff, ...(plainText && { plainText }) });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
     useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });

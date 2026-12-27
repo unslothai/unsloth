@@ -8753,6 +8753,7 @@ export const id = {
     turnOff: "Matikan balasan interaktif",
     needsPrompt: "Tambahkan prompt sistem untuk memakai balasan interaktif di sini. Studio tidak dapat membaca prompt bawaan model di sini dan tidak akan menggantinya.",
     unsupported: "Model ini tidak menerima prompt sistem, jadi balasan interaktif tidak berfungsi dengannya.",
+    needsContext: "Panjang konteks model ini terlalu kecil untuk balasan interaktif. Muat dengan panjang konteks yang lebih besar.",
     names: {
       drawing: "Gambar",
       page: "Halaman",
@@ -8762,6 +8763,7 @@ export const id = {
     failed: "Ini tidak dapat ditampilkan.",
     unreadable: "Gambar ini tidak dapat dibaca, jadi berikut kodenya.",
     hiddenPart: "Sebagian gambar ini tidak akan terlihat, jadi berikut kodenya.",
+    tooLarge: "Gambar ini terlalu besar untuk ditampilkan, jadi berikut kodenya.",
     saveFailed: "Tidak dapat menyimpan file.",
     page: {
       show: "Tampilkan halaman",

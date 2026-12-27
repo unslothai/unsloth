@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as liveReplies from "../src/features/chat/live/live-replies.ts";
 import {
   type LiveMark,
+  type LiveRepliesState,
   liveMarkOf,
   liveRepliesForRun,
   liveRequestFieldsFor,
@@ -15,6 +17,7 @@ import {
   readSrc,
   registerStoreStubResolver,
 } from "./helpers/kit.ts";
+import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 registerStoreStubResolver();
 installLocalStorageFake();
@@ -101,4 +104,96 @@ test("the request, the token count and all three saves of a reply carry one deci
     adapter,
     /deepResearchArmed:\s*runtimeState\.deepResearchEnabled &&\s*runtimeState\.supportsTools &&\s*!\(threadId && useResearchRunStore\.getState\(\)\.claimedThreadIds\[threadId\]\),/,
   );
+});
+
+function menuRow({ enabled = false, prompt = "", state = null as LiveRepliesState | null } = {}) {
+  let asked = false;
+  const store = { liveRepliesEnabled: enabled, params: { checkpoint: "m", systemPrompt: prompt }, externalContextWindows: {} };
+  const { LiveRepliesMenuItem } = loadWithStubs<{ LiveRepliesMenuItem: (props: object) => StubElement }>(
+    new URL("../src/features/chat/live/composer-toggle.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/components/assistant-ui/plus-menu-parts": {
+        PLUS_ITEM_DESCRIPTIONS: { liveReplies: "What it does" },
+        plusOffText: () => "Turn it off",
+        usePlusToggle: () => (on: boolean) => !on,
+      },
+      "@/components/ui/dropdown-menu": {},
+      "@/features/characters/chat/character-chat-context": { useCharacterChat: () => null },
+      "@/i18n": { useT: () => (key: string) => key },
+      "@hugeicons/core-free-icons": {},
+      "@hugeicons/react": {},
+      "../external-providers": { parseExternalModelId: () => null },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: (read: (s: typeof store) => unknown) => read(store) },
+      "../stores/external-providers-store": {
+        useExternalProvidersStore: (read: (s: object) => unknown) => read({ providers: [] }),
+      },
+      "../utils/refresh-context-usage": {},
+      "./live-replies": liveReplies,
+      "./live-replies-state": {
+        useLiveRepliesState: (...args: unknown[]) => {
+          asked = args[3] === true;
+          return asked ? state : null;
+        },
+      },
+    },
+  );
+  const { props } = LiveRepliesMenuItem({});
+  const [, text] = props.children as StubElement[];
+  return { asked, disabled: props.disabled, lit: props.className !== undefined, says: text.props.description };
+}
+
+test("a model that can't show live replies closes the menu row, whether they are on or off", () => {
+  for (const enabled of [false, true]) {
+    for (const [state, prompt, says] of [
+      ["needs_prompt", "", "Needs a system prompt"],
+      ["unsupported", "", "Needs a model that takes a system prompt"],
+      ["needs_context", "", "Needs a larger context length"],
+      ["needs_context", "Be brief.", "Needs a larger context length"],
+    ] as const) {
+      assert.deepEqual(menuRow({ enabled, prompt, state }), { asked: true, disabled: true, lit: false, says });
+    }
+    for (const [state, prompt] of [[null, ""], ["ready", ""], ["needs_prompt", "Be brief."]] as const) {
+      const says = enabled ? "Turn it off" : "What it does";
+      assert.deepEqual(menuRow({ enabled, prompt, state }), { asked: true, disabled: false, lit: enabled, says });
+    }
+  }
+});
+
+test("the chat stops following only for code that opens in a finished reply", () => {
+  let detached = 0;
+  const codeView = (running: boolean) =>
+    loadWithStubs<{ useCodeView: () => { setShowCode: (code: boolean) => void } }>(
+      new URL("../src/features/chat/live/live-actions.tsx", import.meta.url),
+      {
+        "react/jsx-runtime": {},
+        react: {
+          useRef: () => ({ current: null }),
+          useState: (value: unknown) => [value, () => undefined],
+          useCallback: () => () => undefined,
+        },
+        "@/components/assistant-ui/use-intent-aware-autoscroll": {
+          useDetachThreadFromBottom: () => () => {
+            detached += 1;
+          },
+        },
+        "@/components/ui/dropdown-menu": {},
+        "@/i18n": {},
+        "@/lib/copy-icon": {},
+        "@/lib/copy-to-clipboard": {},
+        "@/lib/expand-icons": {},
+        "@/lib/native-files": {},
+        "@/lib/toast": {},
+        "@hugeicons/core-free-icons": {},
+        "@hugeicons/react": {},
+        "./live-expand": {},
+        "./live-reply": { useLiveReply: () => ({ running }) },
+      },
+    ).useCodeView();
+  codeView(true).setShowCode(true);
+  codeView(true).setShowCode(false);
+  codeView(false).setShowCode(false);
+  assert.equal(detached, 0);
+  codeView(false).setShowCode(true);
+  assert.equal(detached, 1);
 });

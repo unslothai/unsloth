@@ -9,6 +9,7 @@ import { createRuntimeLoader } from "../src/features/chat/artifacts/react-previe
 import {
   createPageBuilder,
   findImports,
+  libraryOf,
   type LivePageOptions,
 } from "../src/features/chat/live/build-page.ts";
 import { cssNeedsWhite, type LiveColorSet } from "../src/features/chat/live/drawing-style.ts";
@@ -114,6 +115,46 @@ const pie = await import('https://esm.sh/d3-shape@3');</script>`;
   assert.ok(!built.html.includes(FILES.tailwind));
   assert.deepEqual(built.missing, [{ name: "d3-shape", address: "https://esm.sh/d3-shape@3" }]);
   assert.ok(built.html.includes('<!-- <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script> -->'));
+});
+
+test("a library is the package that its address names, not a part of the path", () => {
+  const known = ["react", "react-dom", "react-dom/client", "three", "three/addons/controls/OrbitControls.js"];
+  const other = {
+    "https://esm.sh/@xyflow/react@12": "@xyflow/react",
+    "https://esm.sh/v135/htm/react?external=react": "htm",
+    "https://cdn.jsdelivr.net/npm/@headlessui/react": "@headlessui/react",
+    "https://cdn.jsdelivr.net/gh/user/kit/three/index.js": "kit",
+    "https://cdnjs.cloudflare.com/ajax/libs/react-flow/11.0.0/react/index.js": "react-flow",
+    "https://ga.jspm.io/npm:htm@3.1.1/react/index.module.js": "htm",
+    "https://mirror.example.com/vendor/htm/3.1.1/react/index.js": "htm",
+    "https://aframe.io/releases/1.4.2/aframe.min.js": "aframe",
+    "https://code.jquery.com/ui/1.13.2/jquery-ui.min.js": "jquery-ui",
+    "https://cdn.anychart.com/releases/8.11.0/js/anychart-base.min.js": "anychart-base",
+  };
+  for (const [address, name] of Object.entries(other)) {
+    assert.deepEqual(libraryOf(address, known), { kind: "other", name }, address);
+  }
+  const shipped = {
+    "https://esm.sh/stable/react-dom@18.2.0/client": "react-dom/client",
+    "https://cdn.jsdelivr.net/gh/mrdoob/three.js/examples/js/controls/OrbitControls.js": "three/addons/controls/OrbitControls.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js": "react",
+    "https://threejs.org/build/three.module.js": "three",
+    "https://mirror.example.com/api/npm/npm-remote/react/18.2.0/umd/react.production.min.js": "react",
+    "https://mirror.example.com/libs/vendor/react/umd/react.production.min.js": "react",
+  };
+  for (const [address, id] of Object.entries(shipped)) {
+    assert.deepEqual(libraryOf(address, known), { kind: "shipped", id }, address);
+  }
+});
+
+test("each library of a combined address counts", async () => {
+  const script = (files: string) => `<script src="https://cdn.jsdelivr.net/combine/${files}"></script>`;
+  const all = await build(script("npm/react@18/umd/react.production.min.js,npm/three@0.160"));
+  for (const name of ["react", "three"]) assert.ok(all.html.includes(FILES[name]), name);
+  assert.doesNotMatch(all.html, /combine/);
+  const some = await build(script("npm/three@0.160,npm/d3@7"));
+  assert.ok(some.html.includes(FILES.three));
+  assert.deepEqual(some.missing, [{ name: "d3", address: "https://cdn.jsdelivr.net/combine/npm/three@0.160,npm/d3@7" }]);
 });
 
 const JSX_PAGE = `<!doctype html>

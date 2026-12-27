@@ -3,7 +3,7 @@
 
 import type { Element, ElementContent } from "hast";
 import { isSignedGalleryMediaUrl, protectedBackendMediaPath } from "../../lib/api-base.ts";
-import { isWrittenDate, isYearNumber, runsBackwards } from "../../lib/written-dates.ts";
+import { isWrittenDate, isYearNumber, isYearOrDecade, runsBackwards } from "../../lib/written-dates.ts";
 import {
   asciiDigits,
   decimalMarkOf,
@@ -104,6 +104,7 @@ export type TableNumbers = {
 
 const NUMBER_HEADER = /(?:^|[\s_-])(?:ids?|uuid|no\.|nr\.?|n[°º]\.?)$|[#№]$|^(?:编号|編號|序号|序號|番号|번호)$/i;
 const CAMEL_CASE_ID = /[a-z]I[dD]$/;
+const MONTH_AND_YEAR = /^\d{1,2}\.\d{4}$/;
 const ID_DIGITS = /(?<![\d.,'’\u066B\u066C\s])(?:0\d|\d{9})/;
 const PANEL_SERIES = 4;
 const PANEL_RANGE = 10;
@@ -121,7 +122,9 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const plain = (cell: Element) => textOf(cell).replaceAll(NO_TEXT, "").replace(/\s+/g, " ").trim();
   const names = cells.headers.map(plain);
   const columns = names.map((_, at) => cells.rows.map((row) => plain(row[at])));
-  const numbers = readWrittenColumns(columns, decimalMarkOf(locale));
+  // "11.2024" is a month: it has no value and says nothing about the decimal mark of the numbers.
+  const areMonths = (column: string[]) => column.every((text) => MONTH_AND_YEAR.test(asciiDigits(text)) && isWrittenDate(text));
+  const numbers = readWrittenColumns(columns.map((column) => (areMonths(column) ? [] : column)), decimalMarkOf(locale));
   const areIds = (at: number) =>
     NUMBER_HEADER.test(names[at]) ||
     CAMEL_CASE_ID.test(names[at]) ||
@@ -149,19 +152,23 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
 
   const labels = columns[labelled];
   const distinct = new Set(labels).size === labels.length;
+  const dated = distinct && labels.every(isWrittenDate);
   const own = distinct ? numbers[labelled]?.values : undefined;
   const steps = own?.slice(1).map((value, before) => Math.sign(value - own[before]));
-  const ordered = !areIds(labelled) && steps?.every((step) => step !== 0 && step === steps[0]) === true;
+  const inOrder = steps?.every((step) => step !== 0 && step === steps[0]) === true;
+  const ordered = !areIds(labelled) && inOrder;
+  // "11.24" can be a month or a time and "10.25" a number: these count as numbers only if they are in order.
+  const placed = !dated || labels.every(isYearOrDecade) || (inOrder && own?.some((value) => !Number.isInteger(value)));
   return {
     labels,
     panels,
     get positions() {
-      if (own) return own;
+      if (own && placed) return own;
       const backwards = this.kind === "line" && runsBackwards(labels);
       return labels.map((_, row) => (backwards ? labels.length - 1 - row : row));
     },
     get kind() {
-      return ordered || (distinct && labels.every(isWrittenDate)) ? "line" : "bars";
+      return ordered || dated ? "line" : "bars";
     },
   };
 }

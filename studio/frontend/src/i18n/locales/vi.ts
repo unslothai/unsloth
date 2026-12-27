@@ -8746,6 +8746,7 @@ export const vi = {
     turnOff: "Tắt câu trả lời tương tác",
     needsPrompt: "Thêm lời nhắc hệ thống để dùng câu trả lời tương tác ở đây. Studio không thể đọc lời nhắc riêng của mô hình ở đây và sẽ không thay thế nó.",
     unsupported: "Mô hình này không nhận lời nhắc hệ thống, nên câu trả lời tương tác không hoạt động với mô hình này.",
+    needsContext: "Độ dài ngữ cảnh của mô hình này quá nhỏ cho câu trả lời tương tác. Hãy tải mô hình với độ dài ngữ cảnh lớn hơn.",
     names: {
       drawing: "Bản vẽ",
       page: "Trang",
@@ -8755,6 +8756,7 @@ export const vi = {
     failed: "Không thể hiển thị phần này.",
     unreadable: "Không thể đọc bản vẽ này, nên đây là mã của nó.",
     hiddenPart: "Một phần của bản vẽ này sẽ không hiện ra, nên đây là mã của nó.",
+    tooLarge: "Bản vẽ này quá lớn để hiển thị, nên đây là mã của nó.",
     saveFailed: "Không thể lưu tệp.",
     page: {
       show: "Hiện trang",

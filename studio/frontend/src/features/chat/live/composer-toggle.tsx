@@ -20,6 +20,7 @@ import { useLiveRepliesState } from "./live-replies-state";
 const PROBLEM_TEXT = {
   needsPrompt: "Needs a system prompt",
   unsupported: "Needs a model that takes a system prompt",
+  needsContext: "Needs a larger context length",
 };
 
 function setLiveReplies(on: boolean): void {
@@ -32,7 +33,7 @@ function useInRoleplay(): boolean {
   return chat !== null && !chat.soloAssistant;
 }
 
-function useProblem(skip: boolean): "needsPrompt" | "unsupported" | null {
+function useProblem(skip: boolean): keyof typeof PROBLEM_TEXT | null {
   const model = useChatRuntimeStore((s) => (s.modelLoading ? "" : s.params.checkpoint));
   const loadId = useChatRuntimeStore((s) => s.activeLoadId);
   const threadId = useChatRuntimeStore((s) => s.activeThreadId);
@@ -40,7 +41,11 @@ function useProblem(skip: boolean): "needsPrompt" | "unsupported" | null {
   const hasPrompt = useCharacterChat() !== null || ownPrompt;
   const providerId = parseExternalModelId(model)?.providerId;
   const savedAt = useExternalProvidersStore((s) => s.providers.find((provider) => provider.id === providerId)?.updatedAt);
-  const state = useLiveRepliesState(model, savedAt ?? loadId, threadId, model !== "" && !skip && !hasPrompt);
+  const window = useChatRuntimeStore((s) =>
+    providerId ? s.externalContextWindows[model]?.window : s.loadedContextLength,
+  );
+  const version = JSON.stringify([savedAt ?? loadId, window]);
+  const state = useLiveRepliesState(model, version, threadId, model !== "" && !skip);
   return skip ? null : liveRepliesNote(state, hasPrompt);
 }
 
@@ -48,12 +53,12 @@ export function LiveRepliesMenuItem({ compare = false }: { compare?: boolean }) 
   const t = useT();
   const disabled = useInRoleplay();
   const enabled = useChatRuntimeStore((s) => s.liveRepliesEnabled);
-  const problem = useProblem(compare || disabled || !enabled);
+  const problem = useProblem(compare || disabled);
   const on = enabled && !disabled && !problem;
   const toggle = usePlusToggle();
   return (
     <DropdownMenuItem
-      disabled={disabled}
+      disabled={disabled || problem !== null}
       className={on ? "text-primary font-medium" : undefined}
       onSelect={() => setLiveReplies(toggle(enabled))}
     >

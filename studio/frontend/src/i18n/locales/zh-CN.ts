@@ -8181,6 +8181,7 @@ export const zhCN = {
     turnOff: "关闭互动回复",
     needsPrompt: "要在这里使用互动回复，请添加系统提示词。Studio 在这里无法读取模型自带的提示词，也不会替换它。",
     unsupported: "此模型不接受系统提示词，因此无法使用互动回复。",
+    needsContext: "此模型的上下文长度太小，无法使用互动回复。请用更大的上下文长度加载它。",
     names: {
       drawing: "图形",
       page: "页面",
@@ -8190,6 +8191,7 @@ export const zhCN = {
     failed: "无法显示此内容。",
     unreadable: "无法读取此图形，因此在这里显示其代码。",
     hiddenPart: "此图形有一部分无法显示，因此在这里显示其代码。",
+    tooLarge: "此图形太大，无法显示，因此在这里显示其代码。",
     saveFailed: "无法保存文件。",
     page: {
       show: "显示页面",

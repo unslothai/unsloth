@@ -214,7 +214,9 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   }[] = [];
   let panel = true;
   const children = (props: { children: React.ReactNode }) => props.children;
-  const { openChatFile, dataUrlBlob } = loadWithStubs<{
+  const saved: [text: string, name: string][] = [];
+  const { openChatFile, saveChatFile, dataUrlBlob } = loadWithStubs<{
+    saveChatFile: (file: ChatFile) => Promise<void>;
     openChatFile: (file: ChatFile, options?: { load: () => Promise<Blob> }) => Promise<boolean>;
     dataUrlBlob: (url: string) => Blob;
   }>(new URL("chat-files-menu.tsx", components), {
@@ -289,7 +291,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../hooks/use-chat-projects": {},
     "../stores/activity-sidebar-store": {},
     "@/lib/chevron-icons": {},
-    "@/lib/native-files": {},
+    "@/lib/native-files": { downloadFile: async (text: string, name: string) => void saved.push([text, name]) },
     "@/lib/toast": {},
     "@assistant-ui/react": {},
     "../chat-project-scope": {},
@@ -352,6 +354,14 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     diff: "@@ -1 +1 @@\n-a\n+b",
   });
   assert.deepEqual(views, [["tab", { mode: "changes", wrap: true }]]);
+
+  const source = "<svg><script>alert(1)</script>";
+  const half: ChatFile = { ...file(6), name: "cycle.svg", kind: "image", text: source, live: { kind: "drawing", source, lang: "svg", cutOff: true } };
+  await saveChatFile(half);
+  assert.deepEqual(saved, [[source, "cycle.txt"]], "a drawing that isn't finished is no picture");
+  assert.equal(await openChatFile(half), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(opened.at(-1)?.name, "cycle.txt");
 
   const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
   assert.equal(png.type, "image/png");

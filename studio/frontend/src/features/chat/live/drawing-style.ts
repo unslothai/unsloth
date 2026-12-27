@@ -3,7 +3,7 @@
 
 import { removeCode } from "../../../lib/safe-svg.ts";
 import { type Rect, runsThrough, shared, startMeasuring, textWidth } from "./drawing-layout.ts";
-import { type Drawing, elementsIn, SVG_NS, viewBoxOf } from "./drawing-svg.ts";
+import { type Drawing, elementsIn, pixels, SVG_NS, viewBoxOf } from "./drawing-svg.ts";
 
 export const COLOR_NAMES = ["ink", "muted", "line", "surface", "accent", "good", "bad", "flow"] as const;
 export type LiveColorSet = Record<(typeof COLOR_NAMES)[number], string>;
@@ -28,6 +28,8 @@ const FLOW_RE = /(?:^|\s)flow(?:\s|$)/;
 const CSS_ANIMATION_RE = /(?:^|[\s;{])animation(?:-name)?\s*:(?!\s*none\b)/i;
 const COUNTED_RE = /:(?:nth|first|only)-(?:child|of-type)/i;
 const SMIL = new Set(["animate", "animateTransform", "animateMotion", "animateColor", "set"]);
+const FADES_RE = /^(?:(?:(?:fill|stroke)-)?opacity|visibility|display|fill|stroke|color|stroke-dash(?:offset|array))$/i;
+const KEYFRAMES_RE = /@(?:-webkit-)?keyframes\s+["']?([\w-]+)["']?\s*\{((?:[^{}]*\{[^{}]*\})*)/gi;
 const DOTTED = new Set(["path", "line", "polyline", "polygon", "rect", "circle", "ellipse", "use"]);
 
 type Rule = { selector: string; style: CSSStyleDeclaration; wrap: (css: string) => string };
@@ -140,9 +142,46 @@ function inherited(element: Element, property: string, rules: readonly Rule[]): 
   return null;
 }
 
-function staysPut(element: Element, rules: readonly Rule[], animated: ReadonlySet<Node | null>): boolean {
-  if (lineage(element).some((node) => animated.has(node))) return false;
-  return ["transform", "animation", "animation-name", "translate", "offset-path"].every((property) => !inherited(element, property, rules));
+function fontSize(element: Element, rules: readonly Rule[]): number {
+  const root = (element.ownerDocument as Document).documentElement;
+  const around = element === root ? 16 : fontSize(element.parentNode as Element, rules);
+  const written = (named(element, "font-size", rules) ?? "").replace(/!\s*important\s*$/i, "");
+  const [, amount, unit] = /^\s*\+?(\d+(?:\.\d+)?|\.\d+)(r?em|%)\s*$/i.exec(written) ?? [];
+  if (!unit) return pixels(written) ?? around;
+  if (unit === "%") return (Number(amount) / 100) * around;
+  return Number(amount) * (/^rem$/i.test(unit) && element !== root ? fontSize(root, rules) : around);
+}
+
+type Motion = Record<"moving" | "fading", Set<Node | null>>;
+
+// Studio can't know where a moving part is. One that only fades stays in its place.
+function motionIn(svg: Element, rules: readonly Rule[]): Motion {
+  const motion: Motion = { moving: new Set(), fading: new Set() };
+  const fades = new Set<string>();
+  for (const [, name, frames] of styleText(svg).matchAll(KEYFRAMES_RE)) {
+    if (Array.from(frames.matchAll(/([\w-]+)\s*:/g)).every(([, property]) => FADES_RE.test(property))) fades.add(name);
+    else fades.delete(name);
+  }
+  // The "none" for readers who want less motion would hide what the others see.
+  const animating = (property: string) => rules.filter(({ style }) => !/^none\b/.test(style.getPropertyValue(property)));
+  const lookups = ["animation", "animation-name"].map((property) => [property, animating(property)] as const);
+  const onlyFades = (animation: string) =>
+    animation.split(/,(?![^()]*\))/).every((one) => one.trim().split(/\s+/).some((word) => fades.has(word)));
+  for (const element of [svg, ...elementsIn(svg)]) {
+    if (SMIL.has(element.localName)) {
+      motion[FADES_RE.test(element.getAttribute("attributeName") ?? "") ? "fading" : "moving"].add(targetOf(element));
+    }
+    for (const [property, own] of lookups) {
+      const animation = named(element, property, own);
+      if (animation && animation !== "none") motion[onlyFades(animation) ? "fading" : "moving"].add(element);
+    }
+  }
+  return motion;
+}
+
+function staysPut(element: Element, rules: readonly Rule[], { moving }: Motion): boolean {
+  if (lineage(element).some((node) => moving.has(node))) return false;
+  return ["transform", "translate", "offset-path"].every((property) => !inherited(element, property, rules));
 }
 
 function numberOf(element: Element, name: string): number {
@@ -176,20 +215,22 @@ function roomOf(text: Element, size: number, rules: readonly Rule[]): Rect {
 }
 
 function freePlace(room: Rect, others: readonly Rect[], within: Rect): Rect {
-  const covers = (place: Rect) => others.filter((other) => shared(place, other) > 0);
-  const hit = covers(room);
-  if (hit.length === 0 || hit.length > 8) return room;
-  const places = hit
-    .flatMap(({ x, y, w, h }) => [
-      { ...room, y: y - room.h },
-      { ...room, y: y + h },
-      { ...room, x: x - room.w },
-      { ...room, x: x + w },
-    ])
+  // Rounding leaves places that only touch a hair apart or on each other.
+  const covers = (place: Rect) => (other: Rect) => shared(place, other) > 0.01;
+  const hit = others.filter(covers(room));
+  if (hit.length > 100) return room; // A pile-up, not a row.
+  // The words of a row share their top and bottom, so even a long one offers few places.
+  const ys = new Set(hit.flatMap(({ y, h }) => [y - room.h, y + h]));
+  const xs = new Set(hit.flatMap(({ x, w }) => [x - room.w, x + w]));
+  const places = [...Array.from(ys, (y) => ({ ...room, y })), ...Array.from(xs, (x) => ({ ...room, x }))]
     .map((place) => ({ place, far: Math.abs(place.x - room.x) + Math.abs(place.y - room.y) }))
-    .filter(({ place, far }) => far < 40 && covers(place).length === 0 && shared(place, within) > room.w * room.h * 0.99)
+    .filter(({ place, far }) => far < 40 && shared(place, within) > room.w * room.h * 0.99)
     .sort((a, b) => a.far - b.far);
-  return places[0]?.place ?? room;
+  return places.find(({ place }) => !others.some(covers(place)))?.place ?? room;
+}
+
+function samePlace(a: Rect, b: Rect, reach: number): boolean {
+  return Math.abs(a.y - b.y) < reach && [0, 0.5, 1].some((part) => Math.abs(a.x + a.w * part - b.x - b.w * part) < reach);
 }
 
 function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"], rules: readonly Rule[], counted: boolean): void {
@@ -198,20 +239,28 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
   const parts = elementsIn(svg).filter(
     (element) => !isIn(element, ["defs", "mask", "clipPath", "marker", "symbol", "pattern"]) && !pictures.includes(element),
   );
-  const animated = new Set(elementsIn(svg).filter(({ localName }) => SMIL.has(localName)).map(targetOf));
+  const motion = motionIn(svg, rules);
+  const fadeOf = (element: Element) => lineage(element).find((node) => motion.fading.has(node));
+  const seenWith = (fade: Element | undefined, element: Element) => !fade || lineage(element).includes(fade);
   const boxes = parts
-    .filter((element) => element.localName === "rect" && staysPut(element, rules, animated))
-    .map((element) => ({ x: numberOf(element, "x"), y: numberOf(element, "y"), w: numberOf(element, "width"), h: numberOf(element, "height") }));
-  const rooms: (Rect & { words: string | null })[] = [];
+    .filter((element) => element.localName === "rect" && staysPut(element, rules, motion))
+    .map((element) => ({
+      x: numberOf(element, "x"),
+      y: numberOf(element, "y"),
+      w: numberOf(element, "width"),
+      h: numberOf(element, "height"),
+      // A box that fades by itself is mostly followed by its words, which do the same.
+      fade: fadeOf(element.parentNode as Element),
+    }));
+  const rooms: (Rect & { text: Element; fade: Element | undefined; words: string; from: Rect; bare: Rect })[] = [];
   for (const text of parts) {
-    if (text.localName !== "text" || !staysPut(text, rules, animated)) continue;
-    const written = inherited(text, "font-size", rules) ?? "";
-    const size = (Number.parseFloat(written) || 16) * (/%\s*$/.test(written) ? 0.16 : /em\s*$/.test(written) ? 16 : 1);
+    if (text.localName !== "text" || !staysPut(text, rules, motion)) continue;
+    const size = fontSize(text, rules);
     let room = roomOf(text, size, rules);
     if (!Number.isFinite(room.w)) continue;
     const [x, y] = [room.x + room.w / 2, room.y + room.h / 2];
     const around = boxes
-      .filter((box) => x > box.x && x < box.x + box.w && y > box.y && y < box.y + box.h && box.w < width * 0.95)
+      .filter((box) => x > box.x && x < box.x + box.w && y > box.y && y < box.y + box.h && box.w < width * 0.95 && seenWith(box.fade, text))
       .sort((a, b) => a.w * a.h - b.w * b.h)[0];
     const space = Math.min(width, around && around.w > room.w / 2 ? around.w - 8 : width);
     if (room.w > space) {
@@ -222,14 +271,23 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
     const right = Math.max(0, left - room.x) - Math.max(0, room.x + room.w - left - width);
     const down = Math.max(0, top - room.y) - Math.max(0, room.y + room.h - top - height);
     const inside = { ...room, x: room.x + right, y: room.y + down };
-    // The same words twice in one place are an outline or a shadow.
-    const others = rooms.filter(({ words }) => words !== text.textContent);
+    const from = room;
+    const fade = fadeOf(text);
+    const words = (text.textContent ?? "").replace(/\s+/g, " ").trim();
+    const others = rooms.filter((other) => {
+      const same = words === other.words;
+      // The same words twice in one place are an outline or a shadow. Others there take turns if one fades.
+      if ((same || fade !== other.fade) && samePlace(from, other.from, size / 4)) return false;
+      // Equal signs in a row, like plus signs or stars, are a pattern. Equal words may stand close.
+      if (same && (/^.$/u.test(words) || shared(inside, other.bare) === 0)) return false;
+      return seenWith(fade, other.text) || seenWith(other.fade, text);
+    });
     const place = freePlace(inside, others, around ?? { x: left, y: top, w: width, h: height });
     if (place.x !== room.x || place.y !== room.y) {
       text.setAttribute("transform", `translate(${(place.x - room.x).toFixed(1)} ${(place.y - room.y).toFixed(1)})`);
       room = place;
     }
-    rooms.push({ x: room.x - 4, y: room.y - 2, w: room.w + 8, h: room.h + 4, words: text.textContent });
+    rooms.push({ x: room.x - 4, y: room.y - 2, w: room.w + 8, h: room.h + 4, text, fade, words, from, bare: room });
   }
   const lines = parts.filter(({ localName }) => /^(?:path|line|polyline)$/.test(localName));
   if (rooms.length === 0 || counted || rooms.length * lines.length > 20_000) return;
@@ -244,25 +302,29 @@ function clearWords(svg: Element, [left, top, width, height]: Drawing["viewBox"]
             : null;
     if (!d || !/^(?:none)?$/.test(inherited(element, "fill", rules) ?? "") || inherited(element, "mask", rules)) return false;
     const thick = Number.parseFloat(inherited(element, "stroke-width", rules) ?? "") || 2.5;
-    return thick < 10 && staysPut(element, rules, animated) && rooms.some((room) => runsThrough(d, thick, room));
+    return thick < 10 && staysPut(element, rules, motion) && rooms.some((room) => seenWith(room.fade, element) && runsThrough(d, thick, room));
   });
-  if (struck.length === 0) return;
-  const mask = make(svg, "mask", {
-    id: "live-words",
-    maskUnits: "userSpaceOnUse",
-    x: String(left - 50),
-    y: String(top - 50),
-    width: String(width + 100),
-    height: String(height + 100),
-  });
-  const rect = ({ x, y, w, h }: Rect, fill: string) => {
-    const [atX, atY, wide, high] = [x, y, w, h].map((value) => value.toFixed(1));
-    mask.appendChild(make(svg, "rect", { x: atX, y: atY, width: wide, height: high, fill }));
-  };
-  rect({ x: left - 50, y: top - 50, w: width + 100, h: height + 100 }, "#fff");
-  for (const room of rooms) rect(room, "#000");
-  svg.appendChild(mask);
-  for (const element of struck) element.setAttribute("mask", "url(#live-words)");
+  // A line keeps its gap for as long as it is seen, so only for words that are seen with it.
+  for (const [at, fade] of Array.from(new Set(struck.map(fadeOf))).entries()) {
+    const lined = struck.filter((element) => fadeOf(element) === fade);
+    const id = `live-words${at || ""}`;
+    const mask = make(svg, "mask", {
+      id,
+      maskUnits: "userSpaceOnUse",
+      x: String(left - 50),
+      y: String(top - 50),
+      width: String(width + 100),
+      height: String(height + 100),
+    });
+    const rect = ({ x, y, w, h }: Rect, fill: string) => {
+      const [atX, atY, wide, high] = [x, y, w, h].map((value) => value.toFixed(1));
+      mask.appendChild(make(svg, "rect", { x: atX, y: atY, width: wide, height: high, fill }));
+    };
+    rect({ x: left - 50, y: top - 50, w: width + 100, h: height + 100 }, "#fff");
+    for (const room of rooms) if (seenWith(room.fade, lined[0])) rect(room, "#000");
+    svg.appendChild(mask);
+    for (const element of lined) element.setAttribute("mask", `url(#${id})`);
+  }
 }
 
 function animatesFlow(css: string): boolean {
@@ -605,13 +667,19 @@ export function styledDrawing(
   const own = counted && styleSheets(svg).find((element) => !element.hasAttribute("media") && !element.hasAttribute("type"));
   if (own) own.textContent = defaults + own.textContent;
   else svg.insertBefore(sheet(defaults), svg.firstChild);
-  if (as?.file) removeCode(svg);
-  const text = new XMLSerializer().serializeToString(svg);
-  return as?.file
-    ? text.replace(OUR_COLOR_RE, (use, name: keyof LiveColorSet) =>
+  if (as?.file) {
+    const plain = (css: string) =>
+      css.replace(OUR_COLOR_RE, (use, name: keyof LiveColorSet) =>
         new RegExp(`--${name}\\s*:`).test(written) ? use : colors[name],
-      )
-    : text;
+      );
+    for (const { attributes } of [svg, ...elementsIn(svg)]) {
+      for (const attribute of Array.from(attributes)) attribute.value = plain(attribute.value);
+    }
+    for (const sheet of styleSheets(svg)) sheet.textContent = plain(sheet.textContent ?? "");
+    // Last: a change after this could bring code back.
+    removeCode(svg);
+  }
+  return new XMLSerializer().serializeToString(svg);
 }
 
 export function drawingAddress(svg: string): string {

@@ -8744,6 +8744,7 @@ export const tr = {
     turnOff: "Etkileşimli yanıtları kapat",
     needsPrompt: "Burada etkileşimli yanıtları kullanmak için bir sistem istemi ekleyin. Studio burada modelin kendi istemini okuyamaz ve onu değiştirmez.",
     unsupported: "Bu model sistem istemi kabul etmiyor, bu yüzden etkileşimli yanıtlar onunla çalışmaz.",
+    needsContext: "Bu modelin bağlam uzunluğu etkileşimli yanıtlar için çok küçük. Modeli daha büyük bir bağlam uzunluğuyla yükleyin.",
     names: {
       drawing: "Çizim",
       page: "Sayfa",
@@ -8753,6 +8754,7 @@ export const tr = {
     failed: "Bu gösterilemedi.",
     unreadable: "Bu çizim okunamıyor, bu yüzden kodu gösteriliyor.",
     hiddenPart: "Bu çizimin bir kısmı görünmeyecekti, bu yüzden kodu gösteriliyor.",
+    tooLarge: "Bu çizim gösterilemeyecek kadar büyük, bu yüzden kodu gösteriliyor.",
     saveFailed: "Dosya kaydedilemedi.",
     page: {
       show: "Sayfayı göster",

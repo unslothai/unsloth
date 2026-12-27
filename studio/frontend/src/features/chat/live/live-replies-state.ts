@@ -19,7 +19,9 @@ async function askServer(model: string, toolText: boolean): Promise<LiveRepliesS
   const response = await authFetch(`/api/inference/live-replies-state?${query}`);
   if (!response.ok) return null;
   const { state } = (await response.json()) as { state?: unknown };
-  return state === "ready" || state === "needs_prompt" || state === "unsupported" ? state : null;
+  return state === "ready" || state === "needs_prompt" || state === "unsupported" || state === "needs_context"
+    ? state
+    : null;
 }
 
 export function addsToolText(state: ReturnType<typeof useChatRuntimeStore.getState>): boolean {
@@ -40,6 +42,8 @@ export async function readLiveRepliesState(
 ): Promise<LiveRepliesState | null> {
   const key = JSON.stringify([model, version, toolText]);
   const state = answers.get(key) ?? (await askServer(model, toolText));
+  // Nothing here notices when a connection's window changes: Ollama tells it only once the model is loaded.
+  if (state === "needs_context" || (state === "ready" && parseExternalModelId(model))) return state;
   if (state === "needs_prompt") return (await sendsInstructions(threadId)) ? "ready" : state;
   if (state) answers.set(key, state);
   return state;

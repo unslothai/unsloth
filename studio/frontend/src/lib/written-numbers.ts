@@ -144,14 +144,39 @@ function fittingMarks(column: readonly (WrittenNumber | null)[]): DecimalMark[] 
   return MARKS.filter((mark) => column.every((cell) => cell?.values[mark] !== undefined));
 }
 
+// "1,250" beside "980" is a thousand: as 1.25 it would hardly be seen next to it. Only thousands are found
+// this way, since real counts can lie as far apart as 1,250 and 8. With a point only prices are, as "2.125"
+// beside "64" is mostly a measured value.
+function markOfThousands(column: readonly (WrittenNumber | null)[]): DecimalMark | undefined {
+  if (fittingMarks(column).length < 2) return undefined;
+  const [first, second] = MARKS.map((mark) => {
+    const sizes = column.map((cell) => Math.abs(cell?.values[mark] ?? 0)).filter((size) => size > 0);
+    const top = Math.max(0, ...sizes);
+    return { mark, top, spread: top / Math.min(top, ...sizes) };
+  }).sort((a, b) => b.top - a.top);
+  const certain = first.mark === "." || /\p{Sc}/u.test(column[0]?.unit ?? "");
+  return certain && first.spread * 2 < second.spread ? first.mark : undefined;
+}
+
+export function settledMark(
+  columns: readonly (readonly (WrittenNumber | null)[])[],
+  fallback: DecimalMark,
+): DecimalMark {
+  const agreed = (votes: DecimalMark[]) => (new Set(votes).size === 1 ? votes[0] : undefined);
+  return (
+    agreed(columns.map(fittingMarks).filter((left) => left.length === 1).flat()) ??
+    agreed(columns.flatMap((column) => markOfThousands(column) ?? [])) ??
+    fallback
+  );
+}
+
 export function readWrittenColumns(
   columns: readonly (readonly string[])[],
   fallback: DecimalMark,
 ): (WrittenColumn | null)[] {
   const cells = columns.map((column) => column.map((text) => readWrittenNumber(text)));
   const marks = cells.map((column) => fittingMarks(column));
-  const votes = new Set(marks.filter((left) => left.length === 1).map((left) => left[0]));
-  const settled = votes.size === 1 ? [...votes][0] : fallback;
+  const settled = settledMark(cells, fallback);
   return cells.map((column, index) => {
     const own = marks[index];
     const unit = column[0]?.unit;

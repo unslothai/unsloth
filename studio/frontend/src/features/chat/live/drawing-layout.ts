@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { readWrittenNumber, settledMark } from "../../../lib/written-numbers.ts";
 import { pictureSpace } from "./box-picture.ts";
 
 type ViewBox = readonly [x: number, y: number, width: number, height: number];
@@ -282,10 +283,10 @@ function toCells(boxes: Box[], columns: number): void {
 }
 
 function readArrows(elements: Element[], boxes: Box[]): Arrow[] {
-  const byName = new Map<string, Box>();
+  const byName = new Map<string, { box: Box; element: Element }>();
   const name = (box: Box, element: Element) => {
     for (const key of [element.getAttribute("id"), wordsOf(element)]) {
-      if (key && !byName.has(key.toLowerCase())) byName.set(key.toLowerCase(), box);
+      if (key && !byName.has(key.toLowerCase())) byName.set(key.toLowerCase(), { box, element });
     }
     for (const child of childBoxes(element)) name(box, child);
   };
@@ -294,7 +295,12 @@ function readArrows(elements: Element[], boxes: Box[]): Arrow[] {
     const [from, to] = ["from", "to"].map((end) =>
       byName.get((element.getAttribute(end) ?? "").replace(/^#/, "").trim().toLowerCase()),
     );
-    return from && to ? [{ element, text: wordsOf(element), from, to }] : [];
+    if (!from || !to) return [];
+    const text = wordsOf(element);
+    // Its arrow leads around the box that both are listed in, so its words say which two are meant.
+    const listed = from.box === to.box && (from.element !== from.box.element || to.element !== to.box.element);
+    const ends = listed ? [...new Set([from.element, to.element].map(wordsOf))].filter(Boolean).join(" → ") : "";
+    return [{ element, text: [ends, text].filter(Boolean).join(": "), from: from.box, to: to.box }];
   });
 }
 
@@ -303,7 +309,8 @@ type Way = { arrow: Arrow; spots: Spot[] };
 type Part = { way: Way; upright: boolean; along: number; from: number; to: number; lane: number; at: number };
 
 const STEPS: Spot[] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-const together = (a: Arrow, b: Arrow) => a.from === b.from || a.to === b.to;
+const loops = ({ from, to }: Arrow) => from === to;
+const together = (a: Arrow, b: Arrow) => !loops(a) && !loops(b) && (a.from === b.from || a.to === b.to);
 
 function findWay(arrow: Arrow, boxes: Box[], columns: number, rows: number, ways: Way[]): Spot[] {
   const key = (col: number, row: number) => `${col} ${row}`;
@@ -326,7 +333,7 @@ function findWay(arrow: Arrow, boxes: Box[], columns: number, rows: number, ways
     const at = open.reduce((best, one) => (one.cost < best.cost ? one : best));
     open.splice(open.indexOf(at), 1);
     const [col, row] = at.spot;
-    if (col === endCol && row === endRow) {
+    if (at.step !== -1 && col === endCol && row === endRow) {
       const spots: Spot[] = [];
       for (let one: Reached | null = at; one; one = one.before) spots.unshift(one.spot);
       return spots;
@@ -334,6 +341,7 @@ function findWay(arrow: Arrow, boxes: Box[], columns: number, rows: number, ways
     if (done.has(`${col} ${row} ${at.step}`)) continue;
     done.add(`${col} ${row} ${at.step}`);
     STEPS.forEach(([right, down], step) => {
+      if (at.step !== -1 && step === (at.step + 2) % 4) return;
       const spot: Spot = [col + right, row + down];
       if (spot[0] < 0 || spot[1] < 0 || spot[0] > columns * 2 || spot[1] > rows * 2 || full.has(key(...spot))) return;
       const outside = spot[0] === 0 || spot[1] === 0 || spot[0] === columns * 2 || spot[1] === rows * 2;
@@ -416,14 +424,17 @@ function placeWords(text: string, points: Point[], boxes: Rect[], lines: Rect[],
   return best ?? { words: wrap(text, SMALL, WIDTH), place: { x: 0, y: 0, w: 0, h: 0 } };
 }
 
-function drawGrid(page: Element, elements: Element[], arrowElements: Element[], asked: number, writing: boolean): Rect[] {
+function drawGrid(page: Element, elements: Element[], arrowElements: Element[], asked: number, writing: boolean): Rect[] | null {
   const first = elements.map((element) => measureBox(element, 100));
   toCells(first, Math.max(asked, asked ? 0 : 3));
   const columns = Math.max(asked, ...first.map(({ col }) => col));
   const rows = Math.max(...first.map(({ row }) => row));
-  const arrows = readArrows(arrowElements, first).filter(({ from, to }) => from !== to);
+  const arrows = readArrows(arrowElements, first);
+  // Each arrow looks through the whole grid for its way. This much takes about half a second.
+  if (arrows.length * ((columns * rows) ** 1.5 + arrows.length * 3) > 90_000) return null;
   const ways: Way[] = [];
-  const far = ({ from, to }: Arrow) => Math.abs(from.col - to.col) + Math.abs(from.row - to.row);
+  // A loop comes last: it can take any corner of its box that the others leave free.
+  const far = (arrow: Arrow) => (loops(arrow) ? 99 : Math.abs(arrow.from.col - arrow.to.col) + Math.abs(arrow.from.row - arrow.to.row));
   for (const arrow of [...arrows].sort((a, b) => far(a) - far(b))) {
     ways.push({ arrow, spots: findWay(arrow, first, columns, rows, ways) });
   }
@@ -454,13 +465,26 @@ function drawGrid(page: Element, elements: Element[], arrowElements: Element[], 
     settle(box, { x: left + (box.col - 1) * (boxWidth + gap), y: topOf(box.row), w: boxWidth, h: heights[box.row - 1] });
   }
   const across = (col: number) =>
-    left + (col % 2 ? ((col - 1) / 2) * (boxWidth + gap) + boxWidth / 2 : (col / 2) * (boxWidth + gap) - Math.max(gap, 48) / 2);
+    left + (col % 2 ? ((col - 1) / 2) * (boxWidth + gap) + boxWidth / 2 : (col / 2) * (boxWidth + gap) - gap / 2);
   const down = (row: number) =>
     row % 2 ? topOf((row + 1) / 2) + heights[(row - 1) / 2] / 2 : topOf(row / 2 + 1) - rowGap / 2;
+  const lineOf = ({ upright, along, at }: Part) => {
+    const middle = upright ? across(along) : down(along);
+    const beside = parts.flat().filter((part) => part.upright === upright && part.along === along);
+    const reach = Math.max(...beside.map((part) => Math.abs(part.at)));
+    const half = (upright ? gap : rowGap) / 2;
+    // Lanes at the edge move away from the boxes. All others share the side of a box, or the space between two.
+    // With nothing but loops there, they stay close, or a wide gap would make the whole picture smaller.
+    const away = upright && beside.every(({ way }) => loops(way.arrow)) ? reach + LANE - half : Math.max(0, reach + LANE - half);
+    if (along === 0) return middle + at - away;
+    if (along === (upright ? columns : rows) * 2) return middle + at + away;
+    const side = (upright ? boxWidth : Math.max(52, heights[(along - 1) / 2])) / 2;
+    return middle + at * Math.min(1, (along % 2 ? side - 4 : half - HEAD - 3) / reach);
+  };
   const drawn = ways.flatMap(({ arrow }, i) => {
     const own = parts[i];
     if (own.length === 0) return [];
-    const middle = own.map((part) => (part.upright ? across(part.along) : down(part.along)) + part.at);
+    const middle = own.map(lineOf);
     const end = (box: Box, part: Part, line: number, out: number): Point => {
       const rect = boxes[first.indexOf(box)];
       const cut = inset(rect, line - (part.upright ? rect.x + rect.w / 2 : rect.y + rect.h / 2), part.upright);
@@ -559,18 +583,38 @@ function ticksFor(values: number[]): number[] {
   const rough = (high - low || 1) / 4;
   const size = 10 ** Math.floor(Math.log10(rough));
   const step = size * ([1, 2, 2.5, 5].find((times) => times * size >= rough) ?? 10);
-  const [first, last] = [Math.floor(low / step), Math.ceil(high / step)];
+  const first = Math.floor(low / step);
+  const last = Math.max(first + 1, Math.ceil(high / step));
   return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toPrecision(12)));
 }
 
 const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--ink)"];
 const PLOT_HEIGHT = 230;
+const TIMES: Record<string, number> = { k: 1e3, K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
+
+const amountsIn = (element: Element) => (element.getAttribute("value") ?? "").split(/,?(?:[\s;]+|$)/).filter(Boolean);
+
+/** The numbers of one chart, read together: "3,5" beside "1,250" tells what its comma means. NaN is no number. */
+function readAmounts(texts: string[], bars = texts.length): number[] {
+  const numbers = texts.map(readWrittenNumber);
+  const mark = settledMark([numbers.filter((number) => number !== null)], ".");
+  const timesOf = (unit: string) => TIMES[unit.replace(/\p{Sc}/gu, "")] ?? 0;
+  // A chart in thousands stays in thousands, and a level without the "K" of all its bars means it too.
+  const used = new Set(numbers.slice(0, bars).flatMap((number) => (number ? timesOf(number.unit) : [])));
+  const all = (used.size === 1 && Math.max(...used)) || 1;
+  return numbers.map((number, i) => {
+    const times = ((number && timesOf(number.unit)) || all) / all;
+    const value = number ? (number.values[mark] ?? number.values["."] ?? number.values[","]) : Number.parseFloat(texts[i].replace(/,/g, ""));
+    return value !== undefined && Number.isFinite(value) ? value * times : Number.NaN;
+  });
+}
 
 function drawChart(page: Element, svg: Element, bars: Element[], levels: Element[]): Rect[] {
-  const written = bars.map((bar) => (bar.getAttribute("value") ?? "").split(/[\s;]+/).filter(Boolean).slice(0, SERIES.length));
-  const values = written.map((texts) => texts.map((text) => Number.parseFloat(text.replace(/,/g, "")) || 0));
-  const limits = levels.map((level) => Number.parseFloat(level.getAttribute("value") ?? "")).filter(Number.isFinite);
-  const ticks = ticksFor([...values.flat(), ...limits]);
+  const written = bars.map((bar) => amountsIn(bar).slice(0, SERIES.length));
+  const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")], written.flat().length);
+  const ticks = ticksFor(amounts.filter(Number.isFinite));
+  // What is left of the amounts belongs to the levels.
+  const values = written.map((texts) => amounts.splice(0, texts.length));
   const [low, high] = [ticks[0], ticks[ticks.length - 1]];
   const series = Math.max(1, ...values.map(({ length }) => length));
   const names = (svg.getAttribute("names") ?? "").split(",").map((name) => name.trim()).filter(Boolean).slice(0, series);
@@ -603,35 +647,37 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
   const barWidth = Math.min(56, (slot * 0.72) / series);
   const numbered = !asLines && written.flat().every((text) => textWidth(text, 12) <= Math.max(barWidth, series === 1 ? slot - 2 : 0));
   const widest = Math.max(0, ...bars.flatMap((bar) => wordsOf(bar).split(" ").map((word) => textWidth(word, SMALL))));
-  const every = Math.max(1, Math.ceil(widest / (slot - 4) / 1.25));
-  let bottom = yOf(low);
+  const every = Math.max(1, Math.ceil((widest / 1.25 + 4) / slot));
+  const space = Math.min(2, barWidth / 3);
+  const drawn: Rect[] = [];
   bars.forEach((bar, i) => {
     const part = group(page, bar);
     const middle = left + (i + 0.5) * slot;
     if (!asLines) {
       values[i].forEach((value, one) => {
-        const x = middle + (one - values[i].length / 2) * barWidth + 1;
-        const [y, end] = [yOf(Math.max(0, value)), yOf(Math.min(0, value))];
+        const x = middle + (one - values[i].length / 2) * barWidth + space / 2;
+        const [y, end] = [yOf(Math.max(0, value || 0)), yOf(Math.min(0, value || 0))];
         const [own] = OUR_FILL_RE.exec(bar.getAttribute("fill") ?? "") ?? [];
-        add(part, "rect", { x, y, width: barWidth - 2, height: Math.max(1, end - y), rx: 3, fill: own ? `var(--${own})` : SERIES[one], stroke: "none" });
+        if (!Number.isNaN(value)) add(part, "rect", { x, y, width: barWidth - space, height: Math.max(1, end - y), rx: 3, fill: own ? `var(--${own})` : SERIES[one], stroke: "none" });
         const words = { lines: [written[i][one]], size: 12, w: 0, h: 0 };
-        if (numbered) write(part, words, x + barWidth / 2 - 1, value < 0 ? end + 2 : y - 18, "middle", "var(--ink)");
+        if (numbered) write(part, words, x + (barWidth - space) / 2, value < 0 ? end + 2 : y - 18, "middle", "var(--ink)");
       });
     }
     if (i % every !== 0) return;
     const name = wrap(wordsOf(bar), SMALL, slot * every - 4);
-    write(part, name, middle, yOf(low) + (numbered && low < 0 ? 22 : 6), "middle", "var(--ink)");
-    bottom = Math.max(bottom, yOf(low) + (numbered && low < 0 ? 22 : 6) + name.h);
+    const y = yOf(low) + (numbered && low < 0 ? 22 : 6);
+    write(part, name, middle, y, "middle", "var(--ink)");
+    drawn.push({ x: middle - name.w / 2, y, w: name.w, h: name.h });
   });
   for (let one = 0; asLines && one < series; one += 1) {
-    const points = values.flatMap((row, i) => (one < row.length ? [[left + (i + 0.5) * slot, yOf(row[one])]] : []));
+    const points = values.flatMap((row, i) => (Number.isFinite(row[one]) ? [[left + (i + 0.5) * slot, yOf(row[one])]] : []));
     add(page, "polyline", { points: points.map((point) => point.map((at) => at.toFixed(1)).join(",")).join(" "), fill: "none", stroke: SERIES[one], "stroke-linejoin": "round" });
     if (points.length > 24) continue;
     for (const [cx, cy] of points) add(page, "circle", { cx, cy, r: 3.5, fill: SERIES[one], stroke: "none" });
   }
   let free = Number.NEGATIVE_INFINITY;
   levels
-    .map((level, i) => ({ words: said[i], y: yOf(Number.parseFloat(level.getAttribute("value") ?? "")) }))
+    .map((_, i) => ({ words: said[i], y: yOf(amounts[i]) }))
     .filter(({ y }) => Number.isFinite(y))
     .sort((a, b) => a.y - b.y)
     .forEach(({ words, y }) => {
@@ -640,15 +686,16 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
       write(page, words, right + 8, free, "start", "var(--ink)");
       free += words.h + 2;
     });
-  return [{ x: -4, y: 0, w: WIDTH + 8, h: Math.max(bottom, free) }];
+  return [...drawn, { x: -4, y: 0, w: WIDTH + 8, h: Math.max(yOf(low), free) }];
 }
 
 function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
   const radius = 120;
   const unit = svg.getAttribute("unit") ?? "";
-  const parts = bars.flatMap((bar) => {
-    const [written = ""] = (bar.getAttribute("value") ?? "").split(/[\s;]+/).filter(Boolean);
-    const value = Number.parseFloat(written.replace(/,/g, ""));
+  const shares = bars.map((bar) => amountsIn(bar)[0] ?? "");
+  const amounts = readAmounts(shares);
+  const parts = bars.flatMap((bar, i) => {
+    const [written, value] = [shares[i], amounts[i]];
     return value > 0 ? [{ bar, value, text: `${wordsOf(bar)} ${written.replace(/%$/, "")}${/^%?$/.test(unit) ? "" : " "}${unit}` }] : [];
   });
   const whole = sum(parts.map(({ value }) => value));
@@ -747,13 +794,15 @@ function drawLabels(page: Element, elements: Element[], [x, y, width, height]: V
   return [x - side, top, width + 2 * side, bottom - top];
 }
 
-export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBox {
+/** Null for a diagram that would hold up the window for too long. */
+export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBox | null {
   const named = (name: string) => Array.from(svg.getElementsByTagName(name));
   const boxes = named("box").filter((box) => (box.parentNode as Element).localName !== "box");
   const [arrows, labels, bars, levels, events] = ["arrow", "label", "bar", "level", "event"].map(named);
   const [, kind] = /(?:^|\s)(sequence|chart|timeline)(?:\s|$)/.exec(svg.getAttribute("class") ?? "") ?? [];
   const asked = Math.min(12, Math.max(0, Math.round(Number(svg.getAttribute("cols"))) || 0));
-  if (boxes.length + labels.length + bars.length + events.length === 0 && !(writing && (kind || asked))) return viewBox;
+  const hasShapes = pictureIn(svg).length > 0 || named("text").length > 0;
+  if (boxes.length + labels.length + bars.length + events.length === 0 && (hasShapes || !(writing && (kind || asked)))) return viewBox;
   startMeasuring();
   let size = viewBox;
   const own = labels.length === 0 || boxes.length + bars.length + events.length > 0;
@@ -772,6 +821,7 @@ export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBo
             : kind === "sequence"
               ? drawSequence(page, boxes, arrows)
               : drawGrid(page, boxes, arrows, asked, writing);
+    if (!drawn) return null;
     const [left, top] = [Math.min(0, ...drawn.map(({ x }) => x)), Math.min(0, ...drawn.map(({ y }) => y))];
     const right = Math.max(WIDTH, ...drawn.map(({ x, w }) => x + w));
     const bottom = Math.max(52, ...drawn.map(({ y, h }) => y + h));

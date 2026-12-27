@@ -73,6 +73,80 @@ test("boxes and arrows find their places, with nothing on top of the words", () 
   for (const name of ["box", "arrow"]) assert.equal(all(name).length, 0);
 });
 
+test("loops and lanes run outside the boxes and inside the picture", () => {
+  const boxes = (...places: [string, number, number][]) => places.map(([id, col, row]) => `<box id="${id}" col="${col}" row="${row}" text="${id}"/>`).join("");
+  const arrows = (...all: [string, string, string?][]) => all.map(([from, to, text = ""]) => `<arrow from="${from}" to="${to}" text="${text}"/>`).join("");
+  const drawings: [string, number][] = [
+    [`<svg cols="1">${boxes(["a", 1, 1], ["b", 1, 2], ["c", 1, 3], ["d", 1, 4])}${arrows(["a", "b"], ["b", "c"], ["c", "d"], ["a", "c", "skip"], ["d", "a", "back"], ["b", "d", "too"], ["d", "b"])}</svg>`, 7],
+    [`<svg cols="2">${boxes(["a", 1, 1], ["b", 2, 1])}${arrows(["a", "b", "go"], ["b", "b", "retry"], ["b", "b", "wait"], ["b", "b", "log"])}</svg>`, 4],
+    [`<svg cols="3">${boxes(["a", 1, 1], ["b", 2, 1], ["c", 3, 1])}${arrows(["a", "b"], ["b", "c"], ...["1", "2", "3", "4", "5"].map((n): [string, string, string] => ["b", "b", n]))}</svg>`, 7],
+    [`<svg cols="1">${boxes(["a", 1, 1])}${arrows(["a", "a", "retry"])}</svg>`, 1],
+  ];
+  for (const [source, heads] of drawings) {
+    const drawn = draw(source);
+    assertClear(drawn);
+    assert.equal(drawn.all("polygon").length, heads);
+    const [left, top, width, height] = drawn.drawing.viewBox;
+    for (const line of drawn.lines.map(between)) {
+      assert.ok(line.x >= left && line.y >= top && line.x + line.w <= left + width && line.y + line.h <= top + height, "a line leaves the picture");
+      for (const { x, y, w, h } of drawn.rects) assert.ok(!overlap(line, { x: x + 1, y: y + 1, w: w - 2, h: h - 2 }), "a line runs behind a box");
+    }
+  }
+  const loop = draw(`<svg cols="2">${boxes(["a", 1, 1], ["b", 2, 1])}${arrows(["a", "b"], ["a", "a", "retry"])}</svg>`);
+  assert.ok(loop.drawing.viewBox[2] < 740, "a loop makes the whole picture small");
+  const inner = draw('<svg><box id="n" text="Node"><box id="w" text="web"/><box id="p" text="api"/></box><arrow from="w" to="p" text="asks"/></svg>');
+  assert.ok(inner.words.some(({ text }) => text === "web → api: asks"));
+});
+
+const chart = (values: readonly string[], kind = "chart", more = "") =>
+  `<svg class="${kind}">${values.map((value, i) => `<bar text="n${i}" value="${value}"/>`).join("")}${more}</svg>`;
+const heights = (values: readonly string[]) => draw(chart(values)).rects.map(({ h }) => h);
+const ratio = (values: readonly string[]) => {
+  const [first, second] = heights(values);
+  return Math.round((first / second) * 100) / 100;
+};
+
+test("a chart reads its numbers as they are written", () => {
+  assert.equal(ratio(["3,5", "7"]), 0.5);
+  assert.equal(ratio(["$1,200", "$600"]), 2);
+  assert.equal(ratio(["1,250", "980"]), 1.28);
+  assert.equal(ratio(["1.5k", "750"]), 2);
+  assert.equal(ratio(["2.125", "64"]), 0.03);
+  assert.equal(ratio(["-3,5%", "7%"]), 0.5);
+  assert.equal(ratio(["55, 11"]), 5);
+  assert.equal(heights(["5", "n/a", ""]).length, 1);
+  for (const [value, goal] of [["2,400", "1,200"], ["240K", "120"], ["2.4K", "1.2K"], ["2.4M", "1200K"]]) {
+    const { rects, all } = draw(chart([value], "chart", `<level text="Goal" value="${goal}"/>`));
+    const level = all("path").find((path) => path.getAttribute("stroke-dasharray"))?.getAttribute("d") ?? "";
+    assert.ok(Math.abs(Number(/ ([\d.]+)H/.exec(level)?.[1]) - (rects[0].y + rects[0].h / 2)) < 0.1, `${value} ${level}`);
+  }
+  const pie = draw(chart(["2,5", "7,5"], "chart pie")).all("path")[0].getAttribute("d");
+  assert.equal(pie, draw(chart(["25", "75"], "chart pie")).all("path")[0].getAttribute("d"));
+  for (const values of [["0", "0"], [""]]) {
+    for (const kind of ["chart", "chart line"]) {
+      const { drawing, rects, words } = draw(chart(values, kind), true);
+      assert.ok([...drawing.viewBox, ...rects.flatMap(({ y, h }) => [y, h]), ...words.map(({ y }) => y)].every(Number.isFinite), kind);
+    }
+  }
+});
+
+test("a chart of many values shows every bar, and names that don't touch", () => {
+  for (const kind of ["chart", "chart line"]) {
+    for (const count of [31, 200, 365]) {
+      const drawn = draw(chart(Array.from({ length: count }, (_, i) => String(i + 0.5)), kind).replaceAll('text="n', 'text="2026-01-'));
+      assertClear(drawn);
+      assert.ok(drawn.words.filter(({ text }) => text.startsWith("2026")).length > 4);
+      assert.equal(drawn.rects.filter(({ w }) => w > 0).length, kind === "chart" ? count : 0);
+    }
+  }
+});
+
+test("a drawing with a chart's class keeps its size while it is written", () => {
+  const { drawing } = draw('<svg viewBox="0 0 400 200" class="chart"><rect x="1" y="2" width="30" height="20"/></svg>', true);
+  assert.deepEqual([...drawing.viewBox], [0, 0, 400, 200]);
+  assert.equal(draw('<svg class="chart"></svg>', true).drawing.viewBox[2], 680, "a chart without its first bar yet");
+});
+
 test("a picture drawn beside its space in a box is still seen", () => {
   const spaceOf = (shapes: string) => {
     const [place] = draw(`<svg><box id="a" text="Tank">${shapes}</box></svg>`).all("svg");

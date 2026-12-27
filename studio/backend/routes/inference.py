@@ -4381,7 +4381,7 @@ from utils.current_date_prompt_settings import (
     replace_current_date_prompt_lines,
 )
 from utils.live_page_frame import live_page_frame
-from utils.live_replies_prompt import live_replies_prompt
+from utils.live_replies_prompt import fit_live_replies, guide_fits, live_replies_prompt
 
 if TYPE_CHECKING:
     import numpy as np
@@ -34362,18 +34362,26 @@ def _external_token_counter(
     return _count
 
 
-async def _external_mcp_listing_window(payload, client, model: str, managed) -> Optional[int]:
-    """The window an external chat's MCP listing is sized against; None lists every tool in full."""
+async def _external_prompt_window(context_window, client, model: str, managed) -> Optional[int]:
+    """The window an external chat's MCP listing is sized against; None where nobody knows it, which
+    lists every tool in full."""
     if managed is not None and managed.context_length:
         served = managed.context_length
     else:
         served = await client.served_context_window(model)
-    if served or payload.context_window:
-        return min(filter(None, (payload.context_window, served)))
+    if served or context_window:
+        return min(filter(None, (context_window, served)))
     from routes.providers import cached_catalog_model_context
 
     # A saved connection resolves its type on the client; payload.provider_type may be unset.
     return cached_catalog_model_context(client.provider_type, model)
+
+
+async def _live_replies_window(context_window, client, model: str, managed) -> Optional[int]:
+    """Also takes a window that a custom gateway only lists. It is too unsure to hide tools or compact
+    a chat, but enough to leave the live replies guide out."""
+    window = await _external_prompt_window(context_window, client, model, managed)
+    return window or await client.listed_context_window(model)
 
 
 def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int]]:
@@ -35629,6 +35637,7 @@ async def _proxy_to_external_provider(
                 update = {"compaction_threshold": _fit_length_for_trigger(payload)}
             )
         _codex_promoted_parts: list = []
+        fit_live_replies(payload, _codex_window)
         chat_messages = await _build_external_messages_async(
             payload.messages,
             model_supports_vision,
@@ -36210,6 +36219,10 @@ async def _proxy_to_external_provider(
         client.set_header_context(payload.thread_id, model)
     if size_memory:
         await _apply_served_memory(payload, provider_type, client, model)
+    if payload.live_replies:
+        fit_live_replies(
+            payload, await _live_replies_window(payload.context_window, client, model, managed)
+        )
     _live_inputs = None
     if (
         provider_type == "openrouter"
@@ -36277,8 +36290,8 @@ async def _proxy_to_external_provider(
     if studio_tool_loop:
         if payload.mcp_enabled:
             from core.inference.tools import set_mcp_listing_context_tokens
-            _mcp_listing_window = await _external_mcp_listing_window(
-                payload, client, model, managed
+            _mcp_listing_window = await _external_prompt_window(
+                payload.context_window, client, model, managed
             )
             set_mcp_listing_context_tokens(
                 _mcp_listing_window,
@@ -39226,9 +39239,9 @@ async def produce_openai_chat_completions(
         payload.seed = payload._scheduled_seed
     # Auto-switching also selects kept slots: budget facts against the serving model.
     _messages_before_memory = payload.messages
-    apply_to_request(
-        payload, _npu.loaded_context_length if _using_npu else _monitor_context_length()
-    )
+    _loaded_window = _npu.loaded_context_length if _using_npu else _monitor_context_length()
+    apply_to_request(payload, _loaded_window)
+    fit_live_replies(payload, _loaded_window)
     if _pre_parsed is not None and payload.messages is not _messages_before_memory:
         _pre_parsed = await _extract_content_parts_async(payload.messages, keep_tool_images = True)
     if _using_npu:
@@ -52369,7 +52382,7 @@ def _count_chat_context_tokens(
 
 
 class LiveRepliesStateResponse(BaseModel):
-    state: Literal["ready", "needs_prompt", "unsupported"]
+    state: Literal["ready", "needs_prompt", "unsupported", "needs_context"]
 
 
 @studio_router.get("/live-replies-state", response_model = LiveRepliesStateResponse)
@@ -52381,6 +52394,7 @@ async def get_live_replies_state(
     request: Request = None,
 ):
     """What the live replies guide needs in a chat without a system prompt, asked as the chat asks.
+    Only ``needs_context`` also goes for a chat with one.
 
     ``tools``: the chat adds text about Studio's tools, which displaces the model's own prompt."""
     today = _request_local_date(request)
@@ -52392,7 +52406,13 @@ async def get_live_replies_state(
         )
         if hidden or not await asyncio.to_thread(_loaded_satisfies, model):
             raise HTTPException(status_code = 404, detail = "Model not found")
-        if _resident_npu_model() is not None:
+        from core.inference.npu_backend import peek_npu_backend
+        on_npu = _resident_npu_model() is not None
+        if not guide_fits(
+            peek_npu_backend().loaded_context_length if on_npu else _monitor_context_length()
+        ):
+            return LiveRepliesStateResponse(state = "needs_context")
+        if on_npu:
             own = await _connection_own_prompt(None, "lemonade", model, today, **run)
         else:
             own = await asyncio.to_thread(_local_own_prompt, today, **run)
@@ -52402,14 +52422,21 @@ async def get_live_replies_state(
                     return LiveRepliesStateResponse(state = "ready")
         return LiveRepliesStateResponse(state = own.state)
 
-    from routes.providers import saved_chat_client
+    from routes.providers import cached_catalog_model_context, saved_chat_client
 
     row = await asyncio.to_thread(providers_db.get_provider, provider_id)
     if row is None or not row["is_enabled"] or model not in (row.get("models") or []):
         raise HTTPException(status_code = 404, detail = "Connection model not found")
     client = await saved_chat_client(
-        provider_id, model, "", request, _SERVER_SYSTEM_PROMPT_PROVIDERS | {"custom"}
+        provider_id, model, "", request, _SERVER_SYSTEM_PROMPT_PROVIDERS | _SERVED_WINDOW_PROVIDERS
     )
+    window = (
+        cached_catalog_model_context(row["provider_type"], model)
+        if client is None
+        else await _live_replies_window(None, client, model, None)
+    )
+    if not guide_fits(window):
+        return LiveRepliesStateResponse(state = "needs_context")
     if client is None:
         return LiveRepliesStateResponse(state = "ready")
     own = await _connection_own_prompt(client, row["provider_type"], model, today, **run)
@@ -52463,7 +52490,9 @@ async def chat_count_tokens(
         ):
             _tool["type"] = "function"
 
-    memory_text = apply_to_request(payload, _monitor_context_length())
+    _loaded_window = _monitor_context_length()
+    memory_text = apply_to_request(payload, _loaded_window)
+    fit_live_replies(payload, _loaded_window)
 
     # /apply-template swaps each image for a short media marker, so refuse rather than undercount.
     if _request_has_attached_image(payload):

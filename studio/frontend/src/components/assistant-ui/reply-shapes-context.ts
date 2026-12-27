@@ -29,9 +29,13 @@ export function useReplyChoice(
   return [
     chosen.has(key),
     (on) => {
-      detachFromBottom();
-      if (on) chosen.add(key);
-      else chosen.delete(key);
+      // Only a finished reply has these buttons, so nothing is still being written here.
+      if (on) {
+        detachFromBottom();
+        chosen.add(key);
+      } else {
+        chosen.delete(key);
+      }
       redraw();
     },
   ];

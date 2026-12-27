@@ -41,6 +41,9 @@ const rowKey = ({ messageId, pageKey }: Pick<LivePageId, "messageId" | "pageKey"
 export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout, clearTimeout }: LivePagesStoreDeps) {
   const chats = new Map<string, Chat>();
   const saves = new Map<string, Saving>();
+  /** What the server hasn't confirmed. Its value is the row's, and it goes along with the page's next save. */
+  const unsaved = new Map<string, Set<keyof LivePageChanges>>();
+  const failed = new Set<string>();
   const held = new Set<string>();
   let allHeld = false;
   let prepared: Promise<void> | null = null;
@@ -67,6 +70,38 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     };
     rows.set(rowKey(id), row);
     return row;
+  };
+
+  const saveKey = (id: LivePageId) => `${id.chatId} ${rowKey(id)}`;
+
+  const unsavedOf = (id: LivePageId): LivePageChanges => {
+    const row = store.row(id);
+    const fields = unsaved.get(saveKey(id));
+    if (!row || !fields) return {};
+    return {
+      ...(fields.has("startMark") && { startMark: row.startMark }),
+      ...(fields.has("height") && { height: row.height }),
+      ...(fields.has("data") && { data: row.data }),
+    };
+  };
+
+  /** Without the mark: the page may have stopped answering since, and each start saves its own. */
+  const withEarlier = (id: LivePageId, changes: LivePageChanges): LivePageChanges => {
+    const earlier = unsavedOf(id);
+    delete earlier.startMark;
+    return { ...earlier, ...changes };
+  };
+
+  const confirm = (id: LivePageId, sent: LivePageChanges, answer: LivePageSaveAnswer): void => {
+    if (answer === "noAnswer" || answer === "notSaved") return;
+    const row = store.row(id);
+    const chat = chatOf(id.chatId);
+    for (const field of Object.keys(sent) as (keyof LivePageChanges)[]) {
+      if (sent[field] !== row?.[field]) continue;
+      unsaved.get(saveKey(id))?.delete(field);
+      // The rows that are being read may be older.
+      if (chat.reading) chat.meanwhile.push([id, { [field]: sent[field] }]);
+    }
   };
 
   const limited = async <T, F>(request: (signal: AbortSignal) => Promise<T>, failed: F): Promise<T | F> => {
@@ -97,7 +132,12 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     const rows = await limited((signal) => read(chatId, signal), null);
     chat.read = rows !== null;
     if (rows) {
+      const kept = [...chat.rows.values()].map((row): [LivePageId, LivePageChanges] => {
+        const id = { chatId, messageId: row.messageId, pageKey: row.pageKey };
+        return [id, unsavedOf(id)];
+      });
       chat.rows = new Map(rows.map((row) => [rowKey(row), row]));
+      for (const [id, changes] of kept) if (Object.keys(changes).length > 0) change(id, changes);
       for (const [id, changes] of chat.meanwhile) change(id, changes);
     }
     return chat.read;
@@ -105,14 +145,18 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
 
   const send = (key: string, id: LivePageId, changes: LivePageChanges): Promise<LivePageSaveAnswer> => {
     const { chatId, messageId, pageKey } = id;
-    const request = (signal: AbortSignal) => save(chatId, messageId, pageKey, changes, { signal });
+    const sent = withEarlier(id, changes);
+    const request = (signal: AbortSignal) => save(chatId, messageId, pageKey, sent, { signal });
+    failed.delete(key);
     const saving: Saving = {
       id,
       next: null,
       done: limited(request, "noAnswer" as const).then((answer) => {
         const { next } = saving;
         saves.delete(key);
-        if (typeof answer !== "string") change(id, { ...answer, ...next?.changes });
+        confirm(id, sent, answer);
+        if (!next && (answer === "noAnswer" || answer === "notSaved")) failed.add(key);
+        if (typeof answer !== "string") change(id, { ...answer, ...unsavedOf(id), ...next?.changes });
         if (next) void send(key, id, next.changes).then(next.settle);
         return answer;
       }),
@@ -149,13 +193,24 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       const chat = chatOf(chatId);
       if (chat.reading) chat.meanwhile.push([id, changes]);
 
-      const key = `${chatId} ${rowKey(id)}`;
+      const key = saveKey(id);
+      const fields = unsaved.get(key) ?? new Set<keyof LivePageChanges>();
+      unsaved.set(key, fields);
+      for (const field of Object.keys(changes) as (keyof LivePageChanges)[]) fields.add(field);
+      // A cleared mark that isn't saved only costs a click, but it could hide one that another window set.
+      if (changes.startMark === false) fields.delete("startMark");
       const running = saves.get(key);
       if (closing) {
         const next = running?.next;
         if (running) running.next = null;
-        const sent = save(chatId, messageId, pageKey, { ...next?.changes, ...changes }, { keepalive: true });
-        if (next) void sent.then(next.settle);
+        failed.delete(key);
+        const all = withEarlier(id, { ...next?.changes, ...changes });
+        const sent = save(chatId, messageId, pageKey, all, { keepalive: true });
+        // A window that the browser brings back must not send this again over newer progress.
+        void sent.then((answer) => {
+          confirm(id, all, answer);
+          next?.settle(answer);
+        });
         return sent;
       }
       if (!running) return send(key, id, changes);
@@ -172,6 +227,12 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
 
     flush(): void {
       for (const { id, next } of [...saves.values()]) if (next) void store.save(id, {}, true);
+      for (const [chatId, { rows }] of chats) {
+        for (const { messageId, pageKey } of [...rows.values()]) {
+          const id = { chatId, messageId, pageKey };
+          if (failed.has(saveKey(id))) void store.save(id, unsavedOf(id), true);
+        }
+      }
     },
 
     keep(chatId: string): void {

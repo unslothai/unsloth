@@ -85,6 +85,10 @@ const ALIASES: Record<string, string> = {
 };
 const ORBIT_CONTROLS = "three/addons/controls/OrbitControls.js";
 const ADDRESS_RE = /^(?:https?:)?\/\//i;
+/** What stands before a package's name on the servers that always have it at the same place. */
+const BEFORE_PACKAGE_RE =
+  /^(?:[^/]+\/(?:npm|ajax\/libs|gh\/[^/]+)|(?:www\.)?(?:unpkg\.com|esm\.run|cdn\.skypack\.dev|esm\.sh(?:\/(?:v\d+|stable))?))\//;
+const COMBINED_RE = /^((?:https?:)?\/\/[\w.-]*\bjsdelivr\.net\/)combine\/(.+)$/i;
 const QUALIFIER_RE =
   /[.-](?:[vr]?\d+(?:\.\d+)*|production|development|profiling|prod|dev|min|slim|module|umd|esm|cjs|global|bundle|browser)(?=[.-]|$)/gi;
 
@@ -105,40 +109,55 @@ function urlOf(specifier: string): URL | null {
   }
 }
 
+function addressesIn(address: string): string[] {
+  const [, server, files] = COMBINED_RE.exec(address) ?? [];
+  return files ? files.split(",").map((file) => server + file) : [address];
+}
+
+function packageAt({ hostname, pathname }: URL, parts: readonly string[], isShipped: (part: string) => boolean): number {
+  const marked = parts.findIndex((part) => /^(?:npm:|\*?@)|[^@]@/.test(part));
+  if (marked >= 0) return marked;
+  const [before] = BEFORE_PACKAGE_RE.exec(hostname + pathname) ?? [];
+  if (before) return before.split("/").length - 2;
+  const version = parts.map((part) => /^v?\d+\.\d+\.\d/.test(part)).lastIndexOf(true);
+  if (version > 0) return version - 1;
+  const shipped = parts.findIndex(isShipped);
+  return shipped >= 0 ? shipped : parts.findIndex((_, i) => /^(?:npm|libs)$/.test(parts[i - 1] ?? ""));
+}
+
 export function libraryOf(specifier: string, available: readonly string[]): Library {
   const url = urlOf(specifier);
   if (url?.hostname === "cdn.tailwindcss.com") return { kind: "tailwind" };
   const parts = (url ? url.pathname : specifier).split("/").filter(Boolean);
-  if (url && /(?:^|\.)threejs\.org$/.test(url.hostname)) parts.unshift("three");
+  const ofThree = url !== null && /(?:^|\.)threejs\.org$/.test(url.hostname);
+  if (ofThree) parts.unshift("three");
   const shipped = new Set([...available.map(packageName), TAILWIND, ...NEEDLESS]);
-  for (const [i, part] of parts.entries()) {
-    if (!url && i > 0) break;
-    const scoped = /^(?:npm:|\*)*@/.test(part) && i + 1 < parts.length;
-    const plain = withoutVersion(scoped ? `${part}/${parts[i + 1]}` : part);
-    const name = ALIASES[plain.toLowerCase()] ?? plain;
-    if (!shipped.has(name)) continue;
-    if (name === TAILWIND) return { kind: "tailwind" };
-    if (NEEDLESS.includes(name)) return { kind: "needless" };
-    const rest = parts.slice(i + (scoped ? 2 : 1));
-    if (/^[vr]?\d[\w.-]*$/.test(rest[0] ?? "")) rest.shift();
-    const path = rest.join("/");
-    const file = fileName(path);
-    if (name === "three" && file === "OrbitControls") return { kind: "shipped", id: ORBIT_CONTROLS };
-    const sub = path.replace(/\.[cm]?js$/, "");
-    const id = [`${name}/${sub}`, `${name}/${sub}.js`].find((entry) => available.includes(entry));
-    if (id) return { kind: "shipped", id };
-    if (path === "" || ["+esm", "index", name].includes(file.toLowerCase())) return { kind: "shipped", id: name };
-    return { kind: "other", name: /^(?:examples|addons)\//.test(path) ? file : `${name}/${sub}` };
+  const known = (plain: string) => ALIASES[plain.toLowerCase()] ?? plain;
+  const at = url && !ofThree ? packageAt(url, parts, (part) => shipped.has(known(withoutVersion(part)))) : 0;
+  const part = parts[at] ?? "";
+  const scoped = /^(?:npm:|\*)*@/.test(part) && at + 1 < parts.length;
+  const plain = withoutVersion(scoped ? `${part}/${parts[at + 1]}` : part);
+  const name = known(plain);
+  if (!shipped.has(name)) {
+    const file = url && fileName(url.pathname);
+    // Outside the known servers, the part before the version may be a folder: "releases/1.4.2/aframe.min.js".
+    const inFolder =
+      url && /^\d/.test(parts[at + 1] ?? "") && !BEFORE_PACKAGE_RE.test(url.hostname + url.pathname) &&
+      /^[^/]+\/(?:js\/)?[^/]+$/.test(parts.slice(at + 1).join("/")) && !/^(?:index|main)?$/i.test(file ?? "");
+    return { kind: "other", name: (inFolder && file) || plain || file || url?.hostname || specifier };
   }
-  if (!url) return { kind: "other", name: packageName(specifier) };
-  const versioned = parts.findIndex((part) => /[^@]@/.test(part));
-  const folder = parts.findIndex((part) => part === "npm" || part === "libs") + 1;
-  const first = /^(?:www\.)?(?:unpkg\.com|esm\.sh|esm\.run|cdn\.skypack\.dev)$/.test(url.hostname) ? 0 : -1;
-  const at = versioned >= 0 ? versioned : folder > 0 ? folder : first;
-  const own = parts[at] && withoutVersion(parts[at]);
-  if (own?.startsWith("@")) return { kind: "other", name: `${own}/${withoutVersion(parts[at + 1] ?? "")}` };
-  if (own && parts[at - 1]?.startsWith("@")) return { kind: "other", name: `${parts[at - 1]}/${own}` };
-  return { kind: "other", name: own || fileName(url.pathname) || url.hostname };
+  if (name === TAILWIND) return { kind: "tailwind" };
+  if (NEEDLESS.includes(name)) return { kind: "needless" };
+  const rest = parts.slice(at + (scoped ? 2 : 1));
+  if (/^[vr]?\d[\w.-]*$/.test(rest[0] ?? "")) rest.shift();
+  const path = rest.join("/");
+  const file = fileName(path);
+  if (name === "three" && file === "OrbitControls") return { kind: "shipped", id: ORBIT_CONTROLS };
+  const sub = path.replace(/\.[cm]?js$/, "");
+  const id = [`${name}/${sub}`, `${name}/${sub}.js`].find((entry) => available.includes(entry));
+  if (id) return { kind: "shipped", id };
+  if (path === "" || ["+esm", "index", name].includes(file.toLowerCase())) return { kind: "shipped", id: name };
+  return { kind: "other", name: /^(?:examples|addons)\//.test(path) ? file : `${name}/${sub}` };
 }
 
 const NAMED = String.raw`(?:[\w$]+|\{[^{}]*\}|\*\s*as\s+[\w$]+)`;
@@ -224,6 +243,8 @@ const BASE_STYLES = [
     ".recharts-default-tooltip{border:0!important;border-radius:10px;background:var(--surface)!important;" +
     "box-shadow:0 0 0 1px var(--live-edge),0 4px 12px rgb(0 0 0/.12)}",
   "@media (prefers-reduced-motion:reduce){button{transition:none}}",
+  // As in a page without these styles. With the :not() it outweighs each display above and in the classes.
+  "[hidden]:not([hidden=until-found]){display:revert-layer}",
 ].join("");
 const stated = (name: string) =>
   `:is(button,.card).${name}{background:${mix(`var(--${name})`, 16, "var(--surface)")};color:var(--ink);` +
@@ -417,7 +438,9 @@ function placeLabels(source: string): string {
         : part.replace(/<svg\b[\s\S]*?<\/svg>/gi, (picture) => {
             const svg = LABEL_RE.test(picture) && new DOMParser().parseFromString(picture, "text/html").getElementsByTagName("svg")[0];
             if (!svg) return picture;
-            svg.setAttribute("viewBox", layOut(svg, viewBoxOf(svg), false).join(" "));
+            const viewBox = layOut(svg, viewBoxOf(svg), false);
+            if (!viewBox) return picture;
+            svg.setAttribute("viewBox", viewBox.join(" "));
             return svg.outerHTML;
           }),
     )
@@ -485,15 +508,17 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
         own = readImportMap(textOf(element));
         cut(element);
       } else if (address) {
-        const library = libraryOf(address, available);
-        if (library.kind === "tailwind") tailwind = true;
-        if (library.kind === "shipped") {
-          const name = packageName(library.id);
-          wanted.set(library.id, library.id);
-          globals.add(GLOBALS[name]);
+        const libraries = addressesIn(address).map((each) => libraryOf(each, available));
+        for (const library of libraries) {
+          if (library.kind === "tailwind") tailwind = true;
+          if (library.kind === "shipped") {
+            const name = packageName(library.id);
+            wanted.set(library.id, library.id);
+            globals.add(GLOBALS[name]);
+          }
+          if (library.kind === "other" && ADDRESS_RE.test(address)) missing.push({ name: library.name, address });
         }
-        if (library.kind !== "other") cut(element);
-        else if (ADDRESS_RE.test(address)) missing.push({ name: library.name, address });
+        if (libraries.every(({ kind }) => kind !== "other")) cut(element);
       } else if (type === "text/babel" || type === "text/jsx") {
         translate.push(element);
         cut(element);

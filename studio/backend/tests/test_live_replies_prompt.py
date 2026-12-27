@@ -20,7 +20,7 @@ import routes.inference as inference
 import utils.current_date_prompt_settings as date_settings
 from core.inference import external_provider
 from models.inference import ChatCompletionRequest, ChatCountTokensRequest
-from utils.live_replies_prompt import PYTHON_PAGE, live_replies_prompt
+from utils.live_replies_prompt import PYTHON_PAGE, fit_live_replies, live_replies_prompt
 
 from .test_current_date_prompt_settings import (
     _CHATML,
@@ -316,3 +316,83 @@ def test_a_connected_models_own_prompt_decides(server, provider_type, routes, ow
         {"role": "system", "content": f"{_DATED}\n\nBe terse."},
         _HELLO,
     ]
+
+
+_with_windows = pytest.mark.parametrize(
+    "window, guide, state",
+    [
+        pytest.param(4096, "", "needs_context", id = "none"),
+        pytest.param(8192, _GUIDE, "ready", id = "drawings"),
+        pytest.param(16384, _guide("offline"), "ready", id = "pages"),
+        pytest.param(None, _guide("offline"), "ready", id = "unknown"),
+    ],
+)
+
+
+@_with_windows
+def test_a_loaded_models_window_decides_alike_everywhere(monkeypatch, window, guide, state):
+    seen = []
+
+    def generate(messages, **_kwargs):
+        seen.append(messages)
+        yield "ok"
+
+    def count(messages, *_args, **_kwargs):
+        seen.append(messages)
+        return 1
+
+    model = SimpleNamespace(
+        is_loaded = True,
+        is_vision = False,
+        supports_tools = False,
+        supports_reasoning = False,
+        reasoning_always_on = False,
+        _is_audio = False,
+        model_identifier = "m",
+        context_length = window,
+        chat_template = _CHATML,
+        chat_template_override = None,
+        extra_args = [],
+        generate_chat_completion = generate,
+        count_chat_tokens = count,
+        _request_reasoning_kwargs = lambda *_args: {},
+    )
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: model)
+    monkeypatch.setattr(inference, "_loaded_satisfies", lambda _model: True)
+    fields = dict(model = "m", messages = [_HELLO], live_replies = True, live_pages = "offline")
+    chat = ChatCompletionRequest(**fields)
+    asyncio.run(
+        inference.produce_openai_chat_completions(
+            chat, _http_request(), "t", cancel_on_disconnect = False
+        )
+    )
+    counted = ChatCountTokensRequest(**fields)
+    asyncio.run(inference.chat_count_tokens(counted, "t", _http_request(), False))
+    expected = {"role": "system", "content": "\n\n".join(filter(None, (_LINE, guide)))}
+    assert seen and all(messages == [expected, _HELLO] for messages in seen)
+    assert _state(None, provider_id = None) == state
+
+
+@pytest.mark.parametrize("field", ["max_model_len", "context_length"])
+@_with_windows
+def test_a_connected_models_window_decides_alike(server, window, guide, state, field):
+    server.routes["/v1/models"] = {"data": [{"id": "m", field: window}, {"id": "other"}]}
+    assert _state(server, "custom") == state
+    [system, _] = _ask(server, "custom", live_pages = "offline")
+    assert system["content"] == "\n\n".join(filter(None, (_LINE, guide)))
+
+
+def test_a_model_that_is_taught_no_pages_keeps_the_tool_that_makes_them(monkeypatch):
+    monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
+    for window, has_tool in ((4096, True), (8192, True), (16384, False)):
+        payload = ChatCompletionRequest(
+            messages = [_HELLO],
+            enabled_tools = ["python", "render_html"],
+            live_replies = True,
+            live_pages = "offline",
+        )
+        fit_live_replies(payload, window)
+        tools = asyncio.run(
+            inference._select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        )
+        assert ("render_html" in inference._catalog_names(tools)) is has_tool

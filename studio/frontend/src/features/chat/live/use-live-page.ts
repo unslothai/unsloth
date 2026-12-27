@@ -95,18 +95,20 @@ function titleOf(fence: LiveFence, file: LoadedPage | null, names: LiveNames): s
 function usePageFile(saved: readonly SavedPage[] | null, wanted: boolean) {
   const [answer, setAnswer] = useState<{ saved: typeof saved; found: LoadedPage | PageFault } | null>(null);
   const found = answer?.saved === saved ? answer.found : null;
+  const againRef = useRef(false);
   useEffect(() => {
     if (!saved || !wanted || found) return;
     let current = true;
     void loadSavedPage(saved, authFetch).then((page) => {
-      if (current) setAnswer({ saved, found: page });
+      if (!current) return;
+      if (typeof page === "string") againRef.current = false;
+      setAnswer({ saved, found: page });
     });
     return () => {
       current = false;
     };
   }, [saved, wanted, found]);
   const [file, fault] = typeof found === "string" ? [null, found] : [found, null];
-  const againRef = useRef(false);
   const loadAgain = () => {
     againRef.current = true;
     setAnswer(null);

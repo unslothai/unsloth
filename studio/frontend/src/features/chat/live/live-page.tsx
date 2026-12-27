@@ -192,7 +192,7 @@ export default function LivePage({
     place,
     expanded,
   );
-  const { state, line, frame, built, ground, errors } = view;
+  const { state, line, frame, built, ground, themed, errors } = view;
   const running = state === "running";
 
   useEffect(() => {
@@ -308,7 +308,6 @@ export default function LivePage({
           </PageCard>
         )
       )}
-      {placeHeight !== undefined && !showCode && <div className="aui-live-below" />}
       {page && frame && (
         // Behind its code or its card the page stays as it is. Without its box it would load again.
         <div
@@ -334,6 +333,7 @@ export default function LivePage({
                 frame={frame}
                 built={built}
                 ground={ground}
+                themed={themed}
                 title={title}
                 height={expanded ? "100%" : height}
                 animated={onScreen && !showCode}
@@ -344,6 +344,7 @@ export default function LivePage({
           </LiveExpand>
         </div>
       )}
+      {placeHeight !== undefined && !showCode && <div className="aui-live-below" />}
       {page && running && !showCode && (
         <div className="aui-live-below">
           <PageNotes

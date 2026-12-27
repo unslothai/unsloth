@@ -42,5 +42,6 @@ test("without its code a drawing is safe, and the words in it stay", () => {
   for (const source of REFUSED.filter((source) => !source.includes("foreignObject"))) {
     assert.notEqual(safeSvg(cleaned(source), parser), null, source);
   }
+  assert.doesNotMatch(cleaned(drawing('<foreignObject><frame xmlns="http://www.w3.org/1999/xhtml" src="data:text/html,x"/></foreignObject>')), /<frame/);
   assert.match(cleaned(drawing('<foreignObject><p xmlns="http://www.w3.org/1999/xhtml">Words</p></foreignObject>')), /Words/);
 });
