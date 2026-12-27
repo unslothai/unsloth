@@ -2804,22 +2804,25 @@ def _delete_gguf_variant_files(
 
 
 def _delete_orphaned_export_companions(root: Path, weight: Path) -> int:
-    from hub.utils.gguf import gguf_checkpoint_family, remove_appledouble_sidecar
+    from hub.utils.gguf import gguf_variant_family, remove_appledouble_sidecar
 
     if weight.parent != root:
         return 0
-    family = gguf_checkpoint_family(weight.name)
+    model, _, quant = gguf_variant_family(weight.name).rpartition(".")
+    projectors = {
+        stem
+        for precision in ("F16", "BF16", "F32")
+        for stem in (f"mmproj-{model}.{precision}", f"{model}.{precision}-mmproj")
+    }
     deleted_bytes = 0
     try:
         files = list(root.iterdir())
         if any(_is_main_gguf_filename(p.name) and not is_appledouble_metadata(p) for p in files):
             return 0
         for path in files:
-            if not _is_gguf_filename(path.name) or not _is_mmproj_filename(path.name):
+            if not model or not quant or not _is_gguf_filename(path.name):
                 continue
-            # Studio writes mmproj-X.F16.gguf or X.F16-mmproj.gguf.
-            name = _re.sub(r"^mmproj-|-mmproj(?=[.-])", "", path.name, flags = _re.I)
-            if name == path.name or not family or gguf_checkpoint_family(name) != family:
+            if gguf_variant_family(path.name) not in projectors:
                 continue
             if path.is_symlink() or not path.is_file() or is_appledouble_metadata(path):
                 continue

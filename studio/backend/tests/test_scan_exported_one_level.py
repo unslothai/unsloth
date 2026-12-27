@@ -296,6 +296,17 @@ def test_deleting_the_last_gguf_quant_keeps_files_the_export_did_not_write(delet
     ]
 
 
+def test_projector_marker_inside_a_model_name_is_not_stripped(delete):
+    export = run_as(OWNER, storage_roots.exports_root) / "run"
+    export.mkdir(parents = True)
+    weight = export / "a-model.Q4_K_M.gguf"
+    other = export / "mmproj-a-mmproj-model.BF16.gguf"
+    for path in (weight, other, export / "mmproj-a-model.BF16-00001-of-00001.gguf"):
+        path.write_bytes(b"GGUF")
+    assert delete(weight, "gguf", "Q4_K_M").status_code == 200
+    assert list(export.iterdir()) == [other]
+
+
 def test_eagle3_folder_before_its_manifest_is_written():
     # package_merged copies eagle3/ before it writes drafter.json.
     exports = run_as(OWNER, storage_roots.exports_root)
