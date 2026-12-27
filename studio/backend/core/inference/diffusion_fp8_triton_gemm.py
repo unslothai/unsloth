@@ -713,9 +713,9 @@ def _tensorwise(
     acc_fp32: bool,
 ) -> Any:
     import torch
-    from .diffusion_fp8_unit_scale import _scale_epilogue
+    from .diffusion_fp8_unit_scale import _scale_epilogue, unit_scale
 
-    one = torch.ones((), device = a.device, dtype = torch.float32)
+    one = unit_scale(a)
     acc = torch._scaled_mm(
         a,
         b,

@@ -3374,8 +3374,6 @@ export const es419 = {
           downloading: "Descargando: {done} de {total}",
           unfinished: "La descarga no terminó.",
           retry: "Reintentar",
-          loadError: "No se pudo cargar la configuración de reordenamiento",
-          saveError: "No se pudo guardar la configuración de reordenamiento",
         },
       },
       storage: {

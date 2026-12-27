@@ -2466,6 +2466,7 @@ class _LoadState:
     # Unified memory only: frees the text encoders during each denoise.
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
+    discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
 
 
 @dataclass
@@ -9199,6 +9200,10 @@ class DiffusionBackend:
                     or None
                 )
                 discovered = bool(kwargs["text_encoder_files"])
+                from .same_media_load import encoder_stamps
+
+                # Before the plan and the downloads, so a file replaced during the load counts as changed.
+                discovered_stamps = encoder_stamps(kwargs["text_encoder_files"] or ())
             # Claimed before a byte moves, so the cache-delete guard sees a Hub component repo.
             from .diffusion_comfy_components import hub_repo_ids
 
@@ -9227,6 +9232,7 @@ class DiffusionBackend:
             )
             if discovered and component_overrides is not None:
                 component_overrides.discovered = True
+                component_overrides.discovered_stamps = discovered_stamps
                 component_overrides.te_quant_request = kwargs.get("text_encoder_quant")
             kwargs["_component_overrides"] = component_overrides
             replaced = tuple(component_overrides.components) if component_overrides else ()
@@ -12817,8 +12823,10 @@ class DiffusionBackend:
         text_encoder_quant_requested = text_encoder_quant
         from .diffusion_comfy_components import active_component_overrides
 
+        discovered_encoders = {}
         discovered_components = active_component_overrides()
         if discovered_components is not None and discovered_components.discovered:
+            discovered_encoders = discovered_components.discovered_stamps
             text_encoder_quant_requested = discovered_components.te_quant_request
         text_encoder_quant, text_encoder_quant_auto = resolve_te_quant_request(
             text_encoder_quant, getattr(fam, "te_quant_auto", None)
@@ -17067,6 +17075,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
                             Path(single_file_path).name if single_file_path else None,

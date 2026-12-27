@@ -3198,8 +3198,6 @@ export const zhTW = {
           downloading: "正在下載：{done} / {total}",
           unfinished: "下載未完成。",
           retry: "重試",
-          loadError: "無法載入重新排序設定",
-          saveError: "無法儲存重新排序設定",
         },
       },
       storage: {

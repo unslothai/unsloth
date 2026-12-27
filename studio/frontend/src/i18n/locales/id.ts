@@ -3337,8 +3337,6 @@ export const id = {
           downloading: "Mengunduh: {done} dari {total}",
           unfinished: "Unduhan tidak selesai.",
           retry: "Coba lagi",
-          loadError: "Tidak dapat memuat setelan pengurutan ulang",
-          saveError: "Tidak dapat menyimpan setelan pengurutan ulang",
         },
       },
       storage: {

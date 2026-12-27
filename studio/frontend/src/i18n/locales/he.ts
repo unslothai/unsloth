@@ -3193,8 +3193,6 @@ export const he = {
           downloading: "מוריד: {done} מתוך {total}",
           unfinished: "ההורדה לא הושלמה.",
           retry: "ניסיון חוזר",
-          loadError: "לא ניתן היה לטעון את הגדרת הדירוג מחדש",
-          saveError: "לא ניתן היה לשמור את הגדרת הדירוג מחדש",
         },
       },
       storage: {
