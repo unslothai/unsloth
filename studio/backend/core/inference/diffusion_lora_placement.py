@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps streamed blocks on the card across LoRA changes, which diffusers' group rebuild would move to RAM."""
+"""Holds back diffusers' rebuild of the offload groups on a LoRA change: it would put every resident block in RAM.
+
+The groups keep the base weights only (``_narrow``), the adapters stay on the card.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ logger = get_logger(__name__)
 
 KEEP_ENV = "UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT"
 STATE_ATTR = "_unsloth_lora_placement"
-WHOLE_ATTR = "_unsloth_whole_modules"
+WHOLE_ATTR = "_unsloth_whole_modules"  # a narrowed group's modules, for readers that match blocks
 _REAPPLY = "_maybe_remove_and_reapply_group_offloading"
 _UNPRICED_MIB = 640
 _held: contextvars.ContextVar = contextvars.ContextVar("lora_placement_held", default = frozenset())
