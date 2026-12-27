@@ -12323,6 +12323,17 @@ def patch_peft_normed_embeddings():
     TrainableTokensLayer.forward_adapters = forward_adapters
 
 
+def patch_peft_token_rows_head_bias():
+    """trainable_token_indices: PEFT up to 0.22 hides the output head's bias, which TRL's fused DPO / KTO loss reads."""
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return
+    if not hasattr(TrainableTokensWrapper, "bias"):
+        # An embedding has no bias: the AttributeError then goes on to PEFT's own lookup.
+        TrainableTokensWrapper.bias = property(lambda self: self.original_module.bias)
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
