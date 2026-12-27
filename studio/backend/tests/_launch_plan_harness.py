@@ -1072,6 +1072,7 @@ def cells(full = None):
         "inkling2_mini_q4kxl",
         "inkling2_mini_q4kxl_dspark",
         "muse_glimmer_q4kxl",
+        "qwen36_35b_a3b_q4kxl",
     ):
         add("cuda-win", model, 110, 4, 64, "spark_win")
     add("cuda-win", "nemochonk_95b_a7b_q4kxl", 110, 4, 64, "spark_win_mmap_off")
@@ -2247,6 +2248,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
+    growth = PROFILES[cell["profile"]].get("pagefile_growth")
+    if growth is not None:
+        L._windows_pagefile_state = lambda: L._WindowsPagefile(
+            "system" if growth else "none", growth
+        )
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
