@@ -27,19 +27,23 @@ from PIL import ImageOps  # noqa: E402
 SIZE = (40, 24)
 
 
-def _photo(orientation, exif = None):
+def _photo(
+    orientation,
+    exif = None,
+    fmt = "PNG",
+):
     image = Image.new("RGB", SIZE, "white")
     image.paste((255, 0, 0), (0, 0, 10, 6))
     tag = Image.Exif()
     tag[0x0112] = orientation
     out = io.BytesIO()
-    image.save(out, "PNG", exif = tag if exif is None else exif)
+    image.save(out, fmt, exif = tag if exif is None else exif)
     return out.getvalue()
 
 
 @pytest.mark.parametrize("older_zoo", [False, True])
 @pytest.mark.parametrize("orientation", range(1, 9))
-def test_decision_rows_turn_photos_upright(orientation, older_zoo, monkeypatch):
+def test_decision_rows_turn_photos_upright(orientation, older_zoo, monkeypatch, tmp_path):
     from unsloth.models._decision_common import _row_images
 
     if older_zoo:
@@ -49,14 +53,24 @@ def test_decision_rows_turn_photos_upright(orientation, older_zoo, monkeypatch):
     (got,) = _row_images({"images": [{"bytes": data, "path": None}]})
     assert (got.size, got.tobytes()) == (want.size, want.tobytes())
 
+    path = tmp_path / "a.png"
+    path.write_bytes(data)
+    (got,) = _row_images({"images": [{"bytes": None, "path": str(path)}]})
+    got.load()
+    path.unlink()  # Windows refuses while the picture holds its file
+    assert (got.size, got.tobytes()) == (want.size, want.tobytes())
+
     opened = Image.open(io.BytesIO(data))
     assert _row_images({"images": [opened]}) == [opened]
     damaged = _photo(1, exif = b"Exif\x00\x00garbage!!")
     assert _row_images({"images": [{"bytes": damaged}]})[0].size == SIZE
 
 
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "TIFF"])
 @pytest.mark.parametrize("orientation", range(1, 9))
-def test_the_token_budget_counts_the_turned_picture(orientation):
+def test_the_token_budget_counts_the_turned_picture(orientation, fmt):
     from unsloth.utils.token_budget import _image_extent
-    assert _image_extent(_photo(orientation)) == (SIZE if orientation < 5 else SIZE[::-1])
+
+    data = _photo(orientation, fmt = fmt)
+    assert _image_extent(data) == (SIZE if orientation < 5 else SIZE[::-1])
     assert _image_extent(_photo(1, exif = b"Exif\x00\x00garbage!!")) == SIZE

@@ -45,11 +45,13 @@ def _reader(request, monkeypatch):
     upright._helper.cache_clear()
     if request.param == "older unsloth_zoo":
         monkeypatch.setattr(upright.importlib.util, "find_spec", lambda name: None)
+    elif upright._helper() is upright._with_pillow:
+        pytest.skip("the installed unsloth_zoo has no image_orientation.py")
     yield request.param
     upright._helper.cache_clear()
 
 
-@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP"])
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP", "TIFF"])
 @pytest.mark.parametrize("orientation", range(1, 9))
 def test_every_orientation(_reader, fmt, orientation):
     data = _photo(orientation, fmt)
@@ -63,6 +65,16 @@ def test_every_orientation(_reader, fmt, orientation):
 def test_a_damaged_tag_leaves_the_photo_as_stored(_reader, fmt):
     data = _photo(fmt = fmt, exif = b"Exif\x00\x00garbage!!")
     assert upright.open_upright(io.BytesIO(data)).convert("RGB").size == _SIZE
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP", "TIFF", "MPO"])
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_a_read_photo_can_be_deleted(_reader, fmt, orientation, tmp_path):
+    path = tmp_path / "photo"
+    path.write_bytes(_photo(orientation, fmt))
+    picture = upright.open_upright(path).convert("RGB")
+    path.unlink()  # Windows refuses while the file is open
+    assert picture.size == (_SIZE if orientation == 1 else _SIZE[::-1])
 
 
 def _pictures(rows):
