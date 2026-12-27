@@ -116,8 +116,11 @@ def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
 
 def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
     url = {"general.base_model.0.repo_url": "https://huggingface.co/XiaomiMiMo/MiMo-VL-7B"}
-    for folder, identity in (("weights", {}), ("vendor", url)):
-        snap = _snapshot(tmp_path / folder)
+    basename = {"general.basename": "MiMo-VL"}
+    for i, (folder, identity) in enumerate(
+        (("weights", {}), ("weights", basename), ("vendor", url))
+    ):
+        snap = _snapshot(tmp_path / str(i))
         fields = {
             **identity,
             **_WEIGHT,
@@ -128,6 +131,7 @@ def test_cached_symlinks_rank_by_their_snapshot_name(tmp_path):
         proj = {**identity, **_PROJECTOR, "general.name": "MiMo VL 7B"}
         _cached(snap, f"{folder}/mmproj-MiMo-VL-7B-F16.gguf", proj)
         safe = _cached(snap, f"{folder}/mmproj-F32.gguf", {**proj, "general.description": "F32"})
+        assert model_config._hf_cached_local_mmproj(str(weight)) == str(safe.resolve())
         assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file == str(safe.resolve())
 
 

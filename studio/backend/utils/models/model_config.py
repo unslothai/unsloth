@@ -2603,7 +2603,11 @@ def _select_local_mmproj(
     weight_meta = read_gguf_general_metadata(str(p))
     snapshot = snapshot_only or _hf_cache_snapshot(str(p)) is not None
     weight_name = _gguf_identity_name(weight_meta) if snapshot else None
-    weight_sizes = _model_size_tokens(str(p), include_millions = True) if snapshot_only else None
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
+    prefer_safe = snapshot and order == MMPROJ_ORDER_NO_F16
+    weight_sizes = (
+        _model_size_tokens(str(p), include_millions = True) if snapshot_only or prefer_safe else None
+    )
     scored: list[tuple[int, Path, Path]] = []
     for resolved, c in candidates.items():
         cand_meta = read_gguf_general_metadata(str(c))
@@ -2652,14 +2656,12 @@ def _select_local_mmproj(
     if not scored:
         return None
 
-    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (
             sc[0],
-            snapshot
-            and order == MMPROJ_ORDER_NO_F16
-            and (snapshot_only or sc[0] == 1 or sc[0] >= 80)
+            prefer_safe
+            and (snapshot_only or sc[0] > 0)
             and mmproj_precision(sc[1].name) in ("bf16", "f32"),
             mmproj_weight_match(p.name, sc[1].name)
             if order
