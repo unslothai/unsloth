@@ -51167,6 +51167,7 @@ def _count_chat_context_tokens(
             thread_id,
             messages,
             template_kwargs,
+            tools,
         )
         if sticky > 0 or recap.get("sticky_thoughts") or earlier.goes_on(messages):
             fitted, truncation = _fit_with_instruction_pins(

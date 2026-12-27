@@ -1187,7 +1187,7 @@ class _Sent(NamedTuple):
     boundary: dict
     # The chat is longer than this many tokens.
     over: int
-    thinking: Optional[str]
+    settings: Optional[str]
 
 
 # By account and chat; in memory, as the server's prompt cache dies with the process.
@@ -1202,13 +1202,13 @@ class TurnRecord:
         branch: Callable[[], list[dict]],
         chat: Optional[tuple] = None,
         extends: Callable[[bool, Optional[str]], bool] = lambda _thought, _then: True,
-        thinking: Optional[str] = None,
+        settings: Optional[str] = None,
     ):
         """``extends``: whether the next prompt starts with a run that had thoughts or not and was sent with these settings."""
         self._branch = branch
         self._chat = chat
         self._extends = extends
-        self._thinking = thinking
+        self._settings = settings
         # Only its opening identifies an unsaved chat, so its calls must match too.
         self._unsaved = chat is not None and chat[1] == ""
         self._sent: Optional[_Sent] = None
@@ -1267,7 +1267,7 @@ class TurnRecord:
                 sent[start + 1 : end],
                 boundary or {},
                 over,
-                self._thinking,
+                self._settings,
             )
         self._store()
 
@@ -1307,7 +1307,7 @@ class TurnRecord:
                 between = prompt[asked + 1 : place + 1],
             )
             self._store()
-        if not self._stays(prompt[place + 1 :], self._thinking):
+        if not self._stays(prompt[place + 1 :], self._settings):
             return None, []
         return self._sent.cut, prompt[place + 1 :]
 
@@ -1343,7 +1343,7 @@ class TurnRecord:
             call = next(c for m in reversed(gone) for c in reversed(m.get("tool_calls") or ()))
             if (_named(call), _printed_by(call, gone)) != (_named(sent.cut), sent.printed):
                 return None
-        return (sent, asked, run) if run and self._stays(run, sent.thinking) else None
+        return (sent, asked, run) if run and self._stays(run, sent.settings) else None
 
     def request_of_run(self, messages: list[dict]) -> Optional[int]:
         found = self._run(messages)

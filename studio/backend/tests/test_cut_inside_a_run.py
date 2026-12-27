@@ -5,6 +5,7 @@
 
 import collections
 import json
+from pathlib import Path
 
 import pytest
 import test_llama_cpp_tool_loop as loop
@@ -630,18 +631,59 @@ PICKY = (
 ) + KEEPS
 
 
-@pytest.mark.parametrize("thinking", [True, False])
-def test_an_effort_the_template_does_not_know(chat, thinking):
+@pytest.mark.parametrize("effort", [*llama_cpp._REASONING_EFFORT_SCALE, None])
+@pytest.mark.parametrize("thinking", [True, False, None])
+def test_the_template_is_asked_with_what_is_sent(chat, thinking, effort):
     chat = chat(template = PICKY)
-    chat.backend._supports_reasoning = True
+    chat.backend._supports_reasoning = chat.backend._supports_preserve_thinking = True
     chat.backend._reasoning_style = "enable_thinking_effort"
     chat.backend._reasoning_effort_levels = ["low"]
-    asked = dict(enable_thinking = thinking, reasoning_effort = "medium")
+    asked = dict(
+        enable_thinking = thinking,
+        reasoning_effort = effort,
+        preserve_thinking = True,
+        chat_template_kwargs = {"colour": "blue"},
+    )
     chat.say("Read all files.", calls = CALLS, **asked)
-    before = chat.payloads[-1]["messages"]
+    run = chat.payloads[-1]
+    (kept,) = turn_record._SENT.values()
+    assert json.loads(kept.settings)[1] == {**run["chat_template_kwargs"], "tools": run["tools"]}
     _, report = chat.say("Make a commit.", **asked)
     assert not report["checkpoint_started"]
-    assert chat.payloads[-1]["messages"][: len(before)] == before
+    assert chat.payloads[-1]["messages"][: len(run["messages"])] == run["messages"]
+
+
+def test_every_effort_with_the_template_of_qwen4():
+    qwen4 = (Path(__file__).parent / "data/chat_templates/qwen4.jinja").read_text(encoding = "utf-8")
+    backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
+    flags = llama_cpp.detect_reasoning_flags(qwen4, "Qwen4")
+    backend._chat_template, backend._reasoning_always_on = qwen4, False
+    backend._supports_reasoning = backend._supports_preserve_thinking = True
+    backend._reasoning_style = flags["reasoning_style"]
+    backend._reasoning_effort_levels = flags["reasoning_effort_levels"]
+    for thinking in (True, False):
+        for effort in (*llama_cpp._REASONING_EFFORT_SCALE, None):
+            sent = backend._sent_template_kwargs(thinking, effort, None, None)
+            record = llama_cpp._earlier_record(backend, CHAT, [], sent, TOOLS)
+            assert record._extends(thinking, record._settings), (thinking, effort)
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_tools_switched_after_the_run(chat, monkeypatch, same):
+    """They stand at the top of the prompt, so the server would read all of it again."""
+    chat = chat(template = "{% if tools %}{{ tools | tojson }}{% endif %}" + KEEPS)
+    chat.say("Read all files.", calls = CALLS)
+    if not same:
+        monkeypatch.setitem(globals(), "TOOLS", TOOLS[1:])
+    _, report = chat.say("Make a commit.")
+    assert report["checkpoint_started"] is not same
+
+
+def test_a_template_that_prints_the_day():
+    probe = "{{ strftime_now('%d %B %Y') }}" + KEEPS
+    days = [json.dumps([day, {}]) for day in ("2026-12-27", "2026-12-28")]
+    assert llama_cpp._next_message_extends(probe, True, days[0], days[0])
+    assert not llama_cpp._next_message_extends(probe, True, *days)
 
 
 def test_what_was_looked_up_inside_a_question_stays_there(chat, monkeypatch):
