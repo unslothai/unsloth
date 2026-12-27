@@ -18551,7 +18551,7 @@ _PROMPT_FREE_FLOORS = (
         _KV_LEND_FREE_MIB_16,
         296,
         384,
-        launch = (65536, 1024, "f16", "draft-dflash"),
+        launch = ((32768, 65536), 1024, "f16", "draft-dflash"),
         pinned = True,
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
