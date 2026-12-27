@@ -7179,7 +7179,7 @@ def _resolve_engram_swap(
             if sibling.rfilename in split or engram_table_precision(sibling.rfilename)
         }
     else:
-        sizes = cached_sizes(hf_repo, split or ([backbone] if backbone else []))
+        sizes = cached_sizes(hf_repo, split, backbone)
     scoped = scoped_table_paths(backbone, sizes)
     tables = engram_tables((name, size) for name, size in sizes.items() if name in scoped)
     table = find_engram_table(tables, precision)

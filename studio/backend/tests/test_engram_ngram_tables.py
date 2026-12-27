@@ -252,6 +252,17 @@ def _ista_snapshot(
 
 
 class TestCache:
+    def test_reuse_only_the_selected_checkpoints_shard(self, tmp_path, monkeypatch):
+        snap = _ista_snapshot(tmp_path, table = False)
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        data = _gguf([(PLE, [160, 1024], Q8_0)])
+        shard = "Q8_0/M-Q8_0-00002-of-00002.gguf"
+        _write(snap / "base" / shard, data)
+        table = et.EngramTable("Q8_0", "finetuned/" + Q8_TABLE, len(data))
+        assert et.cached_table_path(REPO, table) is None
+        path = _write(snap / "finetuned" / shard, data)
+        assert et.cached_table_path(REPO, table) == path
+
     def test_offline_load_uses_the_nearest_table(self, monkeypatch, tmp_path, listing_store):
         from core.inference import llama_cpp as lc
 
@@ -261,6 +272,11 @@ class TestCache:
         _write(snap / "finetuned" / Q8_TABLE, _gguf([(PLE, [160, 1024], Q8_0)]))
         monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
         assert lc._default_engram_precision(None, None, str(model)) == "Q8_0"
+        assert (
+            et.estimate_table_bytes(REPO, "Q8_0", "finetuned/" + IQ3_XXS)
+            == (snap / "finetuned" / Q8_TABLE).stat().st_size
+        )
+        assert et.estimate_table_bytes(REPO, "BF16", "finetuned/" + IQ3_XXS) is None
         assert set(cached_sizes(REPO, ["finetuned/" + IQ3_XXS])) == {
             "finetuned/" + IQ3_XXS,
             "finetuned/" + Q8_TABLE,
