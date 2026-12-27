@@ -37,6 +37,12 @@ def _available_share() -> Optional[float]:
     return available / total if available is not None and total else None
 
 
+def enough_free_ram() -> bool:
+    """Below this share the kernel has to move other pages before it finds a large one."""
+    share = _available_share()
+    return share is not None and share >= _OFF_BELOW
+
+
 def refresh() -> bool:
     global _previous
     if not sys.platform.startswith("linux") or os.environ.get(_NUMPY_ENV, "").strip():

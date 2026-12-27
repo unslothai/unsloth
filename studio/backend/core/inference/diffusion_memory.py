@@ -13,7 +13,7 @@ import threading
 import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
-from . import card_room_ahead
+from . import card_room_ahead, numpy_huge_pages
 from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_te_embed_host import merge_tied_token_tables
@@ -11514,6 +11514,31 @@ def request_fast_pins(pipe: Any) -> None:
         pass
 
 
+# "0": page-locked buffers use normal 4 KiB pages.
+LARGE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_LARGE_PIN_PAGES"
+_LARGE_PIN_MIN_BYTES = 8 << 20
+
+
+def _host_mapping(nbytes: int) -> Any:
+    """In 2 MiB pages where Linux has them free: the kernel then sets up, locks and frees 512 times fewer pages."""
+    import mmap
+
+    if (
+        nbytes >= _LARGE_PIN_MIN_BYTES
+        and hasattr(mmap, "MADV_HUGEPAGE")
+        and not _env_off(LARGE_PIN_PAGES_ENV)
+        and numpy_huge_pages.enough_free_ram()
+    ):
+        room = mmap.mmap(-1, nbytes, flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        try:
+            room.madvise(mmap.MADV_DONTFORK)  # a forked child would copy private locked pages
+            room.madvise(mmap.MADV_HUGEPAGE)
+            return room
+        except OSError:  # a kernel without large pages
+            room.close()
+    return mmap.mmap(-1, nbytes)
+
+
 def _fast_pin_supported(device: Any = None) -> bool:
     if (os.environ.get(FAST_PIN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -11554,13 +11579,12 @@ class _RegisteredHostBuffer:
 
     def __init__(self, nbytes: int):
         import ctypes
-        import mmap
 
         import torch
 
         self._cudart = torch.cuda.cudart()
         self._size = max(int(nbytes), 1)
-        self._map = mmap.mmap(-1, self._size)
+        self._map = _host_mapping(self._size)
         self._anchor = ctypes.c_char.from_buffer(self._map)
         self.ptr = ctypes.addressof(self._anchor)
         self._registered = False
