@@ -460,3 +460,14 @@ def pread_safetensors(
                         modeling_utils.safe_open = _original
                     _original = None
                     _restore_diffusers()
+
+
+def shared_memory_loads() -> Any:
+    """A scope for whole runs that load models: on an NVIDIA chip that shares its memory with the CPU (DGX Spark)
+    a copy from a mapped file to the GPU runs at about 0.13 GB/s, so shards are read into memory first."""
+    from .host_pinning import cuda_is_integrated
+    return (
+        pread_safetensors(integrated_cuda = True)
+        if cuda_is_integrated()
+        else contextlib.nullcontext()
+    )

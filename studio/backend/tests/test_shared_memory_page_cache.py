@@ -100,7 +100,9 @@ def test_minimax_h3_image_stays_on_the_chip(monkeypatch):
 RAW_READINGS = {
     "diffusion_attention.py": 1,
     "diffusion_device.py": 1,
+    "diffusion_gc_budget.py": 1,
     "diffusion_int8_cutlass.py": 1,
+    "diffusion_lora_fast.py": 1,
     "diffusion_memory.py": 2,
     "diffusion_minimax_h3_image.py": 1,
     "diffusion_rdna_int8_tile_race.py": 1,
@@ -115,10 +117,10 @@ RAW_READINGS = {
 }
 
 
-def test_no_loader_reads_the_driver_directly():
+def test_no_loader_or_trainer_reads_the_driver_directly():
     folder = Path(dm.__file__).parent
     found = {}
-    for path in sorted(folder.glob("*.py")):
+    for path in sorted([*folder.glob("*.py"), *(folder.parent / "training").glob("diffusion*.py")]):
         if not path.name.startswith(("diffusion", "video", "rocm_card_room")):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
