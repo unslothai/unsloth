@@ -47,6 +47,7 @@ _STATE: dict = {
     "acc16_calls": 0,
     "acc16_unshifted": 0,
     "shifted": {},
+    "lost": {},
     "accuracy": {},
     # (card, check) verdicts adopted from the on-disk cache instead of measured in this process
     "persisted": set(),
@@ -398,12 +399,52 @@ def acc16_ready(a: Any, w: Any) -> bool:
     return ok
 
 
-def _shift_(w: Any, s: Any) -> None:
+def _up(codes: Any, factor: Any) -> Any:
+    """The bytes of FP8 ``codes`` times a power of two per row."""
+    import torch
+    return (codes.to(torch.float32) * factor).to(codes.dtype).view(torch.uint8).flatten()
+
+
+def _shift_(
+    w: Any,
+    s: Any,
+    keep: bool = False,
+) -> None:
+    """``keep``: the few codes that lose bits (about 1 in 100) go to RAM, so ``unshift_`` can bring the file's back."""
+    import torch
+
+    lost = []
     for part, scale in zip(w.split(2048), s.split(2048)):
         codes, up = acc16_weight(part, scale)
+        if keep:
+            old = part.view(torch.uint8).flatten()
+            at = (_up(codes, up / scale) != old).nonzero().flatten()
+            lost.append((at.to("cpu", torch.int32), old[at].cpu(), scale.to("cpu", copy = True)))
         part.copy_(codes)
         scale.copy_(up)
     _note(w, True)
+    if keep:
+        _STATE["lost"][int(w.data_ptr())] = (_STATE["shifted"][int(w.data_ptr())][0], lost)
+
+
+def unshift_(weight: Any) -> bool:
+    """Writes the codes and scales from before the shift. ``weight_written`` shifts them again."""
+    import torch
+
+    w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
+    if w is None or s is None or not _known(w):
+        return False
+    ref, lost = _STATE["lost"].get(int(w.data_ptr()), (None, ()))
+    if ref is None or ref.cdata != w.untyped_storage()._cdata:
+        return False
+    with torch.no_grad():
+        for part, scale, (at, codes, old) in zip(w.split(2048), s.split(2048), lost):
+            old = old.to(scale.device)
+            raw = _up(part, scale / old)
+            raw[at.to(raw.device, torch.int64)] = codes.to(raw.device)
+            part.copy_(raw.view(part.dtype).view(part.shape))
+            scale.copy_(old)
+    return True
 
 
 def weight_written(weight: Any) -> None:
@@ -422,13 +463,16 @@ def shift_weights(
     modules: Any,
     indices: Any,
     skip: Any = (),
+    keep: Any = (),
 ) -> int:
+    """``keep``: ids of the weights that ``unshift_`` may be asked for."""
     import torch
 
     n = 0
-    for ptr, (ref, _ok) in list(_STATE["shifted"].items()):
-        if ref.expired():
-            _STATE["shifted"].pop(ptr, None)
+    for known in (_STATE["shifted"], _STATE["lost"]):
+        for ptr, (ref, _kept) in list(known.items()):
+            if ref.expired():
+                known.pop(ptr, None)
     with torch.no_grad():
         for m in modules:
             for p in list(getattr(m, "_parameters", {}).values()):
@@ -448,7 +492,7 @@ def shift_weights(
                     or _known(w)
                 ):
                     continue
-                _shift_(w, s)
+                _shift_(w, s, keep = id(p) in keep)
                 n += 1
     return n
 

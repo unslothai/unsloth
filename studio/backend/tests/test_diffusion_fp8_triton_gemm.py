@@ -1524,7 +1524,9 @@ def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
     monkeypatch.setattr(memory, "_offload_groups", lambda module: [streamed, dropped])
     monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({0}))
     seen = []
-    monkeypatch.setattr(tg, "shift_weights", lambda modules, cards, skip: seen.append(skip) or 0)
+    monkeypatch.setattr(
+        tg, "shift_weights", lambda modules, cards, skip, keep: seen.append(skip) or 0
+    )
     us.shift_weights_for_short_sums(types.SimpleNamespace(components = {"transformer": model}))
     assert seen == [{id(model[0].weight)}]
 
