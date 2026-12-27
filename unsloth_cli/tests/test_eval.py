@@ -1897,6 +1897,27 @@ def test_compare_base_reuses_loaded_base(env, tmp_path, monkeypatch, expected):
     assert calls == [{}, expected]
 
 
+@pytest.mark.parametrize("revision", [None, "v1"])
+def test_compare_base_follows_legacy_fp8_source(env, tmp_path, monkeypatch, revision):
+    adapter = _adapter(tmp_path)
+    copy = tmp_path / "model-fp8-row"
+    copy.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": str(copy)}), encoding = "utf-8"
+    )
+    (copy / "unsloth_fp8_source.json").write_text(
+        json.dumps({"model_name": "org/original", "revision": revision}), encoding = "utf-8"
+    )
+    fp8 = runpy.run_path(str(_REPO_ROOT / "unsloth" / "_fp8_adapter.py"))
+    monkeypatch.setitem(sys.modules, "unsloth._fp8_adapter", SimpleNamespace(**fp8))
+    result = _run(
+        str(adapter), "-t", "gsm8k", "--compare-base", "--no-load-in-4bit", "-o", str(tmp_path)
+    )
+    assert result.exit_code == 0, result.output
+    assert env["model_name"] == "org/original"
+    assert env["load_kwargs"].get("revision") == revision
+
+
 def test_compare_base_workers_run_both_models_without_writing(env, tmp_path, monkeypatch):
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("WORLD_SIZE", "2")

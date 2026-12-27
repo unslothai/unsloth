@@ -1459,6 +1459,15 @@ def evaluate(
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        if backend == "unsloth" and not base_model and Path(effective_base).is_dir():
+            # Legacy adapters can name the FP8 conversion directory, not the base Unsloth loaded.
+            from unsloth._fp8_adapter import fp8_copy_source
+            source = fp8_copy_source(effective_base)
+            if source:
+                effective_base = source["model_name"]
+                _refuse_network_share_adapter_base(model, effective_base)
+                if source["revision"]:
+                    base_kwargs["revision"] = source["revision"]
         typer.echo(f"Evaluating base model '{effective_base}' for comparison.")
         # Nonzero ranks get no results but must participate in both evaluations.
         base_results = score(effective_base)
