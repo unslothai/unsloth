@@ -49,6 +49,8 @@ export type ChatFile = {
   sizeBytes?: number;
   sandbox?: { sessionId: string; name: string };
   edits?: string[];
+  /** The chat deleted it, so only its diff can be shown. */
+  deleted?: boolean;
 };
 
 export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };

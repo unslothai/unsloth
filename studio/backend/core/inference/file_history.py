@@ -1307,9 +1307,16 @@ class FileHistory:
         lost = trimmed if oldest and oldest[0] == latest else ()
         last = {rel: [step for step in own if step[1] == latest] for rel, own in steps.items()}
         shown = {(turn, rel): count for (turn, rel), count in shown.items() if turn == latest}
-        return found, latest, self._net(last, shown, lost)
+        return found, latest, self._net(last, shown, lost, past = True)
 
-    def _net(self, steps, shown, trimmed) -> dict:
+    def _net(
+        self,
+        steps,
+        shown,
+        trimmed,
+        past = False,
+    ) -> dict:
+        """``past``: what the steps did then, whatever the folder holds now."""
         found: dict = {}
         for rel, own in steps.items():
             recorded = Counter(step[1] for step in own)
@@ -1329,10 +1336,12 @@ class FileHistory:
                 )
             except OSError:
                 continue
-            if _holds(own[0][0], rel, before):
+            if not past and _holds(own[0][0], rel, before):
                 after = before
             elif any(step[2] for step in own) or any(
-                one[4] != two[3] for one, two in zip(own, own[1:])
+                # Two untracked versions look alike, whatever they hold.
+                one[4] != two[3] or one[4][0] == "untracked"
+                for one, two in zip(own, own[1:])
             ):
                 continue  # someone else's change is, or may be, among them
             found[rel] = (before, after)

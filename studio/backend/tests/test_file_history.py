@@ -2479,6 +2479,28 @@ def test_a_trimmed_edit_is_not_made_up_for_by_a_command_of_its_turn(chat, monkey
     assert turn == "u3" and last["a.txt"]["diff"].endswith("-three\n+four\n")
 
 
+def test_an_edit_by_someone_else_to_a_file_too_large_to_record_is_not_shown(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "one", "one and a lot more")
+    (workdir / "a.txt").write_text("one and a lot more\nmine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "one and a lot more", "x")
+    assert _net(monkeypatch, ("u1", "a.txt"), ("u2", "a.txt")) == {}
+
+
+def test_the_latest_reply_shows_what_it_did_after_its_files_are_rewound(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
+    edits = _turns("a.txt", ("A", "B"), ("B", "C"))
+    assert _rewind(history, ["u2"]).restored == ["a.txt"]
+    assert _net(monkeypatch, *edits)["a.txt"]["diff"].endswith("-A\n+B\n")
+    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2"])
+    assert turn == "u2" and last["a.txt"]["diff"].endswith("-B\n+C\n")
+
+
 def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat, monkeypatch):
     from core.inference import tool_tasks
 
@@ -2543,13 +2565,24 @@ def test_a_diff_counts_only_changed_lines_among_many_identical_ones():
     )
 
 
-def test_a_diff_of_two_long_unrelated_texts_does_not_search_for_the_shortest():
+def test_a_diff_is_exact_for_many_changes_and_none_when_that_takes_too_long(monkeypatch):
     from core import project_files
 
+    def counts(old, new):
+        change = project_files.net_file_diff(
+            "a.txt", "\n".join(old).encode(), "\n".join(new).encode()
+        )
+        return change and (change["added"], change["removed"])
+
+    same = ["same"] * 10801
+    edited = [f"new {at}" if at % 13 == 0 else line for at, line in enumerate(same)]
     old, new = ([f"{side} {number}" for number in range(5000)] for side in ("old", "new"))
-    assert project_files._fewest_changes(old, new) is None
-    change = project_files.net_file_diff("a.txt", "\n".join(old).encode(), "\n".join(new).encode())
-    assert (change["added"], change["removed"]) == (5000, 5000)
+    swapped = [line for pair in zip(old[1::2], old[::2]) for line in pair]
+    assert counts(same, edited) == (831, 831)
+    monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 10_000)
+    assert counts(old, new) == (5000, 5000)
+    assert counts([], new)[0] == 5000
+    assert counts(old, swapped) is None
 
 
 def test_reading_net_changes_records_nothing(chat, monkeypatch):

@@ -336,7 +336,9 @@ export async function openChatFile(
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
   let blob: Blob;
-  if (options.load) {
+  if (file.deleted) {
+    blob = new Blob([""], { type: "text/plain" });
+  } else if (options.load) {
     blob = await options.load();
   } else if (file.sandbox) {
     blob = await loadSandboxFile(file.sandbox.sessionId, file.sandbox.name);
@@ -679,6 +681,7 @@ function FileActions({
 }) {
   const t = useT();
   const { save } = useFileActions(file, onJump);
+  if (file.deleted) return null;
   return (
     <div className={cn("flex shrink-0 items-center", className)}>
       <button
@@ -1217,14 +1220,12 @@ export async function openEditedFile(
     prompt: null,
     sandbox: { sessionId, name: file.path },
     edits: [unifiedDiff(fileNow())],
+    deleted: fileNow().net?.status === "deleted",
   });
   return openChatFile(current(), {
     view,
     current,
-    load: () =>
-      fileNow().net?.status === "deleted"
-        ? Promise.resolve(new Blob([""], { type: "text/plain" }))
-        : readEditedFile(projectId, file.path, folder),
+    load: () => readEditedFile(projectId, file.path, folder),
   });
 }
 
@@ -1259,14 +1260,9 @@ export async function openProjectChange(
       prompt: null,
       sandbox: { sessionId, name: path },
       edits: diff ? [diff] : undefined,
+      deleted,
     },
-    {
-      view: "changes",
-      load: () =>
-        deleted
-          ? Promise.resolve(new Blob([""], { type: "text/plain" }))
-          : readProjectFile(projectId, path, folder),
-    },
+    { view: "changes", load: () => readProjectFile(projectId, path, folder) },
   );
 }
 

@@ -148,7 +148,9 @@ export function withNetEdits(
       file.edits &&
       file.sandbox &&
       nets.get(`${file.sandbox.sessionId}\0${file.sandbox.name}`);
-    return net ? { ...file, edits: net.diff ? [net.diff] : [] } : file;
+    return net
+      ? { ...file, edits: net.diff ? [net.diff] : [], deleted: net.status === "deleted" }
+      : file;
   });
 }
 

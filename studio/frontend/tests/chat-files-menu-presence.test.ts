@@ -369,6 +369,15 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   await openChatFile(picked, { load: async () => new Blob(["Dear"], { type: "text/markdown" }) });
   assert.deepEqual(origins.at(-1), { sessionId: "project-shop", file: "letters/offer.md" }, "Request edits needs its place");
 
+  const gone = { ...picked, edits: ["@@ -1 +0,0 @@\n-Dear"], deleted: true };
+  assert.equal(await openChatFile(gone), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(
+    opened.at(-1),
+    { name: "offer.md", key: "sandbox:project-shop:letters/offer.md", type: "text/plain", text: "", diff: gone.edits[0] },
+    "a deleted file is not read",
+  );
+
   panel = false;
   assert.equal(await openChatFile(snippet), false);
 });

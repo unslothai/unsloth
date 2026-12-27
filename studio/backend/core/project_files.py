@@ -501,7 +501,7 @@ def parse_porcelain(data: bytes) -> list[dict]:
 
 
 _DIFF_CONTEXT = 3
-_EXACT_DIFF_STEPS = 1_000_000
+_DIFF_STEPS_MAX = 2_000_000
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -748,39 +748,49 @@ def _text_lines(data: Optional[bytes]) -> list[str]:
 
 def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     """The equal (old index, new index, length) runs of a shortest diff, by Myers' algorithm; None
-    when finding it takes too long, as between two texts with little in common."""
+    when finding it takes too long."""
+    # A line only one side has is never in a run, so leaving it out changes nothing but the time.
+    shared = set(old) & set(new)
+    left = [index for index, line in enumerate(old) if line in shared]
+    right = [index for index, line in enumerate(new) if line in shared]
     ends, trace, steps = {1: 0}, [], 0
-    for depth in range(len(old) + len(new) + 1):
+    for depth in range(len(left) + len(right) + 1):
         trace.append(array("q", (ends.get(k, -1) for k in range(-depth - 1, depth + 2))))
         for k in range(-depth, depth + 1, 2):
             down = k == -depth or (k != depth and ends[k - 1] < ends[k + 1])
             x = start = ends[k + 1] if down else ends[k - 1] + 1
-            while x < len(old) and x - k < len(new) and old[x] == new[x - k]:
+            while x < len(left) and x - k < len(right) and old[left[x]] == new[right[x - k]]:
                 x += 1
             ends[k] = x
             steps += x - start + 1
-            if x >= len(old) and x - k >= len(new):
+            if x >= len(left) and x - k >= len(right):
                 break
         else:
-            if steps > _EXACT_DIFF_STEPS:
+            if steps > _DIFF_STEPS_MAX:
                 return None
             continue
         break
-    runs, x, y = [], len(old), len(new)
+    pairs, x, y = [], len(left), len(right)
     for depth in range(len(trace) - 1, -1, -1):
         reached, k = trace[depth], x - y
-        left, right = reached[k + depth], reached[k + depth + 2]
-        down = k == -depth or (k != depth and left < right)
-        start = right if down else left + 1
-        if x > start:
-            runs.append((start, start - k, x - start))
+        before, after = reached[k + depth], reached[k + depth + 2]
+        down = k == -depth or (k != depth and before < after)
+        start = after if down else before + 1
+        pairs += [(left[at], right[at - k]) for at in range(x - 1, start - 1, -1)]
         x, y = (start, start - k - 1) if down else (start - 1, start - k)
-    return runs[::-1]
+    runs: list[tuple] = []
+    for i, j in reversed(pairs):
+        if runs and (i, j) == (runs[-1][0] + runs[-1][2], runs[-1][1] + runs[-1][2]):
+            runs[-1] = (*runs[-1][:2], runs[-1][2] + 1)
+        else:
+            runs.append((i, j, 1))
+    return runs
 
 
 def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
     """Status, line counts and diff between two contents of a file, None meaning no file. None when
-    there is no line to show: a binary file, or only line endings that changed."""
+    there is no line to show, as in a binary file or when only line endings changed, or when too much
+    changed to count it exactly."""
     if before == after:
         return {"path": path, "status": "unchanged"}
     if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
@@ -791,13 +801,11 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
     same = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
     tail = max(0, same - _DIFF_CONTEXT)
     old, new = old[head : len(old) - tail], new[head : len(new) - tail]
-    matcher = difflib.SequenceMatcher(None, old, new)
     runs = _fewest_changes(old, new)
-    if runs is not None:
-        matcher.matching_blocks = [
-            *map(difflib.Match._make, runs),
-            difflib.Match(len(old), len(new), 0),
-        ]
+    if runs is None:
+        return None
+    matcher = difflib.SequenceMatcher()
+    matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
     rows: list[str] = []
     added = removed = 0
     for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):

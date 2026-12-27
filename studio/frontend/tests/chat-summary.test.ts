@@ -50,4 +50,6 @@ test("a chat file takes its net diff, no edits when it is back, and its own list
     withNetEdits(files, nets, (madeIn) => (madeIn === undefined ? "s" : `s@${madeIn}`)).map(({ edits }) => edits),
     [["net"], [], ["one", "two"], ["one", "two"], undefined, ["earlier folder"]],
   );
+  const gone = { path: "gone", net: { diff: "-one", status: "deleted" } } as EditedFile;
+  assert.deepEqual(withNetEdits([file("gone"), files[0]], [gone, nets[0]], () => "s").map(({ deleted }) => deleted), [true, false]);
 });
