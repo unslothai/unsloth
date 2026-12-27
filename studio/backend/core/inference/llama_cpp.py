@@ -7728,7 +7728,6 @@ _QWEN4_MTP_LINK_FLOOR_GBPS = 30.0
 _QWEN4_MTP_LINK_FLOOR_UBATCH = 1536
 # Auto context stops where KV and MTP would leave the cache under this share of routed expert bytes.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
-# Memory of other programs shortens that context only where the cache would fall under this share.
 _QWEN4_COUNTED_OTHERS_MIN_CACHE_SHARE = 0.25
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
 _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA = 0.75
@@ -17553,9 +17552,7 @@ _KV_LEND_STEP_START_CELLS = 32768
 def _prompt_room_beside_others_env(
     env: Mapping[str, str], others_mib: int, total_mib: int, lib_dir: Optional[Path]
 ) -> dict[str, str]:
-    """llama.cpp's prompt batches fill the card up to these limits, which cannot see other programs on a Windows AMD GPU either.
-
-    Without it an RX 9060 XT beside 1.6 GB was full to the last 27 MiB, and a prompt had not ended after 18 minutes."""
+    """Raises llama.cpp's prompt-batch limits by other programs' memory, which it cannot see on a Windows AMD GPU."""
     keep = {name: int(mib) for name, mib in _QWEN4_PROMPT_ROOM.items()}
     if total_mib >= _LM_GROW_FLOOR_MIN_TOTAL_MIB:
         keep[_LM_GROW_FLOOR_ENV] = _LM_GROW_FLOOR_MIB
@@ -17576,9 +17573,7 @@ def _prompt_room_beside_others_env(
 def _kv_lend_step_beside_others_env(
     env: Mapping[str, str], lib_dir: Optional[Path]
 ) -> dict[str, str]:
-    """A lent K/V starts larger and grows only as far as each prompt needs: by default it doubles, and each growth empties the expert cache.
-
-    RX 9060 XT beside 1.6 GB, Qwen4: the second answer in a 20K chat went from 30 to 59 tokens/s."""
+    """Grows a lent K/V in steps instead of by default doubling: each growth empties the expert cache."""
     lent = str(env.get("LLAMA_KV_LEND") or "").strip()
     if (
         not lent.isdigit()
@@ -17594,13 +17589,10 @@ def _kv_lend_step_beside_others_env(
     return out
 
 
-# These keep their context beside other programs: the larger reserve alone keeps them in the card.
-# RX 9060 XT beside 1.6 GB: 12% more context than the shorter plan cost Inkling 2 4 to 7% and Qwen3.6 2 to 4% per answer, and nothing left the card.
 _LONG_CTX_BESIDE_OTHERS_ARCHS = _INKLING2_ARCHS | {_QWEN35_MOE_ARCH}
 
 
 def _fits_beside_others_mib(arch: Optional[str], is_vulkan: bool, card_free_mib: int) -> int:
-    """How much other programs may hold until a launch's own reserve leaves less than 256 MiB: up to there its context stays."""
     low, high = _KV_LEND_FREE_MIB_16
     if not is_vulkan and low < card_free_mib <= high:
         if arch in _QWEN4_ARCHS:
@@ -17613,9 +17605,7 @@ def _fits_beside_others_mib(arch: Optional[str], is_vulkan: bool, card_free_mib:
 def _qwen4_rocm_lends_in_steps(
     model_path: Optional[str], binary: Optional[str], is_vulkan: bool, card_free_mib: int
 ) -> bool:
-    """Whether the long context fits beside other programs: it needs LLAMA_KV_LEND, growth in steps and the wait for freed memory.
-
-    Without lending, an RX 9060 XT beside 1.6 GB wrote 15% slower with it; without the wait the card was full for a moment at each growth."""
+    """Needs lending in steps and the wait for freed memory: without the wait the card was full at each growth."""
     low, high = _KV_LEND_FREE_MIB_16
     lib_dir = _llama_lib_dir(binary) if binary else None
     return (
@@ -35568,9 +35558,6 @@ class LlamaCppBackend:
         others_mib: int = 0,
         step: int = 256,
     ) -> tuple[int, Optional[float]]:
-        """Largest context whose projected expert cache holds min_share, else the lower bound; with its share.
-
-        others_mib, held by other programs, is not charged to the context while the cache keeps its smaller share."""
         try:
             scan = self._gguf_tensor_scan(model_path)
         except Exception:
@@ -43652,7 +43639,6 @@ class LlamaCppBackend:
         return kept if moved else None
 
     def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
-        """Free memory that picks a card's measured switches: programs that cost no context do not make it a smaller card."""
         free = getattr(self, "_detected_gpu_free_mib", None)
         others = getattr(self, "_amd_others_ctx_mib", 0)
         if not free or len(free) != 1 or not others:
@@ -43950,7 +43936,6 @@ class LlamaCppBackend:
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
-            # Other programs are counted on Windows, the floors are for Linux: a launch gets one of the two.
             hidden = getattr(self, "_amd_others_fit_mib", 0)
             raised = (
                 _prompt_free_floor_argv(
@@ -45838,7 +45823,6 @@ class LlamaCppBackend:
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
                 _amd_others_mib = self._amd_others_fit_mib = self._amd_others_ctx_mib = 0
-                # Memory of other programs, and the part of it that shortens no context.
                 _desktop_mib = _ctx_others_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
@@ -50155,8 +50139,7 @@ class LlamaCppBackend:
                                                 * 1024
                                                 * 1024,
                                                 model_size,
-                                                # ROCm keeps the whole-GGUF gate (the mapped-load trade is measured on CUDA only),
-                                                # unless hidden memory shrank the budget: the long context would cost MTP there.
+                                                # ROCm keeps the whole-GGUF gate (mapped loads are measured on CUDA only) unless hidden memory shrank the budget.
                                                 (lambda: 0)
                                                 if _desktop_mib == _ctx_others_mib
                                                 and self._llama_server_runs_on_rocm(binary)
@@ -53218,7 +53201,6 @@ class LlamaCppBackend:
                             and (_kv_step_chosen is None or _flashnext_kv_stepped)
                             # The cache serves the experts: a context cap buys no decode back.
                             and not _cache_room_rule
-                            # Memory of other programs costs the larger batch, not the context.
                             and not _ctx_others_mib
                         ):
                             _raised = (

@@ -9,7 +9,6 @@ pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
 
 TOTAL = 16 * 1019
 QWEN, GEMMA, DENSE = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"
-# Only Qwen4 as UD-Q4_K_XL lends its unused K/V to the expert cache.
 NO_LEND = (GEMMA, "qwen4_35b_a3b_iq3xxs")
 KEEPS_CTX = ("inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
 SPILLS = (QWEN, *NO_LEND, *KEEPS_CTX)
@@ -45,7 +44,6 @@ def plans(tmp_path_factory):
     cids = [_cid(m, held) for m in (*SPILLS, DENSE) for held in HELD]
     cids += [_cid(m, SMALL) for m in NO_LEND]
     cids += [_cid(QWEN, held, 32, low) for held in HELD for low in ("", "low", "older")]
-    # The names of the llama.cpp release decide which switches a launch gets.
     rows = H.plan_variants(
         tmp_path_factory.mktemp("plans"), [(cids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
     )[0]
@@ -92,7 +90,6 @@ def test_the_context_stays_where_the_launch_fits_beside_other_programs(plans, mo
 @pytest.mark.parametrize("held", HELD[2:])
 @pytest.mark.parametrize("model, ram, lib", [*((m, 64, "") for m in NO_LEND), (QWEN, 32, "older")])
 def test_without_lending_the_context_leaves_room_for_the_expert_cache(plans, model, ram, lib, held):
-    """RX 9060 XT beside 1.6 GB: today's context wrote 15% (Qwen4) and 33% (Gemma 4, f16 K/V) slower than these."""
     empty, beside = plans[_cid(model, 0, ram, lib)], plans[_cid(model, held, ram, lib)]
     shorter = int(_flag(beside, "-c")) < int(_flag(empty, "-c"))
     assert shorter or (_flag(empty, "--cache-type-k"), _flag(beside, "--cache-type-k")) == (
@@ -145,7 +142,6 @@ def test_prompts_leave_the_memory_of_other_programs_alone(plans, model, held):
 @pytest.mark.parametrize("ram", [32, 64])
 def test_qwen4_keeps_lending_its_unused_kv(plans, held, ram):
     env = plans[_cid(QWEN, held, ram)][0]["env_added"]
-    # Each growth empties the expert cache, so it starts larger there and grows in small steps.
     assert env.get("LLAMA_KV_LEND") == ("32768" if held else "20480")
     assert env.get("LLAMA_KV_LEND_STEP") == ("16384" if held else None)
 
