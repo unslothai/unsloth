@@ -1611,6 +1611,7 @@ class ToolLoopController:
         self._refused_batch = self._ended_by_refusal = False
         self._declined: Counter[str] = Counter()
         self._batch_names_a_tool = False
+        self._pictures: Any = None
         self._force_final_answer = False
         # Hashed: a result can hold images.
         self._outcomes: set[tuple[str, int]] = set()
@@ -1622,7 +1623,6 @@ class ToolLoopController:
         self._same_contents = self._same_content = 1
         self._awaiting_user = False
         self._asked_user = False
-        self._pictures: Any = None
 
     @property
     def asked_user(self) -> bool:
@@ -1643,13 +1643,17 @@ class ToolLoopController:
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
-        names = [
+        self._batch_names_a_tool = any(
             self.resolved_tool_name((call.get("function") or {}).get("name"))
+            in self._allowed_tool_names
             for call in tool_calls or ()
-        ]
-        self._batch_names_a_tool = any(name in self._allowed_tool_names for name in names)
+        )
+        pictures = sum(
+            self.resolved_tool_name((call.get("function") or {}).get("name")) == "generate_image"
+            for call in tool_calls or ()
+        )
         self._pictures = None
-        if names.count("generate_image") > 1:
+        if pictures > 1:
             from .chat_media_swap import PictureBatch
             self._pictures = PictureBatch()
 
