@@ -4245,7 +4245,8 @@ export function ChatPage({
       : null,
   );
   const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
-  const splitFocused = useChatRuntimeStore((s) => splitShown && s.activeThreadId === chatSplit?.threadId);
+  const splitOwnsFocus = useChatRuntimeStore((s) => s.activeThreadId === chatSplit?.threadId);
+  const splitFocused = splitShown && splitOwnsFocus;
   const shownChatKey =
     splitFocused && splitThreadId ? chatKeyOfThread(splitThreadId) :
     view.mode === "single"
@@ -5725,11 +5726,11 @@ export function ChatPage({
   };
   const focusSplitPane = () => requestPane(true);
   useLayoutEffect(() => {
-    if (!splitFocused || (search.thread && search.thread !== activeThreadId)) {
-      focusPane(useChatRuntimeStore.getState(), false);
+    if (chatSplit && (!splitFocused || (search.thread && search.thread !== activeThreadId))) {
+      requestPane(false);
     }
     if (sameChat && splitStatus === "idle") changeSplit(useChatRuntimeStore.getState(), null);
-  }, [sameChat, splitFocused, splitStatus, search.thread, activeThreadId]);
+  }, [chatSplit, sameChat, splitFocused, splitStatus, search.thread, activeThreadId]);
 
   const contextMeter = contextMeterHost && active && !baseBackgrounded && createPortal(
     <LiveContextUsageBar
@@ -6056,7 +6057,7 @@ export function ChatPage({
                 }
                 listThreads={false}
                 backgrounded={baseBackgrounded}
-                syncActiveThreadId={!splitFocused}
+                syncActiveThreadId={!splitOwnsFocus}
                 onInitialHistoryReady={
                   baseView.mode === "project"
                     ? markProjectRuntimeReady

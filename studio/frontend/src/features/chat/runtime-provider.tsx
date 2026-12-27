@@ -3894,10 +3894,9 @@ function ActiveThreadSync({
   );
 
   useEffect(() => {
-    if (!enabled) {
-      return;
+    if (enabled && useChatRuntimeStore.getState().activeThreadId !== (mainThreadId ?? null)) {
+      setActiveThreadId(mainThreadId ?? null);
     }
-    setActiveThreadId(mainThreadId ?? null);
   }, [enabled, mainThreadId, setActiveThreadId]);
 
   return null;
@@ -4570,17 +4569,22 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     if (source?.getState().isRunning && local) {
       // Local live runs are excluded from backend history recovery.
       const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
-      const mirror = () => {
-        local.import(source.export());
-        if (!source.getState().isRunning) {
+      const releaseIfIdle = () => {
+        if (!source.getState().isRunning && !usePromptQueueUI.getState().byThreadId[id]) {
           unsubscribeMirror?.();
           unsubscribeMirror = undefined;
           register();
         }
       };
+      const mirror = () => {
+        local.import(source.export());
+        releaseIfIdle();
+      };
       const unsubscribe = source.subscribe(mirror);
+      const unsubscribeQueue = usePromptQueueUI.subscribe(releaseIfIdle);
       unsubscribeMirror = () => {
         unsubscribe();
+        unsubscribeQueue();
         unregisterStop();
       };
       mirror();

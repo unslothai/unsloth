@@ -334,7 +334,7 @@ test("the permission menus outside the chat runtime get the chat's project too",
     "compare composer value={projectId ?? null}",
     "compare projectId={projectId}",
     "compare projectId={projectId}",
-    "run settings value={view.projectId ?? null}",
+    "run settings value={(splitFocused ? chatSplit?.projectId : view.projectId) ?? null}",
   ]);
 });
 
