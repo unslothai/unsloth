@@ -83,6 +83,9 @@ from .loader_utils import (
     _fp8_load_as_is,
     _fp8_checkpoint_is_prequantized,
     _is_fp8_checkpoint_name,
+    _checkpoint_quant_config,
+    _complete_in_cache,
+    _env_says_offline,
     _first_fp8_notice_of_this_load,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
@@ -340,6 +343,7 @@ def _adapter_base_in_fp8(
     load_in_8bit,
     load_in_16bit,
     *,
+    is_16bit = False,
     text_only = False,
     token = None,
     trust_remote_code = False,
@@ -356,7 +360,7 @@ def _adapter_base_in_fp8(
     if (
         _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
         or not _fp8_needs_offline_quantize(mapped, base, fast_inference)
-        or _fp8_load_as_is(base, revision, token, trust_remote_code)
+        or (not is_16bit and _fp8_load_as_is(base, revision, token, trust_remote_code))
     ):
         return mapped, None
     if load_in_fp8 is True and (source or {}).get("load_in_fp8") == "block":
@@ -2180,6 +2184,19 @@ def _adapter_base_config(
     )
 
 
+def _is_16bit_repo(model_name, token, trust_remote_code, kwargs):
+    """False for a repo that is missing, not downloaded while offline, or itself quantized (gpt-oss is MXFP4)."""
+    if (kwargs.get("local_files_only", False) or _env_says_offline()) and not _complete_in_cache(
+        model_name
+    ):
+        return False
+    try:
+        config = _adapter_base_config(model_name, token, trust_remote_code, kwargs)
+    except Exception:
+        return False
+    return not _checkpoint_quant_config(config, model_name, None, token)
+
+
 @_hub_progress_bars_off()
 def _resolve_adapter_base(
     model_name,
@@ -2216,8 +2233,11 @@ def _resolve_adapter_base(
         model_name = map_name(load_in_fp8 = load_in_fp8)
         if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
             # No FP8 copy of a 4bit base: convert its 16bit repo, since the 4bit pin does not fit it.
-            model_name = fp8_base = map_name(load_in_fp8 = False)
-            if fp8_base != base_name:
+            unquantized = map_name(load_in_fp8 = False)
+            if unquantized != base_name and _is_16bit_repo(
+                unquantized, token, trust_remote_code, kwargs
+            ):
+                model_name = fp8_base = unquantized
                 fp8_source = None
     model_name, fp8_mode = _adapter_base_in_fp8(
         fp8_base,
@@ -2229,6 +2249,7 @@ def _resolve_adapter_base(
         load_in_4bit,
         load_in_8bit,
         load_in_16bit,
+        is_16bit = fp8_base != base_name,
         text_only = text_only,
         token = token,
         trust_remote_code = trust_remote_code,

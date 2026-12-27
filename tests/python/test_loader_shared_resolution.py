@@ -67,7 +67,10 @@ def test_an_adapter_trained_on_an_fp8_repo_reloads_on_it(offline, tmp_path, cls)
 
 @both_loaders
 def test_fp8_on_a_4bit_base_takes_its_fp8_or_16bit_copy(offline, monkeypatch, tmp_path, cls):
-    monkeypatch.setattr(loader, "_fp8_load_as_is", lambda *a: True)
+    monkeypatch.setattr(
+        loader, "_adapter_base_in_fp8", lambda base, mapped, *a, **k: (mapped, None)
+    )
+    monkeypatch.setattr(loader, "_is_16bit_repo", lambda *a: True)
     no_fp8_copy = "unsloth/DeepSeek-R1-0528-Qwen3-8B"
     adapter = _adapter(tmp_path, f"{no_fp8_copy}-unsloth-bnb-4bit", "without")
     assert _resolved_base(cls, adapter, load_in_fp8 = True) == no_fp8_copy
@@ -76,13 +79,53 @@ def test_fp8_on_a_4bit_base_takes_its_fp8_or_16bit_copy(offline, monkeypatch, tm
 
 
 @both_loaders
+@pytest.mark.parametrize(
+    "base, quant, cached, switches",
+    [
+        ("unsloth/gemma-3-270m-it", None, True, True),
+        ("unsloth/gpt-oss-20b", {"quant_method": "mxfp4"}, True, False),
+        (
+            "unsloth/Inkling-2-Mini",
+            {"quant_method": "modelopt", "quant_algo": "NVFP4"},
+            True,
+            False,
+        ),
+        ("unsloth/gemma-3-270m-it", None, False, False),
+        ("unsloth/gemma-3-270m-it", OSError("404"), True, False),
+    ],
+    ids = ["16bit", "mxfp4", "nvfp4", "not_downloaded", "missing"],
+)
+def test_fp8_leaves_a_4bit_base_only_for_a_repo_it_can_convert(
+    offline, monkeypatch, tmp_path, cls, base, quant, cached, switches
+):
+    def config(name, *a):
+        assert name.lower() == base.lower()
+        if isinstance(quant, Exception):
+            raise quant
+        return SimpleNamespace(quantization_config = quant)
+
+    monkeypatch.setattr(
+        loader, "_adapter_base_in_fp8", lambda base, mapped, *a, **k: (mapped, None)
+    )
+    monkeypatch.setattr(loader, "_complete_in_cache", lambda *a: cached)
+    monkeypatch.setattr(loader, "_adapter_base_config", config)
+    four_bit = next(
+        name
+        for name in (f"{base}-unsloth-bnb-4bit", f"{base}-bnb-4bit")
+        if loader_utils.get_model_name(name, load_in_4bit = False).lower() == base.lower()
+    )
+    resolved = _resolved_base(cls, _adapter(tmp_path, four_bit), load_in_fp8 = True)
+    assert resolved.lower() == (base if switches else four_bit).lower()
+
+
+@both_loaders
 def test_the_16bit_copy_of_a_4bit_base_is_converted_to_fp8(offline, monkeypatch, tmp_path, cls):
     def convert(name, mode, **kwargs):
         raise _Stop(name, mode, kwargs["revision"])
 
     monkeypatch.setattr(loader, "_get_fp8_mode_and_check_settings", lambda *a: "row")
-    monkeypatch.setattr(loader, "_fp8_load_as_is", lambda name, *a: name != no_fp8_copy)
     monkeypatch.setattr(loader, "_offline_quantize_to_fp8", convert)
+    monkeypatch.setattr(loader, "_is_16bit_repo", lambda *a: True)
     no_fp8_copy = "unsloth/DeepSeek-R1-0528-Qwen3-8B"
     adapter = _adapter(tmp_path, f"{no_fp8_copy}-unsloth-bnb-4bit")
     with pytest.raises(_Stop) as caught:
@@ -115,6 +158,7 @@ def _resolve(
     monkeypatch.setattr(loader, "USE_MODELSCOPE", False)
     monkeypatch.setattr(loader, "_adapter_base_is_mistral_format", lambda *a: False)
     monkeypatch.setattr(loader, "_fp8_checkpoint_is_prequantized", lambda *a: prequantized)
+    monkeypatch.setattr(loader, "_is_16bit_repo", lambda *a: True)
     monkeypatch.setattr(
         loader, "_adapter_base_in_fp8", lambda base, mapped, *a, **k: converted or (mapped, None)
     )
