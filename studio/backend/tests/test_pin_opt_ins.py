@@ -74,6 +74,8 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "GGML_CUDA_HC_UPMIX",
@@ -3118,6 +3120,80 @@ def test_a_kept_expert_cache_is_read_in_place_only_if_llama_cpp_places_it(
     args = _from_ram("1536", IQ3_GGUF)
     got = _prompt_switches(tmp_path, args, free = (11916,), env = env, reads = reads)
     assert got == ({CHAIN: "1", EXPERTS_AT: "1"} if second else {CHAIN: "1"})
+
+
+RADEON_PROMPTS = (CHAIN, "LLAMA_MOE_PROMPT_IDS_ONCE", "LLAMA_MOE_PROMPT_CHAIN_LAYER")
+ROOM_RADEON = {POOL: "544", GRAPHS: "384"}
+
+
+def _radeon_prompts(
+    tmp_path,
+    args = _from_ram("1024"),
+    reads = RADEON_PROMPTS,
+    env = None,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "backend": "rocm",
+        "hip_arch": "gfx1201",
+        "gpu_free_mib": (15940,),
+        **kw,
+    }
+    env = {**(ROOM_RADEON if env is None else env)}
+    env = _run(_build(at, {"libllama.so.1.1.1": reads}), args, env, **kw)[1]
+    return {k: env[k] for k in RADEON_PROMPTS if k in env}
+
+
+@pytest.mark.parametrize("free", [15400, 15940, 17 * 1024])
+def test_qwen4_q4_k_xl_on_a_16_gb_r9700_uploads_beside_the_kernels(tmp_path, linux, free):
+    args = _from_ram("1024", "/models/" + Q4_GGUF)
+    assert _radeon_prompts(tmp_path, args, gpu_free_mib = (free,)) == dict.fromkeys(
+        RADEON_PROMPTS, "1"
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": _from_ram("1024", IQ3_GGUF)},
+        {"args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1024"]},
+        {"env": {}},
+        {"env": {POOL: "544"}},
+        {"env": {POOL: "416", GRAPHS: "416"}},
+        {"gpu_free_mib": (11704,)},
+        {"gpu_free_mib": (32554,)},
+        {"gpu_free_mib": None},
+        {"n_gpus": 2},
+        {"hip_arch": "gfx1200"},
+        {"hip_arch": "gfx1101"},
+        {"hip_arch": None},
+        {"backend": "vulkan"},
+        {"arch": "gemma4"},
+        *({"reads": tuple(x for x in RADEON_PROMPTS if x != gone)} for gone in RADEON_PROMPTS),
+    ],
+)
+def test_radeon_prompt_switches_stay_off_where_they_were_not_timed(tmp_path, linux, case):
+    assert _radeon_prompts(tmp_path, **case) == {}
+
+
+def test_radeon_prompt_switches_can_be_turned_off(tmp_path, linux, monkeypatch):
+    chain, ids_once, layer = RADEON_PROMPTS
+    for own, got in (
+        ({chain: "0"}, {}),
+        ({ids_once: "0"}, {chain: "1"}),
+        ({layer: "0"}, {chain: "1", ids_once: "1"}),
+    ):
+        assert _radeon_prompts(tmp_path, env = {**ROOM_RADEON, **own}) == {**got, **own}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", "off")
+        assert _radeon_prompts(tmp_path) == {chain: "1", ids_once: "1"}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+        assert _radeon_prompts(tmp_path) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _radeon_prompts(tmp_path) == {}
 
 
 LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"

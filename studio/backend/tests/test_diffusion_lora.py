@@ -1250,7 +1250,9 @@ def test_a_lokr_only_weight_change_keeps_the_cuda_graphs(monkeypatch, tmp_path, 
 
 def _roomy_host(monkeypatch):
     from core.inference import diffusion_lora_files, diffusion_memory
+
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     # _refresh_group_offload imports diffusers, which CPU CI lacks.
     monkeypatch.setattr(diffusion_lora_files, "_refresh_group_offload", lambda roots: None)
 
