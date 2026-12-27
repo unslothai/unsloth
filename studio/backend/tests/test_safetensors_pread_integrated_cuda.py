@@ -452,3 +452,32 @@ def test_a_loader_module_imported_inside_a_scope_is_put_back(monkeypatch, nested
             with sp.pread_safetensors(integrated_cuda = True):
                 assert late.load_state_dict.__wrapped__ is stock
     assert first.load_state_dict is stock and late.load_state_dict is stock
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_every_image_trainer_reads_its_shards_into_memory_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.training import diffusion_lora_trainer as trainers
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    shard = tmp_path / "model.safetensors"
+    save_file({"w": torch.ones(4, 4, dtype = torch.bfloat16)}, str(shard))
+    seen = _spy_backends(monkeypatch)
+
+    def trainer(cfg, *, on_event, should_stop):
+        with modeling_utils.safe_open(str(shard), framework = "pt", device = "cpu") as handle:
+            assert torch.equal(handle.get_tensor("w"), torch.ones(4, 4, dtype = torch.bfloat16))
+        assert mlu.load_state_dict(str(shard))["w"].shape == (4, 4)
+
+    monkeypatch.setattr(trainers, "get_trainer", lambda family: trainer)
+    events: list = []
+    trainers.run_diffusion_training_process(
+        event_queue = types.SimpleNamespace(put = events.append),
+        stop_queue = None,
+        config = {"base_model": "x/y", "data_dir": str(tmp_path), "output_dir": str(tmp_path / "o")},
+    )
+    assert not [e for e in events if e.get("type") == "error"], events
+    libraries = [library for library, backend in seen if backend == "pread"]
+    assert libraries == (["transformers", "diffusers"] if integrated else [])

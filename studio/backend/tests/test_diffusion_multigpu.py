@@ -1410,8 +1410,10 @@ def test_generate_guard_checks_the_vae_card(monkeypatch):
     def scope(ordinal):
         seen.append(("scope", ordinal))
         yield
+        seen.append("left")
 
     def shortfall(**kw):
+        assert "left" not in seen, "the check reads other programs of the current card"
         seen.append(("guard", kw["device_memory"], kw.get("vae_tile_side")))
         return _types.SimpleNamespace(action = D.ACTIVATION_TILE, overridden = False)
 
