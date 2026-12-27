@@ -150,6 +150,8 @@ _BACK = {"path": "a.py", "edits": [{"old_string": "bar", "new_string": "foo"}]}
         ("edit_file", _EDIT, _EDIT, True),
         ("edit_file", _EDIT, _BACK, False),
         ("terminal", {"command": "echo 'a; ls'"}, {"command": "echo a; ls"}, False),
+        ("edit_file", {**_EDIT, "replace_all": False}, _EDIT, True),
+        ("edit_file", _EDIT, {**_EDIT, "replace_all": True}, False),
         ("mcp__a__move", {"src": "one", "dst": "two"}, {"src": "two", "dst": "one"}, False),
         ("mcp__a__pay", {"to": "bob", "sum": 1}, {"to": "bob", "sum": 1}, True),
         ("mcp__a__pay", {"to": "bob", "sum": 1}, {"to": "bob", "sum": 999}, False),

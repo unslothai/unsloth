@@ -234,8 +234,8 @@ def _same(new: Any, old: Any, exact: bool) -> bool:
         return len(new) == len(old) and all(_same(*pair, exact) for pair in zip(new, old))
     if any(isinstance(item, (Mapping, list, tuple)) for item in (new, old)):
         return False
-    if not exact and not isinstance(new, str):
-        return not isinstance(old, str)
+    if not exact and not isinstance(new, str) and not isinstance(old, str):
+        return (new is True) == (old is True)
     new, old = (item if isinstance(item, str) else json.dumps(item) for item in (new, old))
     return new == old
 
@@ -245,7 +245,7 @@ def ran_before(
 ) -> bool:
     """The model has made this call before and it was let through."""
     open_calls: dict = {}
-    # What is no text in a call of Studio's own tools, such as a time limit, does not change what it does.
+    # A number in a call of Studio's own tools is a time limit and does not change what it does.
     exact = QUOTABLE_TOOLS.isdisjoint(names)
     for message in messages:
         for call in message.get("tool_calls") or ():
