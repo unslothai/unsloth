@@ -629,8 +629,7 @@ def test_fp4_spawn_env(tmp_path, x86):
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
 
 
-def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, monkeypatch):
     tree, compact = "LLAMA_SPEC_TREE_N", "LLAMA_Q4U"
     model = ("libllama.so.1.1.1", (tree, compact))
     common = ("libllama-common.so.1.1.1", (tree, "draft trees of up to"))
