@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 
 type Module = {
   resolveToolConfirmation: (
@@ -35,7 +34,7 @@ function harness(response: ReturnType<typeof jsonResponse>, epoch = { value: 0 }
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
@@ -156,7 +155,7 @@ test("Always allow records its session grant only after the backend takes the de
     /onClick=\{\(\) => \{\s*if \(autoAllowKey\) allowToolAlways/,
     "the session grant is being recorded on the click again, ahead of the decision landing",
   );
-  assert.match(CONTROLS, /if \(alsoAlways && autoAllowKey\) allowToolAlways\(/);
+  assert.match(CONTROLS, /if \(alsoAlways && autoAllowKey && sameChoice\) allowToolAlways\(/);
   assert.match(
     CONTROLS,
     /onClick=\{\(\) => void resolve\("allow", !alwaysApp, false, alwaysApp \?\? ""\)\}/,

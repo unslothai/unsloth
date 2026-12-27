@@ -27,7 +27,7 @@ test("Stop pressed while an approved point click is rechecked keeps the click fr
     sent.push(String(op.op));
     if (op.op === "status") return { installed: true, result: { ok: true, quietMs: 1000, doc: "r1" } };
     if (op.op === "describe") {
-      // The second describe is the recheck after the user's answer: Stop lands during it.
+      // The second describe is the recheck after the user's answer.
       if (++describes === 2) stopBrowserAgent(CHAT);
       return { installed: true, result: { ok: true, info: buy, hit: "r5", sig: "s" } };
     }

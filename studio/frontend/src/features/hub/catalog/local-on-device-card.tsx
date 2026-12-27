@@ -228,7 +228,7 @@ function CardRevealButton({ onReveal }: { onReveal: () => Promise<unknown> }) {
               );
             });
           }}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/dl:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-4" />
         </button>
@@ -829,10 +829,7 @@ export function LocalOnDeviceCard({
             />
           )}
         </div>
-        {/* Render the full-width memory bar below the horizontal card row so it
-            does not compete with row controls for width. */}
-        {/* A direct .gguf path skips variant selection, so selectedQuant is null.
-            The path itself still supplies the local artifact identity. */}
+        {/* A direct .gguf path has no selectedQuant; the path identifies the artifact. */}
         {showMemoryBar &&
         (repoId || localGgufPath) &&
         (selectedQuant || localGgufPath.toLowerCase().endsWith(".gguf")) ? (

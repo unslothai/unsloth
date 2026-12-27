@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 __all__ = [
     "is_hip",
@@ -59,11 +51,7 @@ def is_hip():
 
 @functools.cache
 def npu_is_available():
-    """True only when torch.npu is present AND usable.
-
-    Only torch_npu >= 2.5.1 autoloads the namespace, and importing it without a driver
-    raises, so an unguarded probe would break `import unsloth` on CUDA, ROCm and XPU too.
-    """
+    """Guarded: importing torch_npu without a driver raises, which would break CUDA, ROCm and XPU."""
     if _IS_MLX:
         return False
     npu = getattr(torch, "npu", None)
@@ -84,12 +72,7 @@ def npu_is_available():
 
 
 def _zoo_cpu_backend(name):
-    """The CPU-fallback rules live in unsloth_zoo.device_type; an older zoo has none.
-
-    Only consulted once `import unsloth` has imported unsloth_zoo (as _gpu_init does before this
-    module). Importing it from here would pull the whole zoo package into anything that loads
-    unsloth.device_type on its own (Studio's hardware probes, the test harness's preload).
-    """
+    """Reads sys.modules: importing unsloth_zoo here would load the whole package for standalone users."""
     import sys
 
     _zoo_device_type = sys.modules.get("unsloth_zoo.device_type")
@@ -99,10 +82,10 @@ def _zoo_cpu_backend(name):
 
 @functools.cache
 def get_device_type():
-    # MLX first: torch is never imported there. Matches unsloth/__init__.py and unsloth_zoo.device_type.
+    # MLX first: torch is never imported there. Must match unsloth_zoo.device_type.
     if _IS_MLX:
         return "mlx"
-    # Test-only CPU fallback: report "cuda" so all cuda branches behave identically.
+    # Test-only CPU fallback: "cuda" keeps all cuda branches the same.
     if os.environ.get("UNSLOTH_ALLOW_CPU", "0") == "1":
         return "cuda"
     if _zoo_cpu_backend("cpu_backend_forced"):
@@ -113,7 +96,7 @@ def get_device_type():
         return "cuda"
     elif hasattr(torch, "xpu") and torch.xpu.is_available():
         return "xpu"
-    # After xpu: a host exposing both keeps selecting xpu, as it did before NPU.
+    # After xpu: a host exposing both must keep selecting xpu.
     elif npu_is_available():
         return "npu"
     accelerator = None
@@ -133,7 +116,6 @@ def get_device_type():
     # mps without MLX (UNSLOTH_FORCE_GPU_PATH=1 on a Mac) trains on CPU, as unsloth_zoo.device_type decides.
     if accelerator in (None, "mps") and _zoo_cpu_backend("cpu_backend_allowed"):
         return "cpu"
-    # torch.accelerator only exists from torch 2.6, so below that there is no name.
     raise NotImplementedError(
         f"Unsloth does not currently work on {accelerator}."
         if accelerator
@@ -142,7 +124,7 @@ def get_device_type():
 
 
 DEVICE_TYPE: str = get_device_type()
-# HIP fails for autocast and other torch functions. Use CUDA instead
+# HIP fails for autocast and other torch functions.
 DEVICE_TYPE_TORCH = DEVICE_TYPE
 if DEVICE_TYPE_TORCH == "hip":
     DEVICE_TYPE_TORCH = "cuda"
@@ -166,12 +148,10 @@ def get_device_count():
 
 DEVICE_COUNT: int = get_device_count()
 
-# 4-bit needs blocksize 64; Instinct warp size is 64. bnb 0.49.2+ supports blocksize 64 on CDNA too.
+# bnb 0.49.2+ supports the 4-bit blocksize 64 on CDNA (Instinct) too.
 
 ALLOW_PREQUANTIZED_MODELS: bool = True
-# HSA_STATUS_ERROR_EXCEPTION checks - sometimes AMD fails for BnB
 ALLOW_BITSANDBYTES: bool = True
-# Unusable bnb on any backend, not just hip: clear the flags the loader reads before it picks 4bit.
 # Guarded import, not find_spec: a dead bnb 0.46+ native library only raises when called.
 try:
     import bitsandbytes as _bnb_probe
@@ -180,7 +160,7 @@ except Exception:
     ALLOW_BITSANDBYTES = False
 else:
     if getattr(_bnb_probe, "__unsloth_shim__", False):
-        # Unsloth's NF4 stand-in (unsloth/bnb_shim): needs a CUDA / ROCm GPU for its kernels.
+        # Unsloth's NF4 stand-in needs a CUDA / ROCm GPU for its kernels.
         if DEVICE_TYPE not in ("cuda", "hip"):
             ALLOW_PREQUANTIZED_MODELS = False
             ALLOW_BITSANDBYTES = False
@@ -191,8 +171,7 @@ else:
 
 
 def hip_visible_archs():
-    """Guarded per device: one unreadable device must not discard the archs beside it, or a
-    gfx10 keeps bf16 and dies in Triton (#7922). Only an unreadable count returns []."""
+    """One unreadable device must not discard the other archs, or a gfx10 keeps bf16 and dies in Triton (#7922)."""
     try:
         count = torch.cuda.device_count()
     except Exception:
@@ -207,9 +186,7 @@ def hip_visible_archs():
 
 
 def cuda_visible_capabilities(with_index = False):
-    """(major, minor) of every visible CUDA device, guarded per device like hip_visible_archs:
-    process-wide gates (bf16, compile) must hold on the weakest card layers may land on.
-    with_index yields (device_index, (major, minor)), since unreadable cards are skipped."""
+    """with_index yields (device_index, (major, minor)), since unreadable cards are skipped."""
     try:
         count = torch.cuda.device_count()
     except Exception:
@@ -225,7 +202,6 @@ def cuda_visible_capabilities(with_index = False):
 
 
 def cuda_gate_capabilities():
-    """Process-wide gate: all readable cards and current device if readable, never less strict."""
     caps = cuda_visible_capabilities()
     if caps:
         return caps
@@ -236,9 +212,6 @@ def cuda_gate_capabilities():
 
 
 def cuda_current_capability():
-    """(major, minor) of the current CUDA device, or None when it cannot be read. bf16 and the
-    compile switches answer for it, as torch does: an idle older card beside it changes nothing,
-    and a load that places layers on one is checked after loading."""
     try:
         return tuple(torch.cuda.get_device_capability())
     except Exception:
@@ -246,8 +219,7 @@ def cuda_current_capability():
 
 
 def distributed_launch():
-    """True under a distributed launcher (WORLD_SIZE > 1): ranks import before set_device, so the
-    current device is not yet the rank's own card and process-wide gates keep the weakest one."""
+    """Under a distributed launch, ranks import before set_device, so the current device is not yet their own."""
     try:
         return int(os.environ.get("WORLD_SIZE", "1") or "1") > 1
     except ValueError:
@@ -255,10 +227,7 @@ def distributed_launch():
 
 
 def cuda_bf16_capability():
-    """Capability the process-wide bf16 answer and the pre-Volta compile switch are judged on. One
-    process: the current device, as torch answers. A distributed launch: the weakest visible card,
-    as before, since every rank must pick the same dtype and a rank's own card is not current yet
-    at import (a rank later moved onto an older card would otherwise keep Dynamo on)."""
+    """A distributed launch uses the weakest visible card, since every rank must pick the same dtype."""
     if distributed_launch():
         caps = cuda_gate_capabilities()
         return min(caps) if caps else None
@@ -266,7 +235,6 @@ def cuda_bf16_capability():
 
 
 def hip_current_arch():
-    """gcnArchName of the current HIP device, or "" when it cannot be read."""
     try:
         return str(
             getattr(
@@ -278,7 +246,6 @@ def hip_current_arch():
 
 
 def cuda_order_mismatch_names():
-    """Visible NVIDIA names when they differ and CUDA_DEVICE_ORDER is unset, else []."""
     if is_hip() or os.environ.get("CUDA_DEVICE_ORDER", "").strip():
         return []
     try:
@@ -298,10 +265,7 @@ def cuda_order_mismatch_names():
 
 
 def _xpu_launch_indices():
-    """Under torchrun / accelerate, the XPUs this node's ranks use (LOCAL_WORLD_SIZE of them, clipped
-    to the visible count), else None. Unsloth is imported before a rank selects its XPU, so the
-    current device then reads XPU 0 on every rank; judging the ranks' devices together keeps every
-    rank on one dtype and is never narrower than the all-visible rule."""
+    """Ranks import before selecting their XPU, so judge all their devices together to agree on one dtype."""
 
     def _env_int(name):
         try:
@@ -323,9 +287,7 @@ def _xpu_launch_indices():
 
 
 def _xpu_selected_indices(device = None):
-    """XPU indices to judge: `device` (an index, "xpu:N", a torch.device or several of them), else
-    the XPUs of a distributed launch (_xpu_launch_indices), else the current device, which
-    torch.xpu.is_bf16_supported() also asks. None when unreadable."""
+    """XPUs to judge: `device`, else those of a distributed launch, else the current one. None when unreadable."""
     items = device if isinstance(device, (list, tuple, set, frozenset)) else [device]
     indices = []
     for item in items:
@@ -367,10 +329,7 @@ def _xpu_device_lacks_native_bf16(index):
 
 
 def xpu_supports_native_bf16(device = None):
-    """Native bf16 on the XPU(s) in use: `device`, else the current XPU, the one
-    torch.xpu.is_bf16_supported() asks. An unused sibling never narrows it, and emulated bf16 still
-    runs on any XPU a split model reaches. Unknown means True.
-    Must match unsloth_zoo.device_type._xpu_bf16_supported."""
+    """Unknown means True. Must match unsloth_zoo.device_type._xpu_bf16_supported."""
     indices = _xpu_selected_indices(device)
     if indices is None:
         return True
@@ -378,7 +337,7 @@ def xpu_supports_native_bf16(device = None):
 
 
 def xpu_vllm_refuses_bf16():
-    """vLLM refuses bf16 on this XPU (Arc A770); an older unsloth_zoo without the check refuses nothing."""
+    """vLLM refuses bf16 on Arc A770; an older unsloth_zoo without the check refuses nothing."""
     if DEVICE_TYPE != "xpu":
         return False
     try:
@@ -403,8 +362,7 @@ def xpu_keeps_explicit_bf16():
 
 
 def zoo_shares_xpu_bf16():
-    """True once unsloth_zoo has _xpu_bf16_supported. An older zoo still counts emulated bf16 for
-    trainer AMP, gradient checkpointing and vLLM, so keep the old XPU answer there to load alike."""
+    """An older unsloth_zoo counts emulated bf16 as supported, so callers must keep the old XPU answer there."""
     try:
         import unsloth_zoo.device_type as zoo_device_type
     except Exception:
@@ -412,18 +370,13 @@ def zoo_shares_xpu_bf16():
     return hasattr(zoo_device_type, "_xpu_bf16_supported")
 
 
-# Pre-Volta NVIDIA (Maxwell / Pascal, sm < 7.0): Inductor refuses to emit Triton for these
-# (GPUTooOldForTriton mid-training), while Unsloth's own Triton kernels still run, so train eagerly.
+# Inductor refuses to emit Triton for pre-Volta NVIDIA; Unsloth's own Triton kernels still run.
 def apply_pre_volta_compile_workaround(
     major,
     environ = None,
     dynamo_config = None,
 ) -> bool:
-    """Turn torch.compile off for compute capability < 7. An explicit TORCHDYNAMO_DISABLE wins.
-
-    The env vars alone miss regions torch.compile already wrapped while unsloth_zoo imported:
-    those read the Dynamo config per call, the env var only at wrap time (MoE hit this).
-    """
+    """Turn torch.compile off for compute capability < 7. An explicit TORCHDYNAMO_DISABLE wins."""
     if major is None or major >= 7:
         return False
     if environ is None:
@@ -444,9 +397,7 @@ def apply_pre_volta_compile_workaround(
     return True
 
 
-# gfx906 (MI50 / Radeon VII, dropped after ROCm 6.3): compiled graphs crash or miscompile, eager
-# trains. Current device (every card when distributed); loads recheck placement. Same switch as
-# pre-Volta, so regions compiled while unsloth_zoo imported are turned off too.
+# gfx906 (MI50 / Radeon VII): compiled graphs crash or miscompile, eager trains.
 def arch_breaks_compile(arch):
     return str(arch or "").split(":")[0].strip().lower() == "gfx906"
 
@@ -467,7 +418,7 @@ if DEVICE_TYPE == "hip":
 
 
 if DEVICE_TYPE == "cuda" and torch.cuda.is_available():
-    # Same rule as bf16; layers placed on an older card are caught by check_mixed_gpu_placement.
+    # Layers placed on an older card are caught by check_mixed_gpu_placement.
     _cuda_major = (cuda_bf16_capability() or (None,))[0]
     if apply_pre_volta_compile_workaround(_cuda_major):
         print(
@@ -480,7 +431,7 @@ if DEVICE_TYPE == "hip":
         import bitsandbytes
     except:
         print(
-            "Unsloth: `bitsandbytes` is not installed - 4bit QLoRA unallowed, but 16bit and full finetuning works."
+            "Unsloth: `bitsandbytes` is not installed (`pip install bitsandbytes`) - 4bit QLoRA unallowed, but 16bit and full finetuning works."
         )
         ALLOW_PREQUANTIZED_MODELS = False
         ALLOW_BITSANDBYTES = False
@@ -490,7 +441,6 @@ if DEVICE_TYPE == "hip":
             pass
         elif Version(bitsandbytes.__version__) >= Version("0.49.0"):
             try:
-                # Pre-quantized bitsandbytes models use blocksize 64.
                 from bitsandbytes.cextension import ROCM_WARP_SIZE_64
                 ALLOW_PREQUANTIZED_MODELS = not ROCM_WARP_SIZE_64
             except Exception as e:
@@ -508,14 +458,12 @@ if DEVICE_TYPE == "hip":
 
 
 def arch_lacks_bf16(gcn_arch):
-    """gfx10 (RDNA 1/2) claims bf16 it lacks, and Triton's dot then kills the process in LLVM
-    with no Python exception (issue 7922). gfx11 has bf16, so the prefix must stay 5 chars."""
+    """gfx10 claims bf16 it lacks and Triton then kills the process (#7922). gfx11 has bf16 and must not match."""
     return str(gcn_arch or "").split(":", 1)[0].strip().lower().startswith("gfx10")
 
 
 def arch_lacks_buffer_ops(gcn_arch):
-    """RDNA1 reads Triton's gfx10.3-layout buffer descriptors wrongly: kernels launch and write
-    nothing. gfx103x (RDNA2) is fine and must not match (#11614)."""
+    """RDNA1 misreads Triton's buffer descriptors, so kernels write nothing. gfx103x must not match (#11614)."""
     return str(gcn_arch or "").split(":", 1)[0].strip().lower().startswith("gfx101")
 
 
@@ -527,9 +475,7 @@ def gfx101x_triton_workaround_applied():
 
 
 def apply_gfx101x_triton_workaround(environ = None, triton_home = None):
-    """Turn Triton's buffer ops off and give Triton and Inductor separate caches: Inductor's cache
-    key ignores the knob, so stale buffer-op kernels gave -inf/nan. A user-set value that Triton
-    reads as on is left alone; user-chosen cache dirs are kept. Returns whether ops end up off."""
+    """Separate caches: Inductor's key ignores AMDGCN_USE_BUFFER_OPS, so stale buffer-op kernels gave -inf/nan."""
     global _GFX101X_TRITON_WORKAROUND_APPLIED
     is_process_env = environ is None
     environ = os.environ if environ is None else environ
@@ -606,7 +552,6 @@ if not _IS_MLX and _DEVICE_MODULE is None:
 
 
 def get_device_stats() -> tuple[str, str, float]:
-    """Return (name, stats_snippet, max_memory_gb)."""
     if _DEVICE_MODULE is None:
         raise RuntimeError("Unsloth: GPU statistics are unavailable on the MLX runtime.")
     gpu_stats = _DEVICE_MODULE.get_device_properties(0)
@@ -619,9 +564,7 @@ def get_device_stats() -> tuple[str, str, float]:
         name = gpu_stats.name + ". " if gpu_stats.name else "Intel XPU Device. "
         snippet = f"Intel Toolkit: {torch.version.xpu}."
     elif DEVICE_TYPE == "npu":
-        # torch.npu / torch_npu are Ascend's, so an unnamed device is an Ascend NPU.
         name = gpu_stats.name + ". " if gpu_stats.name else "Ascend NPU Device. "
-        # Report the toolkit like the cuda/xpu arms, not the name already in `name`.
         try:
             import torch_npu
             snippet = f"Ascend NPU. torch_npu: {torch_npu.__version__}."
@@ -634,13 +577,11 @@ def get_device_stats() -> tuple[str, str, float]:
 
 
 def clean_gpu_cache() -> None:
-    """Clear GPU cache for current device type."""
-    # torch.cpu has no empty_cache: a CPU-only host has nothing to free.
+    # torch.cpu has no empty_cache.
     empty_cache = getattr(_DEVICE_MODULE, "empty_cache", None)
     if empty_cache is not None:
         empty_cache()
 
 
 def get_current_device() -> int:
-    """Get current device index."""
     return 0 if _DEVICE_MODULE is None else _DEVICE_MODULE.current_device()

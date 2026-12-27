@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""modules.json types are untrusted input, not import targets; a Hub publisher controls them."""
 
 import json
 import os
@@ -20,7 +7,6 @@ import sys
 
 import pytest
 
-# sentence-transformers is an extra, so skip rather than error in core-only shards.
 pytest.importorskip("sentence_transformers")
 
 from unsloth import FastSentenceTransformer  # noqa: E402
@@ -31,7 +17,6 @@ MARKER = "unsloth_st_gate_marker"
 
 @pytest.fixture
 def model_dir(tmp_path, monkeypatch):
-    """A model folder whose single modules.json entry names the marker package."""
     witness = tmp_path / "witness.txt"
 
     pkg = tmp_path / "site" / MARKER
@@ -72,7 +57,6 @@ def _load_modules(model, trust_remote_code):
 
 
 def test_an_untrusted_module_type_is_never_imported(model_dir):
-    """The refusal must land BEFORE the import, so the witness must not exist."""
     model, witness = model_dir
 
     with pytest.raises(ValueError, match = "not part of Sentence Transformers"):
@@ -82,7 +66,6 @@ def test_an_untrusted_module_type_is_never_imported(model_dir):
 
 
 def test_the_refusal_fails_the_load_rather_than_skipping_the_module(model_dir):
-    """Fail closed, rather than degrading to "load the other modules and carry on"."""
     model, witness = model_dir
     (model / "1_Pooling").mkdir()
     (model / "modules.json").write_text(
@@ -139,8 +122,6 @@ def test_a_non_string_module_type_is_refused(model_dir):
     ],
 )
 def test_the_stock_module_types_resolve_without_consent(class_ref, tmp_path):
-    """These are every type real embedders ship: bge, MiniLM, e5, gte, bge-m3 and
-    Qwen3-Embedding use the first three, embeddinggemma-300m adds the two Dense entries."""
     module_class = FastSentenceTransformer._resolve_module_class(class_ref, str(tmp_path), False)
 
     assert module_class.__module__.startswith("sentence_transformers")
@@ -155,13 +136,11 @@ def test_the_stock_module_types_resolve_without_consent(class_ref, tmp_path):
     ],
 )
 def test_the_fast_encoder_path_still_recognises_the_transformer_refs(class_ref):
-    """These three refs name ST's Transformer across the 5.x/6.x layouts."""
+    """These refs name ST's Transformer across the 5.x/6.x layouts."""
     assert FastSentenceTransformer._is_transformer_module_ref(class_ref) is True
 
 
 def test_an_untrusted_type_is_not_probed_as_a_transformer_ref(model_dir):
-    """It used to import the ref just to compare it against ST's Transformer, which is the same
-    execution by another door. It is now a pure string test."""
     model, witness = model_dir
 
     assert FastSentenceTransformer._is_transformer_module_ref(f"{MARKER}.Thing") is False
@@ -169,7 +148,7 @@ def test_an_untrusted_type_is_not_probed_as_a_transformer_ref(model_dir):
 
 
 def test_a_module_config_may_not_smuggle_a_class_path_past_the_gate(tmp_path):
-    """Dense imports AND CALLS activation_function, on whichever version is installed."""
+    """Dense imports and calls activation_function."""
     from sentence_transformers.models import Dense
 
     load_path = tmp_path / "2_Dense"
@@ -188,7 +167,6 @@ def test_a_module_config_may_not_smuggle_a_class_path_past_the_gate(tmp_path):
 @pytest.mark.parametrize(
     "module_name, config_name, config",
     [
-        # Each module names its own config file; the dotted-path loaders are why this exists.
         ("Router", "router_config.json", {"types": {"query": MARKER + ".Thing"}}),
         ("WordEmbeddings", "wordembedding_config.json", {"tokenizer_class": MARKER + ".Thing"}),
     ],
@@ -196,8 +174,7 @@ def test_a_module_config_may_not_smuggle_a_class_path_past_the_gate(tmp_path):
 def test_an_in_namespace_type_cannot_smuggle_a_path_via_its_own_config_file(
     module_name, config_name, config, model_dir
 ):
-    """Through _load_modules, not the helper: the type is an allowed sentence_transformers.* class,
-    so the refusal has to come from reading the config file that module's loader reads."""
+    """Goes through _load_modules: the type is allowed, so only its config file can trigger the refusal."""
     from sentence_transformers import models as st_models
 
     if getattr(st_models, module_name, None) is None:
@@ -227,8 +204,7 @@ def test_an_in_namespace_type_cannot_smuggle_a_path_via_its_own_config_file(
 
 
 def test_a_real_dense_config_is_untouched_by_that_check(tmp_path):
-    """embeddinggemma-300m's Dense modules declare torch.nn.modules.linear.Identity, exactly what
-    ST >= 6 allows unconsented."""
+    """ST >= 6 allows torch.nn.modules.linear.Identity without consent."""
     from sentence_transformers.models import Dense
 
     load_path = tmp_path / "2_Dense"
@@ -255,7 +231,7 @@ def test_a_real_dense_config_is_untouched_by_that_check(tmp_path):
 
 
 def test_the_delegating_routes_gate_the_module_types_too(model_dir):
-    """These routes never reach _load_modules, and below 6.0 sentence-transformers has no gate."""
+    """These routes skip _load_modules, and below 6.0 sentence-transformers has no gate."""
     model, witness = model_dir
 
     with pytest.raises(ValueError, match = "not part of Sentence Transformers"):
@@ -265,7 +241,6 @@ def test_the_delegating_routes_gate_the_module_types_too(model_dir):
 
 
 def test_that_validation_passes_a_stock_module_list_untouched(tmp_path):
-    """A no-op for a normal repo: it runs on every delegated load."""
     model = tmp_path / "model"
     model.mkdir()
     (model / "modules.json").write_text(
@@ -298,7 +273,6 @@ def test_that_validation_passes_a_stock_module_list_untouched(tmp_path):
 
 
 def test_that_validation_is_silent_when_there_is_no_modules_json(tmp_path):
-    """A transformers-native encoder has no modules.json."""
     model = tmp_path / "model"
     model.mkdir()
 
@@ -306,8 +280,7 @@ def test_that_validation_is_silent_when_there_is_no_modules_json(tmp_path):
 
 
 def test_validation_reads_the_sentence_transformers_cache(tmp_path, monkeypatch):
-    """The delegated loads honour SENTENCE_TRANSFORMERS_HOME while hf_hub_download does not, so a
-    model cached only there must still be read rather than becoming a silent pass."""
+    """Delegated loads honour SENTENCE_TRANSFORMERS_HOME; hf_hub_download does not."""
     st_home = tmp_path / "st_home"
     snapshot = st_home / "models--acme--embedder" / "snapshots" / "deadbeef"
     snapshot.mkdir(parents = True)
@@ -337,8 +310,7 @@ def test_validation_reads_the_sentence_transformers_cache(tmp_path, monkeypatch)
 
 
 def test_consent_skips_validation_so_a_repo_local_class_still_loads(model_dir, monkeypatch):
-    """Below 6 the delegated loader fetches a repo-local class with get_class_from_dynamic_module,
-    which this helper cannot, so validating a consented load would break it."""
+    """Below 6, repo-local classes load via get_class_from_dynamic_module, which validation cannot do."""
     model, witness = model_dir
 
     called = []
@@ -355,8 +327,7 @@ def test_consent_skips_validation_so_a_repo_local_class_still_loads(model_dir, m
 
 
 def test_an_unverifiable_modules_json_fails_closed_where_upstream_would_not_gate(monkeypatch):
-    """_module_path turns every failure into absent, so a transient failure would read as
-    "nothing to check" while the load that follows could still import the type."""
+    """_module_path turns every failure into absent, so a transient one must not pass the gate."""
     import sentence_transformers
 
     monkeypatch.setattr(FastSentenceTransformer, "_module_path", staticmethod(lambda *a, **k: None))
@@ -371,7 +342,6 @@ def test_an_unverifiable_modules_json_fails_closed_where_upstream_would_not_gate
 
 
 def test_a_local_directory_without_modules_json_is_a_confirmed_absence(tmp_path):
-    """A transformers-native encoder has no modules.json and must not be refused for it."""
     model = tmp_path / "model"
     model.mkdir()
 
@@ -379,8 +349,7 @@ def test_a_local_directory_without_modules_json_is_a_confirmed_absence(tmp_path)
 
 
 def test_unreachable_is_not_read_as_absent(tmp_path, monkeypatch):
-    """LocalEntryNotFoundError subclasses EntryNotFoundError, so catching the latter first turned
-    "could not reach it" into "the repo has no modules.json", which is the opposite answer."""
+    """LocalEntryNotFoundError subclasses EntryNotFoundError, so it must be caught first."""
     import sentence_transformers
     from huggingface_hub.errors import LocalEntryNotFoundError
 
@@ -396,8 +365,6 @@ def test_unreachable_is_not_read_as_absent(tmp_path, monkeypatch):
 
 
 def test_unreachable_is_tolerated_where_upstream_gates_it_anyway(tmp_path, monkeypatch):
-    """From 6.0 sentence-transformers refuses the type itself, so an unreachable check there must
-    not turn a working load into a failure."""
     import sentence_transformers
     from huggingface_hub.errors import LocalEntryNotFoundError
 
@@ -412,20 +379,18 @@ def test_unreachable_is_tolerated_where_upstream_gates_it_anyway(tmp_path, monke
 
 
 def _patch_download(monkeypatch, replacement):
-    """Patch __globals__ of the method, since a re-imported module leaves a second dict the class
-    ignores."""
+    """Patch the method's __globals__: a re-imported module leaves a second dict the class ignores."""
     namespace = FastSentenceTransformer._check_delegated_module_config.__globals__
     monkeypatch.setitem(namespace, "hf_hub_download", replacement)
 
 
 def _simulate_pre_six(monkeypatch):
-    """Simulates sentence-transformers 5.x by patching only __version__, so the real config check runs."""
+    """Patches only __version__, so the real config check runs."""
     import sentence_transformers
     monkeypatch.setattr(sentence_transformers, "__version__", "5.2.0", raising = False)
 
 
 def _delegated_model(tmp_path, activation_function):
-    """A local model whose Dense module config names a class, as the Hub form would."""
     model = tmp_path / "model"
     (model / "1_Dense").mkdir(parents = True)
     (model / "modules.json").write_text(
@@ -451,7 +416,6 @@ def _delegated_model(tmp_path, activation_function):
 
 
 def test_a_delegated_route_also_checks_the_module_config_class_ref(tmp_path, monkeypatch):
-    """Below 6.0 Dense calls the config's activation_function, so delegated routes must check it too."""
     _simulate_pre_six(monkeypatch)
 
     model = _delegated_model(tmp_path, f"{MARKER}.Thing")
@@ -461,7 +425,6 @@ def test_a_delegated_route_also_checks_the_module_config_class_ref(tmp_path, mon
 
 
 def test_a_delegated_route_leaves_a_real_dense_config_alone(tmp_path, monkeypatch):
-    """embeddinggemma-300m's Dense modules name torch.nn.modules.linear.Identity."""
     _simulate_pre_six(monkeypatch)
 
     model = _delegated_model(tmp_path, "torch.nn.modules.linear.Identity")
@@ -470,8 +433,7 @@ def test_a_delegated_route_leaves_a_real_dense_config_alone(tmp_path, monkeypatc
 
 
 def test_an_ordinary_embedder_fetches_no_module_configs(tmp_path, monkeypatch):
-    """The cost rule: Transformer, Pooling and Normalize read no class ref out of their
-    configs, so gating them must not add a request per module to every load."""
+    """Transformer, Pooling and Normalize configs hold no class ref, so must not be fetched."""
     model = tmp_path / "model"
     model.mkdir()
     (model / "modules.json").write_text(
@@ -514,7 +476,6 @@ def test_an_ordinary_embedder_fetches_no_module_configs(tmp_path, monkeypatch):
 
 
 def test_a_recorded_absence_pins_the_commit_the_cache_holds(tmp_path, monkeypatch):
-    """A recorded absence pins the load to the commit of its snapshot, looked up in HF_HUB_CACHE."""
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     commit = "e" * 40
@@ -542,7 +503,7 @@ def test_a_recorded_absence_pins_the_commit_the_cache_holds(tmp_path, monkeypatc
         seen.append((filename, cache_dir))
         if filename == "config.json":
             return str(snapshot / "config.json")
-        # The sentinel the hub returns when it has recorded that the file does not exist.
+        # The hub's sentinel for a recorded missing file.
         return object()
 
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", fake_try_to_load_from_cache)
@@ -554,7 +515,6 @@ def test_a_recorded_absence_pins_the_commit_the_cache_holds(tmp_path, monkeypatc
 
 
 def test_a_recorded_absence_with_no_recoverable_commit_refuses(tmp_path, monkeypatch):
-    """With no commit to pin to, refuse below 6.0, where nothing else checks the module type."""
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     monkeypatch.setattr(FastSentenceTransformer, "_module_path", staticmethod(lambda *a, **k: None))
@@ -573,8 +533,6 @@ def test_a_recorded_absence_with_no_recoverable_commit_refuses(tmp_path, monkeyp
 
 
 def test_a_recorded_absence_is_tolerated_where_upstream_gates_it(tmp_path, monkeypatch):
-    """From 6.0 upstream refuses the type itself, so refusing here would only break a load
-    that is already safe."""
     import sentence_transformers
     from huggingface_hub.errors import LocalEntryNotFoundError
 
@@ -593,7 +551,7 @@ def test_a_recorded_absence_is_tolerated_where_upstream_gates_it(tmp_path, monke
 
 
 def test_a_module_at_the_repository_root_is_checked_too(tmp_path, monkeypatch):
-    """An empty path means the repository root, which must be checked, not skipped."""
+    """An empty path means the repository root."""
     _simulate_pre_six(monkeypatch)
 
     model = tmp_path / "model"
@@ -614,8 +572,6 @@ def test_a_module_at_the_repository_root_is_checked_too(tmp_path, monkeypatch):
 
 
 def test_an_unreadable_module_config_refuses_rather_than_passing(tmp_path, monkeypatch):
-    """A failed config fetch must refuse, since the load's own request can then resolve an unchecked
-    name."""
     _simulate_pre_six(monkeypatch)
     monkeypatch.setattr(
         FastSentenceTransformer,
@@ -646,7 +602,6 @@ def test_an_unreadable_module_config_refuses_rather_than_passing(tmp_path, monke
 
 
 def test_a_module_that_ships_no_config_is_not_a_refusal(tmp_path, monkeypatch):
-    """A genuine 404 means there is no class ref to check, which is not an error."""
     from huggingface_hub.errors import EntryNotFoundError
 
     _simulate_pre_six(monkeypatch)
@@ -678,7 +633,6 @@ def test_a_module_that_ships_no_config_is_not_a_refusal(tmp_path, monkeypatch):
 
 
 def test_the_module_config_check_is_skipped_where_upstream_gates_it(tmp_path, monkeypatch):
-    """On 6.0 and later there is nothing to add, so it must not spend a request."""
     model = tmp_path / "model"
     (model / "1_Dense").mkdir(parents = True)
     (model / "modules.json").write_text(
@@ -710,8 +664,7 @@ def test_the_module_config_check_is_skipped_where_upstream_gates_it(tmp_path, mo
 
 
 def test_only_the_config_the_loader_reads_is_requested(tmp_path, monkeypatch):
-    """WordEmbeddings never opens config.json, so requesting it can turn a cache-only load into a
-    refusal."""
+    """WordEmbeddings never opens config.json; requesting it can fail a cache-only load."""
     _simulate_pre_six(monkeypatch)
     monkeypatch.setattr(
         FastSentenceTransformer,
@@ -758,7 +711,6 @@ def test_only_the_config_the_loader_reads_is_requested(tmp_path, monkeypatch):
 
 
 def test_router_still_falls_back_to_config_json(tmp_path, monkeypatch):
-    """Router is the one class that does read config.json when its own file is absent."""
     from huggingface_hub.errors import EntryNotFoundError
     from sentence_transformers import models as st_models
 
@@ -810,7 +762,7 @@ def test_router_still_falls_back_to_config_json(tmp_path, monkeypatch):
 
 
 def test_an_empty_router_config_still_checks_the_fallback(tmp_path, monkeypatch):
-    """Router.load falls back to config.json on an empty router_config.json, so the gate checks both."""
+    """Router.load falls back to config.json on an empty router_config.json."""
     import sentence_transformers
 
     st_models = pytest.importorskip("sentence_transformers.models")
@@ -861,8 +813,6 @@ def test_an_empty_router_config_still_checks_the_fallback(tmp_path, monkeypatch)
 
 
 def test_a_non_empty_config_asks_for_nothing_extra(tmp_path, monkeypatch):
-    """The fallback is fetched only when upstream takes it, never for an ordinary non-empty Router
-    config."""
     st_models = pytest.importorskip("sentence_transformers.models")
     if getattr(st_models, "Router", None) is None:
         pytest.skip("this sentence-transformers has no Router")
@@ -898,7 +848,6 @@ def test_a_non_empty_config_asks_for_nothing_extra(tmp_path, monkeypatch):
 
 
 def test_the_validated_commit_is_reported(tmp_path, monkeypatch):
-    """Returns the validated commit so the load pins to it, not to a second resolution of the branch."""
     snapshot = tmp_path / "models--acme--embedder" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True)
     (snapshot / "modules.json").write_text(
@@ -923,7 +872,6 @@ def test_the_validated_commit_is_reported(tmp_path, monkeypatch):
 
 
 def test_the_commit_comes_from_the_resolution_that_already_happened(tmp_path, monkeypatch):
-    """Read the pinned commit from the path _module_path already resolved, so the pin costs no request."""
     snapshot = tmp_path / "models--acme--embedder" / "snapshots" / ("b" * 40)
     snapshot.mkdir(parents = True)
     (snapshot / "modules.json").write_text(
@@ -955,7 +903,6 @@ def test_the_commit_comes_from_the_resolution_that_already_happened(tmp_path, mo
 
 
 def test_a_local_directory_has_no_commit_to_pin(tmp_path, monkeypatch):
-    """A folder on disk is not a snapshot, so the load must be left exactly as it was."""
     local = tmp_path / "my-embedder"
     local.mkdir()
     (local / "modules.json").write_text(
@@ -975,7 +922,6 @@ def test_a_local_directory_has_no_commit_to_pin(tmp_path, monkeypatch):
 
 
 def test_consent_reports_no_commit(monkeypatch):
-    """With trust_remote_code there is nothing to gate, so there is nothing to pin."""
     assert FastSentenceTransformer._check_modules_json_types("acme/embedder", None, True) == ""
 
 
@@ -990,13 +936,10 @@ def test_consent_reports_no_commit(monkeypatch):
     ],
 )
 def test_only_an_immutable_snapshot_is_a_commit(path, expected):
-    """A branch name in the snapshot slot is not something to pin to."""
     assert FastSentenceTransformer._snapshot_revision(path) == expected
 
 
 def test_the_module_configs_are_read_from_the_validated_snapshot(tmp_path, monkeypatch):
-    """Every module config must be read from the commit modules.json came from, not the caller's
-    revision."""
     _simulate_pre_six(monkeypatch)
 
     commit = "c" * 40
@@ -1037,14 +980,12 @@ def test_the_module_configs_are_read_from_the_validated_snapshot(tmp_path, monke
         == commit
     )
 
-    # modules.json uses the caller's revision; everything after uses the resolved commit.
     assert revisions[0] == ("modules.json", "main")
     assert [r for name, r in revisions[1:]] == [commit] * len(revisions[1:])
     assert len(revisions) > 1
 
 
 def test_a_named_branch_still_resolves_to_a_commit(tmp_path, monkeypatch):
-    """A named branch still resolves to a commit the pin can use, even when revision is given."""
     commit = "d" * 40
     snapshot = tmp_path / "models--acme--embedder" / "snapshots" / commit
     snapshot.mkdir(parents = True)
@@ -1073,7 +1014,6 @@ def test_a_named_branch_still_resolves_to_a_commit(tmp_path, monkeypatch):
 
 
 def test_an_immutable_revision_resolves_to_itself(tmp_path, monkeypatch):
-    """A caller who already named a commit gets a pin that changes nothing."""
     commit = "e" * 40
     snapshot = tmp_path / "models--acme--embedder" / "snapshots" / commit
     snapshot.mkdir(parents = True)
@@ -1102,7 +1042,7 @@ def test_an_immutable_revision_resolves_to_itself(tmp_path, monkeypatch):
 
 
 def test_a_confirmed_absent_modules_json_still_pins_the_load(tmp_path, monkeypatch):
-    """Pin an absent modules.json to the x-repo-commit of its 404, not a second branch lookup."""
+    """Pin to the 404's x-repo-commit, not a second branch lookup."""
     from huggingface_hub.errors import EntryNotFoundError
 
     commit = "f" * 40
@@ -1132,7 +1072,6 @@ def test_a_confirmed_absent_modules_json_still_pins_the_load(tmp_path, monkeypat
 
 
 def test_a_404_without_a_commit_header_is_tolerated_where_upstream_gates_it(tmp_path, monkeypatch):
-    """A 404 without x-repo-commit is tolerated from 6.0 on, where upstream itself refuses the type."""
     import sentence_transformers
     from huggingface_hub.errors import EntryNotFoundError
 
@@ -1151,8 +1090,7 @@ def test_a_404_without_a_commit_header_is_tolerated_where_upstream_gates_it(tmp_
 def test_the_check_does_not_key_off_the_import_module_class_attribute(
     helper, tmp_path, monkeypatch
 ):
-    """Not a version test: 5.5 exports it while its WordEmbeddings.load still calls
-    import_from_string on tokenizer_class, so the refusal holds whatever the attribute is."""
+    """Not a version test: 5.5 exports the helper yet WordEmbeddings.load still uses import_from_string."""
     import sentence_transformers.util as st_util
     from sentence_transformers.models import Dense
 
@@ -1174,9 +1112,7 @@ def test_the_check_does_not_key_off_the_import_module_class_attribute(
 
 
 def test_a_legacy_module_class_without_config_file_name_is_still_read(tmp_path):
-    """3.x/4.x WordEmbeddings has no config_file_name and opens its file by name."""
-
-    class WordEmbeddings:  # no config_file_name, like the 3.x/4.x class
+    class WordEmbeddings:
         pass
 
     load_path = tmp_path / "0_WordEmbeddings"
@@ -1199,7 +1135,7 @@ def test_a_legacy_module_class_without_config_file_name_is_still_read(tmp_path):
 def test_the_checkpoint_reload_honours_the_consent_the_model_was_loaded_with(
     trusted, expect_refusal, tmp_path
 ):
-    """The reload takes only a checkpoint path, so hard-coding False left no way to consent."""
+    """The reload takes only a checkpoint path, so consent must be recorded."""
     from sentence_transformers.models import Dense
 
     load_path = tmp_path / "2_Dense"
@@ -1224,9 +1160,7 @@ def test_the_checkpoint_reload_honours_the_consent_the_model_was_loaded_with(
 
 
 def test_every_load_route_records_the_consent_it_used():
-    """The reload reads the flag off the model, so every route must set it."""
     import inspect
-
     source = inspect.getsource(FastSentenceTransformer.from_pretrained)
     assert source.count("_unsloth_trust_remote_code = trust_remote_code") == source.count(
         "return st_model"
@@ -1240,7 +1174,7 @@ def _write_module_config(folder, name, payload):
 
 
 def test_a_literal_activation_on_a_pooling_module_is_not_a_class_ref(tmp_path):
-    """SpladePooling's activation values are enum literals, not class refs, so they are not refused."""
+    """SpladePooling's activation values are enum literals, not class refs."""
 
     class SpladePooling:
         config_file_name = "config.json"
@@ -1260,8 +1194,6 @@ def test_a_literal_activation_on_a_pooling_module_is_not_a_class_ref(tmp_path):
 
 
 def test_dense_still_refuses_an_activation_outside_torch(tmp_path):
-    """Dense.load does `import_from_string(config["activation_function"])()`, so this one
-    is a real import and the scoping must not have let it through."""
     st_models = pytest.importorskip("sentence_transformers.models")
 
     folder = _write_module_config(
@@ -1280,7 +1212,6 @@ def test_dense_still_refuses_an_activation_outside_torch(tmp_path):
 
 
 def test_word_embeddings_still_refuses_a_foreign_tokenizer_class(tmp_path):
-    """WordEmbeddings.load does `import_from_string(config.pop("tokenizer_class"))`."""
     st_models = pytest.importorskip("sentence_transformers.models")
     if getattr(st_models, "WordEmbeddings", None) is None:
         pytest.skip("this sentence-transformers has no WordEmbeddings")
@@ -1301,7 +1232,7 @@ def test_word_embeddings_still_refuses_a_foreign_tokenizer_class(tmp_path):
 
 
 def test_a_subclass_inherits_its_parents_rules(tmp_path):
-    """The rules follow the bases, so a version that subclasses Dense is still gated."""
+    """Rules follow the bases, so a Dense subclass is still gated."""
     st_models = pytest.importorskip("sentence_transformers.models")
 
     class TunedDense(st_models.Dense):
@@ -1311,7 +1242,7 @@ def test_a_subclass_inherits_its_parents_rules(tmp_path):
 
 
 def test_every_config_driven_import_in_sentence_transformers_has_a_rule():
-    """Asserts the config-driven loader set is complete, so a new one fails as a missing key."""
+    """The loader set must be complete, so a new config-driven loader fails here."""
     covered = set(FastSentenceTransformer._MODULE_CONFIG_CLASS_REFS)
     assert covered == {"Dense", "WordEmbeddings", "Router", "Asym"}
 
@@ -1324,11 +1255,10 @@ def test_every_config_driven_import_in_sentence_transformers_has_a_rule():
 
 
 def test_the_delegated_check_fetches_the_legacy_config_filename(tmp_path, monkeypatch):
-    """Legacy 3.x/4.x WordEmbeddings read wordembedding_config.json; the delegated check must fetch it."""
     _simulate_pre_six(monkeypatch)
 
     class LegacyWordEmbeddings:
-        """No config_file_name, which is what 3.x and 4.x look like."""
+        """No config_file_name, like 3.x and 4.x."""
 
         __name__ = "WordEmbeddings"
 
@@ -1373,7 +1303,6 @@ def test_the_delegated_check_fetches_the_legacy_config_filename(tmp_path, monkey
 
 
 def test_an_unparseable_manifest_refuses_rather_than_passing(tmp_path, monkeypatch):
-    """An unparsable manifest is unverified, not absent; refuse, since below 6.0 nothing else checks it."""
     _simulate_pre_six(monkeypatch)
 
     broken = tmp_path / "models--acme--embedder" / "snapshots" / ("a" * 40)
@@ -1390,8 +1319,6 @@ def test_an_unparseable_manifest_refuses_rather_than_passing(tmp_path, monkeypat
 
 
 def test_an_unparseable_manifest_is_tolerated_where_upstream_gates_it(tmp_path, monkeypatch):
-    """From 6.0 upstream refuses the type itself, so refusing here would only break a
-    load that is already safe."""
     import sentence_transformers
 
     monkeypatch.setattr(sentence_transformers, "__version__", "6.1.0", raising = False)
@@ -1411,8 +1338,7 @@ def test_an_unparseable_manifest_is_tolerated_where_upstream_gates_it(tmp_path, 
 
 
 def test_a_manifest_that_is_not_a_list_is_not_a_refusal(tmp_path, monkeypatch):
-    """A non-list modules.json names no modules and the loader iterates it too, so the gate cannot
-    build a module from it; refusing would only break a load upstream fails on its own."""
+    """The loader iterates a non-list modules.json too, so no module can be built from it."""
     _simulate_pre_six(monkeypatch)
 
     odd = tmp_path / "models--acme--embedder" / "snapshots" / ("c" * 40)
@@ -1430,7 +1356,6 @@ def test_a_manifest_that_is_not_a_list_is_not_a_refusal(tmp_path, monkeypatch):
 
 
 def test_a_404_without_a_commit_header_refuses_below_six(tmp_path, monkeypatch):
-    """With no commit from the response or caller nothing is pinned; the branch could move, so refuse."""
     from huggingface_hub.errors import EntryNotFoundError
 
     _simulate_pre_six(monkeypatch)
@@ -1447,7 +1372,6 @@ def test_a_404_without_a_commit_header_refuses_below_six(tmp_path, monkeypatch):
 
 
 def test_an_explicit_commit_needs_no_commit_header(tmp_path, monkeypatch):
-    """An explicit commit already pins the 404, so a missing commit header must not refuse the load."""
     from huggingface_hub.errors import EntryNotFoundError
 
     commit = "a" * 40
@@ -1467,7 +1391,6 @@ def test_an_explicit_commit_needs_no_commit_header(tmp_path, monkeypatch):
 
 
 def test_an_unreadable_module_config_refuses_rather_than_skipping(tmp_path, monkeypatch):
-    """A present but unreadable module config is unverifiable, not absent, so it must refuse, not skip."""
     st_models = pytest.importorskip("sentence_transformers.models")
     _simulate_pre_six(monkeypatch)
 
@@ -1486,8 +1409,6 @@ def test_an_unreadable_module_config_refuses_rather_than_skipping(tmp_path, monk
 
 
 def test_an_unreadable_module_config_is_tolerated_where_upstream_gates_it(tmp_path, monkeypatch):
-    """From 6.0 upstream resolves these through its own gate, so refusing would only break
-    a load that is already safe."""
     import sentence_transformers
 
     st_models = pytest.importorskip("sentence_transformers.models")
@@ -1506,14 +1427,12 @@ def test_an_unreadable_module_config_is_tolerated_where_upstream_gates_it(tmp_pa
     )
 
 
-# Router routes, whole-model module types and rooted module paths: each opens configs of its
-# own one level down, so the gate has to follow them where the loader does.
+# Routers and rooted paths open configs one level down; the gate must follow the loader.
 
 _ROUTER = "sentence_transformers.models.Router"
 
 
 def _nested_router_model(tmp_path, inner_types):
-    """A model whose Router's only route is another Router, whose types are inner_types."""
     model = tmp_path / "nested"
     _write_module_config(
         model / "0_Router",
@@ -1709,7 +1628,7 @@ def test_word_embeddings_tokenizer_class_must_be_a_word_tokenizer(tmp_path):
 
 
 def test_a_rooted_router_path_checks_the_folder_the_loader_reads(tmp_path, monkeypatch):
-    """Path(model, "/x") is "/x" for the loader, so stripping the slash checked the wrong folder."""
+    """Path(model, "/x") is "/x" for the loader, so the slash must not be stripped."""
     pytest.importorskip("sentence_transformers.models").Router
     _simulate_pre_six(monkeypatch)
     elsewhere = _write_module_config(
@@ -1727,6 +1646,6 @@ def test_a_rooted_router_path_checks_the_folder_the_loader_reads(tmp_path, monke
         json.dumps([{"idx": 0, "name": "0", "path": str(elsewhere), "type": _ROUTER}]),
         encoding = "utf8",
     )
-    # The folder-containment check, where present, refuses it before the type gate does.
+    # The folder-containment check, where present, refuses before the type gate.
     with pytest.raises(ValueError, match = r"evil_pkg\.Thing|outside the model"):
         FastSentenceTransformer._check_modules_json_types(str(model), None, False)

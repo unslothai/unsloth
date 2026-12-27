@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import unicodedata
 
+from utils.code_integrity import refused_library_message
 from utils.paths import recipe_datasets_root, resolve_dataset_path
 
 _DATA_DESIGNER_FOOTER = (
@@ -154,7 +155,8 @@ def publish_recipe_dataset(
         )
     except ImportError as exc:
         raise RecipeDatasetPublishError(
-            "NeMo Data Designer Hugging Face integration is not installed."
+            refused_library_message(exc, "Publishing")
+            or "NeMo Data Designer Hugging Face integration is not installed."
         ) from exc
 
     try:

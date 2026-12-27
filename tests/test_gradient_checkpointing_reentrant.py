@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""RL configs must keep reentrant checkpointing; non-reentrant recompute aborts on compiled regions."""
 
 import re
 import textwrap
@@ -15,7 +14,6 @@ def _config_post_snippet() -> str:
     src = _rl_source()
     match = re.search(r"RLConfig_post = \(\n(.*?)\n    \)\n", src, re.S)
     assert match is not None, "RLConfig_post assignment not found"
-    # Rebuild the snippet the way the module does rather than re-implementing the quoting.
     return eval("(\n" + match.group(1) + "\n)", {"__builtins__": {}})
 
 
@@ -39,7 +37,7 @@ def _run_post(config):
 
 
 def test_a_config_that_never_set_the_kwargs_gets_reentrant_pinned():
-    # This is the case transformers would otherwise fill in with False.
+    # transformers would otherwise fill in use_reentrant=False.
     config = _run_post(_Config(kwargs = None))
     assert config.gradient_checkpointing_kwargs == {"use_reentrant": True}
 
@@ -58,7 +56,7 @@ def test_other_checkpoint_kwargs_are_preserved():
 
 
 def test_a_config_asking_for_context_fn_is_left_alone():
-    # torch raises on `context_fn`/`debug` unless use_reentrant=False, so pinning here would crash.
+    # torch raises on `context_fn`/`debug` unless use_reentrant=False.
     sentinel = object()
     config = _run_post(_Config(kwargs = {"use_reentrant": False, "context_fn": sentinel}))
     assert config.gradient_checkpointing_kwargs == {
@@ -73,7 +71,6 @@ def test_a_config_asking_for_debug_is_left_alone():
 
 
 def test_a_falsy_debug_does_not_block_the_pin():
-    # debug=False is the torch default, so it is not a non-reentrant request.
     config = _run_post(_Config(kwargs = {"debug": False}))
     assert config.gradient_checkpointing_kwargs == {"debug": False, "use_reentrant": True}
 
@@ -84,7 +81,6 @@ def test_checkpointing_off_is_left_completely_alone():
 
 
 def test_the_pin_is_not_gated_on_a_trl_version():
-    # The previous guard only ran for TRL 0.27.0+, so older TRL leaked through.
     src = _rl_source()
     match = re.search(r"RLConfig_post = \(\n(.*?)\n    \)\n", src, re.S)
     assert match is not None

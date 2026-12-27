@@ -74,7 +74,6 @@ class _Trainer:
 
 
 def _run(source: str, inputs: dict):
-    """Rewrite `source`, exec it, and call it. Returns whatever `max_left_pad` ended up as."""
     rewritten = grpo_trainer__generate_and_score_completions(
         "_generate_and_score_completions",
         source,
@@ -108,7 +107,6 @@ _BATCH = {
 
 
 def test_the_floor_binds_neither_name_and_still_computes_the_pad() -> None:
-    """0.18.2 and 0.19.1: no vision path at all, so the batch is text only and the probe runs."""
     assert _run(_FLOOR, dict(_BATCH)) == 7
 
 
@@ -129,9 +127,7 @@ def test_images_present_skips_the_pad() -> None:
 
 
 def test_the_window_still_binds_what_this_probe_expects() -> None:
-    """Re-derive the table in the docstring from upstream, so a fourth spelling fails here."""
     from tests.version_compat._fetch import fetch_text
-
     expected = {
         "v0.18.2": (False, False),
         "v0.20.0": (True, True),

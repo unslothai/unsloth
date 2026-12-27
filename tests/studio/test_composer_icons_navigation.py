@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The composer icon check survives the dev page reloading itself mid-case.
-
-On Windows runners the vite page sometimes navigated after its buttons rendered, and the next
-evaluate died with "Execution context was destroyed" (main job 119495424607, PR 14592 job
-119703801606). A reload also resets the display case, so re-running only the measurement would
-record the default layout under the case's name: the case must be applied again with it.
-"""
+"""A dev page reload resets the display case, so the case must be applied again before measuring."""
 
 import importlib.util
 import sys
@@ -39,8 +33,6 @@ def mod(monkeypatch):
 
 
 class FakePage:
-    """Holds the applied display case; a reload resets it and kills the evaluate in flight."""
-
     def __init__(
         self,
         reloads_on_calls = (),

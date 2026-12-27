@@ -4,11 +4,11 @@
 import hashlib
 import io
 import tarfile
-import tempfile
 from pathlib import Path, PurePosixPath
 
 import httpx
 from utils.paths.storage_roots import cache_root
+from utils.staging_dir import staging_dir
 
 REVISION = "4309a39646e644261624bfcd2bca669b343b7621"
 ARCHIVE_SHA256 = "acb68eb4beff27a84ba751931745e62f03ad51b7be50b3a924624153b6c38197"
@@ -85,8 +85,8 @@ def ensure_runtime() -> Path:
             return target
         if target.exists():
             raise ValueError("Incomplete Blender MCP cache; remove this runtime cache and retry")
-        with tempfile.TemporaryDirectory(prefix = ".install-", dir = target.parent) as temporary:
-            staged = Path(temporary) / "runtime"
+        with staging_dir(target.parent, ".install-") as temporary:
+            staged = temporary / "runtime"
             staged.mkdir()
             _extract(_download(), staged)
             (staged / ".ready").write_text(ARCHIVE_SHA256, encoding = "ascii")

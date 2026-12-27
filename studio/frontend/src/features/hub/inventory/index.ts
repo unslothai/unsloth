@@ -97,3 +97,4 @@ export type {
   LocalInventoryRow,
   ModelInventoryCapabilities,
 } from "./types";
+export { rereadPendingExtras } from "./pending-extras";

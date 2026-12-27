@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The text-only mmproj retry (_start_llama_process) launches with the llama.cpp switches of the vision
-attempt it replaces: the plan was priced with them, and a switch set only on that retry never reaches a
-normal launch."""
-
 from __future__ import annotations
 
 import json
@@ -21,9 +17,9 @@ pytestmark = [
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Reapplied by the retry itself on the base env (the CUDA 12 FA compaction stopgap).
+# The retry itself reapplies these on the base env.
 RETRY_ONLY_OK = {"GGML_CUDA_FA_COMPACT_CHUNKS"}
-# Priced by the planner (QSA scratch, KQ mask), so the retry must keep them.
+# Priced by the planner, so the retry must keep them.
 PRICED = {
     "LLAMA_QSA_COMPACT_INDEXER",
     "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
@@ -43,6 +39,9 @@ def _switches(env):
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     out = tmp_path_factory.mktemp("textonly_retry") / "plan.json"
     env = {**os.environ, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
     try:

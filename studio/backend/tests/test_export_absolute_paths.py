@@ -351,7 +351,8 @@ def test_gguf_export_keeps_a_gguf_it_could_not_relocate(tmp_path, monkeypatch):
     assert output_path is None
     roots = list(save_dir.glob("_tmp_model_*"))
     assert len(roots) == 1
-    assert (roots[0] / "model_gguf" / "converted.gguf").read_bytes() == b"gguf"
+    kept = list(roots[0].glob("*_gguf/converted.gguf"))
+    assert [path.read_bytes() for path in kept] == [b"gguf"]
 
 
 def test_gguf_export_fails_when_owned_output_has_no_gguf(tmp_path, monkeypatch):
@@ -439,7 +440,7 @@ def test_gguf_export_survives_real_owned_temp_cleanup_failure(tmp_path, monkeypa
     assert (save_dir / "converted.gguf").read_bytes() == b"gguf"
     assert len(locked_dirs) == 1
     model_tmp_root = locked_dirs[0].parent
-    assert not (model_tmp_root / "model_gguf").exists()
+    assert not list(model_tmp_root.glob("*_gguf"))
     assert (locked_dirs[0] / "model.safetensors").read_bytes() == b"weights"
     assert list(save_dir.glob("_tmp_model_*")) == [model_tmp_root]
 
@@ -575,7 +576,8 @@ def test_gguf_export_rejects_symlink_inside_its_owned_temp_tree(tmp_path, monkey
     assert not (save_dir / "converted.gguf").exists()
     roots = list(save_dir.glob("_tmp_model_*"))
     assert len(roots) == 1
-    assert (roots[0] / "model_gguf" / "converted.gguf").is_symlink()
+    kept = list(roots[0].glob("*_gguf/converted.gguf"))
+    assert len(kept) == 1 and kept[0].is_symlink()
 
 
 def test_gguf_export_relocates_only_reported_files_from_outside_the_owned_root(

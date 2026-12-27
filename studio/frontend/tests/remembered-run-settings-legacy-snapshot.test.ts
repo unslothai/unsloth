@@ -9,7 +9,7 @@ import {
   registerStoreStubResolver,
 } from "./helpers/kit.ts";
 
-// Its own file: the legacy import is latched per process, so it must be the first read here.
+// Own file: the legacy import is latched per process.
 registerStoreStubResolver();
 const { store } = installLocalStorageFake();
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""exercise ProgressiveRows paging, cleanup, remounting, and observer rearming in browsers."""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +17,6 @@ from playwright.async_api import async_playwright
 FRONTEND = Path(__file__).resolve().parents[2] / "studio" / "frontend"
 ENGINES = [e for e in os.environ.get("SMOKE_ENGINES", "chromium").split(",") if e]
 
-# track live observers to verify that completed or unmounted lists release them
 COUNT_OBSERVERS = """
   window.liveObservers = 0;
   const Original = window.IntersectionObserver;
@@ -44,7 +41,6 @@ STATE = """() => {
 
 
 async def settle(page):
-    """wait until the row count has held for half a second."""
     last, stable = None, 0
     for _ in range(200):
         state = await page.evaluate(STATE)
@@ -75,19 +71,16 @@ async def check(browser, url, engine):
     assert state["rows"] == 50 and state["sentinelLast"] and not state["end"], state
     assert state["renders"] == 50 and state["observers"] == 1, state
 
-    # prior rows must remain mounted without rerendering as each page adds 50 rows
     for expected in (100, 150, 200):
         state = await scroll_to_bottom(page)
         assert state["rows"] == expected, state
         assert state["renders"] == expected, state
         assert state["observers"] == 1, state
 
-    # refetching preserves page depth but rerenders each mounted row once
     await page.evaluate("window.fixture.refresh()")
     state = await settle(page)
     assert state["rows"] == 200 and state["renders"] == 400, state
 
-    # unmounting disconnects the observer, and remounting restarts from the first page
     assert await page.evaluate("window.liveObservers") == 1
     await page.evaluate("window.fixture.setMounted(false)")
     await page.wait_for_timeout(200)
@@ -96,7 +89,6 @@ async def check(browser, url, engine):
     state = await settle(page)
     assert state["rows"] == 50 and state["observers"] == 1, state
 
-    # shrinking within a page releases the observer, while regrowth restarts paging
     await page.evaluate("window.fixture.setCount(30)")
     state = await settle(page)
     assert state["rows"] == 30 and state["end"] and state["observers"] == 0, state
@@ -104,7 +96,6 @@ async def check(browser, url, engine):
     state = await settle(page)
     assert state["rows"] == 50 and state["sentinelLast"] and state["observers"] == 1, state
 
-    # the final page leaves only rows and the end marker, with no sentinel or observer
     for _ in range(40):
         state = await scroll_to_bottom(page)
         if state["end"]:
@@ -112,7 +103,7 @@ async def check(browser, url, engine):
     assert state["rows"] == 1000 and state["end"] and not state["sentinelLast"], state
     assert state["observers"] == 0, state
 
-    # a sentinel in range must rearm each page; 100 rows fit in the 3000 px viewport plus 800 px margin, but 150 do not
+    # 100 rows fit in the 3000 px viewport plus 800 px margin, but 150 do not.
     await page.goto(url + "?count=1000&height=3000")
     await page.locator("[data-row]").first.wait_for()
     state = await settle(page)

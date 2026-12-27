@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Dia (#2560) and T5 generation keep their own pad token instead of EOS."""
 
 import ast
 import copy
@@ -11,7 +10,9 @@ from importlib.metadata import version as installed_version
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from packaging.version import Version
+from transformers import GenerationConfig, LlamaConfig, T5Config
 
 
 VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
@@ -38,9 +39,7 @@ class _FakeTensor:
 
 
 def _captured_generate_kwargs(config, **generate_kwargs):
-    # A FlashAttention text config takes the delegate branch, which hands kwargs straight to _old_generate.
-    config.architectures = ["DiaForConditionalGeneration"]
-    config._attn_implementation = "flash_attention_2"
+    # FlashAttention takes the delegate branch, which passes kwargs straight to _old_generate.
     namespace = {
         "torch": SimpleNamespace(
             Tensor = _FakeTensor,
@@ -64,13 +63,16 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "transformers_version": installed_version("transformers"),
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": _load_function(
             "_set_generate_param", {}, VISION_PATH.with_name("_utils.py")
         ),
         "_copy_generation_config": _load_function(
             "_copy_generation_config", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
-        "_is_text_seq2seq_config": lambda config: config.model_type == "t5",
+        "_is_text_seq2seq_config": _load_function(
+            "_is_text_seq2seq_config", {"_multimodal_auto_classes": lambda: ()}
+        ),
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
     captured = {}
@@ -87,7 +89,7 @@ def _captured_generate_kwargs(config, **generate_kwargs):
     return captured
 
 
-# Not DiaConfig: Dia needs transformers >= 4.53, the floor is 4.52.4. Ids sit at the top level before 5, on decoder_config from 5.
+# Not DiaConfig, which needs transformers >= 4.53; ids moved to decoder_config in 5.
 def _legacy_dia_config():
     return SimpleNamespace(
         model_type = "dia", pad_token_id = 1025, eos_token_id = 1024, decoder_config = SimpleNamespace()
@@ -117,24 +119,26 @@ def test_other_models_still_default_to_eos():
     assert _captured_generate_kwargs(config)["pad_token_id"] == 2
 
 
-def test_dia_pad_beats_a_pad_on_the_callers_generation_config():
-    generation_config = SimpleNamespace(pad_token_id = 7)
-    captured = _captured_generate_kwargs(_dia_config(), generation_config = generation_config)
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        (_legacy_dia_config(), 1025),
+        (_dia_config(), 1025),
+        (T5Config(), 0),
+        (T5Config(pad_token_id = None), 7),
+        (LlamaConfig(pad_token_id = 0), 7),
+    ],
+)
+def test_generation_config_pad_precedence(config, expected):
+    caller = GenerationConfig(pad_token_id = 7)
+    captured = _captured_generate_kwargs(config, generation_config = caller)
     assert "pad_token_id" not in captured
-    assert captured["generation_config"].pad_token_id == 1025
-    assert generation_config.pad_token_id == 7
+    assert captured["generation_config"].pad_token_id == expected
+    assert caller.pad_token_id == 7
 
 
-def test_t5_pad_beats_a_pad_on_the_callers_generation_config():
-    config = SimpleNamespace(model_type = "t5", eos_token_id = 1, pad_token_id = 0)
-    generation_config = SimpleNamespace(pad_token_id = 7)
-    captured = _captured_generate_kwargs(config, generation_config = generation_config)
-    assert "pad_token_id" not in captured
-    assert captured["generation_config"].pad_token_id == 0
-    assert generation_config.pad_token_id == 7
-
-
-def test_other_models_keep_a_pad_on_the_callers_generation_config():
-    config = SimpleNamespace(model_type = "csm", eos_token_id = [2, 3], pad_token_id = 0)
-    captured = _captured_generate_kwargs(config, generation_config = SimpleNamespace(pad_token_id = 7))
-    assert captured["generation_config"].pad_token_id == 7
+def test_explicit_pad_beats_both_model_and_generation_config():
+    caller = GenerationConfig(pad_token_id = 7)
+    captured = _captured_generate_kwargs(_dia_config(), generation_config = caller, pad_token_id = 11)
+    assert captured["pad_token_id"] == 11
+    assert caller.pad_token_id == 7

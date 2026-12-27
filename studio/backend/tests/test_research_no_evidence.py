@@ -150,8 +150,6 @@ def test_a_partially_failed_run_still_completes(research_home, monkeypatch):
 def test_a_step_that_found_results_completes_the_run_even_with_no_citable_source(
     research_home, monkeypatch
 ):
-    """A sweep the website policy filters down to nothing catalogable still gathered the
-    evidence in its snippets, and its step is recorded completed."""
     finished = _run(monkeypatch, [FOUND], {"allowedDomains": ["allowed.test"]})
 
     assert finished["status"] == "completed"

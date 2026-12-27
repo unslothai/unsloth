@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Small batch NF4 linear for decoding, out[M, N] = X[M, K] @ dequant(W).T for 2 to 16 rows, in one pass
-# over the packed weight: each tile is dequantized in registers (as fast_dequantize rounds it, so the
-# 16-bit weight values are bit-identical to fast_dequantize's) and fed to tl.dot with every row in one
-# 16-row tile, accumulating in fp32. bitsandbytes >= 0.50 runs its own fused small batch GEMM here;
-# without it (Unsloth's bitsandbytes stand-in) these rows would dequantize the whole weight and run a
-# 16-bit GEMM per decode step. Tensor cores only: Triton emits no mma on sm75, so T4 never takes it.
-# Split K (SPLIT_K > 1) writes fp32 partials that a second launch sums in a fixed order (deterministic).
-# Bias is added in fp32 before the one rounding, as F.linear does; rounding first overflows sums the bias cancels.
+# NF4 linear for 2 to 16 rows, out[M, N] = X[M, K] @ dequant(W).T, dequantizing each tile in registers.
 
 import functools
 from typing import Optional
@@ -26,7 +19,7 @@ __all__ = ["nf4_gemm_rows", "nf4_gemm_rows_supported", "MAX_ROWS"]
 MAX_ROWS = 16
 
 
-# M (2 to MAX_ROWS) and the sizes stay runtime arguments: one compiled variant per weight config.
+# M and the sizes stay runtime arguments: one compiled variant per weight config.
 @triton.jit(do_not_specialize = ["M", "N", "K", "k_per_split"])
 def _nf4_gemm_rows_kernel(
     X,
@@ -148,7 +141,7 @@ def _capability(index):
 
 
 def nf4_gemm_rows_supported(device):
-    """sm80+ NVIDIA (tensor cores through Triton). Read lazily, never at import."""
+    """sm80+ NVIDIA: Triton emits no tensor core mma on sm75."""
     if is_rocm_torch(torch) or device.type != "cuda":
         return False
     try:
@@ -157,7 +150,7 @@ def nf4_gemm_rows_supported(device):
         return False
 
 
-# (BLOCK_N, BLOCK_K, SPLIT_K, num_warps, num_stages) for sweeps and tests; None picks per shape below.
+# (BLOCK_N, BLOCK_K, SPLIT_K, num_warps, num_stages) for sweeps and tests; None picks per shape.
 _FORCED = None
 
 
@@ -170,13 +163,10 @@ def _config(N, K, blocksize):
 
 @functools.lru_cache(maxsize = None)
 def _auto_config(N, K, blocksize):
-    """(BLOCK_N, BLOCK_K, SPLIT_K, num_warps, num_stages)."""
     block_k = max(blocksize, 128)
     tiles = -(-N // 64)
     steps = K // block_k
-    # Enough programs to cover the SMs for narrow outputs, while each split keeps at least 3 K steps. Colab L4,
-    # 8 and 12 rows, CUDA graph replay: splits of 3 and 6 (K = 1152, 3072, 6912) ran Gemma-3-1B q / k / v and
-    # down 1.5x to 2x faster than the power of 2 splits alone.
+    # Enough programs to cover the SMs for narrow outputs, while each split keeps at least 3 K steps.
     split = 1
     for candidate in (2, 3, 4, 6, 8):
         if tiles * split >= 96:
@@ -187,7 +177,7 @@ def _auto_config(N, K, blocksize):
 
 
 def _check(X, N, K, blocksize, blocksize2, nested):
-    """(BLOCK_N, BLOCK_K, SPLIT_K, num_warps, num_stages), or None where the kernel does not apply."""
+    """The _config tuple, or None where the kernel does not apply."""
     M = X.shape[0]
     if (
         not 2 <= M <= MAX_ROWS
@@ -293,8 +283,7 @@ def _nf4_gemm_rows_op(
     in_features: int,
     bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    # Under dynamic=True the weight sizes arrive as SymInts: specialize them, as nf4_gemv._launch does (an
-    # unhashable SymInt in the config lookup made Dynamo run the whole frame eagerly).
+    # Under dynamic=True sizes arrive as SymInts, which are unhashable in the config lookup: specialize them.
     out_features, in_features = int(out_features), int(in_features)
     blocksize, blocksize2 = int(blocksize), int(blocksize2)
     config = _config(out_features, in_features, blocksize)

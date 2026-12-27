@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A resume is judged on the commit the ref resolved to, since a ref string can move between runs."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,7 @@ class _Verdict:
 
 
 class _Bundle:
-    # Resolve the engine like browser.launch, or a fixed stub looks like an engine change off Linux/macOS.
+    # Resolve the engine like browser.launch, or the stub looks like an engine change off Linux/macOS.
     engine = browser_mod.default_engine()[0]
     engine_note = "stubbed for this test"
     browser = context = page = cdp = None
@@ -69,9 +67,6 @@ class _Runner:
 
 @pytest.fixture
 def studio(monkeypatch, tmp_path):
-    """Every seam `run()` reaches outside this process. `commits` is the knob: which commit each
-    ref resolves to on THIS invocation, which is what moving a branch means here."""
-
     state = {"commits": {}, "stopped": [], "out": tmp_path / "out"}
 
     def fake_install(ref, home, *args, **kwargs):
@@ -134,8 +129,6 @@ def test_a_run_records_the_commit_its_ref_resolved_to(studio):
 
 
 def test_an_attached_studio_records_no_commit(studio):
-    """The build behind a URL is not visible from here, and a blank is the honest answer."""
-
     assert sb.run(_args(studio, "--attach", "http://127.0.0.1:5310")) == 0
 
     meta = [r for r in _rows(studio) if r.get("row_type") == "run_meta"][0]
@@ -155,8 +148,6 @@ def test_a_resume_after_the_branch_moved_is_refused(studio):
 
 
 def test_the_studios_that_refusal_launched_are_released(studio):
-    """The refusal happens inside the setup guard, so it may not leak the servers it needed."""
-
     assert sb.run(_args(studio, "--branch", "main")) == 0
     studio["stopped"].clear()
 
@@ -168,8 +159,6 @@ def test_the_studios_that_refusal_launched_are_released(studio):
 
 
 def test_a_resume_after_the_treatment_moved_is_refused(studio):
-    """The second side gets the same rule, out of `ab_plan` rather than `run_meta`."""
-
     assert sb.run(_args(studio, "--branch", "main", "--ab", "fix"), ab_ref = "fix") == 0
 
     studio["commits"]["fix"] = "c-fix-2"
@@ -182,16 +171,11 @@ def test_a_resume_after_the_treatment_moved_is_refused(studio):
 
 
 def test_the_same_commit_still_resumes(studio):
-    """Resuming the same build must still skip its cells and exit 0 with --resume."""
-
     assert sb.run(_args(studio, "--branch", "main")) == 0
     assert sb.run(_args(studio, "--branch", "main", "--resume")) == 0
 
 
 def test_a_payload_recorded_before_commits_were_written_still_resumes(studio):
-    """The back-compatibility control, and the same rule `recorded_identities` already applies:
-    an axis a payload never declared cannot be a difference."""
-
     assert sb.run(_args(studio, "--branch", "main")) == 0
 
     path = Paths.under(studio["out"]).payload_jsonl
@@ -206,15 +190,11 @@ def test_a_payload_recorded_before_commits_were_written_still_resumes(studio):
 
 
 def test_an_attached_resume_is_not_refused_for_having_no_commit(studio):
-    """An attached resume is not refused for having no commit to offer; it still returns 0."""
-
     assert sb.run(_args(studio, "--attach", "http://127.0.0.1:5310")) == 0
     assert sb.run(_args(studio, "--attach", "http://127.0.0.1:5310", "--resume")) == 0
 
 
 def test_a_fresh_run_onto_a_moved_branch_is_not_refused(studio):
-    """Refusing a moved commit is a --resume rule only; a fresh run archives the old payload."""
-
     assert sb.run(_args(studio, "--branch", "main")) == 0
 
     studio["commits"]["main"] = "c-main-2"

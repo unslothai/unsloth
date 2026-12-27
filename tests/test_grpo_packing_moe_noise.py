@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO packing / PrefixGrouper self-verify on MoE models: a sparse tail from top-k routing flips (bf16 noise that
-batched vs per-row unpacked forwards show too) passes, while a cross-document leak or a broad shift still fails.
-Dense models keep the max-abs rule. Runs the real no-grad block, the zoo grad rewrite and a tiny Qwen3-MoE."""
-
 from __future__ import annotations
 
 import contextlib
@@ -84,7 +80,7 @@ def test_real_packing_bugs_still_fail_on_moe(bug):
         result[3, 10:] -= 0.4
         assert float((result - ref).abs().mean()) < 0.1
     elif bug == "every_token_shifted":
-        result -= 0.15  # e.g. wrong positions: every token a little off
+        result -= 0.15
     elif bug == "too_many_outliers":
         result.view(-1)[::20] -= 1.1  # 5% of tokens
     else:
@@ -98,7 +94,7 @@ def test_small_batches_and_masked_columns():
     assert noise(_owner(MOE), _routing_tail(result), ref, cm) is False  # 60 scored tokens: too few
     result, ref, cm = _jitter()
     cm[:, :64] = 0
-    result[:, :64] += 50.0  # garbage outside the loss mask is ignored
+    result[:, :64] += 50.0
     assert noise(_owner(MOE), _routing_tail(result), ref, cm) is True
 
 
@@ -119,8 +115,7 @@ def _big_batch(rows = 4, prompt = 3):
 
 
 class _MoeModel(harness._Model):
-    """Exact packed forward unless armed: "routing" moves one completion logit in two rows by 1.2 nats (a routing
-    flip), "broad" every position after the first segment by 9 nats (contamination)."""
+    """ "routing" flips one logit in two rows by 1.2 nats; "broad" shifts later segments by 9."""
 
     def __init__(self, config):
         super().__init__(hidden_states = False)
@@ -245,8 +240,7 @@ def _doc_logprobs(
     packed_leak = False,
     flip = (),
 ):
-    """Per-token logprobs of each document. packed_leak runs all documents as one causal row (positions reset per
-    document, no block mask), i.e. what a backend ignoring packed_seq_lengths computes."""
+    """packed_leak runs all documents as one causal row, like ignoring packed_seq_lengths."""
     handle = None
     if flip:
 
@@ -316,7 +310,6 @@ def _boundary_namespace(
     ns["_unsloth_grpo_packing_leaks"] = lambda self, unwrapped: False
     packing = types.ModuleType("unsloth.utils.packing")
     packing.packing_boundary_blocker = lambda model, model_types: blocker
-    # No stateful mixers here, so the hybrid boundary shim is never consulted.
     packing._iter_stateful_mixers = lambda model: []
     packing._hybrid_varlen_dispatched = lambda module: False
     packing.patch_hybrid_linear_attention_varlen = lambda model: False
@@ -327,8 +320,7 @@ def _boundary_namespace(
     packing.uncompiled = contextlib.nullcontext
     packing.set_relayout_min_rows = lambda model, dataset_packed: None
     packing._install_packed_mask_position_ids = lambda model: None
-    # The helpers swallow import errors, so a name they import that this stub lacks would silently turn the
-    # varlen enable into a no-op: require the stub to cover every name they import from unsloth.utils.packing.
+    # The helpers swallow import errors, so this stub must cover every name they import.
     imported = {
         alias.name
         for node in nodes

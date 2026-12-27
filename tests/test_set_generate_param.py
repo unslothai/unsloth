@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""_set_generate_param: GenerationConfig fields go on the per-call copy of the caller's generation_config, never beside it."""
 
 import ast
 import copy

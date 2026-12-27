@@ -55,6 +55,13 @@ const cases = {
       streaming: false,
     }),
   ],
+  lineBreaks: () => [true, false].map((streaming) =>
+    render(MarkdownTextSource, {
+      messageId: "line-breaks",
+      sourceText: ["Kind regards,", "**Anna Miller**", "12 Hill Street"].join(NEWLINE),
+      streaming,
+    }),
+  ),
   boundedBoldTrace: () => {
     const text = "**" + "first ".repeat(950) + "<your name [optional " + "last ".repeat(5500) + "done**";
     return new ReasoningTranscriptIndex().update([text]).map((row) =>
@@ -144,6 +151,15 @@ test("source Markdown renders in an assistant root scope without a message part"
     html,
     /<span[^>]+data-streamdown="strong"[^>]*>reasoning page<\/span>/,
   );
+});
+
+test("each line of a reply starts a new line, also while it is written", async () => {
+  for (const html of await htmlOf("lineBreaks")) {
+    assert.match(
+      html,
+      /Kind regards,<br\/>\s*<span[^>]*>Anna Miller<\/span><br\/>\s*12 Hill Street/,
+    );
+  }
 });
 
 test("source Markdown suppresses a duplicate HTML card when render_html is present", async () => {

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit ``sage`` request never raises mid-generation: calls Sage cannot take run native, and the load-time check
-verifies the kernel's numbers at the DiT's head dims, not just that it launched."""
-
 from __future__ import annotations
 
 import sys
@@ -336,8 +333,7 @@ def test_probe_head_dims_ignore_dims_sage_cannot_serve():
     assert att._sage_probe_head_dims({True, 96, 128}) == (96, 128)
 
 
-# Sage is CUDA-only and slower than AOTriton SDPA on gfx1151:
-# https://rocm.blogs.amd.com/software-tools-optimization/comfyui-fa-backends/README.html
+# Sage is CUDA-only, slower than AOTriton SDPA on gfx1151 (https://rocm.blogs.amd.com/software-tools-optimization/comfyui-fa-backends/README.html).
 
 
 @pytest.mark.parametrize(
@@ -620,8 +616,7 @@ def test_fa4_unaskable_probe_keeps_the_request(monkeypatch):
 
 
 def test_fa4_real_probe_reports_an_api_mismatch(monkeypatch):
-    """The probe goes through diffusers' dispatch, so a kernel returning a shape the caller does not expect (the
-    torch 2.12.1 + flash-attn-4 4.0.0b33 class of break) is an answer, not a crash."""
+    """Unexpected return shapes (torch 2.12.1, flash-attn-4 4.0.0b33) are answers, not crashes."""
 
     def _five_values(
         query,

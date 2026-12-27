@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import triton
 import triton.language as tl
@@ -47,7 +39,7 @@ def _exact_forward_kernel(
     g_row = tl.load(g + offsets, mask = mask, other = 0)
 
     f_row = 0.5 * e_row * (tl.math.erf(tl.math.rsqrt(2.0) * e_row) + 1.0)
-    f_row = f_row.to(g_row.dtype)  # Exact copy from HF
+    f_row = f_row.to(g_row.dtype)
     h_row = f_row * g_row
 
     tl.store(h + offsets, h_row, mask = mask)
@@ -84,16 +76,6 @@ def _exact_backward_kernel(
     BLOCK_SIZE: tl.constexpr,  # elements per program
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
-    """
-    f = 1/2 * e * (1 + erf(1/sqrt(2) * e))
-    h = f * up
-
-    df/de (with help of Wolfram :)
-    df/de = 1/2 * (1 + erf(1/sqrt(2) * e)) + 1/sqrt(2*pi) * e * exp(-1/2 * e^2)
-
-    Reuse via
-    f =        1/2 * (1 + erf(1/sqrt(2) * e)) * e
-    """
     block_idx = tl.program_id(0)
     if LONG_INDEXING:
         offsets = block_idx.to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
@@ -106,7 +88,7 @@ def _exact_backward_kernel(
     e_row = tl.load(e + offsets, mask = mask, other = 0).to(tl.float32)
     g_row = tl.load(g + offsets, mask = mask, other = 0)
 
-    # Break e_row away for reuse f = 1/2 * e * (1 + erf(1/sqrt(2) * e))
+    # f_partial_row is kept apart because df/de reuses it.
     f_partial_row = 0.5 * (tl.math.erf(tl.math.rsqrt(2.0) * e_row) + 1.0)
     f_row = f_partial_row * e_row
 
@@ -221,20 +203,8 @@ def _approx_backward_kernel(
     BLOCK_SIZE: tl.constexpr,  # elements per program
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
 ):
-    """
-    f = 1/2 * e * (1 + tanh( sqrt(2/pi) * x * (1 + 0.044715 * x^2 ) ))
-    h = f * up
-
-    df/de (with help from https://arxiv.org/pdf/2305.12073.pdf :))
-    df/de = 1/2 * [1 + tanh( sqrt(2/pi) * x * (1 + 0.044715 * x^2 ) )] +
-            1/2 * sech^2 [   sqrt(2/pi) * x * (1 + 0.044715 * x^2 )  ] * \
-                           ( sqrt(2/pi) * x * (1 + 0.044715 * x^2 * 3 ) )
-
-    Notice sech^2(x) = 1 - tanh^2(x)
-    So reuse tanh( sqrt(2/pi) * x * (1 + 0.044715 * x^2 ) )
-
-    See https://www.desmos.com/calculator/nqprfoni6x
-    """
+    """df/de = T2 + 1/2 * sech^2(a + b) * (a + 3b), with sech^2 = 1 - tanh^2 (arXiv 2305.12073)."""
+    # https://arxiv.org/pdf/2305.12073.pdf and https://www.desmos.com/calculator/nqprfoni6x
     block_idx = tl.program_id(0)
     if LONG_INDEXING:
         offsets = block_idx.to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
@@ -247,7 +217,6 @@ def _approx_backward_kernel(
     e_row = tl.load(e + offsets, mask = mask, other = 0).to(tl.float32)
     g_row = tl.load(g + offsets, mask = mask, other = 0)
 
-    # See desmos.com/calculator/nqprfoni6x
     s = 0.7978845608028654
     a = s * e_row
     b = a * 0.044715 * e_row * e_row

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image VRAM budget controls in the real frontend with simulated APIs; no GPU required.
-
-Run with BASE_URL pointing to Vite. Verifies persistence, unsupported hosts/backends,
-failed saves, and flushing a pending edit when navigating away.
-"""
+"""Needs BASE_URL pointing to Vite; APIs are simulated."""
 
 import os
 from urllib.parse import parse_qs, urlparse
@@ -74,7 +70,7 @@ def run_case(browser, case):
     expect(memory).to_be_visible()
     value = page.locator('input[aria-label="VRAM Budget"]')
     if case in {"cpu", "mac", "old-backend"}:
-        # Let the GPU inventory and settings reads settle before checking absence.
+        # Let GPU inventory and settings reads settle before checking absence.
         page.wait_for_timeout(800)
         expect(value).to_have_count(0)
     else:

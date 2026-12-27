@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The streamed encode must hand back exactly the frames the pipeline exports, and fall back otherwise."""
-
 from __future__ import annotations
 
 import io
@@ -28,7 +26,7 @@ from core.inference.video_frames import uint8_video_frames  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _few_threads():
-    # The tiny convs run in milliseconds on a few threads and minutes on a loaded many-core host.
+    # The tiny convs can take minutes on many threads of a loaded many-core host.
     threads = torch.get_num_threads()
     torch.set_num_threads(min(4, threads))
     yield
@@ -61,7 +59,6 @@ class _Pipe:
         self.video_processor = VideoProcessor(vae_scale_factor = 8)
 
     def __call__(self, z):
-        # WanPipeline's tail: decode, then postprocess_video to np.
         video = self.vae.decode(z, return_dict = False)[0]
         return self.video_processor.postprocess_video(video, output_type = "np")[0]
 
@@ -97,14 +94,12 @@ def test_streamed_frames_are_the_exported_frames(patch, tmp_path):
     assert data is not None and vse.STATS["streamed"] == before + 1
     assert len(_mp4_frames(data, tmp_path)) == 13
     assert not os.path.exists(session.path)
-    # hooks are removed with the session
     assert "decode" not in vars(pipe.vae) and not pipe.vae.decoder._forward_hooks
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_a_compiled_decode_runs_the_chunk_hook_as_one_eager_island(device):
-    """UNSLOTH_DIFFUSION_COMPILE_VAE=1 compiles ``vae.decode`` (fullgraph=False, dynamic=True): Dynamo must not trace
-    into the hook's thread, queue and CUDA stream code, and the streamed frames are still the exported ones."""
+    """Under VAE compile, Dynamo must not trace into the hook's thread, queue and CUDA stream code."""
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     from torch._dynamo.utils import counters
@@ -195,7 +190,6 @@ def test_engagement_gates(monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_VIDEO_FRAME_THREADS", "0")
     assert vse.open_stream_encode(pipe, 8, engage = True) is None
     monkeypatch.delenv("UNSLOTH_STUDIO_VIDEO_FRAME_THREADS")
-    # a CPU decoder never engages; the hook is only worth it beside a GPU decode
     assert vse.open_stream_encode(pipe, 8, engage = True) is None
 
 
@@ -241,7 +235,6 @@ def test_encode_mp4_claims_an_offered_stream_once():
     with vse.offer_stream(session):
         data = VideoBackend._encode_mp4(frames, 8, None, None)
         assert vse.STATS["streamed"] == before + 1
-        # a second export in the same scope encodes normally
         again = VideoBackend._encode_mp4(frames, 8, None, None)
     assert vse._mp4_frame_count(data, frames.shape[1:3]) == len(frames)
     assert vse._mp4_frame_count(again, frames.shape[1:3]) == len(frames)
@@ -249,7 +242,7 @@ def test_encode_mp4_claims_an_offered_stream_once():
 
 
 def test_a_failed_final_flush_falls_back_without_hanging(monkeypatch):
-    """The flush runs after the encoder thread took the stop marker; a failure there must not wait for another."""
+    """The encoder thread already took the stop marker, so a flush failure must not wait for another."""
     import threading
 
     class _Stream:
@@ -289,8 +282,7 @@ def test_a_failed_final_flush_falls_back_without_hanging(monkeypatch):
 
 
 def test_rocm_bf16_decode_streams_the_exported_frames(monkeypatch, tmp_path):
-    """ROCm gfx11 / gfx12 decode the Wan VAE in bf16 by default and widen the result to fp32: the streamed chunks
-    must be widened the same way, or the session falls back ("frames differ") on every clip."""
+    """ROCm bf16 decode widens to fp32; streamed chunks must too, or every clip falls back."""
     from types import SimpleNamespace
 
     from core.inference.diffusion_device import install_rocm_vae_bf16_decode
@@ -304,8 +296,7 @@ def test_rocm_bf16_decode_streams_the_exported_frames(monkeypatch, tmp_path):
         target = SimpleNamespace(device = "cuda", backend = "rocm", dtype = torch.bfloat16)
         assert install_rocm_vae_bf16_decode(pipe, target) == "weights"
         if outer:
-            # Studio's default video load wraps the bf16 decode again (video_vae_untiled's untiled-when-fits layer):
-            # the outer function carries none of the inner wrapper's attributes.
+            # Studio's untiled-when-fits wrapper carries none of the inner bf16 wrapper's attributes.
             inner = pipe.vae.decode
 
             def untiled_when_fits(
@@ -328,7 +319,6 @@ def test_rocm_bf16_decode_streams_the_exported_frames(monkeypatch, tmp_path):
         assert len(_mp4_frames(data, tmp_path)) == 13
 
 
-# MiniMax-H3: temporal clips cross-faded into each other, a soundtrack muxed at the end.
 _H3_RATE = 16000
 _H3_PIXEL = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 
@@ -359,8 +349,6 @@ def _h3_vae():
 
 
 class _H3Pipe:
-    """MiniMaxH3VideoDecodeStep's tail: decode, ImageNet denormalise, postprocess_video to np."""
-
     pixel_mean, pixel_std = _H3_PIXEL
     audio_sampling_rate = _H3_RATE
 
@@ -404,7 +392,7 @@ def _audio(frames):
 
 
 def _mp4_layout(data):
-    """Compare stream layout, not packet bytes: libx264 via PyAV is not run-to-run byte-reproducible."""
+    """Not packet bytes: libx264 via PyAV is not run-to-run byte-reproducible."""
     import re
 
     with av.open(io.BytesIO(data)) as c:
@@ -449,12 +437,10 @@ def test_h3_streamed_mp4_matches_the_x264_export(tmp_path):
     data = session.take(frames, 8, audio, _H3_RATE)
     assert data is not None, vse.STATS["last"]
     reference = tmp_path / "reference.mp4"
-    # H3 streams the reference workflow's file (CRF 18, BT.709, float AAC), as its post-decode export does
     assert encode_x264(frames, 8, str(reference), audio, _H3_RATE, reference = True)
     got, want = _mp4_layout(data), _mp4_layout(reference.read_bytes())
     assert b"crf=18.0" in want["x264_settings"]
     assert want["x264_settings"] is not None and want["decoded_frames"] == len(frames)
-    # same streams in the same order, same encoder settings, same frame count, the soundtrack byte for byte
     assert got == want
 
 
@@ -513,7 +499,6 @@ def test_h3_engagement_gates(monkeypatch):
     monkeypatch.setenv(vse.STREAM_ENCODE_ENV, "0")
     assert vse.open_h3_stream_encode(pipe, 8, engage = True) is None
     monkeypatch.delenv(vse.STREAM_ENCODE_ENV)
-    # a Wan VAE never takes the H3 session, and an H3 VAE never takes the Wan one
     assert vse.open_h3_stream_encode(_Pipe(_vae()), 8, engage = True) is None
     assert vse.open_stream_encode(pipe, 8, engage = True) is None
 
@@ -606,7 +591,6 @@ def test_a_spool_that_cannot_be_written_keeps_the_chunks(monkeypatch):
 
 
 def _raw_bytes_held(session):
-    """uint8 frame bytes reachable from the session's own containers, whatever shape its chunk records take."""
     seen, total, stack = set(), 0, [vars(session)]
     while stack:
         obj = stack.pop()
@@ -635,8 +619,6 @@ def test_the_session_holds_no_raw_frames_once_they_are_encoded():
 
 
 class _FullDisk:
-    """A spool whose writes are buffered and whose flush reports ENOSPC, like a filling temp filesystem."""
-
     def __init__(self):
         import io
         self.buf, self.closed = io.BytesIO(), False

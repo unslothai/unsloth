@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF general.* reader; detect_mmproj_file pairs projectors via general.base_model.0.repo_url."""
-
 from __future__ import annotations
 
 import io
@@ -14,9 +12,10 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional, Tuple
+from typing import Any, BinaryIO, Callable, Dict, Iterator, Optional, Tuple
 
 from loggers import get_logger
+from utils.scan_listing import scan_stat
 
 logger = get_logger(__name__)
 
@@ -43,50 +42,21 @@ _WANTED_GENERAL_KEYS: frozenset[str] = frozenset(
 )
 
 
-# Cache failed parses too so a broken file is not retried each scan.
 _CacheKey = Tuple[str, int, int, int, int, int]
-_METADATA_CACHE: Dict[_CacheKey, Optional[Dict[str, str]]] = {}
+# Failed parses are kept too, so a broken file is not retried each scan.
+_CACHE: Dict[tuple, Any] = {}
 _CACHE_LOCK = threading.Lock()
-_CACHE_MAX_ENTRIES = 4096
-
-# Separate cache for single bool capability keys (e.g. clip.has_audio_encoder), keyed by (file cache key, wanted key). None = key absent / file unreadable.
-_BOOL_CACHE: Dict[Tuple[_CacheKey, str], Optional[bool]] = {}
-
-_STRING_CACHE: Dict[Tuple[_CacheKey, str], Optional[str]] = {}
-
-_TTS_AUDIO_TYPE_CACHE: Dict[_CacheKey, Optional[str]] = {}
-
-# Whether the GGUF tensor table contains a sequence-classification head. None means the file could not be read or parsed, so callers can fail closed.
-_CLASSIFIER_HEAD_CACHE: Dict[_CacheKey, Optional[bool]] = {}
-
-# Whether the GGUF tensor table lists one exact tensor name, keyed by (file cache key, tensor name). None = unreadable, so callers can fail open. Backs the MTP drafter launchability check, which the memory-estimate route asks on every settings change.
-_NAMED_TENSOR_CACHE: Dict[Tuple[_CacheKey, str], Optional[bool]] = {}
-
-# GGUF header dims for the staged UI in one cached pass (context_length, layer_count, moe_layer_count) so the staged sheet can size every slider before the model loads. None = unreadable / not a GGUF; the native ``{arch}.context_length`` the UI shows before a load is read from here via read_gguf_context_length.
-_DIMS_CACHE: Dict[_CacheKey, Optional[Dict[str, Optional[int]]]] = {}
-# Read on its own: the only caller wants just this number, on every settings change.
-_N_EMBD_CACHE: Dict[_CacheKey, Optional[int]] = {}
-
-
-# Cache the embedded speculative-head count separately for discovery, launch, and sizing.
-_NEXTN_CACHE: Dict[_CacheKey, Optional[int]] = {}
-
-_MROPE_SECTIONS_CACHE: Dict[_CacheKey, Optional[bool]] = {}
-
-_SPLIT_COUNT_CACHE: Dict[_CacheKey, Optional[int]] = {}
+_CACHE_MAX_ENTRIES = 1 << 15
 
 
 def _cache_key(path: str) -> Optional[_CacheKey]:
     try:
-        st = os.stat(path)
+        st = scan_stat(path)
     except OSError:
         return None
-    try:
-        resolved = str(Path(path).resolve())
-    except OSError:
-        resolved = str(path)
+    # Not resolved: that walks every path part; the inode already names the linked file.
     return (
-        resolved,
+        os.path.abspath(path),
         st.st_mtime_ns,
         st.st_size,
         int(getattr(st, "st_ctime_ns", 0)),
@@ -95,235 +65,109 @@ def _cache_key(path: str) -> Optional[_CacheKey]:
     )
 
 
-def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
-    """Return ``general.*`` strings from a GGUF header, or ``None`` if the
-    file is missing, unreadable, or not a GGUF. ``{}`` means valid but
-    carrying none of the wanted keys."""
-    key = _cache_key(path)
-    if key is None:
+def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
+    file_key = _cache_key(path)
+    if file_key is None:
         return None
+    key = (parse, file_key, args)
     with _CACHE_LOCK:
-        if key in _METADATA_CACHE:
-            return _METADATA_CACHE[key]
-    result = _parse_gguf_header(path)
+        if key in _CACHE:
+            return _CACHE[key]
+    result = parse(path, *args)
     with _CACHE_LOCK:
-        # Arbitrary eviction; header reads are cheap so true LRU is overkill.
-        while len(_METADATA_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _METADATA_CACHE.pop(next(iter(_METADATA_CACHE)))
-            except StopIteration:
-                break
-        _METADATA_CACHE[key] = result
+        while len(_CACHE) >= _CACHE_MAX_ENTRIES:
+            _CACHE.pop(next(iter(_CACHE)))
+        _CACHE[key] = result
     return result
+
+
+def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
+    """None if missing, unreadable or not GGUF; {} if valid but without the wanted keys."""
+    return _cached(_parse_gguf_header, path)
 
 
 def _parse_gguf_header(path: str) -> Optional[Dict[str, str]]:
     out: Dict[str, str] = {}
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return None
-
-            for _ in range(kv_count):
-                try:
-                    klen_bytes = f.read(8)
-                    if len(klen_bytes) < 8:
-                        break
-                    klen = struct.unpack("<Q", klen_bytes)[0]
-                    if klen > 1 << 20:
-                        break
-                    kbytes = f.read(klen)
-                    if len(kbytes) < klen:
-                        break
-                    key = kbytes.decode("utf-8", "replace")
-                    vt_bytes = f.read(4)
-                    if len(vt_bytes) < 4:
-                        break
-                    vtype = struct.unpack("<I", vt_bytes)[0]
-
+            _, kv_count = read_gguf_counts(f)
+            try:
+                for key, vtype in iter_gguf_kv(f, kv_count):
                     if vtype == 8 and key in _WANTED_GENERAL_KEYS:
-                        slen_bytes = f.read(8)
-                        if len(slen_bytes) < 8:
-                            break
-                        slen = struct.unpack("<Q", slen_bytes)[0]
-                        if slen > 1 << 22:
-                            break
-                        sbytes = f.read(slen)
-                        if len(sbytes) < slen:
-                            break
-                        out[key] = sbytes.decode("utf-8", "replace")
-                    else:
-                        if not _skip_gguf_value(f, vtype):
-                            break
-                except (struct.error, UnicodeDecodeError):
-                    break
-    except OSError as e:
-        logger.debug(f"read_gguf_general_metadata: cannot open {path}: {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"read_gguf_general_metadata: parse failure on {path}: {e}")
+                        out[key] = read_gguf_string(f).decode("utf-8", "replace")
+            except ValueError:
+                pass  # a cut-off header still answers with what was read
+    except (OSError, ValueError) as e:
+        logger.debug(f"read_gguf_general_metadata: cannot read {path}: {e}")
         return None
     return out
 
 
 def read_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
-    """GGUF header dims for the staged-load UI in one cached pass: ``{"context_length", "layer_count", "moe_layer_count"}``. Each may be None when absent (moe_layer_count is 0 for a dense model), and the result is ``None`` if not a GGUF or unreadable. Cached by (path, mtime, size). Lets the staged sheet size the context, GPU-layers and MoE sliders before the model loads."""
-    key = _cache_key(path)
-    if key is None:
-        return None
-    with _CACHE_LOCK:
-        if key in _DIMS_CACHE:
-            return _DIMS_CACHE[key]
-    result = _parse_gguf_staged_dims(path)
-    with _CACHE_LOCK:
-        while len(_DIMS_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _DIMS_CACHE.pop(next(iter(_DIMS_CACHE)))
-            except StopIteration:
-                break
-        _DIMS_CACHE[key] = result
-    return result
+    """Values may be None when absent; moe_layer_count is 0 for a dense model."""
+    return _cached(_parse_gguf_staged_dims, path)
 
 
 def read_gguf_embedding_length(path: str) -> Optional[int]:
-    """Return the cached ``{arch}.embedding_length`` value, if readable."""
-    key = _cache_key(path)
-    if key is None:
-        return None
-    with _CACHE_LOCK:
-        if key in _N_EMBD_CACHE:
-            return _N_EMBD_CACHE[key]
-    parsed = _parse_gguf_arch_uints(path, frozenset({"embedding_length"}))
-    result = (parsed or {}).get("embedding_length")
-    with _CACHE_LOCK:
-        while len(_N_EMBD_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _N_EMBD_CACHE.pop(next(iter(_N_EMBD_CACHE)))
-            except StopIteration:
-                break
-        _N_EMBD_CACHE[key] = result
-    return result
+    return read_gguf_arch_uint(path, "embedding_length")
 
 
 def read_gguf_context_length(path: str) -> Optional[int]:
-    """Native training context length (``{arch}.context_length``), or ``None``. Thin accessor over read_gguf_staged_dims."""
     dims = read_gguf_staged_dims(path)
     return dims["context_length"] if dims else None
 
 
 def _parse_gguf_arch_uints(path: str, wanted_suffixes: frozenset[str]) -> Optional[Dict[str, int]]:
-    """Walk a GGUF header once and return requested architecture-namespaced uint (vtype 4/10) keys, e.g. ``{"block_count": 32}``. GGUF does not guarantee KV order, so matching uints are buffered until ``general.architecture`` identifies the active namespace. Returns ``None`` if the file is unreadable or not GGUF, otherwise a possibly partial dict."""
+    """KV order isn't guaranteed, so uints are buffered until general.architecture is read."""
     arch: Optional[str] = None
     buffered: Dict[str, int] = {}
     found: Dict[str, int] = {}
+    endings = tuple(f".{suffix}" for suffix in wanted_suffixes)
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return None
-
-            for _ in range(kv_count):
-                try:
-                    klen_bytes = f.read(8)
-                    if len(klen_bytes) < 8:
-                        break
-                    klen = struct.unpack("<Q", klen_bytes)[0]
-                    if klen > 1 << 20:
-                        break
-                    kbytes = f.read(klen)
-                    if len(kbytes) < klen:
-                        break
-                    key = kbytes.decode("utf-8", "replace")
-                    vt_bytes = f.read(4)
-                    if len(vt_bytes) < 4:
-                        break
-                    vtype = struct.unpack("<I", vt_bytes)[0]
-
+            _, kv_count = read_gguf_counts(f)
+            try:
+                for key, vtype in iter_gguf_kv(f, kv_count):
                     if vtype == 8 and key == "general.architecture":
-                        slen_bytes = f.read(8)
-                        if len(slen_bytes) < 8:
-                            break
-                        slen = struct.unpack("<Q", slen_bytes)[0]
-                        if slen > 1 << 22:
-                            break
-                        sbytes = f.read(slen)
-                        if len(sbytes) < slen:
-                            break
-                        arch = sbytes.decode("utf-8", "replace")
-                        for suffix in wanted_suffixes:
-                            full_key = f"{arch}.{suffix}"
-                            if full_key in buffered:
-                                found[suffix] = buffered[full_key]
-                    elif vtype in (4, 10):
-                        suffix = next(
-                            (
-                                candidate
-                                for candidate in wanted_suffixes
-                                if key.endswith(f".{candidate}")
-                            ),
-                            None,
-                        )
-                        if suffix is None:
-                            if not _skip_gguf_value(f, vtype):
-                                break
-                            continue
-                        width = 4 if vtype == 4 else 8
-                        n_bytes = f.read(width)
-                        if len(n_bytes) < width:
-                            break
-                        value = struct.unpack("<I" if vtype == 4 else "<Q", n_bytes)[0]
-                        buffered[key] = value
-                        if arch is not None and key == f"{arch}.{suffix}":
-                            found[suffix] = value
+                        arch = read_gguf_string(f).decode("utf-8", "replace")
+                    elif vtype in (4, 10) and key.endswith(endings):
+                        buffered[key] = read_gguf_int(f, vtype)
                     else:
-                        if not _skip_gguf_value(f, vtype):
-                            break
-                    if arch is not None and len(found) == len(wanted_suffixes):
+                        continue
+                    found = {
+                        suffix: buffered[f"{arch}.{suffix}"]
+                        for suffix in wanted_suffixes
+                        if f"{arch}.{suffix}" in buffered
+                    }
+                    if len(found) == len(wanted_suffixes):
                         break
-                except (struct.error, UnicodeDecodeError):
-                    break
-    except OSError as e:
-        logger.debug(f"_parse_gguf_arch_uints: cannot open {path}: {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"_parse_gguf_arch_uints: parse failure on {path}: {e}")
+            except ValueError:
+                pass  # a cut-off header still answers with what was read
+    except (OSError, ValueError) as e:
+        logger.debug(f"_parse_gguf_arch_uints: cannot read {path}: {e}")
         return None
     return found
 
 
+def _parse_gguf_arch_uint(path: str, suffix: str) -> Optional[int]:
+    return (_parse_gguf_arch_uints(path, frozenset({suffix})) or {}).get(suffix)
+
+
+def read_gguf_arch_uint(path: str, suffix: str) -> Optional[int]:
+    return _cached(_parse_gguf_arch_uint, path, suffix)
+
+
 def read_gguf_nextn_predict_layers(path: str) -> Optional[int]:
-    """The selected architecture's embedded NextN/MTP layer count. ``0`` is a real headless verdict; ``None`` means the key is absent or the header is unreadable, so callers that suppress a separate drafter can do so only on a positive value."""
-    key = _cache_key(path)
-    if key is None:
-        return None
-    with _CACHE_LOCK:
-        if key in _NEXTN_CACHE:
-            return _NEXTN_CACHE[key]
-    values = _parse_gguf_arch_uints(path, frozenset({"nextn_predict_layers"}))
-    result = values.get("nextn_predict_layers") if values is not None else None
-    with _CACHE_LOCK:
-        while len(_NEXTN_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _NEXTN_CACHE.pop(next(iter(_NEXTN_CACHE)))
-            except StopIteration:
-                break
-        _NEXTN_CACHE[key] = result
-    return result
+    """0 is a real headless verdict; None is absent/unreadable. Suppress a separate drafter only on a positive value."""
+    return read_gguf_arch_uint(path, "nextn_predict_layers")
 
 
-# Visit-indexed looped Inkling 2: block_count counts visits; the physical-layer layout already stores physical layers.
+# Looped Inkling 2 (visit-indexed): block_count counts visits, not physical layers.
 _LOOP_VISIT_KEYS = ("loop.core_start", "loop.core_end", "num_loops")
 
 
 def _loop_weight_layers(block: Optional[int], vals: Dict[str, int]) -> Optional[int]:
-    """llama.cpp counts -ngl in physical layers, so drop the repeat passes over a visit-indexed loop core."""
+    """llama.cpp counts -ngl in physical layers, so drop repeat passes over a visit-indexed loop core."""
     start, end, count = (vals.get(k) for k in _LOOP_VISIT_KEYS)
     if not block or not count or count <= 1 or start is None or not end or not 0 <= start < end:
         return block
@@ -348,10 +192,10 @@ def _parse_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
         return None
     ctx = vals.get("context_length")
     block = _loop_weight_layers(vals.get("block_count"), vals)
-    # A real context/layer count is positive; treat 0/garbage as absent so the UI never builds a slider with max < min.
+    # Treat 0 or garbage as absent so the UI never builds a slider with max < min.
     context_length = ctx if ctx and ctx > 0 else None
     layer_count = block if block and block > 0 else None
-    # MoE layer count = block_count - leading dense layers, only when experts exist, else 0 (dense, slider hidden). Mirrors n_moe_layers in core/inference/llama_cpp.py.
+    # Must mirror n_moe_layers in core/inference/llama_cpp.py.
     if not vals.get("expert_count") or not block:
         moe_layer_count: Optional[int] = 0
     else:
@@ -377,15 +221,16 @@ _FIXED_VTYPE_SIZES: Dict[int, int] = {
     11: 8,
     12: 8,
 }
+_INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
 
 _U64_AT = struct.Struct("<Q").unpack_from
 _STRING_SCAN_CHUNK = 1 << 18
-# Longer entries are left to the caller's own per-entry loop, which owns the length checks.
+# Longer entries are left to the caller's per-entry loop, which owns the length checks.
 _STRING_SCAN_MAX = 1 << 20
 
 
 def _can_rewind(f) -> bool:
-    """False for forward-only streams and ``mmap`` before 3.13: the walks seek back after reading ahead."""
+    """False for forward-only streams and mmap before 3.13: the walks seek back after reading ahead."""
     seekable = getattr(f, "seekable", None)
     try:
         return bool(seekable()) if callable(seekable) else False
@@ -393,9 +238,7 @@ def _can_rewind(f) -> bool:
         return False
 
 
-# Per-process memo of finished string-array walks, keyed on (dev, ino, size, mtime_ns, ctime_ns),
-# offset, count. Remembered only if unchanged across the walk and settled for _WALK_MEMO_SETTLE_NS,
-# so a same-size rewrite within one timestamp tick (FAT 2 s, HFS+ 1 s) still moves a timestamp.
+# Walks are memoized only if the file is unchanged and settled, as coarse timestamps hide rewrites.
 _WALK_MEMO: "OrderedDict[tuple, tuple]" = OrderedDict()
 _WALK_MEMO_LOCK = threading.Lock()
 _WALK_MEMO_MAX_ENTRIES = 256
@@ -417,7 +260,6 @@ def _walk_file_state(f) -> Optional[tuple]:
 
 
 def _walk_memo_lookup(f, count: int, tag) -> Tuple[Optional[tuple], Optional[tuple], int]:
-    """Return ``(memo key or None, remembered result or None, walk start time ns)``."""
     started = time.time_ns()
     state = _walk_file_state(f)
     if state is None:
@@ -448,9 +290,7 @@ def _walk_memo_store(f, key: tuple, started: int, *items: Tuple[tuple, tuple]) -
 
 
 def skip_gguf_strings(f, count: int) -> int:
-    """Skips up to count GGUF strings (u64 length plus bytes) through one buffer and returns how
-    many, leaving f at the next; stops at an entry over 1 MiB, EOF or an unrewindable stream; an
-    unchanged file's walk replays as one seek."""
+    """Returns count skipped; stops early at an entry over 1 MiB, EOF or an unrewindable stream."""
     if not _can_rewind(f):
         return 0
     key, hit, started = _walk_memo_lookup(f, count, None)
@@ -500,8 +340,7 @@ def _skip_gguf_strings_walk(f, count: int) -> int:
 def take_gguf_strings_by_first_byte(
     f, count: int, first_bytes: frozenset[int]
 ) -> Tuple[int, list[bytes]]:
-    """``skip_gguf_strings`` that returns ``(entries read, raw entries whose first byte is in
-    first_bytes)``; also stops at an entry cut short by EOF, leaving ``f`` at it."""
+    """Returns (entries read, raw entries starting with first_bytes); leaves f at an entry cut by EOF."""
     if not _can_rewind(f):
         return 0, []
     tag = ("take", first_bytes)
@@ -564,7 +403,7 @@ def _take_gguf_strings_walk(f, count: int, first_bytes: frozenset[int]) -> Tuple
 
 
 def _skip_gguf_value(f, vtype: int) -> bool:
-    """Advance past one GGUF value. ``f.seek(.., 1)`` past EOF is legal on a regular file, so truncation is caught on the next read; return False only for unknown types or sanity-bound overflow."""
+    """Seeking past EOF is legal, so truncation is caught on the next read."""
     if vtype == 8:  # STRING
         slen_bytes = f.read(8)
         if len(slen_bytes) < 8:
@@ -603,75 +442,79 @@ def _skip_gguf_value(f, vtype: int) -> bool:
     return True
 
 
-def _parse_gguf_has_classifier_head(path: str) -> Optional[bool]:
-    """Whether the GGUF tensor table contains llama.cpp's ``cls.*`` head."""
+# GGUF v1 and big-endian files read as larger counts than this.
+_MAX_COUNT = 1 << 20
+
+
+def _unpack(f, fmt: str) -> tuple:
+    size = struct.calcsize(fmt)
+    data = f.read(size)
+    if len(data) < size:
+        raise ValueError("GGUF header is cut off")
+    return struct.unpack(fmt, data)
+
+
+def read_gguf_counts(f) -> Tuple[int, int]:
+    """(tensors, key/value pairs). This and the readers below raise ValueError on a damaged or cut-off file."""
+    magic, _version, tensor_count, kv_count = _unpack(f, "<IIQQ")
+    if magic != _GGUF_MAGIC:
+        raise ValueError("not a GGUF file")
+    return tensor_count, kv_count
+
+
+def read_gguf_string(f, limit: int = 1 << 22) -> bytes:
+    (length,) = _unpack(f, "<Q")
+    if length > limit:
+        raise ValueError(f"GGUF string of {length} bytes is over the limit")
+    data = f.read(length)
+    if len(data) < length:
+        raise ValueError("GGUF header is cut off")
+    return data
+
+
+def read_gguf_int(f, vtype: int) -> int:
+    return _unpack(f, "<" + _INT_FORMATS[vtype])[0]
+
+
+def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
+    """Yield ``(key, value type)`` with ``f`` at the value. A value the caller leaves unread is skipped; one it starts it must read whole."""
+    if kv_count > _MAX_COUNT:
+        raise ValueError(f"GGUF with {kv_count} key/value pairs")
+    for _ in range(kv_count):
+        key = read_gguf_string(f, 1 << 20).decode("utf-8", "replace")
+        (vtype,) = _unpack(f, "<I")
+        value_at = f.tell()
+        yield key, vtype
+        if f.tell() == value_at and not _skip_gguf_value(f, vtype):
+            raise ValueError(f"cannot skip GGUF value type {vtype}")
+
+
+def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+    if tensor_count > _MAX_COUNT:
+        raise ValueError(f"GGUF with {tensor_count} tensors")
+    for _ in range(tensor_count):
+        name = read_gguf_string(f, 1 << 20)
+        (n_dims,) = _unpack(f, "<I")
+        if n_dims > 16:
+            raise ValueError(f"GGUF tensor with {n_dims} dimensions")
+        *dims, ggml_type, _offset = _unpack(f, f"<{n_dims}QIQ")
+        yield name, tuple(dims), ggml_type
+
+
+def _parse_gguf_has_tensor(path: str, matches: Callable[[bytes], bool]) -> Optional[bool]:
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, tensor_count, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC or tensor_count > 1 << 20 or kv_count > 1 << 20:
-                return None
-
-            for _ in range(kv_count):
-                klen_bytes = f.read(8)
-                if len(klen_bytes) < 8:
-                    return None
-                klen = struct.unpack("<Q", klen_bytes)[0]
-                if klen > 1 << 20 or len(f.read(klen)) < klen:
-                    return None
-                vtype_bytes = f.read(4)
-                if len(vtype_bytes) < 4 or not _skip_gguf_value(
-                    f, struct.unpack("<I", vtype_bytes)[0]
-                ):
-                    return None
-
-            for _ in range(tensor_count):
-                nlen_bytes = f.read(8)
-                if len(nlen_bytes) < 8:
-                    return None
-                nlen = struct.unpack("<Q", nlen_bytes)[0]
-                if nlen > 1 << 20:
-                    return None
-                name_bytes = f.read(nlen)
-                ndim_bytes = f.read(4)
-                if len(name_bytes) < nlen or len(ndim_bytes) < 4:
-                    return None
-                n_dimensions = struct.unpack("<I", ndim_bytes)[0]
-                if n_dimensions > 16:
-                    return None
-                # dimensions (u64 each), ggml type (u32), and data offset (u64)
-                trailer_size = n_dimensions * 8 + 4 + 8
-                if len(f.read(trailer_size)) < trailer_size:
-                    return None
-                if name_bytes.decode("utf-8", "replace").startswith("cls."):
-                    return True
-    except OSError as e:
-        logger.debug(f"_parse_gguf_has_classifier_head: cannot open {path}: {e}")
+            tensor_count, kv_count = read_gguf_counts(f)
+            for _ in iter_gguf_kv(f, kv_count):
+                pass
+            return any(matches(name) for name, _, _ in iter_gguf_tensors(f, tensor_count))
+    except (OSError, ValueError) as e:
+        logger.debug(f"_parse_gguf_has_tensor: cannot read {path}: {e}")
         return None
-    except Exception as e:
-        logger.debug(f"_parse_gguf_has_classifier_head: parse failure on {path}: {e}")
-        return None
-    return False
 
 
-def _gguf_shard_has_classifier_head(path: str) -> Optional[bool]:
-    key = _cache_key(path)
-    if key is None:
-        return None
-    with _CACHE_LOCK:
-        if key in _CLASSIFIER_HEAD_CACHE:
-            return _CLASSIFIER_HEAD_CACHE[key]
-    result = _parse_gguf_has_classifier_head(path)
-    with _CACHE_LOCK:
-        while len(_CLASSIFIER_HEAD_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _CLASSIFIER_HEAD_CACHE.pop(next(iter(_CLASSIFIER_HEAD_CACHE)))
-            except StopIteration:
-                break
-        _CLASSIFIER_HEAD_CACHE[key] = result
-    return result
+def _parse_gguf_has_classifier_head(path: str) -> Optional[bool]:
+    return _parse_gguf_has_tensor(path, lambda name: name.startswith(b"cls."))
 
 
 def _gguf_has_classifier_head(path: str) -> Optional[bool]:
@@ -682,88 +525,23 @@ def _gguf_has_classifier_head(path: str) -> Optional[bool]:
         return None
     if not complete:
         return None
-    results = [_gguf_shard_has_classifier_head(str(shard)) for shard in shards]
+    results = [_cached(_parse_gguf_has_classifier_head, str(shard)) for shard in shards]
     if any(result is True for result in results):
         return True
     return False if results and all(result is False for result in results) else None
 
 
 def _parse_gguf_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
-    """Exact full-name match against the GGUF tensor table, without mapping the tensor data in."""
-    try:
-        with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, tensor_count, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC or tensor_count > 1 << 20 or kv_count > 1 << 20:
-                return None
-
-            for _ in range(kv_count):
-                klen_bytes = f.read(8)
-                if len(klen_bytes) < 8:
-                    return None
-                klen = struct.unpack("<Q", klen_bytes)[0]
-                if klen > 1 << 20 or len(f.read(klen)) < klen:
-                    return None
-                vtype_bytes = f.read(4)
-                if len(vtype_bytes) < 4 or not _skip_gguf_value(
-                    f, struct.unpack("<I", vtype_bytes)[0]
-                ):
-                    return None
-
-            wanted = wanted_name.encode("utf-8")
-            for _ in range(tensor_count):
-                nlen_bytes = f.read(8)
-                if len(nlen_bytes) < 8:
-                    return None
-                nlen = struct.unpack("<Q", nlen_bytes)[0]
-                if nlen > 1 << 20:
-                    return None
-                name_bytes = f.read(nlen)
-                ndim_bytes = f.read(4)
-                if len(name_bytes) < nlen or len(ndim_bytes) < 4:
-                    return None
-                n_dimensions = struct.unpack("<I", ndim_bytes)[0]
-                if n_dimensions > 16:
-                    return None
-                # dimensions (u64 each), ggml type (u32), and data offset (u64)
-                trailer_size = n_dimensions * 8 + 4 + 8
-                if len(f.read(trailer_size)) < trailer_size:
-                    return None
-                if name_bytes == wanted:
-                    return True
-    except OSError as e:
-        logger.debug(f"_parse_gguf_has_named_tensor: cannot open {path}: {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"_parse_gguf_has_named_tensor: parse failure on {path}: {e}")
-        return None
-    return False
+    wanted = wanted_name.encode("utf-8")
+    return _parse_gguf_has_tensor(path, lambda name: name == wanted)
 
 
 def _gguf_shard_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
-    """Cached single-shard tensor-name lookup, keyed by (path, mtime, size, name)."""
-    fkey = _cache_key(path)
-    if fkey is None:
-        return None
-    ckey = (fkey, wanted_name)
-    with _CACHE_LOCK:
-        if ckey in _NAMED_TENSOR_CACHE:
-            return _NAMED_TENSOR_CACHE[ckey]
-    result = _parse_gguf_has_named_tensor(path, wanted_name)
-    with _CACHE_LOCK:
-        while len(_NAMED_TENSOR_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _NAMED_TENSOR_CACHE.pop(next(iter(_NAMED_TENSOR_CACHE)))
-            except StopIteration:
-                break
-        _NAMED_TENSOR_CACHE[ckey] = result
-    return result
+    return _cached(_parse_gguf_has_named_tensor, path, wanted_name)
 
 
 def mtp_drafter_loads_standalone(path: str) -> bool:
-    """False for a head lacking both token_embd.weight and nextn_shared_target_tensors, checked across shards; it would fail at launch; fails open if unseen."""
+    """Checks all shards; fails open if they cannot be seen."""
     from utils.models.model_config import colocated_split_shards
 
     try:
@@ -787,80 +565,24 @@ def mtp_drafter_loads_standalone(path: str) -> bool:
 
 
 def _parse_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
-    """Bool value of ``wanted_key`` (GGUF vtype 7), or ``None`` if absent or unreadable. Mirrors ``_parse_gguf_header`` for a single bool key."""
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return None
-
-            for _ in range(kv_count):
-                try:
-                    klen_bytes = f.read(8)
-                    if len(klen_bytes) < 8:
-                        break
-                    klen = struct.unpack("<Q", klen_bytes)[0]
-                    if klen > 1 << 20:
-                        break
-                    kbytes = f.read(klen)
-                    if len(kbytes) < klen:
-                        break
-                    key = kbytes.decode("utf-8", "replace")
-                    vt_bytes = f.read(4)
-                    if len(vt_bytes) < 4:
-                        break
-                    vtype = struct.unpack("<I", vt_bytes)[0]
-
-                    if key == wanted_key and vtype == 7:  # BOOL (1 byte)
-                        bbyte = f.read(1)
-                        if len(bbyte) < 1:
-                            break
-                        return bbyte[0] != 0
-                    if key == wanted_key and vtype == 9:  # BOOL array: whether any is set
-                        head = f.read(12)
-                        if len(head) < 12:
-                            break
-                        atype, alen = struct.unpack("<IQ", head)
-                        if atype != 7 or alen > 1 << 20:
-                            break
-                        values = f.read(alen)
-                        if len(values) < alen:
-                            break
-                        return any(values)
-                    if not _skip_gguf_value(f, vtype):
-                        break
-                except (struct.error, UnicodeDecodeError):
-                    break
-    except OSError as e:
-        logger.debug(f"_parse_gguf_bool: cannot open {path}: {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"_parse_gguf_bool: parse failure on {path}: {e}")
-        return None
+            _, kv_count = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, kv_count):
+                if key == wanted_key and vtype == 7:
+                    return _unpack(f, "<?")[0]
+                if key == wanted_key and vtype == 9:
+                    atype, alen = _unpack(f, "<IQ")
+                    if atype != 7 or alen > 1 << 20:
+                        return None
+                    return any(_unpack(f, f"<{alen}?"))
+    except (OSError, ValueError) as e:
+        logger.debug(f"_parse_gguf_bool: cannot read {path}: {e}")
     return None
 
 
 def _read_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
-    """Cached single-bool-key read, keyed by (path, mtime, size, wanted_key)."""
-    fkey = _cache_key(path)
-    if fkey is None:
-        return None
-    ckey = (fkey, wanted_key)
-    with _CACHE_LOCK:
-        if ckey in _BOOL_CACHE:
-            return _BOOL_CACHE[ckey]
-    result = _parse_gguf_bool(path, wanted_key)
-    with _CACHE_LOCK:
-        while len(_BOOL_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _BOOL_CACHE.pop(next(iter(_BOOL_CACHE)))
-            except StopIteration:
-                break
-        _BOOL_CACHE[ckey] = result
-    return result
+    return _cached(_parse_gguf_bool, path, wanted_key)
 
 
 def _parse_gguf_has_mrope_sections(path: str) -> Optional[bool]:
@@ -868,49 +590,17 @@ def _parse_gguf_has_mrope_sections(path: str) -> Optional[bool]:
     nonzero: Dict[str, bool] = {}
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return None
-            for _ in range(kv_count):
-                klen_bytes = f.read(8)
-                if len(klen_bytes) < 8:
-                    return None
-                klen = struct.unpack("<Q", klen_bytes)[0]
-                if klen > 1 << 20:
-                    return None
-                kbytes = f.read(klen)
-                vt_bytes = f.read(4)
-                if len(kbytes) < klen or len(vt_bytes) < 4:
-                    return None
-                key = kbytes.decode("utf-8", "replace")
-                vtype = struct.unpack("<I", vt_bytes)[0]
+            _, kv_count = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, kv_count):
                 if vtype == 8 and key == "general.architecture":
-                    slen_bytes = f.read(8)
-                    if len(slen_bytes) < 8:
-                        return None
-                    slen = struct.unpack("<Q", slen_bytes)[0]
-                    if slen > 1 << 22:
-                        return None
-                    arch = f.read(slen).decode("utf-8", "replace")
+                    arch = read_gguf_string(f).decode("utf-8", "replace")
                 elif vtype == 9 and key.endswith(".rope.dimension_sections"):
-                    ahead = f.read(12)
-                    if len(ahead) < 12:
-                        return None
-                    atype, alen = struct.unpack("<IQ", ahead)
+                    atype, alen = _unpack(f, "<IQ")
                     # llama.cpp reads these as int32 (get_key_or_arr, at most 4).
                     if atype not in (4, 5) or alen > 16:
                         return None
-                    data = f.read(4 * alen)
-                    if len(data) < 4 * alen:
-                        return None
-                    values = struct.unpack(f"<{alen}{'I' if atype == 4 else 'i'}", data)
-                    nonzero[key] = any(values)
-                elif not _skip_gguf_value(f, vtype):
-                    return None
-    except (OSError, struct.error, UnicodeDecodeError) as e:
+                    nonzero[key] = any(_unpack(f, f"<{alen}{_INT_FORMATS[atype]}"))
+    except (OSError, ValueError) as e:
         logger.debug(f"_parse_gguf_has_mrope_sections: cannot read {path}: {e}")
         return None
     if arch is None:
@@ -919,143 +609,42 @@ def _parse_gguf_has_mrope_sections(path: str) -> Optional[bool]:
 
 
 def gguf_has_mrope_sections(path: str) -> Optional[bool]:
-    """Whether the selected architecture declares a nonzero ``rope.dimension_sections``.
-
-    llama.cpp makes a DFlash drafter M-RoPE exactly when this holds (``llama_model_rope_type``), and an M-RoPE target is what pins an image to one position. ``False`` is a readable header without the key (or all zeros); ``None`` is unreadable, so callers can fail open."""
-    fkey = _cache_key(path)
-    if fkey is None:
-        return None
-    with _CACHE_LOCK:
-        if fkey in _MROPE_SECTIONS_CACHE:
-            return _MROPE_SECTIONS_CACHE[fkey]
-    result = _parse_gguf_has_mrope_sections(path)
-    with _CACHE_LOCK:
-        while len(_MROPE_SECTIONS_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _MROPE_SECTIONS_CACHE.pop(next(iter(_MROPE_SECTIONS_CACHE)))
-            except StopIteration:
-                break
-        _MROPE_SECTIONS_CACHE[fkey] = result
-    return result
+    """A DFlash drafter is M-RoPE exactly when this is True; None (unreadable) lets callers fail open."""
+    return _cached(_parse_gguf_has_mrope_sections, path)
 
 
 def _parse_gguf_string(path: str, wanted_key: str) -> Optional[str]:
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return None
-
-            for _ in range(kv_count):
-                try:
-                    klen_bytes = f.read(8)
-                    if len(klen_bytes) < 8:
-                        break
-                    klen = struct.unpack("<Q", klen_bytes)[0]
-                    if klen > 1 << 20:
-                        break
-                    kbytes = f.read(klen)
-                    if len(kbytes) < klen:
-                        break
-                    key = kbytes.decode("utf-8", "replace")
-                    vt_bytes = f.read(4)
-                    if len(vt_bytes) < 4:
-                        break
-                    vtype = struct.unpack("<I", vt_bytes)[0]
-
-                    if key == wanted_key and vtype == 8:
-                        slen_bytes = f.read(8)
-                        if len(slen_bytes) < 8:
-                            break
-                        slen = struct.unpack("<Q", slen_bytes)[0]
-                        if slen > 1 << 22:
-                            break
-                        sbytes = f.read(slen)
-                        if len(sbytes) < slen:
-                            break
-                        return sbytes.decode("utf-8", "replace")
-                    if not _skip_gguf_value(f, vtype):
-                        break
-                except (struct.error, UnicodeDecodeError):
-                    break
-    except OSError as e:
-        logger.debug(f"_parse_gguf_string: cannot open {path}: {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"_parse_gguf_string: parse failure on {path}: {e}")
-        return None
+            _, kv_count = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, kv_count):
+                if key == wanted_key and vtype == 8:
+                    return read_gguf_string(f).decode("utf-8", "replace")
+    except (OSError, ValueError) as e:
+        logger.debug(f"_parse_gguf_string: cannot read {path}: {e}")
     return None
 
 
 def _read_gguf_string(path: str, wanted_key: str) -> Optional[str]:
-    fkey = _cache_key(path)
-    if fkey is None:
-        return None
-    ckey = (fkey, wanted_key)
-    with _CACHE_LOCK:
-        if ckey in _STRING_CACHE:
-            return _STRING_CACHE[ckey]
-    result = _parse_gguf_string(path, wanted_key)
-    with _CACHE_LOCK:
-        while len(_STRING_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _STRING_CACHE.pop(next(iter(_STRING_CACHE)))
-            except StopIteration:
-                break
-        _STRING_CACHE[ckey] = result
-    return result
-
-
-# GGUF scalar type id -> struct code; GGUF is little-endian, so every read prefixes "<".
-_INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
+    return _cached(_parse_gguf_string, path, wanted_key)
 
 
 def _parse_gguf_split_count(path: str) -> Optional[int]:
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return None
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return None
-            for _ in range(kv_count):
-                (klen,) = struct.unpack("<Q", f.read(8))
-                if klen > 1 << 20:
-                    return None
-                key = f.read(klen)
-                (vtype,) = struct.unpack("<I", f.read(4))
-                if key == b"split.count" and vtype in _INT_FORMATS:
-                    fmt = "<" + _INT_FORMATS[vtype]
-                    return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
-                if not _skip_gguf_value(f, vtype):
-                    return None
-    except (OSError, struct.error) as e:
+            _, kv_count = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, kv_count):
+                if key == "split.count" and vtype in _INT_FORMATS:
+                    return read_gguf_int(f, vtype)
+    except (OSError, ValueError) as e:
         logger.debug(f"_parse_gguf_split_count: cannot read {path}: {e}")
         return None
     return 0
 
 
 def read_gguf_split_count(path: str) -> Optional[int]:
-    """``split.count``, ``0`` when absent (as llama.cpp reads it), or ``None`` when the file is not a readable GGUF."""
-    fkey = _cache_key(path)
-    if fkey is None:
-        return None
-    with _CACHE_LOCK:
-        if fkey in _SPLIT_COUNT_CACHE:
-            return _SPLIT_COUNT_CACHE[fkey]
-    result = _parse_gguf_split_count(path)
-    with _CACHE_LOCK:
-        while len(_SPLIT_COUNT_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _SPLIT_COUNT_CACHE.pop(next(iter(_SPLIT_COUNT_CACHE)))
-            except StopIteration:
-                break
-        _SPLIT_COUNT_CACHE[fkey] = result
-    return result
+    """0 when absent, as llama.cpp reads it; None if not a readable GGUF."""
+    return _cached(_parse_gguf_split_count, path)
 
 
 _MAX_GGUF_VOCAB_ENTRIES = 2_000_000
@@ -1067,47 +656,22 @@ def _parse_gguf_marker_tokens_stream(f: BinaryIO) -> Optional[Tuple[list[str], b
     marker_bytes = {token.encode("utf-8"): token for token in GGUF_AUDIO_CLASSIFIER_TOKENS}
 
     try:
-        head = f.read(24)
-        if len(head) < 24:
-            return None
-        magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-        if magic != _GGUF_MAGIC:
-            return None
+        _, kv_count = read_gguf_counts(f)
         marker_tokens: dict[str, int] = {}
         token_types: Optional[bytes] = None
         snac_probe: Optional[dict[int, bool]] = None
-        for _ in range(kv_count):
-            klen_bytes = f.read(8)
-            if len(klen_bytes) < 8:
-                return None
-            klen = struct.unpack("<Q", klen_bytes)[0]
-            if klen > 1 << 20:
-                return None
-            key = f.read(klen).decode("utf-8", "replace")
-            vt_bytes = f.read(4)
-            if len(vt_bytes) < 4:
-                return None
-            vtype = struct.unpack("<I", vt_bytes)[0]
+        for key, vtype in iter_gguf_kv(f, kv_count):
             if key == "tokenizer.ggml.token_type" and vtype == 9:
-                raw_header = f.read(12)
-                if len(raw_header) != 12:
-                    return None
-                atype, alen = struct.unpack("<IQ", raw_header)
+                atype, alen = _unpack(f, "<IQ")
                 if atype != 5 or alen > _MAX_GGUF_VOCAB_ENTRIES:
                     return None
-                raw_types = f.read(4 * alen)
-                if len(raw_types) != 4 * alen:
+                token_types = f.read(4 * alen)
+                if len(token_types) != 4 * alen:
                     return None
-                token_types = raw_types
                 continue
             if key != "tokenizer.ggml.tokens" or vtype != 9:
-                if not _skip_gguf_value(f, vtype):
-                    return None
                 continue
-            raw_header = f.read(12)
-            if len(raw_header) != 12:
-                return None
-            atype, alen = struct.unpack("<IQ", raw_header)
+            atype, alen = _unpack(f, "<IQ")
             if atype != 8 or alen > _MAX_GGUF_VOCAB_ENTRIES:
                 return None
             # SNAC classification depends on the tokens at these exact IDs.
@@ -1140,7 +704,7 @@ def _parse_gguf_marker_tokens_stream(f: BinaryIO) -> Optional[Tuple[list[str], b
             and struct.unpack_from("<i", token_types, 4 * index)[0] in {2, 3, 4}
         ]
         return markers, all(snac_probe.values())
-    except (OSError, struct.error) as e:
+    except (OSError, ValueError) as e:
         logger.debug(f"_parse_gguf_marker_tokens_stream: cannot read stream: {e}")
     return None
 
@@ -1165,26 +729,16 @@ def classify_gguf_tts_audio_prefix(data: bytes) -> Tuple[Optional[str], bool]:
     return (audio_type if is_tts_audio_type(audio_type) else None), True
 
 
-def read_gguf_tts_audio_type(path: str) -> Optional[str]:
+def _parse_gguf_tts_audio_type(path: str) -> Optional[str]:
     from utils.audio_tokens import classify_gguf_vocab_audio_type, is_tts_audio_type
 
-    fkey = _cache_key(path)
-    if fkey is None:
-        return None
-    with _CACHE_LOCK:
-        if fkey in _TTS_AUDIO_TYPE_CACHE:
-            return _TTS_AUDIO_TYPE_CACHE[fkey]
     parsed = _parse_gguf_marker_tokens(path)
     audio_type = classify_gguf_vocab_audio_type(set(parsed[0]), parsed[1]) if parsed else None
-    result = audio_type if is_tts_audio_type(audio_type) else None
-    with _CACHE_LOCK:
-        while len(_TTS_AUDIO_TYPE_CACHE) >= _CACHE_MAX_ENTRIES:
-            try:
-                _TTS_AUDIO_TYPE_CACHE.pop(next(iter(_TTS_AUDIO_TYPE_CACHE)))
-            except StopIteration:
-                break
-        _TTS_AUDIO_TYPE_CACHE[fkey] = result
-    return result
+    return audio_type if is_tts_audio_type(audio_type) else None
+
+
+def read_gguf_tts_audio_type(path: str) -> Optional[str]:
+    return _cached(_parse_gguf_tts_audio_type, path)
 
 
 def read_gguf_chat_template(path: str) -> Optional[str]:
@@ -1195,44 +749,28 @@ def read_gguf_chat_template(path: str) -> Optional[str]:
 
 
 def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
-    """{key: int or list of ints} for the wanted integer / integer-array keys present in the header; {} if unreadable."""
     wanted = set(wanted_keys)
     found: Dict[str, Any] = {}
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return {}
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return {}
-            for _ in range(kv_count):
-                if len(found) == len(wanted):
-                    break
-                klen = struct.unpack("<Q", f.read(8))[0]
-                if klen > 1 << 20:
-                    return {}
-                key = f.read(klen).decode("utf-8", "replace")
-                vtype = struct.unpack("<I", f.read(4))[0]
+            _, kv_count = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, kv_count):
                 if key in wanted and vtype in _INT_FORMATS:
-                    fmt = "<" + _INT_FORMATS[vtype]
-                    found[key] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+                    found[key] = read_gguf_int(f, vtype)
                 elif key in wanted and vtype == 9:
-                    atype, alen = struct.unpack("<IQ", f.read(12))
+                    atype, alen = _unpack(f, "<IQ")
                     if atype not in _INT_FORMATS or alen > 1 << 24:
                         return {}
-                    fmt = f"<{alen}{_INT_FORMATS[atype]}"
-                    found[key] = list(struct.unpack(fmt, f.read(struct.calcsize(fmt))))
-                elif not _skip_gguf_value(f, vtype):
-                    return {}
-    except (OSError, struct.error, UnicodeDecodeError) as e:
+                    found[key] = list(_unpack(f, f"<{alen}{_INT_FORMATS[atype]}"))
+                if len(found) == len(wanted):
+                    break
+    except (OSError, ValueError) as e:
         logger.debug(f"read_gguf_ints: cannot read {path}: {e}")
         return {}
     return found
 
 
 def read_gguf_architecture(path: str) -> Optional[str]:
-    """``general.architecture``, or ``None`` when absent / unreadable / not a GGUF. Reads only the requested key instead of walking the rest of the header."""
     architecture = _read_gguf_string(path, "general.architecture")
     if isinstance(architecture, str) and architecture.strip():
         return architecture.strip()
@@ -1240,37 +778,33 @@ def read_gguf_architecture(path: str) -> Optional[str]:
 
 
 def read_mmproj_audio_capability(path: str) -> Optional[bool]:
-    """``clip.has_audio_encoder`` from an mmproj GGUF (e.g. Gemma 4's gemma4ua): ``True``/``False`` if present, ``None`` if absent or unreadable. Flags audio-input models independently of tokenizer token names."""
     return _read_gguf_bool(path, "clip.has_audio_encoder")
 
 
 def read_mmproj_vision_projector_type(path: str) -> Optional[str]:
-    """The image tower's family (``qwen3vl_merger``, ``gemma4v``, ``pixtral``, ...), which llama.cpp keys its image-token limits on. Mixed-modality projectors (Gemma 4, LFM3) carry it only under ``clip.vision.projector_type``; single-tower ones under ``clip.projector_type``. None if absent or unreadable."""
+    """Mixed-modality projectors use clip.vision.projector_type; single-tower ones clip.projector_type."""
     return _read_gguf_string(path, "clip.vision.projector_type") or _read_gguf_string(
         path, "clip.projector_type"
     )
 
 
 def read_mmproj_vision_capability(path: str) -> Optional[bool]:
-    """``clip.has_vision_encoder`` from an mmproj GGUF: ``True``/``False`` if
-    present, ``None`` if absent/unreadable."""
     return _read_gguf_bool(path, "clip.has_vision_encoder")
 
 
 def mmproj_capabilities(path: str) -> Tuple[bool, bool]:
-    """``(declares_audio_encoder, accepts_image)`` for the projector at *path*. A projector serving both modalities declares both (Qwen2.5-Omni), so an audio-only declaration (ultravox, Voxtral, Qwen3-ASR) is evidence of no vision tower. One declaring neither, an older convert or a file this reader could not open, is unknown rather than audio-only and stays image-capable."""
+    """A projector declaring neither audio nor vision is unknown and stays image-capable."""
     vision = read_mmproj_vision_capability(path)
     audio = read_mmproj_audio_capability(path)
     return audio is True, (vision is True or audio is not True)
 
 
 def mmproj_accepts_image(path: str) -> bool:
-    """Whether images may be sent to the model this projector serves; see :func:`mmproj_capabilities`."""
     return mmproj_capabilities(path)[1]
 
 
 def is_mmproj_by_metadata(meta: Optional[Dict[str, str]]) -> Optional[bool]:
-    """True/False from general.type, None to fall back to filename; architecture clip wins, as older converters wrote general.type as clip-vision."""
+    """Architecture clip wins, as older converters wrote general.type as clip-vision."""
     if not meta:
         return None
     if (meta.get("general.architecture") or "").lower() == "clip":
@@ -1298,7 +832,7 @@ def _normalize_url(url: str) -> Optional[str]:
         return value
     host, separator, path = value.partition("/")
     host = host.lower()
-    # Hugging Face owner/repo IDs are case-insensitive, but arbitrary host, file, and revision paths are not.
+    # HF owner/repo IDs are case-insensitive; other hosts, files and revision paths are not.
     if host == "huggingface.co" and len(path.split("/")) == 2:
         path = path.casefold()
     return host + (separator + path if separator else "")
@@ -1379,29 +913,33 @@ def _weight_url_looks_like_derivative_of_projector(weight_url: str, projector_ur
 
 # Finetunes inherit the vision tower, so these pair by projector type + width, not branding.
 _FUNCTIONAL_PROJECTOR_TYPES = {
-    "gemma4": "gemma4v",
-    "qwen35": "qwen3vl_merger",
-    "qwen35moe": "qwen3vl_merger",
+    "gemma4": ("gemma4v", "gemma4uv"),
+    "qwen3vl": ("qwen3vl_merger",),
+    "qwen3vlmoe": ("qwen3vl_merger",),
+    "qwen35": ("qwen3vl_merger",),
+    "qwen35moe": ("qwen3vl_merger",),
 }
 
 
 def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optional[bool], str]:
-    """Gemma 4 and Qwen3.5 / 3.6: pair by projector type + projection dim, not branding. None = unknown."""
-    arch = read_gguf_architecture(weight_path)
-    expected_type = _FUNCTIONAL_PROJECTOR_TYPES.get(arch or "")
-    if expected_type is None:
-        return None, ""
+    """None means unknown."""
+    arch = read_gguf_architecture(weight_path) or ""
     projector_type = read_mmproj_vision_projector_type(mmproj_path)
-    if projector_type != expected_type:
+    if projector_type not in _FUNCTIONAL_PROJECTOR_TYPES.get(arch, ()):
         return None, ""
-    if expected_type == "qwen3vl_merger" and _read_gguf_bool(
-        mmproj_path, "clip.vision.is_deepstack_layers"
-    ):
-        # Qwen3-VL shares the type and width, but its deepstack output is wider and llama-server refuses it.
-        return False, "Qwen3-VL deepstack projector"
+    if projector_type == "qwen3vl_merger":
+        # Qwen3-VL and later Qwens share type and width; llama-server rejects deepstack mismatches.
+        deepstack = _read_gguf_bool(mmproj_path, "clip.vision.is_deepstack_layers")
+        needs_deepstack = arch.startswith("qwen3vl")
+        if deepstack is None and needs_deepstack:
+            return None, ""
+        if bool(deepstack) != needs_deepstack:
+            return (
+                False,
+                f"Qwen3-VL deepstack projector: {bool(deepstack)}, needed: {needs_deepstack}",
+            )
     embedding_length = read_gguf_embedding_length(weight_path)
-    dims = _parse_gguf_arch_uints(mmproj_path, frozenset({"vision.projection_dim"})) or {}
-    projection_dim = dims.get("vision.projection_dim")
+    projection_dim = read_gguf_arch_uint(mmproj_path, "vision.projection_dim")
     if not embedding_length or not projection_dim:
         return None, ""
     if embedding_length != projection_dim:
@@ -1409,8 +947,7 @@ def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optiona
             f"{arch}.embedding_length {embedding_length} != "
             f"clip.vision.projection_dim {projection_dim}"
         )
-    # Sizes share widths (Qwen3.5 2B and 35B-A3B are both 2048) but not vision towers, so a
-    # size conflict withholds the rescue and leaves the verdict to the identity metadata.
+    # Sizes can share widths but not vision towers, so a size conflict leaves it to identity metadata.
     weight_sizes = _model_size_tokens(weight_path)
     projector_sizes = _model_size_tokens(mmproj_path)
     if weight_sizes and projector_sizes and weight_sizes.isdisjoint(projector_sizes):
@@ -1422,7 +959,6 @@ _SIZE_TOKEN_RE = re.compile(r"[ae]?\d+(?:\.\d+)?b", re.IGNORECASE)
 
 
 def _model_size_tokens(path: str) -> frozenset[str]:
-    """Parameter-count tokens (``35b``, ``a3b``, ``e4b``) in the name, basename and filename."""
     meta = read_gguf_general_metadata(path) or {}
     text = " ".join(
         (meta.get("general.name") or "", meta.get("general.basename") or "", Path(path).stem)
@@ -1435,7 +971,7 @@ def _model_size_tokens(path: str) -> frozenset[str]:
 def pairing_score(
     weight_meta: Optional[Dict[str, str]], mmproj_meta: Optional[Dict[str, str]]
 ) -> int:
-    """Pairing confidence: 100 = base_model URL match, 90 = derivative URL, 80 = basename + org, 60 = basename, -1 = definitive mismatch, 0 = decide from filename."""
+    """100 = URL match, 90 = derivative, 80 = basename+org, 60 = basename, -1 = mismatch, 0 = use filename."""
     if not weight_meta or not mmproj_meta:
         return 0
 
@@ -1471,7 +1007,7 @@ def pairing_score(
     return 0
 
 
-# GGUF ``general.architecture`` strings that intrinsically identify embedding models. Generic ``bert`` is deliberately absent: without pooling_type its required CLS/MEAN pooling cannot be recovered, and a ``cls.*`` tensor makes an encoder a reranker instead, so matches are gated on the tensor table.
+# Generic bert is deliberately absent: without pooling_type its CLS/MEAN pooling is unrecoverable.
 GGUF_EMBEDDING_ARCHITECTURES: frozenset[str] = frozenset(
     {
         "modern-bert",
@@ -1487,7 +1023,6 @@ GGUF_EMBEDDING_ARCHITECTURES: frozenset[str] = frozenset(
     }
 )
 
-# Name hints for model, file and intrinsic GGUF names whose architecture is not yet above.
 _EMBEDDING_NAME_HINTS: tuple[str, ...] = (
     "nomic-embed",
     "llama-embed",
@@ -1502,7 +1037,6 @@ _RERANKER_NAME_HINTS: tuple[str, ...] = ("reranker", "rerank")
 
 
 def is_gguf_embedding_architecture(architecture: Optional[str]) -> bool:
-    """True when ``architecture`` is a dedicated llama.cpp embedding arch."""
     return bool(architecture and architecture.strip().lower() in GGUF_EMBEDDING_ARCHITECTURES)
 
 
@@ -1519,7 +1053,6 @@ def is_gguf_embedding_model(
     model_identifier: Optional[str] = None,
     architecture: Optional[str] = None,
 ) -> bool:
-    """Whether a GGUF should be launched with ``--embedding`` for /v1/embeddings."""
     meta = read_gguf_general_metadata(gguf_path) or {}
     identifier_basename = None
     if model_identifier:
@@ -1540,12 +1073,12 @@ def is_gguf_embedding_model(
 
     arch = (architecture or meta.get("general.architecture") or "").strip().lower()
     if arch == "bert":
-        # A classifier head can prove that generic BERT is a reranker; llama-server otherwise defaults to NONE and /v1/embeddings returns HTTP 400.
+        # Generic bert lacks a known pooling type: llama-server defaults to NONE and /v1/embeddings gives 400.
         return False
     if is_gguf_embedding_architecture(arch):
-        # Generic BERT-family architectures also back cross-encoder rerankers, and their standardized cls.* tensors are intrinsic evidence of that role; an unreadable tensor table stays unclassified rather than guessing.
+        # These archs also back rerankers (cls.* tensors); an unreadable table stays unclassified.
         return _gguf_has_classifier_head(gguf_path) is False
     return any(_has_embedding_name_hint(value) for value in name_candidates)
 
 
-# Deliberately not re-exported: importing anything from THIS package runs utils.models.__init__, which pulls in model_config and therefore PyYAML, while core.inference.llama_cpp needs the verdict at import time. Import it from utils.gguf_archs.
+# The embedding-architecture check is not re-exported (this package needs PyYAML); use utils.gguf_archs.

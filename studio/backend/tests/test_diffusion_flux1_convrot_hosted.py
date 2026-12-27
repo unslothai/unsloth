@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1-schnell int8 asks for the hosted rotated file first and keeps the plain one behind it; nothing else moves."""
-
 import importlib.util
 import sys
 from pathlib import Path
@@ -42,7 +40,7 @@ def test_schnell_int8_asks_for_the_rotated_file_first_with_the_plain_chain_behin
     assert src.location == REPO
     own = _own(_names(src))
     assert own[0] == ROTATED
-    # Until the file is on the repo the plain hosted file still loads, so the change is inert.
+    # The plain hosted file still loads until the rotated one is on the repo.
     assert own[1:] == PLAIN
     assert src.declared_filenames == (ROTATED,)
 
