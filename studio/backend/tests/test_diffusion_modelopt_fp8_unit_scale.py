@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted ModelOpt FP8 (nvidia/Cosmos3-*-FP8) with dynamic activations on a torch build without the row-wise
+"""Hosted ModelOpt FP8 (nvidia/Cosmos3-*-FP8) with dynamic activations on a torch without the row-wise
 _scaled_mm (Windows wheels): the probe must route the dynamic GEMM through the unit-scale fallback instead of
-dropping to static scales, and leave builds with the row-wise kernel exactly as they were (CPU, emulated card)."""
+dropping to static scales, and leave builds with that kernel as is (emulated card)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from core.inference import diffusion_fp8_unit_scale as us  # noqa: E402
-from core.inference import diffusion_modelopt_fp8 as mo  # noqa: E402
+from core.inference import diffusion_fp8_unit_scale as us
+from core.inference import diffusion_modelopt_fp8 as mo
 
 ROWWISE_ERROR = "Rowwise scaling is not currently supported on your device"
 _REAL_ONES = torch.ones
