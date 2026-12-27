@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A comment, a heredoc or a line continuation hides no command from the checks before a terminal call."""
+
+import os
+import random
+import shlex
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from core.inference import self_kill_guard, tools
+
+RISKY = "git reset --hard"
+HIDDEN = [
+    "# note\n{}",
+    "# don't\n{}",
+    "ls # note\n{}",
+    "ls && # note\n{}",
+    "ls | # note\n{}",
+    "# note\r\n{}",
+    "echo a#b; {}",
+    "echo a\\ #b; {}",
+    "echo $#; {}",
+    "echo ${{x#y}}; {}",
+    "echo ${{x/ #/}}; {}",
+    "echo $'a\\'#'; {}",
+    "echo `ls # note`; {}",
+    'echo "$(ls "a #b")"; {}',
+    'echo "$(# note\n{})"',
+    'echo "$({})"',
+    "(# note\n{})",
+    "if true; then # note\n{}\nfi",
+    "bash -c '# note\n{}'",
+    "eval '# note\n{}'",
+    "cat <<EOF\n# a\nEOF\n{}",
+    "cat <<EOF\nit's\nEOF\n{}",
+    'cat <<EOF\n"\nEOF\n{}; echo "x"',
+    "cat <<E # note\nx\nE\n{}",
+    "cat <<EOF\nE\\\nOF\n{}\nEOF",
+    "cat <<EOF\n$(# note\n{})\nEOF",
+    "bash <<'EOF'\n# note\n{}\nEOF",
+    "echo $((1<<2)) # note\n{}\n2",
+]
+
+
+def _asks(command):
+    return tools.is_high_risk_tool_call("terminal", {"command": command})
+
+
+@pytest.mark.parametrize("line", HIDDEN)
+def test_a_command_behind_it_asks(line):
+    assert _asks(line.format(RISKY))
+
+
+@pytest.mark.parametrize(
+    "split", ["gi\\\nt reset --hard", "git \\\n reset --hard", "git reset --ha\\\nrd"]
+)
+def test_a_continued_line_is_read_as_one(split):
+    assert _asks(split)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(line.format("git status") for line in HIDDEN[:20] if "don't" not in line),
+        f"# {RISKY}\nls",
+        f"ls # {RISKY}",
+        f'echo "# {RISKY}"',
+        f"cat > a.py <<'EOF'\n# it's {RISKY}\nprint(1)\nEOF",
+        f"cat > notes.txt <<'EOF'\nfirst\n# then\n{RISKY}\nEOF\nls",
+    ],
+)
+def test_what_bash_does_not_run_does_not_ask(command):
+    assert not _asks(command)
+
+
+@pytest.mark.parametrize("line", ["ls {} x", "# note\nls {} x", "cat <<E\nit's\nE\nls {} x"])
+def test_the_scan_for_blocked_commands_reads_the_same(line, monkeypatch):
+    monkeypatch.setattr(tools, "_shell_is_posix", lambda: True)
+    assert "reboot" in tools._find_blocked_commands(line.format("# it's\nenv X=1 reboot; ls"))
+    assert not tools._find_blocked_commands(line.format("# reboot"))
+
+
+@pytest.mark.parametrize("line", ["{}", "ls # it's\n{}", "echo a#b; {}", "cat <<E\nx # y\nE\n{}"])
+def test_paths_of_the_host_are_seen_behind_it(line):
+    command = line.format("cat /home/someone/notes.txt")
+    assert tools._reaches_host_paths("terminal", command)
+    assert tools._host_path_operands("terminal", command) == [("/home/someone/notes.txt", False)]
+
+
+def test_the_guard_of_studio_itself_reads_a_continued_line(monkeypatch):
+    seen = []
+    monkeypatch.setattr(self_kill_guard, "kills_studio", lambda command: seen.append(command))
+    monkeypatch.setattr(tools, "_find_blocked_commands", lambda *_a, **_k: {"stop here"})
+    tools._bash_exec("ki\\\nll 1 # note")
+    assert "kill 1 " in seen
+
+
+SAFE = (
+    "ls|echo hi|grep -n '#' a.txt|echo a#b|echo ${x#y}|echo ${#x}|echo $#|echo a\\ #b|echo 'a # b'|"
+    "echo \"it's # x\"|echo $'a\\'#'|echo $'x\\n# y'|git log -1 #x|echo $((1<<2))|echo ${x/ #/}|"
+    'echo "$(ls "a #b")"|echo `ls "#"`|ls a"#"b|echo {a,#b}|echo "a \\" # b"'
+).split("|")
+RISKS = [
+    RISKY,
+    "git clean -fd",
+    "git checkout .",
+    "find . -delete",
+    "reboot now",
+    "find d -exec rm {} +",
+]
+COMMENTS = [
+    "# c",
+    "#",
+    "# don't",
+    '# say "x',
+    "# `ls",
+    "# $(ls",
+    "#; ls",
+    "# )",
+    "# <<EOF",
+    "# a \\",
+]
+
+
+def _random_lines(rng, depth = 0):
+    def gap(default = ""):
+        return rng.choice(
+            [default, "\n", f" {rng.choice(COMMENTS)}\n", f"\n{rng.choice(COMMENTS)}\n"]
+        )
+
+    def heredoc():
+        word = rng.choice(["EOF", "E"])
+        dash, written = rng.choice([("", "%s"), ("", "'%s'"), ("", "\\%s"), ("-", '"%s"')])
+        text = [*COMMENTS, "it's", 'say "x', "x = 1  # y", "a \\", f"$({RISKY})", RISKY, f"{word} "]
+        body = "".join(f"{line}\n" for line in rng.choices(text, k = rng.randint(0, 4)))
+        owner = rng.choice(["cat", "cat", "bash", "cat > f.sh"])
+        after = rng.choice(["", " | cat", f" {rng.choice(COMMENTS)}"])
+        return f"{owner} <<{dash}{written % word}{after}\n{body}{word}\n{one(depth + 1)}"
+
+    def one(depth):
+        kind = rng.random()
+        if kind < 0.3:
+            return rng.choice(RISKS)
+        if kind < 0.65 or depth > 2:
+            return rng.choice(SAFE)
+        if kind < 0.75:
+            return heredoc()
+        inner = gap() + _random_lines(rng, depth + 1)
+        if kind < 0.82:
+            return rng.choice(["bash -c ", "eval "]) + shlex.quote(inner)
+        shape = rng.choice(
+            ["({}\n)", "{{ {}\n}}", "if ls; then {}\nfi", "echo $({}\n)", 'echo "$({}\n)"']
+        )
+        return shape.format(inner)
+
+    joins = ["; ", "\n", " && ", " | ", " || ", "\r\n", None, None]
+    out = one(depth)
+    for _ in range(rng.randint(0, 2)):
+        out += (rng.choice(joins) or gap("\n")) + one(depth)
+    return out
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"), reason = "runs the lines in bash"
+)
+def test_what_bash_runs_of_random_lines_is_what_asks(tmp_path):
+    """The programs are stand-ins that note their arguments: none of them does anything."""
+    programs, work, seen = tmp_path / "bin", tmp_path / "work", tmp_path / "seen"
+    programs.mkdir()
+    work.mkdir()
+    bash = shutil.which("bash")
+    for name in ("git", "find", "reboot", "ls", "grep", "rm"):
+        stand_in = programs / name
+        stand_in.write_text(
+            f"#!{bash}\nprintf '%s\\1' {name} \"$@\" >> {shlex.quote(str(seen))}\n"
+            f"printf '\\2' >> {shlex.quote(str(seen))}\n"
+        )
+        stand_in.chmod(0o755)
+    for name in ("cat", "bash"):
+        os.symlink(shutil.which(name), programs / name)
+    rng = random.Random(int(os.environ.get("BASH_LINES_SEED", "1")))
+    risky_runs = 0
+    for _ in range(int(os.environ.get("BASH_LINES_RUNS", "400"))):
+        command = _random_lines(rng)
+        while rng.random() < 0.25 and len(command) > 2:
+            at = rng.randrange(1, len(command))
+            command = f"{command[:at]}\\\n{command[at:]}"
+        seen.write_bytes(b"")
+        subprocess.run(
+            [bash, "-c", command],
+            cwd = work,
+            env = {"PATH": str(programs)},
+            stdin = subprocess.DEVNULL,
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            timeout = 30,
+        )
+        calls = seen.read_bytes().decode(errors = "replace").split("\2")[:-1]
+        ran = [shlex.join(call.split("\1")[:-1]) for call in calls]
+        if risky := [call for call in ran if _asks(call)]:
+            risky_runs += 1
+            assert _asks(command), (command, risky)
+    assert risky_runs > 100
