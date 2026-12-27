@@ -208,7 +208,6 @@ def _run_cpu_fallback_load(
     cleanups = []
 
     def _prepare_cpu_fallback(_binary, failed_cmd, _env, _server_caps, **_kwargs):
-        # A silent plan of Auto's own launch works on a copy of the backend and starts nothing.
         if not llama_cpp._AS_AUTO_PLAN.silent:
             fallback_sources.append(list(failed_cmd))
         if cancel_in_prepare:

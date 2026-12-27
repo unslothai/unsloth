@@ -481,7 +481,6 @@ class TestAVirtualisedMetalDevice:
 
     def test_off_metal_nothing_is_touched(self, tmp_path, monkeypatch):
         cmd, _ = self._launch_pv(tmp_path, monkeypatch, metal = False, extra_args = ["-c", "0"])
-        # Once or twice: an argument that repeats Auto's own value may be left out.
         assert set(_ctx_values(cmd)) == {"0"}
 
 
