@@ -21,8 +21,10 @@ SWITCH = "UNSLOTH_OWN_VALUES_AS_AUTO"
 QWEN38 = "cuda-linux|qwen38_27b_q4kxl|v16|g4|r64|"
 QWEN38_AMD = "rocm-win|qwen38_27b_q4kxl|v16|g4|r64|"
 QWEN38_24 = "cuda-linux|qwen38_27b_q4kxl|v24|g4|r64|"
+QWEN38_6 = "cuda-linux|qwen38_27b_q4kxl|v06|g4|r32|"
 GEMMA_24 = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|"
 QWEN4_WIN = "cuda-win|qwen4_35b_a3b_q4kxl|v10|g4|r32|"
+IQ3_24 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v24|g3|r32|"
 IQ3_12 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|"
 R9700 = "rocm-linux|qwen4_35b_a3b_iq3xxs|v32|g4|r32|"
 IQ3 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|"
@@ -51,9 +53,12 @@ PROFILES = {
     "kv_f16": {"kv": "f16"},
     "ub": {"n_ubatch": 2048},
     "ub_1024": {"n_ubatch": 1024},
+    "drafter": {"spec": "mtp"},
+    "drafter_ctx": {"spec": "mtp", "depth": 2, "ctx": 32768},
     "gemma": GEMMA,
     "runs_auto": {"server_runs": 1},
     "runs_both": {"server_runs": 1, "ctx": 32768, "kv": "q8_0"},
+    "runs_drafter": {"server_runs": 1, "spec": "mtp", "depth": 2, "ctx": 32768},
     "runs_half": {"server_runs": 1, "ctx": 16384},
 }
 SAME = (
@@ -62,6 +67,8 @@ SAME = (
     (IQ3_12, "kv_f16"),
     (GEMMA_24, "one_slot"),
     (R9700, "ub"),
+    (QWEN38_6, "drafter"),
+    (IQ3, "drafter_ctx"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -85,7 +92,16 @@ def plans(tmp_path_factory):
     H.needs_fork()
     auto = [
         p + "auto"
-        for p in (QWEN38, QWEN38_AMD, IQ3, QWEN4_12, MUSE, QWEN4_16, *{c for c, _ in SAME[2:]})
+        for p in (
+            QWEN38,
+            QWEN38_AMD,
+            IQ3,
+            QWEN4_12,
+            MUSE,
+            QWEN4_16,
+            IQ3_24,
+            *{c for c, _ in SAME[2:]},
+        )
     ] + [GEMMA_AMD + "gemma"]
     own = [
         *dict.fromkeys([*WANT, *(c + o for c, o in SAME)]),
@@ -102,8 +118,9 @@ def plans(tmp_path_factory):
         ),
         MUSE + "kv",
         MUSE + "kv_4slots",
+        IQ3_24 + "drafter",
     ]
-    runs = [IQ3 + "runs_auto", IQ3 + "runs_both", IQ3 + "runs_half"]
+    runs = [IQ3 + f"runs_{k}" for k in ("auto", "both", "half", "drafter")]
     work = tmp_path_factory.mktemp("own_values")
     profiles = {k: {**AUTO, **v} for k, v in PROFILES.items()}
     first = H.plan_variants(work, [(auto, {}, RELEASE)], profiles)[0]
@@ -157,6 +174,13 @@ def test_autos_values_by_hand_give_autos_command(plans, cell, own):
     assert named == [a for a in auto[2] if a not in ("--cache-type-k", "--cache-type-v", "f16")]
     assert (auto[0]["env_added"], _facts(auto)) == (hand[0]["env_added"], _facts(hand))
     assert off[cell + own][1] != auto[1], "without the repair the launch differs here"
+
+
+def test_a_drafter_by_hand_keeps_the_slots(plans):
+    on, off = plans
+    cell = IQ3_24 + "drafter"
+    assert _facts(on[IQ3_24 + "auto"])[1:3] == (186112, 1)
+    assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == 4
 
 
 def test_more_context_is_not_worth_slots(plans):
@@ -213,6 +237,12 @@ def test_more_than_one_slot_keeps_every_argument(plans):
     by_hand = {QWEN38 + "half", QWEN38_24 + "two_slots", GEMMA_AMD + "gemma_ctx"}
     assert by_hand <= set(cells)
     assert {_facts(off[c])[2] for c in by_hand} == {2, 4}
+
+
+def test_a_drafter_set_by_hand_is_not_loaded_again(plans):
+    on, _off = plans
+    assert on[IQ3 + "runs_drafter"][1] == on[IQ3 + "drafter_ctx"][1], "Auto's launch is what runs"
+    assert on[IQ3 + "runs_drafter"][0]["started"]["reused"]
 
 
 def test_a_started_server_records_what_the_user_set(plans):
@@ -324,6 +354,28 @@ def test_slots_and_batch_set_by_hand():
     assert _verdict(L._AsAutoPlan(OWN, batch), AUTO_FACTS, 0) == "own"
     assert _verdict(L._AsAutoPlan(four, tries), AUTO_FACTS) == [(0, False, 0)]
     assert _verdict(L._AsAutoPlan(four, tries[:1]), AUTO_FACTS, 0) == "own"
+
+
+def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
+    kind = (L._AsAutoTry(auto_draft = True),)
+    depth = (L._AsAutoTry(auto_draft = True, draft_depth = 2),)
+    auto = AUTO_FACTS._replace(draft_kind = "draft-mtp")
+    own = auto._replace(experts = 0.2, launch = (1,))
+    auto = auto._replace(experts = 0.4)
+    for tries in (kind, depth):
+        assert _verdict(L._AsAutoPlan(own, tries), auto, 0) == "auto"
+        assert L._AsAutoPlan(own, tries).starts(auto, 0, None)
+        for other in ({"draft_kind": "draft-dflash"}, {"drafter": False, "draft_kind": ""}):
+            assert _verdict(L._AsAutoPlan(own, tries), auto._replace(**other), 0) == "own"
+            assert not L._AsAutoPlan(own, tries).starts(auto._replace(**other), 0, None)
+    none = {"drafter": False, "draft_kind": ""}
+    assert _verdict(L._AsAutoPlan(own._replace(**none), kind), auto._replace(**none), 0) == "own"
+    one = auto._replace(draft_depth = 1)
+    assert _verdict(L._AsAutoPlan(own, depth), one, 0) == "own"
+    assert _verdict(L._AsAutoPlan(own._replace(experts = 0.4), kind), one, 0) == "auto"
+    with pytest.raises(L._AsAutoPlan) as again:
+        L._AsAutoPlan(own, (*depth, L._AsAutoTry())).settle(auto, 16384, None)
+    assert again.value.tries == (L._AsAutoTry(),)
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():
@@ -482,6 +534,14 @@ def test_when_it_does_not_apply(monkeypatch):
     assert applies(n_ctx = 0, n_parallel = 2, n_parallel_from_default = False)
     assert applies(n_ctx = 0, n_ubatch = 1024)
     assert not applies(n_ctx = 0, n_ubatch = 1024, extra_args = ("-ub", "512"))
+    for kind in ("mtp", "dspark", "dflash", "eagle3"):
+        assert applies(n_ctx = 0, speculative_type = kind)
+    assert applies(n_ctx = 0, spec_draft_n_max = 2)
+    for kind in (None, "auto", "off", "ngram"):
+        assert not applies(n_ctx = 0, speculative_type = kind)
+    assert not applies(n_ctx = 0, speculative_type = "off", spec_draft_n_max = 2)
+    own_type = ("--spec-type", "draft-mtp")
+    assert not applies(n_ctx = 0, speculative_type = "mtp", extra_args = own_type)
     assert not applies(n_ctx = 4096, gpu_memory_mode = "manual")
     assert not applies(n_ctx = 4096, cpu_fallback = True)
     assert applies(n_ctx = 4096, extra_args = ("--top-k", "20"))

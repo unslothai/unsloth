@@ -2204,6 +2204,8 @@ FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
 # "0": a multi-image Qwen-Image-2.1 request (tensor parallel, or INT8 on one card) goes back to one batched call.
 QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
+# "0": a multi-image FLUX.2 Klein request on a Mac goes back to one batched call of all its rows.
+FLUX2_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX2_ROWS_SERIAL"
 
 
 def _generation_chunks(
@@ -6354,6 +6356,27 @@ def _qwen21_int8_one_card(state: Any) -> bool:
         and getattr(state, "kind", None) != "gguf"
         and not _zimage_rows_spread(getattr(state, "pipe", None))
     )
+
+
+def _denoiser_on_mps(pipe: Any) -> bool:
+    try:
+        param = next(iter(pipe.transformer.parameters()), None)
+        return param is not None and param.device.type == "mps"
+    except Exception:  # noqa: BLE001 - unknown device
+        return False
+
+
+def _mac_rows_alone(state: Any, guidance: Any) -> bool:
+    """Four 1024 px images, one call against four, M5 Max: Qwen-Image-2.1-Turbo 55.0 / 50.6 s, Klein 4B 15.4 / 14.4 s."""
+    pipe = getattr(state, "pipe", None)
+    name = getattr(getattr(state, "family", None), "name", None)
+    if name == "flux.2-klein":
+        # Not measured: the KV pipeline, whose steps carry the reference cache, and guided base models.
+        if type(pipe).__name__ == "Flux2KleinKVPipeline" or not _flux2_klein_distilled(pipe):
+            return False
+    elif name != "qwen-image-2.1":
+        return False
+    return not _rows_guided(state.family, guidance) and _denoiser_on_mps(pipe)
 
 
 def _race_found_groups_faster(state: Any) -> bool:
@@ -21550,8 +21573,12 @@ class DiffusionBackend:
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
                 if rows_alone and state.family.name == "flux.2-klein":
-                    rows_alone = rows_pairs = _flux2_rows_pairable(
-                        state, guidance, steps, width, height
+                    rows_pairs = _flux2_rows_pairable(state, guidance, steps, width, height)
+                    # Several edits in one call are not measured on a Mac.
+                    rows_alone = rows_pairs or (
+                        workflow == "txt2img"
+                        and _hires_pass is None
+                        and _mac_rows_alone(state, guidance)
                     )
                 zimage_pairs = (
                     rows_alone
@@ -23211,12 +23238,13 @@ class DiffusionBackend:
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
+        mac = _mac_rows_alone(state, guidance)
         env = (
             ZIMAGE_ROWS_SERIAL_ENV
             if zimage
             else QWEN21_ROWS_SERIAL_ENV
             if qwen21
-            else FLUX2_PAIRS_ENV
+            else (FLUX2_ROWS_SERIAL_ENV if mac else FLUX2_PAIRS_ENV)
             if flux2
             else FLUX3_ROWS_SERIAL_ENV
         )
@@ -23234,13 +23262,17 @@ class DiffusionBackend:
         ):
             return False
         one_card = qwen21 and not _qwen21_rows_tp(pipe) and _qwen21_int8_one_card(state)
-        if qwen21 and (
-            not _zimage_rows_nvidia(pipe)
-            or not (one_card or _qwen21_rows_tp(pipe))
-            or _rows_guided(family, guidance)
+        if (
+            qwen21
+            and not mac
+            and (
+                not _zimage_rows_nvidia(pipe)
+                or not (one_card or _qwen21_rows_tp(pipe))
+                or _rows_guided(family, guidance)
+            )
         ):
             return False
-        if flux2 and not _flux2_rows_pairable(state, guidance):
+        if flux2 and not (mac or _flux2_rows_pairable(state, guidance)):
             return False
         try:
             policy = self.request_batching() or {}
