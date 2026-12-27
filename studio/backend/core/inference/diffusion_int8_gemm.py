@@ -1044,6 +1044,7 @@ def cutlass_wanted(capability: Optional[tuple]) -> bool:
 
 
 # Code that decides a CUTLASS race verdict, hashed as parsed code: comment edits keep cached verdicts.
+# Any other edit drops the shipped tables and every PC's stored choices: the next INT8 load times its kernels again.
 _RACE_SOURCES = {
     "diffusion_int8_gemm": (
         "_kernels",
@@ -1655,8 +1656,7 @@ def _huge_race_fits(dev: Any, m: int, n: int, k: int) -> bool:
     import torch
 
     try:
-        from .diffusion_memory import cuda_mem_get_info
-        free, _total = cuda_mem_get_info(dev)
+        free, _total = torch.cuda.mem_get_info(dev)
     except Exception:  # noqa: BLE001
         return False
     need = m * k + m * n * 2
@@ -2419,8 +2419,7 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
         for key, rows, _, _ in mix
     )
     try:
-        from .diffusion_memory import cuda_mem_get_info
-        free, _total = cuda_mem_get_info(dev)
+        free, _total = torch.cuda.mem_get_info(dev)
     except Exception:  # noqa: BLE001
         return None
     if free < 2.0 * need:

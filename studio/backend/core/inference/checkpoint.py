@@ -971,7 +971,7 @@ def _notes(
                     alive.add(id(message))
                     break
     names: dict[str, None] = {}
-    # The first long message often holds the rules of the whole chat, the last one the newest.
+    # The first long message often holds the chat's rules, the last the newest.
     older, long = 0, []
     said: list[str] = []
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
@@ -1488,7 +1488,7 @@ def fit_checkpoint_context(
             return projected, block, tokens
         if not 0 < cost <= line:
             return projected, block, tokens
-        # Their size may differ by a token when the lines beside them change.
+        # Their size may differ by a token beside other lines.
         notes, notes_size = added, cost - tokens + 1
         return candidate, text, cost
 
@@ -1614,7 +1614,11 @@ def fit_checkpoint_context(
     draft = None
     live: list = []
     lost_tail = dropped and sticky_exchanges and not retained
-    if (current_tokens > _most() or force_reset or lost_tail) and _resolved(can_reset):
+    # In a tool run the shorter block alone would have everything read again for a few tokens.
+    barely = not dropped and hold_target < current_tokens <= prompt_target
+    barely = barely and initial_tokens > prompt_target + held and messages[-1].get("role") == "tool"
+    over = current_tokens > _most() or force_reset or lost_tail or barely
+    if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         notes, notes_size = [], 0
@@ -1768,6 +1772,10 @@ def fit_checkpoint_context(
         projected, block, current_tokens = _attach_notes(
             projected, block, current_tokens, receipt_limit
         )
+    if is_new_epoch and turn_record is not None:
+        known = prompt_target if initial_tokens > prompt_target else 0
+        boundary = {"boundary_exchanges": retained, "boundary_notes": notes_size}
+        turn_record.remember(messages, fitted, projected, checkpoint_source, boundary, known)
     return projected, {
         "dropped_messages": dropped,
         "prompt_tokens_before": initial_tokens,

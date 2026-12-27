@@ -267,11 +267,10 @@ def _host_room(layers: list) -> bool:
         for e in layers
         for t in _tensors(e.module.weight, _weight_kind(e.module.weight)).values()
     )
-    from .diffusion_memory import _allocatable_host_memory_mib
+    from .diffusion_memory import _host_memory_after_writing_mib
     from .video_load_host_ram import mapped_host_mib
 
-    # the merge writes into mapped weights, which turns their pages into process memory
-    available = _allocatable_host_memory_mib(mapped_host_mib([e.module for e in layers]))
+    available = _host_memory_after_writing_mib(mapped_host_mib([e.module for e in layers]))
     if available is None:
         return False
     return (int(available) << 20) - nbytes >= _HOST_RESERVE
@@ -366,7 +365,7 @@ def merge(
                 "diffusion.lora_merge: merge failed, keeping the adapter layers: %s", exc
             )
         return False
-    lora_files.unload_adapters(pipe)
+    lora_files.unload_adapters(pipe, keep_changes = True)
     setattr(pipe, _MERGED_ATTR, {"layers": layers, "weights": dict(weights), "device": device})
     if logger is not None:
         logger.info(
@@ -452,6 +451,8 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None:
         return False
+    from . import diffusion_lora_changes as lora_changes
+
     layers = state["layers"]
     device = state["device"]
     for entry in layers:
@@ -467,9 +468,11 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     _restore(layers, only)
     try:
         _apply(layers, weights, device, only)
+        lora_changes.set_weights(pipe, weights)
     except Exception:
         _restore(layers)
         state["weights"] = {}
+        lora_changes.set_weights(pipe, {})
         raise
     state["weights"] = dict(weights)
     return True

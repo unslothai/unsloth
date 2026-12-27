@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from loggers import get_logger
 
@@ -31,6 +31,16 @@ class LoadKey:
     hf_token: Optional[str] = field(default = None, repr = False)
     # Copies on other cards, each with the first loader's token.
     replicas: bool = False
+    discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
+
+
+def encoder_stamps(paths: Iterable[str]) -> Optional[dict]:
+    """None when one cannot be read: such a load is never kept. No st_ino: some network drives renumber."""
+    try:
+        stats = {path: os.stat(path) for path in paths}
+    except (OSError, ValueError):
+        return None
+    return {path: (st.st_size, st.st_mtime_ns) for path, st in stats.items()}
 
 
 def _others_mib(ordinal: Optional[int]) -> Optional[int]:
@@ -138,6 +148,9 @@ def load_key(
             budget = budget,
             cache_only = bool(getattr(request, "local_files_only", False)),
             readable = _readable(getattr(engine, "_state", None)),
+            discovered_encoders = encoder_stamps(
+                getattr(getattr(engine, "_state", None), "discovered_encoders", None) or ()
+            ),
             hf_token = (request.hf_token or "").strip() or None,
             replicas = any(
                 getattr(engine, name, None) is not None
@@ -164,6 +177,9 @@ def _difference(then: LoadKey, now: LoadKey, state: Any) -> Optional[str]:
         return "the account"
     if now.replicas and getattr(state, "hf_token", None) != now.hf_token:
         return "the Hugging Face token"
+    loaded = getattr(state, "discovered_encoders", {})
+    if loaded is None or loaded != now.discovered_encoders:
+        return "a text encoder file"
     for ref, sig in then.files.items():
         if sig is not None and sig != now.files.get(ref):
             return f"the files of {ref}"

@@ -134,7 +134,7 @@ def test_pip_limits_are_the_versions_of_studio(env):
 )
 @pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
 def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
-    """Up to 2026.8.22, `unsloth.exe` loads PyYAML, which can block replacing it."""
+    """Up to 2026.8.22, `unsloth.exe` loads PyYAML, which can block an update."""
     allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
     assert allowed.contains("6.0.3")
     assert allowed.contains("6.0.5")

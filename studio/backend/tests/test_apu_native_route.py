@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import ctypes
+import mmap
+import sys
 import threading
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -188,6 +192,98 @@ def test_a_bf16_encoder_that_outgrows_the_ram_keeps_the_refusal(ryzen, monkeypat
     assert _outgrows(pick) is True
     monkeypatch.setenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", "bf16")
     assert _outgrows(pick) is False
+
+
+def test_linux_gguf_does_not_download_what_the_load_refuses(ryzen, monkeypatch, tmp_path):
+    from core.inference import diffusion as d, mac_native_route
+    from .test_diffusion_backend import (
+        _FakePipeline,
+        _FakeSibling,
+        _FakeTransformer,
+        _fake_hf_api,
+    )
+
+    # 64 GiB Ryzen PC with a 32 GiB graphics pool and 32 GiB of system RAM free.
+    ryzen(64)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 32768)
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (65536, 32768))
+    repo, name, _ = QWEN_Q8
+    size, encoder, vae = 22_400_000_000, 8_970_000_000, 254_000_000
+    base_files = [
+        _FakeSibling("model_index.json", 500),
+        _FakeSibling("text_encoder/model.safetensors", 16_600_000_000),
+        _FakeSibling("vae/diffusion_pytorch_model.safetensors", vae),
+        _FakeSibling("transformer/diffusion_pytorch_model.safetensors", 41_000_000_000),
+    ]
+    _fake_hf_api(
+        monkeypatch,
+        {
+            repo: [_FakeSibling(name, size)],
+            "Qwen/Qwen-Image": base_files,
+            "Qwen/Qwen-Image-2512": base_files,
+            "unsloth/Qwen-Image-FP8": [
+                _FakeSibling("Qwen-Image-text_encoder-INT8-ConvRot.safetensors", encoder)
+            ],
+        },
+    )
+    monkeypatch.setattr(d, "_assert_base_repo_accessible", lambda *a, **k: None)
+    backend = d.DiffusionBackend()
+    target = r.resolve_diffusion_device_target()
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a, **k: target)
+    monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda *a, **k: ("cuda", target.dtype))
+    monkeypatch.setattr(d, "resolve_diffusion_device_target", lambda *a, **k: target)
+    pick = dict(gguf_filename = name, model_kind = "gguf")
+    monkeypatch.setitem(mac_native_route._GGUF_BYTES, (repo, name), size)
+    assert not _outgrows(QWEN_Q8)
+    for replaced, refused in ((None, False), (16384, False), (1300, True)):
+        monkeypatch.setattr(dm, "replaceable_ram_mib", lambda memory, mib = replaced: mib)
+        plan = backend.download_plan(repo, **pick)
+        assert plan["total_bytes"] >= size + encoder + vae
+        assert (plan["incompatible_code"] == dm.UNIFIED_OVERSIZE_REFUSAL_CODE) is refused
+
+    with monkeypatch.context() as patch:
+        patch.setenv("UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD", "1")
+        assert backend.download_plan(repo, **pick)["incompatible_code"] is None
+
+    # Price the same files after the fetch, before allocating any weights.
+    path = tmp_path / name
+    path.write_bytes(b"GGUF")
+    monkeypatch.setattr(backend, "_resolve_gguf_path", lambda *a, **k: str(path))
+    monkeypatch.setattr(d, "file_size_mib", lambda f: size // MIB if str(f) == str(path) else None)
+    monkeypatch.setattr(backend, "_companion_cache_bytes", lambda *a, **k: vae)
+    monkeypatch.setattr(backend, "_text_encoder_cache_bytes", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        backend,
+        "_precast_text_encoder_mib",
+        lambda *a, **k: (encoder // MIB, ("text_encoder",), True),
+    )
+    diffusers = ModuleType("diffusers")  # absent in CI
+    diffusers.QwenImagePipeline = _FakePipeline
+    diffusers.QwenImageTransformer2DModel = _FakeTransformer
+    monkeypatch.setitem(sys.modules, "diffusers", diffusers)
+    with pytest.raises(dm.UnifiedMemoryShortfallError):
+        backend.load_pipeline(repo, **pick)
+
+
+def test_a_chat_model_locked_in_ram_counts_as_replaceable(monkeypatch, tmp_path):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("reads /proc")
+    size = 4 * MIB
+    path = tmp_path / "chat.gguf"
+    path.write_bytes(b"x" * size)
+    memory = SimpleNamespace(total_mib = 0, free_mib = 0)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    libc = ctypes.CDLL(None, use_errno = True)
+    with open(path, "r+b") as handle, mmap.mmap(handle.fileno(), size) as weights:
+        view = ctypes.c_char.from_buffer(weights)
+        try:
+            assert weights[:] == b"x" * size  # mapped before the first reading
+            before = dm.replaceable_ram_mib(memory)
+            if libc.mlock(ctypes.byref(view), ctypes.c_size_t(size)):
+                pytest.skip("this host does not allow locked memory")
+            assert dm.replaceable_ram_mib(memory) >= before + 3
+        finally:
+            del view
 
 
 def test_the_plan_and_the_load_pick_the_native_engine(ryzen):

@@ -436,12 +436,8 @@ def _embed_all(
     return vectors, identity
 
 
-def _mostly_unread(unread: int, pages: list) -> bool:
-    return unread > 0 and 2 * unread > len(pages)
-
-
 def _scan_readers(ocr: bool | None, caption: bool | None) -> set[str]:
-    """What can read scanned pages right now; captioning a scanned page also reads its text."""
+    """Captioning a scanned page also reads its text."""
     ocr_on = config.OCR_SCANNED if ocr is None else ocr
     caption_on = config.CAPTION_IMAGES if caption is None else caption
     readers = {"tesseract"} if ocr_on and pdf_ocr.local_ocr_configured() else set()
@@ -455,7 +451,6 @@ def can_reread(
     ocr: bool | None = None,
     caption: bool | None = None,
 ) -> bool:
-    """Whether pages were left unread and something can read scans that has not tried this file."""
     unread = json.loads(doc.get("unread_pages") or "null")
     return bool(unread) and not _scan_readers(ocr, caption) <= set(unread.get("tried", ()))
 
@@ -750,7 +745,7 @@ def _run(
                 _progress(conn, job_id, "ocr", 0.25)
             elif can_caption:
                 _progress(conn, job_id, "captioning", 0.4)
-            if _mostly_unread(len(scanned_pages) - limit - caption_limit, pages):
+            if 2 * (len(scanned_pages) - limit - caption_limit) > len(pages):
                 covered = set(sorted(scanned_pages)[:limit])
                 if can_caption:
                     try:
@@ -828,7 +823,7 @@ def _run(
                 ocred.update(complete_captions)
 
         unread = scanned_pages - ocred
-        if _mostly_unread(len(unread), pages):
+        if 2 * len(unread) > len(pages):
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
