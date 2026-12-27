@@ -9,7 +9,6 @@ from unsloth.kernels import triton_launch  # noqa: E402
 
 
 def test_rocm_keys_see_the_storage_size(monkeypatch):
-    # On ROCm, a view of a storage of 2 GiB or more needs its own entry.
     small = torch.empty(8, device = "meta")
     large = torch.empty((1 << 31) + 64, dtype = torch.uint8, device = "meta")[:32].view(torch.float32)
     monkeypatch.setattr(torch.Tensor, "data_ptr", lambda self: 0)
@@ -27,7 +26,7 @@ def test_rocm_needs_triton_3_6(monkeypatch):
 
 
 def test_rocm_callers_go_through_launch(monkeypatch):
-    # relaunch() skips the key, and with it the storage size.
+    # relaunch() skips the storage size key.
     monkeypatch.setattr(triton_launch, "_ENABLED", True)
     monkeypatch.setattr(triton_launch, "_hooks_set", lambda: False)
     monkeypatch.setattr(triton_launch, "_HIP", True)
@@ -69,6 +68,6 @@ def test_a_chain_of_4bit_layers_stays_on_the_short_launch(monkeypatch, hip):
     for _ in range(steps):
         for W, absmax in weights:
             rerun = nf4.dequantize_nf4_planned(W, absmax, None, None, None, code, 64, 1, out)
-            # On ROCm a plan would never run, only keep the weight's memory alive.
+            # A ROCm plan would never run, only keep memory alive.
             assert (rerun is None) is hip
     assert (kernel.own, kernel.short) == (1, layers * steps - 1)

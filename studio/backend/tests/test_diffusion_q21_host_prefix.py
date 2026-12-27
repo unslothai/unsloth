@@ -27,6 +27,12 @@ CARDS = {"8 GB": 8_188, "10 GB": 10_240, "12 GB": 12_282, "16 GB": 16_376, "24 G
 REF = 1024 * 1024
 
 
+@pytest.fixture(autouse = True)
+def _plain_reading(monkeypatch):
+    """The tests set the free memory themselves; a limit of the machine that runs them must not replace it."""
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+
+
 def _active(pipe):
     try:
         from core.inference.diffusion_q21_host_prefix import active
@@ -402,6 +408,18 @@ def test_the_refusal_stays_when_the_store_has_no_place(on_card, monkeypatch, why
         _edit(backend, 2)
     assert ("7.5 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
     assert backend._state.pipe.stores == []
+
+
+def test_other_programs_on_a_windows_card_never_refuse_an_edit(on_card, monkeypatch):
+    backend = on_card(CARDS["16 GB"], ram = 2_000)
+    full = lambda target, **kw: DeviceMemory(  # noqa: E731
+        "cuda", "cuda", "discrete_vram", CARDS["8 GB"] - 1_000, CARDS["16 GB"]
+    )
+    monkeypatch.setattr(diff, "reclaimable_snapshot_device_memory", full)
+    with pytest.raises(dm.ImageActivationShortfallError):
+        _edit(backend, 2)
+    monkeypatch.setattr("utils.hardware.other_programs_bytes", lambda *_a: 8 << 30)
+    _edit(backend, 2)
 
 
 def _cached_steps(

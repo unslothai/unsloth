@@ -19,7 +19,7 @@ export function FieldLabel({
     if (!(event.target as Element).closest(CONTROL)) event.preventDefault();
   };
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: the handler only cancels the label's own activation.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: only cancels the label
     <label
       htmlFor={htmlFor}
       onClick={onClick}

@@ -18,7 +18,13 @@ export function editedSandboxReceiptPath(toolName: unknown, text: unknown): stri
 }
 
 /** Keep in sync with MEDIA_CHAT_TOOLS in studio/backend/core/inference/media_chat_tools.py. */
-export const MEDIA_CHAT_TOOLS: ReadonlySet<string> = new Set(["generate_image", "generate_video"]);
+export const MEDIA_CHAT_TOOLS: ReadonlySet<string> = new Set([
+  "generate_image",
+  "edit_picture",
+  "generate_video",
+]);
+
+export const PICTURE_CHAT_TOOLS: ReadonlySet<string> = new Set(["generate_image", "edit_picture"]);
 
 export const SANDBOX_FILE_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
@@ -30,7 +36,7 @@ export const SANDBOX_FILE_TOOLS = new Set([
 export const IMAGE_SENTINEL_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
   "code_execution",
-  "generate_image",
+  ...PICTURE_CHAT_TOOLS,
 ]);
 
 function isSandboxFile(entry: unknown): entry is SandboxFile {

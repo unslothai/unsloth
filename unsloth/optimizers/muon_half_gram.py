@@ -11,7 +11,7 @@ __all__ = ["sym_gram", "newton_schulz_sym", "gram_newton_schulz_sym", "GramParti
 
 
 class GramPartial(RuntimeError):
-    """A Gram-space block after the first failed; the box holds the iterate after steps_done steps to finish."""
+    """A Gram-space block after the first failed; box holds the iterate after steps_done steps."""
 
     def __init__(self, message, steps_done, oom):
         super().__init__(message)
@@ -212,18 +212,18 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
     return Y
 
 
-# Keeps small float16 entries out of the subnormal range.
+# Keeps small float16 entries from being subnormal.
 _GRAM_SCALE = 512.0
-# The headroom caps the scaled iterate's norm so float16 cannot overflow.
+# Headroom caps the scaled iterate's norm so float16 cannot overflow.
 _KAPPA_LOG2_MAX = 100
 _KAPPA_HEADROOM = 64.0
-_KAPPA_SATURATION = 1.25  # spectral norm bound once a singular value has saturated
+_KAPPA_SATURATION = 1.25  # spectral norm bound once a singular value saturates
 
 
 def _unscale(Y, kappa, dtype):
     scale = ((1.0 / _GRAM_SCALE) / kappa).to(torch.float32)
     if scale.dim() == 0:
-        scale = scale.reshape(1)  # a 0-dim tensor would not promote the float16 operand
+        scale = scale.reshape(1)  # 0-dim would not promote the float16 operand
     return torch.mul(Y, scale, out = torch.empty(Y.shape, dtype = dtype, device = Y.device))
 
 
@@ -307,7 +307,7 @@ def gram_newton_schulz_sym(
         failure = (isinstance(exc, torch.cuda.OutOfMemoryError), repr(exc))
     else:
         return _unscale(Y, kappa, dtype)
-    # Outside the handler, so its traceback no longer holds the operands.
+    # Outside the handler: its traceback would hold the operands.
     R = B = T = Q = None
     _drop_tuner_args()
     box.append(Y.to(dtype).mul_((1.0 / _GRAM_SCALE) / kappa))

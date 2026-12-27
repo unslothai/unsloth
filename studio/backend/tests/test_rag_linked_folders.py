@@ -3521,6 +3521,38 @@ def test_periodic_sync_waits_for_ocr_before_retrying_unchanged_scan(
         assert store.search_lexical(conn, folder["scope"], "zebra", 5)
 
 
+@requires_sqlite_vec
+def test_a_partly_read_scan_is_read_again_once_ocr_can_read_it(
+    rag_home, stub_embeddings, monkeypatch
+):
+    from core.rag import captioner, config, pdf_ocr
+    from .test_pdf_local_ocr import scanned_pdf
+
+    monkeypatch.setattr(config, "OCR_SCANNED", True)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", False)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: False)
+    monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda *a, **kw: {})
+    source, folder = _folder(rag_home)
+    scanned_pdf(source / "mixed.pdf", mixed = True)
+    reads = []
+    parse = ingestion.parsers.parse
+    monkeypatch.setattr(ingestion.parsers, "parse", lambda path: reads.append(path) or parse(path))
+
+    def sync():
+        assert _run(folder["id"])["status"] == "completed"
+        return len(reads)
+
+    assert sync() == 1
+    assert sync() == 1
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+    monkeypatch.setattr(captioner, "_ocr_one", lambda *a: None)
+    assert sync() == 2
+    assert sync() == 2
+    with _connection() as conn:
+        assert store.search_lexical(conn, folder["scope"], "quokka", 5)
+
+
 def test_recent_scan_failure_keeps_its_retry_window_when_ocr_comes_and_goes():
     import json
 

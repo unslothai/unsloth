@@ -43,6 +43,18 @@ _last_image_model: dict[str, str] = {}
 
 # The CLI can select a generator for this request without changing the owner's preferences.
 request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", default = None)
+attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
+# The file name of the chat's newest picture, when Studio made it after the last one the user attached.
+last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
+made_in_this_reply: ContextVar[Optional[list]] = ContextVar("chat_made_in_this_reply", default = None)
+connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
+paid_question: ContextVar[Any] = ContextVar("chat_paid_question", default = None)
+
+
+def ask_before_paid(tool_name: str) -> Any:
+    from core.inference.media_chat_tools import PICTURE_CHAT_TOOLS
+    question = paid_question.get() if tool_name in PICTURE_CHAT_TOOLS else None
+    return question if question is not None and question.is_open() else None
 
 
 class SwapUnavailable(RuntimeError):
@@ -87,8 +99,7 @@ def remember_image_model(model_id: Optional[str], *, account_id: Optional[str] =
         _last_image_model[account_id or _account_key()] = model_id.strip()
 
 
-def default_image_model() -> Optional[str]:
-    """The configured generator, last successful generator, or sole downloaded generator."""
+def named_image_model() -> Optional[str]:
     if name := request_image_model.get():
         return name
     env = os.environ.get(SWAP_MODEL_ENV)
@@ -102,8 +113,12 @@ def default_image_model() -> Optional[str]:
     except Exception:  # noqa: BLE001
         pass
     last = _last_image_model.get(_account_key())
-    if last:
-        return last
+    return last or None
+
+
+def default_image_model() -> Optional[str]:
+    if name := named_image_model():
+        return name
     try:
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import (
@@ -360,7 +375,9 @@ class RoundTrip:
             error = exc
         finally:
             # A stopped beside load may still be loading in the background: only a finished render keeps it.
-            if beside and error is None and result != ERR_STOPPED:
+            # A load with adapters is not kept: later images without them would still get them.
+            adapters = getattr(self.media, "loras", None)
+            if beside and error is None and result != ERR_STOPPED and not adapters:
                 media_touched = False
                 self._note("image_kept_beside_chat")
             if media_touched:
@@ -593,40 +610,68 @@ def _in_process_request():
     return Request(scope, receive)
 
 
+def resolve_swap_pick(name: str):
+    from core.inference.chat_image_models import resolve_chat_image_model
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+    from core.inference.media_model_index import IMAGE_TASK, MediaModelPick
+    from utils.paths.path_utils import is_network_or_device_path
+
+    pick = _resolve_pick(DIFFUSION, name, IMAGE_TASK) or resolve_chat_image_model(name)
+    # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
+    if (
+        pick is None
+        and not is_network_or_device_path(name)
+        and os.path.isfile(os.path.join(name, "model_index.json"))
+    ):
+        pick = MediaModelPick(name, name, None, "pipeline")
+    return None if pick is None else _retired_copy_as_base(pick)
+
+
+def _downloaded_build(pick) -> dict:
+    """Load settings of a build that is on disk; a load by repo id would otherwise download the rest unasked."""
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_locality import cached_build, snapshot_load_repo
+    from core.inference.media_switch_errors import UNSIZED_MISSING
+
+    if pick.gguf_filename or (
+        os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None
+    ):
+        return {}
+    missing, overrides = cached_build(DIFFUSION, pick)
+    # None is no answer, as offline: that load cannot download either.
+    if missing:
+        size = "" if missing == UNSIZED_MISSING else f" About {missing / 1e9:.1f} GB is missing."
+        raise SwapUnavailable(
+            f"Error: '{pick.model_id}' is not fully downloaded.{size} Load it once on the Images page."
+        )
+    return overrides
+
+
 class StudioImage:
-    def __init__(self, subject: str, render: Callable[[Callable[[], bool]], Awaitable[str]]):
+    def __init__(
+        self,
+        subject: str,
+        render: Callable[[Callable[[], bool]], Awaitable[str]],
+        loras: Optional[list[dict]] = None,
+    ):
         self.subject = subject
+        self.loras = loras
         self._render = render
         self.load_timeout_s = 600.0
         # Only this swap's admitted load is ever unloaded.
         self._admitted: Optional[tuple[str, Any]] = None
-        self._prepared: Optional[tuple[str, Any]] = None
+        self._prepared: Optional[tuple[str, Any, dict]] = None
 
     async def prepare(self, name: str) -> None:
-        from core.inference.gpu_arbiter import DIFFUSION
-        from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
-        from core.inference.chat_image_models import resolve_chat_image_model
         from core.inference.media_locality import is_edit_only
-        from core.inference.media_model_index import IMAGE_TASK
-        from utils.paths.path_utils import is_network_or_device_path
 
-        pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
-        if pick is None:
-            pick = await asyncio.to_thread(resolve_chat_image_model, name)
-        # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
-        if (
-            pick is None
-            and not is_network_or_device_path(name)
-            and os.path.isfile(os.path.join(name, "model_index.json"))
-        ):
-            from core.inference.media_model_index import MediaModelPick
-            pick = MediaModelPick(name, name, None, "pipeline")
+        pick = await asyncio.to_thread(resolve_swap_pick, name)
         if pick is None:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
-        pick = _retired_copy_as_base(pick)
         if await asyncio.to_thread(is_edit_only, pick):
             raise SwapUnavailable(f"Error: '{pick.model_id}' only edits images.")
-        self._prepared = (name, pick)
+        self._prepared = (name, pick, await asyncio.to_thread(_downloaded_build, pick))
 
     async def load(self, name: str, should_abort) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -636,8 +681,10 @@ class StudioImage:
 
         if self._prepared is None or self._prepared[0] != name:
             await self.prepare(name)
-        pick = self._prepared[1]
-        await _start_load(DIFFUSION, pick, self.subject)
+        _, pick, build = self._prepared
+        await _start_load(
+            DIFFUSION, pick, self.subject, **build, **({"loras": self.loras} if self.loras else {})
+        )
         self._admitted = (name, pick)
         backend = backend_for(DIFFUSION)
         deadline = time.monotonic() + self.load_timeout_s
@@ -764,6 +811,7 @@ def run_in_tool(
     render_limit_s: float,
     stop_render: Callable[[], None],
     swap_budget_s: float = SWAP_BUDGET_S,
+    loras: Optional[list[dict]] = None,
 ) -> str:
     """``render_limit_s`` counts from the render's start; the loads get ``swap_budget_s`` on top."""
     import concurrent.futures
@@ -797,7 +845,7 @@ def run_in_tool(
     policy = current_policy()
     trip = RoundTrip(
         chat = StudioChat(subject),
-        media = StudioImage(subject, render),
+        media = StudioImage(subject, render, **({"loras": loras} if loras else {})),
         image_model = name,
         on_cancel = stop_render,
         hold_requests = _hold_swap_requests,

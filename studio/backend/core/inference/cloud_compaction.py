@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Summary compaction for cloud connections that do not compact server-side."""
 
 from __future__ import annotations
 
@@ -9,6 +8,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 import structlog
 
 from core.inference.mcp_images import without_image_notes
+from utils.account_context import current_account_id
 
 logger = structlog.get_logger(__name__)
 
@@ -160,7 +161,7 @@ def is_context_overflow_error(message: str, status: Optional[int] = None) -> boo
     return any(pattern.search(message) for pattern in _OVERFLOW_PATTERNS)
 
 
-def _sse_json(line: str) -> Optional[dict]:
+def sse_payload(line: str) -> Optional[dict]:
     text = line.strip()
     if not text.startswith("data:"):
         return None
@@ -175,12 +176,14 @@ def _sse_json(line: str) -> Optional[dict]:
 
 
 def sse_line_is_context_overflow(line: str) -> bool:
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     if error is None:
         return False
     if not isinstance(error, dict):
         return is_context_overflow_error(str(error))
+    if error.get("compaction_refused"):
+        return True
     try:
         status = int(error.get("code"))
     except (TypeError, ValueError):
@@ -193,7 +196,7 @@ def sse_line_is_context_overflow(line: str) -> bool:
 
 def sse_line_refuses_tools(line: str) -> bool:
     """Ollama, vLLM without a tool parser and llama-server without --jinja refuse function tools."""
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     if error is None or sse_line_is_context_overflow(line):
         return False
@@ -243,7 +246,7 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
     line = _refusal_line.get()
     if not line:
         return None
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     # Serialised whole: llama-server states the counts as n_prompt_tokens / n_ctx fields.
     if isinstance(error, dict):
@@ -251,9 +254,20 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
     return overflow_counts(str(error) if error is not None else line)
 
 
+def names_compacted_block(status: Any, text: str) -> bool:
+    return str(status) in ("400", "403", "404", "422") and bool(
+        re.search(r"compaction|encrypted.content", text, re.IGNORECASE)
+    )
+
+
+def compacted_block_refused() -> bool:
+    error = (sse_payload(_refusal_line.get() or "") or {}).get("error")
+    return isinstance(error, dict) and bool(error.get("compaction_refused"))
+
+
 def _sse_line_has_output(line: str) -> bool:
     """Anything a client would render: once seen, a resend would duplicate it."""
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     if payload is None:
         return line.strip() == "data: [DONE]"
     if "error" in payload:
@@ -505,18 +519,21 @@ async def collect_summary(
     stream: AsyncIterator[str],
     first_line_timeout: Optional[float] = None,
     total_timeout: Optional[float] = None,
+    idle_timeout: Optional[float] = None,
 ) -> str:
     if first_line_timeout is None:
         first_line_timeout = SUMMARY_FIRST_LINE_TIMEOUT_S
     if total_timeout is None:
         total_timeout = SUMMARY_TIMEOUT_S
+    if idle_timeout is None:
+        idle_timeout = SUMMARY_IDLE_TIMEOUT_S
     parts: list[str] = []
     finish_reason = None
 
     async def _read(on_line: Callable[[bool], None]) -> None:
         nonlocal finish_reason
         async for line in stream:
-            payload = _sse_json(line)
+            payload = sse_payload(line)
             on_line(payload is not None)
             if payload is None:
                 continue
@@ -542,7 +559,7 @@ async def collect_summary(
                     nonlocal deadline
                     if data and deadline is None:
                         deadline = loop.time() + total_timeout
-                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    limit = loop.time() + idle_timeout
                     scope.reschedule(limit if deadline is None else min(limit, deadline))
 
                 async with asyncio.timeout_at(  # novermin
@@ -564,7 +581,7 @@ async def collect_summary(
                     nonlocal deadline, timer
                     if data and deadline is None:
                         deadline = loop.time() + total_timeout
-                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    limit = loop.time() + idle_timeout
                     timer.cancel()
                     timer = loop.call_at(
                         limit if deadline is None else min(limit, deadline), _expire
@@ -603,18 +620,25 @@ async def collect_summary(
 
 # For unsaved threads, which have no row to keep a summary in.
 _MEMORY_SUMMARIES_MAX = 64
-_memory_summaries: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+_memory_summaries: "OrderedDict[tuple[str, str, str], dict]" = OrderedDict()
 _memory_lock = threading.Lock()
 # Cut-off or timed-out summaries, per model: retrying only grows input. Compact chat still retries.
 _cut_off_summaries: "OrderedDict[tuple[str, Optional[str]], None]" = OrderedDict()
 
 
 def _remember(thread_id: str, record: dict) -> None:
+    key = current_account_id(), thread_id, record["covered_digest"]
     with _memory_lock:
-        _memory_summaries[(thread_id, record["covered_digest"])] = record
-        _memory_summaries.move_to_end((thread_id, record["covered_digest"]))
+        _memory_summaries[key] = record
+        _memory_summaries.move_to_end(key)
         while len(_memory_summaries) > _MEMORY_SUMMARIES_MAX:
             _memory_summaries.popitem(last = False)
+
+
+def _remembered(thread_id: str) -> list[dict]:
+    chat = current_account_id(), thread_id
+    with _memory_lock:
+        return [record for key, record in _memory_summaries.items() if key[:2] == chat]
 
 
 def remember_cut_off(thread_id: Optional[str], model: Optional[str]) -> None:
@@ -632,6 +656,10 @@ def summary_was_cut_off(thread_id: Optional[str], model: Optional[str]) -> bool:
         return bool(thread_id) and (thread_id, model) in _cut_off_summaries
 
 
+# Older versions read only text: a row without any must not match them.
+_OPAQUE = "opaque:"
+
+
 def save_summary(
     thread_id: Optional[str],
     *,
@@ -639,13 +667,15 @@ def save_summary(
     summary: str,
     model: Optional[str],
     manual: bool,
+    state: Optional[dict] = None,
 ) -> dict:
     record = {
-        "covered_digest": messages_digest(covered),
+        "covered_digest": ("" if summary else _OPAQUE) + messages_digest(covered),
         "covered_messages": len(covered),
         "summary": summary,
         "model": model,
         "manual": 1 if manual else 0,
+        "provider_state": state,
     }
     if not thread_id:
         return record
@@ -661,6 +691,7 @@ def save_summary(
             summary = summary,
             model = model,
             manual = manual,
+            provider_state = state,
         )
     except Exception as exc:  # noqa: BLE001 -- persistence is an optimisation, never a failure
         logger.warning("cloud_compaction.save_failed", error = str(exc))
@@ -670,9 +701,8 @@ def save_summary(
 def thread_has_summaries(thread_id: Optional[str]) -> bool:
     if not thread_id:
         return False
-    with _memory_lock:
-        if any(thread == thread_id for thread, _ in _memory_summaries):
-            return True
+    if _remembered(thread_id):
+        return True
     try:
         from storage import studio_db
         return bool(studio_db.list_chat_thread_summaries(thread_id))
@@ -680,10 +710,32 @@ def thread_has_summaries(thread_id: Optional[str]) -> bool:
         return False
 
 
+def without_provider_state(records: list[dict]) -> list[dict]:
+    return [{**record, "provider_state": None} for record in records if record["summary"]]
+
+
+def forget_provider_state(thread_id: Optional[str]) -> None:
+    if not thread_id:
+        return
+    kept = without_provider_state(_remembered(thread_id))
+    chat = current_account_id(), thread_id
+    with _memory_lock:
+        for key in [key for key in _memory_summaries if key[:2] == chat]:
+            del _memory_summaries[key]
+    for record in kept:
+        _remember(thread_id, record)
+    try:
+        from storage import studio_db
+        studio_db.clear_chat_thread_provider_state(thread_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("cloud_compaction.forget_failed", error = str(exc))
+
+
 def stored_summary(
     thread_id: Optional[str],
     body: list[dict],
     extra: tuple[dict, ...] = (),
+    readable: Callable[[dict], bool] = lambda state: False,
 ) -> Optional[dict]:
     records: list[dict] = list(extra)
     if thread_id:
@@ -692,21 +744,59 @@ def stored_summary(
             records.extend(studio_db.list_chat_thread_summaries(thread_id) or [])
         except Exception as exc:  # noqa: BLE001
             logger.warning("cloud_compaction.load_failed", error = str(exc))
-        with _memory_lock:
-            records.extend(
-                record for (thread, _), record in _memory_summaries.items() if thread == thread_id
-            )
+        records.extend(_remembered(thread_id))
     digests: dict[int, str] = {}
-    for record in sorted(records, key = lambda r: int(r.get("covered_messages") or 0), reverse = True):
+
+    def _depth(record: dict) -> tuple[int, bool]:
+        return int(record.get("covered_messages") or 0), bool(record.get("provider_state"))
+
+    for record in sorted(records, key = _depth, reverse = True):
         covered = int(record.get("covered_messages") or 0)
+        state = record.get("provider_state")
+        if not record.get("summary") and not (state and readable(state)):
+            continue
         # A summary covering the whole request leaves nothing to answer.
         if covered <= 0 or covered >= len(body):
             continue
         if covered not in digests:
             digests[covered] = messages_digest(body[:covered])
-        if digests[covered] == record.get("covered_digest"):
+        if digests[covered] == str(record.get("covered_digest") or "").removeprefix(_OPAQUE):
             return record
     return None
+
+
+_PINS_HEADER = "## Instructions kept word for word\n"
+_QUOTES_HEADER = "## What the user wrote earlier, already answered\n"
+_QUOTES_MAX_TOKENS = 64_000
+
+
+def quote_budget(prompt_budget_tokens: Optional[int], replaced_tokens: int) -> int:
+    share = TAIL_BUDGET_SHARE * (prompt_budget_tokens or math.inf)
+    return int(min(_QUOTES_MAX_TOKENS, replaced_tokens // 3, share))
+
+
+def _shortened_to_fit(texts: list[str], tokens: int) -> list[str]:
+    sizes = [len(text.encode("utf-8", "replace")) for text in texts]
+    left, limit = tokens * 4, 0
+    for done, size in enumerate(sorted(sizes)):
+        limit = left // (len(sizes) - done)
+        if size > limit:
+            break
+        left -= size
+    kept = []
+    for text, size in zip(texts, sizes):
+        half = len(text) * limit // (2 * size) if size > limit else None
+        kept.append(text if half is None else f"{text[:half]} [...] {text[len(text) - half :]}")
+    return kept
+
+
+def is_provider_block(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part
+
+
+def holds_provider_block(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(map(is_provider_block, content))
 
 
 def apply_summary(
@@ -715,6 +805,7 @@ def apply_summary(
     covered: int,
     *,
     keep_ids: Optional[set[int]] = None,
+    state: Optional[dict] = None,
 ) -> list[dict]:
     """Pins are quoted in the summary turn: strict templates reject two user turns in a row."""
     keep_ids = keep_ids or set()
@@ -722,13 +813,25 @@ def apply_summary(
     pinned = [
         message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
     ]
-    block = summary_block(summary)
-    if any(pinned):
-        block += "\n\n## Instructions kept word for word\n" + "\n\n".join(p for p in pinned if p)
-    turns = [
-        {"role": "user", "content": block},
-        {"role": "assistant", "content": SUMMARY_ACK},
-    ]
+    pins = _PINS_HEADER + "\n\n".join(p for p in pinned if p) if any(pinned) else ""
+    if state and state.get("quoted_tokens"):
+        said = [
+            message_text(without_image_notes(m)).strip()
+            for m in body[:covered]
+            if m.get("role") == "user" and id(m) not in keep_ids
+        ]
+        quotes = "\n\n".join(_shortened_to_fit(list(filter(None, said)), state["quoted_tokens"]))
+        pins = "\n\n".join(filter(None, (pins, quotes and _QUOTES_HEADER + quotes)))
+    if state:
+        block = {"type": "compaction", **state["block"], "tokens": state.get("tokens")}
+        turns = [{"role": "assistant", "content": [block]}]
+        if pins:
+            turns.append({"role": "user", "content": pins})
+    else:
+        turns = [
+            {"role": "user", "content": "\n\n".join(filter(None, (summary_block(summary), pins)))},
+            {"role": "assistant", "content": SUMMARY_ACK},
+        ]
     result: list[dict] = []
     seen = 0
     for message in messages:
@@ -748,6 +851,10 @@ def summary_turn_ids(messages: list[dict]) -> set[int]:
     """The summary turn and its acknowledgement, which an evicting fit must keep."""
     for index, message in enumerate(messages[:-1]):
         content = message.get("content")
+        if holds_provider_block(message):
+            pins = messages[index + 1]
+            quoted = str(pins.get("content") or "").startswith((_PINS_HEADER, _QUOTES_HEADER))
+            return {id(message), id(pins)} if quoted else {id(message)}
         if (
             message.get("role") == "user"
             and isinstance(content, str)

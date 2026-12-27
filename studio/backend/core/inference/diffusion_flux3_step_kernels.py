@@ -413,7 +413,7 @@ def install(
     logger: Any = None,
     onload: tuple = (),
 ) -> int:
-    """Mark qualifying blocks; call after the int8 swap and Q/K/V merge, before compile. ``onload``: a streamed denoiser's compute cards; its hooks move the weights, so Q/K/V join per call."""
+    """Call after the int8 swap and Q/K/V merge, before compile. onload: a streamed denoiser's compute cards."""
     import torch
     from . import diffusion_int8_gemm as gemm
     from .diffusion_int8_fused import resident_cuda_cards

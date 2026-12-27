@@ -25,6 +25,7 @@ import {
 } from "./linked-folder-groups";
 import { LinkedFoldersManager } from "./linked-folders-manager";
 import { ProjectSourceChip } from "./project-source-chip";
+import { SearchLanguageNotice } from "./search-language-notice";
 import {
   RAG_LIBRARY_UPLOAD_ACCEPT,
   SUPPORTED_LIBRARY_SOURCES_HINT,
@@ -52,7 +53,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     remove,
     retry,
     canRetry,
-  } = useRagDocuments({ type: "project", projectId }, lister);
+  } = useRagDocuments({ type: "project", projectId }, lister, { keepFailed: true });
 
   // Invalidate before mutating, announce after.
   const uploadNow = useCallback(
@@ -187,6 +188,11 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
           onSourcesChanged={handleLinkedSourcesChanged}
         />
       </div>
+      <SearchLanguageNotice
+        projectId={projectId}
+        indexed={documents.filter((doc) => doc.status === "completed").length}
+        className="mb-4"
+      />
       {empty ? (
         <div
           className={cn(

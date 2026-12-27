@@ -11,10 +11,10 @@ import torch
 from torch import nn
 from .diffusion_compiling import is_compiling as _thread_compiling
 
-# ``_int_mm`` wants strictly more than 16 rows.
+# ``_int_mm`` needs over 16 rows.
 INT_MM_MIN_M = 17
 
-# Pad to 32 (not 17): better tiling and one compiled shape for all smaller M.
+# 32, not 17: better tiling and one compiled shape for all smaller M.
 DEFAULT_PAD_TO = 32
 
 
@@ -33,7 +33,7 @@ def is_quantized_linear(module: Any) -> bool:
 
 
 def activation_granularity_is_per_row(module: Any) -> Optional[bool]:
-    """None when unrecognised, so callers refuse, not assume."""
+    """None if unrecognised, so callers refuse, not assume."""
     for tensor in _weight_tensors(module):
         kwargs = getattr(tensor, "act_quant_kwargs", None)
         granularity = getattr(kwargs, "granularity", None)
@@ -64,19 +64,19 @@ class PadToMinM(nn.Module):
         self.pad_to = max(int(pad_to or min_m), self.min_m)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # No mutable int attributes: dynamo guards on them, forcing recompiles then eager fallback.
+        # No mutable int attributes: dynamo guards on them force recompiles then eager fallback.
         lead = x.shape[:-1]
         flat = x.reshape(-1, x.shape[-1])
         m = flat.shape[0]
         if m == 0:
-            # torchao returns a zero-row input unprojected (wrong width).
+            # torchao returns zero-row input unprojected (wrong width).
             return x.new_empty((*lead, self.inner.out_features))
         if _thread_compiling():
             # Branch-free: `m < pad_to` would guard a dynamic row count; dynamo <= 2.8 rejects sym_max.
             rows = torch.arange((m + self.pad_to + abs(m - self.pad_to)) // 2, device = flat.device)
             out = self.inner(flat.index_select(0, torch.where(rows < m, rows, 0)))[:m]
         elif m < self.pad_to:
-            # Pad everything below pad_to, not just below min_m, so one row count gives one graph.
+            # Pad all below pad_to, not just below min_m: one row count gives one graph.
             flat = torch.cat([flat, flat[:1].expand(self.pad_to - m, -1)], dim = 0)
             out = self.inner(flat)[:m]
         else:
@@ -95,7 +95,7 @@ class PadToMinM(nn.Module):
             return getattr(inner, name)
 
     def state_dict(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        """Drops the inner. key level, so a wrapped model's checkpoint loads into an unwrapped one."""
+        """Drops the inner. key level: wrapped models' checkpoints load into unwrapped ones."""
         destination = kwargs.pop("destination", args[0] if args else None)
         prefix = kwargs.pop("prefix", args[1] if len(args) > 1 else "")
         keep_vars = kwargs.pop("keep_vars", args[2] if len(args) > 2 else False)
@@ -128,7 +128,7 @@ class PadToMinM(nn.Module):
 
 
 class ZeroRowSafeLinear(nn.Module):
-    """torchao NVFP4's global-scale max() raises on an empty activation."""
+    """torchao NVFP4's global-scale max() raises on empty activations."""
 
     def __init__(self, inner: nn.Linear) -> None:
         super().__init__()
@@ -203,7 +203,7 @@ def padding_is_bitwise_exact(
     *,
     pad_to: int = DEFAULT_PAD_TO,
 ) -> bool:
-    """Test-only: too costly for a per-module load gate, and cannot replace the granularity check."""
+    """Test-only: too costly for a load gate, and cannot replace the granularity check."""
     weight = getattr(module, "weight", None)
     device = getattr(weight, "device", "cpu")
     dtype = getattr(weight, "dtype", torch.bfloat16)
@@ -230,7 +230,7 @@ def wrap_small_m_linears(
             module = getattr(parent, leaf)
         except AttributeError:
             continue
-        # Skips dense Linears and already-wrapped PadToMinM (not an nn.Linear), so no double pad.
+        # Skips dense Linears and existing PadToMinM (not an nn.Linear): no double pad.
         if not is_quantized_linear(module):
             continue
         if require_per_row and activation_granularity_is_per_row(module) is not True:

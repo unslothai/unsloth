@@ -57,7 +57,7 @@ _LENGTH_SCALE = 200.0
 
 
 def reward_length(completions, **kwargs) -> list[float]:
-    """A length cap saturates and zeroes reward_std; this curve never saturates."""
+    """A length cap saturates and zeroes reward_std; this never does."""
     texts = _texts(completions)
     SEEN_COMPLETIONS.append(texts)
     return [len(t) / (len(t) + _LENGTH_SCALE) for t in texts]
@@ -158,7 +158,7 @@ def train(args, report: dict | None = None) -> dict:
     record("load_seconds", round(time.time() - t0, 1))
     record("engine_built", True)
 
-    # TRL raises without a chat template, and the base model ships none.
+    # TRL raises without a chat template; the base model ships none.
     if not getattr(tokenizer, "chat_template", None):
         tokenizer.chat_template = (
             "{% for message in messages %}"

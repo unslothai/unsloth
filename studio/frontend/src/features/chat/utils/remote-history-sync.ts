@@ -10,7 +10,7 @@ export type RemoteHistoryRevision = {
 
 export type RemoteHistoryWatcher = {
   threadId?: () => string | null | undefined;
-  /** False defers the change (a run here, an open edit). */
+  /** False defers the change. */
   isIdle?: () => boolean;
   /** False keeps the change pending. */
   onThreadChanged?: () => Promise<boolean> | undefined;
@@ -63,7 +63,7 @@ export function createRemoteHistorySync(
       threadId: string | null;
       revision: number | null;
       reading?: number;
-      // Own writes skip the re-read only once a re-read has synced: a baseline may hold writes the view lacks.
+      // Own writes skip re-reads only after sync: baselines may hold unseen writes.
       synced?: boolean;
     }
   >();
@@ -71,7 +71,7 @@ export function createRemoteHistorySync(
   let historySynced = false;
   const historySteps: OwnSteps = new Map();
   const threadSteps = new Map<string, OwnSteps>();
-  // A poll sent before an own write may return counters already passed.
+  // Polls sent before an own write may return counters already passed.
   let ownWrites = 0;
   let inFlight: Promise<void> | null = null;
   let unsupported = false;
@@ -102,7 +102,7 @@ export function createRemoteHistorySync(
       historyRevision !== null &&
       result.revision < historyRevision
     ) {
-      // Stale snapshot: an own write already moved past it.
+      // Stale: an own write passed it.
     } else {
       if (historyRevision !== null && result.revision !== historyRevision) {
         historySynced = true;
@@ -140,7 +140,7 @@ export function createRemoteHistorySync(
         synced: seen.synced,
       });
       const applied = watcher.onThreadChanged?.();
-      // Not awaited: a hung read must not stall sidebar polls.
+      // No await: hung reads must not stall sidebar polls.
       void applied
         ?.catch(() => false)
         .then((ok) => {

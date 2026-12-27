@@ -31,7 +31,7 @@ def _e4m3(s):
 
 @triton.jit
 def _fp16_bits(value):
-    """float32 -> float16 bits, round to nearest even as torch casts; ROCm's own conversion differs."""
+    """float32 -> float16 bits, round to nearest even as torch casts; ROCm's own differs."""
     u = value.to(tl.uint32, bitcast = True)
     sign = (u >> 16) & 0x8000
     a = u & 0x7FFFFFFF

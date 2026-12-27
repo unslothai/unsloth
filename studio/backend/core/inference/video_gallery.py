@@ -33,6 +33,7 @@ from core.inference.video_frames import (
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.code_integrity import refused_library_message
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -242,7 +243,10 @@ def first_frame_webp(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
-        raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Thumbnail generation")
+            or "Thumbnail generation needs the 'av' and 'Pillow' packages."
+        ) from exc
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     if isinstance(source, Path):
@@ -308,12 +312,17 @@ def frame_png(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency
-        raise RuntimeError("Frame extraction needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Frame extraction")
+            or "Frame extraction needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(source)) as src:
             if not src.streams.video:
                 raise ValueError("This clip has no video stream.")
             stream = src.streams.video[0]
+            if stream.codec_context is None:
+                raise ValueError("This clip could not be decoded.")
             if stream.width * stream.height > _FRAME_MAX_PIXELS:
                 raise ValueError(f"{stream.width}x{stream.height} is too large to extract.")
             duration = (src.duration or 0) / 1_000_000
@@ -396,7 +405,10 @@ def _transcode_webm(path: Path, dest: Path) -> None:
     try:
         import av
     except Exception as exc:  # noqa: BLE001 -- no PyAV -> no transcode
-        raise RuntimeError("WebM export needs the 'av' package (PyAV).") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "WebM export")
+            or "WebM export needs the 'av' package (PyAV)."
+        ) from exc
     try:
         with (
             av.open(str(path)) as src,
@@ -649,7 +661,10 @@ def _transcode_gif(path: Path) -> bytes:
         import av
         from PIL import Image  # noqa: F401 -- the fallback encoder; checked up front so the error names it
     except Exception as exc:  # noqa: BLE001 -- missing deps -> no transcode
-        raise RuntimeError("GIF export needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "GIF export")
+            or "GIF export needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(path)) as src:
             if not src.streams.video:

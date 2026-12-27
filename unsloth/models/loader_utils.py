@@ -6,6 +6,7 @@ from .. import _fp8_copies
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
+from ._load_env import remember_load_env
 import hashlib
 import json
 import importlib
@@ -1352,12 +1353,17 @@ def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
     try:
         return plan_block_swap(*args, **kwargs), None
     except Exception as error:
-        if type(error).__name__ != "DeviceMapInfeasible" or "prefetch_depth" in kwargs:
+        if type(error).__name__ != "DeviceMapInfeasible":
             raise
-        try:
-            return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
-        except Exception:
-            raise error from None
+        if "prefetch_depth" not in kwargs:
+            try:
+                return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
+            except Exception:
+                pass
+        if kwargs.get("margin_bytes"):
+            # A plan without the margin of Windows is better than none.
+            return _plan_with_fewest_slots(plan_block_swap, *args, **{**kwargs, "margin_bytes": 0})
+        raise error from None
 
 
 def resolve_auto_block_swap(
@@ -1465,6 +1471,9 @@ def resolve_auto_block_swap(
         planner_parameters = {}
     if offload_embedding and not multi and "offload_embedding" in planner_parameters:
         options["offload_embedding"] = True
+    if "margin_bytes" in planner_parameters:
+        from unsloth._windows_card_limit import plan_margin
+        options["margin_bytes"] = max(map(plan_margin, devices))
     if placement != "tail":
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
@@ -3117,12 +3126,22 @@ def _quantized_from(source, original):
         )
 
 
+_16BIT_ORIGINALS = {
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit-fp8ngram": "unsloth/Qwen4-35B-A3B",
+    "danielhanchen/qwen4-35b-a3b-unsloth-bnb-4bit": "unsloth/Qwen4-35B-A3B",
+}
+
+
 def get_16bit_model_name(model_name, snapshot = None):
     """Hub id of the 16-bit weights, else the name; `snapshot` is the folder in use, verified in place of the repo."""
     name = get_model_name(model_name, load_in_4bit = False)
-    if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
+    if not isinstance(name, str) or os.path.isdir(name):
         return name
-    original = _PREQUANTIZED_SUFFIX.sub("", name)
+    original = _16BIT_ORIGINALS.get(name.lower())
+    if original is None:
+        if not name.lower().startswith("unsloth/"):
+            return name
+        original = _PREQUANTIZED_SUFFIX.sub("", name)
     if original == name:
         return name
     try:
@@ -3467,7 +3486,10 @@ def _offline_quantize_to_fp8(
         elif device_map == "auto" and _one_real_cuda_card():
             # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
             load_kwargs["device_map"] = {"": torch.cuda.current_device()}
-        with sync_load_when_quantizing(qconfig, config), to_host as held:
+        from .onthefly_quant import no_expert_packing
+
+        # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
+        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
@@ -4585,9 +4607,7 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     forward = _unsloth_compressed_tensors_nvfp4_forward
 
     def _unsloth_lora_add(self, x):
-        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
-        term as delta."""
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or for few rows."""
         from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS, nvfp4_linear_add
 
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
@@ -7657,22 +7677,47 @@ def _note_offline_retry(error, retry_error):
         pass
 
 
-# If these stay set, a later load of another family gets float32 norms beside 16 bit projections and fails.
-LOAD_SCOPED_ENV_VARS = ("UNSLOTH_HIGH_PRECISION_LAYERNORM",)
+# If left set past their load, they give the next model family wrong dtypes or uncompiled training.
+LOAD_SCOPED_ENV_VARS = (
+    "UNSLOTH_HIGH_PRECISION_LAYERNORM",
+    "UNSLOTH_FORCE_CUSTOM_DTYPE",
+    "UNSLOTH_COMPILE_DISABLE",
+    "UNSLOTH_DISABLE_STATIC_GENERATION",
+)
+# The loaded model still reads these, so the next load restores them: {name: (before, after)}.
+_LAST_LOAD_ENV = {}
+_NEXT_LOAD_RESETS = (
+    "UNSLOTH_FORCE_FLOAT32",
+    "UNSLOTH_ENABLE_FULL_FINETUNING",
+    "UNSLOTH_BFLOAT16_MIXED_PRECISION",
+)
+
+
+def _put_env(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 def _restore_load_scoped_env(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
+        for name, (before, after) in _LAST_LOAD_ENV.items():
+            if os.environ.get(name) == after:
+                _put_env(name, before)
+        _LAST_LOAD_ENV.clear()
         saved = {name: os.environ.get(name) for name in LOAD_SCOPED_ENV_VARS}
+        kept = {name: os.environ.get(name) for name in _NEXT_LOAD_RESETS}
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            remember_load_env(result[0] if isinstance(result, tuple) else result, saved)
+            return result
         finally:
             for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+                _put_env(name, value)
+            for name, value in kept.items():
+                _LAST_LOAD_ENV[name] = (value, os.environ.get(name))
 
     return _wrapper
 

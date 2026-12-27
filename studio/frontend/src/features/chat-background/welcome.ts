@@ -14,7 +14,7 @@ function subscribe(listener: () => void) {
 	};
 }
 
-/* Mirrored onto <html> because a :has() on the workspace would rescan the thread on every keystroke. */
+/* On <html>: a :has() rescans the thread every keystroke. */
 export const ROOT_WELCOME = "data-chat-welcome";
 export const ROOT_COMPARE = "data-chat-compare";
 const rootCounts = new Map<string, number>();
