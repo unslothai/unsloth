@@ -47,7 +47,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // stays in memory this session
+      // stays in memory
     }
   },
   removeItem: (name) => {

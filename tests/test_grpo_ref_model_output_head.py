@@ -28,6 +28,7 @@ def _lm_head_assignment():
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id in (
                     "output_embeddings",
+                    "_head_weight",
                     "lm_head",
                     "lm_head_bias",
                 ):
@@ -40,7 +41,7 @@ def _lm_head_assignment():
         first.setdefault(name, segment)
     code = "\n".join(
         textwrap.dedent(first[name])
-        for name in ("output_embeddings", "lm_head", "lm_head_bias")
+        for name in ("output_embeddings", "_head_weight", "lm_head", "lm_head_bias")
         if name in first
     )
     return compile(code, "<lm_head>", "exec")

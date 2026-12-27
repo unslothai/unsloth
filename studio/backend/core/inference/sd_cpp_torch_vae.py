@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decodes sd.cpp's FLUX.2 latents in Torch on CPU-only hosts (default x86-64), faster than ggml's VAE."""
+"""Torch decode of sd.cpp's FLUX.2 latents on CPU-only hosts (default x86-64)."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SD_CPP_TORCH_VAE"
 _DISABLE_TOKENS = frozenset({"0", "off", "false", "no"})
 _FORCE_TOKENS = frozenset({"1", "on", "true", "yes"})
-# ggml decoded faster on ARM (Neoverse N2): aarch64 needs the explicit switch.
+# ggml decoded faster on ARM (Neoverse N2): aarch64 is opt-in.
 _DEFAULT_MACHINES = frozenset({"x86_64", "amd64"})
-# Families whose final sd.cpp latent is FLUX.2's 128-channel patchified one.
+# Families with FLUX.2's 128-channel patchified final latent.
 FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 SERVER_FEATURE = "output_latent"
 
@@ -30,7 +30,7 @@ STATS = {"decoded": 0, "fallback": 0}
 FOLD_STATS = {"folded": 0}
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, Any] = {}
-# Files (path, size, mtime) whose decoder build failed: sd.cpp decodes them until release().
+# (path, size, mtime) of failed decoder builds: sd.cpp decodes them until release().
 _FAILED: set[tuple] = set()
 _EPOCH = [0]
 
@@ -43,7 +43,7 @@ def enabled() -> bool:
 
 
 def _measured_host() -> bool:
-    """Also excludes emulated x64 Python on Windows ARM: sd-server is native there."""
+    """Excludes emulated x64 Python on Windows ARM: sd-server is native there."""
     if platform.system() == "Darwin" or platform.machine().lower() not in _DEFAULT_MACHINES:
         return False
     if platform.system() != "Windows":
@@ -67,7 +67,7 @@ def applies(state: Any, *, layers: Optional[int] = None) -> bool:
 
 
 def _vae_config(vae_path: str) -> Optional[dict]:
-    """None keeps AutoencoderKLFlux2's FLUX.2 VAE defaults."""
+    """None keeps AutoencoderKLFlux2's defaults."""
     config = Path(vae_path).parent / "config.json"
     if not config.is_file():
         return None
@@ -164,7 +164,7 @@ def _fold_upsamplers(vae: Any) -> int:
     return count
 
 
-# Covers fp32 full-resolution activations (128-channel up blocks) and weights.
+# fp32 full-resolution activations (128-channel up blocks) and weights.
 _DECODE_BYTES_PER_PIXEL = 3072
 _DECODE_FIXED_BYTES = 512 << 20
 _DECODE_RESERVE_BYTES = 1 << 30
@@ -175,7 +175,7 @@ def decode_bytes(width: int, height: int) -> int:
 
 
 def fits_host_ram(width: int, height: int) -> bool:
-    """True if RAM is unknown; Windows caps by commit headroom, not physical RAM."""
+    """True if RAM is unknown; Windows also caps by commit headroom."""
     try:
         from core.inference.diffusion_small_host import host_commit_mib, host_ram_mib
         available = host_ram_mib()[1]

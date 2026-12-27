@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's DPO (0.29+) and KTO (1.2+) trainers add a frozen "ref" adapter copy; a second trainer re-adds it."""
+"""TRL DPO (0.29+) and KTO (1.2+) add a "ref" adapter; a second trainer re-adds it."""
 
 import peft
 import pytest
@@ -70,7 +70,7 @@ def test_each_trainer_gets_the_adapter_as_it_is_then(init, kwargs):
 
 
 def _add_ref_again(model, config, monkeypatch):
-    """Unsloth must not delete this "ref": PEFT 0.21+ then refuses the name, older PEFT overwrites the adapter."""
+    """Unsloth must not delete it: PEFT 0.21+ refuses the name, older PEFT overwrites."""
     before, deleted = model.peft_config["ref"], []
     monkeypatch.setattr(model, "delete_adapter", deleted.append)
     if Version(peft.__version__) >= Version("0.21.0"):

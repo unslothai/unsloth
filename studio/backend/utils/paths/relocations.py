@@ -125,7 +125,7 @@ def chosen(key: str) -> Optional[Path]:
 
 
 class LocationUnavailable(OSError):
-    """A chosen folder now absent: drive unplugged or unmounted."""
+    """Drive unplugged or unmounted."""
 
 
 def mount_point(path: Path) -> Optional[str]:

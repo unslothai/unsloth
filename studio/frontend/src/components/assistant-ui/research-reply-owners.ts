@@ -8,7 +8,7 @@ export type ExportedReplyItem = {
 
 const ownersByRevision = new WeakMap<object, ReadonlySet<string>>();
 
-/** Caller must change revision if the repository could; exportItems runs at most once per revision. */
+/** Revision must track the repo. */
 export function researchReplyOwners(
   revision: object,
   exportItems: () => readonly ExportedReplyItem[],

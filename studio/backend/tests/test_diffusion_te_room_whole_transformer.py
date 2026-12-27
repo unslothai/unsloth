@@ -119,7 +119,7 @@ def test_more_free_memory_never_keeps_less_of_the_encoder(monkeypatch, model, to
     for free in range(8000, total - 200, 100):
         plan = _plan(monkeypatch, model, free, total)
         if plan.offload_policy == dm.OFFLOAD_NONE:
-            break  # all on the card
+            break
         if not _whole(plan, dit):
             continue
         whole += 1
@@ -252,7 +252,7 @@ def test_a_load_hands_the_encoder_share_to_the_placement(
         unpriced_references_ok = False,
         **kwargs,
     ):
-        # FLUX.2 klein's edits have no price: its plan gets no table, its loaded weights get the measured seeds
+        # FLUX.2 klein edits have no price: no table for its plan, measured seeds for its loaded weights
         return table if family == "z-image" or unpriced_references_ok else None
 
     monkeypatch.setattr(dmod, "_calibrated_activation", calibrated)

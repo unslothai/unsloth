@@ -16744,6 +16744,8 @@ def execute_tool(
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
+        elif name == "edit_picture":
+            from .generate_image_tool import run_edit_picture as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
@@ -25636,7 +25638,80 @@ def _capitalise(phrase: str) -> str:
     return phrase[:1].upper() + phrase[1:]
 
 
-_EXIT_STATUS_LINE = re.compile(r"Exit code -?\d+:\n")
+_EXIT_ONE_MEANS = {
+    **dict.fromkeys(("grep", "egrep", "fgrep", "rg", "pgrep"), "The last search found no match"),
+    **dict.fromkeys(("diff", "cmp"), "The compared files differ"),
+    **dict.fromkeys(("test", "[", "[["), "The last test is false"),
+}
+_EXIT_STATUS_LINE = re.compile(
+    rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
+)
+_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "function", "return", "set", "shopt", "trap"})
+_OPENS_A_BLOCK = frozenset({"{", "if", "for", "while", "until", "case", "select"})
+_SHELL_COMPLAINT = re.compile(
+    r"bash(?:\.exe)?: |\.studio_cmd_\w+\.sh: |" + "|".join(_LAUNCHER_FAILURE_MARKERS.values())
+)
+
+
+def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str:
+    if (
+        len(command) > _MAX_TERMINAL_SCAN_CHARS
+        or _SHELL_COMPLAINT.search(output)
+        or "SHELLOPTS" in env
+        or any(f"BASH_FUNC_{name}%%" in env for name in _EXIT_ONE_MEANS)
+    ):
+        return ""
+    said: set[str] = set()
+    program, over, negated, unsure = "", False, False, False
+    redirects, target = 0, ""
+    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", ";", False)]:
+        if kind == "word":
+            if text.startswith("\n"):
+                text, quoted = text.lstrip("\n"), False
+                if not text:
+                    continue
+            if not quoted and (
+                text in _SETS_THE_EXIT_CODE or "`" in text or ("${" in text and "}" not in text)
+            ):
+                return ""
+            if over:
+                said, over = set(), False
+            if (said or negated) and not quoted and text in _OPENS_A_BLOCK:
+                # A ";" in the block would end the line that began before it.
+                return ""
+            if target:
+                # An earlier redirect may hide that this file cannot be opened.
+                if redirects > 1 and target != "<<<" and text not in ("/dev/null", "1", "2"):
+                    unsure = True
+                target = ""
+            elif text == "!" and not quoted and program in ("", "time"):
+                negated = True
+            elif not program and (quoted or not _ASSIGNMENT_RE.match(text)):
+                program = "?" if quoted else text
+                if program in ("source", ".", "eval"):
+                    return ""
+            elif program == "pgrep" and re.match(r"-(?:-p|\w*F)", text):
+                unsure = True
+        elif kind != "op":
+            continue
+        elif text in ("(", ")", "<<", "<<-", "&"):
+            return ""
+        elif text in ("|", "|&"):
+            program, unsure, redirects = "", False, 0
+        elif text in ("&&", "||", ";", "\n"):
+            if text == "\n" and not program:
+                continue
+            if program == "cd" and redirects:
+                return ""
+            if negated or unsure or (redirects and program in ("echo", "printf", "[[")):
+                said.add("")
+            elif program not in ("", "cd", "echo", "printf"):
+                said.add(_EXIT_ONE_MEANS.get(program, ""))
+            over = over or text in (";", "\n")
+            program, negated, unsure, redirects = "", False, False, 0
+        else:
+            redirects, target = redirects + 1, text
+    return said.pop() if len(said) == 1 else ""
 
 
 def _zero_room_stub(size: int, spill: "str | None", complete: bool) -> str:
@@ -27403,7 +27478,17 @@ def _bash_exec(
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
-        if proc.returncode != 0:
+        answer = ""
+        if (
+            proc.returncode == 1
+            and result == output
+            and not omitted[0]
+            and profile not in _CMD_PROFILES
+        ):
+            answer = _exit_one_as_answer(command, output, safe_env)
+        if answer:
+            result = f"{answer} (exit code 1)" + (f":\n{result}" if result.strip() else ".")
+        elif proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
@@ -27421,7 +27506,7 @@ def _bash_exec(
                 hint = hint,
                 omitted = omitted,
                 task = task,
-                failed_command = proc.returncode != 0,
+                failed_command = proc.returncode != 0 and not answer,
                 file_read = file_read,
             )
             if result.strip()

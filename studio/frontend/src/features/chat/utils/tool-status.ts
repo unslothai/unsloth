@@ -63,8 +63,10 @@ export function toolStatusKind(status: string): ToolStatusKind {
   const tool = CALLED_TOOL.exec(status)?.[1];
   if (
     tool === "generate_image" ||
+    tool === "edit_picture" ||
     tool === "view_image" ||
     status.startsWith("Generating image:") ||
+    status.startsWith("Editing picture:") ||
     status.startsWith("Viewing image:")
   ) {
     return "image";
@@ -94,7 +96,7 @@ export function toolStatusLabel(status: string): string {
   if (COMMAND_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
     return "Running command";
   }
-  const action = /^(Generating (?:image|video)|Typing):/.exec(status)?.[1];
+  const action = /^(Generating (?:image|video)|Editing picture|Typing):/.exec(status)?.[1];
   if (action) return action;
 
   // MCP status prefixes the server; hover shows it all.
@@ -103,6 +105,7 @@ export function toolStatusLabel(status: string): string {
 
   const tool = call[1];
   if (tool === "generate_image") return "Generating image";
+  if (tool === "edit_picture") return "Editing picture";
   if (tool === "generate_video") return "Generating video";
 
   const label = tool.replaceAll("_", " ");

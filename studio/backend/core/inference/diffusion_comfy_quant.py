@@ -736,6 +736,58 @@ def _is_power_of_four(size: Any) -> bool:
     return is_power_of_four(size)
 
 
+def _hosted_file_error(filename: str, metadata: Any) -> Optional[str]:
+    from .prequant_safetensors import UNSLOTH_FORMAT_KEY, UNSLOTH_METADATA_KEY
+
+    if not metadata.get(UNSLOTH_FORMAT_KEY):
+        return None
+    try:
+        stated = json.loads(metadata.get(UNSLOTH_METADATA_KEY) or "{}")
+        base, scheme = stated["base_model_id"], str(stated["scheme"]).upper()
+    except (KeyError, TypeError, ValueError):
+        return None
+    part = str(stated.get("component") or "transformer").replace("_", " ")
+    knob = "Text encoder precision" if part.startswith("text encoder") else "Precision"
+    return (
+        f"{filename or 'This checkpoint'} is Unsloth's own {scheme} {part} for {base}, which Unsloth loads by itself "
+        f"and not as a file. Pick {base} and set {knob} to {scheme} instead."
+    )
+
+
+def foreign_quant_format(keys: Any) -> Optional[str]:
+    ends = {key.rsplit(".", 1)[-1] for key in keys}
+    if "SCB" in ends:
+        return "bitsandbytes INT8"
+    if any(".quant_state.bitsandbytes__" in key for key in keys):
+        return "bitsandbytes 4-bit"
+    if any(end.startswith("_weight_") for end in ends):
+        return "TorchAO"
+    if {"qweight", "wscales"} <= ends:
+        return "SVDQuant"
+    if {"scales", "biases"} <= ends:
+        return "MLX"
+    if any(key.endswith(".weight._data") for key in keys):
+        return "Quanto"
+    return None
+
+
+def foreign_quant_error(
+    keys: Any,
+    filename: str = "",
+    metadata: Any = None,
+) -> Optional[str]:
+    own = _hosted_file_error(filename, metadata or {})
+    if own:
+        return own
+    fmt = foreign_quant_format(keys)
+    if fmt is None:
+        return None
+    return (
+        f"{filename or 'This checkpoint'} is quantized in the {fmt} format, which Unsloth cannot load from a "
+        "single file. Pick a GGUF, FP8, INT8 or BF16 file of this model instead."
+    )
+
+
 def comfy_quant_error(scan: Optional[ComfyQuantScan], filename: str = "") -> Optional[str]:
     if scan is None or not scan.problems:
         return None
@@ -749,9 +801,20 @@ def comfy_quant_error(scan: Optional[ComfyQuantScan], filename: str = "") -> Opt
     )
 
 
+def _header_of(path: Optional[str]) -> dict:
+    try:
+        return _read_header(str(path))[0]
+    except Exception:  # noqa: BLE001 -- not ours to diagnose; from_single_file will report it
+        return {}
+
+
 def refuse_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optional[ComfyQuantScan]:
+    name = os.path.basename(str(path or ""))
     scan = scan_comfy_quant(path, plain_fp8 = plain_fp8)
-    problem = comfy_quant_error(scan, os.path.basename(str(path or "")))
+    header = _header_of(path)
+    problem = foreign_quant_error(header, name, header.get("__metadata__")) or comfy_quant_error(
+        scan, name
+    )
     if problem:
         raise ValueError(problem)
     return scan
