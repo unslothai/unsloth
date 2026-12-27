@@ -198,3 +198,27 @@ def test_a_search_of_short_turns_is_not_cut_by_the_size_of_a_full_chunk(monkeypa
     asked.clear()
     tools._search_conversation({"query": "the key"}, scope)
     assert asked == [1]
+
+
+def test_a_search_that_is_cut_to_the_room_embeds_its_query_once(monkeypatch):
+    from core.inference import tools
+    from core.rag import conversation_archive, embeddings, retrieval
+
+    encoded = []
+
+    def encode(texts, **_kwargs):
+        encoded.append(texts)
+        return [[1.0]], "model"
+
+    def recall(_thread_id, query, *, top_k, **_kwargs):
+        retrieval._query_vector(query, "model")
+        return "turn " * 100 * top_k, []
+
+    monkeypatch.setattr(embeddings, "encode_with_identity", encode)
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "has_archive", lambda _thread_id: True)
+    monkeypatch.setattr(conversation_archive, "recall", recall)
+    scope = {"thread_id": "t", "budget_tokens": 150, "token_counter": lambda t: len(t.split())}
+
+    assert tools._search_conversation({"query": "the key"}, scope).count("turn") == 100
+    assert len(encoded) == 1

@@ -5996,6 +5996,67 @@ def test_a_question_about_several_facts_keeps_every_place_for_its_words(conn, mo
     assert all(fact in found[0] for fact in facts)
 
 
+def test_a_question_whose_words_fill_every_place_is_not_embedded(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
+    _archive(_turn("My dentist wants 340 euros for the gold crown.", "Noted."))
+    _talk(30)
+    monkeypatch.setattr(embeddings, "encode", lambda *_a, **_k: pytest.fail("the embedder ran"))
+
+    asked = "What does my dentist in town want for the gold crown?"
+    assert "340 euros" in conversation_archive.recall(THREAD, asked)[0]
+
+
+def test_an_edited_question_does_not_find_its_words_in_the_branch_that_was_left(conn, monkeypatch):
+    _meaning(monkeypatch, ("dentist", "teeth"))
+    asked = "How much does repairing my teeth cost?"
+    fact = _turn("My dentist wants 340 euros for the crown.", "Noted.")
+    left = _turn(asked, "No idea.")
+    talk = [
+        message
+        for index in range(30)
+        for message in _turn(f"What does a bridge cost in town {index}?", f"Town {index} paid.")
+    ]
+    for at in range(0, len(talk), 2):
+        _archive(talk[at : at + 2])
+    _archive(fact)
+    _archive(left)
+    _archive(_turn("My teeth cost me sleep.", "Sorry."))
+
+    live = [*talk, *fact, {"role": "user", "content": asked}]
+    found = conversation_archive.recall(THREAD, asked, top_k = 4, branch_messages = live)
+    assert "340 euros" in found[0]
+    assert "No idea" not in found[0] and "me sleep" not in found[0]
+
+
+def test_a_look_up_with_less_room_asks_a_dead_embedder_once(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth"))
+    _talk(30)
+    asked = []
+
+    def dead(texts, **_kwargs):
+        asked.append(texts)
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(embeddings, "encode", dead)
+    with retrieval.query_vector_memo():
+        for top_k in (4, 3, 2, 1):
+            assert conversation_archive.recall(THREAD, "What do my teeth cost?", top_k = top_k)
+    assert len(asked) == 1
+
+
+def test_the_vector_of_a_passage_is_found_in_its_own_chat_only(conn):
+    _archive(_turn("The key is under the mat.", "Noted."))
+    _archive(_turn("The key is in the shed.", "Noted."), "another-chat")
+    scope, other = map(store.conversation_archive_scope, (THREAD, "another-chat"))
+    rows = conn.execute("SELECT scope, chunk_id, embedding FROM chunks_vec").fetchall()
+    assert {row["scope"] for row in rows} == {scope, other}
+    for row in rows:
+        held = store.chunk_vector(conn, row["scope"], row["chunk_id"])
+        assert held.tobytes() == row["embedding"]
+        wrong = other if row["scope"] == scope else scope
+        assert store.chunk_vector(conn, wrong, row["chunk_id"]) is None
+
+
 def _vectors(conn, thread_id):
     rows = conn.execute(
         "SELECT sha256, embedding_model FROM documents WHERE scope = ?",

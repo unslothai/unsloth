@@ -87,13 +87,14 @@ def _writes(fn):
 
 
 class _RecallSession:
-    __slots__ = ("generation", "lexical", "matching", "transcripts")
+    __slots__ = ("generation", "lexical", "matching", "transcripts", "by_words")
 
     def __init__(self):
         self.generation = _write_generation
         self.lexical: dict = {}
         self.matching: dict = {}
         self.transcripts: dict = {}
+        self.by_words: dict = {}
 
     def current(self) -> "_RecallSession":
         if self.generation != _write_generation:
@@ -2900,16 +2901,21 @@ def _recall_transcript(branch_messages, thread_id: str):
 _LATER_TURNS = 2
 
 
-def _asks_by_words(conn, scope: str, query: str) -> bool:
+def _asks_by_words(conn, scope: str, query: str, on_branch) -> bool:
     """Whether the words of the question find its turns: then every place is for them.
 
     It names an identifier or several facts, or one turn holds most of its words."""
+    if store.conversation_identifiers(query):
+        return True
     words = _question_words(query)
-    return bool(
-        store.conversation_identifiers(query)
-        or _good_parts(conn, scope, words)[1]
-        or _several_answer(conn, scope, words, lambda _document_id: True)
-    )
+    left_behind: set = set()
+    while True:
+        document, good = _good_parts(conn, scope, words, left_behind)
+        if not good:
+            return _several_answer(conn, scope, words, on_branch, left_behind)
+        if any(on_branch(document[chunk_id]) for chunk_id in good):
+            return True
+        left_behind |= good
 
 
 def _candidates(
@@ -2926,7 +2932,7 @@ def _candidates(
     dense: list = []
     more: list = []
     # A question must not wait for the embedder to load when words found enough.
-    if len(lexical) < fetch or embeddings.backend_is_loaded(model):
+    if len(lexical) < fetch or (not by_words and embeddings.backend_is_loaded(model)):
         try:
             if not (_rest_hung and _resting()):
                 dense = retrieval.retrieve_hybrid(
@@ -2939,7 +2945,7 @@ def _candidates(
             logger.warning(
                 "conversation_archive.dense_unavailable thread_id=%s", thread_id, exc_info = True
             )
-    if len(lexical) + len(dense) < fetch:
+    if len({hit.chunk_id for hit in lexical + dense}) < fetch:
         more = retrieval.retrieve_hybrid(
             conn, scope, query, k = fetch, model_name = model, mode = "lexical"
         )
@@ -2955,7 +2961,7 @@ def _candidates(
     return list(hits.values())[:fetch]
 
 
-def _what_came_after(conn, scope: str, hits: list, model, on_branch, most: int) -> dict:
+def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch, most: int) -> dict:
     """The later turns most like the best match by meaning: a correction seldom repeats the question's words."""
     best = max(
         (hit for hit in hits if hit.dense_score is not None),
@@ -2971,7 +2977,8 @@ def _what_came_after(conn, scope: str, hits: list, model, on_branch, most: int) 
         scope,
         vector,
         _BRANCH_FILTER_MAX_CANDIDATES,
-        embedding_model = embeddings.embedding_identity(model),
+        # Remembered from the search by meaning: nothing is embedded or probed again.
+        embedding_model = retrieval._query_vector(query, model)[1],
     )
     rows = store.chunks_by_id(conn, [chunk_id for chunk_id, _ in near])
     found: dict = {}
@@ -3519,7 +3526,18 @@ def _recall(
         # Prefer the request's branch; stored rows (whole DAG) are a fallback better than none.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
         fetch = limit * _BRANCH_FILTER_OVERFETCH
-        by_words = _asks_by_words(conn, scope, query)
+
+        def on_branch(document_id: str) -> bool:
+            return not transcript or _document_on_live_branch(
+                conn, document_id, transcript, live_documents, index
+            )
+
+        session = _active_session()
+        known = session.by_words if session is not None else {}
+        asked = (scope, query, id(live_documents))
+        by_words = known.get(asked)
+        if by_words is None:
+            by_words = known[asked] = _asks_by_words(conn, scope, query, on_branch)
         rows: dict = {}
         hits: list = []
         while True:
@@ -3568,10 +3586,10 @@ def _recall(
             after = _what_came_after(
                 conn,
                 scope,
+                query,
                 hits,
                 model,
-                lambda document_id: not transcript
-                or _document_on_live_branch(conn, document_id, transcript, live_documents, index),
+                on_branch,
                 min(_LATER_TURNS, limit - 2),
             )
             for hit in hits:

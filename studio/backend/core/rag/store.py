@@ -903,10 +903,13 @@ def _donor_vectors_by_rowid(conn: sqlite3.Connection, source: dict, chunk_ids) -
 
 
 def chunk_vector(conn: sqlite3.Connection, scope: str, chunk_id: str):
-    if not rag_db.vec_table_exists(conn):
+    dim = rag_db.vec_table_dim(conn)
+    if not dim:
         return None
+    # Without MATCH vec0 reads every row of every scope; any vector will do.
     row = conn.execute(
-        "SELECT embedding FROM chunks_vec WHERE scope=? AND chunk_id=?", (scope, chunk_id)
+        "SELECT embedding FROM chunks_vec WHERE scope=? AND chunk_id=? AND embedding MATCH ? AND k=1",
+        (scope, chunk_id, _f32([1.0] * dim)),
     ).fetchone()
     return array("f", row["embedding"]) if row else None
 
