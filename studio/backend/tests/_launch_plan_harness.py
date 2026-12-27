@@ -952,6 +952,8 @@ def cells(full = None):
     for profile in ("lmr", "fn_groups_off"):
         add("cuda-linux", "qwen38_flash_next_q4kxl", 32, 4, 256, profile)
     add("cuda-linux", "qwen38_flash_next_q4kxl", 24, 4, 256, "lmr")
+    for vram in (24, 32):
+        add("cuda-linux", "qwen38_flash_next_q4kxl", vram, 4, 256)
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)

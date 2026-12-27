@@ -115,12 +115,16 @@ def _report(bad, what):
 
 def test_qwen4_parks_only_two_slots_on_nvidia_linux(plan):
     parked = [
-        (cid, cell["group"], _int(_flag(argv, "--parallel", "-np")))
+        (cid, cell["model"][:6], cell["group"], _int(_flag(argv, "--parallel", "-np")))
         for cid, _, cell, argv, _ in _launches(plan)
-        if cell["model"].startswith("qwen4_") and _int(_flag(argv, "--preempt-ram"))
+        if cell["model"].startswith(("qwen4_", "qwen38_flash_next"))
+        and _int(_flag(argv, "--preempt-ram"))
     ]
     assert parked
-    _report([cid for cid, *where in parked if where != ["cuda-linux", 2]], "park other Qwen4 chats")
+    _report(
+        [cid for cid, *where in parked if where != ["qwen4_", "cuda-linux", 2]],
+        "park chats never measured",
+    )
 
 
 def test_every_cell_launches(plan):
