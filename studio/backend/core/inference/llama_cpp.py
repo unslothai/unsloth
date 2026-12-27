@@ -6285,6 +6285,7 @@ class _LaunchFacts(NamedTuple):
     prompt_cache_mib: int = 0
     args: tuple[str, ...] = ()
     fit_target_mib: float = 0
+    draft_kind: str = ""
 
     @classmethod
     def read(
@@ -6323,6 +6324,7 @@ class _LaunchFacts(NamedTuple):
                 _fit_target_entries(_last_flag_value(argv, frozenset({"--fit-target"})) or "", 1)
                 or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
             )[0],
+            draft_kind = str(_last_flag_value(argv, frozenset({"--spec-type"})) or ""),
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
@@ -6373,6 +6375,9 @@ class _AsAutoTry(NamedTuple):
     slots: int = 0
     auto_slots: bool = False
     auto_batch: bool = False
+    auto_draft: bool = False
+    # The depth set by hand, which Auto's must equal.
+    draft_depth: Optional[int] = None
 
 
 class _AsAutoPlan(Exception):
@@ -6403,10 +6408,17 @@ class _AsAutoPlan(Exception):
     def again(self, **changes) -> "_AsAutoPlan":
         return _AsAutoPlan(**{**vars(self), **changes})
 
-    def _slots_and_batch_kept(self, auto: _LaunchFacts) -> bool:
+    def _set_values_kept(self, auto: _LaunchFacts) -> bool:
         own = self.own
-        return (auto.slots == own.slots or not self.now.auto_slots) and (
-            (auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch
+        return (
+            (auto.slots == own.slots or not self.now.auto_slots)
+            and ((auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch)
+            and (
+                not self.now.auto_draft
+                or own.drafter
+                and auto.draft_kind == own.draft_kind
+                and self.now.draft_depth in (None, auto.draft_depth)
+            )
         )
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
@@ -6414,21 +6426,24 @@ class _AsAutoPlan(Exception):
         return (
             (ctx <= 0 or auto.ctx == ctx)
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
-            and self._slots_and_batch_kept(auto)
+            and self._set_values_kept(auto)
             and auto.costs_nothing(self.own)
         )
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
         """Returns when ``auto`` is to be started; otherwise raises the next plan."""
         own = self.own
+        if self.now.auto_draft and self.now.draft_depth is None:
+            # Only the kind was set by hand: how deep it drafts is Auto's to choose.
+            own = own._replace(draft_depth = auto.draft_depth)
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         if self.now.ctx_cap:
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
             raise self.again(tries = self.tries[1:])
-        if (self.now.auto_slots or self.now.auto_batch) and not (
-            same and same_kv and self._slots_and_batch_kept(auto)
+        if (self.now.auto_slots or self.now.auto_batch or self.now.auto_draft) and not (
+            same and same_kv and self._set_values_kept(auto)
         ):
             raise self.again(tries = self.tries[1:])
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
@@ -6438,7 +6453,8 @@ class _AsAutoPlan(Exception):
             return
         # A shorter context than Auto's: ask what Auto does with it, and with no slot less than today.
         if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
-            raise self.again(tries = ())
+            # The other tries keep the drafter as it was set.
+            raise self.again(tries = self.tries[1:] if self.now.auto_draft else ())
         slots = own.slots if own.slots > auto.slots else 0
         keep = (False,) if not kv_type else (True,) if same else (False, True)
         raise self.again(
@@ -6470,6 +6486,13 @@ def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
     )
 
 
+def _drafter_set_by_user(intent: GgufLoadIntent) -> bool:
+    mode = _canonicalize_spec_mode(intent.speculative_type) or "auto"
+    named = mode in ("mtp", "dspark", "dflash", "eagle3")
+    depth = mode == "auto" and intent.spec_draft_n_max is not None
+    return (named or depth) and not _extra_args_set_spec_type(intent.extra_args)
+
+
 def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]] = None) -> bool:
     value = (os.environ if env is None else env).get(_AS_AUTO_ENV)
     if str(value or "").strip().lower() in ("0", "off", "false", "no"):
@@ -6480,6 +6503,7 @@ def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]]
             or _requested_kv_type(intent.cache_type_kv)
             or _slots_set_by_user(intent)
             or _batch_set_by_user(intent)
+            or _drafter_set_by_user(intent)
         )
         and intent.gpu_memory_mode == "auto"
         and not intent.cpu_fallback
@@ -43646,6 +43670,8 @@ class LlamaCppBackend:
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
+        if _as_auto_trial and _as_auto_try.auto_draft:
+            speculative_type, spec_draft_n_max = None, None
         tensor_parallel = intent.tensor_parallel
         gpu_memory_mode = intent.gpu_memory_mode
         gpu_layers = intent.gpu_layers
@@ -49629,7 +49655,7 @@ class LlamaCppBackend:
                                                 _qwen4_window_ctx_enabled(os.environ)
                                                 and not args_that_plan(extra_args)
                                                 and not _user_named_batch
-                                                and not intent.spec_draft_n_max
+                                                and not spec_draft_n_max
                                                 and not _kv_named
                                                 and self._is_qwen4_model(model_path)
                                                 and self._n_layers == 41
@@ -58666,7 +58692,7 @@ class LlamaCppBackend:
                     and not _user_named_batch
                     and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
                     and not _kv_named
-                    and not intent.spec_draft_n_max
+                    and not spec_draft_n_max
                     and not launch_mmproj_path
                     and not gguf_lora_path
                     and _spec_canon_requested == "auto"
@@ -61037,10 +61063,16 @@ class LlamaCppBackend:
                             _winner = None
                             if _as_auto_open:
                                 _tries = tuple(
-                                    _AsAutoTry(auto_slots = n, auto_batch = b)
+                                    _AsAutoTry(
+                                        auto_slots = n,
+                                        auto_batch = b,
+                                        auto_draft = d,
+                                        draft_depth = intent.spec_draft_n_max if d else None,
+                                    )
+                                    for d in (True, False)[not _drafter_set_by_user(intent) :]
                                     for n in (True, False)[not _slots_set_by_user(intent) :]
                                     for b in (True, False)[not _batch_set_by_user(intent) :]
-                                    if n or b
+                                    if n or b or d
                                 )
                                 if int(intent.n_ctx or 0) or _requested_kv:
                                     _tries += (_AsAutoTry(),)
@@ -63463,6 +63495,11 @@ class LlamaCppBackend:
                     else _planned_cache_pair
                 )
                 self._requested_cache_type_kv = _requested_kv_type(intent.cache_type_kv)
+                if _as_auto_trial and _as_auto_try.auto_draft:
+                    self._requested_spec_mode = (
+                        _canonicalize_spec_mode(intent.speculative_type) or "auto"
+                    )
+                    self._spec_draft_n_max = intent.spec_draft_n_max
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
