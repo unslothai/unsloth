@@ -30,6 +30,7 @@ from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool, vec_cache
 from .chunking import chunk_pages
+from .page_text import KANA_OR_HAN
 from .parsers import Page
 
 logger = logging.getLogger(__name__)
@@ -2846,6 +2847,28 @@ _LATER_WORDS = 2
 _LATER_CHANCE = 3.33
 _SEVERAL_SHARE = 0.5
 _SEVERAL_CHANCE = 3.0
+# Chinese and Japanese put no spaces between words: pairs of characters stand for them. Every
+# character is in two of them, and those across two words are often asked but never told.
+_UNSPACED_RUN = re.compile(f"({KANA_OR_HAN.pattern}+)")
+# Japanese writes its endings and particles, the function words of a question, in hiragana.
+_HIRAGANA = re.compile("[\u3041-\u309f\u30fc]+")
+_PAIR_WEIGHT = 0.5
+_LATER_SHARE_LESS = 0.1
+_SEVERAL_SHARE_LESS = 0.05
+
+
+def _words_or_pairs(text: str) -> list[str]:
+    words = store.words(text)
+    if text.isascii() or not _UNSPACED_RUN.search(text):
+        return words
+    found = []
+    for word in words:
+        for n, run in enumerate(_UNSPACED_RUN.split(word)):
+            if n % 2:
+                found += [run[at : at + 2] for at in range(max(1, len(run) - 1))]
+            elif run:
+                found.append(run)
+    return found
 
 
 def _singular(word: str) -> str:
@@ -2878,7 +2901,7 @@ def _parts_by_word(conn, scope: str) -> tuple[list, dict]:
         for row in rows:
             if row["id"] not in now:
                 continue
-            for word in set(store.words(row["text"])):
+            for word in set(_words_or_pairs(row["text"])):
                 if word in places:
                     places[word].append(len(parts))
                 else:
@@ -2910,8 +2933,12 @@ def _good_parts(
             if total < len(parts):
                 found[word] = {at for at in found[word] if parts[at]}
         rare = {w: math.log((total + 1) / (len(at) + 0.5)) for w, at in found.items()}
+        pairs = [word for word in words if _UNSPACED_RUN.match(word)]
+        for word in pairs:
+            rare[word] *= _PAIR_WEIGHT
         left = sum(rare.values())
-        enough = max(_LATER_SHARE * left, left / 2 + math.log(total or 1) - _LATER_CHANCE)
+        share = _LATER_SHARE * left - _LATER_SHARE_LESS * sum(rare[word] for word in pairs)
+        enough = max(share, left / 2 + math.log(total or 1) - _LATER_CHANCE)
         weight, held = {}, Counter()
         for word in sorted(words, key = rare.get, reverse = True):
             if left >= enough:
@@ -2962,11 +2989,14 @@ def _several_answer(
         return False
     found = [{at for some in forms for at in some if parts[at]} for forms in copies]
     rare = [math.log((total + 1) / (len(at) + 0.5)) for at in found]
-    needed = _SEVERAL_SHARE * sum(rare)
+    pairs = [bool(_UNSPACED_RUN.match(word)) for word in words]
+    counts = [one * _PAIR_WEIGHT if pair else one for one, pair in zip(rare, pairs)]
+    needed = _SEVERAL_SHARE * sum(counts)
+    needed -= _SEVERAL_SHARE_LESS * sum(itertools.compress(counts, pairs))
     share: dict[int, float] = {}
     for n, at in enumerate(found):
         for part in at:
-            share[part] = share.get(part, 0.0) + rare[n]
+            share[part] = share.get(part, 0.0) + counts[n]
     if sum(heapq.nlargest(config.CONVERSATION_ARCHIVE_TOP_K, share.values())) < needed:
         return False
     held: dict[int, set] = {}
@@ -2975,15 +3005,16 @@ def _several_answer(
             held.setdefault(at, set()).update((n - 1, n))
 
     def added(at: int, left: set) -> float:
-        weight = stretch = 0.0
+        weight = stretch = counted = 0.0
         size, last = 0, -1
         for n in [*sorted(held[at] & left), None]:
             if n != last + 1:
                 if size >= _LATER_WORDS and stretch >= math.log(total):
-                    weight += stretch
-                size, stretch = 0, 0.0
+                    weight += counted
+                size, stretch, counted = 0, 0.0, 0.0
             if n is not None:
                 size, stretch, last = size + 1, stretch + rare[n], n
+                counted += counts[n]
         return weight
 
     everything = set(range(len(words)))
@@ -3007,7 +3038,7 @@ def _several_answer(
             weight += more
             covered.update(n for n in everything if at in found[n])
             chance = len(chosen) * math.log(total * len(words)) + _SEVERAL_CHANCE
-            if len(chosen) > 1 and weight >= chance and sum(rare[n] for n in covered) >= needed:
+            if len(chosen) > 1 and weight >= chance and sum(counts[n] for n in covered) >= needed:
                 return chosen
         return []
 
@@ -3028,7 +3059,11 @@ def holds_an_answer(
     query: str,
     branch_messages: Optional[list[dict]] = None,
 ) -> bool:
-    asked = [w for w in store.words(query) if w not in store._ARCHIVE_STOPWORDS]
+    asked = [
+        word
+        for word in _words_or_pairs(query)
+        if word not in store._ARCHIVE_STOPWORDS and not _HIRAGANA.fullmatch(word)
+    ]
     words = list(dict.fromkeys(map(_singular, asked)))
     if not thread_id or len(words) < _LATER_WORDS or not enabled():
         return False
