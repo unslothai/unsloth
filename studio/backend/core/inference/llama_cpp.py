@@ -46700,6 +46700,27 @@ class LlamaCppBackend:
                     and _paravirtual_cpu_forced
                     and _paravirtual_mmproj_pinnable(server_caps)
                 )
+
+                def _may_draft_below_floor(share: Optional[float]) -> bool:
+                    return bool(
+                        not _spill_mtp_host_too_weak(
+                            share, _spilled_decode_threads(n_threads, extra_args)
+                        )
+                        and _moe_switch(_MOE_CACHE_ENV) == "auto"
+                        and effective_ctx
+                        == min(_REASONING_SLOT_CTX_FLOOR, _as_auto_cap or _REASONING_SLOT_CTX_FLOOR)
+                        and n_parallel == 1
+                        and not args_that_plan(extra_args)
+                        and not _user_named_batch
+                        and not gguf_lora_path
+                        and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                        and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
+                        # A target the user set is not raised, and at 512 a draft overruns the card.
+                        and fit_target_margin_in((), os.environ) is None
+                        and len(_detected_gpus or ()) == 1
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    )
+
                 # The APU RAM guard prices system RAM, where a CPU-pinned projector still lives.
                 _mmproj_pinned_bytes = 0
                 # Raised after this block so the except below cannot swallow it.
@@ -53704,6 +53725,17 @@ class LlamaCppBackend:
                                 _mtp_will_engage
                                 and _spill_mtp_below_floor(after, cached = True)
                                 and not _spill_mtp_below_floor(_share_before, cached = True)
+                                and not (
+                                    ub == _QWEN4_MTP_LINK_FLOOR_UBATCH
+                                    and _scratch_cache_type_kv == "q8_0"
+                                    and _may_draft_below_floor(after)
+                                    and _qwen4_link_floor_drafts(
+                                        model_path,
+                                        server_caps,
+                                        after,
+                                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                                    )
+                                )
                             )
 
                         def _raise_gates() -> tuple[bool, bool, bool, bool]:
@@ -58592,24 +58624,9 @@ class LlamaCppBackend:
                     _spill_mtp_stands_down
                     and _spill_mtp_under_floor
                     and not _spill_mtp_paging_now
-                    and not _spill_mtp_host_too_weak(
-                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
-                    )
                     # A typed shorter context needs no cap to leave the cache its share, and leaves it more.
                     and (_cache_capped_live or (_as_auto_cap and _spill_mtp_cached))
-                    and _moe_cache_switch == "auto"
-                    and effective_ctx
-                    == min(_REASONING_SLOT_CTX_FLOOR, _as_auto_cap or _REASONING_SLOT_CTX_FLOOR)
-                    and n_parallel == 1
-                    and not args_that_plan(extra_args)
-                    and not _user_named_batch
-                    and not gguf_lora_path
-                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
-                    and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
-                    # A target the user set is not raised, and at 512 a draft overruns the card.
-                    and fit_target_margin_in((), os.environ) is None
-                    and len(_detected_gpus or ()) == 1
-                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and _may_draft_below_floor(_spill_mtp_share)
                     and (
                         n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
                         and _scratch_cache_type_kv in ("f16", "q8_0")
