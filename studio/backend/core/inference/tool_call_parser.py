@@ -3541,6 +3541,8 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 
 
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
+# Behind another object: one inside the arguments of a call is none.
+_BARE_JSON_CALL_BEGINS_RE = re.compile(r'(?:\A|\})[\s;]*(\{)\s*"(?:name|function)"\s*:\s*"([^"]+)"')
 
 
 _STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
@@ -3696,6 +3698,45 @@ def strip_leading_bare_json_call(
         else:
             stripped_any = True
         remainder = probe[end + 1 :]
+
+
+def bare_calls_alone(text: str, enabled_tool_names: Optional[set]) -> Optional[list[str]]:
+    """The calls of a text that is only bare-JSON calls, also those that never run from one, without the one the end cuts.
+    None for any other text."""
+
+    def _offered(name: Optional[str]) -> bool:
+        return _markerless_blocked_execution(name, enabled_tool_names) or _markerless_promotable(
+            name, enabled_tool_names
+        )
+
+    def _call_begins(probe: str) -> bool:
+        return probe.startswith("{") and _offered(_top_level_bare_json_name(probe))
+
+    rest, calls = strip_llama3_leading_sentinels(text.lstrip()), []
+    if not enabled_tool_names or not _call_begins(rest):
+        return None
+    while _call_begins(rest) and (end := _balanced_brace_end(rest, 0)) is not None:
+        calls.append(rest[: end + 1])
+        rest = rest[end + 1 :].lstrip(" \t\n\r;")
+    if rest and not _call_begins(rest):
+        # Only an object that is cut ahead of its name may still be a call.
+        if not rest.startswith("{") or _top_level_bare_json_name(rest):
+            return None
+        if _balanced_brace_end(rest, 0) is not None:
+            return None
+    if any(
+        '"parameters"' not in call and '"arguments"' not in call or '"properties"' in call
+        for call in calls
+    ):
+        # No arguments, or the schema of the tool.
+        return None
+    # A call that is spelled too badly to end hides the ones behind it.
+    begins = [
+        call.start(1)
+        for call in _BARE_JSON_CALL_BEGINS_RE.finditer(rest)
+        if _offered(call.group(2))
+    ]
+    return calls + [rest[at:end].rstrip(" \t\n\r;") for at, end in zip(begins, begins[1:])]
 
 
 def _bare_json_call_shaped(obj) -> bool:

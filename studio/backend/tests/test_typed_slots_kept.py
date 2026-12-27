@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Parallel slots set by hand stay as they are, also where fewer would keep the whole model on the card."""
+"""Parallel slots set by hand are never lowered."""
 
 import sys
 
@@ -26,7 +26,7 @@ _LOADS = {
     _MUSE + "slots4muse": ({"n_parallel": 4, "ctx": 27520}, "3"),
 }
 _DEFAULT = _MUSE + "default"
-# What llama-server logs when --fit keeps the whole model on the card, and when it does not.
+# llama-server log with and without a full fit.
 _ON_CARD = """\
 common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 3090): 41 layers,  21550 MiB used,   1010 MiB free
 load_tensors: offloaded 41/41 layers to GPU
@@ -77,11 +77,10 @@ def test_slots_set_by_hand_are_kept(plans):
         flag = lambda rows, name: H.flag(rows[cell][2], name)
         assert flag(off, "--parallel") == before, cell
         assert flag(on, "--parallel") == str(profile["n_parallel"]), cell
-        # The context and the drafter stay too: a part of the model goes to RAM.
         assert flag(on, "-c") == str(profile["ctx"]), cell
         assert flag(on, "--spec-type") == flag(off, "--spec-type"), cell
         assert flag(on, "--fit") == "on", cell
-        # A larger micro-batch would push out experts that fit beside the slots.
+        # A larger micro-batch pushes experts out.
         assert flag(on, "--ubatch-size") == flag(off, "--ubatch-size"), cell
         assert on[cell][0]["started"]["reused"], cell
 
@@ -112,7 +111,6 @@ def test_an_open_context_grows_only_as_far_as_the_ram_holds(plans):
         int(H.flag(rows[cell][2], name) or -1) for name in ("--parallel", "-c", "--cache-ram")
     ]
     assert facts(off, _OPEN_16) == [1, 8448, 3163]
-    # 237,056 tokens would need 10,506 MiB of the 9,728 that a PC with 16 GB can give without swapping.
-    # Studio sizes the prompt cache only when the rest of the load fits: 0 says it does, and that nothing is left.
+    # 237,056 tokens need 10,506 MiB of 9,728; 0: nothing is left.
     assert facts(on, _OPEN_16) == [4, 203776, 0]
     assert facts(on, _OPEN_32) == facts(off, _OPEN_32) == [4, 237056, 2097]
