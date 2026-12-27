@@ -17303,6 +17303,37 @@ def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _extra_args_requests_dflash(cmd, env) and _argv_fully_gpu_resident(cmd, env)
 
 
+def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if "LLAMA_Q4U" in env or any(
+        key.startswith(("LLAMA_SPEC_TREE_", "GGML_CUDA_U4_")) for key in env
+    ):
+        return False
+    if not (
+        _muse_with_its_drafter(cmd, env)
+        and Path(last_flag_text(cmd, ("-m", "--model")) or "").name
+        == "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+        and Path(last_flag_text(cmd, _LOCAL_DRAFT_FLAGS) or "").name
+        == "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+        and _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-dflash"}
+        and _extra_args_spec_draft_n_max(cmd) == 7
+        and _draft_n_ubatch(cmd, env) == 68
+        and last_flag_text(cmd, _SPEC_DRAFT_SAMPLING_FLAGS) == "probabilistic"
+        and _extra_args_draft_gpu_layers(cmd, env) is None
+        and _extra_args_draft_device(cmd) is None
+        and _extra_args_n_parallel(cmd, env) == 4
+        and _kv_unified_from_args(cmd, env = env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    ):
+        return False
+    # Mask and weight loader live in libllama; the tree builder in common is checked separately.
+    lib_dir = _llama_lib_dir(cmd[0])
+    return (
+        _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_Q4U")
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_SPEC_TREE_N")
+        and _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, "GGML_CUDA_U4_FORCE")
+    )
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
@@ -18338,6 +18369,20 @@ _PIN_OPT_INS = (
         _GGML_CUDA_LIB_GLOBS,
         _MUSE_GLIMMER_ARCHS,
         when = _extra_args_requests_dflash,
+    ),
+    _PinOptIn(
+        "LLAMA_SPEC_TREE_N",
+        "UNSLOTH_MUSE_DFLASH_TREE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        when = _muse_dflash_tree,
+        host = _x86_64_linux,
+        cuda_sms = frozenset({86}),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        gpu_only = True,
+        value = "32",
+        sets = (("LLAMA_Q4U", "1"),),
+        markers = (b"draft trees of up to",),
     ),
     # Not Gemma 4 (per-expert scales keep the lookup on the host) or Qwen4 (runs out of VRAM on 12 GB).
     _PinOptIn(
@@ -76877,6 +76922,8 @@ _binary_scan.register(
         _env_marker(name)
         for name in (
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in (*e["env"], *e["markers"])),
+            "LLAMA_Q4U",
+            "LLAMA_SPEC_TREE_N",
             *_GEMMA_HIP_AUTO_ENV,
             _LM_UNION_ENV,
             _LM_RESERVE_ENV,
@@ -76911,6 +76958,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_U4_FORCE"))
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
 _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["hip"], *map(_env_marker, (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV))

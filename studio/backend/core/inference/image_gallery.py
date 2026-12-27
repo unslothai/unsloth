@@ -57,7 +57,7 @@ def _params_text(meta: dict[str, Any]) -> str:
         lines.append(f"Negative prompt: {negative}")
     from core.inference.diffusion_sampler import sampler_label, schedule_label
 
-    if meta.get("model_kind") == "connection":
+    if meta.get("model_kind") == "connection" and meta.get("provider_type") != "unsloth_studio":
         lines.append(
             f"Size: {meta.get('width')}x{meta.get('height')}, Model: {meta.get('model', '')}"
         )

@@ -510,7 +510,7 @@ def generate_image_schema(status: dict, offers: Optional[list[_ChatLora]] = None
     }
 
 
-def connected_image_schema(model: str) -> dict:
+def connected_image_schema(model: str, edits: bool = True) -> dict:
     side = {"type": "integer", "minimum": _MIN_SIDE, "maximum": _CONNECTED_MAX_SIDE}
     return {
         "type": "function",
@@ -527,7 +527,11 @@ def connected_image_schema(model: str) -> dict:
                     "prompt": {"type": "string", "description": "The full image prompt."},
                     "width": {**side, "description": "Width in pixels. Default 1024."},
                     "height": {**side, "description": "Height in pixels. Default 1024."},
-                    **({} if _newest_picture() else {"edit_image": _edit_image_property()}),
+                    **(
+                        {"edit_image": _edit_image_property()}
+                        if edits and not _newest_picture()
+                        else {}
+                    ),
                 },
                 "required": ["prompt"],
             },
@@ -859,6 +863,25 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     )
 
 
+def is_studio_connection(provider_id: str) -> bool:
+    from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+    from storage import providers_db
+
+    row = providers_db.get_provider(provider_id)
+    return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
+
+
+def connected_edit_workflow(model: str, *, studio: bool) -> Optional[str]:
+    if not studio:
+        return "edit"
+    from core.inference.diffusion import _family_workflows
+    from core.inference.diffusion_families import detect_family
+    from core.inference.remote_unsloth_images import repo_of
+
+    family = detect_family(repo_of(model))
+    return "edit" if family is None else edit_workflow(_family_workflows(family))
+
+
 def _run_connected(
     connected: tuple[str, str],
     arguments: dict,
@@ -879,21 +902,31 @@ def _run_connected(
     from core.inference.temporary_media import temporary_chat
 
     provider_id, model = connected
-    ordered = connected_orders.get()
+    studio = is_studio_connection(provider_id)
+    kind = None
+    if arguments.get("edit_image"):
+        kind = connected_edit_workflow(model, studio = studio)
+        if kind is None:
+            return CANNOT_EDIT
+    paid = not studio
+    ordered = connected_orders.get() if paid else None
 
     def side(name: str) -> int:
         value = arguments.get(name)
         value = int(value or 1024)
         return min(_CONNECTED_MAX_SIDE, max(_MIN_SIDE, round(value / 16) * 16))
 
+    sized = arguments.get("width") or arguments.get("height")
     try:
+        fields = _edit_fields(arguments, workdir)
+        if fields:
+            fields["workflow"] = kind
+        if sized:
+            fields.update(width = side("width"), height = side("height"))
+        elif kind == "reference":
+            fields.update(_shape_of(fields["init_image"], {}))
         request = DiffusionGenerateRequest(
-            prompt = prompt,
-            width = side("width"),
-            height = side("height"),
-            provider_id = provider_id,
-            model = model,
-            **_edit_fields(arguments, workdir),
+            prompt = prompt, provider_id = provider_id, model = model, **fields
         )
     except (TypeError, ValueError) as exc:
         return f"Error: invalid generate_image arguments: {exc}"
@@ -917,7 +950,7 @@ def _run_connected(
         cancel_event,
         timeout,
         account,
-        late = STILL_DRAWING_TEMPORARY if temporary else STILL_DRAWING,
+        late = (STILL_DRAWING_TEMPORARY if temporary else STILL_DRAWING) if paid else None,
     )
     if text == ERR_STOPPED and paid_for.is_set():
         text = STOPPED_ORDERED_TEMPORARY if temporary else STOPPED_ORDERED
@@ -975,7 +1008,8 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
-    seed = "" if image.model_kind == "connection" else f" (seed {image.seed})"
+    unknown = image.model_kind == "connection" and image.provider_type != "unsloth_studio"
+    seed = "" if unknown else f" (seed {image.seed})"
     text = (
         f"Generated a {image.width}x{image.height} image{seed} and saved it as "
         f"{saved['name']}. Prompt used: {shown}"
