@@ -13300,8 +13300,7 @@ _SPEC_TYPE_MODES = {
 def _launched_speculation(
     cmd: Sequence[str], env: Optional[Mapping[str, str]]
 ) -> tuple[Optional[str], Optional[int]]:
-    """(mode, max draft tokens) the launched argv runs; mode None when it names a type Studio has no
-    mode for. Read off the argv because a fallback or retry can drop the drafter Auto resolved."""
+    """(mode, max draft tokens), read off the argv: a fallback can drop the drafter Auto resolved."""
     args = [str(a) for a in cmd][1:]
     types = _accumulated_spec_types(args, env or {}) - {"none"}
     if any(_flag_name(a) == "--spec-default" for a in args):

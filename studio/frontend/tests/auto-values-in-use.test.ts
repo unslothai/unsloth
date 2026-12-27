@@ -29,7 +29,6 @@ test("a GGUF load keeps the speculative mode and draft length it runs", () => {
   });
   assert.equal(gguf.loadedEffectiveSpeculativeType, "mtp");
   assert.equal(gguf.loadedEffectiveSpecDraftNMax, 2);
-  // An older backend omits them: unknown, so the page keeps its plain "Auto".
   assert.equal(loadedContextFields(GGUF).loadedEffectiveSpeculativeType, null);
   const mlx = loadedContextFields({ ...GGUF, is_gguf: false, is_mlx: true, effective_speculative_type: "mtp" });
   assert.equal(mlx.loadedEffectiveSpeculativeType, null);

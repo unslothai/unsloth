@@ -360,7 +360,6 @@ const MLX_SPECULATIVE_TYPE_LABELS: Record<
   off: { key: "modelConfigPage.common.off" },
 };
 
-/** Names the mode a load is running; null for one this build does not know. */
 function speculativeModeLabel(
   t: (key: TranslationKey) => string,
   mode: string | null | undefined,
@@ -831,7 +830,6 @@ function GpuMemorySettings({
   gpuDevices: SystemGpuDevice[];
   gpuLayersInputRef?: Ref<NumericValueInputHandle>;
   moeLayersInputRef?: Ref<NumericValueInputHandle>;
-  /** Where the running load put its layers, when no layer count was asked for. */
   servedPlacement: LoadedPlacement | null;
   /** False when that load was Manual with Auto layers, which Default did not place. */
   servedOnDefault: boolean;
@@ -2517,7 +2515,6 @@ function GgufAdvancedSettings({
     slotsByHand: { asked: number; running: number } | null;
     nBatch: number | null;
     nUbatch: number | null;
-    /** The mode running, and the same mode when Auto is what picked it. */
     speculativeType: string | null;
     autoSpeculativeType: string | null;
     draftTokens: number | null;

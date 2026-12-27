@@ -202,7 +202,6 @@ export function loadedPlacementFrom(response: {
     : placement;
 }
 
-/** Layers whose weights are on the GPU, of the total, or null when llama.cpp did not say. */
 export function layersInUse(p: LoadedPlacement | null): { gpu: number; total: number } | null {
   if (!p || p.offloaded === null || p.total === null || p.total <= 0) return null;
   // A GPU build whose backend failed to start still logs "offloaded N/N"; its buffers are all host ones.

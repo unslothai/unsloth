@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What Auto ran for speculative decoding, read off the launched llama-server argv."""
-
 import inspect
 import sys
 
@@ -32,7 +30,6 @@ BASE = ["llama-server", "-m", "model.gguf"]
         (["--spec-type", "ngram-simple"], ("ngram", None)),
         # The flag accumulates in llama.cpp, so a later one does not replace the first.
         (["--spec-type", "draft-mtp", "--spec-type", "ngram-mod"], ("mtp+ngram", None)),
-        # No Studio mode describes these.
         (["--spec-type", "draft-simple"], (None, None)),
         (["--spec-type", "draft-mtp,draft-dflash"], (None, None)),
     ],

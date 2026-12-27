@@ -487,7 +487,6 @@ export type LoadedPlacement = {
   hostWeightsMib: number | null;
   diskTableMib?: number | null;
   expertCacheMib: number | null;
-  /** The user's own llama-server arguments fixed the layer split. */
   layersOverridden?: boolean;
 };
 // x = uncached kilotokens, y = server seconds; sums: n, x, x², x³, x⁴, y, xy, x²y.
@@ -3440,7 +3439,6 @@ type ChatRuntimeStore = {
   loadedParallelSlots: number | null;
   loadedEffectiveNBatch: number | null;
   loadedEffectiveNUbatch: number | null;
-  /** The mode Auto resolved to on the running llama-server; null off GGUF or when unknown. */
   loadedEffectiveSpeculativeType: string | null;
   loadedEffectiveSpecDraftNMax: number | null;
   loadedNpuContextFit: number | null;
