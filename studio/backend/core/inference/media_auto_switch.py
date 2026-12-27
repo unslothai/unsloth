@@ -86,21 +86,18 @@ def resident_answers_media_request(
 
 
 def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
-    """A retired FLUX.3 full copy that is not downloaded answers with its downloaded base."""
+    """Also answers for a name whose files are downloaded from its mirror, as a page's own load does."""
     pick = resolve_local_media_model(name, task = task)
-    if pick is not None and owner == DIFFUSION:
-        return _prequant_base_as_repo(pick)
-    if pick is not None or owner != DIFFUSION:
-        return pick
+    if pick is not None:
+        return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
     from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
 
-    base = retired_full_copy_base(name)
-    if base is None:
-        return None
-    if any(
-        c and resolve_local_media_model(c, task = task) is not None for c in (base, mirror_repo(base))
-    ):
-        return MediaModelPick(base, base, None, "pipeline")
+    base = (retired_full_copy_base(name) if owner == DIFFUSION else None) or name.strip()
+    for source in (base, mirror_repo(base)):
+        found = resolve_local_media_model(source, task = task) if source else None
+        # A single file or GGUF there is another build, not the files this name loads.
+        if found is not None and not found.gguf_filename:
+            return MediaModelPick(base, base, None, "pipeline")
     return None
 
 

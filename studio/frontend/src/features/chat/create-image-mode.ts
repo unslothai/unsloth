@@ -112,6 +112,8 @@ export type ImageModelChoice = {
   kind: LoadKind;
   filename?: string;
   displayRepoId?: string;
+  /** The repo its files are downloaded from, when that is not repoId. */
+  fetchedFrom?: string;
   localLoaded?: boolean;
 };
 
@@ -120,7 +122,11 @@ export function deviceModelChoices(
   catalog: readonly CatalogGroup[],
 ): ImageModelChoice[] {
   const catalogIds = new Set(
-    catalog.flatMap((group) => group.artifacts.map((artifact) => artifact.repoId.toLowerCase())),
+    catalog.flatMap((group) =>
+      group.artifacts.flatMap(({ repoId, fetchedFrom }) =>
+        [repoId, fetchedFrom ?? repoId].map((id) => id.toLowerCase()),
+      ),
+    ),
   );
   return models
     .filter((model) => !model.repo_id || !catalogIds.has(model.repo_id.toLowerCase()))
@@ -167,6 +173,7 @@ export function imageModelChoices(
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,
         filename: artifact.filename,
+        fetchedFrom: artifact.fetchedFrom,
       });
     }
   }
@@ -178,7 +185,9 @@ export function splitDownloaded(
   downloaded: ReadonlySet<string>,
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
   const has = (c: ImageModelChoice) =>
-    c.localLoaded !== undefined || downloaded.has(c.repoId.toLowerCase());
+    c.localLoaded !== undefined ||
+    downloaded.has(c.repoId.toLowerCase()) ||
+    (c.fetchedFrom !== undefined && downloaded.has(c.fetchedFrom.toLowerCase()));
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),

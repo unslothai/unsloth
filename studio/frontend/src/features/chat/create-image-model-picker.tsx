@@ -325,7 +325,8 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   }, [host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
   const isLoaded = (c: ImageModelChoice) =>
     loaded !== null &&
-    (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());
+    (c.localLoaded ??
+      [c.repoId, c.fetchedFrom].some((id) => id?.toLowerCase() === loaded.repoId.toLowerCase()));
   const loadedChoice = choices.find(isLoaded) ?? null;
   const { onDevice, recommended } = splitDownloaded(
     choices.filter((c) => !isLoaded(c)),

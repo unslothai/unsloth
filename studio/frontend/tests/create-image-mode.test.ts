@@ -32,6 +32,10 @@ const { PLUS_MENU_ORDER, plusMenuGroups, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
 );
 
+const { IMAGE_CATALOG } = await import(
+  "../src/features/model-picker/components/model-selector/model-catalog.ts"
+);
+
 type Row = Parameters<typeof findUnslothToolsServer>[0][number];
 
 function row(id: string, url: string, is_enabled: boolean): Row {
@@ -384,6 +388,22 @@ test("the picker shows the server's on-device models, less the repos its catalog
     ],
   );
   assert.deepEqual(splitDownloaded(rows, new Set()), { onDevice: rows, recommended: [] });
+});
+
+test("a model downloaded from its mirror repo is on device, once", () => {
+  for (const group of IMAGE_CATALOG) {
+    for (const { repoId, fetchedFrom } of group.artifacts) {
+      if (!fetchedFrom || !group.description.startsWith("Text-to-image")) continue;
+      const rows = imageModelChoices(IMAGE_CATALOG, new Set([repoId]), () => null);
+      const { onDevice, recommended } = splitDownloaded(rows, new Set([fetchedFrom.toLowerCase()]));
+      assert.deepEqual([onDevice.map((r) => r.repoId), recommended], [[repoId], []]);
+      const cached = {
+        name: fetchedFrom, repo_id: fetchedFrom, model_path: "/cache/snapshots/abc",
+        model_kind: "pipeline" as const, gguf_filename: null, quant: null, loaded: false,
+      };
+      assert.deepEqual(deviceModelChoices([cached], IMAGE_CATALOG), []);
+    }
+  }
 });
 
 test("a turn with no saved pick uses the model the server would swap in", async () => {
