@@ -842,7 +842,7 @@ def test_settings_without_the_arguments_come_before_autos_launch():
         argv = ("llama-server", *fps),
         launch = (("llama-server", "--moe-cache-mib", "auto"),),
     )
-    # The settings alone leave out the drafter for the cache: that launch is what Auto's is compared with.
+    # Alone, the settings drop the drafter for the cache: Auto's cached launch is the reference.
     first = ask(drafts, cached, alone, both, kept)
     assert (first.own, first.tries) == (cached, (both, alone))
     second = ask(cached, cached, both, alone)

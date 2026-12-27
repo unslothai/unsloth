@@ -6578,9 +6578,7 @@ class _AsAutoTry(NamedTuple):
     # The user's extra arguments: Auto plans without them and must end up with the same values.
     extra_args: tuple[str, ...] = ()
     only_args: bool = False
-    # The settings stay as they were set, and are compared with Auto's afterwards.
     own_settings: bool = False
-    # Auto chooses everything here, so with the same values this launch is what the settings stand for.
     all_auto: bool = False
 
 
