@@ -4218,6 +4218,11 @@ def _fit_rank(outcome, context) -> tuple:
     return {"no_fit": 0, "fitted": 1, "fits": 2}.get(outcome, 3), context or 0
 
 
+def mlx_priced_drafter(source, fast_verify) -> tuple:
+    settled = fast_verify is not None and _fast_verify_zoo() is not None
+    return (source.path, source.builtin, *((fast_verify,) if settled else ()))
+
+
 def mlx_drafter_fit(
     model_dir,
     ceiling,
@@ -4231,6 +4236,7 @@ def mlx_drafter_fit(
     baseline = None,
     reserve = True,
     kv_bits = None,
+    fast_verify = None,
 ):
     """Returns (attaches, fitted context or None); attaches is None when the fit could not be priced."""
     budget = mlx_memory_budget(retains_history = reserve and mlx_vlm_snapshot_store_available())
@@ -4254,7 +4260,7 @@ def mlx_drafter_fit(
                 prefill_chunk = prefill_chunk,
                 kv_bits = kv_bits,
             )
-            outcome, fitted = fit(drafter = (source.path, source.builtin))
+            outcome, fitted = fit(drafter = mlx_priced_drafter(source, fast_verify))
             if outcome == "unsizable":
                 return None, fitted
             if costless and _fit_rank(outcome, fitted) < _fit_rank(*fit(**(baseline or {}))):
@@ -4274,6 +4280,7 @@ def mlx_prompt_cache_room(
     offload = None,
     prefill_chunk = None,
     kv_bits = None,
+    fast_verify = None,
 ):
     """Bytes MLX's own cap leaves the prompt cache beside source's drafter at n_ctx; None where unsized."""
     budget = mlx_memory_budget(retains_history = False)
@@ -4288,7 +4295,7 @@ def mlx_prompt_cache_room(
                 n_ctx = int(n_ctx),
                 load_in_4bit = load_in_4bit,
                 vision = True,
-                drafter = (source.path, source.builtin),
+                drafter = mlx_priced_drafter(source, fast_verify),
                 offload = offload,
                 prefill_chunk = prefill_chunk,
                 kv_bits = kv_bits,
@@ -8337,6 +8344,7 @@ class MLXInferenceBackend:
                     baseline = offload_baseline["route"],
                     reserve = reserve,
                     kv_bits = _drafter_bits,
+                    fast_verify = self._fast_verify_decision(),
                     **_offloaded,
                 )
 
@@ -8416,6 +8424,7 @@ class MLXInferenceBackend:
                 _stretched[-1],
                 load_in_4bit = load_in_4bit,
                 kv_bits = _drafter_bits,
+                fast_verify = self._fast_verify_decision(),
                 **_offloaded,
             )
             if self._prompt_cache_room is not None:
