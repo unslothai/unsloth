@@ -168,7 +168,7 @@ def test_a_search_that_is_cut_to_the_room_embeds_its_query_once(monkeypatch):
     from core.inference import tools
     from core.rag import conversation_archive, embeddings, retrieval
 
-    encoded = []
+    encoded, asked = [], []
 
     def encode(texts, **_kwargs):
         encoded.append(texts)
@@ -176,13 +176,14 @@ def test_a_search_that_is_cut_to_the_room_embeds_its_query_once(monkeypatch):
 
     def recall(_thread_id, query, *, top_k, **_kwargs):
         retrieval._query_vector(query, "model")
-        return "turn " * 100 * top_k, []
+        asked.append(top_k)
+        return "turn " * 900 * top_k, []
 
     monkeypatch.setattr(embeddings, "encode_with_identity", encode)
     monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
     monkeypatch.setattr(conversation_archive, "has_archive", lambda _thread_id: True)
     monkeypatch.setattr(conversation_archive, "recall", recall)
-    scope = {"thread_id": "t", "budget_tokens": 150, "token_counter": lambda t: len(t.split())}
+    scope = {"thread_id": "t", "budget_tokens": 2000, "token_counter": lambda t: len(t.split())}
 
-    assert tools._search_conversation({"query": "the key"}, scope).count("turn") == 100
-    assert len(encoded) == 1
+    assert tools._search_conversation({"query": "the key"}, scope).count("turn") == 1800
+    assert len(asked) > 1 and len(encoded) == 1
