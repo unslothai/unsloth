@@ -17391,6 +17391,42 @@ def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     return depth == 2
 
 
+_DFLASH_COPY_DRAFTS_ENV = "LLAMA_DFLASH2_P_CUM"
+_DFLASH_COPY_DRAFTS = "2:1e-6,7:0.8"
+_DFLASH_COPY_DRAFTS_N_MAX = 7
+
+
+def _dflash_beside_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """DFlash2 alone with the drafts Studio picks, all experts in RAM or on the card. A restart may repeat the raised count."""
+    return (
+        _accumulated_spec_types(cmd, env) == {"draft-dflash"}
+        # Not timed while a PC with too little RAM reads experts from the disk.
+        and _extra_args_device(cmd, frozenset({"--load-mode"})) == "none"
+        and _extra_args_spec_draft_n_max(cmd)
+        in (_DFLASH_DRAFT_N_MAX_SPILLED, _DFLASH_COPY_DRAFTS_N_MAX)
+        and "--spec-draft-adaptive" not in cmd
+        and not str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        # llama.cpp aborts unless n_ubatch > n_max + 1; _raise_rs_keep_tail_batch ran with the lower count.
+        and _launched_batch_sizes(cmd, env, None, causal = False)[1] >= _DFLASH_COPY_DRAFTS_N_MAX + 2
+        and _moe_cache_on(cmd, env)
+    )
+
+
+def _dflash_copy_drafts_argv(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    """The rule ends every draft itself, so the launch must allow its longest one."""
+    out = list(cmd)
+    if (
+        env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS
+        and _DFLASH_COPY_DRAFTS_ENV not in os.environ
+        and _extra_args_spec_draft_n_max(cmd) == _DFLASH_DRAFT_N_MAX_SPILLED
+    ):
+        flags = ("--spec-draft-n-max", "--draft-max")
+        at = [i for i in range(len(out) - 1) if out[i] in flags]
+        if at:
+            out[at[-1] + 1] = str(_DFLASH_COPY_DRAFTS_N_MAX)
+    return out
+
+
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
@@ -20458,6 +20494,21 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
+    # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
+    # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
+    # the same. At the fullest 406 instead of 484 MiB and 296 instead of 288 MiB stay free.
+    _PinOptIn(
+        _DFLASH_COPY_DRAFTS_ENV,
+        "UNSLOTH_DFLASH_COPY_DRAFTS",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _dflash_beside_moe_cache,
+        # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
+        host = _x86_64_linux,
+        value = _DFLASH_COPY_DRAFTS,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({86, 89}),
+    ),
 )
 
 
@@ -23092,6 +23143,7 @@ class LlamaCppBackend:
         # As requested, not resolved (auto may resolve to draft-mtp).
         self._requested_spec_mode: Optional[str] = None
         self._spec_draft_n_max: Optional[int] = None
+        self._draft_count_set = False
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
         self._n_experts: Optional[int] = None
@@ -45258,6 +45310,17 @@ class LlamaCppBackend:
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
             rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
+        if (
+            getattr(self, "_draft_count_set", False)
+            or getattr(self, "_spec_draft_n_max", None) is not None
+            or _extra_args_spec_draft_n_max(user_args or ()) is not None
+            or (
+                _arch in _QWEN4_ARCHS
+                and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+            )
+        ):
+            # The user asked for this many drafts, or it is Flash Next, which was not measured.
+            rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -45532,6 +45595,7 @@ class LlamaCppBackend:
         _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids, user_args = user_args)
         if _pin_env is not None:
             env = _pin_env
+        cmd = _dflash_copy_drafts_argv(cmd, env)
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
@@ -45710,6 +45774,11 @@ class LlamaCppBackend:
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
+        # Auto's trial plans without the user's draft count, but must not launch or compare another one.
+        self._draft_count_set = (
+            spec_draft_n_max is not None
+            or _extra_args_spec_draft_n_max(intent.extra_args) is not None
+        )
         if _as_auto_trial and _as_auto_try.auto_draft:
             speculative_type, spec_draft_n_max = None, None
         tensor_parallel = intent.tensor_parallel
@@ -63616,6 +63685,7 @@ class LlamaCppBackend:
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
+                        _spawn_argv = _dflash_copy_drafts_argv(_spawn_argv, _attempt_env)
                         _fp4_env = self._fp4_act_prec_spawn_env(
                             _spawn_argv,
                             _attempt_env,
