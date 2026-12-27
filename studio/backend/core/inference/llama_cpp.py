@@ -17994,6 +17994,9 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
+_QWEN4_12GB_LEND_SMS = frozenset({86, 120})
+
+
 def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _lends_kv(env)
@@ -18747,7 +18750,7 @@ _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
 _QWEN4_STEP_KERNELS = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE")
-_QWEN4_STEP_EXPERT_SMS = frozenset({89})
+_QWEN4_STEP_EXPERT_SMS = frozenset({86, 89})
 _QWEN4_STEP_EXPERT_KERNELS = (
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
@@ -18784,7 +18787,10 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-# Faster only on these cards (89 = RTX 40). Any quant: llama.cpp skips what it cannot join.
+def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1" and _qwen4_step_kernels(cmd, env)
+
+
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (
@@ -18792,6 +18798,7 @@ _QWEN4_STEP_CARDS = (
         (_FREE_MIB_12_DESKTOP[0], _KV_LEND_FREE_MIB_24[0]),
         _qwen4_step_kernels_with_room,
     ),
+    (frozenset({86}), _KV_LEND_FREE_MIB, _qwen4_step_kernels_12gb_lending),
 )
 
 
@@ -19545,13 +19552,13 @@ _PIN_OPT_INS = (
             when = when,
             host = _x86_64_linux,
             free_mib = free_mib,
-            cuda_sms = frozenset({120}),
+            cuda_sms = sms,
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
-        for when, free_mib, rows in (
-            (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, 3),
+        for when, free_mib, sms, rows in (
+            (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, _QWEN4_12GB_LEND_SMS, 3),
             # IQ3 takes two rows: the third gained only 1% here in one start.
-            (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, 2),
+            (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, frozenset({120}), 2),
         )
         for name, requires in (
             ("LLAMA_MOE_PROMPT_CHAIN", ()),
@@ -19573,7 +19580,7 @@ _PIN_OPT_INS = (
         when = _qwen4_q4_k_xl_lending_mtp_prompts,
         host = _x86_64_linux,
         free_mib = _KV_LEND_FREE_MIB,
-        cuda_sms = frozenset({120}),
+        cuda_sms = _QWEN4_12GB_LEND_SMS,
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
@@ -19592,7 +19599,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
         markers = (_KV_LEND_KEEP_MARKER,),
-        cuda_sms = frozenset({120}),
+        cuda_sms = _QWEN4_12GB_LEND_SMS,
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.

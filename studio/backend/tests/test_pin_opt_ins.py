@@ -184,10 +184,13 @@ ALL = (
     "GGML_CUDA_Q8_1_ONCE",
     "LLAMA_RS_PENDING_FIRST",
     "GGML_CUDA_GET_ROWS_JOIN",
-    "GGML_CUDA_HC_STEP_FUSE",
-    "GGML_CUDA_Q8_1_ONCE",
-    "LLAMA_RS_PENDING_FIRST",
-    "GGML_CUDA_GET_ROWS_JOIN",
+    *(
+        "GGML_CUDA_HC_STEP_FUSE",
+        "GGML_CUDA_Q8_1_ONCE",
+        "LLAMA_RS_PENDING_FIRST",
+        "GGML_CUDA_GET_ROWS_JOIN",
+    )
+    * 2,
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
@@ -3620,7 +3623,7 @@ LENDS = {**ROOM, "LLAMA_KV_LEND": "20480"}
 WHOLE_MAX = "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"
 
 
-def _switches_rtx_50(
+def _switches_12_gb(
     tmp_path,
     args = (*_from_ram("1536"), *MTP),
     *,
@@ -3637,12 +3640,13 @@ def _switches_rtx_50(
     )
 
 
+@pytest.mark.parametrize("sm", [86, 120])
 @pytest.mark.parametrize("free, drafts", [(10600, "2"), (11705, "1")])
-def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linux, free, drafts):
+def test_qwen4_q4_k_xl_on_a_12_gb_card_gets_the_prompt_switches(tmp_path, linux, free, drafts, sm):
     args = [*_from_ram("1536", "/models/" + Q4_GGUF), *MTP[:-1], drafts]
-    kw = {"gpu_free_mib": (free,)}
-    assert _switches_rtx_50(tmp_path, args, **kw) == [CHAIN, EXPERTS_AT, LAYER]
-    assert _switches_rtx_50(tmp_path, args, reads = (), **kw) == [CHAIN, EXPERTS_AT]
+    kw = {"gpu_free_mib": (free,), "cuda_sm": sm}
+    assert _switches_12_gb(tmp_path, args, **kw) == [CHAIN, EXPERTS_AT, LAYER]
+    assert _switches_12_gb(tmp_path, args, reads = (), **kw) == [CHAIN, EXPERTS_AT]
 
 
 @pytest.mark.parametrize(
@@ -3662,24 +3666,26 @@ def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linu
         {"gpu_free_mib": (10240,)},
         {"gpu_free_mib": (13313,)},
         {"gpu_free_mib": (10600, 10600), "n_gpus": 2},
-        {"cuda_sm": 86},
+        {"cuda_sm": 75},
         {"cuda_sm": 89},
         {"link_gbps": 7.88},
         {"link_gbps": None},
     ],
 )
-def test_a_12_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
-    assert _switches_rtx_50(tmp_path, **case) == []
+def test_a_12_gb_card_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
+    for sm in (86, 120):
+        assert _switches_12_gb(tmp_path, **{"cuda_sm": sm, **case}) == []
 
 
 def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     tmp_path, linux, monkeypatch
 ):
     three, reads = [CHAIN, EXPERTS_AT, LAYER], (LAYER, WHOLE_MAX)
-    assert _switches_rtx_50(tmp_path, reads = reads) == [*three, WHOLE_MAX]
-    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11705,)) == [*three, WHOLE_MAX]
-    assert _switches_rtx_50(tmp_path, reads = reads, cuda_sm = 89) == []
-    assert _switches_rtx_50(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
+    assert _switches_12_gb(tmp_path, reads = reads) == [*three, WHOLE_MAX]
+    assert _switches_12_gb(tmp_path, reads = reads, gpu_free_mib = (11705,)) == [*three, WHOLE_MAX]
+    assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 86) == [*three, WHOLE_MAX]
+    assert _switches_12_gb(tmp_path, reads = reads, cuda_sm = 89) == []
+    assert _switches_12_gb(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
     for off, left in (
         ("UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX", three),
         ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", three[:2]),
@@ -3687,7 +3693,7 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     ):
         with monkeypatch.context() as m:
             m.setenv(off, "off")
-            assert _switches_rtx_50(tmp_path, reads = reads) == left, off
+            assert _switches_12_gb(tmp_path, reads = reads) == left, off
     kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), "link_gbps": 15.752}
     libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}
     env = {**LENDS, WHOLE_MAX: "0.3"}
@@ -3723,9 +3729,10 @@ def _gives_back(
     return {k: v for k, v in env.items() if k.startswith("LLAMA_KV_LEND_")}
 
 
+@pytest.mark.parametrize("sm", [86, 120])
 @pytest.mark.parametrize("free", [10600, 11705, 12800])
-def test_a_12_gb_rtx_50_gives_the_expert_cache_its_memory_back(tmp_path, linux, free):
-    assert _gives_back(tmp_path, gpu_free_mib = (free,)) == GIVES_BACK
+def test_a_12_gb_card_gives_the_expert_cache_its_memory_back(tmp_path, linux, free, sm):
+    assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm) == GIVES_BACK
 
 
 def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, linux):
@@ -3751,8 +3758,9 @@ def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, l
         {"link_gbps": 7.88},
     ],
 )
-def test_a_12_gb_rtx_50_gives_nothing_back_where_untimed(tmp_path, linux, case):
-    assert _gives_back(tmp_path, **case) == {}
+def test_a_12_gb_card_gives_nothing_back_where_untimed(tmp_path, linux, case):
+    for sm in (86, 120):
+        assert _gives_back(tmp_path, **{"cuda_sm": sm, **case}) == {}
 
 
 def test_giving_back_follows_the_user(tmp_path, linux, monkeypatch):
@@ -3774,7 +3782,7 @@ IQ3_RTX_50 = {
 
 
 def test_qwen4_iq3_xxs_on_a_16_gb_rtx_50_gets_two_prompt_switches(tmp_path, linux):
-    assert _switches_rtx_50(tmp_path, **IQ3_RTX_50) == [CHAIN, EXPERTS_AT]
+    assert _switches_12_gb(tmp_path, **IQ3_RTX_50) == [CHAIN, EXPERTS_AT]
 
 
 @pytest.mark.parametrize(
@@ -3798,7 +3806,7 @@ def test_qwen4_iq3_xxs_on_a_16_gb_rtx_50_gets_two_prompt_switches(tmp_path, linu
     ],
 )
 def test_a_16_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
-    assert _switches_rtx_50(tmp_path, **{**IQ3_RTX_50, **case}) == []
+    assert _switches_12_gb(tmp_path, **{**IQ3_RTX_50, **case}) == []
 
 
 def test_a_12_gb_rtx_50_prompt_switches_one_by_one(tmp_path, linux, monkeypatch):
@@ -3809,9 +3817,9 @@ def test_a_12_gb_rtx_50_prompt_switches_one_by_one(tmp_path, linux, monkeypatch)
     ):
         with monkeypatch.context() as m:
             m.setenv(off, "off")
-            assert _switches_rtx_50(tmp_path) == left, off
+            assert _switches_12_gb(tmp_path) == left, off
     monkeypatch.setattr(sys, "platform", "win32")
-    assert _switches_rtx_50(tmp_path) == []
+    assert _switches_12_gb(tmp_path) == []
 
 
 def test_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
@@ -4062,6 +4070,43 @@ def test_qwen4_step_kernels_under_24_gb_need_room(tmp_path, linux, x86, free, ar
         want = {*STEP, *EXPERTS_CUDA[:3]} if on else set()
         assert got & {*STEP, *EXPERTS_CUDA} == want
         assert not _step(binary, [*args, *drafter], env = dict(env), free = (free,), sm = 86) & STEP
+
+
+def test_a_12_gb_rtx_30_gets_the_step_kernels_with_the_prompt_switches_only(
+    tmp_path, linux, x86, monkeypatch
+):
+    prompts = (CHAIN, EXPERTS_AT, LAYER)
+    libs = {
+        "libllama.so.1.1.1": (*EXPERT_LIBS["libllama.so.1.1.1"], *prompts),
+        "libggml-cuda.so": EXPERT_LIBS["libggml-cuda.so"],
+    }
+    binary = _build(tmp_path, libs)
+    args = [*_from_ram("1536"), *MTP]
+    kw = {"env": LENDS, "sm": 86, "free": (11700,), "link_gbps": 15.752}
+
+    def got(args = args, **more):
+        return _step(binary, args, **{**kw, **more, "env": dict(more.get("env") or kw["env"])})
+
+    assert got() == {*prompts, *STEP, *EXPERTS}
+    assert got(sm = 120) == {*prompts}
+    for other in (
+        {"env": ROOM},
+        {"link_gbps": 7.88},
+        {"free": (10240,)},
+        {"free": (13313,)},
+        {"args": [*_from_ram("1024"), *MTP]},
+        {"args": [*_from_ram("1536", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("1536"), *DFLASH]},
+    ):
+        assert got(**other) == set(), other
+    for off, left in (
+        (STEP_SWITCH, {*prompts}),
+        ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", {CHAIN, EXPERTS_AT}),
+        ("UNSLOTH_MOE_PROMPT_CHAIN", set()),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(off, "off")
+            assert got() == left, off
 
 
 def test_pictures_share_the_text_buffer_with_the_whole_model_on_rtx50(tmp_path, x86, monkeypatch):
