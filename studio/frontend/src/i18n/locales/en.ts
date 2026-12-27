@@ -110,6 +110,12 @@ export const en = {
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
+  imageStop: {
+    oneOrdered: "Stopped. One picture was already ordered and will still be saved.",
+    manyOrdered: "Stopped. {count} pictures were already ordered and will still be saved.",
+    temporaryOrdered: "Stopped. A picture was already ordered. It is kept only if you save this chat.",
+    failed: "The picture you stopped could not be made: {reason}",
+  },
   imageViewer: {
     title: "Image",
     description: "Use the arrow keys to move between images and plus or minus to zoom.",

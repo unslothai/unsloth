@@ -113,6 +113,12 @@ export const ptBR = {
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },
+  imageStop: {
+    oneOrdered: "Interrompido. Uma imagem já tinha sido pedida e ainda será salva.",
+    manyOrdered: "Interrompido. {count} imagens já tinham sido pedidas e ainda serão salvas.",
+    temporaryOrdered: "Interrompido. Uma imagem já tinha sido pedida. Ela só é mantida se você salvar este chat.",
+    failed: "Não foi possível criar a imagem interrompida: {reason}",
+  },
   imageViewer: {
     title: "Imagem",
     description: "Use as setas para navegar entre as imagens e mais ou menos para o zoom.",

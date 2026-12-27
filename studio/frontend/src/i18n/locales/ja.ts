@@ -114,6 +114,12 @@ export const ja = {
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },
+  imageStop: {
+    oneOrdered: "停止しました。画像 1 枚はすでに注文済みのため、届きしだい保存されます。",
+    manyOrdered: "停止しました。画像 {count} 枚はすでに注文済みのため、届きしだい保存されます。",
+    temporaryOrdered: "停止しました。画像 1 枚はすでに注文済みです。このチャットを保存した場合のみ残ります。",
+    failed: "停止した画像を作成できませんでした: {reason}",
+  },
   imageViewer: {
     title: "画像",
     description: "矢印キーで画像を切り替え、プラスとマイナスでズームします。",
