@@ -59,7 +59,6 @@ function FolderField({ id, hint, focus, value, onChange }: {
   const t = useT();
   const [browsing, setBrowsing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  // The end of a path says which folder it is.
   const choose = (path: string) => {
     onChange(path);
     window.requestAnimationFrame(() => input.current?.scrollTo({ left: input.current.scrollWidth }));
@@ -95,9 +94,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
   suggested?: boolean;
   pick?: ServerPick | null;
   app?: { name: string; id: string; open: () => void } | null;
-  /** The GitHub project whose guide this came from. */
   project?: string | null;
-  /** The draft once its blanks have these values. */
   onFill?: (values: Record<string, string>) => Promise<McpPasteServer>;
   onRecheck?: () => void;
   onAdded: (added: Added) => void;
@@ -156,7 +153,6 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
       if (!outcome) return;
       if (outcome.kind === "added") return onAdded(outcome);
       if (outcome.kind !== "failed") return setWants(outcome.kind);
-      // A server that names the key it lacks has not failed: that is the next step.
       if (outcome.keys.length) {
         setAsked((keys) => [...new Set([...keys, ...outcome.keys])]);
         setAskedWhy(outcome.reason);

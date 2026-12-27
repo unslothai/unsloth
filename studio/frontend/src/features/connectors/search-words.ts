@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** What people call these when their own text does not say it. */
 const ALSO: Record<string, string> = {
   playwright: "search browser browse web internet online click form screenshot shopping booking",
   files: "documents desktop downloads disk pdf organize tidy rename",
@@ -54,14 +53,12 @@ const FILLER = new Set((
 
 const plain = (text: string) => ` ${text.toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
-/** The words of a query that say something, or all of them when none does. */
 export function tellingWords(query: string): string[] {
   const typed = plain(query).trim().split(" ").filter(Boolean);
   const told = typed.filter((word) => !FILLER.has(word));
   return (told.length ? told : typed).map((word) => (word.length > 3 ? word.replace(/s$/, "") : word));
 }
 
-/** Matches a few words as a search, and a sentence by the words in it that say something. */
 export function wordMatcher(query: string, texts: readonly string[]): { matches: (text: string) => boolean; loose: boolean } {
   const words = tellingWords(query);
   const every = (text: string) => words.every((word) => text.toLowerCase().includes(word));

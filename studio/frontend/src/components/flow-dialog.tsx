@@ -17,16 +17,15 @@ type Slots = Record<"back" | "title" | "about" | "foot", HTMLElement | null>;
 
 const FlowSlots = createContext<Slots | null>(null);
 
-/** Focusing a field on a touch screen opens a keyboard over the step it belongs to. */
 export const focusesFields = (): boolean => window.matchMedia("(pointer: fine)").matches;
 
 let flowsOpen = 0;
 
 function FlowOpened({ onOpen }: { onOpen: (from: Element | null) => void }) {
-  // Read while rendering: a field that takes focus as it mounts would already have moved it.
+  // Read while rendering: autofocus moves it before effects run.
   const [from] = useState(() => document.activeElement);
   useEffect(() => onOpen(from), [from, onOpen]);
-  // Update notices float above dialogs, right over a step's own buttons: they wait until it is done.
+  // Hides update notices, which float over a step's buttons.
   useEffect(() => {
     flowsOpen += 1;
     document.documentElement.toggleAttribute("data-flow-open", true);
@@ -38,7 +37,6 @@ function FlowOpened({ onOpen }: { onOpen: (from: Element | null) => void }) {
   return null;
 }
 
-/** Every step of a guided flow has this one size, so moving between steps never jumps. */
 export function FlowContent({ children, className, ...props }: ComponentProps<typeof DialogContent>) {
   const [back, setBack] = useState<HTMLElement | null>(null);
   const [title, setTitle] = useState<HTMLElement | null>(null);
@@ -56,7 +54,6 @@ export function FlowContent({ children, className, ...props }: ComponentProps<ty
         if (!focusesFields()) event.preventDefault();
       }}
       onCloseAutoFocus={(event) => {
-        // A menu that opened the flow is gone by now; its button is the closest thing to where they were.
         const from = opener.current;
         const target = from?.isConnected && from !== document.body ? from : document.querySelector("[data-add-menu]");
         if (!(target instanceof HTMLElement)) return;
@@ -85,7 +82,6 @@ export function FlowHead({ title, description, onBack, quiet }: {
   title: string;
   description?: string;
   onBack?: () => void;
-  /** The step's own hero names it, so the title is only read out. */
   quiet?: boolean;
 }) {
   const t = useT();

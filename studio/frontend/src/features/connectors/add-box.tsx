@@ -266,7 +266,6 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
   onSkillsAdded: (skills: SkillRecord[]) => void;
   onByHand: () => void;
   onSettings: (server: McpServerConfig) => void;
-  /** Where Back goes from the first step, for a flow another one opened. */
   onBack?: () => void;
   onClose: () => void;
 }) {
@@ -317,7 +316,6 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
       const { servers, errors } = await parseMcpPaste(config);
       return { kind: "apps", text: config, drafts: servers, errors };
     });
-  // A project on GitHub may be a server, skills, or both: its server is what was asked for here.
   const readProject = (link: string) =>
     read(async () => {
       const { servers, errors, text: setup } = await parseMcpPaste(link);
@@ -454,7 +452,6 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
     return <SkillPicker source={found.source} skills={found.skills} onBack={restart} onAdded={onSkillsAdded} />;
   }
 
-  // A listed server goes straight to its review: wait for it here rather than show the list first.
   if (pick && !error) {
     return (
       <FlowStep className="items-center">

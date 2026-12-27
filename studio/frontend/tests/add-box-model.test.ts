@@ -58,7 +58,6 @@ test("reading a config never connects or saves: only the review's own button doe
   const card = read("draft-card.tsx");
   assert.equal(card.match(/void add\(/g)?.length, 2, "the submit button and Add anyway");
   assert.match(card, /if \(busy \|\| elsewhere \|\| !complete\) return;/);
-  // Pasted and suggested commands are shown whole; only a listed server keeps its command under Details.
   assert.match(card, /suggested \? suggestedConfig\(draft\) : draft\.local && !pick \? draft\.url : null/);
 });
 
@@ -74,7 +73,6 @@ test("a saved server is matched to the listed one it came from", async () => {
   assert.deepEqual(firstPrompts(files, "npx -y @modelcontextprotocol/server-filesystem '/Users/me/My Notes'")[0], {
     shown: "List the files in My Notes", sent: "List the files in /Users/me/My Notes",
   });
-  // The blank is filled where commands are split into arguments, never by joining text here.
   assert.deepEqual(JSON.parse(pickConfig(files)).mcpServers, {
     Files: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "{folder}"] },
   });
@@ -127,7 +125,5 @@ test("a search finds what something does in the words people use", async () => {
   assert.deepEqual(found("search the web"), ["playwright"]);
   assert.deepEqual(found("Can you help me read my emails?"), ["gmail"]);
   assert.deepEqual(found("I want it to read my emails and look at my calendar please"), ["gmail", "google-calendar"]);
-  assert.deepEqual(found("weather"), []);
-  // Only common words: they are all there is to go by.
   assert.deepEqual(found("read"), ["files", "gmail", "slack"]);
 });

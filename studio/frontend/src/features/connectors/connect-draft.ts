@@ -18,7 +18,6 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Tries a server, then saves it. Null when it was cancelled before anything was saved. */
 export async function connectDraft(draft: McpPasteServer, { name = draft.name, headers = draft.headers, untested, wanted, onSaving }: {
   name?: string;
   headers?: Record<string, string>;

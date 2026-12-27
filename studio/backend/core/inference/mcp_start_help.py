@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a local server needs, and why one did not start, in words that need no log."""
-
 from __future__ import annotations
 
 import os
@@ -56,7 +54,6 @@ _SAID_CHARS = 200
 
 
 def _what_it_said(log: str) -> str:
-    """The one line of a log most likely to say what went wrong."""
     lines = [line.strip() for line in log.splitlines() if not _CHATTER.match(line)]
     telling = [line for line in lines if _TELLS.search(line)] or lines
     said = telling[-1] if telling else ""
@@ -66,7 +63,6 @@ def _what_it_said(log: str) -> str:
 def cannot_start(
     url: str, env: Optional[Mapping[str, str]] = None
 ) -> tuple[Optional[str], Optional[str]]:
-    """The reason a command would fail before it is run, and where to get what it lacks."""
     if not mcp_client.stdio_mcp_enabled():
         return mcp_client.stdio_mcp_disabled_reason(), None
     try:
@@ -90,7 +86,6 @@ def start_failure(
     log: str,
     sent: Optional[Mapping[str, str]] = None,
 ) -> tuple[str, list[str]]:
-    """A plain reason for a failed start, and the keys its log asks for."""
     package, registry = mcp_paste.package(url)
     shown = package or "the server"
     if _DOCKER_OFF.search(log):

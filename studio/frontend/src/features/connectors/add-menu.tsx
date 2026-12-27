@@ -49,7 +49,6 @@ export function AddMenu({ onConnectApp, onAddServer, onNewSkill }: {
           afterClose.current = null;
           if (!run) return;
           event.preventDefault();
-          // What opens next returns focus to where it was.
           button.current?.focus({ preventScroll: true });
           run();
         }}

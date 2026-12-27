@@ -234,7 +234,6 @@ const DARK_VARIANT = new Set(["posthog"]);
 
 export const UNSLOTH_APP_ID = "unsloth-studio";
 
-// Listed servers carry no connector id; their address or command names the logo.
 export function serverLogoId(url: string, connectorId?: string | null): string | null {
   if (connectorId) return connectorId;
   return url.trim().replace(/\/+$/, "") === "https://huggingface.co/mcp" ? "huggingface" : (pickForUrl(url)?.id ?? null);

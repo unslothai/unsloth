@@ -7,7 +7,6 @@ import {
 import type { IconSvgElement } from "@hugeicons/react";
 import type { DraftedSkill } from "./utils/skill-draft";
 
-/** What only the user can supply; it takes the place of a line in the instructions. */
 export interface TemplateAsk {
   label: string;
   placeholder: string;

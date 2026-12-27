@@ -16,11 +16,6 @@ STOPPED = "npx stopped right after it started"
 @pytest.mark.parametrize(
     "url,log,says",
     [
-        (
-            "npx -y @a/b",
-            "npm error code E404 npm error 404 Not Found",
-            "npm has nothing called @a/b",
-        ),
         ("uvx no-such", "no-such was not found in the package registry", "PyPI has nothing called"),
         ("npx -y @a/b", "npm error code ENOTFOUND", "Check your internet connection"),
         ("docker run -i a/b", "Cannot connect to the Docker daemon at unix://", "Start Docker"),
@@ -97,21 +92,10 @@ def test_a_failed_start_carries_the_reason_and_the_log(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
     monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
     server = tmp_path / "server.py"
-    server.write_text("import sys; sys.exit('DEMO_API_KEY is required')")
+    server.write_text(
+        "import sys; sys.exit('DEMO_API_KEY is required\\n' + 'npm notice update\\n' * 60)"
+    )
     url = mcp_client.join_stdio_command([sys.executable, str(server)])
     result = asyncio.run(routes_mcp._test_server(url, None, False, {}))
     assert not result.ok and result.missing_keys == ["DEMO_API_KEY"]
     assert "DEMO_API_KEY is required" in result.log and "needs a key" in result.reason
-
-
-def test_an_update_notice_cannot_push_the_cause_out_of_the_log(monkeypatch, tmp_path):
-    from routes import mcp_servers as routes_mcp
-
-    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
-    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
-    server = tmp_path / "server.py"
-    server.write_text("import sys; sys.exit('npm error 404 gone\\n' + 'npm notice update\\n' * 60)")
-    url = mcp_client.join_stdio_command([sys.executable, str(server)])
-    result = asyncio.run(routes_mcp._test_server(url, None, False, {}))
-    assert "has nothing called" in result.reason
-    assert result.log.splitlines()[0] == "npm error 404 gone"

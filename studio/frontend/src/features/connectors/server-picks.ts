@@ -13,9 +13,7 @@ export interface ServerPick {
   group: "popular" | "developers";
   icon?: IconSvgElement;
   spec: { command: string; args: string[] } | { url: string };
-  /** Its GitHub project, so a link to it opens this review. */
   project: string;
-  /** `{folder}` stands for the one the server was given: a model cannot guess it. */
   prompts: string[];
 }
 
@@ -28,7 +26,6 @@ const PRESET_PROMPTS: Record<string, string[]> = {
 
 const PRESET_PROJECTS: Record<string, string> = { context7: "upstash/context7" };
 
-// Only servers their makers still maintain.
 const listPicks = (): ServerPick[] => [
   {
     id: "playwright",
@@ -88,7 +85,6 @@ export const needsFolder = (pick: ServerPick) => "args" in pick.spec && pick.spe
 
 export const pickConfig = (pick: ServerPick): string => JSON.stringify({ mcpServers: { [pick.name]: pick.spec } });
 
-/** One server per folder, so the folder tells them apart in a list. */
 export function namedForFolder(name: string, folder: string): string {
   const last = folder.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   return last ? `${name} · ${last}` : name;
@@ -105,7 +101,6 @@ export function pickForUrl(url: string): ServerPick | undefined {
   });
 }
 
-/** What to try first with a server: the text to show, short, and the text to send, with its whole folder. */
 export function firstPrompts(pick: ServerPick, url: string): { shown: string; sent: string }[] {
   const folder = "args" in pick.spec ? url.slice(fixedPart(pick.spec).length).trim().replace(/^(["'])(.*)\1$/, "$2") : "";
   const name = folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;

@@ -1361,7 +1361,6 @@ export function ConnectorsPage() {
       icon: <AppIconFrame><EditorLogo editor={id} className="size-6" /></AppIconFrame>,
       onClick: () => open(id),
     }));
-  // A server that works in one folder can be added again for another.
   const savedPick = (pick: ServerPick) =>
     needsFolder(pick) ? undefined : listed.find((server) => pickForUrl(server.url)?.id === pick.id);
   const serverGroups = (onPick: (pick: ServerPick) => void, onBuiltin: (id: ManagedAppId) => void): ServerGroup[] => {

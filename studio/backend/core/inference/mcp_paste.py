@@ -196,7 +196,6 @@ def program(url: str, local: bool) -> str:
     return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, name)))
 
 
-# A package's own page, which people copy in place of its command.
 _PACKAGE_PAGES = (
     (r"(?:www\.)?npmjs\.com/package/((?:@[\w.-]+/)?[\w.-]+)", "npx -y {}"),
     (r"pypi\.org/(?:project|p)/([\w.-]+)", "uvx {}"),
@@ -257,11 +256,9 @@ _REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
 
 
 def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
-    """References to variables that are not set become blanks to fill in, not an error."""
-
     def blank(match: re.Match) -> str:
         name = match[1]
-        # A config may also refer to a variable it sets itself.
+        # Or the config sets it itself.
         known = name in env or f'"{name}"' in text
         return match[0] if known else f"<{name}>"
 
@@ -269,8 +266,6 @@ def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
 
 
 class Blank(NamedTuple):
-    """A part of a command or link that a guide leaves for the reader to fill in."""
-
     text: str
     kind: str  # "folder", "path" for a file, or "value"
 
@@ -304,7 +299,7 @@ def blanks(entry: ParsedMcpEntry) -> list[Blank]:
 
 
 def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEntry:
-    """Put values where blanks were, one argument at a time so a space in one cannot split it."""
+    """One argument at a time, so a space in a value cannot split it."""
     wanted = [
         (blank.text, values[blank.text].strip())
         for blank in blanks(entry)

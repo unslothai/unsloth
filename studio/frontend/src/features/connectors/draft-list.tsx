@@ -15,7 +15,6 @@ import { useEffect, useRef, useState } from "react";
 import { type Added, connectDraft } from "./connect-draft";
 import { AppIcon, serverLogoId } from "./connector-layout";
 
-/** A config with several servers: connect them all, or open one that needs more than a click. */
 export function DraftList({ drafts, errors, done, onOpen, onAdded, onBack, onClose }: {
   drafts: readonly McpPasteServer[];
   errors: readonly string[];

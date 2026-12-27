@@ -206,7 +206,6 @@ class McpServerProbeResult(BaseModel):
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None
-    # For a local command: `error` in plain words, the server's own output, and the keys it asked for.
     reason: Optional[str] = None
     log: Optional[str] = None
     missing_keys: list[str] = Field(default_factory = list)
@@ -231,7 +230,6 @@ class McpPasteRequest(BaseModel):
     text: StrictStr = Field(max_length = 200_000)
     # Written by the model: never filled in from this computer's environment.
     suggested: bool = False
-    # What the user typed for each blank in `McpPasteServer.blanks`, by its text.
     fill: dict[str, StrictStr] = Field(default_factory = dict)
 
 
@@ -249,7 +247,6 @@ class McpPasteServer(BaseModel):
     registry: Optional[str] = None
     headers: dict[str, str] = Field(default_factory = dict)
     missing: list[str] = Field(default_factory = list)
-    # Parts of the command or link a guide leaves to its reader.
     blanks: list[McpPasteBlank] = Field(default_factory = list)
     use_oauth: bool = False
     client_id: Optional[str] = None
@@ -262,14 +259,12 @@ class McpPasteServer(BaseModel):
     turned_off: bool = False
     from_env: bool = False
     exists: bool = False
-    # Known before it runs: a program it needs is missing, or local servers are off here.
     cannot_start: Optional[str] = None
     install_url: Optional[str] = None
 
 
 class McpPasteResult(BaseModel):
     servers: list[McpPasteServer] = Field(default_factory = list)
-    # What was read in place of a link to a GitHub project: the setup from its README.
     text: Optional[str] = None
     errors: list[str] = Field(default_factory = list)
 

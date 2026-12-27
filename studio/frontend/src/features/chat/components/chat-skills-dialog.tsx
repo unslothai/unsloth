@@ -101,7 +101,6 @@ export type SkillsDialogView =
   | { kind: "skill"; key: string }
   | { kind: "ready"; key: string; example?: string };
 
-// Kept while the user leaves to choose a model or to import.
 let unsentRequest = "";
 const REMINDER_MS = 15 * 60_000;
 
@@ -269,7 +268,6 @@ export function ChatSkillsDialog({
   }, [skills]);
   const editable = selected !== null && isEditable(selected);
   const reading = view.kind === "skill" && selected !== null && !broken && !editing;
-  // Writing by hand starts with the request as its description, which is not work to lose.
   const described = newDraft.description !== "" && !(byHand && newDraft.description === request.trim());
   const newStarted =
     answer.trim() !== "" || newDraft !== template && (newDraft.name !== "" || described || newDraft.instructions !== "");
@@ -286,7 +284,7 @@ export function ChatSkillsDialog({
     const show = (text: string) => {
       if (drafting.current !== controller) return;
       const drafted = parseSkillDraft(text, about);
-      // A change is about what the skill does; small models rename it along the way.
+      // Small models rename a skill while changing it.
       shown = { ...drafted, name: before && !renames ? before.name : freeSkillName(drafted.name, taken) };
       setNewDraft(shown);
       return shown;
@@ -297,7 +295,6 @@ export function ChatSkillsDialog({
     setUnchanged(false);
     try {
       const after = show(await askChatModel(DRAFT_SYSTEM, prompt, DRAFT_LENGTH, controller.signal, show));
-      // A small model often answers with the same text, which would look like nothing happened.
       const same = before && after && after.instructions === before.instructions && after.description === before.description;
       if (same) setUnchanged(true);
       else setChange("");
@@ -305,7 +302,6 @@ export function ChatSkillsDialog({
       if (drafting.current === controller && !controller.signal.aborted) {
         setWriteError(describe(cause) ?? t("desktopStartup.somethingWrong"));
       }
-      // Half a rewrite must not replace the draft it started from.
       if (before) setNewDraft(before);
       else if (drafting.current === controller && !shown) setStarting(true);
     } finally {
@@ -1177,7 +1173,6 @@ function Editor({
   onInstructions,
   onSubmit,
 }: {
-  /** Instructions take the height that is left, so a dialog of one size does not scroll twice. */
   fill?: boolean;
   formId: string;
   nameField?: ReactNode;

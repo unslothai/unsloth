@@ -699,7 +699,7 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 class StdioStderr:
     tail = ""
-    # The same output with its lines kept, and more of it: an update notice can push the cause out of `tail`.
+    # Longer than `tail`, which an update notice can fill.
     log = ""
 
 

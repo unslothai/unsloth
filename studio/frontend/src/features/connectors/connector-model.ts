@@ -147,7 +147,6 @@ export function searchable(entry: ConnectorEntry): string {
   return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)} ${alsoCalled(entry.id)}`.toLowerCase();
 }
 
-/** Words to look for, or a test of its own. */
 export type Wanted = string | ((text: string) => boolean);
 
 function hasTerms(haystack: string, query: Wanted): boolean {

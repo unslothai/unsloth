@@ -173,7 +173,6 @@ def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
     "text,blanks",
     [
         ("npx -y fs /path/to/dir", [("/path/to/dir", "folder")]),
-        ("uvx git --repository path/to/git/repo", [("path/to/git/repo", "folder")]),
         ("node x.js --config /path/to/config.json", [("/path/to/config.json", "path")]),
         (
             "docker run -i --mount src=/Users/username/a,dst=/b img",

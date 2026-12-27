@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Finds how to start an MCP server in the README of its GitHub project."""
-
 from __future__ import annotations
 
 import re
@@ -43,7 +41,7 @@ def _candidates(readme: str) -> Iterator[tuple[int, str]]:
 
 
 def _effort(url: str, local: bool, headers) -> Optional[int]:
-    """How much a reader would still have to do before this could run; None when it is no use to them."""
+    """None when a reader could not use it at all."""
     if not local:
         host = urlsplit(url).hostname or ""
         unusable = (
@@ -58,10 +56,9 @@ def _effort(url: str, local: bool, headers) -> Optional[int]:
 
 
 def setup_in(readme: str) -> Optional[str]:
-    """The config or command a README gives that needs the least from its reader."""
     best: Optional[tuple[int, str]] = None
     for extra, text in _candidates(readme):
-        # Never this computer's own variables: a stranger wrote this.
+        # {}: a stranger wrote this, so never this computer's variables.
         text = mcp_paste.ask_for_unset(text, {})
         try:
             entries, _ = mcp_paste.parse_paste(text)
@@ -104,7 +101,6 @@ def _readme(link: SkillLink) -> Optional[str]:
 
 
 def read(link: SkillLink) -> tuple[Optional[str], Optional[str]]:
-    """The setup text a project gives, or why there is none."""
     name = f"{link.owner}/{link.repository}"
     try:
         readme = _readme(link)

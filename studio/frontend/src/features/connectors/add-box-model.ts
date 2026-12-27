@@ -30,7 +30,6 @@ export function githubLink(text: string): string {
   return /^[\w.-]+\/[\w.-]+$/.test(text) ? `https://github.com/${text}` : text;
 }
 
-/** `owner/repo`, or with the folder inside it, however its GitHub link was written. */
 export function githubProject(link: string): string {
   return link.trim().toLowerCase()
     .replace(/^(https?:\/\/)?(www\.)?github\.com\//, "")

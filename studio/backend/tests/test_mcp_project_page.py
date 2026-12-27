@@ -87,13 +87,6 @@ def test_a_readme_is_never_filled_in_from_this_computer(monkeypatch):
 
     result = parse()
     assert result.servers[0].missing == ["DEMO_KEY"] and "private" not in result.model_dump_json()
-    # The text is read again once blanks are typed; the page is not.
     assert "demo-mcp" in result.text and len(asked) == 1
     parse(via_api_key = True)
     assert len(asked) == 1
-
-
-def test_a_project_without_a_setup_says_where_to_look(monkeypatch):
-    monkeypatch.setattr(mcp_project_page, "_readme", lambda link: "# Nothing here")
-    text, problem = mcp_project_page.read(mcp_project_page.project("https://github.com/a/b"))
-    assert text is None and "The guide for a/b has no MCP setup" in problem

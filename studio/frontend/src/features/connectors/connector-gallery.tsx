@@ -73,7 +73,6 @@ export function ConnectorGallery({ catalog, addedIds, query, matches, hasSavedRe
   catalog: readonly ConnectorEntry[];
   addedIds: ReadonlySet<string>;
   query: string;
-  /** Decides what a query finds, for a caller that reads more into it than its words. */
   matches?: (text: string) => boolean;
   hasSavedResults: boolean;
   empty?: ReactNode;

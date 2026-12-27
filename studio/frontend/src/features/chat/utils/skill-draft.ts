@@ -27,7 +27,6 @@ export function skillSlug(text: string): string {
     .replace(/[^a-z0-9]+/g, "-").slice(0, 64).replace(/^-+|-+$/g, "");
 }
 
-/** Spaces and capitals become what a skill name allows while it is typed. */
 export const nameAsTyped = (text: string): string => text.toLowerCase().replace(/[\s_]+/g, "-");
 
 export function freeSkillName(name: string, taken: ReadonlySet<string>): string {

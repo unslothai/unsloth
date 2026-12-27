@@ -25,7 +25,6 @@ const Lines = ({ widths }: { widths: readonly string[] }) => (
   </div>
 );
 
-/** A draft as something to read and agree with; the fields behind it are one click away. */
 export function SkillPreview({ draft, writing, ask, answer, onAnswer }: {
   draft: DraftedSkill;
   writing: boolean;
