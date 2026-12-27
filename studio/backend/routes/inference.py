@@ -5820,6 +5820,7 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
         model_name = _llama_public_model_id(llama_backend, payload.model),
         full_access = full_access,
         user_folder = await _tools_run_in_user_folder(payload, server_tools),
+        query = _skill_query_from_payload(payload),
     )
     messages = _append_to_system_message(messages, nudge)
     from core.inference.tool_loop_controller import restore_replayed_tool_results
@@ -6877,11 +6878,20 @@ def _plain_content(message):
     return content
 
 
+def _skill_query_from_payload(payload) -> str:
+    """The last user message, for relevance-ranked skill descriptions (same text the MCP listing ranks)."""
+    from core.inference.chat_template_helpers import last_user_text
+
+    messages = getattr(payload, "messages", None) or []
+    return last_user_text([m.model_dump() if hasattr(m, "model_dump") else m for m in messages])
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
     can_run_scripts: bool = True,
     compact: bool = False,
+    query: Optional[str] = None,
 ) -> str:
     from core.inference.skills import (
         LARGE_SKILL_CATALOG_BYTES,
@@ -6890,7 +6900,7 @@ def _skill_tool_tip(
     )
 
     budget = MAX_SKILL_CATALOG_BYTES if compact else LARGE_SKILL_CATALOG_BYTES
-    catalog = format_skill_catalog(_enabled_agent_skills(), budget = budget)
+    catalog = format_skill_catalog(_enabled_agent_skills(), budget = budget, query = query)
     if not catalog:
         return ""
     create_tip = (
@@ -6926,6 +6936,7 @@ def _build_tool_action_nudge(
     full_access_only: bool = False,
     user_folder: bool = False,
     skill_sections: Optional[list[str]] = None,
+    query: Optional[str] = None,
 ) -> str:
     from core.inference.brief_tools import in_few_words
 
@@ -6980,6 +6991,7 @@ def _build_tool_action_nudge(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
         compact = compact,
+        query = query,
     )
     if skill_sections is not None and has_skills and skill_tip:
         skill_sections.append(skill_tip)
@@ -35283,6 +35295,7 @@ async def _proxy_to_external_provider(
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, studio_tool_payloads),
                 full_access_only = True,
+                query = _skill_query_from_payload(payload),
             )
             if payload.tool_choice != "none":
                 _codex_nudge = _apply_compaction_nudge(
@@ -35983,6 +35996,7 @@ async def _proxy_to_external_provider(
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, external_studio_tools),
             full_access_only = True,
+            query = _skill_query_from_payload(payload),
         )
         # Without this nudge the model doesn't know evicted turns exist; skip it when calls are disabled.
         if not _calls_disabled:
@@ -40153,6 +40167,7 @@ async def produce_openai_chat_completions(
                 model_name = model_name,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
+                query = _skill_query_from_payload(payload),
             )
 
             _nudge = await _apply_rag_nudge(_nudge, tools_to_use, rag_scope = payload.rag_scope)
@@ -42423,6 +42438,7 @@ async def produce_openai_chat_completions(
             model_name = model_name,
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, _sf_tools_to_use),
+            query = _skill_query_from_payload(payload),
         )
 
         _sf_nudge = await _apply_rag_nudge(_sf_nudge, _sf_tools_to_use, rag_scope = payload.rag_scope)
@@ -51314,6 +51330,7 @@ async def _mlx_count_chat_tokens(
                 model_name = public_model_id(active) or payload.model,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, _count_studio_tools),
+                query = _skill_query_from_payload(payload),
             ),
             _count_studio_tools,
             rag_scope = payload.rag_scope,
@@ -51967,6 +51984,7 @@ async def chat_count_tokens(
                     model_name = _llama_public_model_id(llama_backend, payload.model),
                     full_access = bool(payload.bypass_permissions),
                     user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
+                    query = _skill_query_from_payload(payload),
                 ),
                 tools_to_use,
                 rag_scope = payload.rag_scope,
@@ -54137,6 +54155,7 @@ async def anthropic_messages(
             model_name = model_name,
             full_access = _full_access,
             user_folder = await _tools_run_in_user_folder(payload, openai_tools),
+            query = _skill_query_from_payload(payload),
         )
 
         if _nudge:
