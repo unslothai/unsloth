@@ -46,7 +46,7 @@ if low:
 if "gguf" in mode:
     asked = dict(gguf_file = "model.gguf", gguf_packed = True)
 model, tok = FastModel.from_pretrained(
-    str(out / fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = "qlora" in mode,
+    str(out / fixture), max_seq_length = 64, dtype = torch.bfloat16 if "bf16" in mode else torch.float32, load_in_4bit = "qlora" in mode,
     use_gradient_checkpointing = "gc" in mode, local_files_only = True, **asked,
 )
 from unsloth.models.tp_native import _holds_unapplied_shards
@@ -54,13 +54,14 @@ cut = bool(_holds_unapplied_shards(model))  # only this rank's experts were read
 model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0.1 if "dropout" in mode else 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
+    **(dict(lora_dtype = "bfloat16") if "bf16" in mode else {}),
 )
 from unsloth.models.ep_native import is_expert_parallel
 from unsloth.models.tp_native import is_tensor_parallel
 wrapped = [bool(is_tensor_parallel(model)), bool(is_expert_parallel(model))]  # a CPU load leaves both to the Trainer
 tokens = set()
 if "loaded" in mode:
-    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0.input_layernorm")]
+    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0")]
     layers[0].register_forward_pre_hook(lambda m, a: tokens.add(a[0].shape[1]))
 if "tower" in mode and resume == "-":  # as after a run on images; a resumed run may only read it from the checkpoint
     with torch.no_grad():
@@ -73,8 +74,20 @@ if last:
     last[0].register_forward_pre_hook(lambda m, a: sums.append(a[0].detach().double().abs().sum().item()))
 
 
+clipped, grown = {}, []
+
+
 class Look(TrainerCallback):
+    def on_optimizer_step(self, args, state, control, **kwargs):
+        for n, p in model.named_parameters():
+            if n in clipped:
+                grown.append(float(p.grad.float().norm()) / clipped[n])
+
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
+        clipped.clear()
+        for n, p in model.named_parameters() if "bf16" in mode else ():
+            if hasattr(p, "_unsloth_ep") and p.grad is not None and p.grad.any():
+                clipped[n] = float(p.grad.float().norm())
         if state.global_step == args.max_steps - 1:
             for n, p in model.named_parameters():
                 if hasattr(p, "_unsloth_ep"):
@@ -85,7 +98,7 @@ rows = [dict(input_ids = [1] + [(7 * i + (3 + i % 5) * j) % 120 + 4 for j in ran
 trainer = trl.SFTTrainer(
     model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), callbacks = [Look()],
     args = trl.SFTConfig(
-        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = "adamw_torch", max_steps = 4,
+        output_dir = str(out / name), use_cpu = True, bf16 = "bf16" in mode, fp16 = False, optim = "adamw_torch", max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" and "qlora" not in mode else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
         max_grad_norm = 0.0 if "noclip" in mode else 1.0,
@@ -131,7 +144,7 @@ if "logits" in mode:  # the trained model's, and in one process also those of th
 from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
-    cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
+    trained = sorted({str(p.dtype) for p in model.parameters() if p.requires_grad}), grown = grown, cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
     low = low, low_calls = _low_precision_on_cpu.CALLS[kind] if kind else 0,
     packed = sum(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules()),
     fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
@@ -293,6 +306,8 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
+    if "bf16" in args[3]:
+        env["UNSLOTH_CPU_BF16"] = "1"
     if "vocab" in args[3]:
         env["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     if layout:

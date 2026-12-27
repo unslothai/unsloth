@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-architecture modules kept out of bitsandbytes 4/8-bit. Stdlib only: the CPU backend loads this file too."""
+"""Stdlib only: the CPU backend loads this file too."""
 
 
 def _mamba_ssm_importable():
@@ -15,7 +15,7 @@ def _mamba_ssm_importable():
 def _architecture_skip_modules(model_types):
     model_types = model_types or []
     skip = []
-    # Nemotron-H's Mamba kernels pass out_proj.weight to F.linear, which fails on Params4bit.
+    # Nemotron-H's Mamba kernels pass out_proj.weight to F.linear, failing on Params4bit.
     if any(mt == "nemotron_h" for mt in model_types):
         skip.append("out_proj")
     if any(mt == "mamba" for mt in model_types):
@@ -29,7 +29,7 @@ def _architecture_skip_modules(model_types):
     if any(mt in ("moonshine", "moonshine_streaming") for mt in model_types):
         skip.append("proj_out")
     if any(mt == "wavlm" for mt in model_types):
-        # On transformers 4.x a bare "attention" also matches BERT decoder attention.
+        # On transformers 4.x bare "attention" also matches BERT decoder attention.
         skip.extend(
             (
                 "attention.q_proj",
@@ -41,14 +41,14 @@ def _architecture_skip_modules(model_types):
         skip.extend(f"encoder.layers.{i}.attention" for i in range(48))
     if any(mt.startswith("deepseek_v41") for mt in model_types):
         skip.append("o_a_proj")
-    # Inkling 2 gates cast inputs to down_proj.weight.dtype; packed uint8 would truncate them.
+    # Inkling 2 gates cast inputs to down_proj.weight.dtype; packed uint8 truncates them.
     if any(mt.startswith("inkling2_loop") for mt in model_types):
         skip.extend(
             f"{gate}_message_gate.{proj}"
             for gate in ("q", "k", "v", "mlp")
             for proj in ("down_proj", "forget_gate_proj", "message_gate_proj")
         )
-    # Gemma 3n training clamps prediction_coefs.weight in place, which fails on packed uint8.
+    # Gemma 3n training clamps prediction_coefs.weight in place, failing on packed uint8.
     if any(mt.startswith("gemma3n") for mt in model_types):
         skip.extend(("correction_coefs", "prediction_coefs"))
         for name in ("altup_projections", "altup_unembed_projections"):

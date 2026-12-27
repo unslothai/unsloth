@@ -58,9 +58,7 @@ def _cuda(free_mib: int, total_mib: int) -> DeviceMemory:
 def _shortfall(**kwargs) -> str:
     message = image_activation_verdict(
         device_memory = _cuda(free_mib = 14000, total_mib = 16000),
-        width = 4096,
-        height = 4096,
-        **kwargs,
+        **{"width": 4096, "height": 4096, **kwargs},
     ).message
     assert message is not None
     return message
@@ -81,6 +79,8 @@ def test_source_driven_refusal_points_at_the_upload_instead():
 
 def test_batch_note_still_composes_with_either_remedy():
     for source_driven in (False, True):
-        message = _shortfall(batch_size = 4, source_driven = source_driven)
+        message = _shortfall(width = 1024, height = 1024, batch_size = 4, source_driven = source_driven)
         assert "or a smaller batch size" in message
         assert "at a batch of 4" in message
+        # one picture of 4096 px is refused too
+        assert "smaller batch size" not in _shortfall(batch_size = 4, source_driven = source_driven)

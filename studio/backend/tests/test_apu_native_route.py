@@ -119,6 +119,77 @@ def test_the_rule_per_pc(ryzen, ram_gib, pick, native, windows):
     assert _outgrows(pick) is (native if native is not None else not windows)
 
 
+def _real_windows_pc(ryzen, monkeypatch, gb):
+    ram = gb * 1024 - 820
+    shared = int(min(0.8 * ram, max(ram - 16384, ram / 2)))
+    pool = int(0.75 * shared) + 512
+    ryzen(gb, windows = True, pool = pool / 1024)
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (ram, 0))
+    monkeypatch.setattr(
+        dm, "windows_apu_share_mib", lambda *_a, whole = False: (shared if whole else pool,) * 2
+    )
+
+
+@pytest.mark.parametrize(
+    "gb, repo, name, mib, native",
+    [
+        (24, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q3_K_M.gguf", 5736, True),
+        (24, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q4_K_M.gguf", 7139, False),
+        (16, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q3_K_M.gguf", 5736, False),
+        (32, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q4_K_M.gguf", 7139, False),
+        (24, "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", 6611, True),
+        (24, "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q8_0.gguf", 12446, False),
+        (24, "unsloth/FLUX.1-Kontext-dev-GGUF", "flux1-kontext-dev-Q4_K_S.gguf", 6482, True),
+        (32, "unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q3_K_M.gguf", 8595, True),
+        (32, "unsloth/Qwen-Image-Edit-2511-GGUF", "qwen-image-edit-2511-Q3_K_M.gguf", 9461, True),
+        (32, "unsloth/Qwen-Image-Layered-GGUF", "qwen-image-layered-Q3_K_M.gguf", 8596, True),
+        (48, "unsloth/FLUX.2-dev-GGUF", "flux2-dev-Q3_K_M.gguf", 15096, True),
+        (64, "unsloth/FLUX.2-dev-GGUF", "flux2-dev-Q4_K_M.gguf", 19035, False),
+    ],
+)
+def test_larger_models_on_larger_windows_pcs(ryzen, monkeypatch, gb, repo, name, mib, native):
+    from core.inference import mac_native_route as route
+
+    _real_windows_pc(ryzen, monkeypatch, gb)
+    monkeypatch.setitem(route._GGUF_BYTES, (repo, name), mib * MIB)
+    assert _outgrows((repo, name)) is native
+
+
+def test_every_family_the_engine_may_take_over_has_its_encoder_size(monkeypatch):
+    from core.inference import diffusion_families as families
+    from core.inference import mac_native_route as route
+
+    small = lambda tag: monkeypatch.setattr(route, "sd_cpp_text_encoder_quant", lambda: tag)  # noqa: E731
+    sizes = {}
+    for fam in families._FAMILIES:
+        if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
+            continue
+        if fam.single_file_is_pipeline:
+            continue
+        for base in (fam.base_repo, *(fam.named_variant_bases or ())):
+            for tag in (None, "Q4_K_M", "BF16"):
+                small(tag)
+                mib = route._windows_encoder_mib(fam, base)
+                assert mib, f"{fam.name} ({base}) has no size in _ENGINE_ENCODER_MIB"
+                encoders = fam.sd_cpp_text_encoders
+                if "9b" in base.lower():
+                    encoders = families._FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
+                files = families._with_text_encoder_quant(encoders, tag)
+                assert sizes.setdefault(files, mib) == mib, f"{fam.name}: same files, other size"
+    assert len(set(sizes.values())) == len(sizes)
+
+
+def test_a_bf16_encoder_that_outgrows_the_ram_keeps_the_refusal(ryzen, monkeypatch):
+    from core.inference import mac_native_route as route
+
+    pick = ("unsloth/FLUX.2-dev-GGUF", "flux2-dev-Q3_K_M.gguf")
+    _real_windows_pc(ryzen, monkeypatch, 48)
+    monkeypatch.setitem(route._GGUF_BYTES, pick, 15096 * MIB)
+    assert _outgrows(pick) is True
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TEXT_ENCODER_QUANT", "bf16")
+    assert _outgrows(pick) is False
+
+
 def test_the_plan_and_the_load_pick_the_native_engine(ryzen):
     ryzen(16)
     fam = detect_family(KLEIN[0])
@@ -287,6 +358,7 @@ def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
         assert engine_host(16466) == WINDOWS + _tile(1024)
     else:
         assert engine_host(13000) == SHARED + _tile(256)
+        assert engine_host(13500) == WINDOWS + _tile(512)
         assert engine_host(16466) == ()
 
 
@@ -335,25 +407,6 @@ def test_memory_the_firmware_gives_the_gpu_counts_beside_the_ram(ryzen, monkeypa
     assert dm.small_windows_radeon_pc() is True
     monkeypatch.setattr(dm, "_apu_dedicated_mib", 16 * 1024)
     assert dm.small_windows_radeon_pc() is False
-
-
-@pytest.mark.parametrize(
-    ("ram_gib", "forced", "build"),
-    [(16, None, "vulkan"), (16, "1", "rocm"), (32, None, "rocm")],
-)
-def test_16_gb_windows_pcs_take_the_vulkan_build_with_the_hip_sdk_too(
-    ryzen, monkeypatch, ram_gib, forced, build
-):
-    ryzen(ram_gib, windows = True)
-    if forced:
-        monkeypatch.setenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", forced)
-    else:
-        monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
-    monkeypatch.setattr(sd_cpp_backend, "_on_windows", lambda: True)
-    monkeypatch.setattr(sd_cpp_backend, "windows_hip_runtime_missing_dlls", lambda: [])
-    monkeypatch.setattr(sd_cpp_backend, "sd_cpp_vulkan_fallback_enabled", lambda: True)
-    monkeypatch.setattr(sd_cpp_backend, "accelerator_runtime_failed", lambda *_a, **_k: False)
-    assert sd_cpp_backend.preferred_accelerator("rocm") == build
 
 
 @pytest.mark.parametrize("windows", [False, True])

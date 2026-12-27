@@ -3129,6 +3129,7 @@ export const es = {
         moreModels: "Más modelos",
         pinMoreModels: "Fijar más modelos",
         defaultTag: "Predeterminado",
+        multilingualTag: "Multilingüe · Más preciso",
         localModel: "Modelo local",
         switched: "Modelo de embedding cambiado a {model}",
         switchedNeedsDownload: "{model} aún no está descargado",
@@ -3146,6 +3147,19 @@ export const es = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "No se pudo cambiar el dispositivo de embeddings",
+        rerank: {
+          label: "Reordenar resultados",
+          description:
+            "Un segundo modelo pequeño coloca primero las mejores coincidencias antes de que el chat las lea.",
+          hint:
+            "Ayuda más cuando tus archivos no están en inglés o muchos pasajes dicen casi lo mismo. Añade cerca de un segundo a cada pregunta en GPU y unos 10 segundos en CPU. Se carga al buscar en documentos y se libera tras unos minutos de inactividad.",
+          downloadSize: "Descarga {size} al activarse",
+          downloading: "Descargando: {done} de {total}",
+          unfinished: "La descarga no ha terminado.",
+          retry: "Reintentar",
+          loadError: "No se pudo cargar el ajuste de reordenación",
+          saveError: "No se pudo guardar el ajuste de reordenación",
+        },
       },
       storage: {
         sectionTitle: "Almacenamiento",
@@ -8795,6 +8809,7 @@ export const es = {
       mlxHint: "Respuestas de chat que este modelo decodifica a la vez (--parallel). Déjalo en blanco para usar el valor predeterminado. Las respuestas que comparten decodificación terminan antes en conjunto, pero cada una mantiene su propio contexto en memoria mientras se ejecuta, y nada reduce el número para que quepa: súbelo solo si hay memoria suficiente.",
       label: "Ranuras paralelas",
       aria: "Ranuras de decodificación paralelas",
+      inUse: "{value} en uso",
     },
     speculative: {
       label: "Decodificación especulativa",

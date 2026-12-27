@@ -31,6 +31,19 @@ export function sharesHostMemoryDevice(device: MemoryTotalDevice): boolean {
   });
 }
 
+export function largestCardMemoryGb(devices: MemoryTotalDevice[]): number {
+  const cards = devices.filter((device) => !sharesHostMemoryDevice(device));
+  return (cards.length ? cards : devices).reduce(
+    (max, device) => Math.max(max, finiteTotalGb(device)),
+    0,
+  );
+}
+
+function finiteTotalGb(device: MemoryTotalDevice): number {
+  const total = device.memory_total_gb ?? 0;
+  return Number.isFinite(total) && total > 0 ? total : 0;
+}
+
 export function aggregateGpuMemoryTotalGb(
   devices: MemoryTotalDevice[],
 ): number {
@@ -40,10 +53,7 @@ export function aggregateGpuMemoryTotalGb(
 export function gpuMemoryTotalsGb(
   devices: MemoryTotalDevice[],
 ): GpuMemoryTotalsGb {
-  const size = (device: MemoryTotalDevice) => {
-    const total = device.memory_total_gb ?? 0;
-    return Number.isFinite(total) && total > 0 ? total : 0;
-  };
+  const size = finiteTotalGb;
   const dedicatedDevices = roundToDevicePrecision(
     devices
       .filter((device) => !sharesHostMemoryDevice(device))
@@ -273,7 +283,7 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
   const pinnedTotals = gpuMemoryTotalsGb(
     input.pinnedDevices.map((device) => ({
       memory_total_gb: device.memoryTotalGb,
-      // Pass both flags raw: pre-folding them made capacity disagree with totals (#11366).
+      // Pass both flags raw: pre-folding made capacity disagree with totals (#11366).
       shared_memory: device.sharedMemory === true,
       unified_memory: device.unifiedMemory === true,
       shared_memory_host_backed_gb: device.sharedMemoryHostBackedGb,
@@ -334,7 +344,7 @@ export function resolveMemoryCapacityGb(input: MemoryCapacityInput): {
     totalCapacityGb: singleMemoryPool
       ? input.unifiedMemory && input.unifiedPoolReportedAsGpuMemory !== false
         ? gpuCapacityGb
-        // A capped iGPU/APU view must not be added to RAM nor replace it.
+        // A capped iGPU/APU view must not be added to or replace RAM.
         : Math.max(gpuCapacityGb, systemRamTotalGb)
       : dedicatedCapacityGb + systemRamTotalGb,
     singleMemoryPool,

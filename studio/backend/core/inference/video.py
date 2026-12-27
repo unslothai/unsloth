@@ -198,6 +198,7 @@ from .diffusion_memory import (
     plan_keeps_transformer_resident,
     prequant_seed_device,
     raise_on_unified_memory_shortfall,
+    replaceable_ram_mib,
     ApuPoolReplan,
     UNIFIED_OVERSIZE_REFUSAL_CODE,
     UnifiedMemoryShortfallError,
@@ -233,6 +234,7 @@ from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
+from . import media_load_ids
 from . import video_lora
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import (
@@ -435,7 +437,13 @@ from .video_minimax_h3_te import (
 )
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .stop_pacing import record_device_event as _record_device_event
-from .stop_pacing import StopRequested, stop_before_calls, stop_between_blocks, stoppable_export
+from .stop_pacing import (
+    StopRequested,
+    quiet_modular_stop,
+    stop_before_calls,
+    stop_between_blocks,
+    stoppable_export,
+)
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .windows_free_pages import make_room_for_load
@@ -960,7 +968,25 @@ def _generation_defaults(state: Any) -> tuple[int, float]:
         family = fam.name,
     )
     default_steps = _h3_pdd_default_steps(fam, pipe, default_steps)
+    if fam.name == "minimax-h3":
+        # Not the catalog's row: it ignores a PDD denoiser and the recipe's switch.
+        turbo = _h3_turbo_recipe(fam, pipe)
+        return (turbo.steps if turbo else default_steps), default_guidance
     return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
+
+
+def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
+    if getattr(fam, "name", None) != "minimax-h3":
+        return None
+    from .video_minimax_h3_turbo import h3_turbo_recipe
+    return h3_turbo_recipe(pipe)
+
+
+def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
+    turbo = _h3_turbo_recipe(fam, pipe)
+    if turbo is not None and turbo.flow_shift is not None:
+        return turbo.flow_shift
+    return fam.default_flow_shift
 
 
 def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int, float]:
@@ -1765,6 +1791,38 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
     )
 
 
+def _h3_radeon_maps_from_disk() -> bool:
+    """Whether a discrete AMD card maps the weights from their files; never waits for an install."""
+    try:
+        from . import sd_cpp_backend as sd
+        from .llama_cpp import LlamaCppBackend
+        from .sd_cpp_args import gpu_offload_maps_weights, offload_flags, vulkan_pageable_offload
+        from .sd_cpp_engine import find_sd_cpp_binary
+        from .video_minimax_h3 import vulkan_device_is_amd
+
+        offload = offload_flags("group", vae_on_cpu = False)
+        binary = find_sd_cpp_binary()
+        if binary and not sd.is_managed_binary(binary):
+            return False
+        ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
+        if not ours or sd._tree_installing:
+            return gpu_offload_maps_weights(None, offload, to_install = True) and any(
+                row["type_known"] and not row["is_igpu"] and vulkan_device_is_amd(row["name"])
+                for row in LlamaCppBackend._run_vulkan_probe()
+            )
+        if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
+            return False
+        with sd._tree_reader(binary):
+            sd.sd_cpp_device_listing(binary)
+        device = _h3_vulkan_render_device(binary)
+        shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
+        name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
+        return shares_ram is False and vulkan_device_is_amd(name)
+    except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
+        logger.debug("video.h3_vulkan_card: card not read: %s", exc)
+        return False
+
+
 def h3_gguf_takes_vulkan_card(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -1801,7 +1859,8 @@ def h3_gguf_takes_vulkan_card(
         if ram_mib is None or not all(paths):
             return True
         need = sum(os.path.getsize(path) for path in paths) + h3.H3_NATIVE_HOST_OVERHEAD_BYTES
-        return need <= (ram_mib << 20) + int(psutil.swap_memory().total)
+        fits = need <= (ram_mib << 20) + int(psutil.swap_memory().total)
+        return fits or _h3_radeon_maps_from_disk()
     except Exception as exc:  # noqa: BLE001 -- an unreadable PC is judged by the load
         logger.debug("video.h3_vulkan_card: host RAM not read: %s", exc)
         return True
@@ -1851,6 +1910,34 @@ def h3_gguf_engine(
         if installed in _CARD_ENGINES:
             accelerator = installed
     return target.device, accelerator
+
+
+def _h3_no_gpu_package_notice(fam: Any, gpu_ordinal: Optional[int] = None) -> Optional[str]:
+    from .diffusion_engine_router import _install_accelerator_for
+    from .sd_cpp_backend import (
+        h3_install_accelerator,
+        native_host_label,
+        native_package_missing,
+        selected_card_identity,
+    )
+    from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
+
+    with diffusion_device_scope(gpu_ordinal):
+        backend = resolve_diffusion_device_target().backend
+    if backend in ("cpu", "mps"):
+        return None
+    accelerator = h3_install_accelerator(
+        _install_accelerator_for(backend), selected_card_identity(gpu_ordinal)
+    )
+    if not native_package_missing(accelerator):
+        return None
+    binary = find_sd_cpp_binary()
+    if binary and not is_managed_binary(binary):
+        return None
+    return (
+        f"stable-diffusion.cpp has no package for {native_host_label(accelerator)}, so this GGUF renders on the "
+        f"processor and a clip can take hours. Pick {fam.base_repo} instead to use the GPU."
+    )
 
 
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
@@ -4658,6 +4745,7 @@ def _h3_sink_decode_vae_gb(
     *,
     references: Any = None,
     rows: int = 1,
+    below_gib: Optional[float] = None,
 ) -> Optional[float]:
     """GB for a decode streamed to a host uint8 clip; None means the full-clip price."""
     from .video_minimax_h3 import h3_sink_decode_floor_enabled
@@ -4675,13 +4763,39 @@ def _h3_sink_decode_vae_gb(
 
         # Measured on NVIDIA only, and not for the longer clips that fit from 12 GB on.
         total = trusted_mem_get_info(torch.device(state.device))[1]
-        if _torch_is_rocm(torch) or total >= H3_12GB_TIER_GPU_GIB * 1024**3:
+        if _torch_is_rocm(torch) or total >= (below_gib or H3_12GB_TIER_GPU_GIB) * 1024**3:
             return None
         if not h3_decode_streams_to_host(pipe, fps):
             return None
     except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
         return None
     return _h3_vae_device_gb(pipe)
+
+
+def _h3_small_host_clip_budget(state: Any, residency: Any, sink_vae_gb: Any, **fit: Any) -> int:
+    """Budget of a clip whose decode streams to RAM, never above the default clip's; 0 outside a small PC.
+
+    The full-clip price sends blocks back into RAM that a small PC does not have. ``sink_vae_gb`` is a
+    reader, asked only for larger clips.
+    """
+    from .video_minimax_h3 import h3_clip_beyond_default_gb, h3_small_host
+    try:
+        if not (_h3_released_floor_applies() and h3_small_host()):
+            return 0
+        if h3_clip_beyond_default_gb(fit["width"], fit["height"], fit["frames"]) <= 0:
+            return 0
+        vae_gb = sink_vae_gb()
+        if vae_gb is None:
+            return 0
+        fam = state.family
+        width, height = fam.ui_default_resolution
+        usual = {**fit, "width": width, "height": height, "frames": fam.default_num_frames}
+        return min(
+            _h3_residency_budget_bytes(residency, state.device, sink_vae_gb = vae_gb, **fit),
+            _h3_residency_budget_bytes(residency, state.device, **usual),
+        )
+    except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
+        return 0
 
 
 def _h3_dense_denoiser_resident_bytes(
@@ -4767,7 +4881,10 @@ def _planned_free_less_user_reserve_mib(memory: Any) -> Optional[int]:
 def _request_available_bytes(device_obj: Any, module: Any) -> int:
     from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
+    from .diffusion_memory import credit_page_cache
+
     free_bytes, total_bytes = trusted_mem_get_info(device_obj, module = module)
+    free_bytes, total_bytes = credit_page_cache(free_bytes, total_bytes, device_obj)
     own = rocm_windows_apu_own_memory(device_obj)
     if own is not None:
         free_bytes, total_bytes = min(free_bytes, own[0]), own[1]
@@ -4798,10 +4915,10 @@ def _h3_signed_free_device_bytes(device: str) -> Optional[int]:
     try:
         from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
-        from .diffusion_memory import _user_budget_reserve_mib
+        from .diffusion_memory import _user_budget_reserve_mib, credit_page_cache
 
         # Windows ROCm over-reports free VRAM (#8403), hence the trusted reading.
-        free, total = trusted_mem_get_info()
+        free, total = credit_page_cache(*trusted_mem_get_info())
         own = rocm_windows_apu_own_memory()
         if own is not None:
             free, total = min(free, own[0]), own[1]
@@ -5202,11 +5319,11 @@ def _h3_dense_demote(
         )
         if denoiser is None or not hooks or device is None or name is None:
             return False
-        from .diffusion_memory import _available_system_memory_mib
+        from .diffusion_memory import _allocatable_host_memory_mib
         from .diffusion_prequant import tensor_payload_bytes
 
         need_mib = sum(tensor_payload_bytes(t) for t in denoiser.parameters()) >> 20
-        available_mib = _available_system_memory_mib()
+        available_mib = _allocatable_host_memory_mib()
         if available_mib is None or available_mib < need_mib + max(4096, need_mib // 10):
             return False
         from diffusers.modular_pipelines.components_manager import custom_offload_with_hook
@@ -5220,6 +5337,7 @@ def _h3_dense_demote(
                 other.add_other_hook(hook)
         manager.model_hooks = hooks + [hook]
         hook.offload()
+        media_load_ids.forget_key("video")
         clear_gpu_cache()
         eager_blocks = _h3_dense_drop_compile(denoiser, state)
         if logger is not None:
@@ -7150,7 +7268,11 @@ def _stage_denoiser_for_quant(
         device = torch.device(getattr(target, "torch_device", None) or "cuda")
         from utils.hardware import trusted_mem_get_info
 
-        free_bytes, total_bytes = trusted_mem_get_info(device, module = torch.cuda)
+        from .diffusion_memory import credit_page_cache
+
+        free_bytes, total_bytes = credit_page_cache(
+            *trusted_mem_get_info(device, module = torch.cuda), device
+        )
         largest_linear = max(
             (
                 _module_dense_bytes(m)
@@ -8428,8 +8550,57 @@ def video_offload_shortfall_message(
     measured_extra_mib: Optional[int] = None,
     decode_mib: Optional[int] = None,
     denoise_mib: Optional[int] = None,
+    shorter_frames: Sequence[int] = (),
+    shorter_prices: Optional[Callable[[int], dict]] = None,
 ) -> Optional[str]:
-    """Denoise and VAE decode are separate phases: the clip share is never held beside the streamed DiT."""
+    """shorter_frames: the shorter clips of the model, longest first; the advice names only what then fits.
+
+    shorter_prices: frames -> the prices of that clip that differ from this one's."""
+    prices = dict(
+        decode_floor_mib = decode_floor_mib,
+        measured_extra_mib = measured_extra_mib,
+        decode_mib = decode_mib,
+        denoise_mib = denoise_mib,
+    )
+    needs = lambda floor, n = frames, **kw: sum(  # noqa: E731
+        _video_offload_need(int(floor), width, height, n, **{**prices, **kw})
+    )
+    floor, headroom = _video_offload_need(int(floor_mib), width, height, frames, **prices)
+    required = floor + headroom
+    if int(available_mib) >= required:
+        return None
+    advice = ["Free VRAM held by other processes"]
+    clip_prices = shorter_prices or (lambda n: {})
+    fit = next(
+        (n for n in shorter_frames if needs(floor_mib, n, **clip_prices(n)) <= int(available_mib)),
+        None,
+    )
+    if fit is not None:
+        advice.append(f"make the clip shorter (up to {fit} frames)")
+    # half the weights; the decode holds the VAE, which no precision setting changes
+    if needs(max(int(floor_mib) // 2, int(decode_floor_mib or 0))) <= int(available_mib):
+        advice.append("set the text encoder or DiT precision lower")
+    shape = f" for {width}x{height} at {frames} frames" if width and height and frames else ""
+    return (
+        f"{family} needs about {required / 1024:.1f} GiB of available VRAM{shape} under this load's "
+        f"placement ({placement}: {floor / 1024:.1f} GiB of weights on the GPU at once plus "
+        f"{headroom / 1024:.1f} GiB for activations); {available_mib / 1024:.1f} GiB is "
+        f"available. {', '.join(advice)}, or pick a smaller model."
+    )
+
+
+def _video_offload_need(
+    floor_mib: int,
+    width: Optional[int],
+    height: Optional[int],
+    frames: Optional[int],
+    *,
+    decode_floor_mib: Optional[int],
+    measured_extra_mib: Optional[int],
+    decode_mib: Optional[int],
+    denoise_mib: Optional[int],
+) -> tuple[int, int]:
+    """(weights, activations) MiB; denoise and VAE decode are separate phases, never held together."""
     base = DEFAULT_BASE_OVERHEAD_MIB
     headroom = base if denoise_mib is None else max(0, int(denoise_mib))
     full_floor_mib = int(floor_mib)
@@ -8459,16 +8630,7 @@ def video_offload_shortfall_message(
         if measured_floor + measured_headroom < required:
             floor_mib, headroom = measured_floor, measured_headroom
             required = measured_floor + measured_headroom
-    if int(available_mib) >= required:
-        return None
-    shape = f" for {width}x{height} at {frames} frames" if width and height and frames else ""
-    return (
-        f"{family} needs about {required / 1024:.1f} GiB of available VRAM{shape} under this load's "
-        f"placement ({placement}: {floor_mib / 1024:.1f} GiB of weights on the GPU at once plus "
-        f"{headroom / 1024:.1f} GiB for activations); {available_mib / 1024:.1f} GiB is "
-        "available. Free VRAM held by other processes, set the text encoder or DiT precision lower, "
-        "or pick a smaller model."
-    )
+    return floor_mib, headroom
 
 
 def _ltx25_fused_budget(
@@ -8770,9 +8932,9 @@ def _failure_reason(exc: BaseException) -> str:
 
 def video_failure_detail(exc: BaseException, request_shape: Optional[dict[str, Any]] = None) -> str:
     try:
-        from .video_minimax_h3 import H3NativeMemoryRefusal
+        from .video_minimax_h3 import H3MemoryRefusal
 
-        if isinstance(exc, H3NativeMemoryRefusal):
+        if isinstance(exc, H3MemoryRefusal):
             return f"{VIDEO_GENERATION_FAILED_MSG} {exc}"
         if isinstance(exc, NonFiniteFramesError):
             return f"{VIDEO_GENERATION_FAILED_MSG} {NON_FINITE_FRAMES_MSG}"
@@ -11020,9 +11182,9 @@ class VideoBackend:
             )
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
                 ram, swap = h3_native_host_budgets()
+                in_ram = 0 if native_fit_inputs.mappable else sum(_size(p) for p in resolved[:4])
                 _h3_vulkan_ram_short[filename] = max(
-                    sum(_size(p) for p in resolved[:4]) + H3_NATIVE_HOST_OVERHEAD_BYTES,
-                    (ram or 0) + swap + (4 << 30),
+                    in_ram + H3_NATIVE_HOST_OVERHEAD_BYTES, (ram or 0) + swap + (4 << 30)
                 )
                 return on_processor(fit.refusal)
             if fit.refusal and outgoing_in_process:
@@ -12721,6 +12883,7 @@ class VideoBackend:
                 else:
                     from .video_minimax_h3 import h3_mac_speed_notice
                     notices = [
+                        _h3_no_gpu_package_notice(fam, load_kwargs.get("gpu_ordinal")),
                         fit.notice if fit else None,
                         h3_mac_speed_notice() if plan["entries"] else None,
                     ]
@@ -13237,6 +13400,14 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                companions = plan.estimates.get("companion_dense_mib")
+                if sys.platform.startswith("linux") and companions is not None:
+                    # Also with no model listed: idle helpers and a stopped load are freed too.
+                    plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(now)
+                    if kind == "pipeline" and scheme is None:
+                        # Auto can still take the denoiser in int8, half its bf16 size.
+                        dense = plan.estimates["model_dense_mib"]
+                        plan.estimates["lightest_mib"] = dense - max(0, dense - companions) // 2
         except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None
@@ -16743,7 +16914,9 @@ class VideoBackend:
                 },
                 logger = logger,
             )
-            install_cfg_parallel(pipe, offload_policy = offload_policy, logger = logger)
+            install_cfg_parallel(
+                pipe, offload_policy = offload_policy, logger = logger, modality = "video"
+            )
             install_cfg_batch(
                 pipe,
                 offload_policy = offload_policy,
@@ -17106,9 +17279,13 @@ class VideoBackend:
                     layers = video_lora.rescale_side_branch_(
                         denoiser, files, family = state.family.name
                     )
-                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                    switched = video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
                         denoiser, off = not any(w for _path, w in files)
-                    ):
+                    )
+                    from . import video_lora_diffs
+
+                    # A recorded step can hold a cached copy of a bias.
+                    if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
                         from .diffusion_cuda_graph import reset_all
                         reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
@@ -17202,6 +17379,7 @@ class VideoBackend:
         }
         if hf_token:
             load_kwargs["token"] = hf_token
+        quiet_modular_stop()
         pipe = diffusers.ModularPipeline.from_pretrained(
             _base_local_dir or fetch_base,
             **(
@@ -17687,6 +17865,7 @@ class VideoBackend:
                 [(e[1], e[2]) for e in baked_loras],
                 label = f"{fam.label} denoiser",
                 family = getattr(fam, "name", None),
+                component = denoiser_component,
             )
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked_loras), lora_specs)
             setattr(
@@ -19046,7 +19225,11 @@ class VideoBackend:
                 **image_kwargs,
             )
             shift, audio_shift = self._resolve_flow_shifts(
-                state.family, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
+                state.family,
+                _h3_shift_check_engine(state),
+                flow_shift,
+                audio_flow_shift,
+                pipe = getattr(state, "pipe", None),
             )
             if references:
                 references = _h3_reference_prefix(state, references, run_num_frames)
@@ -19381,12 +19564,14 @@ class VideoBackend:
             msg = str(exc)
             if msg not in (VIDEO_NOT_LOADED_MSG, VIDEO_CANCELLED_MSG):
                 logger.error("video.generate_failed: %s", exc, exc_info = True)
+                media_load_ids.forget_key("video")
                 msg = video_failure_detail(exc, _request_shape())
             _record_outcome(msg)
             self._finish_generate_job(job_token = job_token, cancel_event = cancel_event, error = msg)
             return
         except Exception as exc:  # noqa: BLE001 -- worker thread: never propagate
             logger.error("video.generate_failed: %s", exc, exc_info = True)
+            media_load_ids.forget_key("video")
             detail = video_failure_detail(exc, _request_shape())
             _record_outcome(detail)
             self._finish_generate_job(
@@ -19527,6 +19712,7 @@ class VideoBackend:
             except Exception as exc:  # noqa: BLE001 -- one clip's failure is its own
                 if str(exc) != VIDEO_CANCELLED_MSG:
                     logger.error("video.generate_failed: %s", exc, exc_info = True)
+                    media_load_ids.forget_key("video")
                     with self._lock:
                         self._settle_rider_locked(
                             rider, error = video_failure_detail(exc, self._last_request_shape)
@@ -20263,7 +20449,11 @@ class VideoBackend:
                     if continuation is not None:
                         conditioning = VIDEO_CONTINUATION_CONDITIONING
                     shift, audio_shift = self._resolve_flow_shifts(
-                        fam, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
+                        fam,
+                        _h3_shift_check_engine(state),
+                        flow_shift,
+                        audio_flow_shift,
+                        pipe = getattr(state, "pipe", None),
                     )
                 else:
                     first_pil = _resolved_inputs.first_frame
@@ -20377,7 +20567,9 @@ class VideoBackend:
 
                 if state.engine == "diffusers" and fam.modular_workflow and state.device != "cpu":
                     from .video_minimax_h3 import (
+                        H3_SMALL_HOST_CLIP_GPU_GIB,
                         H3_TEXT_ENCODER_BF16_GB,
+                        H3MemoryRefusal,
                         estimate_h3_diffusers_vram_gb,
                         h3_reference_mpixel_frames,
                     )
@@ -20412,7 +20604,25 @@ class VideoBackend:
                             sink_vae_gb = sink_vae_gb,
                         )
 
-                        def check_host_ram(released_bytes: int) -> None:
+                        residency = getattr(state, "h3_residency", None)
+
+                        @functools.cache
+                        def streamed_vae_gb() -> Optional[float]:
+                            if sink_vae_gb is not None:
+                                return sink_vae_gb
+                            return _h3_sink_decode_vae_gb(
+                                state,
+                                out_fps,
+                                references = references,
+                                rows = batch_rows,
+                                below_gib = H3_SMALL_HOST_CLIP_GPU_GIB,
+                            )
+
+                        def host_ram_refusal(
+                            released_bytes: int,
+                            clip: tuple[int, int, int],
+                            fits: Any = None,
+                        ) -> Optional[str]:
                             from .video_minimax_h3 import (
                                 h3_clip_beyond_default_gb,
                                 h3_host_ram_shortfall,
@@ -20420,11 +20630,11 @@ class VideoBackend:
 
                             # A conditioner read from its file has no host copy.
                             if state.te_from_file:
-                                return
+                                return None
                             whole_set_resident = state.offload_policy == "none" and bool(
                                 getattr(state, "denoiser_pinned", False)
                             )
-                            shortfall = h3_host_ram_shortfall(
+                            return h3_host_ram_shortfall(
                                 max(0.0, available_vram_gb),
                                 text_encoder_gb = h3_te_resident_gb(
                                     state.text_encoder_quant,
@@ -20436,22 +20646,69 @@ class VideoBackend:
                                 ),
                                 text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                                 whole_set_resident = whole_set_resident,
-                                shared_render_gb = _h3_shared_render_gb(state, width, height, frames)
+                                shared_render_gb = _h3_shared_render_gb(state, *clip)
                                 if whole_set_resident
                                 else 0.0,
                                 released_gb = released_bytes / 1e9
                                 if _h3_released_floor_applies()
                                 else 0.0,
                                 clip_gb = h3_clip_beyond_default_gb(
-                                    width, height, frames * batch_rows
+                                    clip[0], clip[1], clip[2] * batch_rows
                                 ),
                                 budgeted_pins = _h3_released_floor_applies()
                                 and bool(getattr(residency, "budgeted_pins", False)),
+                                fits = fits,
+                            )
+
+                        def plan_clip(clip: tuple[int, int, int]) -> tuple[int, int]:
+                            """Card bytes for blocks, and the host copies that gives back."""
+                            fit = dict(fit_kwargs, width = clip[0], height = clip[1], frames = clip[2])
+                            budget = max(
+                                0, _h3_residency_budget_bytes(residency, state.device, **fit)
+                            )
+                            planned = residency.planned_release_bytes(budget)
+                            # Before any copy was given back, ``planned`` is 0 whatever the budget.
+                            if (
+                                residency.released_bytes
+                                and host_ram_refusal(planned, clip) is not None
+                            ):
+                                streamed = _h3_small_host_clip_budget(
+                                    state, residency, streamed_vae_gb, **fit
+                                )
+                                if streamed > budget:
+                                    return streamed, residency.planned_release_bytes(streamed)
+                            return budget, planned
+
+                        def clip_that_fits() -> Optional[tuple[int, int, int]]:
+                            if fit_kwargs is None or not _h3_released_floor_applies():
+                                return None
+                            lengths = {
+                                snap_num_frames(fam, round(seconds * out_fps))
+                                for seconds in fam.duration_presets
+                            }
+                            usual = fam.ui_default_resolution
+                            if height > width:
+                                usual = usual[::-1]
+                            clips = [
+                                (width, height, n)
+                                for n in sorted(lengths, reverse = True)
+                                if n < frames
+                            ]
+                            if usual[0] * usual[1] < width * height:
+                                clips.append((*usual, frames))
+                            for clip in clips:
+                                if host_ram_refusal(plan_clip(clip)[1], clip) is None:
+                                    return clip
+                            return None
+
+                        def check_host_ram(released_bytes: int) -> None:
+                            shortfall = host_ram_refusal(
+                                released_bytes, (width, height, frames), clip_that_fits
                             )
                             if shortfall is not None:
-                                raise RuntimeError(shortfall)
+                                raise H3MemoryRefusal(shortfall)
 
-                        residency = getattr(state, "h3_residency", None)
+                        fit_kwargs = None
                         if residency is not None and getattr(state, "denoiser_streamed", False):
                             # Resident blocks are demotable, so they count as available.
                             fit_kwargs = dict(
@@ -20473,16 +20730,21 @@ class VideoBackend:
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
                             required_vram_gb = available_vram_gb - floor_room / 1_000_000_000
-                            budget = max(
-                                0,
-                                _h3_residency_budget_bytes(residency, state.device, **fit_kwargs),
-                            )
-                            # The fit copies blocks that leave the card back into host RAM: refuse before that.
+                            # A refusal comes before the fit moves a block.
                             if available_vram_gb + 0.25 >= required_vram_gb:
-                                planned = residency.planned_release_bytes(budget)
-                                if planned < residency.released_bytes:
+                                asked = (width, height, frames)
+                                unknown = not residency.released_bytes
+                                budget, planned = plan_clip(asked)
+                                if residency.released_bytes:
                                     check_host_ram(planned)
                                 residency.fit(budget)
+                                if (
+                                    unknown
+                                    and residency.released_bytes
+                                    and host_ram_refusal(residency.released_bytes, asked)
+                                    is not None
+                                ):
+                                    residency.fit(plan_clip(asked)[0])
                         if (
                             available_vram_gb + 0.25 < required_vram_gb
                             and getattr(state, "denoiser_pinned", False)
@@ -20517,7 +20779,7 @@ class VideoBackend:
                                 and h3_references_set_floor(width, height, frames, reference_volume)
                                 else ""
                             )
-                            raise RuntimeError(
+                            raise H3MemoryRefusal(
                                 f"MiniMax-H3 needs about {required_vram_gb:.1f} GB available "
                                 f"VRAM for {width}x{height} at {frames} frames{with_references}; "
                                 f"{max(0.0, available_vram_gb):.1f} GB is available. Lower the resolution "
@@ -20688,28 +20950,26 @@ class VideoBackend:
                             frames = denoise_frames,
                             device = device_obj,
                         )
-                    batch_denoise_mib = (
-                        video_stream_residency.batch_denoise_mib(
-                            single_calibration,
-                            int(width) * int(height) * int(frames),
-                            batch_rows,
-                            DEFAULT_BASE_OVERHEAD_MIB,
+
+                    def _measured_mib(clip: int) -> Optional[int]:
+                        return video_stream_residency.measured_extra_mib(
+                            calibration, int(width) * int(height) * clip * batch_rows
                         )
-                        if batch_rows > 1
-                        else None
-                    )
-                    request_measured_mib = video_stream_residency.measured_extra_mib(
-                        calibration, int(width) * int(height) * int(frames) * batch_rows
-                    )
-                    request_denoise_mib = (
-                        batch_denoise_mib
-                        if batch_denoise_mib is not None
-                        else _ltx25_denoise_price_mib(
+
+                    def _denoise_mib(clip: int) -> Optional[int]:
+                        if batch_rows > 1:
+                            return video_stream_residency.batch_denoise_mib(
+                                single_calibration,
+                                int(width) * int(height) * clip,
+                                batch_rows,
+                                DEFAULT_BASE_OVERHEAD_MIB,
+                            )
+                        return _ltx25_denoise_price_mib(
                             state,
                             family = fam.name,
                             width = width,
                             height = height,
-                            frames = frames,
+                            frames = clip,
                             conditioned = first_pil is not None
                             or last_pil is not None
                             or bool(references),
@@ -20717,7 +20977,20 @@ class VideoBackend:
                             and _request_uses_cfg(fam, guidance, guidance_2),
                             fps = out_fps,
                         )
-                    )
+
+                    def _decode_mib(clip: int, available_mib: int) -> Optional[int]:
+                        return _video_tiled_decode_mib(
+                            state,
+                            width = width,
+                            height = height,
+                            frames = clip,
+                            available_mib = available_mib,
+                            device = device_obj,
+                            decode_floor_mib = request_decode_floor_mib,
+                        )
+
+                    request_measured_mib = _measured_mib(int(frames))
+                    request_denoise_mib = _denoise_mib(int(frames))
 
                     def _refusal(available_mib: int, decode_mib: Optional[int]) -> Optional[str]:
                         return video_offload_shortfall_message(
@@ -20732,20 +21005,22 @@ class VideoBackend:
                             measured_extra_mib = request_measured_mib,
                             decode_mib = decode_mib,
                             denoise_mib = request_denoise_mib,
+                            shorter_frames = range(
+                                int(frames) - int(fam.frame_step),
+                                max(int(fam.frame_offset), int(fam.min_num_frames)) - 1,
+                                -int(fam.frame_step),
+                            ),
+                            shorter_prices = lambda clip: dict(
+                                measured_extra_mib = _measured_mib(clip),
+                                decode_mib = _decode_mib(clip, available_mib),
+                                denoise_mib = _denoise_mib(clip),
+                            ),
                         )
 
                     def _reading() -> tuple:
                         available = _request_available_bytes(device_obj, torch.cuda)
                         available_mib = int(available // (1024 * 1024))
-                        decode_mib = _video_tiled_decode_mib(
-                            state,
-                            width = width,
-                            height = height,
-                            frames = frames,
-                            available_mib = available_mib,
-                            device = device_obj,
-                            decode_floor_mib = request_decode_floor_mib,
-                        )
+                        decode_mib = _decode_mib(int(frames), available_mib)
                         return available, decode_mib, _refusal(available_mib, decode_mib)
 
                     available_bytes, request_decode_mib, _ = ask_again(
@@ -20780,9 +21055,7 @@ class VideoBackend:
                                 device = device_obj,
                                 rearm = False,
                             )
-                            request_measured_mib = video_stream_residency.measured_extra_mib(
-                                calibration, int(width) * int(height) * int(frames) * batch_rows
-                            )
+                            request_measured_mib = _measured_mib(int(frames))
                             logger.info("ltx25.fused_guidance: %s", ltx25_fused.get("reason"))
                     from .diffusion_cfg_batch import release_plain_for_render
 
@@ -21941,9 +22214,10 @@ class VideoBackend:
         engine: Optional[str],
         flow_shift: Optional[float],
         audio_flow_shift: Optional[float],
+        pipe: Any = None,
     ) -> tuple[Optional[float], Optional[float]]:
         validate_video_flow_controls(fam, flow_shift, audio_flow_shift, engine = engine)
-        shift = flow_shift if flow_shift is not None else fam.default_flow_shift
+        shift = flow_shift if flow_shift is not None else _default_flow_shift(fam, pipe)
         audio_shift = (
             audio_flow_shift if audio_flow_shift is not None else fam.default_audio_flow_shift
         )
@@ -23043,7 +23317,7 @@ class VideoBackend:
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
                 "keyframe_keeps_canvas": bool(getattr(fam, "keyframes_keep_canvas", False)),
                 "default_resolution": _ui_default_resolution(fam),
-                "flow_shift": fam.default_flow_shift,
+                "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
                 "supports_audio_flow_shift": fam.default_audio_flow_shift is not None
                 and _h3_shift_check_engine(state) != "sd_cpp",

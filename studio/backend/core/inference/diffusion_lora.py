@@ -113,7 +113,7 @@ def _distill_lora(
     )
 
 
-# UniPC at order 1 with the corrector off is the flow Euler step the lightx2v recipes use.
+# UniPC at order 1 with the corrector off is the flow Euler step the few-step recipes use.
 _WAN_EULER: tuple[tuple[str, Any], ...] = (
     ("solver_order", 1),
     ("disable_corrector", tuple(range(64))),
@@ -144,6 +144,29 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         scheduler = _WAN_EULER,
     ),
     _distill_lora(
+        "Kijai/WanVideo_comfy",
+        "LoRAs/Wan22-Turbo/Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors",
+        "Wan2.2 TI2V 5B Turbo 4-step",
+        "wan2.2-ti2v-5b",
+        4,
+    ),
+    _distill_lora(
+        "Kijai/WanVideo_comfy",
+        "FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors",
+        "Wan2.2 TI2V 5B FastWan 4-step",
+        "wan2.2-ti2v-5b",
+        4,
+    ),
+    _distill_lora(
+        # lightx2v's own file also replaces two whole weights, which video_lora_diffs refuses.
+        "Kijai/WanVideo_comfy",
+        "Lightx2v/lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors",
+        "Wan2.1 T2V 14B 4-step distill (lightx2v)",
+        "wan2.1-t2v-14b",
+        4,
+        scheduler = _WAN_EULER,
+    ),
+    _distill_lora(
         "lightx2v/Qwen-Image-Lightning",
         "Qwen-Image-Lightning-8steps-V2.0-bf16.safetensors",
         "Qwen-Image Lightning 8-step V2.0",
@@ -169,6 +192,20 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
         "Qwen-Image-Edit-2511 Lightning 8-step",
         "qwen-image-edit",
+        8,
+    ),
+    _distill_lora(
+        "lightx2v/Minimax-h3-Turbo",
+        "minimax_h3_fl2v_turbo_4step_v1.3_768p_bf16.safetensors",
+        "MiniMax-H3 Turbo 4-step (text or start picture)",
+        "minimax-h3",
+        4,
+    ),
+    _distill_lora(
+        "lightx2v/Minimax-h3-Turbo",
+        "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
+        "MiniMax-H3 Turbo 8-step (text or start picture)",
+        "minimax-h3",
         8,
     ),
 )
@@ -707,6 +744,8 @@ def lora_file_keys(source: tuple[str, str] | str, hf_token: Optional[str] = None
     if isinstance(source, tuple):
         from huggingface_hub import HfApi
         try:
+            if _CACHE_ONLY.get():
+                raise FileNotFoundError(f"'{source[1]}' of '{source[0]}' is not downloaded")
             meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token)
             return list(meta.tensors)
         except Exception as hub_error:  # noqa: BLE001 - offline

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows runs a process without a visible window on the slow cores of a hybrid processor; this opts it out.
-
-Standard library only, so that every process can load this file."""
+"""Windows runs windowless processes on a hybrid CPU's slow cores."""
 
 from __future__ import annotations
 
@@ -46,9 +44,7 @@ def saving_power() -> bool:
 
 def _set(dll, handle, control: int) -> bool:
     import ctypes
-    state = (ctypes.c_uint32 * 3)(
-        1, control, 0
-    )  # Version, ControlMask, StateMask: what we control is off
+    state = (ctypes.c_uint32 * 3)(1, control, 0)  # Version, ControlMask, StateMask
     return bool(dll.SetProcessInformation(handle, _POWER_THROTTLING, state, ctypes.sizeof(state)))
 
 
@@ -90,7 +86,7 @@ def _with_handle(process, work) -> int:
 
 
 def full_speed_without_window(process = None, *, also_on_battery: bool = False) -> int:
-    """Power throttling off until leave_speed_to_windows(); returns mask or 0; not for children; never raises."""
+    """Until leave_speed_to_windows(); not for children."""
 
     def work(dll, handle):
         if (saving_power() and not also_on_battery) or _controlled(dll, handle):
