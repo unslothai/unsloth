@@ -6646,11 +6646,7 @@ class _AsAutoPlan(Exception):
 
     def _only_defaults(self) -> bool:
         """llama-server does the same without these arguments, so nothing can be lost."""
-        return (
-            self.now.only_args
-            and not self.now.own_settings
-            and args_are_server_defaults(self.now.extra_args)
-        )
+        return self.now.only_args and args_are_server_defaults(self.now.extra_args)
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""

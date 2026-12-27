@@ -47,12 +47,22 @@ DEFAULTS = [
         "--n-gpu-layers=auto",
         "-ngld auto",
         "--spec-draft-ngl auto",
+        "-ngl -1",
+        "--spec-draft-ngl=-1",
         "-ngl auto -ngld auto --spec-draft-p-min 0.5",
     )
 ]
 OTHER = [a.split() for a in ("--spec-draft-n-max 2", "-ngl 99", "-ngld 0")]
+MIXED = "-ngl auto --spec-draft-ngl auto --spec-draft-p-min 0.5".split()
+ENV = {"LLAMA_ARG_N_GPU_LAYERS": "20", "LLAMA_ARG_N_GPU_LAYERS_DRAFT": "0"}
 PROFILES = {
     "auto": AUTO,
+    **{
+        f"{size}{kind}": {**AUTO, size: value, "extra_args": args}
+        for size, value in (("n_batch", 3072), ("n_ubatch", 1536))
+        for kind, args in (("_mixed", MIXED), ("_tuned", MIXED[-2:]))
+    },
+    "env": {**AUTO, "env": ENV, "extra_args": MIXED[:4]},
     **{
         f"{kind}{i}": {**AUTO, "extra_args": args}
         for kind, group in (("kept", KEPT), ("default", DEFAULTS), ("other", OTHER))
@@ -117,6 +127,25 @@ def test_draft_tuning_and_server_defaults_keep_autos_launch(plans, cell):
                 assert all(a in argv for a in args), args
 
 
+@pytest.mark.parametrize("cell", CELLS)
+@pytest.mark.parametrize("size", ["n_batch", "n_ubatch"])
+def test_server_defaults_beside_one_batch_size_change_nothing(plans, cell, size):
+    mixed, tuned = (plans[f"{cell}{size}{kind}"] for kind in ("_mixed", "_tuned"))
+    assert _settings(mixed[2]) == _settings(tuned[2])
+    assert mixed[0]["env_added"] == tuned[0]["env_added"]
+    if cell == QWEN4_12:
+        auto, tuning = plans[cell + "auto"], MIXED[-2:]
+        assert _without(_settings(mixed[2]), tuning) == _without(_settings(auto[2]), tuning)
+        assert mixed[0]["env_added"] == auto[0]["env_added"]
+
+
+@pytest.mark.parametrize("cell", CELLS)
+def test_a_typed_auto_still_wins_over_the_environment(plans, cell):
+    argv = plans[cell + "env"][2]
+    assert H.flag(argv, "-ngl") in ("auto", "-1"), argv
+    assert H.flag(argv, "--spec-draft-ngl") == "auto", argv
+
+
 def test_a_longer_draft_or_fixed_layers_still_plan_on_their_own(plans):
     auto = plans[QWEN4_12 + "auto"][2]
     for i, args in enumerate(OTHER):
@@ -124,13 +153,26 @@ def test_a_longer_draft_or_fixed_layers_still_plan_on_their_own(plans):
         assert _without(_settings(argv), args) != _without(_settings(auto), args), args
 
 
-def test_only_real_defaults_count_as_defaults():
+def test_only_real_defaults_count_as_defaults(monkeypatch):
+    for name in ENV:
+        monkeypatch.delenv(name, raising = False)
     assert args_are_server_defaults(["-ngl", "auto"])
     assert args_are_server_defaults(["--spec-draft-ngl=auto", "--seed", "1"])
     assert not args_are_server_defaults(["-ngl", "99"])
     assert not args_are_server_defaults(["-ngl", "auto", "-ngl", "20"])
     assert not args_are_server_defaults(["-ngl", "auto", "-c", "4096"])
     assert not args_are_server_defaults(["--spec-draft-p-min", "0.5"])
+    assert args_are_server_defaults(["-ngl", "-1", "-ngld=-1"])
+    # Auto's launch may cost something beside these: both plans are still compared.
+    assert not args_are_server_defaults(["--no-warmup"])
+    assert not args_are_server_defaults(["-ngl", "auto", "--offline"])
     # Auto's own value decides where it names one.
     assert not args_repeat(["-ngl", "auto"], ["llama-server", "-ngl", "20"])
+    assert args_repeat(["-ngl", "auto"], ["llama-server", "-ngl", "-1"])
+    for name, flag in zip(ENV, ("-ngl", "-ngld")):
+        assert args_repeat([flag, "auto"], ["llama-server"])
+        monkeypatch.setenv(name, "auto")
+        assert args_repeat([flag, "-1"], ["llama-server"])
+        monkeypatch.setenv(name, "3")
+        assert not args_repeat([flag, "auto"], ["llama-server"])
     assert args_set_by_hand(["--spec-draft-p-min"]) == ["--spec-draft-p-min"]

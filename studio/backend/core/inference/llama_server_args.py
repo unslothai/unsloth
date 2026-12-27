@@ -503,6 +503,14 @@ _SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
         ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
     )
 )
+# llama-server uses "auto" (-1) without these. Auto leaves them out.
+_SERVER_DEFAULTS: dict[Any, str] = {
+    next(g for g in _SAME_VALUE_FLAGS if flag in g): env_name
+    for flag, env_name in (
+        ("-ngl", "LLAMA_ARG_N_GPU_LAYERS"),
+        ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT"),
+    )
+}
 _ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
 
 
@@ -526,6 +534,8 @@ def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
         for on, off in _SAME_SWITCHES:
             if flag in on or flag in off:
                 key, value = on, [*value, str(flag in on)]
+        if key in _SERVER_DEFAULTS and value == ["-1"]:
+            value = ["auto"]
         values.setdefault(key, []).append(" ".join(v.strip() for v in value))
     return values
 
@@ -544,25 +554,19 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
-# What llama-server uses without the flag. Auto leaves these out.
-_SERVER_DEFAULTS: tuple[tuple[str, str], ...] = (
-    ("-ngl", "auto"),
-    ("-ngld", "auto"),
-)
-
-
 def args_are_server_defaults(args: Optional[Iterable[str]]) -> bool:
     by_hand = _argument_values(args_set_by_hand(args))
-    defaults = {next(g for g in _SAME_VALUE_FLAGS if f in g): v for f, v in _SERVER_DEFAULTS}
     return bool(by_hand) and all(
-        _same_value(typed[-1], defaults.get(key, "")) for key, typed in by_hand.items()
+        key in _SERVER_DEFAULTS and typed[-1] == "auto" for key, typed in by_hand.items()
     )
 
 
 def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
     has = _argument_values(command)
-    for flag, value in _SERVER_DEFAULTS:
-        has.setdefault(next(g for g in _SAME_VALUE_FLAGS if flag in g), [value])
+    for key, name in _SERVER_DEFAULTS.items():
+        # llama-server takes a value from the environment once the typed one is left out.
+        if (os.environ.get(name) or "").strip() in ("", "auto", "-1"):
+            has.setdefault(key, ["auto"])
     by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
     for key, typed in _argument_values(by_hand).items():
         there = has.get(key)
