@@ -4,6 +4,7 @@
 """A LoRA on NemoChonk's packed experts is added before their product is rounded to 16 bit, so a small one is not lost."""
 
 import inspect
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -175,3 +176,34 @@ def test_unpacked_experts_keep_their_lora():
         on = wrapper(x, index, weights)
         wrapper.lora_B["default"].weight.zero_()
         assert (on - wrapper(x, index, weights)).norm() > 0.05 * on.norm()
+
+
+@pytest.mark.skipif(not hasattr(MU, "_lora_by_routed_rows"), reason = "older unsloth_zoo")
+@pytest.mark.parametrize("kind", list(FORMATS))
+def test_a_written_token_reads_the_lora_of_the_experts_in_use_only(kind, monkeypatch):
+    many = SimpleNamespace(**{**vars(CONFIG), "n_routed_experts": 32})
+    monkeypatch.setattr(sys.modules[__name__], "CONFIG", many)
+    monkeypatch.setattr(sys.modules[__name__], "E", many.n_routed_experts)
+    experts, exact = _experts(kind)
+    wrapper = _with_lora(experts, exact, "down_proj", 0.1).base_model.model.experts
+    x = torch.randn(2, H, generator = torch.Generator().manual_seed(2)).to(BF16)
+    index = torch.tensor([[7, 30], [2, 7]])
+    weights = torch.full((2, TOP_K), 0.5, dtype = BF16)
+    seen, take = [], MU.take_moe_lora_stash
+
+    def spy(module, name):
+        lora = take(module, name)
+        if hasattr(lora, "add_rows"):
+            seen.append(lora)
+        return lora
+
+    monkeypatch.setattr(MU, "take_moe_lora_stash", spy)
+    with torch.no_grad():
+        by_rows = wrapper(x, index, weights)
+        assert seen[-1].whole is None  # the LoRA of all experts was never put together
+        monkeypatch.setattr(MU, "_lora_by_routed_rows", lambda *args: False)
+        whole = wrapper(x, index, weights)
+        assert seen[-1].whole is not None
+        wrapper.lora_B["default"].weight.zero_()
+        assert (whole - wrapper(x, index, weights)).norm() > 0.05 * whole.norm()
+    assert (by_rows - whole).norm() < 0.01 * whole.norm()
