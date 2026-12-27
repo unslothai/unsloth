@@ -8456,6 +8456,8 @@ def _prewarm_base_model_hub_cache(
     model,
     save_method = "merged_16bit",
     token = None,
+    save_directory = None,
+    float32 = False,
 ):
     """Pre-warm the hub cache with the 16-bit base: the merge's local_dir downloads never fill it (#6890)."""
     _false = ("0", "false", "no", "off")
@@ -8585,10 +8587,24 @@ def _prewarm_base_model_hub_cache(
                 break
             cache_probe = parent
         free_space = shutil.disk_usage(cache_probe).free if os.path.exists(cache_probe) else 0
-        if free_space < 2 * total_size_in_bytes:
+        needed = 2 * total_size_in_bytes
+        merged = max(total_size_in_bytes, model_16bit_bytes(model)) * (2 if float32 else 1)
+        growth = merged / max(1, total_size_in_bytes)
+        if (
+            save_method == "merged_16bit"
+            and save_directory is not None
+            and (base_is_quantized or growth > 1.5)
+            and _shares_filesystem(cache_probe, save_directory)
+        ):
+            # The merge may hold one more shard: packed, or merged for float32 and sharded FP8.
+            scratch = max(size for _, size in shard_names)
+            if float32 or (quant_type == "fp8" and len(shard_names) > 1):
+                scratch *= growth
+            needed = total_size_in_bytes + math.ceil((merged + scratch) / _MERGE_FREE_SPACE_RESERVE)
+        if free_space < needed:
             print(
                 f"Unsloth: Not enough free disk to keep `{model_name}` in the Hugging Face "
-                f"cache (need ~{round(2 * total_size_in_bytes / 1024**3, 1)}GB free, have "
+                f"cache (need ~{round(needed / 1024**3, 1)}GB free, have "
                 f"{round(free_space / 1024**3, 1)}GB). Downloading straight to the merge "
                 f"directory instead; the next export will re-download it."
             )
@@ -9511,7 +9527,13 @@ def unsloth_generic_save(
                 )
             )
             if _gguf_resolver is None:
-                _prewarm_base_model_hub_cache(model, save_method = save_method, token = token)
+                _prewarm_base_model_hub_cache(
+                    model,
+                    save_method = save_method,
+                    token = token,
+                    save_directory = None if push_to_hub else save_directory,
+                    float32 = _requests_float32(dtype),
+                )
 
             # Under FSDP2 the gathered packed 4-bit base waits on the CPU: merge it one layer at a time on its GPU.
             streamed = []

@@ -6586,8 +6586,9 @@ class _AsAutoTry(NamedTuple):
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
     extra_args: tuple[str, ...] = ()
-    # Nothing else was set, so Auto's launch is what this user had without them.
     only_args: bool = False
+    own_settings: bool = False
+    all_auto: bool = False
 
 
 class _AsAutoPlan(Exception):
@@ -6632,13 +6633,21 @@ class _AsAutoPlan(Exception):
             and args_repeat(self.now.extra_args, auto.argv)
         )
 
+    def _repeats_auto(self, auto: _LaunchFacts, same: bool) -> bool:
+        return self.now.only_args or (
+            self.now.all_auto
+            and same
+            and self._set_values_kept(auto)
+            and auto.slots == self.own.slots
+        )
+
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
         return (
             (ctx <= 0 or auto.ctx == ctx)
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
             and self._set_values_kept(auto)
-            and auto.costs_nothing(self.own, self.now.only_args)
+            and auto.costs_nothing(self.own, self._repeats_auto(auto, True))
         )
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
@@ -6651,11 +6660,19 @@ class _AsAutoPlan(Exception):
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
         if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
-            raise self.again(tries = tuple(t for t in rest if not t.extra_args))
+            raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
-            if not auto.same_server(own) and auto.gives_back(own, True):
+            better = not auto.same_server(own) and auto.gives_back(own, True)
+            if not self.now.own_settings:
+                if better:
+                    return
+                raise self.again(tries = ())
+            if not rest:
                 return
-            raise self.again(tries = ())
+            if better and same and same_kv:
+                own = auto
+                rest = (*(t for t in rest if t.extra_args), self.now)
+            raise self.again(own = own, tries = rest)
         if self.now.ctx_cap:
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
@@ -6665,7 +6682,7 @@ class _AsAutoPlan(Exception):
         ):
             raise self.again(tries = rest)
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
-            own
+            own, self._repeats_auto(auto, same and same_kv)
         )
         if same and same_kv and not kept:
             return
@@ -6678,7 +6695,7 @@ class _AsAutoPlan(Exception):
         args = self.now.extra_args
         raise self.again(
             tries = tuple(_AsAutoTry(ctx, k, slots, extra_args = args) for k in keep)
-            + (tuple(t for t in rest if not t.extra_args) if args else ()),
+            + (tuple(t for t in rest if t.own_settings or not t.extra_args) if args else ()),
             max_ctx = max(self.max_ctx, auto.ctx),
         )
 
@@ -6708,7 +6725,7 @@ def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
 
 def _drafter_set_by_user(intent: GgufLoadIntent) -> bool:
     mode = _canonicalize_spec_mode(intent.speculative_type) or "auto"
-    named = mode in ("mtp", "dspark", "dflash", "eagle3")
+    named = mode in ("mtp", "mtp+ngram", "dspark", "dflash", "eagle3")
     depth = mode == "auto" and intent.spec_draft_n_max is not None
     return (named or depth) and not _extra_args_set_spec_type(intent.extra_args)
 
@@ -6743,21 +6760,27 @@ def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]]
 
 def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
     def _tries(asked: GgufLoadIntent, **both) -> tuple[_AsAutoTry, ...]:
+        set_now = (
+            _drafter_set_by_user(asked),
+            _slots_set_by_user(asked),
+            _batch_set_by_user(asked),
+        )
         by_hand = tuple(
             _AsAutoTry(
                 auto_slots = n,
                 auto_batch = b,
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
+                all_auto = (d, n, b) == set_now,
                 **both,
             )
-            for d in (True, False)[not _drafter_set_by_user(asked) :]
-            for n in (True, False)[not _slots_set_by_user(asked) :]
-            for b in (True, False)[not _batch_set_by_user(asked) :]
+            for d in (True, False)[not set_now[0] :]
+            for n in (True, False)[not set_now[1] :]
+            for b in (True, False)[not set_now[2] :]
             if n or b or d
         )
         if int(asked.n_ctx or 0) or _requested_kv_type(asked.cache_type_kv):
-            by_hand += (_AsAutoTry(**both),)
+            by_hand += (_AsAutoTry(all_auto = not any(set_now), **both),)
         return by_hand
 
     tries = _tries(intent) if _settings_as_auto(intent) else ()
@@ -6771,7 +6794,8 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
         return tries
     args = tuple(str(a) for a in intent.extra_args)
     without = _tries(replace(intent, extra_args = None), extra_args = args)
-    return (without or (_AsAutoTry(extra_args = args, only_args = True),)) + tries
+    left_out = _AsAutoTry(extra_args = args, only_args = True, own_settings = bool(without))
+    return (left_out, *without, *tries)
 
 
 def _drafters_named_in(
@@ -44512,7 +44536,7 @@ class LlamaCppBackend:
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
         _slots_from_default = intent.n_parallel_from_default
-        if _as_auto_trial:
+        if _as_auto_trial and not _as_auto_try.own_settings:
             n_ctx = 0
             if not _as_auto_try.keep_kv:
                 cache_type_kv = None
@@ -56539,7 +56563,24 @@ class LlamaCppBackend:
                         and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
                     )
                     _cache_fit = None
-                    if _size_prompt_cache or _moe_cache_on_mmap_rocm or _moe_cache_copy_cuda:
+                    # The fit already counts a typed prompt cache: without the peak, parking counts it again.
+                    _price_pinned_parking = (
+                        not _size_prompt_cache
+                        and _parking_planned
+                        and n_parallel > 1
+                        and _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and _moe_prompt_cache_bytes != 0
+                        and not _moe_cache_on_mmap
+                        and _fit_load_mode == self._FIT_LOAD_MODE
+                        and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"
+                    )
+                    if (
+                        _size_prompt_cache
+                        or _moe_cache_on_mmap_rocm
+                        or _moe_cache_copy_cuda
+                        or _price_pinned_parking
+                    ):
                         _cache_fit = dict(_fit_load_mode_kwargs)
                         if not _moe_cache_lazy_table:
                             _cache_fit["host_only_bytes"] += int(
@@ -59671,6 +59712,21 @@ class LlamaCppBackend:
                             "of the routed experts if the GPU driver cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
+                        if (
+                            self._preempt_ram_studio
+                            and self._kv_resident_plan is None
+                            and "--preempt-ram" in cmd
+                            and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"
+                            and (_parking_left := _preempt_mib_at(effective_ctx))
+                            < self._preempt_ram_studio
+                        ):
+                            logger.info(
+                                "Server-side parking: --preempt-ram %d -> %d MiB beside that copy.",
+                                self._preempt_ram_studio,
+                                _parking_left,
+                            )
+                            cmd[cmd.index("--preempt-ram") + 1] = str(_parking_left)
+                            self._preempt_ram_studio = _parking_left or None
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
                 _plain_window = bool(
                     _qwen4_plain_window_enabled(os.environ)
@@ -62067,11 +62123,7 @@ class LlamaCppBackend:
                         _attempt_env = (
                             _kv_lend_logits_env(_spawn_argv, _attempt_env) or _attempt_env
                         )
-                        if (
-                            (_as_auto_trial or _as_auto_open and not _spawn_cpu_only)
-                            and not label
-                            and not _spawn_attempt
-                        ):
+                        if (_as_auto_trial or _as_auto_open) and not label and not _spawn_attempt:
                             _facts = _LaunchFacts.read(
                                 _spawn_argv,
                                 _attempt_env,
