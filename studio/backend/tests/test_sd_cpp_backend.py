@@ -2607,7 +2607,7 @@ class _RedrawServer(_FakeServer):
         import base64
 
         self.payloads.append(payload)
-        _kw["on_step"]("  7/13 - 1.00s/it")
+        _kw["on_step"]("  7/12 - 1.00s/it")
         if on_preview is not None:
             on_preview({"step": 1, "pass": 0, "b64_json": "QUJD"})
             self.seen = self.backend.generate_progress()
@@ -2623,6 +2623,16 @@ def _redraw_backend(family = "z-image"):
     return b, server
 
 
+def _server_redraw_steps(payload):
+    """sd.cpp src/pipeline/image.cpp, prepare_image_generation_latents: strength to steps, in float32."""
+    import numpy as np
+
+    steps, strength = payload["sample_params"]["sample_steps"], np.float32(payload["strength"])
+    if strength >= 1:
+        return steps
+    return min(int(np.float32(steps) * strength), steps - 1) + 1
+
+
 def test_native_redraw_workflows_follow_the_family_and_the_server():
     redraw = ["img2img", "upscale", "inpaint", "outpaint"]
     b, server = _redraw_backend()
@@ -2636,13 +2646,32 @@ def test_native_transform_takes_the_source_shape_and_the_strength():
     b, server = _redraw_backend()
     out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.4)
     sent = server.payloads[-1]
-    assert (sent["width"], sent["height"], sent["strength"]) == (512, 384, 0.4)
+    assert (sent["width"], sent["height"]) == (512, 384)
+    assert _server_redraw_steps(sent) == 2
     assert sent["init_image"].startswith("data:image/png;base64,") and "mask_image" not in sent
     assert out["workflow"] == "img2img"
     b.generate(prompt = "x", steps = 20, seed = 1, init_image = _RED, strength = 0.6)
-    assert (server.seen["step"], server.seen["total_steps"]) == (7, 13)
+    assert (server.seen["step"], server.seen["total_steps"]) == (7, 12)
     b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
     assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (1024, 768)
+
+
+def test_native_transform_at_four_steps_still_sees_the_source():
+    b, server = _redraw_backend("flux.1")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.75)
+    # All 4 steps would start from pure noise.
+    assert _server_redraw_steps(server.payloads[-1]) == 3
+
+
+@pytest.mark.parametrize("steps", [1, 4, 8, 9, 16, 20, 25, 50])
+def test_native_strength_runs_the_steps_that_diffusers_runs(steps):
+    from core.inference.diffusion_hires import RULE_FLOW, steps_run
+    b, server = _redraw_backend()
+    for strength in (n / 20 for n in range(1, 21)):
+        b.generate(prompt = "x", steps = steps, seed = 1, init_image = _RED, strength = strength)
+        ran = _server_redraw_steps(server.payloads[-1])
+        assert ran == steps_run(steps, strength, RULE_FLOW), strength
+        assert server.seen["total_steps"] == ran
 
 
 def test_native_inpaint_restores_everything_outside_the_mask():

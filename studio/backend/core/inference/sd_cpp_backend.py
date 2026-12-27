@@ -2927,11 +2927,11 @@ class _NativeRedraw:
     def size(self) -> tuple[int, int]:
         return self.source.size
 
-    def request_fields(self) -> dict[str, Any]:
+    def request_fields(self, steps: int) -> dict[str, Any]:
         return {
             "init_image": _png_data_url(self.source),
             "mask_image": _png_data_url(self.mask) if self.mask is not None else None,
-            "strength": self.strength,
+            "strength": _redraw_request_strength(steps, self.strength),
         }
 
     def finish(self, image: Any) -> Any:
@@ -2950,6 +2950,20 @@ def _extend_blur(mask: Any) -> int:
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
+
+
+def _redraw_steps(steps: int, strength: float) -> int:
+    """Steps that run at this strength, counted as the diffusers pipelines count them."""
+    from core.inference.diffusion_hires import RULE_FLOW, steps_run
+    return max(1, steps_run(steps, strength, RULE_FLOW))
+
+
+def _redraw_request_strength(steps: int, strength: float) -> float:
+    """sd.cpp runs int(steps * strength) + 1 steps, one too many when the product is whole: 4 steps at
+    0.75 start from pure noise and never see the source. Half a step less gives the count we want."""
+    if strength >= 1.0:
+        return strength
+    return (_redraw_steps(steps, strength) - 0.5) / max(1, int(steps))
 
 
 def _png_data_url(image: Any) -> str:
@@ -6198,7 +6212,7 @@ class SdCppDiffusionBackend:
                         redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
                     width, height = redraw.size
                     # sd.cpp samples only this share of the steps and counts those.
-                    sampled = min(int(int(steps) * redraw.strength), int(steps) - 1) + 1
+                    sampled = _redraw_steps(steps, redraw.strength)
                     self._gen = _batch_gen((sampled,), batch_size)
                 elif width is None or height is None:
                     raise ValueError("width and height are required for this workflow.")
@@ -6538,7 +6552,7 @@ class SdCppDiffusionBackend:
         base_seed = int(seed) & ((1 << 63) - 1)
         images: list = []
         seeds: list[int] = []
-        redraw_fields = redraw.request_fields() if redraw is not None else {}
+        redraw_fields = redraw.request_fields(int(steps)) if redraw is not None else {}
 
         lora_payload: Optional[list[dict]] = None
         lora_stages: list[Path] = []
