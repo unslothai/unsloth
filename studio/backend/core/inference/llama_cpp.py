@@ -6587,7 +6587,6 @@ class _AsAutoTry(NamedTuple):
     auto_batch: bool = False
     blank_batch: bool = False
     blank_ubatch: bool = False
-    # Auto takes a larger micro-batch than the user's: what it plans when it may go no higher.
     ubatch_cap: int = 0
     auto_draft: bool = False
     draft_depth: Optional[int] = None
@@ -13527,7 +13526,7 @@ _QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
 def _raise_up_to(
     cap: int, raised: tuple[Optional[int], Optional[int]], held: tuple[Optional[int], Optional[int]]
 ) -> tuple[Optional[int], Optional[int]]:
-    """The raised (batch, micro-batch) with a micro-batch of at most ``cap``; 0: no cap."""
+    """``raised`` with micro-batch at most ``cap`` (0: no cap), or ``held`` if the cap does not beat it."""
     if not 0 < cap < (raised[1] or _DEFAULT_LLAMA_N_UBATCH):
         return raised
     return (raised[0], cap) if cap > (held[1] or _DEFAULT_LLAMA_N_UBATCH) else held
@@ -54209,7 +54208,6 @@ class LlamaCppBackend:
                             ):
                                 widths += (896,)
                             if _spill_capped:
-                                # A partial step also counts the cache's borrowed room.
                                 widths = (_spill_n_ubatch,)
                             _skip_10gb = self._qwen4_10gb_keeps_ubatch_1024(
                                 architecture = self._architecture,

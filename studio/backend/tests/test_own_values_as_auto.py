@@ -397,7 +397,6 @@ def test_a_blank_batch_field_is_autos_to_fill(setting):
             keeps = bool(setting) and size not in typed
             asked = plan
             if other.ubatch > own.ubatch > 512 and "ubatch" in typed:
-                # First: what Auto plans up to the user's micro-batch.
                 with pytest.raises(L._AsAutoPlan) as capped:
                     plan.settle(other, 0, None)
                 asked = capped.value
@@ -1108,7 +1107,6 @@ def test_a_raise_stops_at_the_users_micro_batch(cap, raised, held, wants):
     assert L._raise_up_to(cap, raised, held) == wants
 
 
-# Every way to raise the micro-batch: a full raise, one with borrowed cache room, experts on the card.
 SMALLER = {
     "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|": 1536,
     "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|": 1300,
