@@ -208,8 +208,8 @@ def test_exclusions_keep_the_base_then_lora_order(device, dtype, path, config, m
         pytest.skip("the SwiGLU kernels are Triton")
     if config == "down_bias" and path != "mlp":
         pytest.skip("a down-only bias is an MLP case")
-    if config == "plain" and dtype is not torch.float16:
-        pytest.skip("plain bf16 / fp32 take the fused order")
+    if config in ("plain", "dropout") and dtype is not torch.float16:
+        pytest.skip("bf16 / fp32 take the fused order")
     _skip_without_native_bf16(device, dtype)
     kwargs = {"dropout": 0.1} if config == "dropout" else {}
     kwargs["lora_bias"] = config in ("lora_bias", "down_bias")

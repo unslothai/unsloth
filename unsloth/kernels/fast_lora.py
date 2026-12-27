@@ -356,11 +356,14 @@ def _dropout_replay(
 
 def _matmul_lora_ext(X, X_lora, W, W_quant, A, B, S, bias):
     # matmul_lora: LoRA branch reads X_lora and lora_B's bias; no global dequant scratch.
-    if A is None or (X_lora is X and bias is None):
-        # fused = False keeps the whole module on one order when dropout or bias is used elsewhere in it.
-        return matmul_lora(X, W, W_quant, A, B, S, use_global_buffer = False, fused = False)
-    out = matmul_lora(X, W, W_quant, None, None, None, use_global_buffer = False)
     dtype = X.dtype
+    fused = bias is None and _lora_traced_ok(A, B, X = X) and _lora_fused_ok(W, W_quant, dtype)
+    if A is None or fused or (X_lora is X and bias is None):
+        XA = None
+        if A is not None and X_lora is not X:
+            XA = torch.matmul(X_lora.reshape(-1, X_lora.shape[-1]), A.to(dtype).t())
+        return matmul_lora(X, W, W_quant, A, B, S, use_global_buffer = False, XA = XA, fused = fused)
+    out = matmul_lora(X, W, W_quant, None, None, None, use_global_buffer = False)
     XA = torch.matmul(X_lora.reshape(-1, X_lora.shape[-1]), A.to(dtype).t())
     out2d = out.view(-1, out.shape[-1])
     if bias is None:

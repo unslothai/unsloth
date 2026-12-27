@@ -334,3 +334,33 @@ def test_swiglu_checks_the_activation_of_each_layer(monkeypatch, activation):
     assert second.mlp.forward.__func__ is fast_lora.apply_lora_mlp_swiglu
     assert first.self_attn.apply_qkv is fast_lora.apply_lora_qkv
     assert first.self_attn.apply_o is fast_lora.apply_lora_o
+
+
+def test_layers_without_a_fused_kernel_add_a_small_lora_first(monkeypatch):
+    """Qwen2's q, k and v have a bias, so they run PEFT's forward: a small LoRA must survive its rounding."""
+    import transformers
+    from peft import LoraConfig, get_peft_model
+    from peft.tuners.lora.layer import Linear as LoraLinear
+
+    monkeypatch.setattr(LoraLinear, "forward", LoraLinear.forward)  # undone after the test
+    torch.manual_seed(0)
+    small = dict(vocab_size = 64, hidden_size = 256, intermediate_size = 64, num_hidden_layers = 1)
+    model = transformers.Qwen2ForCausalLM(
+        transformers.Qwen2Config(**small, num_attention_heads = 2, num_key_value_heads = 2)
+    ).bfloat16()
+    model.max_seq_length = 64
+    config = LoraConfig(
+        r = 4, lora_alpha = 4, task_type = "CAUSAL_LM", target_modules = ["q_proj", "v_proj"]
+    )
+    model = _patch_peft_model(monkeypatch, get_peft_model(model, config))
+    layer = model.base_model.model.model.layers[0].self_attn.q_proj.train()
+    A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    X = torch.randn(2, 512, 256).bfloat16()
+    with torch.no_grad():
+        base = layer(X).float()
+        B.normal_()
+        update = B.float() @ A.float()
+        B.mul_(2e-4 * layer.base_layer.weight.float().norm() / update.norm())
+        exact = X.float() @ A.float().t() @ B.float().t()
+        share = ((layer(X).float() - base) * exact).sum() / exact.square().sum()
+    assert share.item() == pytest.approx(1, abs = 0.1)

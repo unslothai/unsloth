@@ -3149,7 +3149,7 @@ def matmul_lora(
     fused_checked = None,
 ):
     # XA: X @ A.t() already computed by the caller (shared across projections reading the same X).
-    # fused = False: the caller's module needs the base-then-LoRA order (dropout, lora_bias, a weight
+    # fused = False: the caller's module needs the base-then-LoRA order (lora_bias, a weight
     # converted before this call); _lora_fused_ok decides the rest.
     # fused_checked: the dtype the caller already ran _lora_fused_ok(W, W_quant, dtype) for, True.
     dtype = X.dtype

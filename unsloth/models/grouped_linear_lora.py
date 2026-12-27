@@ -30,6 +30,33 @@ def grouped_linear_classes(model):
     return classes
 
 
+def _plain_bf16_base(base, x):
+    """The dense classes of Transformers and Unsloth, not replaced or hooked: forward is one batched product."""
+    from ..kernels import utils
+
+    state, device = base.__dict__, x.device.type
+    return (
+        utils.LORA_FUSED_PASSES
+        and type(base).__name__ in ("DeepseekV4GroupedLinear", "DeepseekV41GroupedLinear")
+        and type(base.weight) is torch.nn.Parameter
+        and base.weight.dtype == x.dtype == torch.bfloat16
+        and base.bias is None
+        and x.dim() > 2
+        and x.shape[-2] == base.n_groups
+        and not ("forward" in state or "_hf_hook" in state)
+        and not (state["_forward_hooks"] or state["_forward_pre_hooks"])
+        and not (state["_backward_hooks"] or state["_backward_pre_hooks"])
+        and (not torch.is_autocast_enabled(device) or torch.get_autocast_dtype(device) == x.dtype)
+    )
+
+
+def _add_base(base, x, lora):
+    """lora + base(x) with one rounding; the base rounded to bf16 first swallows small updates."""
+    flat = lambda t: t.reshape(-1, base.n_groups, t.shape[-1]).transpose(0, 1)
+    weight = base.weight.view(base.n_groups, -1, x.shape[-1]).transpose(1, 2)
+    return torch.baddbmm(flat(lora), flat(x), weight).transpose(0, 1).reshape(lora.shape)
+
+
 def _grouped_lora_layer():
     from peft.tuners.lora.layer import Linear as LoraLinear
     class GroupedLinearLoRA(LoraLinear):
@@ -58,10 +85,10 @@ def _grouped_lora_layer():
             if self.merged:
                 return self.base_layer(x, *args, **kwargs)
 
-            result = self.base_layer(x, *args, **kwargs)
-            result_dtype = result.dtype
+            lora_first = not (args or kwargs) and _plain_bf16_base(self.base_layer, x)
+            result = None if lora_first else self.base_layer(x, *args, **kwargs)
+            result_dtype = x.dtype if lora_first else result.dtype
             n_groups = self.base_layer.n_groups
-            out_per_group = result.shape[-1]
             for active_adapter in self.active_adapters:
                 if active_adapter not in self.lora_A:
                     continue
@@ -76,11 +103,16 @@ def _grouped_lora_layer():
                 scaling = self.scaling[active_adapter]
                 x_cast = self._cast_input_dtype(x, lora_A.weight.dtype)
                 low_rank = lora_A(dropout(x_cast))
-                weight_B = lora_B.weight.view(n_groups, out_per_group, -1)
+                weight_B = lora_B.weight.view(n_groups, -1, lora_B.weight.shape[-1])
                 delta = torch.einsum("...gr,gor->...go", low_rank, weight_B)
                 if lora_B.bias is not None:
-                    delta = delta + lora_B.bias.view(n_groups, out_per_group)
-                result = result + delta.to(result_dtype) * scaling
+                    delta = delta + lora_B.bias.view(n_groups, -1)
+                delta = delta.to(result_dtype) * scaling
+                result = delta if result is None else result + delta
+            if lora_first:
+                return (
+                    self.base_layer(x) if result is None else _add_base(self.base_layer, x, result)
+                )
             return result.to(result_dtype)
 
     return GroupedLinearLoRA

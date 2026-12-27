@@ -143,6 +143,7 @@ from ..utils.attention_dispatch import (
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
+from unsloth_zoo.compiler import patch_lora_forwards
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import (
     dtype_from_config,
@@ -6288,6 +6289,10 @@ class FastLlamaModel:
         _apply_lora_mlp = (
             functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
+
+        # Layers the fused kernels leave out (a bias, only some projections trained) run PEFT's forward, FastModel's
+        # version of it: PEFT's own adds the LoRA to a rounded product, which loses small updates.
+        patch_lora_forwards({})
 
         # float32 bases fuse only under bfloat16 autocast; float32 training keeps PEFT's own forward.
         float32_base = (
