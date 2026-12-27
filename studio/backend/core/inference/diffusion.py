@@ -1831,7 +1831,9 @@ UPSCALE_MAX_SIDE = 2048
 
 def _is_source_sized(workflow: str, family: Any = None) -> bool:
     if workflow == "edit":
-        return family is None or bool(getattr(family, "edit", False))
+        return family is None or (
+            bool(getattr(family, "edit", False)) and not getattr(family, "edit_output_size", False)
+        )
     return workflow in ("img2img", "inpaint", "upscale")
 
 
@@ -21442,7 +21444,7 @@ class DiffusionBackend:
                 ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
-                        if not conditioned:
+                        if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         if fam.name == IDEOGRAM46_FAMILY_NAME:
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
