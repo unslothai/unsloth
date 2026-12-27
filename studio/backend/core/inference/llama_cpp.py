@@ -18569,7 +18569,6 @@ def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str])
     return env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1" and _qwen4_step_kernels(cmd, env)
 
 
-# Faster only on these cards (89 = RTX 40, 86 = RTX 30), and on 86 only with the LAYER prompt switch.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (
