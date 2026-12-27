@@ -2553,6 +2553,12 @@ def _gguf_identity_name(meta: Optional[dict]) -> str:
     return _re.sub(r"[\s_-]+", "-", ((meta or {}).get("general.name") or "").casefold())
 
 
+def _snapshot_model_sizes(path: Path) -> frozenset[str]:
+    # A projector's general.size_label can describe the encoder rather than its LLM.
+    millions = _re.findall(r"(?:^|[-_ ])(\d+(?:\.\d+)?m)(?=$|[-_ ])", path.stem.lower())
+    return _model_size_tokens(str(path)).union(millions)
+
+
 def _select_local_mmproj(
     p: Path,
     scan_order: list[Path],
@@ -2601,15 +2607,15 @@ def _select_local_mmproj(
     model_stem = p.stem.lower()
     model_family = _detect_family_token(p.name)
     weight_meta = read_gguf_general_metadata(str(p))
-    weight_name = _gguf_identity_name(weight_meta)
-    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
-    weight_sizes = _model_size_tokens(str(p)) if snapshot_only else None
+    snapshot = snapshot_only or _hf_cache_snapshot(str(p)) is not None
+    weight_name = _gguf_identity_name(weight_meta) if snapshot else None
+    weight_sizes = _snapshot_model_sizes(p) if snapshot_only else None
     scored: list[tuple[int, Path, Path]] = []
     for resolved, c in candidates.items():
         cand_meta = read_gguf_general_metadata(str(c))
         meta_score = pairing_score(weight_meta, cand_meta)
         if weight_sizes and meta_score != 100:
-            sizes = _model_size_tokens(str(c))
+            sizes = _snapshot_model_sizes(c)
             if sizes and weight_sizes.isdisjoint(sizes):
                 continue
         functional_match, mismatch = mmproj_functional_match(str(p), str(c))
@@ -2640,7 +2646,7 @@ def _select_local_mmproj(
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
-        if meta_score == 0 and (snapshot_only or order == MMPROJ_ORDER_NO_F16):
+        if snapshot and meta_score == 0:
             if weight_name and weight_name == _gguf_identity_name(cand_meta):
                 meta_score = 1
             elif snapshot_only:
@@ -2652,13 +2658,15 @@ def _select_local_mmproj(
     if not scored:
         return None
 
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (
-            order == MMPROJ_ORDER_NO_F16
-            and (snapshot_only or sc[0] > 0)
-            and mmproj_precision(sc[1].name) in ("bf16", "f32"),
             sc[0],
+            snapshot
+            and order == MMPROJ_ORDER_NO_F16
+            and (snapshot_only or sc[0] == 1 or sc[0] >= 80)
+            and mmproj_precision(sc[1].name) in ("bf16", "f32"),
             mmproj_weight_match(p.name, sc[1].name)
             if order
             else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", sc[1].stem.lower())),
