@@ -81,6 +81,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -3176,6 +3177,7 @@ def test_the_layer_and_tile_switches_not_on_windows(tmp_path, linux, monkeypatch
 
 
 LENDS = {**ROOM, "LLAMA_KV_LEND": "20480"}
+WHOLE_MAX = "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"
 
 
 def _switches_rtx_50(
@@ -3189,7 +3191,10 @@ def _switches_rtx_50(
     kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), **kw}
     kw = {"link_gbps": 15.752, **kw, "env": dict(kw.get("env") or LENDS)}
     env = _run(_build(at, {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}), args, **kw)[1]
-    return [k for k in (CHAIN, EXPERTS_AT, LAYER) if env.get(k) == "1"]
+    assert env.get(WHOLE_MAX) in (None, "0.225")
+    return [k for k in (CHAIN, EXPERTS_AT, LAYER) if env.get(k) == "1"] + [WHOLE_MAX] * (
+        WHOLE_MAX in env
+    )
 
 
 @pytest.mark.parametrize("free, drafts", [(10600, "2"), (11705, "1")])
@@ -3225,6 +3230,32 @@ def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linu
 )
 def test_a_12_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
     assert _switches_rtx_50(tmp_path, **case) == []
+
+
+def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
+    tmp_path, linux, monkeypatch
+):
+    three, reads = [CHAIN, EXPERTS_AT, LAYER], (LAYER, WHOLE_MAX)
+    assert _switches_rtx_50(tmp_path, reads = reads) == [*three, WHOLE_MAX]
+    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11136,)) == [*three, WHOLE_MAX]
+    # timed at 10,600 MiB free only
+    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11705,)) == three
+    assert _switches_rtx_50(tmp_path, reads = reads, cuda_sm = 89) == []
+    assert _switches_rtx_50(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
+    for off, left in (
+        ("UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX", three),
+        ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", three[:2]),
+        ("UNSLOTH_MOE_PROMPT_CHAIN", []),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(off, "off")
+            assert _switches_rtx_50(tmp_path, reads = reads) == left, off
+    # A user's own value stays.
+    kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), "link_gbps": 15.752}
+    libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}
+    env = {**LENDS, WHOLE_MAX: "0.3"}
+    args = (*_from_ram("1536"), *MTP)
+    assert _run(_build(tmp_path, libs), args, env = env, **kw)[1][WHOLE_MAX] == "0.3"
 
 
 IQ3_RTX_50 = {

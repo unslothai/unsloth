@@ -18611,6 +18611,24 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
+    # Below this share of cached experts prompts copy whole layers instead. The K/V growth takes it from 25% to 23%.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+        "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = "0.225",
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_q4_k_xl_lending_mtp_prompts,
+        host = _x86_64_linux,
+        free_mib = (_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]),
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
     _PinOptIn(
         "GGML_CUDA_HC_UPMIX",
