@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
+import { notifyGalleryChanged } from "@/lib/gallery-flags";
 import { toast } from "@/lib/toast";
 import {
   type DiffusionGenerateProgress,
@@ -198,7 +199,8 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
   // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   let done = false;
-  const order = followOrder(generateDiffusionImage(body, { id, more: false }), (reason) =>
+  const sent = generateDiffusionImage(body, { id, more: false });
+  const order = followOrder(sent, (reason) =>
     // Same id: it replaces the notice that promised the picture.
     toast.error(translate("imageStop.failed", { reason }), { id: ORDERED_NOTICE.id }),
   );
@@ -212,6 +214,8 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
         const { ordered = 0 } = (await cancelConnectionImageGeneration(undefined, id).catch(() => undefined)) ?? {};
         if (!done && ordered > 0) {
           order.leave();
+          // Its picture comes in later, when nothing here waits for it any more.
+          void sent.then(() => notifyGalleryChanged("images"), () => {});
           toast.info(stillOrderedNotice(ordered), ORDERED_NOTICE);
           return;
         }

@@ -204,6 +204,7 @@ const editJob = (stubs: Record<string, unknown>) =>
     "./edit-download": {},
     "./edit-models": models,
     "./edit-unfinished": { unfinishedKey: () => "k1", rememberEdit: () => {}, forgetEdit: () => {} },
+    "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
     ...stubs,
   });
 
@@ -409,6 +410,7 @@ test("Stop on an edit a provider has frees the bar at once, and says that the pi
   let ordered = 1;
   let answer = (_: object) => {};
   const job = editJob({
+    "@/lib/gallery-flags": { notifyGalleryChanged: (kind: string) => said.push(`${kind} changed`) },
     "@/lib/toast": { toast: { success: () => {}, info: (text: string) => said.push(text), error: (text: string) => said.push(text) } },
     "../connection-cancel": { cancelConnectionImageGeneration: async () => ({ cancelled: true, ordered }) },
     "../api": {
@@ -423,6 +425,9 @@ test("Stop on an edit a provider has frees the bar at once, and says that the pi
   job.stopEdit();
   assert.equal(await running, false);
   assert.deepEqual(said.splice(0), ["imageStop.oneOrdered"]);
+  answer({ images: [{ id: "ordered" }] });
+  await new Promise((done) => setTimeout(done, 0));
+  assert.deepEqual(said.splice(0), ["images changed"], "the gallery lists it without a focus or a reload");
   ordered = 0;
   const next = job.startEdit(ask);
   await new Promise((done) => setTimeout(done, 5));

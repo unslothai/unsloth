@@ -28,6 +28,7 @@ function page(kind: "loaded" | "connected") {
       authFetch: async (url: string) => ({ images: [{ id: /gallery\/([^/]+)/.exec(url)?.[1] }] }),
     },
     "@/i18n": { translate: (key: string) => key },
+    "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
     "@/lib/toast": { toast: { error: (_: string, more: { description: string }) => seen.errors.push(more.description), success: () => undefined } },
     "../api": {
       enqueueDiffusionImage: async (body: { seed: number }) => draw(body),
