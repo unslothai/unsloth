@@ -136,7 +136,6 @@ def test_flex_stays_where_the_rule_does_not_apply(rocm, monkeypatch, case):
     "chips", [("gfx1036", "gfx1200"), ("gfx1200", "gfx1036"), ("gfx1036", "gfx1201")]
 )
 def test_the_card_of_the_tensor_decides(rocm, monkeypatch, chips):
-    """The graphics of a Ryzen processor (gfx1036) are often card 0. The current card must not matter."""
     rocm()
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(
@@ -160,8 +159,6 @@ def test_the_card_of_the_tensor_decides(rocm, monkeypatch, chips):
 
 
 class _Layers(torch.nn.Module):
-    """A chain of layers; the stand-in for flex returns zeros, so a layer that took it is visible."""
-
     def __init__(self, count = 4):
         super().__init__()
         self.layers = torch.nn.ModuleList(_Module() for _ in range(count))

@@ -1505,7 +1505,6 @@ def _rocm_card_allows_sdpa(index):
 # Dynamo drops both the cache and a constant mark set on it, so the mark needs its own function.
 @torch.compiler.assume_constant_result
 def _rocm_card_takes_short_rows(index):
-    """Asked per card: one that refuses SDPA may stand beside the graphics built into the processor."""
     return _rocm_card_allows_sdpa(index)
 
 
