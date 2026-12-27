@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import sys
 from pathlib import Path
 
@@ -69,8 +70,16 @@ def _gradients(tmp_path):
     return seen
 
 
-def test_kto_trains_a_plain_model_without_gradient_checkpointing(tmp_path):
-    seen = _gradients(tmp_path)
+# An outer autocast region keeps the cache between the two passes, even one that is switched off.
+@pytest.mark.parametrize("around", [None, True, False])
+def test_kto_trains_a_plain_model_without_gradient_checkpointing(tmp_path, around):
+    import torch
+
+    outer = contextlib.nullcontext()
+    if around is not None:
+        outer = torch.autocast("cpu", dtype = torch.bfloat16, enabled = around)
+    with outer:
+        seen = _gradients(tmp_path)
     assert len(seen) == 8
     assert any(bool(grad.any()) for name, grad in seen.items() if "lora_B" in name)
 
