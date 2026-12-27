@@ -100,7 +100,7 @@ def slabs_reserved_bytes(sizes: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> in
     return sum(cap for cap, _ in slabs)
 
 
-# A weight on the card copies straight into its slab; the stock pin takes each one through pageable memory first.
+# The stock pin takes a weight on the card through pageable memory first.
 _SLAB_DEVICES = ("cpu", "cuda")
 
 
@@ -175,10 +175,10 @@ class PinnedArena:
 
     def pin_plain(self, tensor: Any) -> Any:
         if not _packable(tensor, _SLAB_DEVICES):
-            return tensor.cpu().pin_memory()
+            return tensor.detach().cpu().pin_memory()
         nbytes = tensor.numel() * tensor.element_size()
         dst = self._take(nbytes).view(tensor.dtype).view(tensor.shape)
-        dst.copy_(tensor)
+        dst.copy_(tensor.detach())
         self.payload_bytes += nbytes
         return dst
 
