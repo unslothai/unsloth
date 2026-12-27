@@ -103,6 +103,27 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Draws the page of a hidden window for a picture (`drawing`), then leaves it as its window is.
+#[cfg(windows)]
+pub fn draw_while_hidden<R: tauri::Runtime>(webview: &tauri::Webview<R>, drawing: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let Ok(window) = webview.window().hwnd() else {
+        return false;
+    };
+    let window = window.0 as isize;
+    // SAFETY: both only ask about a window, also one that is gone.
+    let shown = move || unsafe { IsWindowVisible(window as _) != 0 && IsIconic(window as _) == 0 };
+    if drawing && shown() {
+        return false;
+    }
+    webview
+        .with_webview(move |platform| {
+            // SAFETY: the live controller, on its own thread.
+            let _ = unsafe { platform.controller().SetIsVisible(drawing || shown()) };
+        })
+        .is_ok()
+}
+
 #[cfg(windows)]
 mod follower {
     use std::{cell::Cell, sync::atomic::Ordering};
@@ -129,8 +150,8 @@ mod follower {
             WindowsAndMessaging::{
                 GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW,
                 IsIconic, IsWindowVisible, IsZoomed, KillTimer, SetTimer, GWL_EXSTYLE, GWL_STYLE,
-                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY,
-                WM_SETFOCUS, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
+                GW_HWNDPREV, LWA_ALPHA, LWA_COLORKEY, SIZE_MINIMIZED, WA_INACTIVE, WM_ACTIVATE,
+                WM_NCDESTROY, WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGED, WS_EX_LAYERED,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
                 WS_POPUP,
             },
@@ -268,6 +289,13 @@ mod follower {
             (*(follower as *const Follower)).look_for_cover(window);
             return 0;
         }
+        let lparam = if message == WM_SIZE && wparam == SIZE_MINIMIZED as usize {
+            (*(follower as *const Follower))
+                .page_size()
+                .unwrap_or(lparam)
+        } else {
+            lparam
+        };
         let result = DefSubclassProc(window, message, wparam, lparam);
         match message {
             WM_ACTIVATE => {
@@ -287,6 +315,15 @@ mod follower {
     }
 
     impl Follower {
+        /// Tauri gives the page the size in WM_SIZE, which for a minimised window is that of a title
+        /// bar. Pictures of the page and web pages opened meanwhile need the size it has.
+        unsafe fn page_size(&self) -> Option<LPARAM> {
+            let mut bounds = Default::default();
+            self.controller.Bounds(&mut bounds).ok()?;
+            let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            Some((((height & 0xffff) << 16) | (width & 0xffff)) as LPARAM)
+        }
+
         unsafe fn activated(&self, window: HWND, active: bool) {
             if active {
                 self.tell_covered(false);
