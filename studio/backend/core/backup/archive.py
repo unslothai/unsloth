@@ -152,7 +152,7 @@ def _zip_info(source: contents.Source) -> zipfile.ZipInfo:
     info = zipfile.ZipInfo(
         source.name, min(max(moment, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 58))
     )
-    info.external_attr = (stat.S_IFREG | 0o600) << 16
+    info.external_attr = (stat.S_IFREG | (0o700 if source.executable else 0o600)) << 16
     stored = "/objects/" in source.name or Path(source.name).suffix.lower() in _STORED_SUFFIXES
     info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
     info._compresslevel = None if stored else 1
@@ -414,7 +414,8 @@ def extract(
         require_free_space([(target, required)])
         transfer = _Transfer(manifest.total_bytes or 1, progress, cancelled)
         for entry in manifest.entries:
-            account_id, _ = contents.split_account(entry.name)
+            account_id, inner = contents.split_account(entry.name)
+            member = members[entry.name]
             place = target / entry.name if account_id in known else None
             destination = nullcontext()
             if place is not None:
@@ -426,11 +427,15 @@ def extract(
                         "This backup holds two files whose names are the same on this computer."
                     ) from None
             with destination as output:
-                with archive.open(members[entry.name]) as handle:
+                with archive.open(member) as handle:
                     if transfer.copy(handle, output, entry.size) != (entry.size, entry.sha256):
                         raise BackupError(DAMAGED)
                 if output is not None:
                     output.flush()
+                    if os.name == "posix" and contents.executable_skill(
+                        inner, member.external_attr >> 16
+                    ):
+                        os.fchmod(output.fileno(), 0o700)
                     os.fsync(output.fileno())
             if place is not None:
                 try:

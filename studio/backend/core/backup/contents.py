@@ -49,6 +49,15 @@ class Source:
     size: int
     mtime_ns: int
     database: bool = False
+    executable: bool = False
+
+
+def executable_skill(inner: str, mode: int) -> bool:
+    return (
+        bool(mode & stat.S_IXUSR)
+        and inner.startswith("skills/")
+        and not inner.endswith("/SKILL.md")
+    )
 
 
 def item_names(include_media: bool) -> tuple[str, ...]:
@@ -154,7 +163,12 @@ def _walk(folder: Path, name: str) -> Iterator[Source]:
                 logger.warning("backup.file_skipped", name = repr(child))
                 continue
             yield Source(
-                child, Path(entry.path), info.st_size, info.st_mtime_ns, inner in DATABASES
+                child,
+                Path(entry.path),
+                info.st_size,
+                info.st_mtime_ns,
+                inner in DATABASES,
+                executable_skill(inner, info.st_mode),
             )
 
 

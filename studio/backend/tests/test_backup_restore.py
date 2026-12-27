@@ -174,6 +174,20 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert _restart() is None, "applied once"
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX file permissions")
+def test_restore_keeps_only_skill_scripts_executable(root):
+    _setting("saved")
+    home = root / "accounts" / _account("alice").account_id
+    scripts = (home / "skills/mine/scripts/run", root / "skills/mine/run.sh")
+    data = (root / "skills/mine/SKILL.md", root / "library/upload")
+    for path in (*scripts, *data):
+        _write(path, b"file").chmod(0o755)
+    restore.stage(_back_up(root))
+    assert _restart()["ok"]
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in scripts)
+    assert all(not path.stat().st_mode & 0o111 for path in data)
+
+
 def test_nothing_that_signs_in_is_in_a_backup(root):
     _account("alice")
     _setting("x")
