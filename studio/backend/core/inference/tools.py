@@ -16789,8 +16789,10 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
         return "Error: query is empty."
     try:
         from storage import rag_db
+
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -16799,7 +16801,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     top_k = _kb_top_k((arguments or {}).get("top_k")) or _kb_top_k(scope.get("default_top_k"))
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
-        scope_kb_id = scope.get("kb_id"),
+        scope_kb_id = picked_kb_ids(scope),
         scope_thread_id = scope.get("thread_id"),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
@@ -17109,14 +17111,22 @@ _DOCUMENT_MOVED_NOTE = (
 
 
 def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
-    return [
-        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
-        for msg in conversation
-        if msg.get("role") == "tool"
-        and msg.get("name") == "search_knowledge_base"
-        and isinstance(msg.get("content"), str)
-        and msg["content"].startswith(document)
-    ]
+    from core.rag.citation_numbers import first_citation, renumber
+
+    copies = []
+    for msg in conversation:
+        content = msg.get("content")
+        if (
+            msg.get("role") != "tool"
+            or msg.get("name") != "search_knowledge_base"
+            or not isinstance(content, str)
+        ):
+            continue
+        sent = renumber(document, (), first_citation(content) - 1)
+        if content.startswith(sent):
+            # What follows the attachments is project passages that nothing newer repeats.
+            copies.append((msg, _DOCUMENT_MOVED_NOTE + content[len(sent) :]))
+    return copies
 
 
 def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
@@ -17160,6 +17170,25 @@ def _last_searchable_text(messages):
         if text and not instruction_pin.is_thin_query(text):
             return text
     return None
+
+
+_FOLLOW_UP_QUESTIONS = 2
+_FOLLOW_UP_CHARS = 300
+_FOLLOW_UP_FLOOR_SLACK = 0.08
+
+
+def _earlier_questions(conversation: list[dict]) -> list[str]:
+    from core.inference import instruction_pin
+
+    out: list[str] = []
+    users = [m for m in conversation if m.get("role") == "user"]
+    for message in reversed(users[:-1]):
+        text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
+        if text and text not in out and not instruction_pin.is_thin_query(text):
+            out.append(text)
+            if len(out) == _FOLLOW_UP_QUESTIONS:
+                break
+    return out
 
 
 def _last_user_text(conversation: list[dict]) -> str:
@@ -17351,16 +17380,17 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
+    from core.rag.document_query import picked_kb_ids
+
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
     thread_id = rag_scope.get("thread_id")
-    whole_doc_requested = (
-        bool(thread_id) and not rag_scope.get("kb_id") and _thread_whole_doc_enabled(rag_scope)
-    )
+    kb_ids = picked_kb_ids(rag_scope)
+    whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
         return False, False
-    if not (rag_scope.get("kb_id") or rag_scope.get("project_id") or thread_id):
+    if not (kb_ids or rag_scope.get("project_id") or thread_id):
         return False, False
     if not _last_user_text(conversation):
         return False, False
@@ -17493,6 +17523,7 @@ def _build_rag_autoinject(
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
+        from core.rag.document_query import picked_kb_ids
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -17508,6 +17539,10 @@ def _build_rag_autoinject(
 
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
+    context = _earlier_questions(conversation)
+    if context:
+        floor = max(0.0, floor - _FOLLOW_UP_FLOOR_SLACK)
+    kb_ids = picked_kb_ids(rag_scope)
     lean_k = _autoinject_top_k()
     sidebar_k = _opt_int(rag_scope.get("default_top_k"))
     # Zero or below would make the search return its own default count.
@@ -17599,6 +17634,7 @@ def _build_rag_autoinject(
                         scope_project_id = project_id,
                         top_k = top_k,
                         min_dense_score = floor,
+                        context = context,
                         # A long document may be shortened later by the stored text of its passages.
                         column_names = not long_document,
                         **_scope_retrieval_kwargs(rag_scope),
@@ -17619,7 +17655,7 @@ def _build_rag_autoinject(
     def retrieve(*, max_tokens = None, **scope):
         if rag_scope.get("column_names") is False:
             scope["column_names"] = False
-        found = search_for_autoinject(query = query, top_k = top_k, **scope)
+        found = search_for_autoinject(query = query, top_k = top_k, context = context, **scope)
         return _trim(found[0], found[1], max_tokens) if found else None
 
     thread_docs = _thread_document_ids(thread_id) if whole_doc_requested and text is None else set()
@@ -17704,7 +17740,7 @@ def _build_rag_autoinject(
                         found = _trim(render_sources(merged), merged, budget) or found
             else:
                 found = retrieve(
-                    scope_kb_id = rag_scope.get("kb_id"),
+                    scope_kb_id = kb_ids,
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
@@ -17716,7 +17752,12 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
+                    and _strong_thread_match()
                 )
+                if found and thread_docs and not grounded and rag_scope.get("project_id"):
+                    others = [s for s in found[1] if s.get("documentId") not in thread_docs]
+                    if len(others) < len(found[1]):
+                        found = (render_sources(others), others) if others else None
                 if (
                     whole_doc_requested
                     and (not found or rag_scope.get("project_id"))
@@ -17732,13 +17773,9 @@ def _build_rag_autoinject(
                             found = (render_sources(merged), merged)
                     elif thread_found:
                         found = thread_found
-                if (
-                    not found
-                    and rag_scope.get("kb_id")
-                    and not instruction_pin.is_thin_query(query)
-                ):
+                if not found and kb_ids and not instruction_pin.is_thin_query(query):
                     found = retrieve(
-                        scope_kb_id = rag_scope["kb_id"],
+                        scope_kb_id = kb_ids,
                         min_dense_score = None,
                         **_scope_retrieval_kwargs(rag_scope),
                     )
@@ -17775,6 +17812,18 @@ def _build_rag_autoinject(
         text, sources = found
     if text is None:
         return None
+    from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
+
+    # A file sent again keeps its numbers, which earlier replies cite.
+    resent = len(document[1]) if whole_document and copies else 0
+    text = renumber(
+        text,
+        sources,
+        last_citation(conversation),
+        resent = resent,
+        first = first_citation(copies[-1][0]["content"]) if resent else 1,
+    )
+    text += cite_reminder(sources)
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
@@ -25587,7 +25636,80 @@ def _capitalise(phrase: str) -> str:
     return phrase[:1].upper() + phrase[1:]
 
 
-_EXIT_STATUS_LINE = re.compile(r"Exit code -?\d+:\n")
+_EXIT_ONE_MEANS = {
+    **dict.fromkeys(("grep", "egrep", "fgrep", "rg", "pgrep"), "The last search found no match"),
+    **dict.fromkeys(("diff", "cmp"), "The compared files differ"),
+    **dict.fromkeys(("test", "[", "[["), "The last test is false"),
+}
+_EXIT_STATUS_LINE = re.compile(
+    rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
+)
+_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "function", "return", "set", "shopt", "trap"})
+_OPENS_A_BLOCK = frozenset({"{", "if", "for", "while", "until", "case", "select"})
+_SHELL_COMPLAINT = re.compile(
+    r"bash(?:\.exe)?: |\.studio_cmd_\w+\.sh: |" + "|".join(_LAUNCHER_FAILURE_MARKERS.values())
+)
+
+
+def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str:
+    if (
+        len(command) > _MAX_TERMINAL_SCAN_CHARS
+        or _SHELL_COMPLAINT.search(output)
+        or "SHELLOPTS" in env
+        or any(f"BASH_FUNC_{name}%%" in env for name in _EXIT_ONE_MEANS)
+    ):
+        return ""
+    said: set[str] = set()
+    program, over, negated, unsure = "", False, False, False
+    redirects, target = 0, ""
+    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", ";", False)]:
+        if kind == "word":
+            if text.startswith("\n"):
+                text, quoted = text.lstrip("\n"), False
+                if not text:
+                    continue
+            if not quoted and (
+                text in _SETS_THE_EXIT_CODE or "`" in text or ("${" in text and "}" not in text)
+            ):
+                return ""
+            if over:
+                said, over = set(), False
+            if (said or negated) and not quoted and text in _OPENS_A_BLOCK:
+                # A ";" in the block would end the line that began before it.
+                return ""
+            if target:
+                # An earlier redirect may hide that this file cannot be opened.
+                if redirects > 1 and target != "<<<" and text not in ("/dev/null", "1", "2"):
+                    unsure = True
+                target = ""
+            elif text == "!" and not quoted and program in ("", "time"):
+                negated = True
+            elif not program and (quoted or not _ASSIGNMENT_RE.match(text)):
+                program = "?" if quoted else text
+                if program in ("source", ".", "eval"):
+                    return ""
+            elif program == "pgrep" and re.match(r"-(?:-p|\w*F)", text):
+                unsure = True
+        elif kind != "op":
+            continue
+        elif text in ("(", ")", "<<", "<<-", "&"):
+            return ""
+        elif text in ("|", "|&"):
+            program, unsure, redirects = "", False, 0
+        elif text in ("&&", "||", ";", "\n"):
+            if text == "\n" and not program:
+                continue
+            if program == "cd" and redirects:
+                return ""
+            if negated or unsure or (redirects and program in ("echo", "printf", "[[")):
+                said.add("")
+            elif program not in ("", "cd", "echo", "printf"):
+                said.add(_EXIT_ONE_MEANS.get(program, ""))
+            over = over or text in (";", "\n")
+            program, negated, unsure, redirects = "", False, False, 0
+        else:
+            redirects, target = redirects + 1, text
+    return said.pop() if len(said) == 1 else ""
 
 
 def _zero_room_stub(size: int, spill: "str | None", complete: bool) -> str:
@@ -27354,7 +27476,17 @@ def _bash_exec(
             + _file_size_exceeded_note(proc, output, not disable_sandbox)
             + (output or "")
         )
-        if proc.returncode != 0:
+        answer = ""
+        if (
+            proc.returncode == 1
+            and result == output
+            and not omitted[0]
+            and profile not in _CMD_PROFILES
+        ):
+            answer = _exit_one_as_answer(command, output, safe_env)
+        if answer:
+            result = f"{answer} (exit code 1)" + (f":\n{result}" if result.strip() else ".")
+        elif proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         # A note or an exit code in front would shift the lines, as does a lone \r, read as a line end.
@@ -27372,7 +27504,7 @@ def _bash_exec(
                 hint = hint,
                 omitted = omitted,
                 task = task,
-                failed_command = proc.returncode != 0,
+                failed_command = proc.returncode != 0 and not answer,
                 file_read = file_read,
             )
             if result.strip()

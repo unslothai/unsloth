@@ -72,7 +72,7 @@ def split(root: Any, state: dict, name: str, family: Optional[str]) -> tuple[dic
     names = {key: parameter_name(key, family) for key in state if is_change(key)}
     unknown = [key for key, parameter in names.items() if parameter is None]
     if unknown:
-        raise LoraSelectionError(shared.refusal(name, unknown, "image"))
+        raise LoraSelectionError(shared.unknown_parts(name, unknown, "image"))
     changes = {parameter: state[key] for key, parameter in names.items()}
     try:
         shared.check(root, {n: [(value, 1.0)] for n, value in changes.items()}, "image model")

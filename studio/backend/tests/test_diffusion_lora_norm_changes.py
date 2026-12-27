@@ -193,6 +193,24 @@ def test_the_layers_get_alpha_and_the_changes_only_the_strength(tmp_path, family
 
 
 @each_family
+def test_layers_spelled_two_ways_load_beside_the_changes(tmp_path, family):
+    want, got = {}, {}
+    for out, second in ((want, ".lora_down."), (got, ".lora.down.")):
+        pipe = FAMILIES[family][0]()
+        state, _changes, _deltas = _state(pipe, family)
+        downs = [k for k in state if ".lora_down." in k]
+        for key in downs[1:]:
+            up = key.replace(".lora_down.", ".lora_up.")
+            state[key.replace(".lora_down.", second)] = state.pop(key)
+            state[up.replace(".lora_up.", second.replace("down", "up"))] = state.pop(up)
+        lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+        out |= _adapters(pipe)
+        assert lc.held(pipe)
+    assert want.keys() == got.keys() and len(want) > 1
+    assert all(torch.equal(w, g) for m in want for w, g in zip(want[m][:2], got[m][:2]))
+
+
+@each_family
 def test_two_loras_add_up_in_any_order_of_changes(tmp_path, family):
     pipe = FAMILIES[family][0]()
     params = _params(pipe, family)
@@ -341,7 +359,10 @@ def test_krea2_factors_for_norms_and_tables_are_named_and_left_out(tmp_path, mon
 
 
 @pytest.mark.parametrize("family", ["flux.2-klein", "flux.2-dev"])
-def test_a_flux2_file_with_two_prefixes_reaches_every_layer(tmp_path, family):
+@pytest.mark.parametrize(
+    "names", [("lora_A", "lora_B"), ("lora_down", "lora_up"), ("lora.down", "lora.up")]
+)
+def test_a_flux2_file_with_two_prefixes_reaches_every_layer(tmp_path, family, names):
     pipe = klein()
     layers = {
         "diffusion_model.single_blocks.0.linear2": "single_transformer_blocks.0.attn.to_out",
@@ -352,7 +373,7 @@ def test_a_flux2_file_with_two_prefixes_reaches_every_layer(tmp_path, family):
     for i, (stem, module) in enumerate(layers.items()):
         layer = pipe.transformer.get_submodule(module)
         a, b = _pair(layer.in_features, layer.out_features, i)
-        state |= {f"{stem}.lora_A.weight": a, f"{stem}.lora_B.weight": b}
+        state |= {f"{stem}.{names[0]}.weight": a, f"{stem}.{names[1]}.weight": b}
         want[module] = b @ a
     lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
     got = {m: s * (b @ a) for m, (a, b, s) in _adapters(pipe).items()}

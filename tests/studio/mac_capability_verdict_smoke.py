@@ -3,60 +3,25 @@
 
 """Does /api/health ever publish a Mac capability verdict it is about to take back?
 
-The unit tests around this invariant drive main._superseded_by_mlx_repair with a fake
-clock and a stand-in worker. Nothing there boots a server, and nothing there runs on a
-host where `import mlx.core` succeeds or fails for real. This does: it boots the real
-`unsloth studio` on Apple Silicon, polls /api/health from the first reply the socket
-gives, and judges the whole sequence rather than the last answer.
-Once login succeeds, each scenario explicitly requests hardware detection, as a
-capability-dependent feature does; ordinary health alone stays cold by default.
+Boots the real `unsloth studio` on Apple Silicon, polls /api/health from the first reply and
+judges the whole sequence. After login each scenario asks for hardware detection.
 
-Three scenarios, one per boot (the self-heal is once per process, so they cannot share
-one):
+One boot per scenario, since the self-heal runs once per process:
 
-  real-mlx        A healthy Apple Silicon host. The verdict must settle to chat_only
-                  false with device_backend "mlx", and no reply on the way there may
-                  publish chat_only true. This is the regression that matters most:
-                  the hold must not fire on a Mac that can train.
+  real-mlx        A healthy host settles to chat_only false with device_backend "mlx", and no
+                  reply before that says chat_only true.
+  no-mlx-settles  MLX cannot be imported, UNSLOTH_DISABLE_MLX_AUTOREPAIR=1: settles promptly to
+                  chat_only true / "mlx_unavailable".
+  no-mlx-repair   MLX cannot be imported, self-heal on: no reply publishes the verdict during
+                  the reinstall; once that fails it settles as in no-mlx-settles.
 
-  no-mlx-settles  MLX made unimportable, self-heal opted out with
-                  UNSLOTH_DISABLE_MLX_AUTOREPAIR=1. The verdict must settle promptly to
-                  chat_only true / "mlx_unavailable". Nothing is coming to overturn it,
-                  so a hold here would spin Train and Video for the whole session --
-                  the failure mode the hold's bounds exist to prevent.
+All of it is the shipped code except two things. A sitecustomize on PYTHONPATH hides `mlx` from
+PathFinder, as if it were not installed. A stub `uv` first on PATH records its argv, sleeps and
+fails; the argv is asserted, so a self-heal that never reached the installer fails.
 
-  no-mlx-repair   MLX made unimportable, self-heal left on. While the reinstall is
-                  running, no reply may publish the verdict; once it has failed, the
-                  verdict must settle exactly as in no-mlx-settles.
-
-What is real here and what is not, stated plainly, because an integration test that
-quietly asserts against its own mock is worth less than no test:
-
-  * The host, the Apple Silicon check, hardware detection, the torch warm, the
-    post-warm scheduler, the self-heal thread and its latch, the /api/health route and
-    every window in main.py are all the shipped code, running in a real server process.
-  * "MLX is missing" is simulated the same way tests/studio/test_hardware_dispatch_matrix.py
-    simulates it, by making the import fail. That test patches inside its own process;
-    this one has a server to boot, so the block is a sitecustomize on PYTHONPATH. It
-    hides `mlx` from PathFinder, which is what an uninstalled package looks like: the
-    spec lookup unsloth/__init__.py does returns None instead of raising, and every
-    `import mlx.core` in the stack check raises ModuleNotFoundError.
-  * In no-mlx-repair the installer is a stub `uv` first on PATH that records its argv,
-    sleeps, and fails. utils.mlx_repair is untouched: it finds uv through
-    shutil.which(), builds the real command, spawns the real subprocess and waits for
-    it on the real worker thread. Only the third-party binary at the far end of that
-    subprocess is ours, and it is a stub because a genuine `uv pip install mlx mlx-lm
-    mlx-vlm --reinstall-package ...` on a CI runner is minutes of network for a result
-    the shim would reject anyway. The stub's recorded argv is asserted, so a run where
-    the self-heal never actually reached the installer fails instead of passing quietly.
-
-Boot and the health wait are the repo's own scripts (.github/scripts/boot-studio-api-only.sh,
-.github/scripts/wait-for-health.sh). The poll below is not a reimplementation of the
-latter: wait-for-health.sh answers "is it up yet" and keeps no history, and every
-assertion here is about replies it would have thrown away.
-
-Apple Silicon only; invoked from .github/workflows/mlx-ci.yml. No GPU work, no weights,
-and no network beyond localhost.
+Boot and health wait: .github/scripts/boot-studio-api-only.sh and wait-for-health.sh, which keeps
+no history, so this file polls itself. Apple Silicon only, from .github/workflows/mlx-ci.yml.
+No GPU work, no weights, no network beyond localhost.
 """
 
 from __future__ import annotations

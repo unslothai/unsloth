@@ -414,6 +414,25 @@ def reasoning_cap_spent_message(max_tokens: Optional[int] = None) -> str:
     )
 
 
+def no_answer_message(*, limit_reached: bool, stopped: bool) -> str:
+    """The last answer was another tool call; stopped: the loop ended the tool use itself."""
+    if limit_reached:
+        return (
+            "The model asked for another tool after its tools ran out, so it gave no answer. "
+            "It had reached Max Tool Calls Per Message: ask again, or raise that limit."
+        )
+    if stopped:
+        return (
+            "The model asked for another tool after Unsloth had ended its tool use, so it gave no "
+            "answer. Its last calls failed, were declined or brought nothing new. "
+            "Ask again, or say what it should do differently."
+        )
+    return (
+        "The model asked for another tool when it could call no more, so it gave no answer. "
+        "Ask again."
+    )
+
+
 def continue_after_length_message() -> str:
     return (
         "The previous turn reached the context limit during reasoning. Continue the user's "

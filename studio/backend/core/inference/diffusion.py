@@ -111,10 +111,12 @@ from .diffusion_families import (
 )
 from .diffusion_compat import (
     assert_flux2_pick_compatible,
+    klein_base_for_pick,
     assert_flux3_pick_compatible,
     assert_pick_is_not_speech,
     flux2_pick_mismatch,
     flux3_pick_mismatch,
+    single_file_pick_refusal,
     speech_pick_refusal,
 )
 from .diffusion_device import (
@@ -633,6 +635,7 @@ from . import diffusion_sd_controls as sd_controls_mod
 from .diffusion_single_file_converters import (
     CONVERTERS as _ORIGINAL_LAYOUT_CONVERTERS,
     load_original_layout_transformer,
+    reads_saved_names,
 )
 from .diffusion_text_length import (
     IDEOGRAM4_COMFY_GUIDANCE,
@@ -642,11 +645,22 @@ from .diffusion_text_length import (
     zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
+from .diffusion_own_files import (
+    check_own_file_request,
+    is_own_file,
+    own_file_base,
+    own_file_for,
+    own_file_load,
+    own_file_size,
+    own_file_unreadable,
+    own_file_unusable,
+)
 from .diffusion_denoiser_prequant import (
     DENOISER_COMPONENT,
     PIPELINE_SEED_DECLINED,
     denoiser_prequant_cached,
     denoiser_prequant_source,
+    hosted_int8_takes_lora_files,
     hosted_int8_takes_loras,
     pipeline_seed_supported,
     prequant_artifact_label,
@@ -843,10 +857,22 @@ def _remerge_quant_loras(state: Any, pipe: Any, updated: tuple) -> bool:
     return True
 
 
-def _refuse_weight_change_on_streamed_graph(state: Any) -> None:
+def _refuse_weight_change_on_streamed_graph(state: Any, weights: Optional[dict] = None) -> None:
     """Recapturing a block-streamed graph after a LoRA weight change fails, and so does every later generate."""
     handles = getattr(state, "cuda_graphs", ()) or ()
     if any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles):
+        # Scales on the card are read by the replay. Bypassing the layers, or ending a bypass, records again.
+        pipe = getattr(state, "pipe", None)
+        if (
+            any((weights or {}).values())
+            and _pinned_lora_scales_ready(pipe)
+            and not lora_files.kron_names(pipe)
+            and not any(
+                m.__dict__.get("_disable_adapters")
+                for m, _a, _base in getattr(pipe, _PINNED_LORA_SCALES_ATTR)
+            )
+        ):
+            return
         raise LoraReloadRequiredError(
             "This load streams the transformer through GPU memory, so its LoRA weights are fixed until the "
             "model is reloaded. " + LORA_RELOAD_REMEDY
@@ -1485,19 +1511,44 @@ def _side_lora_layers(pipe: Any) -> list:
     return out
 
 
+def _group_stream_card(pipe: Any) -> Any:
+    """The card every block of a group-offloaded denoiser runs on; None: other hooks, or more than one card."""
+    import torch
+    from .diffusion_autoopt.targets import hooked_denoisers
+
+    cards = set()
+    for module in hooked_denoisers(pipe):
+        groups = _offload_groups(module)
+        if not groups or any(getattr(m, "_hf_hook", None) is not None for m in module.modules()):
+            return None
+        for group in groups:
+            onload = getattr(group, "onload_device", None)
+            if onload is None:
+                return None
+            # An empty tensor names the index a bare "cuda" stands for.
+            cards.add(torch.empty(0, device = onload).device)
+    return cards.pop() if len(cards) == 1 else None
+
+
 def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
     """Call before compile and graph capture: a float scale is baked into both, so each new weight would recompile."""
     if not getattr(pipe, "_unsloth_loras_baked", False) or getattr(
         pipe, _PINNED_LORA_SCALES_ATTR, None
     ):
         return 0
+    want = str(target_device).split(":", 1)[0]
+    card = None
     if _denoiser_hooked(pipe):
-        return 0
+        if os.environ.get("UNSLOTH_DIFFUSION_STREAMED_LORA_SCALES", "1").strip() == "0":
+            return 0
+        # The hooks move the LoRA weights, not the scales: those stay on the card the blocks run on.
+        card = _group_stream_card(pipe)
+        if card is None or card.type != want or lora_files.kron_names(pipe):
+            return 0
     import math
 
     import torch
 
-    want = str(target_device).split(":", 1)[0]
     found = []
     for _attr, root in denoiser_modules(pipe):
         modules = getattr(root, "modules", None)
@@ -1514,14 +1565,14 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
                 if adapter not in lora_b:
                     # A PEFT Embedding has no lora_B; pinning the rest would leave it at its bake-time weight.
                     return 0
-                weight = lora_b[adapter].weight
-                if weight.device.type != want:
+                device = card or lora_b[adapter].weight.device
+                if device.type != want:
                     return 0
                 r = module.r[adapter]
                 alpha = module.lora_alpha[adapter]
                 rslora = bool(getattr(module, "use_rslora", {}).get(adapter, False))
                 base = alpha / (math.sqrt(r) if rslora else r)
-                found.append((module, adapter, base, float(value), weight.device))
+                found.append((module, adapter, base, float(value), device))
     if not found:
         return 0
     pinned = []
@@ -1533,6 +1584,19 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
     setattr(pipe, _PINNED_LORA_SIDE_ATTR, tuple(_side_lora_layers(pipe)))
     setattr(pipe, _PINNED_LORA_SCALES_ATTR, tuple(pinned))
     return len(pinned)
+
+
+def _pinned_lora_scales_ready(pipe: Any) -> bool:
+    """Every pinned scale is still a tensor on the card its layer runs on."""
+    import torch
+
+    pinned = getattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
+    card = _group_stream_card(pipe) if pinned and _denoiser_hooked(pipe) else None
+    return bool(pinned) and all(
+        isinstance(m.scaling.get(a), torch.Tensor)
+        and m.scaling[a].device == (card or m.lora_B[a].weight.device)
+        for m, a, _base in pinned
+    )
 
 
 def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
@@ -1551,14 +1615,9 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     if lora_changes.held(pipe):
         invalidate_cfg_replica(pipe, "the LoRA's norm and bias changes got a new strength")
 
-    for module, adapter, _base in pinned:
-        value = module.scaling.get(adapter)
-        if (
-            not isinstance(value, torch.Tensor)
-            or value.device != module.lora_B[adapter].weight.device
-        ):
-            setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
-            return False
+    if not _pinned_lora_scales_ready(pipe):
+        setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
+        return False
     with torch.no_grad():
         for module, adapter, base in pinned:
             module.scaling[adapter].fill_(float(weights.get(adapter, 0.0)) * base)
@@ -2131,7 +2190,7 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 # "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
-# "0": a multi-image Qwen-Image-2.1 request under tensor parallel goes back to one batched call of all its rows.
+# "0": a multi-image Qwen-Image-2.1 request (tensor parallel, or INT8 on one card) goes back to one batched call.
 QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
 
 
@@ -2384,6 +2443,8 @@ class _LoadState:
     # The single-file checkpoint basename this load committed (None for a pipeline). Part of the build identity.
     gguf_filename: Optional[str] = None
     component_files: Optional[dict] = None
+    # "single_file" for a picked file of our own: repo_id and gguf_filename name the pick, kind is what runs.
+    picked_kind: Optional[str] = None
     # GPU ordinal (None = auto pick), committed with the pipeline so a load in flight never moves the resident card.
     gpu_ordinal: Optional[int] = None
     # Actual card incl. automatic picks; only for re-pinning a pooled generate worker.
@@ -2647,32 +2708,16 @@ def _component_pins_fp32(folder: Path, load_dtype: Any) -> tuple[str, ...]:
     )
 
 
-def _install_gguf_prefix_strip(transformer_cls: Any, logger: Any) -> None:
-    """Strips sd.cpp GGUFs' model.diffusion_model. prefix, since diffusers handles it inconsistently."""
+def _install_saved_names(transformer_cls: Any, logger: Any) -> None:
     try:
         from diffusers.loaders import single_file_model as sfm
 
-        entry = sfm.SINGLE_FILE_LOADABLE_CLASSES.get(
-            getattr(transformer_cls, "__name__", str(transformer_cls))
-        )
-        if not isinstance(entry, dict):
-            return
-        original = entry.get("checkpoint_mapping_fn")
-        if not callable(original) or getattr(original, "_unsloth_prefix_strip", False):
-            return
-        prefix = "model.diffusion_model."
-
-        def _stripped_mapping_fn(checkpoint = None, **kwargs):
-            checkpoint = {
-                (key[len(prefix) :] if key.startswith(prefix) else key): value
-                for key, value in (checkpoint or {}).items()
-            }
-            return original(checkpoint = checkpoint, **kwargs)
-
-        _stripped_mapping_fn._unsloth_prefix_strip = True
-        entry["checkpoint_mapping_fn"] = _stripped_mapping_fn
+        name = getattr(transformer_cls, "__name__", str(transformer_cls))
+        entry = sfm.SINGLE_FILE_LOADABLE_CLASSES.get(name)
+        if isinstance(entry, dict) and callable(entry.get("checkpoint_mapping_fn")):
+            entry["checkpoint_mapping_fn"] = reads_saved_names(name, entry["checkpoint_mapping_fn"])
     except Exception as exc:  # noqa: BLE001 - loader-compat shim only, never fail the load
-        logger.warning("diffusion.gguf: prefix-strip shim not installed: %s", exc)
+        logger.warning("diffusion.single_file: saved-names shim not installed: %s", exc)
 
 
 def _qwen_image_21_checkpoint_to_diffusers(checkpoint = None, **kwargs):
@@ -3428,6 +3473,41 @@ def _layer_split_expected(
     return getattr(preview, "layer_split", None) is not None
 
 
+def _note_measured_seeds(pipe: Any, fam: Any, target: Any) -> None:
+    pipe._unsloth_phase_seeds = (
+        _calibrated_activation(fam, target, unpriced_references_ok = True) is not None
+    )
+    pipe._unsloth_dense_tier_seeds = _measured_target(target)
+    from .diffusion_rocm_discrete import rocm_native_int8_seed_ok
+
+    pipe._unsloth_rocm_native_int8_seed = rocm_native_int8_seed_ok(fam, target)
+    pipe._unsloth_unpriced_references = _references_unpriced(fam)
+    pipe._unsloth_peak_expects_cfg = bool(getattr(fam, "uses_negative_prompt", False))
+
+
+def _cut_expected(pipe: Any, plan: Any, fam: Any, target: Any, refine: Any, speed: str) -> bool:
+    """Measured ``_layer_split_expected``: a cut or whole answer is noted on the pipe for the placement to keep to."""
+    from .diffusion_multigpu import SET_UP_FOR_CUT_ATTR
+
+    pipe.__dict__.pop(SET_UP_FOR_CUT_ATTR, None)
+    if not _layer_split_expected(pipe, plan, refine):
+        return False
+    try:
+        _note_measured_seeds(pipe, fam, target)
+        measured = refine_plan_from_loaded_weights(
+            pipe, plan, family = fam.name, speed_mode = speed, attention = "native", graphs = "on"
+        )
+        placed = refine_plan_for_multigpu(pipe, measured, None)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.multigpu: the measured split preview was skipped (%s)", exc)
+        return True
+    cut = getattr(placed, "layer_split", None) is not None
+    if not cut and placed.offload_policy == OFFLOAD_NONE:
+        return True
+    pipe.__dict__[SET_UP_FOR_CUT_ATTR] = cut
+    return cut
+
+
 def _companion_split_expected(
     pipe: Any,
     plan: Any,
@@ -3991,10 +4071,10 @@ def _controlnet_request_mib(
     return need + (_controlnet_window_mib(pipe) if streams else 0)
 
 
-def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
-    from .diffusion_memory import _available_system_memory_mib
+def _controlnet_ram_short(size_mib: Optional[int], pipe: Any = None) -> Optional[int]:
+    from .diffusion_memory import _allocatable_host_memory_mib, _mapped_denoiser_mib
     for retry in (True, False):
-        free = _available_system_memory_mib() if size_mib else None
+        free = _allocatable_host_memory_mib(_mapped_denoiser_mib(pipe)) if size_mib else None
         if free is None or size_mib + 1024 <= free:
             return None
         if retry:
@@ -4430,7 +4510,9 @@ def _deferred_profile_headroom_short(state: Any) -> Optional[str]:
             _deferred_peak_now(dev),
             int(getattr(state.pipe, _DEFERRED_EAGER_PEAK_ATTR, 0) or 0),
         )
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(dev)
         capacity = int(free) + int(torch.cuda.memory_reserved(dev)) + int(mapped_bytes(dev.index))
     except Exception:  # noqa: BLE001 - unreadable: engage as before
         return None
@@ -5056,6 +5138,55 @@ def _activation_guard_batch(chunks: Sequence[Sequence[Any]]) -> int:
 def _guard_refuses(guard_kwargs: dict) -> bool:
     verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
     return verdict.action == ACTIVATION_REFUSE
+
+
+GUARD_STREAM_ENV = "UNSLOTH_DIFFUSION_GUARD_STREAM"
+
+
+def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
+    """Resident MiB to stream so a refused request fits; 0 if none to stream or it cannot fit."""
+    if (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return 0
+    verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
+    need = verdict.tiled_needed_mib if verdict.tiled_needed_mib is not None else verdict.needed_mib
+    if verdict.action != ACTIVATION_REFUSE or need is None or verdict.budget_mib is None:
+        return 0
+    from .diffusion_memory import DEFAULT_BASE_OVERHEAD_MIB
+
+    short = int(need) + DEFAULT_BASE_OVERHEAD_MIB - int(verdict.budget_mib)
+    return short if 0 < short <= resident_group_mib(pipe) else 0
+
+
+def _stream_before_refusal(
+    pipe: Any,
+    restore: Optional[Callable],
+    guard_kwargs: dict,
+    rebuild: Callable[[], dict],
+    device: Any,
+    logger: Any,
+) -> tuple[Optional[Callable[[], None]], dict]:
+    """Refusal is priced above the release: stream the gap, and again while groups free less than they weigh."""
+    mine = None
+    try:
+        while short := _refusal_short_mib(pipe, guard_kwargs):
+            resident = resident_group_mib(pipe)
+            more = release_resident_groups(
+                pipe, short, logger, reason = "a request the size check would refuse", device = device
+            )
+            if more is None:
+                break
+            # last out, first back: the denoiser returns before the encoders
+            mine = more if mine is None else chained_restore(more, mine)
+            guard_kwargs = rebuild()
+            if resident_group_mib(pipe) >= resident:
+                break
+    except Exception:
+        if mine is not None:
+            mine()
+        raise
+    if mine is not None:
+        restore = mine if restore is None else chained_restore(mine, restore)
+    return restore, guard_kwargs
 
 
 def _place_for_one_image(
@@ -5744,7 +5875,12 @@ def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
 
     if (os.environ.get(PLAIN_FP8_ENV) or "").strip().lower() not in ("1", "on", "true", "yes"):
         return False
-    if lora or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
+    return not lora and _single_file_widens_plain_fp8(fam)
+
+
+def _single_file_widens_plain_fp8(fam: Any) -> bool:
+    """Only from_single_file widens; the other loaders keep FP8 stored when RAM is short."""
+    if fam is None or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
         return False
     try:
         import diffusers
@@ -5752,6 +5888,25 @@ def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
     except Exception:  # noqa: BLE001 -- no class: the generic load decides
         return False
     return hasattr(cls, "from_single_file") and cls.__name__ != "Krea2Transformer2DModel"
+
+
+def _single_file_refusal(
+    fam: Any,
+    repo_id: str,
+    filename: Optional[str],
+    hf_token: Any,
+    allow_network: bool = True,
+) -> Optional[str]:
+    if own_file_for(fam, repo_id, filename) is not None:
+        return None
+    return single_file_pick_refusal(
+        repo_id,
+        filename,
+        hf_token,
+        allow_network,
+        widens_plain_fp8 = _single_file_widens_plain_fp8(fam)
+        and not _single_file_plain_fp8_native(fam),
+    )
 
 
 def _comfy_keep_fp32_pricing(fam: Any, target: Any) -> dict:
@@ -6131,7 +6286,9 @@ def _zimage_rows_spread(pipe: Any, guided: bool = True) -> bool:
         return False
     try:
         from . import diffusion_multigpu as mg
-        if mg.is_split(pipe):
+
+        # an encoder parked on the other card leaves every denoiser block on the primary
+        if mg.is_split(pipe) and not mg.parked_components(pipe):
             return True
         if mg._CFG_ROUTERS.get(pipe) is None:
             return False
@@ -6157,6 +6314,23 @@ def _qwen21_rows_tp(pipe: Any) -> bool:
         return transformer is not None and bool(is_installed(transformer))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _qwen21_int8_one_card(state: Any) -> bool:
+    """Four 1024 px pictures in one call are no faster than four calls: RTX 3060 (streamed), RTX 4090 (resident)."""
+    return (
+        getattr(state, "transformer_quant", None) == TQ_INT8
+        and getattr(state, "kind", None) != "gguf"
+        and not _zimage_rows_spread(getattr(state, "pipe", None))
+    )
+
+
+def _race_found_groups_faster(state: Any) -> bool:
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import any_bit_exact, any_quality_ok
+    return diffusion_batch_race.any_promoted(state) and (
+        any_quality_ok(state) or any_bit_exact(state)
+    )
 
 
 def _qwen21_rows_pairable(
@@ -7070,6 +7244,18 @@ class DiffusionBackend:
         """Raises only for an impossible explicit precision, never auto; call before taking the GPU."""
         from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 
+        own = own_file_for(fam, repo_id, gguf_filename) if model_kind == "single_file" else None
+        if own is not None:
+            check_own_file_request(
+                own,
+                fam,
+                transformer_quant = transformer_quant,
+                has_lora = has_lora,
+                component_files = bool(text_encoder_files),
+            )
+            model_kind, transformer_quant = "pipeline", own.scheme
+            repo_id, base_repo, gguf_filename = own_file_base(own, base_repo), None, None
+
         refuse_disabled_nvfp4(
             transformer_quant = transformer_quant, text_encoder_quant = text_encoder_quant
         )
@@ -7083,6 +7269,10 @@ class DiffusionBackend:
         if model_kind != "pipeline" and not (base_repo or "").strip() and fam is not None:
             # On the family default, the int8 gate would check the wrong encoder for a FLUX.2 Klein 9B pick.
             base_repo = named_variant_base(fam, repo_id, gguf_filename) or base_repo
+            if repo_id:
+                base_repo = klein_base_for_pick(
+                    fam, base_repo, repo_id, gguf_filename, allow_network = False
+                )
         with diffusion_device_scope(gpu_ordinal):
             target = self._target_for_ordinal(fam, gpu_ordinal)
             return self._assert_precision_for_target(
@@ -8118,8 +8308,18 @@ class DiffusionBackend:
                 f"'{repo_id}' hosts pre-quantised checkpoints for {shown}; it is not a pipeline to pick "
                 f"directly. Pick {shown} and set {' and '.join(knobs) or 'a precision'} instead."
             )
+        # Ahead of the per-format refusals, which would each advise the other format.
+        if kind in ("gguf", "single_file") and fam.pipeline_only:
+            raise ValueError(
+                f"'{fam.name}' loads only as a full diffusers pipeline, not from a single-file or GGUF "
+                f"checkpoint; select the pipeline repo ({fam.base_repo})."
+            )
         # Imported here: the router imports this module's siblings.
-        from .diffusion_engine_router import family_buildable_here
+        from .diffusion_engine_router import (
+            NativePackageMissing,
+            family_buildable_here,
+            native_package_refusal,
+        )
 
         if kind == "single_file" and not getattr(fam, "single_file_loadable", True):
             raise ValueError(
@@ -8136,6 +8336,9 @@ class DiffusionBackend:
                 and not family_buildable_here(fam, model_kind = kind, gguf_filename = gguf_filename)
             )
         ):
+            missing = native_package_refusal(fam, model_kind = kind)
+            if missing is not None:
+                raise NativePackageMissing(missing)
             first_build = _NATIVE_ONLY_FIRST_BUILD.get(fam.name, "a current upstream build")
             raise ValueError(
                 f"'{fam.name}' runs a {'GGUF' if kind == 'gguf' else 'single-file'} transformer only on the native "
@@ -8167,12 +8370,6 @@ class DiffusionBackend:
         if kind == "gguf" and not fam.gguf_loadable:
             raise ValueError(
                 f"'{fam.name}' GGUF files are not supported yet; load its .safetensors single file instead."
-            )
-        if kind in ("gguf", "single_file") and fam.pipeline_only:
-            raise ValueError(
-                f"'{fam.name}' loads only as a full diffusers pipeline (it assembles "
-                f"multiple transformers), not from a single-file or GGUF checkpoint; "
-                f"select the pipeline repo."
             )
         # Non-GGUF loads deserialise weights, so they are repo-gated except a lone .safetensors file.
         if kind != "gguf" and not single_file_load_allowed(
@@ -8308,8 +8505,11 @@ class DiffusionBackend:
     ) -> None:
         """Base-access and variant refusals before eviction; fails open when offline or transient."""
         kind = resolve_model_kind(gguf_filename, model_kind)
+        own = own_file_for(fam, repo_id, gguf_filename) if kind == "single_file" else None
         if kind == "pipeline":
             base = repo_id
+        elif own is not None:
+            base = own_file_base(own, base_repo)
         else:
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
         # Probe the ungated mirror the load fetches; the upstream id would reject gated picks.
@@ -8319,6 +8519,9 @@ class DiffusionBackend:
         # FLUX.2 size check, before teardown: needs the UPSTREAM base, as size tables key on vendor ids; fails open.
         assert_flux2_pick_compatible(fam, repo_id, gguf_filename, base, hf_token)
         assert_flux3_pick_compatible(fam, repo_id, gguf_filename, hf_token)
+        refusal = _single_file_refusal(fam, repo_id, gguf_filename, hf_token, allow_network)
+        if refusal:
+            raise ValueError(refusal)
         # A speech GGUF beside a denoiser is detected as the denoiser's family; cache-only without allow_network.
         assert_pick_is_not_speech(repo_id, gguf_filename, hf_token, allow_network)
 
@@ -8472,6 +8675,33 @@ class DiffusionBackend:
             gguf_filename = gguf_filename,
             has_lora = _has_active_lora(loras),
         )
+        own = (
+            own_file_for(fam, repo_id, gguf_filename)
+            if resolve_model_kind(gguf_filename, model_kind) == "single_file"
+            else None
+        )
+        picked = dict(
+            repo_id = repo_id,
+            display_repo_id = display_repo_id,
+            gguf_filename = gguf_filename,
+            base_repo = base_repo,
+            family_override = family_override,
+            transformer_quant = transformer_quant,
+            transformer_prequant_path = transformer_prequant_path,
+            model_kind = model_kind,
+        )
+        if own is not None:
+            check_own_file_request(
+                own,
+                fam,
+                has_lora = _has_active_lora(loras),
+                component_files = bool(text_encoder_files or vae_file),
+            )
+            own.display_repo_id = display_repo_id
+            picked = own_file_load(own, fam, base_repo)
+            self.validate_load_request(
+                picked["repo_id"], family_override = fam.name, model_kind = "pipeline"
+            )
 
         with self._lock, self._load_cancel_lock:
             self._raise_if_load_cancelled(entry_token)
@@ -8497,12 +8727,8 @@ class DiffusionBackend:
         account_thread(
             target = carry_load_budget(hub_replay.carry(self._run_load)),
             kwargs = dict(
-                repo_id = repo_id,
-                display_repo_id = display_repo_id,
+                **picked,
                 local_files_only = local_files_only,
-                gguf_filename = gguf_filename,
-                base_repo = base_repo,
-                family_override = family_override,
                 hf_token = hf_token,
                 cpu_offload = cpu_offload,
                 memory_mode = memory_mode,
@@ -8510,15 +8736,12 @@ class DiffusionBackend:
                 text_encoder_quant = text_encoder_quant,
                 require_cached_text_encoder = require_cached_text_encoder,
                 planned_te_bf16_auto = planned_te_bf16_auto,
-                transformer_quant = transformer_quant,
                 transformer_quant_fast_accum = transformer_quant_fast_accum,
-                transformer_prequant_path = transformer_prequant_path,
                 attention_backend = attention_backend,
                 int8_attention = int8_policy,
                 **({"lora_fuse": lora_fuse} if lora_fuse is not None else {}),
                 transformer_cache = transformer_cache,
                 transformer_cache_threshold = transformer_cache_threshold,
-                model_kind = model_kind,
                 loras = loras,
                 gpu_ordinal = gpu_ordinal,
                 text_encoder_files = list(text_encoder_files or ()) or None,
@@ -9032,6 +9255,7 @@ class DiffusionBackend:
                 fast_accum = kwargs.get("transformer_quant_fast_accum"),
                 text_encoder_quant = te_quant_planned if te_prequant_files else None,
                 local_files_only = local_files_only,
+                hf_token = kwargs.get("hf_token"),
             )
             if local_files_only and pipeline_planned not in (None, PIPELINE_SEED_DECLINED):
                 # Offline: without cached released shards, suppressing the seed would leave nothing to assemble.
@@ -9045,6 +9269,10 @@ class DiffusionBackend:
                     )
                 if not seed_cached:
                     pipeline_planned = None
+            own = kwargs.get("transformer_prequant_path")
+            own = own if is_own_file(own) else None
+            if own is not None and pipeline_planned != own.scheme:
+                raise RuntimeError(own_file_unusable(own))
             dit_prequant = (
                 None
                 if local_files_only
@@ -9055,7 +9283,9 @@ class DiffusionBackend:
                     {**kwargs, "_pipeline_prequant_planned": pipeline_planned},
                 )
             )
-            skip_transformer_weights = kind == "pipeline" and dit_prequant is not None
+            skip_transformer_weights = kind == "pipeline" and (
+                dit_prequant is not None or own is not None
+            )
             resident_sizes: list[tuple[str, int]] = []
             skipped_transformer_files: list[str] = []
             fetch_repos: dict[str, str] = {}
@@ -9219,6 +9449,15 @@ class DiffusionBackend:
                 kwargs.get("hf_token"),
                 allow_network = not local_files_only,
             )
+            refusal = _single_file_refusal(
+                fam,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                kwargs.get("hf_token"),
+                not local_files_only,
+            )
+            if refusal:
+                raise ValueError(refusal)
             assert_pick_is_not_speech(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -9233,7 +9472,8 @@ class DiffusionBackend:
                 declared_files = resident_sizes,
                 prequant_bytes = _prequant_plan_bytes(te_prequant_files)
                 + _prequant_plan_bytes(vae_hosted_files)
-                + (int(dit_prequant[2]) if skip_transformer_weights else 0),
+                + (int(dit_prequant[2]) if dit_prequant is not None and kind == "pipeline" else 0)
+                + own_file_size(own),
                 extra_bf16_bytes = _predownload_encoder_bf16_bytes(
                     fam, te_prequant_files, pipeline_declared = bool(resident_sizes)
                 ),
@@ -9988,6 +10228,7 @@ class DiffusionBackend:
                     fast_accum = kwargs.get("transformer_quant_fast_accum"),
                     text_encoder_quant = te_quant_planned,
                     local_files_only = bool(kwargs.get("local_files_only")),
+                    hf_token = kwargs.get("hf_token"),
                 )
                 if seeded not in (None, PIPELINE_SEED_DECLINED):
                     supplied.add("transformer")
@@ -10075,6 +10316,7 @@ class DiffusionBackend:
         fast_accum: Optional[bool] = None,
         text_encoder_quant: Optional[str] = None,
         local_files_only: bool = False,
+        hf_token: Optional[str] = None,
     ) -> Optional[str]:
         """None keeps the bf16 weights; PIPELINE_SEED_DECLINED marks an artifact-sized plan that would still offload."""
         try:
@@ -10109,7 +10351,7 @@ class DiffusionBackend:
                     if balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
-                    return self._rocm_hosted_int8_seed(
+                    seed = self._rocm_hosted_int8_seed(
                         fam,
                         target,
                         raw = None if auto else raw,
@@ -10124,6 +10366,15 @@ class DiffusionBackend:
                         local_files_only = local_files_only,
                         text_encoder_quant = text_encoder_quant,
                     )
+                    if (
+                        seed == TQ_INT8
+                        and lora
+                        and not hosted_int8_takes_lora_files(
+                            fam, loras, hf_token, logger, local_files_only = local_files_only
+                        )
+                    ):
+                        return None
+                    return seed
                 uncompiled_auto = False
                 if (
                     _pipeline_quant_uncompilable_reason(
@@ -10230,6 +10481,9 @@ class DiffusionBackend:
                     scheme != TQ_INT8
                     or native_quant_scheme(target, scheme, family = getattr(fam, "name", None))
                     is not None
+                    or not hosted_int8_takes_lora_files(
+                        fam, loras, hf_token, logger, local_files_only = local_files_only
+                    )
                 ):
                     return None
                 # Under auto, an offloading rung yields to the next resident one; an explicit scheme is never swapped.
@@ -10719,6 +10973,8 @@ class DiffusionBackend:
     ) -> Optional[tuple[str, str, int]]:
         if source is None or getattr(source, "kind", None) != "repo":
             return None
+        if getattr(source, "local_file", None):
+            return None
         from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_repo_blocked
 
         if nvfp4_blocked(scheme) or nvfp4_repo_blocked(source.location):
@@ -11100,6 +11356,29 @@ class DiffusionBackend:
         """Repos and files the load needs; allow_device_probe=False also changes which files the plan counts."""
         fam = detect_family_for_pick(repo_id, gguf_filename, family_override)
         kind = resolve_model_kind(gguf_filename, model_kind)
+        own = own_file_for(fam, repo_id, gguf_filename) if kind == "single_file" else None
+        if own is not None:
+            try:
+                check_own_file_request(
+                    own,
+                    fam,
+                    transformer_quant = load_kwargs.get("transformer_quant"),
+                    has_lora = _has_active_lora(load_kwargs.get("loras")),
+                    component_files = bool(
+                        load_kwargs.get("text_encoder_files") or load_kwargs.get("vae_file")
+                    ),
+                )
+                repo_id = own_file_base(own, base_repo)
+            except ValueError as exc:
+                return {
+                    "entries": [],
+                    "total_bytes": 0,
+                    "required_bytes": 0,
+                    "checkpoint_bytes": 0,
+                    "incompatible_reason": str(exc),
+                }
+            gguf_filename, kind = None, "pipeline"
+            load_kwargs.update(transformer_quant = own.scheme, transformer_prequant_path = own)
         if kind == "pipeline":
             base = repo_id
         elif fam is None and not (base_repo or "").strip():
@@ -11111,6 +11390,7 @@ class DiffusionBackend:
         incompatible = (
             flux2_pick_mismatch(fam, repo_id, gguf_filename, base, hf_token)
             or flux3_pick_mismatch(fam, repo_id, gguf_filename, hf_token)
+            or _single_file_refusal(fam, repo_id, gguf_filename, hf_token)
             or speech_pick_refusal(repo_id, gguf_filename, hf_token)
         )
         component_overrides = None
@@ -11254,11 +11534,16 @@ class DiffusionBackend:
                 repo_id = repo_id,
                 fast_accum = load_kwargs.get("transformer_quant_fast_accum"),
                 text_encoder_quant = te_quant_planned if te_files else None,
+                hf_token = hf_token,
             )
             if allow_device_probe
             else None
         )
         if h3_image:
+            from .diffusion_minimax_h3_image import other_adapter_kind_refusal
+            incompatible = incompatible or other_adapter_kind_refusal(
+                load_kwargs.get("loras"), getattr(fam, "name", None), hf_token
+            )
             pipeline_planned = self._h3_image_plan_with_loras(
                 fam, pipeline_planned, load_kwargs.get("loras"), hf_token
             )
@@ -11277,7 +11562,11 @@ class DiffusionBackend:
             if allow_device_probe
             else None
         )
-        skip_transformer_weights = kind == "pipeline" and dit_prequant is not None
+        if own is not None and allow_device_probe and pipeline_planned != own.scheme:
+            incompatible = incompatible or own_file_unusable(own)
+        skip_transformer_weights = kind == "pipeline" and (
+            dit_prequant is not None or own is not None
+        )
         sizes: dict[str, int] = {}
         file_sizes: dict[str, dict[str, int]] = {}
         resident_file_sizes: list[tuple[str, int]] = []
@@ -11541,7 +11830,7 @@ class DiffusionBackend:
                 base,
                 kind = kind,
                 declared_files = resident_file_sizes,
-                prequant_bytes = te_prequant_bytes + dit_prequant_bytes
+                prequant_bytes = te_prequant_bytes + dit_prequant_bytes + own_file_size(own)
                 if skip_transformer_weights
                 else te_prequant_bytes,
                 extra_bf16_bytes = _predownload_encoder_bf16_bytes(
@@ -14120,6 +14409,11 @@ class DiffusionBackend:
                                     )
                                     self._raise_if_load_cancelled(_load_token)
                                 supply_vae(pipe_kwargs)
+                                if (
+                                    is_own_file(transformer_prequant_path)
+                                    and pipeline_seed_scheme != transformer_prequant_path.scheme
+                                ):
+                                    raise RuntimeError(own_file_unusable(transformer_prequant_path))
                                 if pipeline_seed_scheme is not None:
                                     from .diffusion_denoiser_prequant import (
                                         denoiser_prequant_pipe_kwargs,
@@ -14208,6 +14502,11 @@ class DiffusionBackend:
                                             )
                                         transformer_quant_artifact = prequant_artifact_label(
                                             seed_source, next(iter(seeded.values()), None)
+                                        )
+                                    elif is_own_file(transformer_prequant_path):
+                                        # Other weights under this file's name would be a silent swap.
+                                        raise RuntimeError(
+                                            own_file_unreadable(transformer_prequant_path)
                                         )
                                     else:
                                         card_room_ahead.drop()
@@ -14823,6 +15122,7 @@ class DiffusionBackend:
                             }
                             # Before the prefix shim, which cannot wrap an unregistered class.
                             _register_unregistered_single_file_classes(logger)
+                            _install_saved_names(transformer_cls, logger)
                             if kind == "gguf":
                                 # diffusers' table lacks IQ1 / IQ2 / IQ3 and would refuse the file.
                                 install_lowbit_iq(logger)
@@ -14831,8 +15131,6 @@ class DiffusionBackend:
                                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                                     compute_dtype = dtype
                                 )
-                                # sd.cpp GGUFs prefix tensors with model.diffusion_model.; the converters reject it.
-                                _install_gguf_prefix_strip(transformer_cls, logger)
                                 _install_gguf_dim_restore(logger)
                             anima_conditioner = None
                             if is_anima_family(fam):
@@ -15542,7 +15840,10 @@ class DiffusionBackend:
                         fam.name,
                     )
                     split_refine = _SplitPreviewRefine()
-                    split_expected = _layer_split_expected(pipe, plan, split_refine)
+                    split_speed = effective_speed if effective_speed != SPEED_OFF else SPEED_DEFAULT
+                    split_expected = _cut_expected(
+                        pipe, plan, fam, target, split_refine, split_speed
+                    )
                     # A torchao (or torchao-free resident) int8 DiT compiles where it can.
                     if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
                         loras
@@ -15583,6 +15884,9 @@ class DiffusionBackend:
                                 len(baked),
                                 "ComfyUI-quantized" if comfy_compile else "hosted int8",
                             )
+                        split_expected = _cut_expected(
+                            pipe, plan, fam, target, split_refine, split_speed
+                        )
                     quant_forces_compile = (
                         transformer_quant_engaged is not None or comfy_compile
                     ) and (
@@ -16183,24 +16487,13 @@ class DiffusionBackend:
                         # unpriceable adapters: a build the key cannot name; priced ones' renders still record nothing
                         peak_model = "unknown"
                     try:
-                        pipe._unsloth_phase_seeds = (
-                            _calibrated_activation(fam, target, unpriced_references_ok = True)
-                            is not None
-                        )
-                        pipe._unsloth_dense_tier_seeds = _measured_target(target)
-                        from .diffusion_rocm_discrete import rocm_native_int8_seed_ok
-
-                        pipe._unsloth_rocm_native_int8_seed = rocm_native_int8_seed_ok(fam, target)
+                        _note_measured_seeds(pipe, fam, target)
                         if pipe._unsloth_rocm_native_int8_seed:
                             logger.info(
                                 "diffusion.memory: the measured native int8 seed may place %s on this discrete "
                                 "ROCm card (UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0 keeps the learned peak only)",
                                 fam.name,
                             )
-                        pipe._unsloth_unpriced_references = _references_unpriced(fam)
-                        pipe._unsloth_peak_expects_cfg = bool(
-                            getattr(fam, "uses_negative_prompt", False)
-                        )
                     except Exception:  # noqa: BLE001
                         pass
                     peak_vae = planned_vae_saver_tag(pipe, plan)
@@ -16415,7 +16708,7 @@ class DiffusionBackend:
                         or getattr(plan, "layer_split", None) is not None
                     ):
                         engage_pinned_denoisers(pipe, speed_applied, logger)
-                    if pinned_scales:
+                    if pinned_scales and not _denoiser_hooked(pipe):
                         from .diffusion_int8_lora_columns import install as _lora_columns
 
                         # needs the pinned scales, the final placement and the merged Q / K / V; before any trace
@@ -16671,13 +16964,15 @@ class DiffusionBackend:
                     te_releaser = te_release.maybe_install(pipe, plan, logger = logger)
                     if te_releaser is None:
                         te_residency.maybe_install(pipe, plan, logger = logger)
+                    own = transformer_prequant_path
+                    own = own if is_own_file(own) else None
                     state = _LoadState(
                         pipe = pipe,
                         family = family_for_checkpoint(
                             fam, gguf_filename, repo_id, display_repo_id, base
                         ),
-                        repo_id = repo_id,
-                        display_repo_id = display_repo_id,
+                        repo_id = own.folder if own is not None else repo_id,
+                        display_repo_id = own.display_repo_id if own is not None else display_repo_id,
                         base_repo = base,
                         checkpoint_base = checkpoint_base,
                         device = device,
@@ -16718,7 +17013,8 @@ class DiffusionBackend:
                         bg_compile = load_bg_compile,
                         hf_token = hf_token,
                         resolved = resolved,
-                        gguf_filename = gguf_filename,
+                        gguf_filename = own.filename if own is not None else gguf_filename,
+                        picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
                         variant_hint = _image_variant_hint(
                             fam.name,
@@ -16901,6 +17197,9 @@ class DiffusionBackend:
                 hf_token = hf_token,
                 cancel = cancel_event,
             )
+            from .diffusion_lora import lora_file_keys
+            for _name, path, _weight in baked:
+                h3i.refuse_other_adapter_kinds(Path(path).name, lora_file_keys(path))
         h3_te_bf16_auto = bool(te_bf16_auto) and te_quant_is_auto(text_encoder_quant_requested)
         te_scheme = h3i.h3_image_te_scheme(
             "none" if h3_te_bf16_auto else text_encoder_quant_requested
@@ -18467,6 +18766,7 @@ class DiffusionBackend:
                 repo_id = kwargs["repo_id"],
                 fast_accum = kwargs.get("transformer_quant_fast_accum"),
                 text_encoder_quant = None,
+                hf_token = kwargs.get("hf_token"),
             )
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
@@ -19569,7 +19869,11 @@ class DiffusionBackend:
             )
             streams = streams or no_room
             memory = reclaimable_snapshot_device_memory(target)
-            short = _controlnet_ram_short(size_mib) if streams or memory.is_unified else None
+            short = (
+                _controlnet_ram_short(size_mib, state.pipe)
+                if streams or memory.is_unified
+                else None
+            )
             if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(
@@ -20066,10 +20370,10 @@ class DiffusionBackend:
             )
         if updated == current:
             return
-        _refuse_weight_change_on_streamed_graph(state)
+        weights = {n: w for (n, _p, w) in updated}
+        _refuse_weight_change_on_streamed_graph(state, weights)
         if _remerge_quant_loras(state, pipe, updated):
             return
-        weights = {n: w for (n, _p, w) in updated}
         if _set_pinned_lora_scales(pipe, weights):
             pipe._unsloth_loras = updated
             if _bypass_zero_baked_loras(pipe, weights):
@@ -21230,6 +21534,8 @@ class DiffusionBackend:
                     from . import diffusion_tp2_rows
 
                     plain = workflow == "txt2img" and _hires_pass is None
+                    # Several edits in one call are not measured on one card.
+                    rows_alone = rows_alone and (plain or _qwen21_rows_tp(state.pipe))
                     rows_pairs = (
                         rows_alone
                         and plain
@@ -21680,7 +21986,9 @@ class DiffusionBackend:
                             lambda: {**_guard_kwargs(), **solo},
                             logger,
                         )
-                        if not _guard_refuses(solo_kwargs):
+                        if not _guard_refuses(solo_kwargs) or _refusal_short_mib(
+                            state.pipe, solo_kwargs
+                        ):
                             logger.info(
                                 "diffusion.generate: %d images of %dx%d do not fit in one call; rendering them one "
                                 "after the other",
@@ -21706,6 +22014,9 @@ class DiffusionBackend:
                                 guard_kwargs = _guard_kwargs()
                                 if guard_capture_gen is not None:
                                     guard_release_mib = solo_release_mib
+                    may_stream = guard_batch == 1 or not (
+                        batch_idle_race.racing() or oom_split_blocked()
+                    )
                     verdict = None
                     asked_again = False
                     if (
@@ -21752,6 +22063,16 @@ class DiffusionBackend:
                             lambda ans: isinstance(ans[1], str)
                             or (ans[1] is None and _guard_refuses(ans[0])),
                         )
+                        if isinstance(verdict, str) and may_stream:
+                            restore_resident, guard_kwargs = _stream_before_refusal(
+                                state.pipe,
+                                restore_resident,
+                                guard_kwargs,
+                                _guard_kwargs,
+                                guard_target.torch_device,
+                                logger,
+                            )
+                            guard_kwargs, verdict, restore_host_prefix = _admit_q21(guard_kwargs)
                         if isinstance(verdict, str):
                             raise ImageActivationShortfallError(verdict)
                     if verdict is None:
@@ -21763,6 +22084,15 @@ class DiffusionBackend:
                                     guard_kwargs,
                                     _guard_kwargs,
                                     _guard_refuses,
+                                )
+                            if may_stream:
+                                restore_resident, guard_kwargs = _stream_before_refusal(
+                                    state.pipe,
+                                    restore_resident,
+                                    guard_kwargs,
+                                    _guard_kwargs,
+                                    guard_target.torch_device,
+                                    logger,
                                 )
                             verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                         except ImageActivationShortfallError:
@@ -22113,7 +22443,7 @@ class DiffusionBackend:
                         "seeds": [int(s) for s in per_image_seeds],
                         "negative_prompt": kwargs.get("negative_prompt") or None,
                         "repo_id": state.display_repo_id or state.repo_id,
-                        "model_kind": state.kind,
+                        "model_kind": getattr(state, "picked_kind", None) or state.kind,
                         "gguf_filename": state.gguf_filename,
                         "transformer_quant": _reported_transformer_quant(state),
                         "text_encoder_quant": state.text_encoder_quant,
@@ -22807,9 +23137,10 @@ class DiffusionBackend:
             or _zimage_rows_spread(pipe, _rows_guided(family, guidance))
         ):
             return False
+        one_card = qwen21 and not _qwen21_rows_tp(pipe) and _qwen21_int8_one_card(state)
         if qwen21 and (
             not _zimage_rows_nvidia(pipe)
-            or not _qwen21_rows_tp(pipe)
+            or not (one_card or _qwen21_rows_tp(pipe))
             or _rows_guided(family, guidance)
         ):
             return False
@@ -22819,6 +23150,9 @@ class DiffusionBackend:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
             return False
+        if one_card and policy.get("mode") == "compiled_sizes":
+            # A LoRA load records no graphs and lands here: measured the same. Races are adapter-free.
+            return _race_adapters_active(pipe) or not _race_found_groups_faster(state)
         return policy.get("mode") == "serial"
 
     def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
@@ -22897,11 +23231,7 @@ class DiffusionBackend:
             }
         policy = _default_request_batching(state)
         if policy["mode"] == "serial" and policy.get("measurable"):
-            from . import diffusion_batch_race
-            from .diffusion_batch_quality import any_bit_exact, any_quality_ok
-            if diffusion_batch_race.any_promoted(state) and (
-                any_quality_ok(state) or any_bit_exact(state)
-            ):
+            if _race_found_groups_faster(state):
                 policy = {
                     "mode": "measured",
                     "reason": "an idle race on this card measured a faster shared call: concurrent requests share "
@@ -22951,6 +23281,11 @@ class DiffusionBackend:
                 return None
             from .image_request_batching import batch_max
             return frozenset(range(2, batch_max() + 1)) - losers
+        if getattr(
+            getattr(state, "family", None), "name", None
+        ) == "qwen-image-2.1" and self._flux3_rows_alone(state, guidance):
+            # The shared call would render one by one and hold the first picture back.
+            return frozenset()
         dims = (int(width), int(height))
         shapes = getattr(state.compile_cache_ctx, "shapes", None) or ()
         compiled = frozenset(int(shape[2]) for shape in list(shapes) if tuple(shape[:2]) == dims)
@@ -23847,7 +24182,7 @@ class DiffusionBackend:
             "device": state.device,
             "default_size": cpu_start_size(state.family.name, state.device),
             "dtype": state.dtype,
-            "model_kind": state.kind,
+            "model_kind": getattr(state, "picked_kind", None) or state.kind,
             "gguf_filename": state.gguf_filename,
             "component_files": state.component_files,
             "gguf_variant": (
@@ -24211,6 +24546,8 @@ def _resolve_base_repo(
                 _CHECKPOINT_BASES.pop(next(iter(_CHECKPOINT_BASES)))
     # Returns the UPSTREAM id; the swap happens at the fetch sites only.
     resolved = resolve_base_repo(fam, base)
+    if not (base_repo or "").strip():
+        resolved = klein_base_for_pick(fam, resolved, repo_id, gguf_filename, hf_token)
     _remember_companion_base(repo_id, resolved)
     return resolved
 

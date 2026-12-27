@@ -267,9 +267,11 @@ def _host_room(layers: list) -> bool:
         for e in layers
         for t in _tensors(e.module.weight, _weight_kind(e.module.weight)).values()
     )
-    from .diffusion_memory import _available_system_memory_mib
+    from .diffusion_memory import _allocatable_host_memory_mib
+    from .video_load_host_ram import mapped_host_mib
 
-    available = _available_system_memory_mib()
+    # the merge writes into mapped weights, which turns their pages into process memory
+    available = _allocatable_host_memory_mib(mapped_host_mib([e.module for e in layers]))
     if available is None:
         return False
     return (int(available) << 20) - nbytes >= _HOST_RESERVE
@@ -281,10 +283,10 @@ def _apply(
     device: Any,
     only: Optional[set] = None,
 ) -> None:
-    """only: layer indices to merge; seeds stay full-list indices, so a subset matches a full re-merge."""
+    """only: layer indices to merge; seeds stay full-list indices, so a subset matches a full merge."""
     import torch
 
-    # No TF32: the same weights must merge to the same codes before and after a speed profile engages.
+    # No TF32: merges must match before and after a speed profile.
     matmul = torch.backends.cuda.matmul
     # torch >= 2.9: allow_tf32 raises once fp32_precision was set.
     if hasattr(matmul, "fp32_precision"):
@@ -388,7 +390,7 @@ def _check_terms(name: str, terms: list, shape: tuple) -> None:
 
 
 def merge_parts_(parts: dict, deltas: dict, groups: dict, device: Any, home: Any) -> int:
-    """A merged layer gets its own memory on ``home``, every other one stays a view of the file."""
+    """A merged layer gets its own memory on ``home``, the others stay views of the file."""
     import torch
 
     layers = []
@@ -407,7 +409,7 @@ def merge_parts_(parts: dict, deltas: dict, groups: dict, device: Any, home: Any
         )
     for index, entry in enumerate(layers):
         part = entry.module.weight
-        # clone first: a card copy straight from the private file mapping turns its pages into process memory
+        # clone first: a card copy from the file mapping turns its pages into process memory
         part.qdata = part.qdata.clone().to(device)
         part.scale = part.scale.clone().to(device, torch.float32).reshape(-1, 1)
         _apply(layers, {"": 1.0}, device, only = {index})

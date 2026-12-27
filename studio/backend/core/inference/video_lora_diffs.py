@@ -77,11 +77,12 @@ def _shown(names: Iterable[str]) -> str:
     return ", ".join(names[:3]) + (" ..." if len(names) > 3 else "")
 
 
-def refusal(
-    lora_id: str,
-    unknown: list,
-    result: str = "clip",
-) -> str:
+def refusal(lora_id: str, extra: Iterable[str]) -> Optional[str]:
+    unknown = [k for k in extra if parameter_name(k) is None]
+    return unknown_parts(lora_id, unknown, "clip") if unknown else None
+
+
+def unknown_parts(lora_id: str, unknown: list, result: str) -> str:
     if all(k.endswith(".diff") for k in unknown):
         return (
             f"'{lora_id}' changes whole weights of the model ({_shown(unknown)}). Studio can load LoRA layers and "

@@ -100,7 +100,7 @@ TE_INT8_CONVROT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
             "Krea-2-Turbo-text_encoder-INT8-ConvRot.safetensors",
         ),
     },
-    # The third element names the component the file was built as.
+    # Third element: component the file was built as.
     "hidream-i1": {
         "text_encoder_3": (*_T5_INT8, "text_encoder_2"),
         "text_encoder_4": (
@@ -238,7 +238,7 @@ def _cache_only_scope(local_files_only: Optional[bool]):
         _LOCAL_FILES_ONLY.reset(token)
 
 
-# The builder quantizes exactly these Linears; the loader refuses a file that leaves one dense.
+# The builder quantizes exactly these Linears; the loader refuses a file with one dense.
 TE_INT8_CONVROT_LINEAR = re.compile(
     r"(?:^|\.)layers\.\d+\.(?:self_attn\.[qkvo]_proj|mlp\.(?:gate|up|down)_proj)$"
     r"|(?:^|\.)block\.\d+\.layer\.\d+\.(?:SelfAttention\.[qkvo]|DenseReluDense\.(?:wi_0|wi_1|wo))$"
@@ -345,7 +345,7 @@ def te_prequant_mirror_path(repo_id: Optional[str], name: Optional[str]) -> Opti
 # text_encoder_4 is handled in diffusion_hidream.py.
 TE_PREQUANT_COMPONENTS = ("text_encoder", "text_encoder_2", "text_encoder_3")
 
-# Above 0.5 of bf16 because embeddings and norms stay dense.
+# Above 0.5 of bf16 as embeddings and norms stay dense.
 TE_PREQUANT_BUDGET_SCALE = 0.65
 TE_INT8_CONVROT_BUDGET_SCALE = 0.56
 _TE_INT8_CONVROT_BUDGET_SCALES = {
@@ -401,7 +401,7 @@ def te_prequant_budget_scale(
     return _with_dense_siblings(fam, base, te_quant_mode, scale)
 
 
-# GB of companion encoders (CLIP, ByT5) that stay bf16 under a hosted int8 file or an automatic pick.
+# GB of companion encoders (CLIP, ByT5) kept bf16 under a hosted int8 file or automatic pick.
 _TE_DENSE_SIBLING_GB = {
     "flux.1": 0.25,
     "flux.1-kontext": 0.25,
@@ -657,7 +657,7 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
             "ideogram-ai/ideogram-4.6-dev-fp8",
         }
     ),
-    # Shard layouts differ, but all tensors are byte-identical.
+    # Shard layouts differ; all tensors are byte-identical.
     frozenset(
         {
             "qwen/qwen-image-2.1",
@@ -666,7 +666,7 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
             "ideogram-ai/ideogram-4.6-dev",
         }
     ),
-    # UMT5-XXL: Wan2.2 and Wan2.1 give bit-identical prompt embeddings when loaded in bf16.
+    # UMT5-XXL: loaded in bf16, Wan2.2 and Wan2.1 give bit-identical prompt embeddings.
     frozenset(
         {
             "wan-ai/wan2.2-ti2v-5b-diffusers",
@@ -675,7 +675,7 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
             "wan-ai/wan2.1-t2v-14b-diffusers",
         }
     ),
-    # Kept apart from the Qwen-Image group, whose file is the full VLM.
+    # Apart from the Qwen-Image group, whose file is the full VLM.
     frozenset(
         {
             "hunyuanvideo-community/hunyuanvideo-1.5-diffusers-480p_t2v",
@@ -695,7 +695,7 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
             "krea/krea-2-raw",
         }
     ),
-    # T5-XXL only: the CLIP-L files differ, which is safe only because no CLIP is hosted.
+    # T5-XXL only: CLIP-L files differ, safe only because no CLIP is hosted.
     frozenset(
         {
             "black-forest-labs/flux.1-schnell",
@@ -739,7 +739,7 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
 def te_base_equivalent(ckpt_base: str, base: str) -> bool:
     if _same_base_model(ckpt_base, base):
         return True
-    # Groups hold upstream ids, so mirrors and retired full copies are normalised first.
+    # Groups hold upstream ids, so normalise mirrors and retired full copies first.
     from .diffusion_families import canonical_base, retired_full_copy_base
 
     def _upstream(repo_id: str) -> str:
@@ -756,7 +756,7 @@ class TePrequantSource:
     location: str
     filename: Optional[str] = None
     fallback_filenames: tuple = ()
-    # Component the file was built as; None = the one it is loaded into.
+    # Component the file was built as; None = the one it loads into.
     component: Optional[str] = None
     # Nonzero pins this exact local file: never fetch or try a different container.
     cached_bytes: int = 0
@@ -785,7 +785,7 @@ _TE_INT8_FP32_FAMILIES = frozenset(
 )
 
 TE_FP8_NO_BF16_ENV = "UNSLOTH_TE_FP8_NO_BF16"
-# Wan stays out: its small encoder renders no faster without bf16 and changes the pictures.
+# Wan stays out: its small encoder renders no faster without bf16 and changes pictures.
 _TE_FP8_NO_BF16_FAMILIES = frozenset({"ltx-2"})
 
 
@@ -815,7 +815,7 @@ def fp16_te_pick_applies(fam: Any, target: Any, te_quant_mode: Any) -> bool:
 
 
 def fp8_te_runs_without_bf16(fam: Any, target: Any) -> bool:
-    """Weights are only stored in fp8; they widen on the card, per call, to the family's compute dtype."""
+    """Weights are only stored in fp8; the card widens them per call to the family's compute dtype."""
     import os
 
     if (os.environ.get(TE_FP8_NO_BF16_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
@@ -858,7 +858,7 @@ def _no_bf16_card_tested(target: Any) -> bool:
 
 
 def _no_bf16_compute_dtype(fam: Any, target: Any) -> Any:
-    """The plan and the loader pass different dtypes: both must get one answer."""
+    """The plan and loader pass different dtypes but must get one answer."""
     if getattr(target, "device", None) != "cuda":
         return None
     import torch
@@ -872,7 +872,7 @@ def _no_bf16_compute_dtype(fam: Any, target: Any) -> Any:
 
 
 def _fp16_family_target(fam: Any, target: Any) -> bool:
-    """Whether the int8 encoder was validated in the dtype this card without bf16 computes in."""
+    """Whether the int8 encoder was validated in this card's no-bf16 compute dtype."""
     name = str(getattr(fam, "name", fam) or "").strip().lower()
     try:
         import torch
@@ -991,7 +991,7 @@ def int8_convrot_te_runs_fp16(
     auto: bool = False,
     base: Optional[str] = None,
 ) -> bool:
-    """Auto keeps a dense encoder that fits host RAM (closer to fp32); UNSLOTH_TE_INT8_FP16/FP32 override this."""
+    """Auto keeps a dense encoder that fits host RAM (closer to fp32); UNSLOTH_TE_INT8_FP16/FP32 override."""
     switch = _te_int8_switch(fam)
     if switch is False or not _fp16_family_target(fam, target):
         return False
@@ -1199,7 +1199,7 @@ def te_prequant_sources(
     components: Iterable[str] = TE_PREQUANT_COMPONENTS,
     base: Optional[str] = None,
 ) -> dict[str, TePrequantSource]:
-    """Shared with the download plan, so plan and load agree on which dense encoders to fetch."""
+    """Shared by download plan and load so they agree on which dense encoders to fetch."""
     try:
         from . import diffusion_precision as precision
         from .diffusion_precision import (
@@ -1258,7 +1258,7 @@ def te_prequant_sources_for_base(
     components: Iterable[str] = TE_PREQUANT_COMPONENTS,
     standalone_component_bases: Optional[dict[str, str]] = None,
 ) -> dict[str, TePrequantSource]:
-    """An automatic pick never replaces a local folder's encoder, which may be a fine-tune."""
+    """Auto never replaces a local folder's encoder, which may be a fine-tune."""
     auto_local = _auto_pick(te_quant_mode) and _is_local_base(base)
     fam = te_variant_family_view(fam, base)
     sources = te_prequant_sources(
@@ -1327,7 +1327,7 @@ def _te_snapshot_pin_enabled() -> bool:
 def _prefer_cached_fp8(
     fam: Any, base: str, target: Any, preferred: TePrequantSource
 ) -> TePrequantSource:
-    """Qwen-Image-2.1 renders lettering better with INT8. Keep it on a cold cache and when both are present."""
+    """INT8 renders Qwen-Image-2.1 lettering better: keep it on a cold cache and when both are present."""
     fp8 = te_prequant_sources(
         fam, te_quant_mode = "fp8", target = target, components = ("text_encoder",), base = base
     ).get("text_encoder")
@@ -1385,7 +1385,7 @@ def _cached_qwen_encoder(
 
 
 def require_cached_te_pick(fam: Any, base: str, target: Any, scheme: str) -> None:
-    """Recheck a user-confirmed file before eviction and pin it again on the load thread."""
+    """Recheck a user-confirmed file before eviction and re-pin it on the load thread."""
     if getattr(fam, "name", None) != "qwen-image-2.1" or _is_local_base(base):
         raise ValueError("The cached encoder choice does not apply to this model.")
     source = te_prequant_sources_for_base(
@@ -1415,7 +1415,7 @@ def _is_local_base(base: Optional[str]) -> bool:
 
 
 def te_variant_family_view(fam: Any, base: Optional[str]) -> Any:
-    """A variant that ships another encoder must never resolve the family base's rows."""
+    """A variant with another encoder must never resolve the family base's rows."""
     rows = getattr(fam, "te_prequant_variant_repos", ()) or ()
     if not rows or not base:
         return fam
@@ -1466,7 +1466,7 @@ def load_prequant_text_encoder(
     drop_vision: bool = False,
     on_host_memory_error: Optional[Any] = None,
 ) -> Optional[Any]:
-    """Returns None on failure so the caller loads dense; ``base`` stays the canonical id used for validation."""
+    """Returns None on failure so the caller loads dense; ``base`` stays the canonical id for validation."""
     reload_whole = functools.partial(
         load_prequant_text_encoder,
         base,
@@ -1539,7 +1539,7 @@ def load_prequant_text_encoder(
             if trim_lm_head:
                 te_class = _safetensors_te_class(path)
             skip = (LM_HEAD_KEY,) if trim_lm_head and class_trims_lm_head(te_class) else ()
-            # Decoder layers past the deepest hidden state the family reads are never read.
+            # Decoder layers past the deepest hidden state the family reads are unused.
             tail = _safetensors_tail_names(path, component)
             ckpt = load_plain_prequant_safetensors(
                 path,
@@ -1602,7 +1602,7 @@ def load_prequant_text_encoder(
         for key, value in (config_overrides or {}).items():
             setattr(config, key, value)
         if file_scheme == "int8":
-            # The module must skip its tail slots exactly when the checkpoint read dropped their tensors.
+            # The module must skip tail slots exactly when the checkpoint read dropped their tensors.
             with direct_build(bool(tail)):
                 encoder = _build_int8_convrot_encoder(
                     encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision
@@ -1644,7 +1644,7 @@ def load_prequant_text_encoder(
             if drop_vision:
                 drop_vision_tower(encoder)
             encoder.load_state_dict(state_dict, strict = True, assign = True)
-        # assign=True unties tied weights (e.g. Qwen3 lm_head); re-tie them.
+        # assign=True unties weights (e.g. Qwen3 lm_head); re-tie them.
         tie = getattr(encoder, "tie_weights", None)
         if callable(tie):
             tie()
@@ -1805,7 +1805,7 @@ def _te_prequant_pipe_kwargs(
     dense_twins: bool = False,
     on_host_memory_error: Optional[Any] = None,
 ) -> dict[str, Any]:
-    """Gated like the runtime cast, so injection never engages where quantize_text_encoders would not."""
+    """Like the runtime cast, never injects where quantize_text_encoders would not engage."""
     unavailable: list[str] = []
     unbudgeted: list[str] = []
     built_failed: dict[str, str] = {}
@@ -1872,7 +1872,7 @@ def _te_prequant_pipe_kwargs(
                 and te_quant_supported(target, TE_QUANT_FP8)
                 and _held_locally(source.location, source.filename, hf_token)
             ):
-                # The int8 file was refused and the plan dropped the dense shards, so take the fp8 names.
+                # The int8 file was refused and the plan dropped the dense shards: use fp8 names.
                 encoder = load_prequant_text_encoder(
                     base,
                     component,
@@ -1926,7 +1926,7 @@ def _te_prequant_pipe_kwargs(
             elif (dense_source or component in built_failed) and not _dense_component_cached(
                 dense_source or base, component, twins = dense_twins
             ):
-                # Fetching the dense encoder would overrun a plan priced for the file.
+                # A dense encoder fetch would overrun a plan priced for the file.
                 unavailable.append(component)
                 cause = f" ({failures[-1]})" if failures else cause
         if not unavailable and not unbudgeted:
@@ -2443,7 +2443,7 @@ def _resolve_checkpoint_path(
             else (EntryNotFoundError,)
         )
         names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
-        # Try the mirror for every name before the Hub for any, so the order never changes.
+        # Try all names on the mirror before any on the Hub, so the order never changes.
         for name in names:
             mirrored = te_prequant_mirror_path(source.location, name)
             if mirrored is not None:
@@ -2540,7 +2540,7 @@ def _validate_checkpoint(
         return False
     ckpt_base = meta.get("base_model_id")
     if base:
-        # Refuse a missing base_model_id: wrong-base keys would load without an error.
+        # Refuse a missing base_model_id: wrong-base keys would load silently.
         if not isinstance(ckpt_base, str) or not ckpt_base:
             _warn(
                 logger,

@@ -49,13 +49,13 @@ def _invoke_run_sh(
         'if [ "$1" = "info" ]; then echo " Runtimes: io.containerd.runc.v2 runc"; exit 0; fi\n'
         'printf "%s\\n" "$@" > ' + str(argv_log) + "\nexit 0\n",
     )
-    # Always shadowed: a real GPU on /usr/bin would make the no-NVIDIA case vacuous.
+    # Always shadowed: a real /usr/bin GPU would make the no-NVIDIA case vacuous.
     if nvidia:
         _stub(str(bindir / "nvidia-smi"), 'echo "GPU 0: NVIDIA H100 (UUID: GPU-abc)"\n')
     else:
         _stub(str(bindir / "nvidia-smi"), "exit 1\n")
 
-    # Always shadowed: the host's real groups would make missing-group cases unreachable.
+    # Always shadowed: real host groups would make missing-group cases unreachable.
     known = {"both": ("44", "992"), "video_only": ("44", None), "none": (None, None)}
     vid, ren = known[groups]
     _stub(
@@ -121,7 +121,7 @@ class TestRunShDegradesWithoutNvidia:
         assert "/dev/kfd" in argv and "/dev/dri" in argv
         gids = [argv[i + 1] for i, a in enumerate(argv) if a == "--group-add"]
         assert all(g.isdigit() for g in gids), f"non-numeric --group-add: {gids}"
-        # Torch is cu128 and bundled llama.cpp has no HIP/Vulkan backend.
+        # Torch is cu128; bundled llama.cpp has no HIP/Vulkan backend.
         assert "HIP" in stderr and "runs on the CPU" in stderr, (
             "an AMD host must be told the container still runs on the CPU:\n" + stderr
         )
@@ -239,7 +239,7 @@ class TestStudioImageAllowsCpu:
         assert env_lines, "Dockerfile.studio does not default UNSLOTH_IMAGE_ALLOW_CPU=1"
 
     def test_studio_image_env_never_carries_allow_cpu(self):
-        """An image ENV reaches every process; UNSLOTH_ALLOW_CPU=1 there broke training on GPU hosts."""
+        """An image ENV reaches every process; UNSLOTH_ALLOW_CPU=1 there broke GPU-host training."""
         body = open(_STUDIO_DF, encoding = "utf-8").read()
         env_block = body[body.index("ENV UNSLOTH_STUDIO_HOME") :]
         env_block = env_block[: env_block.index("\n\n")]

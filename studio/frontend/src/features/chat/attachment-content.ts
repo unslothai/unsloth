@@ -110,7 +110,7 @@ const AUDIO_EXTENSION_MIMES: Record<string, string> = {
   mka: "audio/x-matroska",
   webm: "audio/webm",
 };
-// Node.TEXT_NODE and ELEMENT_NODE, for where DOM globals are missing.
+// For where DOM globals are missing.
 const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
 const HTML_BLOCK_TAGS = new Set([
@@ -470,7 +470,7 @@ export function isTextAttachment(
   });
 }
 
-// Refuses oversized files unread; check in add() too: the composer clears before awaiting send().
+// Refuses oversized files unread; check in add() too: composer clears before awaiting send().
 export function getDocumentAttachmentSizeError(
   file: File,
   label: "PDF" | "XLSX" | "PPTX",
@@ -513,7 +513,7 @@ function decodeXmlEntities(value: string): string {
   });
 }
 
-// Accepts every attribute form mammoth resolves, so a crafted rels cannot hide a target.
+// Accepts all attribute forms mammoth resolves, so crafted rels can't hide a target.
 function readDocxXmlTargets(
   rels: Uint8Array | undefined,
   basePath: string,
@@ -648,7 +648,7 @@ function assertDocxPartSizes(filename: string, archive: DocxArchive): string {
       throw new Error(`DOCX XML file is too large: ${filename}:${path}`);
     }
   };
-  // findPartPath keeps the first existing target; mammoth never opens the others.
+  // findPartPath keeps the first existing target; mammoth opens no others.
   const resolve = (targets: string[] | undefined, fallback: string) =>
     targets?.find((path) => names.has(path)) ?? fallback;
 
@@ -825,7 +825,7 @@ function injectDocxListNumbers(parts: Record<string, Uint8Array>): Record<string
     const list = numId === undefined ? undefined : instance(numId);
     if (!list) return;
     const { abstractId, levels, restarts, byStyle } = list;
-    // A heading style's numPr may omit ilvl; the level linked to the style supplies it.
+    // A heading style's numPr may omit ilvl; the style's linked level supplies it.
     let linked: number | undefined;
     for (let style = styleId, depth = 0; style !== undefined && linked === undefined && depth <= 20; depth++) {
       linked = byStyle.get(style);
@@ -1431,7 +1431,7 @@ function containsPre(node: Node): boolean {
   );
 }
 
-// Matches what the adapter would send, except HTML previews as raw markup.
+// Matches what the adapter sends, except HTML previews as raw markup.
 export async function readAttachmentText(
   file: File,
   name: string,
@@ -1483,12 +1483,12 @@ async function readBoundedText(
 ): Promise<{ text: string; truncated: boolean }> {
   const truncated = file.size > MAX_PREVIEW_TEXT_BYTES;
   const slice = truncated ? file.slice(0, MAX_PREVIEW_TEXT_BYTES) : file;
-  // A preview must not be stricter than the adapter that accepted the file.
+  // Must not be stricter than the accepting adapter.
   if (!isTextAttachmentName(file.name)) {
     return { text: await slice.text(), truncated };
   }
   const bytes = new Uint8Array(await slice.arrayBuffer());
-  // The charset declaration can sit past the preview slice.
+  // The charset declaration may be past the preview slice.
   const whole =
     truncated && DECLARES_ITS_CHARSET_RE.test(file.name)
       ? new Uint8Array(await file.arrayBuffer())

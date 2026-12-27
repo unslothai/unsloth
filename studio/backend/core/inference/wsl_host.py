@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path, PureWindowsPath
 
-# Pinned to a dated release, not "current", so the bytes match the hash.
+# A dated release, not "current", so the bytes match the hash.
 ROOTFS = {
     "url": "https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz",
     "sha256": "8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea",
@@ -29,7 +29,7 @@ UV = {
     "size": 16682639,
     "version": "0.13.5",
 }
-# Key ships with Studio: repo.radeon.com serves it at a mutable URL, which breaks a pinned download.
+# Key ships with Studio: its mutable URL on repo.radeon.com breaks a pinned download.
 ROCM_APT_KEY = Path(__file__).resolve().parents[2] / "requirements" / "engines" / "rocm.gpg.key"
 ROCM_APT_KEY_SHA256 = "2de99e2354646a90d9903e2a669fc4e36b02c1bbff7075c481e12d7edab2c88b"
 ROCDXG = {
@@ -166,12 +166,12 @@ def wsl_exe() -> str | None:
 
 
 def native_machine() -> str:
-    """The OS architecture, not the interpreter's: an x64 Python under ARM64 emulation reports AMD64."""
+    """OS architecture, not the interpreter's: x64 Python under ARM64 emulation reports AMD64."""
     try:
         import ctypes
         from ctypes import wintypes
 
-        # Untyped, the pseudo-handle is truncated under x64-on-ARM64 emulation and AMD64 is reported.
+        # Untyped, the pseudo-handle is truncated under x64-on-ARM64 emulation, reporting AMD64.
         kernel32 = ctypes.WinDLL("kernel32")
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
         kernel32.IsWow64Process2.argtypes = [
@@ -479,7 +479,7 @@ def ensure_build_tools(run_guest, progress = None) -> None:
         raise RuntimeError("Could not check WSL build tools. Retry the installation.")
     if progress:
         progress("Installing WSL build tools")
-    # Cancel can leave packages unpacked but unconfigured; dpkg is repaired before retrying.
+    # Cancel can leave packages unpacked but unconfigured.
     run_guest(["dpkg", "--configure", "-a"])
     run_guest(["apt-get", "update"])
     run_guest(["apt-get", "install", "-y", "--no-install-recommends", "build-essential"])
@@ -509,13 +509,13 @@ def ensure_distro(
         rootfs = download(ROOTFS, "ubuntu-24.04-wsl.rootfs.tar.gz", progress, cancel)
         if progress:
             progress("Creating the Unsloth WSL environment")
-        # A half-imported distro from an interrupted run would make --import fail.
+        # A distro half-imported by an interrupted run makes --import fail.
         code, output = run(["--unregister", distro_name()], timeout = 300)
-        # Its VHD lives in the target: never delete it under a distro that is still registered.
+        # Its VHD lives in the target: never delete it under a still registered distro.
         if code and distro_name() in registered_distros():
             raise RuntimeError("Could not reset the WSL environment. " + output.strip()[-500:])
         target = host_dir() / "distro"
-        # An import interrupted before registration leaves its VHD behind and --import refuses it.
+        # An import interrupted before registration leaves a VHD that --import refuses.
         shutil.rmtree(target, ignore_errors = True)
         target.mkdir(parents = True, exist_ok = True)
         code, output = run(
@@ -607,7 +607,7 @@ def gpu_uuids(gpu_ids: list[int]) -> list[str]:
 
 
 def guest_gpu_indices(gpu_ids: list[int]) -> list[int]:
-    """Maps host GPU ids to guest indices by UUID; use them with CUDA_DEVICE_ORDER=PCI_BUS_ID."""
+    """Host GPU ids to guest indices by UUID; use with CUDA_DEVICE_ORDER=PCI_BUS_ID."""
     wanted = gpu_uuids(gpu_ids)
     table = _uuid_table(
         guest(
@@ -657,6 +657,6 @@ def _nvidia_smi() -> str:
 
 
 def summary() -> dict:
-    """Reads the state file only, so polling never boots WSL."""
+    """State file only: polling never boots WSL."""
     state = read_state()
     return {"state": state.get("state"), "distro": state.get("distro"), "rocm": state.get("rocm")}

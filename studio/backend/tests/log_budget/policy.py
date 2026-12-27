@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Policy classes are read from the middleware, so a second per-path copy of its rules cannot drift."""
+"""Reads the middleware's rules: a copy could drift."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def _normalize(handlers, path: str) -> str:
 
 
 def classify(handlers, path: str) -> str:
-    """Most specific first: liveness paths are a subset of quiet."""
+    """Narrowest first: liveness is within quiet."""
     if path in handlers._EXCLUDED_PATHS or path.endswith(handlers._EXCLUDED_SUFFIXES):
         return EXCLUDED
     if path.startswith("/assets/"):
