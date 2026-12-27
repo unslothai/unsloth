@@ -2817,3 +2817,65 @@ def test_a_call_that_ends_the_text_still_runs_after_real_calls(executed):
     queries, visible = _after_a_real_call(executed, "Let me check. ", _EXAMPLE, "\n", second, "\n")
     assert queries == ["real", "example", "second"]
     assert "<tool_call>" not in visible
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_only_the_call_that_ends_the_text_runs_when_an_example_comes_first(executed, size):
+    text = f"It writes {_EXAMPLE} for a call. Now: {_EXAMPLE.replace('example', 'second')}"
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    queries, visible = _after_a_real_call(executed, *pieces)
+    assert queries == ["real", "second"]
+    assert f"It writes {_EXAMPLE} for a call. Now: " in visible
+
+
+def test_a_call_split_across_chunks_after_an_example_still_runs(executed):
+    second = _EXAMPLE.replace("example", "second")
+    queries, _ = _after_a_real_call(
+        executed, f"It writes {_EXAMPLE} here. {second[:6]}", second[6:]
+    )
+    assert queries == ["real", "second"]
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_two_function_style_calls_still_run_after_real_calls(executed, size):
+    call = "<tool_call>\n<function=web_search>\n<parameter=query>\n{}\n</parameter>\n</function>\n</tool_call>\n"
+    text = call.format("one") + call.format("two")
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    queries, visible = _after_a_real_call(executed, *pieces)
+    assert queries == ["real", "one", "two"]
+    assert "<tool_call>" not in visible
+
+
+def test_a_text_call_directly_before_a_real_call_still_runs(executed):
+    turns = [
+        [
+            _sse({"tool_calls": [_call_delta(0, "c1", "web_search", '{"query": "real"}')]}),
+            _sse(finish = "tool_calls"),
+            _DONE,
+        ],
+        [
+            _sse({"content": _EXAMPLE}),
+            _sse({"tool_calls": [_call_delta(0, "c2", "web_search", '{"query": "next"}')]}),
+            _sse(finish = "tool_calls"),
+            _DONE,
+        ],
+        [_sse({"content": "end"}), _sse(finish = "stop"), _DONE],
+    ]
+    visible = _visible_text(_run(FakeTransport(turns)))
+    assert sorted(call["arguments"]["query"] for call in executed) == ["example", "next", "real"]
+    assert "<tool_call>" not in visible
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_a_held_call_of_a_cut_reply_is_shown_and_not_run(executed, finish):
+    turns = [
+        [
+            _sse({"tool_calls": [_call_delta(0, "c1", "web_search", '{"query": "real"}')]}),
+            _sse(finish = "tool_calls"),
+            _DONE,
+        ],
+        [_sse({"content": _EXAMPLE}), _sse(finish = finish), _DONE],
+    ]
+    visible = _visible_text(_run(FakeTransport(turns)))
+    assert [call["arguments"]["query"] for call in executed] == ["real"]
+    assert visible.count(_EXAMPLE) == 1

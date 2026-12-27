@@ -1793,6 +1793,8 @@ async def _stream_with_studio_tools(
                             if kind == "text" and value:
                                 turn.text.append(value)
                                 yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                            elif kind == "tool_call":
+                                turn.healed.append(value)
                     structured_server = True
                     turn.merge_structured(raw_calls)
                     stamps = _mcp_provenance_by_id(turn, allowed_tool_names, mcp_stamped_ids)
