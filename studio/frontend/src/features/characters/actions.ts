@@ -240,7 +240,12 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
   const epoch = getAuthSessionEpoch();
   const sameSession = () => getAuthSessionEpoch() === epoch;
   try {
-    const persona = await charactersApi.createPersona({
+    const store = useCharactersStore.getState();
+    if (store.personasStatus !== "ready") {
+      await store.refreshPersonas();
+      if (!sameSession()) return;
+    }
+    const payload = {
       name: character.name,
       // A persona's {{user}} is itself and {{char}} the partner, the reverse of the card.
       description: applyNameMacros(
@@ -248,17 +253,24 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
         "{{user}}",
         "{{char}}",
       ),
-    });
+      isDefault: true,
+    };
+    const normalizedName = character.name.trim().toLowerCase();
+    const existing = useCharactersStore
+      .getState()
+      .personas.find((p) => p.name.trim().toLowerCase() === normalizedName);
+    const persona = existing
+      ? await charactersApi.updatePersona(existing.id, payload)
+      : await charactersApi.createPersona(payload);
     if (!sameSession()) return;
-    const store = useCharactersStore.getState();
-    store.upsertPersona(persona);
+    useCharactersStore.getState().upsertPersona(persona);
     if (character.hasAvatar) {
       try {
         const picture = await charactersApi.fetchAvatar("character", character.id, character.avatarRev);
         if (!sameSession()) return;
         const withPicture = await charactersApi.uploadPersonaAvatar(persona.id, picture);
         if (!sameSession()) return;
-        store.upsertPersona(withPicture);
+        useCharactersStore.getState().upsertPersona(withPicture);
       } catch {
       }
     }

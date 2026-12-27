@@ -157,6 +157,19 @@ test("Use as persona swaps the card's {{char}} and {{user}}, so the persona desc
   );
 });
 
+test("Use as persona updates an existing persona with the same name and sets it as default", () => {
+  const actions = read("features/characters/actions.ts");
+  const body = actions.slice(
+    actions.indexOf("export async function makePersonaFromCharacter"),
+    actions.indexOf("export async function deleteCharacter"),
+  );
+  assert.match(body, /personasStatus !== "ready"/);
+  assert.match(body, /refreshPersonas\(\)/);
+  assert.match(body, /isDefault:\s*true/);
+  assert.match(body, /charactersApi\.updatePersona\(existing\.id,\s*payload\)/);
+  assert.match(body, /charactersApi\.createPersona\(payload\)/);
+});
+
 test("a card import batch stops when the signed-in account changes", () => {
   const actions = read("features/characters/actions.ts");
   const body = actions.slice(actions.indexOf("export async function importCards"), actions.indexOf("export async function exportCharacter"));
