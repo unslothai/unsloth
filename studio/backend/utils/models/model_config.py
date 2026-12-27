@@ -2553,12 +2553,6 @@ def _gguf_identity_name(meta: Optional[dict]) -> str:
     return _re.sub(r"[\s_-]+", "-", ((meta or {}).get("general.name") or "").casefold())
 
 
-def _snapshot_model_sizes(path: Path) -> frozenset[str]:
-    # A projector's general.size_label can describe the encoder rather than its LLM.
-    millions = _re.findall(r"(?:^|[-_ ])(\d+(?:\.\d+)?m)(?=$|[-_ ])", path.stem.lower())
-    return _model_size_tokens(str(path)).union(millions)
-
-
 def _select_local_mmproj(
     p: Path,
     scan_order: list[Path],
@@ -2609,13 +2603,13 @@ def _select_local_mmproj(
     weight_meta = read_gguf_general_metadata(str(p))
     snapshot = snapshot_only or _hf_cache_snapshot(str(p)) is not None
     weight_name = _gguf_identity_name(weight_meta) if snapshot else None
-    weight_sizes = _snapshot_model_sizes(p) if snapshot_only else None
+    weight_sizes = _model_size_tokens(str(p), include_millions = True) if snapshot_only else None
     scored: list[tuple[int, Path, Path]] = []
     for resolved, c in candidates.items():
         cand_meta = read_gguf_general_metadata(str(c))
         meta_score = pairing_score(weight_meta, cand_meta)
         if weight_sizes and meta_score != 100:
-            sizes = _snapshot_model_sizes(c)
+            sizes = _model_size_tokens(str(c), include_millions = True)
             if sizes and weight_sizes.isdisjoint(sizes):
                 continue
         functional_match, mismatch = mmproj_functional_match(str(p), str(c))

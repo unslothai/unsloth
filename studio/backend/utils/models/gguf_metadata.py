@@ -955,16 +955,19 @@ def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optiona
     return True, ""
 
 
-_SIZE_TOKEN_RE = re.compile(r"[ae]?\d+(?:\.\d+)?b", re.IGNORECASE)
+_SIZE_TOKEN_RE = re.compile(r"[ae]?\d+(?:\.\d+)?[bm]", re.IGNORECASE)
 
 
-def _model_size_tokens(path: str) -> frozenset[str]:
+def _model_size_tokens(path: str, *, include_millions: bool = False) -> frozenset[str]:
     meta = read_gguf_general_metadata(path) or {}
+    # general.size_label may describe the encoder, not the paired language model.
     text = " ".join(
         (meta.get("general.name") or "", meta.get("general.basename") or "", Path(path).stem)
     )
     return frozenset(
-        token.lower() for token in re.split(r"[\s_\-]+", text) if _SIZE_TOKEN_RE.fullmatch(token)
+        token.lower()
+        for token in re.split(r"[\s_\-]+", text)
+        if (include_millions or token.endswith(("b", "B"))) and _SIZE_TOKEN_RE.fullmatch(token)
     )
 
 

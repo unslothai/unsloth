@@ -177,6 +177,7 @@ def test_smolvlm_projectors_are_not_interchangeable(tmp_path):
     )
     proj = {**shared, "general.type": "mmproj", "general.architecture": "clip"}
     _cached(snap, "500M/mmproj-SmolVLM-500M-Instruct-F16.gguf", proj)
+    _cached(snap, "other/mmproj-F16.gguf", {**proj, "general.name": "SmolVLM 500M Instruct"})
     assert not is_vision_model(str(weight))
     own = _cached(snap, "vendor/mmproj-SmolVLM-256M-Instruct-F16.gguf", proj)
     assert ModelConfig.from_identifier(str(weight)).gguf_mmproj_file == str(own.resolve())
