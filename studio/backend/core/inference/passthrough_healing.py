@@ -862,7 +862,10 @@ class StreamToolCallHealer:
         native: Optional[NativeToolFormat] = None,
         skip_leading_think: bool = False,
         prefilled_thought_closers: tuple[str, ...] = (),
+        only_at_end: bool = False,
     ) -> None:
+        """only_at_end: the server sends real calls, so markup with text after it is an example."""
+        self._only_at_end = only_at_end
         self._allowed = set(allowed_tools)
         self._think = LeadingThinkGate(prefilled_thought_closers) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
@@ -1003,6 +1006,13 @@ class StreamToolCallHealer:
                     self._holding = False
                     continue
                 return events
+            if self._only_at_end:
+                tail = self._buffer[spans[-1][1] :].lstrip()
+                if _earliest_signal(tail) == 0 or _partial_signal_suffix(tail) == len(tail):
+                    return events
+                events.append(("text", self._buffer))
+                self._buffer, self._holding = "", False
+                return events
             pos = 0
             run_end = spans[0][1]
             for order, (call, (start, end)) in enumerate(zip(parsed, spans)):
@@ -1065,6 +1075,8 @@ class StreamToolCallHealer:
             allow_incomplete = True,
             with_spans = True,
         )
+        if self._only_at_end and parsed and residue[spans[-1][1] :].strip():
+            return [("text", residue)]
         events: list = []
         pos = 0
         any_promoted = False

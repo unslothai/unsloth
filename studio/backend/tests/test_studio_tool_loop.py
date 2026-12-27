@@ -2786,3 +2786,34 @@ def test_each_python_call_runs_with_the_analysis_its_own_classification_made(exe
     assert all(isinstance(a, tools_mod.PythonCallAnalyses) for a in handed)
     assert handed[0] is not handed[1]
     assert [a for _code, a in classified] == handed
+
+
+_EXAMPLE = '<tool_call>{"name": "web_search", "arguments": {"query": "example"}}</tool_call>'
+
+
+def _after_a_real_call(executed, *pieces):
+    real = _call_delta(0, "c1", "web_search", '{"query": "real"}')
+    turns = [
+        [_sse({"tool_calls": [real]}), _sse(finish = "tool_calls"), _DONE],
+        [*(_sse({"content": piece}) for piece in pieces), _sse(finish = "stop"), _DONE],
+        [_sse({"content": "end"}), _sse(finish = "stop"), _DONE],
+    ]
+    lines = _run(FakeTransport(turns))
+    return [call["arguments"]["query"] for call in executed], _visible_text(lines)
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_an_example_in_the_text_of_a_server_with_real_calls_is_not_run(executed, size):
+    """#27193: the reply explains the call markup."""
+    text = f"The template writes {_EXAMPLE} for a call."
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    queries, visible = _after_a_real_call(executed, *pieces)
+    assert queries == ["real"]
+    assert text in visible
+
+
+def test_a_call_that_ends_the_text_still_runs_after_real_calls(executed):
+    second = _EXAMPLE.replace("example", "second")
+    queries, visible = _after_a_real_call(executed, "Let me check. ", _EXAMPLE, "\n", second, "\n")
+    assert queries == ["real", "example", "second"]
+    assert "<tool_call>" not in visible
