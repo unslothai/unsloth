@@ -5820,6 +5820,7 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
         model_name = _llama_public_model_id(llama_backend, payload.model),
         full_access = full_access,
         user_folder = await _tools_run_in_user_folder(payload, server_tools),
+        mcp_availability = _mcp_availability_for_payload(payload),
     )
     messages = _append_to_system_message(messages, nudge)
     from core.inference.tool_loop_controller import restore_replayed_tool_results
@@ -6877,6 +6878,31 @@ def _plain_content(message):
     return content
 
 
+def _mcp_availability_for_payload(payload, *, external: bool = False) -> str:
+    """Compact MCP availability block for this chat (UP-3); read-only, no probe.
+
+    An external provider gets counts and reason classes only — never server names.
+    """
+    from core.inference.tools import mcp_availability_summary
+    from state.tool_policy import get_tool_policy
+
+    if get_tool_policy() is False:
+        off_reason = "paused by host policy (tools disabled)"
+    elif not bool(getattr(payload, "mcp_enabled", False)):
+        off_reason = "MCP tools are off for this chat"
+    else:
+        off_reason = None
+    return mcp_availability_summary(
+        session_id = getattr(payload, "session_id", None),
+        include_names = not external,
+        mcp_off_reason = off_reason,
+    )
+
+
+def _append_mcp_availability(nudge: str, mcp_availability: str) -> str:
+    return (nudge + "\n\n" + mcp_availability) if mcp_availability else nudge
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
@@ -6926,6 +6952,7 @@ def _build_tool_action_nudge(
     full_access_only: bool = False,
     user_folder: bool = False,
     skill_sections: Optional[list[str]] = None,
+    mcp_availability: str = "",
 ) -> str:
     from core.inference.brief_tools import in_few_words
 
@@ -6975,7 +7002,7 @@ def _build_tool_action_nudge(
 
     app_notes = mcp_server_notes(tools, compact = compact)
     if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
+        return _append_mcp_availability(" ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip), mcp_availability)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
@@ -6999,7 +7026,7 @@ def _build_tool_action_nudge(
         tips.append(app_notes)
         if brief and has_web:
             tips.append(_TOOL_ADDRESS_TIP)
-        return " ".join(tip for tip in tips if tip)
+        return _append_mcp_availability(" ".join(tip for tip in tips if tip), mcp_availability)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
         if has_research:
@@ -7007,7 +7034,7 @@ def _build_tool_action_nudge(
         if has_skills:
             tips.append(skill_tip)
         tips.extend((ask_tip, app_notes))
-        return " ".join(tip for tip in tips if tip)
+        return _append_mcp_availability(" ".join(tip for tip in tips if tip), mcp_availability)
 
     compact_web_tip = compact
     tool_tip_parts: list[str] = []
@@ -7038,7 +7065,7 @@ def _build_tool_action_nudge(
     if has_web:
         tool_tip_parts.append(_TOOL_ADDRESS_TIP)
     # The date goes on the system prompt, so tool-less chats still get it.
-    return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
+    return _append_mcp_availability(_TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts), mcp_availability)
 
 
 _RAG_GROUNDING_NUDGE = (
@@ -35283,6 +35310,7 @@ async def _proxy_to_external_provider(
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, studio_tool_payloads),
                 full_access_only = True,
+                mcp_availability = _mcp_availability_for_payload(payload, external = True),
             )
             if payload.tool_choice != "none":
                 _codex_nudge = _apply_compaction_nudge(
@@ -35983,6 +36011,7 @@ async def _proxy_to_external_provider(
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, external_studio_tools),
             full_access_only = True,
+            mcp_availability = _mcp_availability_for_payload(payload, external = True),
         )
         # Without this nudge the model doesn't know evicted turns exist; skip it when calls are disabled.
         if not _calls_disabled:
@@ -40153,6 +40182,7 @@ async def produce_openai_chat_completions(
                 model_name = model_name,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
+                mcp_availability = _mcp_availability_for_payload(payload),
             )
 
             _nudge = await _apply_rag_nudge(_nudge, tools_to_use, rag_scope = payload.rag_scope)
@@ -42423,6 +42453,7 @@ async def produce_openai_chat_completions(
             model_name = model_name,
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, _sf_tools_to_use),
+            mcp_availability = _mcp_availability_for_payload(payload),
         )
 
         _sf_nudge = await _apply_rag_nudge(_sf_nudge, _sf_tools_to_use, rag_scope = payload.rag_scope)
@@ -51314,6 +51345,7 @@ async def _mlx_count_chat_tokens(
                 model_name = public_model_id(active) or payload.model,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, _count_studio_tools),
+                mcp_availability = _mcp_availability_for_payload(payload),
             ),
             _count_studio_tools,
             rag_scope = payload.rag_scope,
@@ -51967,6 +51999,7 @@ async def chat_count_tokens(
                     model_name = _llama_public_model_id(llama_backend, payload.model),
                     full_access = bool(payload.bypass_permissions),
                     user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
+                    mcp_availability = _mcp_availability_for_payload(payload),
                 ),
                 tools_to_use,
                 rag_scope = payload.rag_scope,
@@ -54137,6 +54170,7 @@ async def anthropic_messages(
             model_name = model_name,
             full_access = _full_access,
             user_folder = await _tools_run_in_user_folder(payload, openai_tools),
+            mcp_availability = _mcp_availability_for_payload(payload),
         )
 
         if _nudge:
