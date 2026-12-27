@@ -9,7 +9,6 @@ const known = new Map<string, number | null>();
 
 export type ListedModel = { id: string; sizeBytes: number | null };
 
-/** What picking each model puts on disk: often a GGUF far smaller than the listed repo. */
 export function useEmbeddingDownloadSizes(
   models: readonly ListedModel[],
   enabled: boolean,

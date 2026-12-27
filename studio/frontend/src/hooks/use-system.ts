@@ -39,7 +39,7 @@ export interface GpuDevice {
   power_limit_w?: number | null;
   pcie_link_width?: number;
   pcie_link_gen?: number;
-  /** Inference inventory only. true: proven displayed /api/system GPU; false: proven not; else unknown. */
+  /** Inference inventory only. true/false: proven; else unknown. */
   is_displayed_gpu?: boolean | null;
 }
 
@@ -58,12 +58,13 @@ export { aggregateGpuMemoryTotalGb } from "./gpu-vram";
 
 export interface SystemInfoResponse {
   memory_refreshed?: boolean;
-  /** Client-set: check before showing host verdicts, or placeholders read as fact. */
+  /** Client-set: check before showing host verdicts. */
   status: SystemInfoStatus;
   stale?: boolean;
   platform: string;
   python_version: string;
   device_backend: "cuda" | "rocm" | "cpu" | "mlx" | "xpu";
+  image_gguf_vulkan?: boolean;
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
@@ -144,7 +145,7 @@ let vulkanRetrySubscribers = 0;
 let vulkanRetryId: number | null = null;
 let vulkanRetryAttempt = 0;
 let vulkanRetryDeferred = false;
-// Hung requests must not hold systemFetchPromise: refreshMemory callers await it.
+// Hung requests must not hold systemFetchPromise.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
 
 const DEFAULT_SYSTEM: SystemInfoResponse = {

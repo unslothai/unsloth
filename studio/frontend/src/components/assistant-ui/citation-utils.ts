@@ -54,7 +54,7 @@ export function withoutRagSources(result: unknown): unknown {
   const marker = `\n${RAG_SOURCES_SENTINEL}`;
   const tail = result.lastIndexOf(marker);
   if (tail < 0) return result;
-  // A recalled message may quote the marker; only a whole trailing list counts.
+  // A message may quote the marker; only a whole trailing list counts.
   try {
     const sources: unknown = JSON.parse(result.slice(tail + marker.length));
     return Array.isArray(sources) ? result.slice(0, tail) : result;
@@ -191,7 +191,7 @@ export function numberedCitations(parts: MessageParts): Citation[] {
   });
 }
 
-/** Older versions number every search from 1, so there a repeated number names no single passage. */
+/** Older versions number every search from 1, so a repeat names no single passage. */
 export function citationsByNumber(
   citations: readonly Citation[],
 ): Map<number, Citation> {
@@ -212,13 +212,13 @@ export function isPassage(citation: Citation): boolean {
   return citation.text.trim().length > 0;
 }
 
-/** number: the `<chunk id>` the model was given; its 1-based position in results from older versions. */
+/** number: the model's `<chunk id>`; 1-based position in older versions. */
 export interface Passage {
   citation: Citation;
   number: number;
 }
 
-/** A skipped empty chunk still keeps its number. */
+/** A skipped empty chunk keeps its number. */
 export function orderedPassages(
   citations: readonly Citation[],
   limit = Number.POSITIVE_INFINITY,

@@ -572,10 +572,11 @@ def _loopback_bind_host_for(host: str) -> str:
 
 
 def _direct_server_url(host: str, port: int) -> "Optional[str]":
-    """The API panel's direct (non-tunnel) base, or None when this launch has no address worth publishing. The
-    frontend prefers any non-null server_url over the origin the client reached, so publishing
-    ``http://0.0.0.0:<port>`` (a wildcard bind with no LAN address: WSL behind NAT, loopback-only) would
-    put an unroutable address in the API examples, the desktop agent command and a copied preview link."""
+    """Direct (non-tunnel) base, or None when no address is worth publishing. The frontend prefers
+    any non-null server_url over the origin the client reached, so http://0.0.0.0:<port> (a
+    wildcard bind with no LAN address) would put an unroutable address in API examples, the
+    desktop agent command and preview links.
+    """
     # TLS certs usually name a DNS host, not the LAN IP: None for https.
     if not port or port <= 0 or _url_scheme == "https":
         return None
@@ -1023,9 +1024,10 @@ def _own_studio_on_port(port: int, host: str) -> "int | None":
 
 
 def _legacy_studio_on_port(port: int) -> "int | None":
-    """A pre-upgrade server recorded only its PID, so match it to the listener. Falling back past one leaves it
-    running while `_write_pid_file` overwrites the only record of it. When the listener is unknowable,
-    assume it is ours."""
+    """A pre-upgrade server recorded only its PID, so match it to the listener; if that is
+    unknowable, assume it is ours. Falling back past one leaves it running with its only record
+    overwritten.
+    """
     record = _read_pid_record(_PID_FILE)
     if record is None:
         return None
@@ -1160,8 +1162,7 @@ def _remove_startup_marker() -> None:
 
 
 def _record_written_at(path: Path) -> float:
-    """When *path* was last written, or 0.0 when the filesystem will not say. 0.0 makes an unreadable time the
-    oldest possible, so it never wins the "which statement about this PID came last" comparison below."""
+    """0.0 when the time is unreadable: oldest possible, so it never wins the "which statement about this PID came last" comparison."""
     try:
         return path.stat().st_mtime
     except OSError:
@@ -1242,9 +1243,7 @@ def _resolve_port(
     port: int,
     avoid_own_studio: bool = True,
 ) -> int:
-    """The requested port, or the next free one. With ``avoid_own_studio`` this aborts rather than falling back
-    past one of our own servers, on *port* itself or anywhere in the fallback range, since skipping one is
-    what strands it."""
+    """With ``avoid_own_studio``, abort rather than fall back past one of our own servers, which would strand it."""
     if _is_port_free(host, port):
         return port
     if avoid_own_studio:
@@ -1703,9 +1702,7 @@ _DEFAULT_FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend" / "
 
 
 def _iter_frontend_fallback_candidates() -> "list[Path]":
-    """Yield `studio/frontend/dist` paths to try when the default is missing, covering PATH-shadowed binaries
-    whose __file__ resolves into a site-packages tree with no vite build (e.g. plain `pip install
-    unsloth`)."""
+    """Fallbacks for PATH-shadowed binaries whose __file__ resolves into a site-packages tree with no vite build."""
     import ast
     import re
 
@@ -1772,14 +1769,11 @@ def _missing_frontend_is_fatal(*, tunnel_only: bool) -> bool:
 
 
 class _AsyncLogFile:
-    """Session-log file writes on one daemon thread, so a saturated disk cannot stall the event loop.
-
-    Every route, /api/health included, used to block on the event loop thread inside write() while a
-    model download saturated the disk. Callers now append to a bounded in-memory queue and return; the
-    writer thread drains it in order and flushes after each batch. A full queue drops the newest data
-    and counts it (the writer logs the count once it catches up) instead of blocking the caller.
-    drain() waits, bounded, for the queue to empty; close() drains, stops the thread, and switches to
-    direct writes so late shutdown output still lands. UNSLOTH_STUDIO_SYNC_FILE_LOG=1 opts out."""
+    """Session-log file writes on one daemon thread, so a saturated disk cannot stall the event
+    loop. A full queue drops the newest data and counts it instead of blocking. close() drains,
+    then switches to direct writes so late shutdown output still lands.
+    UNSLOTH_STUDIO_SYNC_FILE_LOG=1 opts out.
+    """
 
     _MAX_QUEUED_CHARS = 16 * 1024 * 1024
 

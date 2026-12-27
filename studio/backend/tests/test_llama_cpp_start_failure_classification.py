@@ -1639,6 +1639,10 @@ class TestTheRedactionHolesCodexFound:
     def test_a_widened_name_does_not_redact_ordinary_output(self, line):
         assert "***" not in LlamaCppBackend._scrub_secret_values(line, ())
 
+    def test_a_url_password_holding_an_at_sign_is_replaced_whole(self):
+        cleaned = LlamaCppBackend._scrub_secret_values("get http://dan:pa@ss99word@gpu.local/v1")
+        assert cleaned == "get http://***@gpu.local/v1"
+
     @pytest.mark.parametrize(
         "order", [("abcdefgh", "abcdefgh VERYSECRET"), ("abcdefgh VERYSECRET", "abcdefgh")]
     )

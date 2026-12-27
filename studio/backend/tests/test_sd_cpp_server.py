@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import io
 import threading
 
@@ -153,6 +154,7 @@ def _server_with(popen, client):
 def test_start_becomes_ready_when_capabilities_200(patched, caplog):
     patched.setattr(srv, "_verbose_native_logs", lambda: False)
     caplog.set_level("INFO", logger = srv.__name__)
+    patched.setattr(srv, "logger", logging.getLogger(srv.__name__))
     popen = _FakePopen(lines = ["loading model", "listening on: http://127.0.0.1:1"])
     patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)
     client = _FakeClient(get = lambda url: _Resp(200, {"model": {"path": "/m/z.gguf"}}))

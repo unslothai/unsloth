@@ -32,7 +32,7 @@ type BusyKind = "initial" | "more";
 /** Calls this gap blocks queue a trailing fire, or filters starve. */
 const MIN_FETCH_INTERVAL_MS = 350;
 
-// Mirrors hf-cache.ts modelInfo TTL.
+// Mirrors hf-cache.ts modelInfo TTL
 const STALE_AFTER_MS = 5 * 60 * 1000;
 const nextRetry = (n: number) => n + 1;
 

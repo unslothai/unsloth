@@ -22,7 +22,7 @@ _RADEON = {
     "gfx1200": {_H3_IMAGE: ((15.5, 27.0),), _QWEN_TURBO: ((15.5, 27.0),)},
     "gfx1201": {_H3_IMAGE: ((31.0, 29.0),), _LTX25: ((31.0, 110.0),)},
 }
-# Shared memory GiB the driver gives the GPU.
+# Shared GiB the driver gives the GPU.
 _RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0, _LTX25: 72.0}}
 # Max shared GiB off Linux: above it Auto loads untested bf16.
 _INT8_POOL_MAX = {_LTX25: 78.5}
@@ -75,7 +75,7 @@ def shared_memory_fit_tiers(
 
 
 def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
-    """Linux only, not WSL2: Windows counts mapped files as used memory."""
+    """Linux only, not WSL2: Windows counts mapped files as used."""
     if not sys.platform.startswith("linux"):
         return {}
     from utils.paths.path_utils import _is_wsl

@@ -523,7 +523,7 @@
         configurable: true
       });
     } catch (e) {
-      /* cosmetic only: some feature detection sniffs constructor names */
+      /* cosmetic: some feature detection reads constructor names */
     }
 
     try {

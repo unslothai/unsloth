@@ -81,7 +81,7 @@ def _exact(specifier):
     "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
 )
 def test_no_requirement_file_fights_the_windows_versions(env):
-    """Installed with constraints.txt: differing versions fail the install."""
+    """Versions differing from constraints.txt fail the install."""
     fixed = dict(_live(_file_rows(REQUIREMENTS / "single-env" / "constraints.txt"), env))
     clashes = []
     for path in sorted(REQUIREMENTS.rglob("*.txt")):
@@ -122,7 +122,7 @@ def test_pip_limits_are_the_versions_of_studio(env):
 )
 @pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
 def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
-    """Up to 2026.8.22, `unsloth.exe` loads PyYAML in updates, which can block replacing it."""
+    """Up to 2026.8.22, `unsloth.exe` loads PyYAML, which can block replacing it."""
     allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
     assert allowed.contains("6.0.3")
     assert allowed.contains("6.0.5")
@@ -133,7 +133,6 @@ def test_an_update_leaves_the_pydantic_of_an_older_installation(python):
     """`unsloth.exe` loads pydantic-core; pydantic pins it exactly."""
     (allowed,) = _pins("studio.txt", "pydantic", "win32", "AMD64", python)
     allowed = SpecifierSet(allowed)
-    # New installations get 2.13.4.
     assert [v for v in ("2.12.5", "2.13.3", "2.13.4", "2.13.5", "2.14.4") if v in allowed] == [
         "2.12.5",
         "2.13.3",

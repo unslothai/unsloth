@@ -112,7 +112,7 @@ function isHidden(name: string): boolean {
   return name.startsWith(".");
 }
 
-// Skip hidden paths, else .thumbs jpegs re-upload as training images.
+// Keeps .thumbs jpegs out of training images.
 function inHiddenPath(file: File): boolean {
   const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
   return relative ? relative.split("/").slice(1).some(isHidden) : false;

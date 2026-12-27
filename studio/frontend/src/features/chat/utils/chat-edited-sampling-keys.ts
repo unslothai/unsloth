@@ -3,7 +3,7 @@
 
 const STORAGE_KEY = "unsloth_chat_edited_sampling_keys";
 
-// Always reread: another tab may have written.
+// Another tab may write.
 function editedSamplingKeysByChat(): Record<string, unknown> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");

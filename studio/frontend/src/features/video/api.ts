@@ -118,6 +118,7 @@ export interface VideoGenerateProgress {
   // How long the engine decodes, and the part of it that is done when it says so.
   phase_seconds?: number | null;
   phase_fraction?: number | null;
+  eta_without_decode?: boolean;
   preview?: string | null;
   preview_seq?: number;
   video?: GalleryVideo | null;
@@ -183,10 +184,10 @@ export interface VideoLoadRequest {
 }
 
 export interface VideoReferenceVideo {
-  // Base64/data-URL video file, 2 to 15 seconds.
+  // Base64/data-URL video file, 2 to 15s.
   video: string;
   audio?: string;
-  // Send both endpoints or neither; duration must be 2 to 15s.
+  // Send both or neither; duration 2 to 15s.
   trim_start_seconds?: number;
   trim_end_seconds?: number;
 }

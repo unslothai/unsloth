@@ -27,7 +27,7 @@ export function readLegacyPinnedChatIds(
       const organization = JSON.parse(layout ?? "null");
       order = ids(organization?.state?.manualOrder?.pinned);
     } catch {
-      // A damaged sidebar preference must not drop otherwise valid pins.
+      // Damaged: skip.
     }
     const rank = new Map(order.map((id, index) => [id, index]));
     return pinned.sort((a, b) => (rank.get(a) ?? -1) - (rank.get(b) ?? -1));
@@ -49,7 +49,7 @@ export function writeLocalPinnedChatIds(
   );
 }
 
-/** Sign-out clears the journal; keep pins older backends saved only there. */
+/** Sign-out clears the journal: keep pins saved only there. */
 export function preserveFallbackPins(
   storage: Pick<Storage, "setItem">,
   readFallback: () => { pinnedIds: string[] } | undefined,
@@ -58,7 +58,7 @@ export function preserveFallbackPins(
     const saved = readFallback();
     if (saved) writeLocalPinnedChatIds(storage, saved.pinnedIds);
   } catch {
-    // A damaged journal has nothing to keep.
+    // ignore
   }
 }
 

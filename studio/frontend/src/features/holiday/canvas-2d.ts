@@ -25,7 +25,7 @@ export function blinkOffscreen(
   return hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
-// A canvas transfers only once, so a later engine must reuse its surface.
+// Canvas transfers once: reuse.
 const surfaces = new WeakMap<HTMLCanvasElement, Surface2D>();
 
 export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
@@ -41,7 +41,7 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
 }
 
 function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
-  // softwareCompositing() last: creates a WebGL context.
+  // Last: creates WebGL
   const offscreen =
     blinkOffscreen(
       typeof navigator === "undefined" ? "" : navigator.userAgent,
@@ -56,14 +56,14 @@ function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
         return { ctx, buffer, offscreen: true };
       }
     } catch {
-      // A canvas with a context cannot be transferred: draw directly.
+      // Has a context.
     }
   }
   let ctx: CanvasRenderingContext2D | null = null;
   try {
     ctx = canvas.getContext("2d");
   } catch {
-    // Transferred elsewhere: no 2D context here.
+    // No 2D context.
   }
   return ctx ? { ctx, buffer: canvas, offscreen: false } : null;
 }

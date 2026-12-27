@@ -174,7 +174,7 @@ def _case_cross(native, dist, rank, tmp, saver, loader):
             arms[arm]["max_rel"] = _max_rel(saved, _full_optim(m, o)["state"])
             arms[arm]["losses"] = [_step(m, o, step, rank).item() for step in (3, 4)]
             arms[arm]["after"] = _full_model(m)
-        except BaseException as exc:  # CheckpointException: a BaseException
+        except BaseException as exc:
             res[f"{arm}_error"] = f"{type(exc).__name__}: {str(exc)[:400]}"
     if len(arms) == 2:
         res["uint8"] = arms["dcp"]["uint8"]
@@ -209,7 +209,7 @@ def _case_reshard(native, dist, rank, tmp, phase):
     res = {"world": dist.get_world_size()}
     try:
         native.native_load_optimizer(model, opt, os.path.join(ckpt, "optimizer_dcp"))
-    except BaseException as exc:  # CheckpointException: a BaseException
+    except BaseException as exc:
         res["error"] = f"{type(exc).__name__}: {str(exc)[:400]}"
         return res
     want = torch.load(ref, weights_only = False)
@@ -299,7 +299,7 @@ def _worker(rank, world, port, out, case, tmp):
                 native, dist, rank, tmp
             )
         out.put((rank, res))
-    except BaseException as exc:  # CheckpointException: a BaseException
+    except BaseException as exc:
         import traceback
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
     finally:
