@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""KTO reads its rows in order, and TRL before 1.20 puts up to 1,000 good answers before their bad ones."""
 
 import ast
 import importlib
@@ -31,7 +30,6 @@ def kto_trainer_shuffle_rows_once(function_name, function):
 
 
 def shuffle_rows_of_trl_kto():
-    """For TRL's own class: the CPU backend, trl.experimental, and CUDA when Unsloth's trainer cannot be built."""
     try:
         importlib.import_module("trl.trainer.kto_trainer")
     except Exception:
@@ -57,7 +55,6 @@ def _shuffle_in_place(cls, name):
         tree = ast.parse(f"class {cls.__name__}:\n{shuffled}")
         lines = zip(source.split("\n"), shuffled.split("\n"))
         added = next(i for i, (old, new) in enumerate(lines, 2) if old != new)
-        # TRL's own line numbers: tracebacks, debuggers and inspect.getsource read its file.
         for node in ast.walk(tree):
             for field in ("lineno", "end_lineno"):
                 if hasattr(node, field):

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""KTO mixes good and bad answers in TRL's own trainer too: on the CPU backend, and where CUDA falls back to it."""
 
 import inspect
 import json
@@ -107,11 +106,9 @@ def test_the_trainer_that_cuda_falls_back_to_shuffles_too():
     shuffling = [(n, f) for n, f in methods if "shuffle" in f.__code__.co_names]
     assert shuffling
     for name, function in shuffling:
-        # Unsloth's trainer is built from this text: still the right lines of TRL's file.
         source = inspect.getsource(function)
         assert f"def {name}(" in source and "self.calculate_KL" in source
         assert kto_trainer_shuffle_rows_once(name, source).count("dataset.shuffle(") == 1
-        # Tracebacks and debuggers read these numbers too.
         in_file = compile(
             Path(function.__code__.co_filename).read_text(encoding = "utf-8"), "trl", "exec"
         )
