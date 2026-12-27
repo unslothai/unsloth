@@ -1107,6 +1107,28 @@ def _archive_groups(
         pending, needs, snapshots = [], [], []
         max_chunks = _archive_embed_max_chunks()
         collected = skipped = 0
+        waiting: list = []
+
+        def split(group, span, digest, text, seats, budget, legacy_hash) -> bool:
+            """Whether the vectors of this turn are ready."""
+            nonlocal chunk_limit, collected
+            if _resting():
+                raise _EmbedderResting
+            if chunk_limit is None:
+                chunk_limit = embeddings.chunk_tokens(model)
+            chunks = _turn_chunks(text, chunk_limit, count)
+            if not chunks:
+                return True
+            hits = _cached_vectors(expected_identity, [chunk.text for chunk in chunks])
+            need = sum(v is None for v in hits)
+            if vectors_only and need:
+                return False
+            pending.append((group, span, digest, chunks, seats, budget, legacy_hash))
+            needs.append(need)
+            snapshots.append(hits)
+            collected += need
+            return not need
+
         for group, span in groups:
             if cancel_check is not None and cancel_check():
                 return 0
@@ -1138,38 +1160,21 @@ def _archive_groups(
                 continue
             if vectors_only and not copies:
                 continue
-            if collected >= max_chunks or (
-                rest_later and (skipped or len(pending) >= _QUESTION_MAX_TURNS)
-            ):
+            if collected >= max_chunks or len(waiting) >= _QUESTION_MAX_TURNS:
                 skipped += 1
                 continue
-            if _resting():
-                raise _EmbedderResting
-            if chunk_limit is None:
-                chunk_limit = embeddings.chunk_tokens(model)
-            chunks = _turn_chunks(text, chunk_limit, count)
-            if chunks:
-                hits = _cached_vectors(expected_identity, [chunk.text for chunk in chunks])
-                need = sum(v is None for v in hits)
-                if vectors_only and need:
-                    # The worker goes through the turns in this order.
-                    break
-                pending.append(
-                    (
-                        group,
-                        span,
-                        digest,
-                        chunks,
-                        seats,
-                        budget,
-                        legacy_hash,
-                    )
-                )
-                needs.append(need)
-                snapshots.append(hits)
-                collected += need
+            entry = (group, span, digest, text, seats, budget, legacy_hash)
+            if rest_later:
+                waiting.append(entry)
+            elif not split(*entry) and vectors_only:
+                # The worker goes through the turns in this order.
+                break
         if rest_later and skipped:
             raise _LeftToTheGap
+        for entry in waiting:
+            if collected >= max_chunks:
+                raise _LeftToTheGap
+            split(*entry)
         if not pending:
             return 0
 

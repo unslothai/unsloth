@@ -5902,6 +5902,10 @@ def test_a_question_leaves_many_missing_vectors_to_the_gap_after_the_reply(conn,
     assert calls == [] and _vectors(conn, "later-vectors") == (90, 0)
     found = conversation_archive.recall("later-vectors", "later question 80 unique 80")
     assert "later answer 80" in found[0]
+    with monkeypatch.context() as patch:
+        # The next question sees that before it splits a single turn.
+        patch.setattr(conversation_archive, "_turn_chunks", None)
+        conversation_archive.archive_turns("later-vectors", *evicted, rest_later = True)
 
     monkeypatch.setattr(conversation_archive, "_STORE_EVERY", 32)
     _run_gap()
