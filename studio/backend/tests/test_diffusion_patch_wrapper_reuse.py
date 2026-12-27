@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import gc
+import weakref
 
 import pytest
 
@@ -99,7 +100,7 @@ def test_a_reload_puts_the_same_functions_back(family, monkeypatch):
         uninstall()
 
 
-def test_zimage_reloads_add_no_compiled_versions():
+def test_zimage_reloads_reuse_the_code_but_not_the_model():
     from core.inference import diffusion_zimage_fused as zf
     from diffusers.models.transformers.transformer_z_image import ZImageTransformerBlock
 
@@ -113,16 +114,20 @@ def test_zimage_reloads_add_no_compiled_versions():
             assert zf._patch_class() and zf._patch_ff()
             block = ZImageTransformerBlock(0, 64, 2, 2, 1e-5, True, modulation = False).eval()
             block.compile(backend = "eager", dynamic = True)
+            args = (
+                torch.randn(1, 8, 64),
+                torch.ones(1, 8, dtype = torch.bool),
+                torch.polar(torch.ones(1, 8, 16), torch.zeros(1, 8, 16)),
+            )
             with torch.no_grad():
-                block(
-                    torch.randn(1, 8, 64),
-                    torch.ones(1, 8, dtype = torch.bool),
-                    torch.polar(torch.ones(1, 8, 16), torch.zeros(1, 8, 16)),
-                )
+                # each load has weights of its own
+                assert torch.equal(block(*args), block.forward(*args))
             counts.append(len(entries(code)))
             zf.uninstall()
+            held = [weakref.ref(block), *map(weakref.ref, block.parameters())]
             del block
             gc.collect()
+            assert not any(ref() is not None for ref in held)
     finally:
         zf.uninstall()
         torch._dynamo.reset()
