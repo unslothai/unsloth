@@ -1547,6 +1547,7 @@ function scheduleGenerationRecovery(
                     metadata: {
                       ...item.message.metadata,
                       custom: nextMetadata,
+                      ...(nextMetadata.timing ? { timing: nextMetadata.timing } : {}),
                     },
                   } as ThreadMessage,
                 }
