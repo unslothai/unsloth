@@ -137,6 +137,18 @@ def test_no_other_way_is_said_plainly(host, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("repo", [H3_IMAGE, "unsloth/FLUX.2-klein-4B-GGUF"])
+def test_an_install_without_pytorch_is_not_sent_to_diffusers(host, monkeypatch, repo):
+    host(*SPARK)
+    monkeypatch.setattr("core.inference.torch_free.torch_absent", lambda: True)
+    fam = detect_family(repo)
+    with pytest.raises(r.NativePackageMissing) as refusal:
+        r.refuse_diffusers_without_torch(fam, "gguf", r.predict_engine(fam, model_kind = "gguf"))
+    text = str(refusal.value)
+    assert "no package for Linux aarch64" in text and "upgrade to the full install" in text
+    assert "Diffusers" not in text
+
+
 def _download(
     repo,
     monkeypatch,

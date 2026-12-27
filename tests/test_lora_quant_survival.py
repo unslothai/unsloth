@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import re
 import sys
 
 import pytest
@@ -109,7 +110,7 @@ def test_both_quantized_exports_report_before_merging():
         'print(f"Unsloth: Merging to 16bit before torchao {kind} quantization...")',
     ):
         head = src[: src.index(marker)]
-        assert "_report_lora_quant_survival(model, " in head[-400:], marker
+        assert re.search(r"_report_lora_quant_survival\(\s*model,", head[-400:]), marker
 
 
 def test_compressed_export_keeps_its_decorator():
