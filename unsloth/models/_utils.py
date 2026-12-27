@@ -8525,7 +8525,7 @@ def _kept_outputs_step(trainer, inputs):
         if swap is None:
             return False
         if hasattr(kept, "MICRO_BATCHES"):
-            # Only the last micro-batch before an update runs the optimizer: the trial compares whole updates.
+            # The trial compares whole updates: each step spans gradient_accumulation_steps micro-batches.
             args = None if _KEPT_OUTPUTS_KIND["windows"] else getattr(trainer, "args", None)
             kept.MICRO_BATCHES[0] = max(
                 int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
