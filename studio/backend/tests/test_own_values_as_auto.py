@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import threading
@@ -1006,3 +1007,67 @@ def test_a_drafter_file_in_the_arguments_is_one_auto_can_use():
     assert L._drafters_named_in(named, ("a", None, "b")) == ("a", None, "b")
     assert L._drafters_named_in(named[2:], (None, None, None)) == (None, None, None)
     assert L._drafters_named_in(("-c", "8192"), ("a", None, None)) == ("a", None, None)
+
+
+IQ3_16_R16 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r16|"
+CACHE_RAM_FORMS = {
+    "long": ["--cache-ram", "auto"],
+    "short": ["-cram", "auto"],
+    "inline": ["--cache-ram=auto"],
+    "no_limit": ["-cram", "-1"],
+    "off": ["-cram", "0"],
+    "number": ["-cram=900"],
+}
+
+
+def test_every_form_of_the_prompt_cache_size_loads(tmp_path):
+    H.needs_fork()
+    profiles = {
+        **{
+            name: {**AUTO, "avail_mib": 9216, "extra_args": args}
+            for name, args in CACHE_RAM_FORMS.items()
+        },
+        "none": {**AUTO, "avail_mib": 9216},
+        "ctx_long": {**AUTO, "ctx": 65536, "extra_args": ["--cache-ram", "auto"]},
+    }
+    cells = [IQ3_16_R16 + name for name in ("none", *CACHE_RAM_FORMS)] + [QWEN4_16 + "ctx_long"]
+    typed, by_env = H.plan_variants(
+        tmp_path,
+        [(cells, {}, RELEASE), ([IQ3_16_R16 + "none"], {"LLAMA_ARG_CACHE_RAM": "auto"}, RELEASE)],
+        profiles,
+    )
+    auto = typed[IQ3_16_R16 + "none"][2]
+    assert H.flag(auto, "--spec-type") == "draft-dflash"
+    assert by_env[IQ3_16_R16 + "none"][0]["argv"]
+    for name, args in CACHE_RAM_FORMS.items():
+        argv = typed[IQ3_16_R16 + name][0]["argv"]
+        assert args_repeat(args, argv), (name, argv)
+        assert H.flag(argv, "--spec-type") == "draft-dflash", (name, argv)
+    assert args_repeat(["--cache-ram", "auto"], typed[QWEN4_16 + "ctx_long"][0]["argv"])
+
+
+def test_launch_facts_read_every_spelling():
+    base = ["llama-server", "-c", "8192", "--spec-type", "draft-mtp"]
+
+    def facts(*args, **env):
+        return L._LaunchFacts.read([*base, *args], env, False, 0.35)
+
+    sizes = {name: facts(*args).prompt_cache_mib for name, args in CACHE_RAM_FORMS.items()}
+    default = L._LLAMA_CACHE_RAM_DEFAULT_MIB
+    assert sizes == {
+        "long": default,
+        "short": default,
+        "inline": default,
+        "no_limit": math.inf,
+        "off": 0,
+        "number": 900,
+    }
+    assert facts(LLAMA_ARG_CACHE_RAM = "auto").prompt_cache_mib == default
+    assert facts(LLAMA_ARG_CACHE_RAM = "-1").prompt_cache_mib == math.inf
+    switched = facts("--cache-ram", "0", LLAMA_KV_LEND = "1")
+    assert switched.gives_back(facts("-cram", "0"))
+    assert not switched.gives_back(facts("-cram", "-1"))
+    short = facts("-ctk", "q8_0", "-ctv=q8_0", "-cram=900", "-fitt", "608")
+    assert short.args == tuple(base) and short.fit_target_mib == 608
+    odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
+    assert odd.draft_depth == odd.prompt_group == 0

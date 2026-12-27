@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import _launch_plan_harness as H
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("qwen4_4090_ubatch")
+
+Q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+IQ3 = "/m/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+SWITCH = "UNSLOTH_QWEN4_4090_UBATCH"
+
+
+@pytest.fixture
+def keeps(monkeypatch):
+    def ask(
+        free_mib = 23200,
+        *,
+        card = "NVIDIA GeForce RTX 4090",
+        linux = True,
+        backend = "cuda",
+        link = 31.5,
+        env = None,
+        **kw,
+    ):
+        monkeypatch.setattr(lc, "_x86_64_linux", lambda: linux)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_cuda_device_info", staticmethod(lambda: [("", False, 0, card)])
+        )
+        monkeypatch.setattr(LlamaCppBackend, "_resolve_visible_physical_ids", lambda: None)
+        monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda s, b = None: backend)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_planned_gpus_host_link", classmethod(lambda c, g: link)
+        )
+        plan = dict(
+            architecture = "qwen4exp",
+            model_path = Q4,
+            detected_gpus = [(0, free_mib)],
+            gpu_indices = None,
+            tensor_parallel = False,
+            binary = "llama-server",
+        )
+        return LlamaCppBackend()._qwen4_4090_keeps_ubatch_2048(**{**plan, **kw}, env = env or {})
+
+    return ask
+
+
+def test_the_timed_sizes(keeps):
+    assert keeps(23200) and keeps(23500) and keeps(23500, gpu_indices = [0])
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(card = "NVIDIA GeForce RTX 3090"),  # timed too, no gain
+        dict(card = "NVIDIA RTX 4500 Ada Generation"),
+        dict(card = "NVIDIA GeForce RTX 4090 D"),
+        dict(card = None),
+        dict(linux = False),
+        dict(backend = "vulkan"),
+        dict(link = 7.9),
+        dict(link = None),
+        dict(free_mib = 22 * 1024),
+        dict(free_mib = 23553),
+        dict(model_path = IQ3),
+        dict(architecture = "gemma4"),
+        dict(tensor_parallel = True),
+        dict(detected_gpus = [(0, 23200), (1, 23200)]),
+        dict(env = {SWITCH: "0"}),
+    ],
+)
+def test_nothing_else(keeps, kw):
+    assert not keeps(**kw)
+
+
+def _card(name, compute, total, free, **more):
+    card = (f"NVIDIA {name}", compute)
+    return {"cuda_card": card, "total_mib": total, "free_mib": free, "width": 16, **more}
+
+
+@pytest.fixture(scope = "module")
+def plans(tmp_path_factory):
+    H.needs_fork()
+    profiles = {
+        "f22900": _card("GeForce RTX 4090", "8.9", 24564, 22900),
+        "f23200": _card("GeForce RTX 4090", "8.9", 24564, 23200),
+        "f23500": _card("GeForce RTX 4090", "8.9", 24564, 23500),
+        "r3090": _card("GeForce RTX 3090", "8.6", 24576, 23200),
+        "ada4500": _card("RTX 4500 Ada Generation", "8.9", 24570, 23200),
+    }
+    cell = "cuda-{}|qwen4_35b_a3b_q4kxl|v24|g4|r64|{}"
+    ids = {k: cell.format("linux", k) for k in profiles}
+    ids["win"] = cell.format("win", "f23200")
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path_factory.mktemp("ubatch"),
+        [(list(ids.values()), {}, release), (list(ids.values()), {SWITCH: "0"}, release)],
+        profiles,
+    )
+    return {k: (on[i], off[i]) for k, i in ids.items()}
+
+
+@pytest.mark.parametrize("free, ctx", [("f23200", "183040"), ("f23500", "199936")])
+def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ctx):
+    new, old = plans[free]
+    fuller = plans["f22900"][0]
+    assert [H.flag(r[2], "--ubatch-size") for r in (new, old, fuller)] == ["2048", "1536", "2048"]
+    assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == ctx
+    grows = {H.flag(r[2], f) for r in (new, fuller) for f in ("-c", "--preempt-ram")}
+    assert [a for a in new[2] if a not in grows] == [a for a in fuller[2] if a not in grows]
+    assert new[0]["env_added"] == fuller[0]["env_added"]
+
+
+@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win"])
+def test_other_launches_do_not_move(plans, cell):
+    new, old = plans[cell]
+    assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]

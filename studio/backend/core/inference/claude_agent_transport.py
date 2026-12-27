@@ -111,7 +111,10 @@ def tool_name(name: str) -> str:
 
 def _is_error(text: str) -> bool:
     from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
-    return text.endswith(TOOL_ERROR_NUDGE) or text.startswith(_ERROR_PREFIXES)
+    from core.inference.tool_facts import MEDIA_ERROR_NUDGE, MEDIA_GIVES_UP_NOTE
+
+    notes = (TOOL_ERROR_NUDGE, MEDIA_ERROR_NUDGE, MEDIA_GIVES_UP_NOTE)
+    return text.endswith(notes) or text.startswith(_ERROR_PREFIXES)
 
 
 def _mcp_content(content: Any) -> list[dict[str, Any]]:
