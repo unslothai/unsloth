@@ -2479,6 +2479,7 @@ def _server_lora_run(monkeypatch, tmp_path, *, fail_first):
         sampling_method: object = None
         flow_shift: object = None
         sample_sigmas: object = None
+        flux2_inner_dim: object = None
 
     src = tmp_path / "cache" / "a.safetensors"
     src.parent.mkdir()
@@ -3952,6 +3953,7 @@ def test_a_device_loss_retry_restages_the_loras_under_the_new_server(monkeypatch
         real_files = False,
         family = None,
         kept = None,
+        flux2_inner_dim = None,
     ):
         os.makedirs(stage, exist_ok = True)
         (Path(stage) / "adapter.gguf").write_bytes(b"x")
