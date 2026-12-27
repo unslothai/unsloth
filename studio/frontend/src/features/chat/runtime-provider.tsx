@@ -1419,7 +1419,7 @@ function scheduleGenerationRecovery(
     const carried = stored.carried;
     // Keyed exactly as the live stream (toolConfirmationScopeId) so cards are the same.
     const toolRecovery = createGenerationToolRecovery(carried, runId, cursor, {
-      register: (partId, approvalId, sessionId, toolName, mcpConnection, quoted) =>
+      register: (partId, approvalId, sessionId, toolName, mcpConnection, quoted, paidPicture) =>
         useChatRuntimeStore
           .getState()
           .setToolConfirmation(
@@ -1435,6 +1435,7 @@ function scheduleGenerationRecovery(
             undefined,
             mcpConnection,
             quoted,
+            paidPicture,
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
@@ -1746,7 +1747,9 @@ function scheduleGenerationRecovery(
                       threadId,
                       admissionStatus.reason === "context_capacity"
                         ? translate("settings.chat.admissionContextCapacity")
-                        : translate("settings.chat.admissionServingSlot"),
+                        : admissionStatus.reason === "context_full"
+                          ? translate("settings.chat.admissionContextFull")
+                          : translate("settings.chat.admissionServingSlot"),
                       serverCancel,
                     );
                   } else {

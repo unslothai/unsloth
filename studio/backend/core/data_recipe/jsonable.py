@@ -25,8 +25,8 @@ def _pil_to_preview_payload(image: Any) -> dict[str, Any]:
 
 
 def _open_pil_image_from_bytes(raw_bytes: bytes):
-    from PIL import Image  # type: ignore
-    with Image.open(io.BytesIO(raw_bytes)) as image:
+    from utils.upright import open_upright
+    with open_upright(io.BytesIO(raw_bytes)) as image:
         return image.copy()
 
 
@@ -66,8 +66,8 @@ def _to_pil_from_hf_image_dict(value: Any) -> Any | None:
         except (HTTPException, OSError, RuntimeError, ValueError, TypeError):
             return None
         try:
-            from PIL import Image  # type: ignore
-            with Image.open(Path(path_value)) as image:
+            from utils.upright import open_upright
+            with open_upright(Path(path_value)) as image:
                 return image.copy()
         except (OSError, ValueError, TypeError):
             return None

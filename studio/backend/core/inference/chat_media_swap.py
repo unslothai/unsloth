@@ -43,6 +43,18 @@ _last_image_model: dict[str, str] = {}
 
 # The CLI can select a generator for this request without changing the owner's preferences.
 request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", default = None)
+attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
+# The file name of the chat's newest picture, when Studio made it after the last one the user attached.
+last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
+made_in_this_reply: ContextVar[Optional[list]] = ContextVar("chat_made_in_this_reply", default = None)
+connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
+paid_question: ContextVar[Any] = ContextVar("chat_paid_question", default = None)
+
+
+def ask_before_paid(tool_name: str) -> Any:
+    from core.inference.media_chat_tools import PICTURE_CHAT_TOOLS
+    question = paid_question.get() if tool_name in PICTURE_CHAT_TOOLS else None
+    return question if question is not None and question.is_open() else None
 
 
 class SwapUnavailable(RuntimeError):
@@ -87,8 +99,7 @@ def remember_image_model(model_id: Optional[str], *, account_id: Optional[str] =
         _last_image_model[account_id or _account_key()] = model_id.strip()
 
 
-def default_image_model() -> Optional[str]:
-    """The configured generator, last successful generator, or sole downloaded generator."""
+def named_image_model() -> Optional[str]:
     if name := request_image_model.get():
         return name
     env = os.environ.get(SWAP_MODEL_ENV)
@@ -102,8 +113,12 @@ def default_image_model() -> Optional[str]:
     except Exception:  # noqa: BLE001
         pass
     last = _last_image_model.get(_account_key())
-    if last:
-        return last
+    return last or None
+
+
+def default_image_model() -> Optional[str]:
+    if name := named_image_model():
+        return name
     try:
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import (
@@ -613,6 +628,26 @@ def resolve_swap_pick(name: str):
     return None if pick is None else _retired_copy_as_base(pick)
 
 
+def _downloaded_build(pick) -> dict:
+    """Load settings of a build that is on disk; a load by repo id would otherwise download the rest unasked."""
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_locality import cached_build, snapshot_load_repo
+    from core.inference.media_switch_errors import UNSIZED_MISSING
+
+    if pick.gguf_filename or (
+        os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None
+    ):
+        return {}
+    missing, overrides = cached_build(DIFFUSION, pick)
+    # None is no answer, as offline: that load cannot download either.
+    if missing:
+        size = "" if missing == UNSIZED_MISSING else f" About {missing / 1e9:.1f} GB is missing."
+        raise SwapUnavailable(
+            f"Error: '{pick.model_id}' is not fully downloaded.{size} Load it once on the Images page."
+        )
+    return overrides
+
+
 class StudioImage:
     def __init__(
         self,
@@ -626,7 +661,7 @@ class StudioImage:
         self.load_timeout_s = 600.0
         # Only this swap's admitted load is ever unloaded.
         self._admitted: Optional[tuple[str, Any]] = None
-        self._prepared: Optional[tuple[str, Any]] = None
+        self._prepared: Optional[tuple[str, Any, dict]] = None
 
     async def prepare(self, name: str) -> None:
         from core.inference.media_locality import is_edit_only
@@ -636,7 +671,7 @@ class StudioImage:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
         if await asyncio.to_thread(is_edit_only, pick):
             raise SwapUnavailable(f"Error: '{pick.model_id}' only edits images.")
-        self._prepared = (name, pick)
+        self._prepared = (name, pick, await asyncio.to_thread(_downloaded_build, pick))
 
     async def load(self, name: str, should_abort) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -646,9 +681,9 @@ class StudioImage:
 
         if self._prepared is None or self._prepared[0] != name:
             await self.prepare(name)
-        pick = self._prepared[1]
+        _, pick, build = self._prepared
         await _start_load(
-            DIFFUSION, pick, self.subject, **({"loras": self.loras} if self.loras else {})
+            DIFFUSION, pick, self.subject, **build, **({"loras": self.loras} if self.loras else {})
         )
         self._admitted = (name, pick)
         backend = backend_for(DIFFUSION)

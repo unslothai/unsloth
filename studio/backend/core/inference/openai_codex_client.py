@@ -22,6 +22,11 @@ from urllib.parse import urlparse
 
 import httpx
 
+from core.inference.cloud_compaction import (
+    holds_provider_block,
+    is_provider_block,
+    names_compacted_block,
+)
 from core.inference.steady_http import SteadyAsyncClient
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.message_content import content_to_text
@@ -105,6 +110,13 @@ def _responses_input(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str
                 items.append(responses_function_output(call_id, content))
             continue
         if role == "assistant":
+            if holds_provider_block(message):
+                items = [
+                    {"type": "compaction", "encrypted_content": part["encrypted_content"]}
+                    for part in content
+                    if is_provider_block(part)
+                ]
+                continue
             extra = message.get("extra_content")
             for item in extra.get("openai_codex_reasoning", []) if isinstance(extra, dict) else []:
                 if (
@@ -744,9 +756,10 @@ async def _stream_response(
     headers: dict[str, str],
     body: dict[str, Any],
     cancel_event: threading.Event | None,
+    **options: Any,
 ):
     """Open a streaming response while allowing pre-header cancellation."""
-    context = client.stream("POST", url, headers = headers, json = body)
+    context = client.stream("POST", url, headers = headers, json = body, **options)
     if cancel_event is None:
         async with context as response:
             yield response
@@ -836,6 +849,7 @@ async def _validated_stream_response(
     body: dict[str, Any],
     cancel_event: threading.Event | None,
     refresh_access: Callable[[], Awaitable[tuple[str, str]]] | None,
+    **options: Any,
 ):
     refreshed = False
 
@@ -849,6 +863,7 @@ async def _validated_stream_response(
                 headers = headers,
                 body = body,
                 cancel_event = cancel_event,
+                **options,
             ) as response:
                 if response is None:
                     yield None
@@ -961,6 +976,8 @@ class OpenAICodexClient:
         response_format: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
         continue_final_message: bool = False,
+        compact: bool = False,
+        read_timeout: float | None = None,
     ) -> AsyncGenerator[str, None]:
         partial_tail = ""
         if continue_final_message and messages and messages[-1].get("role") == "assistant":
@@ -968,6 +985,9 @@ class OpenAICodexClient:
             partial_tail = content_to_text(messages[-1].get("content"))[-1:]
             messages = [*messages, {"role": "user", "content": _CONTINUE_PROMPT}]
         instructions, input_items = _responses_input(messages)
+        if compact:
+            input_items.append({"type": "compaction_trigger"})
+        options = {"timeout": httpx.Timeout(read_timeout, connect = 20.0)} if read_timeout else {}
         conversation_id = thread_id or secrets.token_urlsafe(24)
         affinity = hashlib.sha256(
             f"{provider_id}\0{self._account_id}\0{conversation_id}".encode()
@@ -1020,6 +1040,7 @@ class OpenAICodexClient:
                 refresh_access = (
                     self._refresh_credentials if self._refresh_access is not None else None
                 ),
+                **options,
             ) as response:
                 if response is None:
                     return
@@ -1163,6 +1184,17 @@ class OpenAICodexClient:
                                         "summary": item.get("summary", []),
                                     }
                                 )
+                            elif (
+                                compact
+                                and isinstance(item, dict)
+                                and item.get("type") == "compaction"
+                                and isinstance(item.get("encrypted_content"), str)
+                            ):
+                                frame = {
+                                    "type": "compaction_block",
+                                    "encrypted_content": item["encrypted_content"],
+                                }
+                                yield "data: " + json.dumps({"_toolEvent": frame})
                         elif kind in ("response.completed", "response.incomplete"):
                             response_body = event.get("response") or {}
                             delta: dict[str, Any] = {}
@@ -1209,6 +1241,12 @@ class OpenAICodexClient:
                     if cancel_event is not None and cancel_event.is_set():
                         return
                     raise
+        except CodexTransportError as exc:
+            if names_compacted_block(exc.status, str(exc)) and any(
+                map(holds_provider_block, messages)
+            ):
+                exc.metadata["compaction_refused"] = True
+            raise
         finally:
             if cancel_task is not None:
                 cancel_task.cancel()
