@@ -203,7 +203,6 @@ test("a sent message renders the Markdown its preview showed (#25419)", () => {
   assert.match(html, /data-streamdown="strong"[^>]*>This Text Should Be Bold</);
   assert.match(html, /<table[\s\S]*<td[^>]*>1<\/td>/);
   assert.match(html, /<a href="https:\/\/unsloth\.ai\/"[^>]*>docs<\/a>/);
-  // A picture's address is never fetched, sent or not.
   assert.doesNotMatch(SURFACES.sentMessage("![x](https://example.com/a.png)"), /<img|<a /);
 });
 
@@ -218,14 +217,12 @@ test("typed line breaks stay, also inside lists and quotes", () => {
     assert.match(render("First line\nSecond line"), /First line<br\/>\s*Second line/);
     assert.match(render("- item\n  more"), /item<br\/>\s*more/);
     assert.match(render("> one\n> two"), /one<br\/>\s*two/);
-    // A hard break is one break, and code keeps its own lines.
     assert.equal(render("one  \ntwo").match(/<br\/>/g)?.length, 1);
     assert.doesNotMatch(render("```\na\nb\n```"), /<br\/>/);
   }
 });
 
 test("a table does not collapse the sent bubble, which fits its content", () => {
-  // The chat table is a size container, and one inside a fit-content box measures zero wide.
   assert.match(
     readSrc("index.css"),
     /\.aui-user-message-content \.aui-md-table:not\(\.aui-md-table-dialog\) \{\s*container-type: normal;/,
@@ -251,7 +248,6 @@ test("a formula with a tag-like body still ends where it was closed once sent", 
     const prose = html.slice(html.lastIndexOf("<p"));
     assert.match(prose, /Explain &lt;b&gt;this&lt;\/b&gt; for \$5\./, formula);
   }
-  // HTML around a formula is still kept as it was typed.
   const block = SURFACES.sentMessage("<div>\n\\[ a < b \\]\n</div>");
   assert.match(block.replace(/<[^>]*>/g, ""), /&lt;div&gt;\s*\\\[ a &lt; b \\\]\s*&lt;\/div&gt;/);
 });
@@ -270,7 +266,6 @@ test("the LaTeX pass leaves HTML typed into a sent message as it was", () => {
   }
   const snippet = text('> Fix:\n>\n> <p data-x="\\(y\\)">\n>   $5 \\$a\\$\n> </p>');
   for (const line of ['<p data-x="\\(y\\)">', "  $5 \\$a\\$", "</p>"]) assert.ok(snippet.includes(line), snippet);
-  // Prose around the HTML still gets its formulas and prices.
   const mixed = SURFACES.sentMessage("<u>Note</u> \\(x^2\\) costs $5 or $6");
   assert.equal(mixed.match(/class="katex"/g)?.length, 1);
   assert.match(mixed, /costs \$5 or \$6/);
@@ -394,7 +389,6 @@ test("a footnote in a sent message links both ways, inside that message", () => 
     assert.match(scrolled[0], /-fn-/);
     assert.match(scrolled[1], /-fnref-/);
     assert.deepEqual(focused, scrolled);
-    // Anything else opens as a link.
     assert.equal(typedMarkdown.scrollToFootnote(link, "#elsewhere"), false);
     assert.equal(typedMarkdown.scrollToFootnote(link, "https://example.com/#user-content-fn-1"), false);
   }

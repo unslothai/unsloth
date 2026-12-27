@@ -104,8 +104,7 @@ export function remarkLiteralHtml() {
 
 export const TYPED_MARKDOWN_CLASS = "typed-markdown";
 
-/** Follows a footnote's link, or its link back, inside its own message: another message can have a footnote of the
- *  same name, and the sanitizer prefixes the ids once more than the links that point at them. */
+/** Finds a footnote's target in its own message, as names repeat across messages; ids get one extra `user-content-`. */
 export function scrollToFootnote(link: Element, href: string): boolean {
   if (!/^#user-content-fn(?:ref)?-/.test(href)) return false;
   const id = href.slice(1);
@@ -113,7 +112,7 @@ export function scrollToFootnote(link: Element, href: string): boolean {
   const targets = message?.querySelectorAll<HTMLElement>("[id]") ?? [];
   const element = [...targets].find((target) => target.id === `user-content-${id}`);
   if (!element) return false;
-  // As a link would: the next Tab goes on from there. A footnote itself takes no focus unless told to.
+  // Without a tabIndex, focus() does nothing on a footnote.
   if (element.tabIndex < 0) element.tabIndex = -1;
   element.focus({ preventScroll: true });
   element.scrollIntoView({ block: "nearest" });

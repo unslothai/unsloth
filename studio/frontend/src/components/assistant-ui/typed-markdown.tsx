@@ -62,7 +62,6 @@ const SENT_COMPONENTS: Components = {
   ),
 };
 
-/** Markdown the user typed: the composer's preview of it and, once sent, the message itself. */
 export const TypedMarkdown = memo(function TypedMarkdown({
   text,
   sent = false,
