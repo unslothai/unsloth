@@ -32,8 +32,10 @@ class _Kernels:
         self.fail = fail
         try:
             from core.inference.rocm_triton_conv3d import conv3d as real
+
             real._is_amd_wave32 = lambda: True
             self._resolve_route, self._out_dhw = real._resolve_route, real._out_dhw
+            self.direct_only = getattr(real, "direct_only", None)
         except Exception:  # noqa: BLE001 - no Triton on this host: a fixed route
             self._resolve_route = lambda *a, **k: types.SimpleNamespace(name = "GENERAL")
             self._out_dhw = lambda D, H, W, T, Rr, S, st, p, d: tuple(
@@ -261,7 +263,7 @@ def test_old_triton_keeps_miopen(monkeypatch):
 _WAN_720P = ((1, 384, 4, 176, 320), (384, 384, 3, 3, 3), 2, (1, 1, 1), (0, 1, 1), (1, 1, 1))
 
 
-def test_default_routes_3x3x3_to_direct_kernels_not_winograd(monkeypatch):
+def test_without_winograd_a_3x3x3_runs_the_direct_kernel(monkeypatch):
     pytest.importorskip("triton")
     from core.inference.rocm_triton_conv3d import conv3d as real
 
@@ -277,19 +279,13 @@ def test_default_routes_3x3x3_to_direct_kernels_not_winograd(monkeypatch):
     assert R.plan(k, *_WAN_720P)[0].name.startswith("WINOGRAD_HW")
 
 
-def test_winograd_only_on_explicit_opt_in(gpu, monkeypatch):
+def test_winograd_is_on_unless_switched_off(gpu, monkeypatch):
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
-    assert not R.winograd_enabled()
-    assert R.install(_vae()) == 2 and gpu.ALLOW_WINOGRAD is False
-    for v in ("0", "", "maybe"):
-        monkeypatch.setenv(R.WINOGRAD_ENV, v)
-        assert not R.winograd_enabled()
-    monkeypatch.setenv(R.ENABLE_ENV, "1")  # routing on everywhere still leaves Winograd off
-    monkeypatch.delenv(R.WINOGRAD_ENV)
-    assert R.install(_vae()) == 2 and gpu.ALLOW_WINOGRAD is False
-    monkeypatch.setenv(R.WINOGRAD_ENV, "1")
     assert R.install(_vae()) == 2 and gpu.ALLOW_WINOGRAD is True
-    monkeypatch.setenv(R.ENABLE_ENV, "0")  # the kill switch wins over the Winograd opt-in
+    monkeypatch.setenv(R.WINOGRAD_ENV, "0")
+    assert R.install(_vae()) == 2 and gpu.ALLOW_WINOGRAD is False
+    monkeypatch.delenv(R.WINOGRAD_ENV)
+    monkeypatch.setenv(R.ENABLE_ENV, "0")  # the kill switch of the whole router
     R._DEVICE_OK.clear()
     assert R.install(_vae()) == 0
 
@@ -324,11 +320,20 @@ def test_selfcheck_bound_and_coverage(monkeypatch):
     _forget()
 
 
-def test_direct_kernels_keep_spatial_sizes_out_of_the_compile_key():
+def test_kernels_keep_spatial_sizes_out_of_the_compile_key():
     pytest.importorskip("triton")
     from core.inference.rocm_triton_conv3d import conv3d_1x1x1, conv3d_3x3x3, conv3d_general
+    from core.inference.rocm_triton_conv3d import conv3d_winograd_hw_f4x3 as wino
 
     sizes = {"N", "D", "H", "W_in", "OD", "P", "Q", "M_total"}
+    for kern, names in (
+        (wino._winograd_hw_f4x3_input_transform_kernel, "D H W_in T_hw tile_W T_v row0"),
+        (wino._winograd_hw_f4x3_batched_gemm_kernel, "T_hw T_v T_out"),
+        (wino._winograd_hw_f4x3_output_transform_kernel, "OD P Q T_hw tile_W T_out row0"),
+    ):
+        params = {p.name: p for p in kern.params}
+        for name in names.split():
+            assert not params[name].is_constexpr and params[name].do_not_specialize, name
     for kern in (
         conv3d_1x1x1._conv3d_1x1x1_kernel,
         conv3d_general._conv3d_general_kernel,
@@ -414,25 +419,72 @@ def test_recycled_conv3d_pack_address(monkeypatch, same_parameter):
     assert pack.get_or_make_weight_pack_3x3x3(b)[0] is not got
 
 
-def test_memory_estimate_counts_winograd_buffers(monkeypatch):
+def test_memory_estimate_counts_one_strip_of_winograd_buffers(monkeypatch):
     pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import _utils as real_utils
     from core.inference.rocm_triton_conv3d import conv3d as real
 
     monkeypatch.setattr(real, "ALLOW_WINOGRAD", True)
     k = _Kernels()
-    # Wan 2.2 decoder, 720p, 384 channels, 4 frames with cache: H/W Winograd (opt-in)
-    route, extra, biggest = R.plan(k, *_WAN_720P)
+    # Wan 2.2 decoder, 720p, 384 channels, 4 frames with cache
+    route, extra, _biggest = R.plan(k, *_WAN_720P)
     assert route.name.startswith("WINOGRAD_HW")
-    tiles = 44 * 80
-    assert extra >= 36 * 4 * tiles * 384 * 2 + 36 * 2 * tiles * 384 * 4  # V + M
-    assert biggest >= 36 * 4 * tiles * 384
+    whole = (
+        36 * 4 * 44 * 80 * 384 * 2 + 36 * 2 * 44 * 80 * 384 * 4
+    )  # V + M of the frame in one piece: 0.7 GiB
+    rows = real_utils.winograd_strip_rows(384, 4, 2, 384, 44, 80)
+    assert 1 <= rows < 44 and whole * rows // 44 <= real_utils.WINOGRAD_STRIP_BYTES
+    out, filters = 384 * 2 * 176 * 320 * 2, 3 * 36 * 384 * 384 * (2 + 4)
+    assert extra == whole * rows // 44 + out + filters + (
+        384 * 4 * 176 * 320 * 2 if "CBLOCKED" in route.name else 0
+    )
+
+
+def test_winograd_that_is_not_ready_runs_the_direct_kernel(gpu, monkeypatch):
+    """Cold, short of memory or failed: this call takes the direct kernel, not the slower MIOpen."""
+    pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import conv3d as real
+
+    monkeypatch.setattr(real, "ALLOW_WINOGRAD", True)
+    monkeypatch.setattr(real, "WINOGRAD_MIN_TILES", 1)
+    conv = torch.nn.Conv3d(160, 96, 3, padding = (0, 1, 1), dtype = torch.bfloat16).requires_grad_(
+        False
+    )
+    x = _x((1, 160, 4, 8, 8))
+    ran = []
+
+    def run(x, w, b, stride, padding, dilation):
+        name = R._route_name(real, tuple(x.shape), tuple(w.shape), stride, padding, dilation).name
+        ran.append(name)
+        if name.startswith("WINOGRAD") and fail:
+            raise RuntimeError("compile failed")
+        return F.conv3d(x, w, b, stride, padding, dilation)
+
+    gpu.conv3d = run
+    forward = R._make_conv_forward(conv, conv._conv_forward, None)
+    fail = False
+    want = forward(x, conv.weight, conv.bias)
+    assert ran == ["WINOGRAD_HW"]
+    fail = True
+    assert torch.equal(forward(x, conv.weight, conv.bias), want)
+    assert torch.equal(
+        forward(x, conv.weight, conv.bias), want
+    )  # the failed route is not tried again
+    assert ran[1:] == ["WINOGRAD_HW", "CBLOCKED_NCDHW", "CBLOCKED_NCDHW"]
+    assert R.COUNTS["routed"] == 3 and not R.COUNTS["fallback_error"]
+    assert (
+        real._resolve_route(3, 3, 3, _O3, _O3, 1, 160, 4, 8, 8, 96, "ncdhw", padding = (0, 1, 1)).name
+        == "WINOGRAD_HW"
+    )
 
 
 def test_int32_index_overflow_stays_on_miopen(gpu, monkeypatch):
     monkeypatch.setenv(R.ENABLE_ENV, "1")
     vae = _vae()
     R.install(vae)
-    monkeypatch.setattr(R, "plan", lambda *a, **k: (None, 0, 2**31))
+    monkeypatch.setattr(
+        R, "plan", lambda *a, **k: (types.SimpleNamespace(name = "GENERAL"), 0, 2**31)
+    )
     with torch.no_grad():
         vae.conv(_x())
     assert gpu.calls == 0 and R.COUNTS["fallback_shape"] == 1
@@ -495,7 +547,7 @@ _splat.fix_scalar_splat_dtype()
 assert _splat.splat_keeps_the_result_dtype()
 sys.path.insert(0, sys.argv[1])
 assert "aiter" not in sys.modules
-from core.inference.rocm_triton_conv3d import _config, conv3d as C
+from core.inference.rocm_triton_conv3d import _config, _utils, conv3d as C
 _config.get_arch = lambda: "gfx1151"
 C._validate_conv_devices = lambda *a, **k: None
 C._is_amd_wave32 = lambda: True
@@ -510,10 +562,13 @@ for (wino, N, c, D, H, W, K, k, s, p) in [
     (False, 1, 32, 5, 6, 6, 32, (3, 1, 1), (2, 1, 1), (1, 0, 0)),
     (False, 1, 160, 3, 28, 28, 96, (3, 3, 3), 1, (1, 1, 1)),
     (False, 1, 160, 2, 20, 12, 96, (3, 3, 3), 1, (1, 1, 1)),
-    (True, 1, 160, 3, 28, 28, 96, (3, 3, 3), 1, (1, 1, 1)),
+    (True, 1, 160, 4, 28, 28, 96, (3, 3, 3), 1, (0, 1, 1)),
+    (True, 2, 160, 4, 18, 21, 96, (3, 3, 3), 1, (0, 1, 1)),
     (False, 1, 16, 3, 8, 8, 16, (1, 3, 3), (1, 2, 2), 0),
 ]:
-    C.ALLOW_WINOGRAD = wino
+    C.ALLOW_WINOGRAD, C.WINOGRAD_MIN_TILES = wino, 30
+    # Two tile rows per strip (the last strip has one), so every strip offset is used.
+    _utils.WINOGRAD_STRIP_BYTES = 36 * -(-W // 4) * (D * -(-c // 64) * 64 * 2 + D * K * 4) * 2
     x = torch.randn(N, c, D, H, W, dtype = torch.float16)
     w = (torch.randn(K, c, *k) * 0.05).half()
     b = torch.randn(K).half()
@@ -523,6 +578,9 @@ for (wino, N, c, D, H, W, K, k, s, p) in [
     ref = F.conv3d(x.float(), w.float(), b.float(), stride = s, padding = p)
     rel = float((y.float() - ref).norm() / ref.norm())
     assert y.dtype == x.dtype and y.shape == ref.shape and rel < 1e-2, (k, rel)
+    if wino:  # points 0, +-1, +-2 give 3.0e-3 here
+        print("winograd", (D, H, W), "%.2e" % rel)
+        assert rel < 1.8e-3, rel
 assert seen == {
     (False, "ONE_X_ONE_X_ONE"), (False, "GENERAL"), (False, "CBLOCKED_NCDHW"), (True, "WINOGRAD_HW")
 }, seen
@@ -661,6 +719,32 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
         len(tiny) >= len(vae.decoder) and len(job["specs"]) - len(tiny) <= 8
     )  # only literal shapes are big
     assert _keys(WAN_720) - _keys(WAN_480)  # 720p hits tuned literal configs
+
+
+def test_the_load_builds_the_winograd_variants_of_both_resolutions(cold, monkeypatch):
+    from core.inference.rocm_triton_conv3d import conv3d as real
+
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setitem(R._STATE, "mod", real)
+    monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
+    monkeypatch.setattr(real, "ALLOW_WINOGRAD", False)
+    vae = _wan_decoder()
+    assert R.install(vae) == len(vae.decoder) and real.ALLOW_WINOGRAD
+    R.prebuild(vae)
+    job = cold.kicks[-1]
+    built = {s["key"] for s in job["specs"]}
+    needed = {k for k in _keys(WAN_480) | _keys(WAN_720) if "WINOGRAD" in k}
+    wino = [s for s in job["specs"] if "WINOGRAD" in s["key"]]
+    assert job["winograd"] and len(needed) >= 5
+    print("winograd variants", len(wino), "missing", [k[:60] for k in needed - built])
+    assert (
+        len(needed - built) <= 1
+    )  # 1024 -> 512 at 178 x 322: too large to stand in for, built after the first decode
+    with real.direct_only():
+        direct = _keys([(w, x) for w, x in WAN_480])
+    assert {
+        k for k in direct if "CBLOCKED" in k
+    } <= built  # the first clips have the direct kernels to fall back on
 
 
 def _triton_int_class(v: int):

@@ -233,6 +233,17 @@ def _winograd_transform_storage_dtype(dtype: torch.dtype) -> torch.dtype:
     return torch.float16 if dtype == torch.bfloat16 else dtype
 
 
+# V and M of one strip of tile rows: on a Radeon 8060S sd.cpp's Winograd took 1.4x as long with 512 MiB as with 64.
+WINOGRAD_STRIP_BYTES = 64 << 20
+
+
+def winograd_strip_rows(C_pad, D, OD, K_out, tile_H, tile_W) -> int:
+    """Tile rows per strip: fp16 V plus fp32 M within WINOGRAD_STRIP_BYTES, strips of about equal height."""
+    row = 36 * tile_W * (D * C_pad * 2 + OD * K_out * 4)
+    strips = -(-tile_H // max(1, WINOGRAD_STRIP_BYTES // row))
+    return -(-tile_H // strips)
+
+
 def launch_extents(
     route,
     N,
@@ -260,9 +271,10 @@ def launch_extents(
         if route == "CBLOCKED_NCDHW":
             ext["NCDHWc input pack"] = N * c_pad * D * H * W
     elif route in ("WINOGRAD_HW", "WINOGRAD_HW_CBLOCKED"):
-        tiles = ((P + 3) // 4) * ((Q + 3) // 4)
-        ext["Winograd V"] = 36 * N * D * tiles * c_pad
-        ext["Winograd M"] = 36 * N * OD * tiles * K_out
+        tile_h, tile_w = (P + 3) // 4, (Q + 3) // 4
+        tiles = winograd_strip_rows(c_pad, D, OD, K_out, tile_h, tile_w) * tile_w
+        ext["Winograd V"] = 36 * D * tiles * c_pad
+        ext["Winograd M"] = 36 * OD * tiles * K_out
         ext["Winograd filter"] = 3 * 36 * K_out * c_pad
         if route == "WINOGRAD_HW_CBLOCKED":
             ext["NCDHWc input pack"] = N * c_pad * D * H * W

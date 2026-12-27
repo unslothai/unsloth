@@ -4,7 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# H/W Winograd only when ALLOW_WINOGRAD (off: bf16 error 1.45-1.48x MIOpen's); every entry runs check_launch first.
+# H/W Winograd only when ALLOW_WINOGRAD and from WINOGRAD_MIN_TILES up; every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -29,6 +29,8 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
+import contextlib
+import threading
 from enum import Enum
 
 import torch
@@ -65,8 +67,23 @@ from ._utils import (
 )
 
 
-# Winograd is opt-in for its higher bf16 error; when False an eligible 3x3x3 runs the cblocked kernel.
+# When False an eligible 3x3x3 runs the cblocked kernel.
 ALLOW_WINOGRAD = False
+# Below this the direct kernel stays: ten 1024 x 1024 layers of the Wan 2.2 5B decoder do 3% of its multiplications,
+# and their transformed filters would hold 2.1 GiB (four times the plain weight pack).
+WINOGRAD_MIN_TILES = 512
+_DIRECT = threading.local()
+
+
+@contextlib.contextmanager
+def direct_only():
+    """This thread's calls keep to the direct kernels."""
+    before = getattr(_DIRECT, "on", False)
+    _DIRECT.on = True
+    try:
+        yield
+    finally:
+        _DIRECT.on = before
 
 
 class Route3D(Enum):
@@ -94,6 +111,9 @@ def _select_3x3x3_ncdhw_method(
     if not _is_winograd_hw_3d_eligible(3, 3, 3, stride, dilation, C):
         return "general" if C < block_c else "cblocked"
 
+    if padding[0]:  # the video decoders pad in time themselves
+        return "general" if C < block_c else "cblocked"
+
     OD, P, Q = _out_dhw(D, H, W, 3, 3, 3, stride, padding, dilation)
     tile_h = (P + 3) // 4
     tile_w = (Q + 3) // 4
@@ -111,7 +131,7 @@ def _select_3x3x3_ncdhw_method(
         return "general"
 
     # Transform/padded-GEMM-bound; the 8x cap also avoids a large Winograd output temporary.
-    if C < 160 or K_out < 96 or K_out >= 8 * C or tiles < 98:
+    if C < 160 or K_out < 96 or K_out >= 8 * C or tiles < WINOGRAD_MIN_TILES:
         return "cblocked"
 
     # OD=1: Winograd transforms 3 input planes per output plane; require a measured high-reuse shape.
@@ -154,7 +174,7 @@ def _resolve_route(
         if layout == "ndhwc":
             return Route3D.NDHWC_3X3X3
         method = _select_3x3x3_ncdhw_method(N, C, D, H, W, K_out, stride, padding, dilation)
-        if method.startswith("winograd") and not ALLOW_WINOGRAD:
+        if method.startswith("winograd") and (not ALLOW_WINOGRAD or getattr(_DIRECT, "on", False)):
             method = "cblocked"
         if method == "general":
             return Route3D.GENERAL

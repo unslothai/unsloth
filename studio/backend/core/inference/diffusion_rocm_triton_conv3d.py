@@ -101,8 +101,8 @@ def _env_mode() -> Optional[bool]:
 
 
 def winograd_enabled() -> bool:
-    """Opt-in only: the Winograd routes exceed MIOpen's bf16 error by ~1.5x, the direct routes stay below it."""
-    return (os.environ.get(WINOGRAD_ENV) or "").strip().lower() in _TRUE
+    """On by default: with the +-1/sqrt(2), +-sqrt(2) points the bf16 error is MIOpen's, no longer 1.5x of it."""
+    return (os.environ.get(WINOGRAD_ENV) or "").strip().lower() not in _FALSE
 
 
 def arch_enabled(arch: str) -> bool:
@@ -202,9 +202,12 @@ def plan(
             extra += K * 27 * c_pad * elt
             biggest = max(biggest, K * 27 * c_pad)
         else:
-            tiles = ((P + 3) // 4) * ((Q + 3) // 4)
-            v = 36 * N * D * tiles * c_pad
-            m = 36 * N * OD * tiles * K
+            from .rocm_triton_conv3d._utils import winograd_strip_rows
+
+            tile_h, tile_w = (P + 3) // 4, (Q + 3) // 4
+            tiles = winograd_strip_rows(c_pad, D, OD, K, tile_h, tile_w) * tile_w
+            v = 36 * D * tiles * c_pad
+            m = 36 * OD * tiles * K
             extra += v * 2 + m * 4 + 3 * 36 * K * c_pad * 2 + 3 * 36 * K * C * 4
             biggest = max(biggest, v, m, 3 * 36 * K * c_pad)
     return route, extra, biggest
@@ -301,7 +304,7 @@ def _selfcheck(torch: Any, mod: Any, device: Any, dtype: Any) -> bool:
             ((1, 64, 3, 6, 6), (64, 64, 3, 3, 3), (0, 1, 1), (1, 1, 1)),
             ((1, 64, 3, 9, 9), (64, 64, 3, 3, 3), (0, 1, 1), (1, 2, 2)),
             ((1, 32, 5, 6, 6), (32, 32, 3, 1, 1), (1, 0, 0), (2, 1, 1)),
-            ((1, 160, 3, 28, 28), (96, 160, 3, 3, 3), (1, 1, 1), (1, 1, 1)),
+            ((1, 160, 4, 64, 64), (96, 160, 3, 3, 3), (0, 1, 1), (1, 1, 1)),
         )
         try:
             with torch.no_grad():
@@ -355,6 +358,57 @@ def _reraise(torch: Any, exc: BaseException) -> bool:
     return type(exc).__module__.startswith("torch._dynamo")
 
 
+def _attempt(
+    mod: Any, input: Any, weight: Any, bias: Any, key: tuple, gated: bool, logger: Any
+) -> tuple:
+    """(output or None, the COUNTS entry when None, route name)."""
+    import torch
+
+    x_shape, w_shape, stride, padding, dilation = key[:5]
+    try:
+        route, extra, biggest = plan(
+            mod,
+            x_shape,
+            w_shape,
+            input.element_size(),
+            stride,
+            padding,
+            dilation,
+            contiguous = input.is_contiguous(),
+        )
+    except Exception:  # noqa: BLE001 - shape the dispatcher rejects (non-positive output, ...)
+        return None, "fallback_shape", ""
+    route = route.name
+    if key in _FAILED:
+        return None, "fallback_error", route
+    if biggest > _INT32_MAX:
+        return None, "fallback_shape", route
+    if extra >= MEM_CHECK_MIN_BYTES:
+        free, total = _free_bytes(torch, input.device)
+        if extra + max(MEM_MARGIN_BYTES, int(total * MEM_MARGIN_FRACTION)) > free:
+            return None, "fallback_memory", route
+    if gated and not _variant_ready(mod, input, weight, bias, key, logger):
+        return None, "fallback_cold", route
+    try:
+        return mod.conv3d(input, weight, bias, stride, padding, dilation), "", route
+    except Exception as exc:  # noqa: BLE001 - not again for this shape
+        if _reraise(torch, exc):
+            raise
+        if _hip_oom(exc):
+            _consume_hip_error()
+            return None, "fallback_memory", route
+        _FAILED.add(key)
+        if logger is not None:
+            logger.warning(
+                "diffusion.rocm_triton_conv3d: Triton conv3d (%s) failed for x=%s w=%s, not used again: %s",
+                route,
+                x_shape,
+                w_shape,
+                repr(exc)[:300],
+            )
+        return None, "fallback_error", route
+
+
 def _make_conv_forward(module: Any, original: Any, logger: Any):
     import torch
 
@@ -406,57 +460,14 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
             input.dtype,
             input.device.index,
         )
-        if key in _FAILED:
-            COUNTS["fallback_error"] += 1
-            return original(input, weight, bias)
-        try:
-            _route, extra, biggest = plan(
-                mod,
-                tuple(input.shape),
-                tuple(weight.shape),
-                input.element_size(),
-                stride,
-                padding,
-                dilation,
-                contiguous = input.is_contiguous(),
-            )
-        except Exception:  # noqa: BLE001 - shape the dispatcher rejects (non-positive output, ...)
-            COUNTS["fallback_shape"] += 1
-            return original(input, weight, bias)
-        if biggest > _INT32_MAX:
-            COUNTS["fallback_shape"] += 1
-            return original(input, weight, bias)
-        if extra >= MEM_CHECK_MIN_BYTES:
-            free, total = _free_bytes(torch, input.device)
-            if extra + max(MEM_MARGIN_BYTES, int(total * MEM_MARGIN_FRACTION)) > free:
-                COUNTS["fallback_memory"] += 1
-                return original(input, weight, bias)
-        if gated and not _variant_ready(mod, input, weight, bias, key, logger):
-            COUNTS["fallback_cold"] += 1
-            return original(input, weight, bias)
-        try:
-            y = mod.conv3d(input, weight, bias, stride, padding, dilation)
-        except Exception as exc:  # noqa: BLE001 - MIOpen for this shape from now on
-            if _reraise(torch, exc):
-                raise
-            y = None
-            if _hip_oom(exc):
-                _consume_hip_error()
-                COUNTS["fallback_memory"] += 1
-            else:
-                _FAILED.add(key)
-                COUNTS["fallback_error"] += 1
-                if logger is not None:
-                    logger.warning(
-                        "diffusion.rocm_triton_conv3d: Triton conv3d failed for x=%s w=%s, MIOpen from now on: %s",
-                        key[0],
-                        key[1],
-                        repr(exc)[:300],
-                    )
-        if y is None:
-            return original(input, weight, bias)
-        COUNTS["routed"] += 1
-        return y
+        y, why, route = _attempt(mod, input, weight, bias, key, gated, logger)
+        if y is None and route.startswith(
+            "WINOGRAD"
+        ):  # cold, short of memory or failed: the direct kernel
+            with mod.direct_only():
+                y, why, _ = _attempt(mod, input, weight, bias, (*key, "direct"), gated, logger)
+        COUNTS["routed" if y is not None else why] += 1
+        return original(input, weight, bias) if y is None else y
 
     _conv_forward._unsloth_triton_conv3d = True
     return _conv_forward
@@ -679,8 +690,10 @@ def _variant_key(
     from .rocm_triton_conv3d.conv3d_1x1x1 import _get_config as config_1x1x1
     from .rocm_triton_conv3d.conv3d_3x3x3 import _get_config_cblocked as config_cblocked
     from .rocm_triton_conv3d.conv3d_general import _get_config as config_general
+    from .rocm_triton_conv3d import conv3d_winograd_hw_f4x3 as wino
     from .rocm_triton_conv3d.ncx_to_cblocked import _get_config_3d as config_prepack
 
+    wino_configs = (wino._get_config_input, wino._get_config_gemm, wino._get_config_output)
     x_shape, w_shape = tuple(int(v) for v in x_shape), tuple(int(v) for v in w_shape)
     stride, padding, dilation = tuple(stride), tuple(padding), tuple(dilation)
     N, C, D, H, W = x_shape
@@ -703,6 +716,13 @@ def _variant_key(
         bool(aligned),
         _arch(None) if arch is None else arch,
     ]
+    if route.startswith("WINOGRAD"):  # one configuration and runtime sizes for every resolution
+        configs, tail = [config() for config in wino_configs], None
+        if route == "WINOGRAD_HW_CBLOCKED":
+            pack = format_prepack_shape_key_3d(N, C, D, H, W, _BLOCK)
+            configs.append(config_prepack(shape_key = pack, M = D * H * W))
+            tail = _int_spec(D * H * W)
+        return json.dumps(head + [[sorted(c.items()) for c in configs], tail])
     if route not in _DIRECT_ROUTES:
         return json.dumps(head + [list(x_shape)])
     OD, P, Q = mod._out_dhw(D, H, W, T, R, S, stride, padding, dilation)
@@ -767,6 +787,14 @@ def _tiny_inputs(x_shape, w_shape, stride, padding, dilation):
         for b in range(4):
             for c in range(4):
                 yield (1, C, base[0] + a, base[1] + b, base[2] + c)
+    if tuple(ks) == (
+        3,
+        3,
+        3,
+    ):  # large enough for Winograd (WINOGRAD_MIN_TILES), both classes of D * H * W
+        for a in range(2):
+            for b in range(4):
+                yield (1, C, base[0] + a, base[1] + 91 + b, base[2] + 91)
 
 
 def _spec(x_shape, w_shape, stride, padding, dilation, dtype, has_bias, aligned, device) -> dict:
@@ -838,7 +866,7 @@ def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, log
     _refresh()
     if vk in _READY:
         return True
-    if vk in _REFUSED:
+    if vk in _REFUSED or key[-1] == "direct":  # a stand-in is not worth a build
         return False
     spec = _spec(
         key[0],
