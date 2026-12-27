@@ -2768,7 +2768,7 @@ def _mirrored_names():
             yield pytest.param(owner, task, upstream, mirror, id = upstream)
 
 
-@pytest.mark.parametrize(("owner", "task", "upstream", "mirror"), _mirrored_names())
+@pytest.mark.parametrize(("owner", "task", "upstream", "mirror"), list(_mirrored_names()))
 def test_a_model_downloaded_from_its_mirror_answers_to_the_name_the_page_loads(
     catalog, tmp_path, owner, task, upstream, mirror
 ):
@@ -2792,6 +2792,14 @@ def test_a_model_downloaded_from_its_mirror_answers_to_the_name_the_page_loads(
         assert index.resident_is_pick(status, upstream, pick)
         assert index.resident_is_pick(status, mirror, own)
         assert not index.resident_is_pick({**status, "repo_id": "org/other"}, upstream, pick)
+        assert mas.resident_answers_media_request(status, upstream, owner = owner)
+        # One file of either repo is another build.
+        single = {**status, "model_kind": "single_file", "gguf_filename": "model-FP8.safetensors"}
+        assert not index.resident_is_pick(single, upstream, pick)
+    (snapshot / "model_index.json").unlink()
+    (snapshot / "model-FP8.safetensors").write_bytes(b"")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
 
 
 def test_scan_folder_retains_the_native_media_alias(tmp_path, monkeypatch):

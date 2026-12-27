@@ -22,6 +22,7 @@ const {
   deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  namesModel,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -402,6 +403,11 @@ test("a model downloaded from its mirror repo is on device, once", () => {
         model_kind: "pipeline" as const, gguf_filename: null, quant: null, loaded: false,
       };
       assert.deepEqual(deviceModelChoices([cached], IMAGE_CATALOG), []);
+      const single = { ...cached, model_kind: "single_file" as const, gguf_filename: "m-FP8.safetensors" };
+      assert.equal(deviceModelChoices([single], IMAGE_CATALOG).length, 1);
+      assert.ok(namesModel(rows[0], { repoId: fetchedFrom, filename: null }));
+      assert.ok(namesModel(rows[0], { repoId, filename: null }));
+      assert.ok(!namesModel(rows[0], { repoId: fetchedFrom, filename: "m-FP8.safetensors" }));
     }
   }
 });

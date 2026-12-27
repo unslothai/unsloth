@@ -81,7 +81,7 @@ def resident_answers_media_request(
     if _resident_answers_exactly(resident, name):
         return True
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
-    pick = resolve_local_media_model(name, task = task)
+    pick = _resolve_pick(owner, name, task)
     return pick is not None and satisfied_by(resident, name, pick)
 
 
@@ -91,12 +91,13 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     if pick is not None:
         return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
     from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
+    from core.inference.media_locality import normalized_pick
 
     base = (retired_full_copy_base(name) if owner == DIFFUSION else None) or name.strip()
     for source in (base, mirror_repo(base)):
         found = resolve_local_media_model(source, task = task) if source else None
         # A single file or GGUF there is another build, not the files this name loads.
-        if found is not None and not found.gguf_filename:
+        if found is not None and not normalized_pick(found).gguf_filename:
             return MediaModelPick(base, base, None, "pipeline")
     return None
 
