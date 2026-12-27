@@ -8,7 +8,6 @@ import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/accoun
 import { sessionAccount, useLoginMode } from "../account-session";
 import {
   fetchAuthStatus,
-  fetchProxySession,
   loginFromForm,
   loginWithPassword,
   loginWithProxySession,
@@ -83,7 +82,6 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [requiresPasswordChange, setRequiresPasswordChange] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set when a trusted forward-auth proxy (UNSLOTH_STUDIO_TRUSTED_USER_HEADER) names an account.
   const [proxyUsername, setProxyUsername] = useState<string | null>(null);
   const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -150,11 +148,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
               navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
               return;
             }
-            // Offered, not automatic: signing out must leave the login page in place.
-            if (!isTauri) {
-              const proxied = await fetchProxySession();
-              if (!canceled) setProxyUsername(proxied);
-            }
+            if (!canceled && !isTauri) setProxyUsername(result.proxy_username ?? null);
           }
         }
       } catch (err: unknown) {
@@ -232,7 +226,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     confirmPassword.length > 0 &&
     newPassword !== confirmPassword;
 
-  async function handleSubmit(event: SyntheticEvent<HTMLFormElement>) {
+  async function handleSubmit(event: SyntheticEvent, proxyUser?: string) {
     event.preventDefault();
     setError(null);
 
@@ -268,7 +262,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     try {
       let token: TokenResponse;
 
-      if (isLoginMode) {
+      if (proxyUser) {
+        token = await loginWithProxySession(proxyUser);
+      } else if (isLoginMode) {
         const normalizedUsername = normalizeAccountUsername(username);
         const pending = pendingLogin.current;
         const result = pending?.username === normalizedUsername && pending.password === password
@@ -340,7 +336,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         storeAuthTokens(token.access_token, token.refresh_token);
       };
       // The transition keys on the immutable account id: a recreated username must not inherit the old browser data.
-      const signedInUsername = sessionAccount(token.access_token)?.username ?? username;
+      const signedInUsername = sessionAccount(token.access_token)?.username ?? proxyUser ?? username;
       const route = isLoginMode && token.must_change_password ? "/change-password" : "/chat";
       const replaced = await transitionBrowserAccount(
         { username: signedInUsername, accountId: token.account_id },
@@ -352,32 +348,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
       navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
     } catch (err: unknown) {
       // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the Unsloth home dir.
+      if (proxyUser) setProxyUsername(null);
       const msg = err instanceof Error ? err.message : t("auth.failed");
       setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleContinueWithProxy() {
-    setError(null);
-    setLoading(true);
-    try {
-      const token = await loginWithProxySession();
-      const signedInUsername = sessionAccount(token.access_token)?.username ?? proxyUsername ?? "";
-      const replaced = await transitionBrowserAccount(
-        { username: signedInUsername, accountId: token.account_id },
-        q ? `/chat?q=${encodeURIComponent(q)}` : "/chat",
-        () => {
-          setMustChangePassword(false);
-          storeAuthTokens(token.access_token, token.refresh_token);
-        },
-      );
-      if (replaced) return;
-      navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
-    } catch (err: unknown) {
-      setProxyUsername(null);
-      setError(err instanceof Error ? err.message : t("auth.failed"));
     } finally {
       setLoading(false);
     }
@@ -424,9 +397,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         <Button
           type="button"
           variant="outline"
-          className="mx-auto flex w-fit"
+          className="mx-auto flex h-auto max-w-full whitespace-normal break-all"
           disabled={loading || statusLoading}
-          onClick={() => void handleContinueWithProxy()}
+          onClick={(event) => void handleSubmit(event, proxyUsername)}
         >
           {t("auth.continueAsProxyUser", { name: proxyUsername })}
         </Button>

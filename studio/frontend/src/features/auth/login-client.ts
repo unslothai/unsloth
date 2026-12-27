@@ -11,6 +11,7 @@ import {
 export type LoginMode = "single" | "multi";
 export type AuthStatusResponse = {
   initialized: boolean;
+  proxy_username?: string;
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
   login_mode?: LoginMode;
@@ -121,13 +122,18 @@ export async function loginWithPassword(
   username: string,
   password: string,
 ): Promise<TokenResponse> {
-  const response = await fetch(apiUrl("/api/auth/login"), {
+  return postLogin("/api/auth/login", { username: normalizeAccountUsername(username), password });
+}
+
+export function loginWithProxySession(username: string): Promise<TokenResponse> {
+  return postLogin("/api/auth/proxy-login", { username });
+}
+
+async function postLogin(path: string, body: Record<string, string>): Promise<TokenResponse> {
+  const response = await fetch(apiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      username: normalizeAccountUsername(username),
-      password,
-    }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
@@ -161,32 +167,4 @@ export async function loginFromForm(
     }
     throw error;
   }
-}
-
-/** The account a trusted forward-auth proxy signed in (see UNSLOTH_STUDIO_TRUSTED_USER_HEADER), or null. */
-export async function fetchProxySession(): Promise<string | null> {
-  try {
-    const response = await fetch(apiUrl("/api/auth/proxy-session"));
-    if (!response.ok) return null;
-    const result = (await response.json()) as { username?: string | null };
-    return typeof result.username === "string" && result.username
-      ? result.username
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function loginWithProxySession(): Promise<TokenResponse> {
-  const response = await fetch(apiUrl("/api/auth/proxy-login"), {
-    method: "POST",
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new LoginError(
-      formatApiErrorBody(payload) ?? "Login failed.",
-      response.status,
-    );
-  }
-  return response.json();
 }

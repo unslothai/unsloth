@@ -31,7 +31,7 @@ from models.auth import (
     CreateApiKeyResponse,
     DesktopInitialPasswordRequest,
     DesktopLoginRequest,
-    ProxySessionResponse,
+    ProxyLoginRequest,
     RefreshTokenRequest,
     SessionListResponse,
     SessionResponse,
@@ -40,6 +40,7 @@ from models.auth import (
 )
 from models.users import Token
 from auth import storage, hashing, policy
+from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
@@ -442,8 +443,8 @@ async def allowed_model_references(
 
 
 # Mutating routes stay on the event loop to keep their sequences atomic.
-@router.get("/status", response_model = AuthStatusResponse)
-def auth_status() -> AuthStatusResponse:
+@router.get("/status", response_model = AuthStatusResponse, response_model_exclude_unset = True)
+def auth_status(request: Request = None, response: Response = None) -> AuthStatusResponse:
     """Auth initialization state; ``default_username`` is exposed for first-boot UI prefill only."""
     from auth.bootstrap_timeout import bootstrap_deadline_remaining_seconds
 
@@ -454,7 +455,7 @@ def auth_status() -> AuthStatusResponse:
     )
     from auth.policy import installation_has_managed_accounts, login_mode
 
-    return AuthStatusResponse(
+    result = AuthStatusResponse(
         initialized = storage.is_initialized(),
         default_username = storage.DEFAULT_ADMIN_USERNAME,
         login_mode = login_mode(),
@@ -464,6 +465,10 @@ def auth_status() -> AuthStatusResponse:
             bootstrap_deadline_remaining_seconds() if requires_change else None
         ),
     )
+    if request is not None and (account := proxy_account(request)):
+        response.headers["Cache-Control"] = "no-store"
+        result.proxy_username = account["username"]
+    return result
 
 
 def _login_failure_detail() -> str:
@@ -690,42 +695,17 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
     )
 
 
-# Sync defs: SQLite reads must not block the event loop.
-@router.get("/proxy-session", response_model = ProxySessionResponse)
-def proxy_session(request: Request) -> ProxySessionResponse:
-    """Name the account a trusted forward-auth proxy signed in, so the login page can offer it.
-
-    Null unless UNSLOTH_STUDIO_TRUSTED_USER_HEADER is set, the request came through a proxy
-    allowlisted in UNSLOTH_STUDIO_PROXY_HOSTS (and carries UNSLOTH_STUDIO_TRUSTED_PROXY_SECRET
-    when that is set), and the header names an active account that has finished setup.
-    """
-    from auth.proxy_header import proxy_account
-
-    account = proxy_account(request.scope)
-    return ProxySessionResponse(username = account.username if account else None)
-
-
 @router.post("/proxy-login", response_model = Token)
-def proxy_login(request: Request) -> Token:
-    """Sign in as the account a trusted forward-auth proxy names in its user header.
-
-    Same conditions as GET /api/auth/proxy-session; the account must already exist.
-    """
-    from auth.proxy_header import proxy_account
-
-    account = proxy_account(request.scope)
-    if account is None:
+def proxy_login(payload: ProxyLoginRequest, request: Request) -> Token:
+    """Sign in only if the proxy still names the account shown on the login page."""
+    account = proxy_account(request)
+    if not account or payload.username != account["username"]:
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Sign-in through the reverse proxy is not available for this request.",
+            detail = "Proxy sign-in is unavailable. Reload the page or sign in with a password.",
         )
-    logger.info("Signed in %s through the trusted reverse proxy header", account.username)
-    return Token(
-        access_token = create_access_token(subject = account.username, secret = account.jwt_secret),
-        refresh_token = create_refresh_token(subject = account.username, secret = account.jwt_secret),
-        token_type = "bearer",
-        must_change_password = False,
-        account_id = _account_id_of(account.username),
+    return _issue_tokens(
+        account["username"], secret = account["jwt_secret"], user_agent = _user_agent(request)
     )
 
 

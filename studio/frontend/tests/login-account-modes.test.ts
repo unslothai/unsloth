@@ -463,8 +463,6 @@ test("cleanup retries reuse an issued setup session without consuming the code a
         requires_password_change: false,
         login_mode: "multi",
       });
-    if (String(path).endsWith("/proxy-session"))
-      return Response.json({ username: null });
     logins++;
     return Response.json({ ...token, must_change_password: true });
   };
@@ -798,51 +796,45 @@ test("a desktop password sign-in clears the explicit sign-out", async (t) => {
   assert.deepEqual(desktop.calls, ["clear"]);
 });
 
-test("a trusted proxy session is offered as Continue as <name> and signs in through the transition", async (t) => {
+test("proxy login confirms the displayed account through the normal transition", async (t) => {
   environment(t);
-  const posts: string[] = [];
+  const posts: unknown[] = [];
   globalThis.fetch = async (path, init) => {
-    const url = String(path);
-    if (url.endsWith("/status"))
-      return Response.json({ initialized: true, requires_password_change: false, login_mode: "multi" });
-    if (url.endsWith("/proxy-session")) return Response.json({ username: "alice" });
-    posts.push(`${init?.method ?? "GET"} ${url}`);
+    if (String(path).endsWith("/status")) {
+      return Response.json({ initialized: true, login_mode: "multi", proxy_username: "alice" });
+    }
+    posts.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json(token);
   };
   const session = { access: null as string | null, change: false };
-  const form = mountForm(client(), session);
+  const form = mountForm(client(), session, false, false, null, "hello");
   const tree = await form.initialize();
   const proxy = elements(tree).find(
     (element) => element.type === "Button" && textContent(element).trim() === "Continue as alice",
   );
   assert.ok(proxy);
-  (proxy.props.onClick as () => void)();
+  assert.deepEqual(posts, []);
+  (proxy.props.onClick as (e: unknown) => void)({ preventDefault() {} });
   await tick();
-  await tick();
-  assert.deepEqual(posts, ["POST /api/auth/proxy-login"]);
-  assert.deepEqual(form.transitions, ["alice@a1:/chat"]);
+  assert.deepEqual(posts, [["POST", "/api/auth/proxy-login", { username: "alice" }]]);
+  assert.deepEqual(form.transitions, ["alice@a1:/chat?q=hello"]);
   assert.equal(session.access, "access");
-  assert.equal(session.change, false);
   assert.deepEqual(form.routes, ["/chat"]);
 });
 
-test("no proxy session, or the desktop app, shows no proxy shortcut", async (t) => {
+test("normal and desktop login need only the existing status request", async (t) => {
   environment(t);
-  let probes = 0;
-  globalThis.fetch = async (path) => {
-    if (String(path).endsWith("/proxy-session")) {
-      probes++;
-      return Response.json({ username: null });
-    }
-    return Response.json({ initialized: true, requires_password_change: false, login_mode: "single" });
-  };
-  const form = mountForm(client(), { access: null, change: false });
-  assert.doesNotMatch(textContent(await form.initialize()), /Continue as alice/);
-  assert.equal(probes, 1);
-  const desktop = mountForm(client(), { access: null, change: false }, false, false, {
-    continued: false,
-    calls: [],
-  });
-  await desktop.initialize();
-  assert.equal(probes, 1);
+  for (const desktop of [null, { continued: false, calls: [] }]) {
+    const requests: string[] = [];
+    globalThis.fetch = async (path) => {
+      requests.push(String(path));
+      return Response.json({
+        initialized: true, login_mode: "single", requires_password_change: false,
+        proxy_username: desktop ? "alice" : undefined,
+      });
+    };
+    const form = mountForm(client(), { access: null, change: false }, false, false, desktop);
+    assert.doesNotMatch(textContent(await form.initialize()), /Continue as alice/);
+    assert.deepEqual(requests, ["/api/auth/status"]);
+  }
 });
