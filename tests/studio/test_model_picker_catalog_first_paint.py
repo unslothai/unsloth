@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Task-scoped pickers must show curated models on first paint, not wait on the Hugging Face listing."""
-
 import re
 from pathlib import Path
 
@@ -26,15 +24,13 @@ def test_curated_catalog_becomes_rows_without_a_request():
     assert "dedupe(models.map((model) => model.id))" in seed
     assert "recommendedSearch" not in seed
     assert "if (!task) return [];" in seed
-    # Same format policy as the listing rows, so nothing vanishes when one lands.
     assert "taskCatalogFormatMatches(" in seed
     assert "matchesFormatFilter(id, isG, formatFilter)" in seed
-    # Gate runs in `keep` for seeds and rows; capable FP8/NVFP4 pass via runsCheckpointQuant.
+    # Capable FP8/NVFP4 pass via runsCheckpointQuant.
     assert re.search(
         r"isRecommendable:\s*isRecommendableFormat\(r\.id, r\.isGguf, isMac(, r\.quantMethod)?\)( \|\|\s*runsCheckpointQuant\(r\))?,",
         source,
     )
-    # Device fit reads the catalog size, not an id "<n>B" guess.
     assert "curatedSizeBytes: catalog ? curatedSizeBytesFor(id, catalog) : undefined," in seed
 
 
@@ -44,13 +40,13 @@ def test_listing_takes_over_each_id_once_it_reports_it():
     rows_end = source.index("const recommendedMeta = useMemo(", rows_start)
     rows = source[rows_start:rows_end]
 
-    # Seeds go only to rows that survived `keep`.
     call = rows[rows.index("orderRecommendedRows({") :]
     call = call[: call.index("\n    });")]
-    # Read as a set of arguments, one per line, so additions do not break this.
     args = {line.strip() for line in call.splitlines()[1:]}
+    # Small shared GPUs reorder the seeds, so only their source is fixed.
+    seeds = [arg for arg in args if re.match(r"seeds: .*\bcatalogSeedRows,$", arg)]
+    assert seeds, f"orderRecommendedRows no longer gets the catalog rows as seeds: {sorted(args)}"
     for arg in (
-        "seeds: catalogSeedRows,",
         "results: recommendedSearch.results,",
         "keep,",
         "deviceFiltered,",

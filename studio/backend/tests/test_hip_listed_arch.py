@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat-only (no ROCm torch) HIP install names the GPU arch from the --list-devices run it already makes."""
-
 from __future__ import annotations
 
 import sys
@@ -27,6 +25,10 @@ def _row(
         ("AMD Radeon RX 9070 XT", "gfx1201"),
         ("AMD Radeon(TM) 8060S Graphics", "gfx1151"),
         ("AMD Radeon 8050S Graphics", "gfx1151"),
+        ("AMD Radeon(TM) 8065S Graphics", "gfx1151"),
+        ("AMD Radeon 8065S", "gfx1151"),
+        ("AMD Radeon 8065SX", None),
+        ("AMD Radeon 8045S", None),
         ("AMD Radeon(TM) 890M Graphics", None),
         ("AMD Radeon RX 7900 XTX", None),
         ("AMD Radeon RX 9060 XT", "gfx1200"),
@@ -72,7 +74,7 @@ def chat_only(monkeypatch):
 
 def test_load_reuses_the_inventory_listing(chat_only):
     with lc._load_probe_memo_scope():
-        # The APU is dropped from the inventory (blind plan) but its arch is kept for the launch env.
+        # The APU is dropped from the inventory, but its arch is kept for the launch env.
         assert lc.LlamaCppBackend.hip_device_inventory("server") == []
         assert lc._hip_listed_arch_for_load("server", {}) == "gfx1151"
         assert lc._hip_listed_arch_for_load("server", {}) == "gfx1151"
@@ -81,6 +83,19 @@ def test_load_reuses_the_inventory_listing(chat_only):
         assert chat_only["spawns"] == 1
     with lc._load_probe_memo_scope():
         assert lc._hip_listed_arch_for_load("server", {}) is None
+
+
+@pytest.mark.parametrize("chip", ["8060S", "8065S"])
+def test_listed_strix_halo_has_a_drafter_budget(chat_only, monkeypatch, chip):
+    """Without a budget Auto drops the drafter model (Muse)."""
+    chat_only["listed"] = [("ROCm0", *_row(f"AMD Radeon(TM) {chip} Graphics", 100575, 100418))]
+    backend = lc.LlamaCppBackend()
+    monkeypatch.setattr(backend, "_igpu_dedicated_memory_bytes", lambda **kw: 0)
+    monkeypatch.setattr(backend, "_linux_apu_carve_out_free_mib", lambda: 0)
+    monkeypatch.setattr(backend, "_available_system_memory_mib", lambda: 115836)
+    with lc._load_probe_memo_scope():
+        assert backend.hip_device_inventory("server") == []
+        assert backend._listed_strix_halo_free_mib("server") == 115836
 
 
 def test_switch_and_overrides(chat_only):

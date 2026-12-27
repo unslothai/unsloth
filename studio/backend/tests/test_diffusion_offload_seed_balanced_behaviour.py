@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-card fixes exercised through diffusion.py's own expressions, so main fails by assertion."""
-
 from __future__ import annotations
 
 import ast
@@ -103,7 +101,6 @@ def _seed_through_call_site(
     device = "cuda",
     scheme = "int8",
 ):
-    """Evaluate every keyword of diffusion.py's seed call, then run the loader with the ones it accepts."""
     call = _call("denoiser_prequant_pipe_kwargs")
     scope = dict(vars(diffusion))
     scope.update(plan = plan, device = device, pipeline_seed_scheme = scheme)
@@ -158,7 +155,6 @@ class _Pipe:
 
 
 def _refine_as_loaded(pipe, plan):
-    """The expression diffusion.py assigns to ``refined_plan`` after the load, evaluated as written."""
     for node in ast.walk(ast.parse(DIFFUSION_SRC)):
         if (
             isinstance(node, ast.Assign)

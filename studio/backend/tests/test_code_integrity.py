@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """A code integrity refusal needs the opposite advice to a corrupt download."""
 
+import contextlib
 import sys
+import types
 
 import pytest
 
@@ -19,6 +21,31 @@ class _WinError(OSError):
     def __init__(self, winerror: int):
         super().__init__("launch failed")
         self.winerror = winerror
+
+
+@pytest.mark.parametrize(
+    "platform, state, expected",
+    [
+        ("win32", 1, True),
+        ("win32", 0, False),
+        ("win32", 2, False),
+        ("win32", None, False),
+        ("linux", 1, False),
+    ],
+)
+def test_smart_app_control_is_read_from_the_registry(monkeypatch, platform, state, expected):
+    def query(_key, name):
+        assert name == "VerifiedAndReputablePolicyState"
+        if state is None:
+            raise FileNotFoundError(name)
+        return state, 4
+
+    winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0, OpenKey = lambda *_: contextlib.nullcontext(), QueryValueEx = query
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(code_integrity.sys, "platform", platform)
+    assert code_integrity.smart_app_control_is_on() is expected
 
 
 def test_smart_app_control_status_from_text():

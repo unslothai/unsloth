@@ -112,7 +112,6 @@ export function servedCheckpoint(
   return copy?.checkpoint ?? checkpoint;
 }
 
-/** Keeps a recovering quant's qualified copy, so requests still name it and not a sibling quant. */
 export function keepRecoveringCopies<
   T extends { id: string; quant?: string | null; checkpoint?: string },
 >(
@@ -129,13 +128,12 @@ export function keepRecoveringCopies<
         ggufVariantsMatch(m.quant, variant) &&
         modelIdsMatch(withoutNamedQuant(m.checkpoint, m.quant), checkpoint),
     )
-    // Qualified even if it was bare: a sibling quant loaded mid-reload would take the bare repo id.
+    // Qualify bare ids: a sibling quant loaded mid-reload would take the bare repo id.
     .map((m) => ({ ...m, checkpoint: pinnedCheckpoint(m.checkpoint as string, m.quant) }))
     .filter((m) => !after.some((n) => n.checkpoint === m.checkpoint));
   return kept.length ? [...after, ...kept] : after;
 }
 
-/** For long-lived runs: a quant loaded later beside this one would take the bare repo id. */
 export function pinnedCheckpoint(
   checkpoint: string,
   variant: string | null | undefined,
@@ -155,7 +153,6 @@ function looksLikeModelPath(identifier: string): boolean {
   if (GGUF_SUFFIX_RE.test(identifier)) {
     return true;
   }
-  // An audio.cpp umbrella id names a folder of one Hub repo; mirrors model_ids._looks_like_path.
   if (isAudioCppFolderId(identifier)) {
     const parts = identifier
       .trim()
@@ -187,14 +184,13 @@ export function hfCacheRepoId(path: string): string | null {
   return null;
 }
 
-/** Mirrors `hf_cache_repo_id` in core/inference/model_ids.py. */
 export function isHfCacheSnapshotPath(
   identifier: string | null | undefined,
 ): boolean {
   return identifier != null && hfCacheRepoId(identifier) !== null;
 }
 
-/** Mirrors `public_model_id` in core/inference/model_ids.py (what /status reports). */
+/** Mirrors public_model_id in model_ids.py. */
 export function publicModelId(identifier: string): string {
   const trimmed = identifier.trim();
   if (!(trimmed && looksLikeModelPath(trimmed))) {
@@ -211,7 +207,6 @@ export function publicModelId(identifier: string): string {
   return name.replace(GGUF_SUFFIX_RE, "") || trimmed;
 }
 
-/** A file reference carries a repo id plus a filename, so two or more slashes. */
 function isHubRepoId(identifier: string): boolean {
   if (identifier.split("/").length - 1 !== 1) {
     return false;
@@ -219,7 +214,7 @@ function isHubRepoId(identifier: string): boolean {
   return !looksLikeModelPath(identifier.replace(GGUF_SUFFIX_RE, ""));
 }
 
-/** Mirrors `display_model_name` in core/inference/model_ids.py; raw splits leak Windows paths. */
+/** Mirrors display_model_name in model_ids.py; raw splits leak Windows paths. */
 export function modelDisplayName(identifier: string): string {
   const trimmed = identifier.trim();
   if (isHubRepoId(trimmed)) {
@@ -229,7 +224,6 @@ export function modelDisplayName(identifier: string): string {
   return clean.slice(clean.lastIndexOf("/") + 1) || clean;
 }
 
-/** Compares literally, then by public id, but only when that id names a single model. */
 export function residentModelIdMatches(
   activeModelId: string | null | undefined,
   ...candidates: (string | null | undefined)[]
@@ -247,17 +241,14 @@ export function residentModelIdMatches(
       return false;
     }
     const publicId = publicModelId(trimmed);
-    // Unambiguous only when the collapse produced a namespaced repo id.
     return publicId.includes("/") && modelIdsMatch(active, publicId);
   });
 }
 
 const OLLAMA_LINK_SEGMENTS = new Set([".studio_links", "ollama_links"]);
 const OLLAMA_MANIFEST_REF_PREFIX = "ollama-manifest:";
-// An MLX tag's checkpoint: <links>/<tag hash>/mlx/<name>, mlx linking to the current build.
 const OLLAMA_MLX_CHECKPOINT_RE = /[\\/][0-9a-f]{10}[\\/]mlx[\\/][^\\/]+[\\/]?$/;
 
-/** The resolver refuses to index a materialized link, so settings must not mirror onto it. */
 export function isOllamaLinkPath(modelId: string | null | undefined): boolean {
   if (!modelId) {
     return false;
@@ -275,7 +266,6 @@ export function isOllamaModelId(modelId: string | null | undefined): boolean {
   );
 }
 
-/** An Ollama tag in its MLX format: a checkpoint directory, never a single .gguf file. */
 export function isOllamaMlxModelId(modelId: string | null | undefined): boolean {
   if (!modelId) {
     return false;
@@ -283,24 +273,23 @@ export function isOllamaMlxModelId(modelId: string | null | undefined): boolean 
   return isOllamaLinkPath(modelId) && OLLAMA_MLX_CHECKPOINT_RE.test(modelId);
 }
 
-/** A materialized .gguf link, which the resolver never indexes; an MLX tag's checkpoint it does. */
 export function isMaterializedOllamaLink(modelId: string | null | undefined): boolean {
   return isOllamaLinkPath(modelId) && !isOllamaMlxModelId(modelId);
 }
 
-// Bare file names come from lease-backed loads whose host path /status withholds.
+// /status withholds host paths of lease-backed loads, leaving bare file names.
 const NATIVE_FILE_LABEL_RE = /^[^/\\]+\.gguf$/i;
 
 export function isNativeFileLabel(modelId: string | null | undefined): boolean {
   return modelId != null && NATIVE_FILE_LABEL_RE.test(modelId);
 }
 
-/** Mirrors _loading_public_id in routes/inference.py during a reload. */
+/** Mirrors _loading_public_id in routes/inference.py. */
 export function loadingModelId(checkpoint: string): string {
   return isNativeFileLabel(checkpoint) ? checkpoint : publicModelId(checkpoint);
 }
 
-// A scanned standalone .gguf has no variant. Repo ids may end in .gguf too, so require a local path.
+// Repo ids can end in .gguf, so require a local path.
 export function isStandaloneGgufPath(
   modelId: string | null | undefined,
 ): boolean {

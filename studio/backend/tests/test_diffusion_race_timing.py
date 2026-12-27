@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stored kernel race survives a card at idle clocks: simulated card with a clock that rises under load. CPU only."""
-
 from __future__ import annotations
 
 import contextlib
@@ -17,9 +15,9 @@ from core.inference import diffusion_probe_cache as pc
 
 KEY = ("cuda:0", torch.bfloat16, 32, 128)
 NAME = "dispatch:_native_cudnn:strided"
-# (torch, INT8) ms at 4096 and 1024 tokens on the RTX 5090 at its working clocks
+# (torch, INT8) ms at 4096 and 1024 tokens
 NORMAL = {4096: (1.6217, 0.7575), 1024: (0.1723, 0.1407)}
-# every wrong race that PC logged for Qwen-Image-2.1, same order: INT8 lost at 4096 tokens
+# Logged wrong races, (torch, INT8) at 4096 then 1024 tokens: INT8 lost at 4096.
 WRONG = [
     (2.0264, 2.5864, 0.1681, 0.1363),
     (2.0713, 2.5671, 0.2233, 0.2012),
@@ -36,7 +34,7 @@ WRONG = [
     (4.3447, 5.3761, 0.3005, 0.2028),
     (4.6376, 5.5008, 0.2727, 0.2377),
 ]
-# races other cards really lost (24 heads) or won only at the large size
+# Races cards really lost, or won only at the large size.
 REAL = [
     (2.3312, 2.2990, 0.2548, 0.6211),
     (2.6386, 2.9523, 0.3712, 1.2502),
@@ -53,8 +51,6 @@ def _ms(row):
 
 
 class Card:
-    """A GPU in simulated time: kernels cost ``cost(name, tokens, now)`` ms, the race's own CUDA events time them."""
-
     def __init__(self, monkeypatch, cost):
         self.now, self.cost, self.calls = 0.0, cost, 0
         card = self
@@ -100,7 +96,6 @@ class Card:
         return q
 
     def race(self):
-        """The timed half of ``_check``."""
         return I._check(
             "cuda:0",
             torch.bfloat16,
@@ -114,7 +109,7 @@ class Card:
 
 @pytest.fixture(autouse = True)
 def exact(monkeypatch):
-    """The accuracy half of ``_check`` passes without a card; only the race runs."""
+    """The accuracy half of _check passes without a card; only the race runs."""
     good = {"cos": 1.0, "rel_l1": 0.0, "finite": True}
     monkeypatch.setattr(I, "_device_index", lambda d: 0)
     monkeypatch.setattr(I, "accuracy", lambda *a, **k: dict(good))
@@ -130,7 +125,6 @@ def _waking(
     noise = 0.0,
     seed = 0,
 ):
-    """The logged slow times until ``wake_ms`` of work, then the normal ones; ``noise`` is added to every call."""
     slow, rng = {4096: row[:2], 1024: row[2:]}, random.Random(seed)
 
     def cost(name, tokens, now):
@@ -159,7 +153,6 @@ def test_a_race_that_starts_at_idle_clocks_still_picks_int8(monkeypatch, row, wa
 
 @pytest.mark.parametrize("row", WRONG)
 def test_a_card_that_stays_slow_is_never_stored(monkeypatch, row):
-    """The logged times for the whole race: this start keeps the old kernel, the next start times again."""
     found = Card(monkeypatch, _fixed(row)).race()
     assert found["ok"] and found["min_tokens"] is None
     assert not _stored(found)
@@ -176,7 +169,6 @@ def test_a_real_result_is_stored(monkeypatch, row):
 
 @pytest.mark.parametrize("seed", range(40))
 def test_noise_never_stores_a_wrong_pick(monkeypatch, seed):
-    """Another load on the card: random slow spells of 5 to 80 ms that hit either kernel by a factor of 1.3 to 7."""
     rng = random.Random(seed)
     spells, at = [], 0.0
     while at < 2000.0:
@@ -213,7 +205,7 @@ def test_the_race_stays_short(monkeypatch, cost, limit):
 
 
 def test_a_slow_card_is_timed_once(monkeypatch):
-    """60 ms per call wakes the card by itself: a loss is believed without a second race."""
+    """60 ms per call wakes the card, so a loss is believed without a second race."""
     card = Card(monkeypatch, _fixed((55.0, 60.0, 5.0, 6.0)))
     found = card.race()
     assert found["min_tokens"] is None and _stored(found)
@@ -259,7 +251,6 @@ def test_a_real_stored_result_is_kept(monkeypatch, disk, row):
 
 
 def test_a_long_race_is_stored_only_once_it_settles(monkeypatch, disk):
-    """The extra races (2048, 8192, 16384 tokens) store a plain yes / no: an unsteady one stays in this process."""
     unsteady = lambda name, tokens, now: 5.0 + now / 10.0 + (name == "int8")  # noqa: E731
 
     card = Card(monkeypatch, unsteady)
@@ -274,7 +265,7 @@ def test_a_long_race_is_stored_only_once_it_settles(monkeypatch, disk):
 
 
 def test_a_loss_at_low_memory_clock_is_not_stored_before_the_card_is_awake(monkeypatch, disk):
-    """The long races have no second size to compare with: only enough work tells a slow clock from a slow kernel."""
+    """Long races have no second size, so only enough work tells a slow clock from a slow kernel."""
     card = Card(
         monkeypatch,
         lambda name, tokens, now: 3.0
@@ -295,11 +286,11 @@ def test_a_race_without_repeats_waits_for_every_clock(monkeypatch):
     fns = {name: (lambda name = name: card.run(name, x)) for name in ("incumbent", "int8")}
     ms = time_arms(fns)
     assert ms.steady and ms["int8"] < 0.6 * ms["incumbent"]
-    card.now += 200.0  # a short break: the clocks stay up
+    card.now += 200.0  # A short break keeps clocks up.
     before = card.now
     time_arms(fns)
     assert card.now - before < 40.0
-    card.now += 5000.0  # idle again
+    card.now += 5000.0
     before = card.now
     time_arms(fns)
     assert card.now - before > 400.0
@@ -343,7 +334,7 @@ def test_a_host_that_keeps_stalling_ends_the_race_unstored(monkeypatch, disk, ro
     found = card.race()
     assert found["ok"] and (found["min_tokens"] is not None) == (row[1] < row[0])
     assert not _stored(found)
-    # the limit, then at most the samples every race takes: 12 per size
+    # The limit, plus at most 12 samples per size.
     assert card.now < 1000.0 * T.LIMIT_S + 2 * 24 * (stall_ms + 10.0)
 
     begin = card.now
@@ -360,7 +351,6 @@ def test_a_host_that_keeps_stalling_ends_the_race_unstored(monkeypatch, disk, ro
 
 
 def test_a_very_slow_card_stores_its_loss_past_the_limit(monkeypatch):
-    """0.9 s per call takes longer than the limit without any stall: still one race, still stored."""
     card = Card(monkeypatch, _fixed((900.0, 950.0, 60.0, 70.0)))
     found = card.race()
     assert found["min_tokens"] is None and _stored(found)
@@ -406,7 +396,6 @@ def test_the_stores_follow_the_shared_timer():
 @pytest.mark.parametrize("every_call", [False, True], ids = ["compile", "stalls"])
 @pytest.mark.parametrize("host_ms", [300.0, 450.0, 600.0])
 def test_host_time_inside_a_sample_does_not_count_as_work(monkeypatch, disk, host_ms, every_call):
-    """A first call that compiles, or a stall in every fifth call: the card idles at low clocks meanwhile."""
     seen, busy = {}, [0.0]
 
     def cost(name, tokens, now):
@@ -438,7 +427,6 @@ def test_host_time_inside_a_sample_does_not_count_as_work(monkeypatch, disk, hos
 def test_a_card_that_idles_during_the_timed_rounds_gives_no_steady_race(
     monkeypatch, sample, inside
 ):
-    """The VAE races store every steady result: a 5 s stall after the wait puts the clocks back down."""
     from core.inference import diffusion_race_timing as T
 
     monkeypatch.setattr(T, "_WORK", {})
@@ -468,8 +456,6 @@ def test_a_card_that_idles_during_the_timed_rounds_gives_no_steady_race(
 def test_a_slow_kernel_whose_clocks_rise_during_the_race_is_stored_at_the_first_start(
     monkeypatch, disk, wins
 ):
-    """8192 tokens on a Radeon 8060S: one race takes over 1 s, its halves disagree while the clocks rise."""
-
     def cost(name, tokens, now):
         ms = 80.0 if (name == "int8") == wins else 120.0
         return ms * (1.5 if now < 1200.0 else 1.0)
@@ -480,3 +466,173 @@ def test_a_slow_kernel_whose_clocks_rise_during_the_race_is_stored_at_the_first_
     calls = card.calls
     disk()
     assert D._race_wins(*args) == wins and card.calls == calls
+
+
+# Unsteady Radeon 8060S (torch, INT8) ms at 4096 and 1024 tokens, one row per start.
+RADEON = [
+    (17.9506, 9.0227, 0.7882, 0.8356),
+    (16.1219, 9.1637, 0.8134, 0.7303),
+    (16.4885, 9.1705, 0.7965, 0.7807),
+    (17.3787, 9.2135, 0.8146, 0.8606),
+    (16.3860, 9.2348, 0.8290, 0.7971),
+    (18.4530, 9.2906, 0.8204, 0.8018),
+    (17.2661, 9.1642, 0.7780, 0.8531),
+]
+
+
+def _wobbly(row, seed):
+    rng, fixed = random.Random(seed), _fixed(row)
+    return lambda name, tokens, now: fixed(name, tokens, now) * rng.uniform(1.0, 1.3)
+
+
+def _never_steady(monkeypatch):
+    from core.inference import diffusion_race_timing as T
+    monkeypatch.setattr(T, "_agree", lambda a, b: False)
+    return T
+
+
+@pytest.mark.parametrize("row", RADEON)
+@pytest.mark.parametrize("seed", range(3))
+def test_a_card_that_never_gets_steady_races_once(monkeypatch, disk, row, seed):
+    _never_steady(monkeypatch)
+    card = Card(monkeypatch, _wobbly(row, seed))
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    first = I.verdict(*KEY, attention, NAME)
+    # A tie or loss at 1024 tokens keeps torch's attention there.
+    assert first["ok"] and first["min_tokens"] in (0, 2560), first
+    calls = card.calls
+    disk()
+    again = I.verdict(*KEY, attention, NAME)
+    assert again.get("persisted") and card.calls == calls
+    assert again["min_tokens"] == first["min_tokens"]
+    assert "stored for a week" in I.race_note(again)
+
+
+def test_a_longer_race_that_never_gets_steady_is_stored_too(monkeypatch, disk):
+    _never_steady(monkeypatch)
+    card = Card(monkeypatch, _wobbly(RADEON[0], 1))
+    args = (*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 2048)
+    won = D._race_wins(*args)
+    calls = card.calls
+    disk()
+    assert D._race_wins(*args) == won and card.calls == calls
+
+
+def test_an_unsteady_result_is_timed_again_after_a_week(monkeypatch, disk):
+    T = _never_steady(monkeypatch)
+    clock = [1_000_000.0]
+    monkeypatch.setattr("time.time", lambda: clock[0])
+    card = Card(monkeypatch, _wobbly(RADEON[0], 2))
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+
+    def raced():
+        disk()
+        calls = card.calls
+        found = I.verdict(*KEY, attention, NAME)
+        D._race_wins(*KEY, attention, NAME, 2048)
+        assert bool(found.get("persisted")) == (card.calls == calls)
+        return card.calls > calls
+
+    assert raced() and not raced()
+    clock[0] += T.NOISY_KEEP_S - 1.0
+    assert not raced()
+    clock[0] += 2.0
+    assert raced() and not raced()
+    clock[0] -= 2.0 * T.NOISY_KEEP_S
+    assert raced()
+
+
+def test_an_unsteady_result_ends_with_the_driver_or_torch(monkeypatch, disk):
+    _never_steady(monkeypatch)
+    card = Card(monkeypatch, _wobbly(RADEON[0], 3))
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    I.verdict(*KEY, attention, NAME)
+    for changed in ("torch", "driver", "gpu_uuid", "triton"):
+        monkeypatch.setattr(
+            pc, "fingerprint", lambda card, changed = changed: {"card": card, changed: "new"}
+        )
+        disk()
+        calls = card.calls
+        assert not I.verdict(*KEY, attention, NAME).get("persisted") and card.calls > calls
+
+
+def test_races_that_contradict_each_other_are_not_stored(monkeypatch, disk):
+    _never_steady(monkeypatch)
+
+    def cost(name, tokens, now):
+        fast = int(now // 150.0) % 2 == 0
+        return (10.0 if fast else 20.0) if name == "int8" else (20.0 if fast else 10.0) * 1.2
+
+    card = Card(monkeypatch, cost)
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    assert not _stored(card.race())
+    D._race_wins(*KEY, attention, NAME, 16384)
+    calls = card.calls
+    disk()
+    D._race_wins(*KEY, attention, NAME, 16384)
+    assert card.calls > calls
+
+
+@pytest.mark.parametrize("row", WRONG)
+def test_low_clocks_are_not_stored_as_unsteady_times(monkeypatch, row):
+    _never_steady(monkeypatch)
+    found = Card(monkeypatch, _fixed(row)).race()
+    assert found["min_tokens"] is None and not _stored(found)
+
+
+def test_noisy_win():
+    from core.inference.diffusion_race_timing import noisy_win
+
+    def of(*rows):
+        return noisy_win(tuple({"new": a, "old": b} for a, b in rows), "new", "old", 0.98)
+
+    assert of((1.0, 2.0), (1.5, 2.0), (1.1, 1.2)) is True
+    assert of((2.0, 1.0), (2.0, 1.5), (1.2, 1.2)) is False
+    assert of((1.0, 1.1), (1.2, 1.1), (1.05, 1.1)) is False  # a tie keeps the old kernel
+    assert of((1.0, 2.0), (1.0, 2.0), (3.0, 2.0)) is None
+    assert of((1.0, 2.0), (1.0, 2.0)) is None
+
+
+def _races_on_an_awake_card(monkeypatch, cost):
+    T = _never_steady(monkeypatch)
+    monkeypatch.setattr(T, "_WORK", {-1: (2.0 * T.DOUBT_S, 0.0)})
+    card, races = Card(monkeypatch, cost), []
+    race_ms = I._race_ms
+    monkeypatch.setattr(I, "_race_ms", lambda *a, **k: races.append(1) or race_ms(*a, **k))
+    D._race_wins(*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 2048)
+    return len(races)
+
+
+def test_races_that_contradict_each_other_add_no_time_to_a_start(monkeypatch, disk):
+    """A third race only helps a result that can be stored."""
+    calls = [0]
+
+    def cost(name, tokens, now):
+        calls[0] += 1
+        if calls[0] <= 12:
+            return 2.0 if name == "int8" else 1.0
+        return 0.5 if name == "int8" else 2.0
+
+    assert _races_on_an_awake_card(monkeypatch, cost) == 2
+
+
+def test_an_awake_card_needs_one_more_race_to_store_an_unsteady_result(monkeypatch, disk):
+    assert (
+        _races_on_an_awake_card(monkeypatch, lambda name, *_: 1.0 if name == "int8" else 2.0) == 3
+    )
+
+
+def test_a_card_that_idles_before_the_timed_rounds_has_slept(monkeypatch):
+    from core.inference import diffusion_race_timing as T
+
+    monkeypatch.setattr(T, "_WORK", {-1: (2.0 * T.AWAKE_S, 0.0)})
+    card = Card(monkeypatch, lambda *_: 100.0)
+    x = torch.zeros(1, 4096)
+
+    def check():
+        if card.calls == 1:
+            card.now += 5000.0
+
+    fns = {name: (lambda name = name: card.run(name, x)) for name in ("incumbent", "int8")}
+    assert T.time_arms(fns, 0.0, check = check).slept
+    assert not T.time_arms(fns, 0.0).slept

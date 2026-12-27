@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -19,6 +11,7 @@ from .llama import (
     _LazyDeviceScratch,
 )
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices, DEVICE_TYPE
@@ -61,9 +54,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -499,8 +489,7 @@ def Gemma2Attention_fast_forward_inference(
 
     # Manual matmul: SDPA has no softcapping.
     Qn *= self.scalar
-    # (Q * scalar) @ K beats (Q @ K) * scalar for stopping overflows; see ggerganov/llama.cpp#7805 (comment 2153349963).
-    # Grouped query attention: the KV heads are read in place, not repeated per query head.
+    # Scale Q before Q @ K to avoid overflow; see llama.cpp#7805
     A = _gqa_decode_scores(Qn, Knn, self.attention[:, :, :, :cached_len])
 
     # Softcapping must happen BEFORE the mask is applied.
@@ -562,14 +551,14 @@ def Gemma2Model_fast_forward_inference(
         SWA = None
         GA = None
     elif bsz != 1 or masked_keys:
-        SWA = _prepare_4d_causal_attention_mask_for_sdpa(
+        SWA = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
             seq_len,
             sliding_window = self.config.sliding_window,
         )
-        GA = _prepare_4d_causal_attention_mask_for_sdpa(
+        GA = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,

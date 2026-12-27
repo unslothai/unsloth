@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared helpers for the test_pr10648 suites, which must not share sys.modules keys under xdist."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -38,7 +36,7 @@ NEEDS_CHOWN = pytest.mark.skipif(
 
 
 def load_studio_module(module_name: str, filename: str):
-    """Loads a studio installer as module_name, which must be unique per suite so patches cannot leak."""
+    """module_name must be unique per suite so patches cannot leak."""
     spec = importlib.util.spec_from_file_location(module_name, STUDIO_DIR / filename)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -48,7 +46,6 @@ def load_studio_module(module_name: str, filename: str):
 
 
 def llama_host(host_cls, **overrides):
-    """Simulated llama.cpp host whose flags derive from system and machine; os.name is never patched."""
     system = overrides.pop("system", "Linux")
     machine = overrides.pop("machine", "x86_64")
     defaults = dict(
@@ -71,8 +68,6 @@ def llama_host(host_cls, **overrides):
 
 
 def whisper_host(host_cls, **overrides):
-    """A simulated whisper.cpp host. A different dataclass from the llama one: it carries
-    ``whisper_os``/``whisper_arch``/``archive_ext``/``is_apple_silicon`` and no GPU fields."""
     fields = dict(
         system = "Linux",
         machine = "x64",
@@ -91,7 +86,6 @@ WHISPER_RELEASE_TAG = "v1.9.1-unsloth.1"
 
 
 def whisper_selection_fields(whisper, **overrides) -> dict:
-    """Returns CPU Linux InstallSelection fields as a dict, so each suite builds it from its own class."""
     fields = dict(
         published_repo = whisper.DEFAULT_PUBLISHED_REPO,
         release_tag = WHISPER_RELEASE_TAG,
@@ -117,8 +111,6 @@ def whisper_install_is_intact(
     *,
     backend: str = "cpu",
 ) -> bool:
-    """The on-disk half of the whisper precheck: marker identity, the slim pairing, and
-    ``installed_tree_is_intact``. No release lookup, so no network."""
     return (
         whisper._existing_install_is_intact(
             install_dir,
@@ -135,7 +127,6 @@ def git(
     text: bool = False,
     timeout: int = 300,
 ) -> subprocess.CompletedProcess:
-    """Read-only git against this checkout. Never mutates the working tree."""
     return subprocess.run(
         ["git", "-C", str(PACKAGE_ROOT), *args],
         capture_output = True,

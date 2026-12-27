@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sync_ref_model checkpoint hook on two disjoint 2-rank sub-meshes ([0, 1], [2, 3]) of a
-gloo world of 4: each pair writes and resumes its own moving reference (pair [2, 3] has no rank 0),
-one pair saves while the other never does, a slow write outlasts the process-group timeout, and every
-sync callback gets the native update while only the trainer's own reference is persisted once."""
-
 import multiprocessing
 import os
 
@@ -62,13 +57,13 @@ def _case_resume(native, rank, root):
     reference = _linear_pair(0)
     with torch.no_grad():
         for p in reference.parameters():
-            p.add_(0.25 * (pair + 1))  # each pair's moving reference differs
+            p.add_(0.25 * (pair + 1))
     saved = {k: v.clone() for k, v in reference.state_dict().items()}
     calls = []
     trainer = _trainer(native, rank, sharded, reference, calls)
     native._checkpoint_synced_reference(trainer, reference)
     wrapped = trainer._save_optimizer_and_scheduler
-    native._checkpoint_synced_reference(trainer, reference)  # idempotent
+    native._checkpoint_synced_reference(trainer, reference)
     res = {"idempotent": trainer._save_optimizer_and_scheduler is wrapped}
 
     both = os.path.join(root, f"pair{pair}", "checkpoint-2")
@@ -76,8 +71,7 @@ def _case_resume(native, rank, root):
     trainer._save_optimizer_and_scheduler(both)
     res["written_both"] = os.path.isfile(os.path.join(both, FILENAME))
 
-    # Only pair [2, 3] saves (pair [0, 1] never enters the hook), and its writer is slower than the
-    # 5 s process-group timeout: the store wait must cover it.
+    # The slow writer outlasts the 5 s process-group timeout; the store wait must cover it.
     alone = os.path.join(root, f"pair{pair}", "checkpoint-4")
     if pair == 1:
         os.makedirs(alone, exist_ok = True)
@@ -152,7 +146,7 @@ def _worker(rank, world, port, out, case, root):
     )
     try:
         if case == "callbacks":
-            # Before the stub `unsloth` package: TRL's import probes find_spec("unsloth").
+            # Import before the stub `unsloth` package: TRL probes find_spec("unsloth").
             import trl.trainer.callbacks  # noqa: F401
         native = _load_native()
         res = (_case_resume if case == "resume" else _case_callbacks)(native, rank, root)
@@ -162,7 +156,7 @@ def _worker(rank, world, port, out, case, root):
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"}))
     finally:
         try:
-            # Rank 0 hosts the store the slow pair still waits on: leave only once every rank is done.
+            # Rank 0 hosts the store, so it must not exit before every rank is done.
             store = dist.distributed_c10d._get_default_store()
             store.add("sync_ref_test_done", 1)
             deadline = time.time() + 120
@@ -216,7 +210,7 @@ def test_sub_mesh_pairs_save_and_resume_their_own_reference(tmp_path):
     results = _run("resume", tmp_path)
     for rank, r in results.items():
         assert r["idempotent"], (rank, r)
-        # Pair [2, 3] has no rank 0 (should_save is False on both): its first rank writes.
+        # Pair [2, 3] has no rank 0, so its first rank writes.
         assert r["written_both"], (rank, r)
         assert r["restored"], (rank, r)
         expected = ["save", "load"] if rank < 2 else ["save", "save", "load"]

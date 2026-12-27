@@ -1,37 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A long thread mounts only the rows near the reader, and nothing the reader can do shows it.
-
-smoke-thread-weight.html?window=1 is the thread as the app opens it (without the flag the page
-holds every row mounted). Structure only, never a timing:
-
-  1. The DOM does not grow with the chat: a 400-message thread mounts about what an 80-message
-     one does, and its rows publish the thread's length and their place (aria-setsize,
-     aria-posinset), so assistive technology does not count only what is mounted.
-  2. The scroll range is the fully mounted thread's, within EXTENT_TOLERANCE, before a single row
-     above the fold has rendered.
-  3. Wheeling to the top, the window catches up with the reader after every step, passes every
-     message once, and ends on the first one.
-  4. A reader at rest is not moved by the window settling behind them.
-  5. A jump (a dragged scrollbar) lands on mounted rows.
-  6. A row the reader is working in stays mounted, with its focus, wherever they jump to, apart
-     from the window and without the rows between; it is let go once they leave it.
-  7. Copying a selection that runs over unmounted rows carries the whole conversation, the same
-     text the fully mounted thread selects, and the window comes back once the selection is gone.
-  8. A thread hidden behind another route mounts nothing while it has no boxes to measure, and a
-     full mount it was in the middle of does not count as pending for the threads on screen.
-  9. A reply streamed into the windowed thread lands at the tail with the reader following it.
- 10. Mounting everything (select all) goes in passes bounded by height, so very long replies do
-     not land thirty-two to a commit.
- 11. The window at the tail holds the last prompt too, and a prompt being edited (a row with no
-     `data-role`) keeps its editor, focus and draft across jumps to both ends.
- 12. The leading spacer carries the KaTeX equation numbers of the rows it stands for, so the
-     page-wide numbering of the mounted rows is the fully mounted thread's.
- 13. A code block's own word wrap survives its row being unmounted and mounted again.
- 14. A reader who scrolls away while a reply streams has rows under them before it ends: the
-     stream does not hold the window's commits back.
-"""
+"""The windowed thread mounts only rows near the reader; these checks are structural, never timing."""
 
 from __future__ import annotations
 
@@ -63,25 +33,23 @@ LONG_STREAM_CHUNKS = 600
 AWAY_WHEEL_STEPS = 12
 # Rows slower to render than the gap between two streamed chunks.
 AWAY_SEED = {"agent": {"rounds": 5, "compactionEvery": 10, "sources": True, "rich": True}}
-# Frames, not a time: a row the reader reaches is committed inside the frame that shows it.
+# Frames, not time: a row the reader reaches is committed inside the frame that shows it.
 AWAY_FRAMES = 20
 DRAFT = "unsaved draft for the windowed thread"
 SEED = {"agent": {"rounds": 2, "compactionEvery": 10, "sources": True, "rich": True}}
 # Same allowance studiobench gives a windowed arm (analysis/behaviour.py).
 EXTENT_TOLERANCE = 0.10
-# Rows the larger thread may mount beyond the smaller one: a row of slack either side.
+# Extra rows the larger thread may mount: a row of slack either side.
 ROW_SLACK = 4
 WHEEL_PX = 700
 WHEEL_GAP_MS = 40
 # Rows are separated by gaps, so a covered viewport is not rows from edge to edge.
 MIN_COVERAGE = 0.5
-# Catch-up limit per wheel step before it counts as lost; not a pace, CI runners are slow.
+# Per wheel step before it counts as lost; not a pace, CI runners are slow.
 CATCH_UP_MS = 30_000
-# Very long replies, for the full mount: a few thousand px each.
 TALL_MESSAGES = 60
 TALL_SEED = {"agent": {"rounds": 12, "compactionEvery": 10, "sources": True, "rich": True}}
-# thread-window.ts FILL_BUDGET_PX and progressive-mount-controller.ts CHUNK_MESSAGES. The budget
-# is spent on estimated heights, so a pass may come out somewhat over it once rendered.
+# Copies of thread-window.ts and progressive-mount-controller.ts values; slack as heights are estimated.
 FILL_BUDGET_PX = 20_000
 FILL_BUDGET_SLACK = 1.5
 FILL_CHUNK_ROWS = 32
@@ -170,7 +138,7 @@ REST = """async (frames) => {
   return offsets;
 }"""
 
-# Focus and mark a control in the first visible row; a remounted row is a new node, not marked.
+# A remounted row is a new node, so it loses this mark.
 PIN = """() => {
   const viewport = window.__threadWeight.viewport();
   const fold = viewport.getBoundingClientRect().top;
@@ -213,7 +181,6 @@ JUMP = """(top) => {
   viewport.scrollTo({ top: top < 0 ? viewport.scrollHeight : top, behavior: 'instant' });
 }"""
 
-# One entry per commit that added rows: how many, and how tall they came out.
 WATCH_PASSES = """() => {
   const viewport = window.__threadWeight.viewport();
   const passes = [];
@@ -247,8 +214,7 @@ SELECT_THREAD = """() => {
   selection.addRange(range);
 }"""
 
-# A dispatched event runs the app's copy handlers in every engine; a key press does not copy in
-# WebKit. What the selection holds once they return is what the clipboard would take.
+# The copy event is dispatched because a key press does not copy in WebKit.
 COPY = """() => {
   window.__threadWeight.viewport().dispatchEvent(
     new ClipboardEvent('copy', { bubbles: true, cancelable: true }),
@@ -259,8 +225,7 @@ COPY = """() => {
   };
 }"""
 
-# Without whitespace: a code fence serialises its line breaks differently once it has been
-# highlighted (Firefox), and which fences have been is a matter of where each page has scrolled.
+# Without whitespace: Firefox serialises a code fence's line breaks differently once highlighted.
 SELECTED_CHARS = """
 window.__selectedChars = () => window.getSelection().toString().replace(/\\s+/g, '').length;
 """
@@ -306,7 +271,6 @@ def seed_thread(page, messages: int, *, windowed: bool, seed: dict) -> None:
 
 
 def settle(page) -> dict:
-    """Waits until the mounted rows and the scroll range have held for half a second."""
     last, stable = None, 0
     for _ in range(300):
         state = page.evaluate(STATE)
@@ -324,7 +288,6 @@ def check_ordinals(
     label: str,
     pinned: int | None = None,
 ) -> None:
-    """The mounted rows are one run of consecutive messages, plus `pinned` when it is outside it."""
     positions = state["positions"]
     assert state["sizes"] == [str(state["length"])], (
         f"{label}: rows must all publish the thread's length {state['length']} as aria-setsize, "
@@ -356,7 +319,6 @@ def check_engine(playwright, engine: str) -> None:
         context = browser.new_context(viewport = {"width": 1440, "height": 900})
         context.add_init_script(SELECTED_CHARS)
 
-        # 1. The DOM does not grow with the chat.
         page, errors = open_thread(context, SMALL, windowed = True)
         small = page.evaluate(STATE)
         page.close()
@@ -378,12 +340,11 @@ def check_engine(playwright, engine: str) -> None:
         bottom = opened["scrollHeight"] - opened["clientHeight"] - opened["scrollTop"]
         assert abs(bottom) <= 2, f"the thread opened {bottom}px above its end"
 
-        # 2. The scroll range is the fully mounted thread's.
         full_page, full_errors = open_thread(context, LARGE, windowed = False)
         full = full_page.evaluate(STATE)
         full_page.evaluate(SELECT_THREAD)
         full_chars = full_page.evaluate("() => window.__selectedChars()")
-        # The mounted numbered thread, for 12. Emptied first, so no row of this one is counted.
+        # The thread is emptied before reseeding, so no old row is counted.
         full_page.evaluate("() => window.getSelection().removeAllRanges()")
         full_page.evaluate("() => window.__threadWeight.seed(0)")
         full_page.wait_for_function(
@@ -405,7 +366,6 @@ def check_engine(playwright, engine: str) -> None:
             f"{full['scrollHeight']}px: {drift:.1%} apart, {EXTENT_TOLERANCE:.0%} allowed"
         )
 
-        # 3. Wheeling to the top, the window keeps up and passes every message.
         box = page.locator(".aui-thread-viewport").bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         page.evaluate(RECORD)
@@ -421,7 +381,6 @@ def check_engine(playwright, engine: str) -> None:
                     f"wheel step {step}: the window lost the reader"
                 ) from None
             if step == 60 and not rest_checked:
-                # 4. A reader at rest is not moved by the window settling behind them.
                 rest_checked = True
                 page.wait_for_timeout(700)
                 offsets = page.evaluate(REST, 40)
@@ -438,8 +397,7 @@ def check_engine(playwright, engine: str) -> None:
         page.wait_for_timeout(600)
         record = page.evaluate(STOP_RECORD)
         top = page.evaluate(STATE)
-        # The least coverage on any one frame is how far the window fell behind in passing. It
-        # is reported and not asserted: it is this machine's speed, not the window's structure.
+        # Coverage is reported, not asserted: it measures this machine's speed.
         info(
             f"{engine}: wheel to top, {record['frames']} frames, least coverage on a frame "
             f"{record['minCoverage']:.0%}, {len(record['seen'])} of {LARGE} messages passed"
@@ -455,7 +413,6 @@ def check_engine(playwright, engine: str) -> None:
             top["mounted"] <= small["mounted"] + 2 * ROW_SLACK
         ), f"{top['mounted']} rows are still mounted after the sweep: rows are not unmounting"
 
-        # 5. A jump lands on mounted rows.
         page.evaluate(RECORD)
         page.evaluate(
             "() => { const v = window.__threadWeight.viewport();"
@@ -469,7 +426,6 @@ def check_engine(playwright, engine: str) -> None:
         assert landed and landed[0] is not None, "a jump to the middle left the viewport empty"
         assert 1 < middle["positions"][0] and middle["positions"][-1] < LARGE, middle["positions"]
 
-        # 6. A row the reader is working in survives every jump, apart from the window.
         pin = page.evaluate(PIN)
         assert pin, "no mounted row has a control to focus"
         bound = small["mounted"] + 2 * ROW_SLACK + 1
@@ -496,10 +452,8 @@ def check_engine(playwright, engine: str) -> None:
             f"{engine}: message {pin['position']} kept its focus across jumps to both ends, "
             f"{state['mounted']} rows mounted"
         )
-        # Back onto it: the window takes the row in, without moving its node.
         page.evaluate(JUMP, pin["scrollTop"])
-        # The pinned row covers the viewport, so the slide is a transition: a loaded host can hold
-        # it past a settle. The assertion below reports one that never lands.
+        # The pinned row covers the viewport, so a loaded host may hold the slide past a settle.
         with contextlib.suppress(PlaywrightTimeoutError):
             page.wait_for_function(
                 "() => document.querySelector('[data-thread-spacer=\"gap\"]') === null",
@@ -511,7 +465,6 @@ def check_engine(playwright, engine: str) -> None:
             held["mounted"] and held["focused"] and held["gaps"] == 0
         ), f"coming back to the pinned row lost it: {held}, rows {state['positions']}"
         check_ordinals(state, "back on the pinned row")
-        # Let go: the row unmounts once the reader is elsewhere and no longer in it.
         page.evaluate(JUMP, 0)
         settle(page)
         page.evaluate("() => document.activeElement?.blur()")
@@ -522,7 +475,6 @@ def check_engine(playwright, engine: str) -> None:
         page.evaluate(JUMP, pin["scrollTop"])
         settle(page)
 
-        # 7. A copy over unmounted rows carries the whole conversation.
         page.evaluate(SELECT_THREAD)
         copied = page.evaluate(COPY)
         info(
@@ -546,7 +498,6 @@ def check_engine(playwright, engine: str) -> None:
         assert not errors, errors
         page.close()
 
-        # 8. A hidden thread stays as it is, and holds nothing else up. 9 and 11 go on in this tab.
         page, errors = open_thread(context, LARGE, windowed = True, stream = True)
         shown = page.evaluate(STATE)
         # Half of 11, before 9 streams a reply short enough to leave its prompt on screen.
@@ -570,7 +521,6 @@ def check_engine(playwright, engine: str) -> None:
             f"the thread came back changed: rows {back['positions']}, scroll range "
             f"{shown['scrollHeight']} -> {back['scrollHeight']}"
         )
-        # A reader asks for every row (the find bar), and the thread is hidden part way through.
         page.evaluate("() => document.documentElement.setAttribute('data-find-bar-open', '')")
         page.wait_for_function(
             "(n) => document.querySelectorAll('[data-role]').length > n",
@@ -594,7 +544,6 @@ def check_engine(playwright, engine: str) -> None:
         page.evaluate(
             "() => { document.querySelector('[data-smoke=\"thread\"]').style.display = 'flex'; }"
         )
-        # Nobody is waiting for the rest of it any more, so the window comes back.
         page.wait_for_function(
             "(n) => document.querySelectorAll('[data-role]').length <= n",
             arg = small["mounted"] + 2 * ROW_SLACK,
@@ -603,7 +552,6 @@ def check_engine(playwright, engine: str) -> None:
         check_ordinals(settle(page), "after the abandoned full mount")
         assert not errors, errors
 
-        # 9. A streamed reply lands at the tail with the reader following it.
         page.evaluate("() => window.__threadWeight.send('go')")
         page.wait_for_function("() => window.__threadWeight.isRunning()", timeout = 60_000)
         page.wait_for_function(
@@ -621,13 +569,12 @@ def check_engine(playwright, engine: str) -> None:
         ), f"{sent['mounted']} rows mounted after a reply"
         assert not errors, errors
 
-        # 10. A full mount goes in passes bounded by height.
         tall_page, tall_errors = open_thread(context, TALL_MESSAGES, windowed = True, seed = TALL_SEED)
         tall = tall_page.evaluate(STATE)
         assert (
             tall["mounted"] < TALL_MESSAGES
         ), f"the tall thread is not windowed: {tall['mounted']}"
-        # The last reply alone is taller than the window here, so only the hold keeps its prompt.
+        # The last reply alone is taller than the window, so only the hold keeps its prompt.
         assert tall_page.evaluate(MOUNTED_PROMPTS) >= 1, NO_PROMPT
         tall_page.evaluate(WATCH_PASSES)
         tall_page.evaluate(SELECT_ALL)
@@ -651,7 +598,6 @@ def check_engine(playwright, engine: str) -> None:
         assert not tall_errors, tall_errors
         tall_page.close()
 
-        # 11. An open prompt editor keeps its draft. The mounted prompt is checked in 8 and 10.
         edited = page.evaluate("() => window.__threadWeight.editLastPrompt()")
         editor = page.locator(f'[data-message-id="{edited}"] textarea')
         editor.fill(DRAFT)
@@ -670,7 +616,6 @@ def check_engine(playwright, engine: str) -> None:
         assert not errors, errors
         page.close()
 
-        # 12. Equation numbers continue across the rows the leading spacer stands for.
         page, errors = open_thread(context, LARGE, windowed = True, seed = numbered)
         spacer = page.evaluate(SPACER_EQUATIONS)
         expected = sum(equations[: spacer["first"] - 1])
@@ -683,7 +628,6 @@ def check_engine(playwright, engine: str) -> None:
             f"numbered equations: equation numbers below it shift with the window"
         )
 
-        # 13. A block's wrap choice outlives its row. Same numbered thread as 12.
         row = page.evaluate(
             "() => window.__threadWeight.lastAssistantMessage().getAttribute('data-message-id')"
         )
@@ -691,7 +635,7 @@ def check_engine(playwright, engine: str) -> None:
         before = page.locator(wrap).first.get_attribute("aria-pressed")
         page.locator(wrap).first.click()
         page.evaluate("() => window.__threadWeight.composer()?.focus()")
-        # A loaded host can hold the window still for a settle; the row must leave within a few.
+        # A loaded host can hold the window still for a settle, so retry the jump.
         for _ in range(5):
             page.evaluate(JUMP, 0)
             settle(page)
@@ -706,7 +650,6 @@ def check_engine(playwright, engine: str) -> None:
         assert not errors, errors
         page.close()
 
-        # 14. A bound Fork Chat chord still forks at the tip once the last row has left.
         context.add_init_script(
             "localStorage.setItem('unsloth_keyboard_shortcuts', "
             "JSON.stringify({forkChat: {primary: 'Mod+Alt+Shift+KeyY'}}))"
@@ -717,7 +660,6 @@ def check_engine(playwright, engine: str) -> None:
         )
         box = page.locator(".aui-thread-viewport").bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        # Only as far as it takes: 3 already wheels the whole thread.
         for _ in range(400):
             page.mouse.wheel(0, -WHEEL_PX)
             page.wait_for_timeout(30)
@@ -738,7 +680,6 @@ def check_engine(playwright, engine: str) -> None:
         ], f"the fork chord posted {forks!r} with the last row unmounted, not one fork of {last}"
         page.close()
 
-        # 14. Scrolling away from a streaming reply.
         page, errors = open_thread(
             context, TALL_MESSAGES, windowed = True, stream = LONG_STREAM_CHUNKS, seed = AWAY_SEED
         )

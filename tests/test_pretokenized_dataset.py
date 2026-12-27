@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""`load_pretokenized_dataset`: the tokens.bin + document_offsets.npy reader, and SFT parity with
-the same documents tokenized through a Hugging Face text dataset."""
 
 from __future__ import annotations
 

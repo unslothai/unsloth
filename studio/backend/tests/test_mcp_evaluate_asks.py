@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An MCP tool named evaluate runs the expression it is given (REPLs, debuggers, browsers), like eval."""
-
 import pytest
 
 from core.inference.tools import MCP_TOOL_PREFIX, is_high_risk_tool_call

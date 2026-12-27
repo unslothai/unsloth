@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/torchao_fast_8bit.py on a GPU: a torchao AdamW8bit whose quantized weights step on Unsloth's
-Triton 8-bit Adam. Weights, codes and scales bit for bit against that kernel stepping the same buffers per weight;
-unquantized float32 moments on the 32-bit launch, bit for bit against it per weight; weight error against float64
-AdamW no worse than torchao's own step; half-precision unquantized moments still on torchao's step; the
-kill switch engages nothing; a checkpoint written by either step resumes on the other."""
-
 import json
 import os
 import subprocess
@@ -94,7 +88,7 @@ for s in range(40):
                               decay_before = True)
             continue
         K.adam_8bit_blockwise_step(ref[i], gs[i], st["state1"], st["state2"], q1, q2, st["absmax1"], st["absmax2"],
-                                   s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1], decay_before = True)
+                                   s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1], decay_before = True, v_floor = True)
 bitwise = []
 for i in range(4):
     a, b = opt.state[params[i]], states[i]

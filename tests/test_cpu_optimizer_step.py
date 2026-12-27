@@ -16,7 +16,7 @@ PATH = ROOT / "unsloth" / "optimizers" / "cpu_offload_step.py"
 
 
 def _load():
-    # Load by path: importing unsloth needs a GPU stack; its relative import resolves via the stub package.
+    # Load by path: importing unsloth needs a GPU stack.
     pkg = types.ModuleType("_g163_opt")
     pkg.__path__ = [str(PATH.parent)]
     sys.modules.setdefault("_g163_opt", pkg)
@@ -106,7 +106,6 @@ def _gate(
     optimizer = None,
     **args,
 ):
-    """_blocker with CUDA present and every other gate open, so only the condition under test can refuse."""
     monkeypatch.setattr(m.torch.cuda, "is_available", lambda: True)
     # Fake a CUDA build on ROCm hosts too; the "rocm" case restores the tag.
     monkeypatch.setattr(m.torch.version, "hip", None)
@@ -208,7 +207,6 @@ def test_device_hyperparameters_are_not_owned():
 
 
 def _host_engine(m, zoo):
-    """The engine's host step without its CUDA streams and worker (slot() and _step_grad() only)."""
     import threading
 
     e = object.__new__(m.CpuStepEngine)
@@ -221,7 +219,7 @@ def _host_engine(m, zoo):
 
 @native_and_eager
 def test_variance_decays_on_the_host(monkeypatch, native):
-    """Round to nearest froze bfloat16 moments (0.999 * v rounds to v); float32, bfloat16 and 8-bit must decay."""
+    """Round to nearest froze bfloat16 moments: 0.999 * v rounds to v."""
     zoo = _zoo()
     if not getattr(zoo, "FLOAT32_MOMENTS", False):
         pytest.skip(reason = "needs unsloth_zoo with FLOAT32_MOMENTS (unsloth-zoo PR 3114)")
@@ -267,7 +265,6 @@ def test_variance_decays_on_the_host(monkeypatch, native):
         and bool((s.exp_avg_sq == 0.25).all())
         and float(s.step) == 7.0
     )
-    # a slot holding bfloat16 moments is upcast by the next load
     e.moment_dtype = torch.bfloat16
     s = e.slot(torch.randn(4096, dtype = torch.bfloat16))
     e.moment_dtype = torch.float32
@@ -415,7 +412,6 @@ def _run_reference(
     clip,
     ga = 1,
 ):
-    """Reference: the same updates by hand, large masters via zoo's CPU SR AdamW, the rest on the GPU optimizer."""
     zoo = _zoo()
     model = _model()
     opt = _optimizer(model)
@@ -487,7 +483,7 @@ def test_unclipped_bitwise_vs_zoo_step(monkeypatch, native):
         s = next(s for s in engine.slots.values() if s.master.shape == q.shape)
         assert torch.equal(s.exp_avg, cpu_opt.state[q]["exp_avg"])
         assert torch.equal(s.exp_avg_sq, cpu_opt.state[q]["exp_avg_sq"])
-    # Stochastic rounding, not round to nearest: at this LR some updates are below half a bfloat16 spacing.
+    # At this LR some updates are below half a bfloat16 spacing, where round to nearest differs.
     plain = _model()
     plain_opt = _optimizer(plain)
     for x, y in _batches(20):
@@ -563,8 +559,7 @@ def test_state_dict_round_trip_matches_uninterrupted():
 @pytest.mark.gpu
 @pytest.mark.parametrize("route", ["wrapped", "stock_first"])
 def test_resume_keeps_float32_moments_decaying(route):
-    """A resume keeps float32 host moments, so v still decays; stock_first: torch's own load casts the moments to
-    bfloat16 before the CPU step is installed, and adopting them upcasts them again."""
+    """stock_first: torch's load casts moments to bfloat16, and adopting them must upcast them."""
     m = _load()
     if m._moment_dtype(m._zoo_sr()) != torch.float32:
         pytest.skip(
@@ -712,14 +707,14 @@ def test_engine_step_async_contract():
 @cuda
 @pytest.mark.gpu
 def test_clip_coefficient_survives_its_caller():
-    # Dropped after step_async: its memory must outlive the copy (a stalled copy exposes a missing record_stream).
+    # coef is dropped after step_async; a stalled copy exposes a missing record_stream.
     m = _load()
     engine = m.CpuStepEngine(threads = 1)
     p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
     hp = dict(kind = "adamw", lr = 0.0, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
     engine.slot(p)
     grad = torch.randn(8192, device = "cuda", dtype = torch.bfloat16)
-    # Load these kernels first: lazy module loading on a cold process can outlast the stall below.
+    # Load these kernels first: lazy module loading can outlast the stall below.
     torch.clamp(torch.full((), 3.0, device = "cuda"), max = 1.0).cpu()
     with torch.cuda.stream(engine.d2h):
         torch.cuda._sleep(1000)
@@ -877,7 +872,7 @@ def test_scheduler_cpu_step_composes_with_gpu_rounding(monkeypatch, clip, mixed)
 @cuda
 @pytest.mark.gpu
 def test_no_forward_hook_and_close_restores_the_optimizer():
-    """No forward pre hook (whole-model compile reached its lock); close() undoes every override and the worker."""
+    """No forward pre hook: whole-model compile reached its lock."""
     m = _load()
     model = _model()
     opt = _optimizer(model)
@@ -1041,7 +1036,6 @@ def test_norm_only_query_keeps_the_limit():
 @cuda
 @pytest.mark.gpu
 def test_saved_ids_follow_the_state_dict():
-    """CPU entries use the ids of the dictionary being loaded or saved, not positions."""
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
     saved = opt.state_dict()
@@ -1368,9 +1362,6 @@ def test_portable_resume_loads_cpu_moments_on_the_host():
     w.close()
 
 
-# Gradient accumulation offload: each micro-batch's gradient goes to a host accumulator and is freed on the GPU.
-
-
 def _run_ga_offload(
     m,
     steps,
@@ -1412,8 +1403,7 @@ def _run_ga_offload(
 
 
 def _run_reference_fp32_acc(steps, clip, ga):
-    """Standard gradient accumulation with float32 gradients for the large weights (summed in micro-batch order,
-    rounded to bfloat16 once), stepped by zoo's CPU SR AdamW; the small weights accumulate on the GPU as usual."""
+    """float32 accumulation in micro-batch order, rounded to bfloat16 once."""
     zoo = _zoo()
     model = _model()
     opt = _optimizer(model)
@@ -1469,7 +1459,7 @@ def _run_reference_fp32_acc(steps, clip, ga):
 @pytest.mark.gpu
 @native_and_eager
 def test_ga_offload_bfloat16_is_bitwise_standard_accumulation(monkeypatch, native):
-    # bfloat16 host accumulation adds in the order and rounding of autograd's GPU accumulation: bitwise.
+    # bfloat16 host accumulation matches the order and rounding of autograd's GPU accumulation.
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
     _native_or_skip(native)
@@ -1511,8 +1501,7 @@ def test_ga_offload_float32_is_bitwise_float32_accumulation():
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids = ["fp32", "bf16"])
 def test_ga_offload_clips_the_accumulated_gradient(dtype):
-    # The first step clips with the exact norm of the accumulated gradients (bitwise vs the reference); later
-    # steps estimate it during backward like the GA = 1 path, and every flush returns the exact norm.
+    # The first step clips with the exact norm; later steps estimate it during backward.
     m = _load()
     one, _, w1, n1 = _run_ga_offload(m, 1, 0.05, 4, dtype = dtype)
     if dtype == torch.float32:
@@ -1523,7 +1512,7 @@ def test_ga_offload_clips_the_accumulated_gradient(dtype):
     for a, b in zip(one.parameters(), ref.parameters()):
         assert _same(a, b)
     assert abs(n1[0] - ref_norms[0]) <= 1e-5 * ref_norms[0]
-    assert w1.engine.acc_steps == 2 and w1.hook_steps == 2  # stepped at optimizer.step()
+    assert w1.engine.acc_steps == 2 and w1.hook_steps == 2
     model, _, w, norms = _run_ga_offload(m, 6, 0.05, 4, dtype = dtype)
     if dtype == torch.float32:
         _, ref6 = _run_reference_fp32_acc(6, 0.05, 4)
@@ -1533,8 +1522,7 @@ def test_ga_offload_clips_the_accumulated_gradient(dtype):
 
 
 def _f32_model(seed = 0):
-    """bfloat16 weights computed in float64: every row is independent, so a batch split in micro-batches changes only
-    how the weight gradients are rounded (to bfloat16, per micro-batch or once)."""
+    """float64 forward: micro-batching changes only how weight gradients are rounded to bfloat16."""
 
     class Lin(torch.nn.Linear):
         def forward(self, x):
@@ -1552,7 +1540,6 @@ def _token_batches(
     ga,
     rows = 16,
 ):
-    """Uneven micro-batches: the loss is a sum over rows normalized by the rows in the whole step (num_items_in_batch)."""
     g = torch.Generator().manual_seed(2)
     out = []
     for _ in range(steps):
@@ -1579,12 +1566,7 @@ def _bf16_ulp(t):
 @cuda
 @pytest.mark.gpu
 def test_ga4_equals_ga1_with_4x_batch_within_rounding():
-    """GA 4 (micro-batches of 2..5 rows, loss / num_items_in_batch) vs GA 1 on the same 14 rows at once.
-    Derived bound per element of the gradient that reaches the step: each micro-batch gradient is rounded to bfloat16
-    (unit roundoff 2^-8 each), the float32 sum is rounded once more, the GA 1 gradient once: so
-    |G4 - G1| <= 2^-8 * sum_k |g_k| + ulp(G1) (the float64 forward's own error is far below that). One AdamW step moves a
-    weight by at most lr * (1 + wd * |w|) (|m / sqrt(v)| = 1 on the first step) plus under one bfloat16 spacing of
-    stochastic rounding, so the two runs' weights differ by at most twice that."""
+    """Bound: |G4 - G1| <= 2^-8 * sum_k |g_k| + ulp(G1); weights differ by at most twice one AdamW step."""
     _zoo()
     m = _load()
     ga, lr, wd = 4, 1e-5, 0.05
@@ -1629,7 +1611,6 @@ def test_ga4_equals_ga1_with_4x_batch_within_rounding():
     ga1, w1, _, loss1 = train(False)
     assert w4.engine.acc_adds == ga * len(w4.owned) == 8 and w1.engine.acc_adds == 0
     assert abs(loss4 - loss1) <= 1e-12 * abs(loss1)
-    # The accumulated gradient against the GA 1 gradient, from the same starting weights.
     model = _f32_model()
     loss_of(model, torch.cat([c[0] for c in data]), torch.cat([c[1] for c in data])).backward()
     big = [p for p in model.parameters() if p.numel() >= 4096]
@@ -1826,7 +1807,6 @@ def test_ga_offload_kill_switch_and_accumulator_dtype(monkeypatch):
     fake = types.SimpleNamespace(virtual_memory = lambda: types.SimpleNamespace(available = 64 << 30))
     monkeypatch.setitem(sys.modules, "psutil", fake)
     assert m.ga_accumulator_dtype(10) == torch.float32
-    # float32 would not fit the host's RAM:
     assert m.ga_accumulator_dtype(1 << 60) == torch.bfloat16
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE")
     assert (
@@ -1847,7 +1827,7 @@ def test_ring_hands_out_regions_first_in_first_out():
     ring.give(a)
     c, _ = ring.take(4)  # does not fit after b (8 + 4 > 10): wraps to the start, before b
     assert c == 0
-    ring.give(c)  # given back before b (an error before its job was queued): reclaimed only after b
+    ring.give(c)  # Given back before b: reclaimed only after b.
     assert [r[0] for r in ring.live] == [4, 0]
     ring.give(b)
     assert not ring.live
@@ -1950,13 +1930,8 @@ def _fake_psutil(monkeypatch, available):
 
 
 def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
-    """GA > 1 in one process and a step predicted not to fit: without the CPU step auto-fit can only say "use GA 1"
-    (and at GA 1 it falls back to LOMO's update, or to nothing); with UNSLOTH_CPU_OPTIMIZER_STEP=1 it leaves the step
-    to the CPU step, which keeps the user's AdamW and no GPU gradient of its weights."""
     m, af = _load_auto_fit()
-    _fake_psutil(
-        monkeypatch, 64 << 30
-    )  # host RAM for the CPU step's buffers (refusal checked below)
+    _fake_psutil(monkeypatch, 64 << 30)  # Host RAM for the CPU step's buffers.
     for name in (
         "UNSLOTH_AUTO_FIT_OPTIMIZER",
         "UNSLOTH_OFFLOAD_OPTIMIZER_STATE",
@@ -1973,16 +1948,13 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     monkeypatch.setattr(af, "_lomo_available", lambda: True)
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP", raising = False)
     tier, message = af._decide(_PlanTrainer(), _plan_model(), "auto")
-    assert (
-        tier is None and "gradient_accumulation_steps = 1" in message
-    )  # today: a hint, then out of memory
+    assert tier is None and "gradient_accumulation_steps = 1" in message
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
     trainer = _PlanTrainer()
     tier, message = af._decide(trainer, _plan_model(), "auto")
     assert tier == "cpu_step" and "UNSLOTH_CPU_OPTIMIZER_STEP=1" in message
     assert trainer.__dict__[m._GA_FLAG] is False  # the kept gradients fit: no offload (faster)
-    # GA 1, where not even LOMO's update fits: the CPU step does, with AdamW (its first clipped step holds the
-    # gradients, so it is planned without clipping here).
+    # The CPU step's first clipped step holds the gradients, so plan without clipping here.
     monkeypatch.setattr(af, "_usable_bytes", lambda params: tight)
     assert af._decide(
         _PlanTrainer(gradient_accumulation_steps = 1, max_grad_norm = 0.0), _plan_model(), "auto"
@@ -1991,10 +1963,9 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     tier, message = af._decide(
         _PlanTrainer(gradient_accumulation_steps = 1, max_grad_norm = 0.0), _plan_model(), "auto"
     )
-    assert tier is None and "Neither" in message  # not even LOMO's update fits today
+    assert tier is None and "Neither" in message
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
-    # Only the offload fits (the kept micro-batch gradients sit beside the activations): auto engages it, =1 too,
-    # and the kill switch =0 leaves today's hint.
+    # Only the offload fits: auto and =1 engage it, and =0 leaves the hint.
     assert plan["cpu_step_kept"] == plan["cpu_step"] + plan["grads"]
     room = (plan["cpu_step"] + plan["cpu_step_kept"]) // 2
     monkeypatch.setattr(af, "_usable_bytes", lambda params: room)
@@ -2011,7 +1982,6 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
             )
             assert m.ga_offload_enabled(trainer)
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD")
-    # Forced tiers, other blockers and LoRA stay as they were.
     assert (
         af._decide(_PlanTrainer(gradient_accumulation_steps = 1), _plan_model(), "in_backward")[0]
         == "in_backward"
@@ -2021,16 +1991,14 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     model = _plan_model()
     model._unsloth_full_finetuning = False
     assert af._decide(_PlanTrainer(), model, "auto")[0] != "cpu_step"
-    # Host RAM too small for the CPU step's buffers: no CPU tier.
     _fake_psutil(monkeypatch, 1 << 30)
     assert af._decide(_PlanTrainer(), _plan_model(), "auto")[0] != "cpu_step"
     _fake_psutil(monkeypatch, 64 << 30)
-    # Planned again on the weights the optimizer's groups let it own (L2-decay Adam groups stay on the GPU).
+    # L2-decay Adam groups stay on the GPU, so plan again on the weights the CPU step can own.
     model = _plan_model()
     half = list(model.parameters())[:12]
     plan_half = af.plan_auto_fit(_PlanTrainer(), model, usable_bytes = 0, cpu_owned = half)
     assert plan_half["cpu_step"] > plan["cpu_step"] + plan["grads"] // 2
-    # Weights it would not step (float32) keep their gradient and state on the GPU: no CPU tier for them.
     model = _plan_model().float()
     model._unsloth_full_finetuning = True
     assert af.plan_auto_fit(_PlanTrainer(), model, usable_bytes = 0)["cpu_step"] is None
@@ -2093,7 +2061,7 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
         optimizer = trainer.create_optimizer()
         assert calls == want and type(optimizer) is torch.optim.AdamW
         assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
-    assert seen == [3, 3]  # planned again on exactly the selected weights
+    assert seen == [3, 3]
 
 
 def _shares(a, b):
@@ -2104,7 +2072,6 @@ def _shares(a, b):
 @pytest.mark.gpu
 @pytest.mark.parametrize("copy", ["0", "1"])
 def test_state_dict_returns_live_moments(monkeypatch, copy):
-    """state_dict() aliases the live moments (copies under _STATE_COPY=1); loading it back keeps them."""
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY", copy)
     m = _load()
@@ -2231,7 +2198,7 @@ def test_fraction_steps_the_rest_on_the_gpu_optimizer(monkeypatch):
 
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16", "float8_e4m3fn"])
 def test_stock_load_keeps_8bit_moments_uncast(dtype):
-    """Stock load casts state to the weight dtype (fp8 cannot hold codes above 16): the hooks keep 8-bit moments."""
+    """Stock load casts state to the weight dtype, and fp8 cannot hold codes above 16."""
     if not hasattr(torch, dtype):
         pytest.skip(f"torch without {dtype}")
     m = _load()
@@ -2434,7 +2401,6 @@ def test_4bit_variance_decays_and_state_round_trips(monkeypatch):
 
 
 def test_float_moments_of_keeps_4bit_codes_for_adamw4bit(monkeypatch):
-    """A destination that loads 4-bit codes itself (AdamW4bit) gets them packed, others dense."""
     zoo = _zoo()
     m = _load()
     e = _q4_engine(monkeypatch, m, zoo)

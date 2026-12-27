@@ -79,8 +79,7 @@ def _entry(repo_id: str) -> dict[str, object]:
     }
 
 
-# Unguarded select() in Chrome refocuses a blurred input, so two fields can steal focus from each
-# other in a loop. Both focuses in one task reproduce the race deterministically.
+# Unguarded select() in Chrome refocuses a blurred input.
 _FOCUS_STEAL_PROBE = """() => new Promise(resolve => {
     const box = name => document.querySelector(`input[aria-label="${name}"]`);
     const first = box('Steps'), second = box('Guidance');

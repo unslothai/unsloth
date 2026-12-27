@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 cuDNN attention on strided [B, S, H, D] views, skipping diffusers' contiguous Q/K/V copies. Installed only
-when a load-time probe finds it bitwise equal to the contiguous call (UNSLOTH_DIFFUSION_FLUX3_STRIDED_ATTN=0 disables)."""
+"""Strided cuDNN attention; needs a bitwise-equal probe; UNSLOTH_DIFFUSION_FLUX3_STRIDED_ATTN=0 disables."""
 
 from __future__ import annotations
 
@@ -16,9 +15,9 @@ from .rocm_bf16 import is_rocm_torch
 STRIDED_ATTN_ENV = "UNSLOTH_DIFFUSION_FLUX3_STRIDED_ATTN"
 _CUDNN = "_native_cudnn"
 _MODULE = "diffusers.models.transformers.transformer_flux3"
-# diffusion_autoopt.patches.source_digest of Flux3AttnProcessor.__call__ the subclass mirrors (d42ebf9c and 0.42.1).
+# source_digest of the stock __call__ the subclass mirrors (d42ebf9c and 0.42.1).
 _PROCESSOR_DIGESTS = frozenset({"e3282b2e03be05d8"})
-# (device index, dtype, heads, head_dim) -> strided cuDNN output == contiguous cuDNN output, bitwise.
+# (device index, dtype, heads, head_dim) -> strided output matches contiguous bitwise
 _PROBED: dict[tuple, bool] = {}
 
 
@@ -39,7 +38,7 @@ def _backend_value(backend: Any) -> Optional[str]:
 
 @lru_cache(maxsize = None)
 def strided_processor_class() -> Any:
-    """Built once: dynamo guards on the class. Masks, context parallelism and non-cuDNN backends use the stock call."""
+    """Built once: dynamo guards on the class."""
     import torch
     import torch.nn.functional as F
     from diffusers.models.transformers import transformer_flux3 as tf3
@@ -48,16 +47,15 @@ def strided_processor_class() -> Any:
     from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     class UnslothFlux3StridedAttnProcessor(tf3.Flux3AttnProcessor):
-        # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
+        # unmasked calls of at least this many tokens run the INT8 kernel
         _unsloth_int8 = False
         _unsloth_int8_min_tokens = 0
-        # {secondary card: its own race's floor} (diffusion_int8_attention.card_floor); replaced per install, never
-        # mutated in place
+        # {secondary card: its own floor}; replaced per install, never mutated in place
         _unsloth_int8_cards: dict = {}
-        # the kernel's mode for this processor (diffusion_int8_attention.sink_mode), set with _unsloth_int8
+        # The INT8 kernel's mode for this processor (diffusion_int8_attention.sink_mode).
         _unsloth_int8_sinks = 0
 
-        # read by diffusion_flux_convrot_fused._f3_block_ready (shared-quant blocks call unsloth_projected_attention)
+        # read by diffusion_flux_convrot_fused._f3_block_ready
         _unsloth_projected_attention = True
 
         def _unsloth_route(
@@ -66,10 +64,8 @@ def strided_processor_class() -> Any:
             attention_mask: Any = None,
             device: Any = None,
         ) -> Optional[tuple]:
-            """(cudnn, int8) for a call this class runs on ``device``; None: the stock call. Traced: plain reads only."""
+            """(cudnn, int8), or None for the stock call. Traced: plain reads only."""
             cudnn = _backend_value(self._attention_backend) == _CUDNN
-            # below the INT8 floor on this card (a secondary card that lost its own race: never): the stock call, the
-            # incumbent it raced against
             int8 = bool(self._unsloth_int8) and tokens >= _i8.card_floor(self, device)
             if (
                 attention_mask is not None
@@ -99,7 +95,7 @@ def strided_processor_class() -> Any:
             )
             if (
                 int8
-                # no backward in the kernel: gradient calls run native here, not inside the op (autograd cannot see in)
+                # no backward in the kernel: gradient calls run native
                 and not (
                     torch.is_grad_enabled()
                     and (query.requires_grad or key.requires_grad or value.requires_grad)
@@ -142,8 +138,7 @@ def strided_processor_class() -> Any:
             tokens: int,
             image_rotary_emb: Any = None,
         ) -> Optional[Any]:
-            """This processor's output for unmasked ``hidden_states`` of ``tokens`` tokens whose projections are
-            ``query`` / ``key`` / ``value`` (the same ops ``__call__`` runs below them); None: the stock call applies."""
+            """Output for unmasked tokens with these projections; None means the stock call applies."""
             route = self._unsloth_route(tokens, None, query.device)
             if route is None:
                 return None
@@ -172,9 +167,7 @@ def ensure_strided_processors(
     target: Any,
     logger: Any = None,
 ) -> int:
-    """Stock FLUX.3 processors -> the strided class with their backend kept, so the INT8 kernel has a processor to
-    run in where the cuDNN strided install did not apply (a native pick). A cuDNN processor is swapped only if the
-    strided cuDNN call passed its bitwise probe. Returns the number of strided processors; never raises."""
+    """A cuDNN processor is swapped only if the strided cuDNN call passed its bitwise probe."""
     try:
         return _ensure_strided(pipe, target, logger)
     except Exception as exc:  # noqa: BLE001 - the stock processors stay
@@ -221,7 +214,7 @@ def _ensure_strided(pipe: Any, target: Any, logger: Any) -> int:
         new._attention_backend = proc._attention_backend
         new._parallel_config = proc._parallel_config
         new._unsloth_probe_dtype = dtype
-        # the processor the module had: a plan that decides torch's attention gives it back (_raise_processor_floor)
+        # a plan that decides torch's attention gives this back (_raise_processor_floor)
         new._unsloth_stock = proc
         attn.set_processor(new)
         count += 1
@@ -250,7 +243,6 @@ def _device(target: Any) -> Any:
 
 
 def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
-    """Cached per (card, dtype, heads, head_dim); False on any error."""
     import torch
     from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
@@ -286,7 +278,6 @@ def install(
     target: Any,
     logger: Any = None,
 ) -> int:
-    """Returns the number of processors swapped. Idempotent; never raises."""
     try:
         return _install(pipe, backend, target, logger)
     except Exception as exc:  # noqa: BLE001 - the stock processors stay
@@ -355,8 +346,7 @@ def verify_cards(
     cards: Any,
     logger: Any = None,
 ) -> int:
-    """Probe each split card (install probed the primary only); a failure restores stock on the cuDNN-backed strided
-    processors only, since native-backed ones (INT8 carriers) never make the cuDNN call. Never raises."""
+    """Probes each split card; a failure restores stock on cuDNN-backed strided processors only, not native ones."""
     try:
         import torch
         from diffusers.models.transformers import transformer_flux3 as tf3

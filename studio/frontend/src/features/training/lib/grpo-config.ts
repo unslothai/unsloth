@@ -35,7 +35,6 @@ function rewardRequest(reward: GrpoReward): GrpoRewardRequest {
   return out;
 }
 
-/** The grpo section of /api/train/start; vLLM-only fields are dropped when vLLM is off. */
 export function grpoRequestFrom(config: GrpoConfig): GrpoTrainingRequest {
   return {
     prompt_column: blankToNull(config.promptColumn),
@@ -60,7 +59,7 @@ export function grpoRequestFrom(config: GrpoConfig): GrpoTrainingRequest {
   };
 }
 
-// Presence only: the backend compiles Python syntax (`(?P<name>...)`, `(?i)`) that JavaScript rejects.
+// Presence only: JavaScript rejects Python regex syntax the backend accepts.
 function validPattern(pattern: string | undefined): boolean {
   return Boolean(pattern?.trim());
 }
@@ -110,7 +109,6 @@ function rewardFrom(value: unknown): GrpoReward | null {
   return reward;
 }
 
-/** The inverse of grpoRequestFrom, for a saved run or an imported YAML; unknown fields keep defaults. */
 export function grpoConfigFrom(value: unknown): GrpoConfig {
   if (typeof value !== "object" || value === null) {
     return { ...DEFAULT_GRPO_CONFIG };
@@ -144,7 +142,6 @@ export function grpoConfigFrom(value: unknown): GrpoConfig {
   };
 }
 
-/** The first GRPO setting the backend would refuse, as a validation message key. */
 export function grpoValidationError(
   config: GrpoConfig,
   batchSize: number,

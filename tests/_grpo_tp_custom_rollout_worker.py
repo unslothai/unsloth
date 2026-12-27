@@ -76,7 +76,7 @@ rollouts, rewards, grads = [], [], []
 
 @torch.no_grad()
 def rollout(prompts, trainer):
-    # The live (sharded) policy generates: every tensor parallel rank must call it.
+    # The live policy is sharded: every tensor parallel rank must call generate.
     policy = trainer.accelerator.unwrap_model(trainer.model)
     inputs = tok(prompts, return_tensors = "pt", add_special_tokens = False)
     training = policy.training
@@ -134,7 +134,7 @@ config = GRPOConfig(
     num_generations = 4,
     max_completion_length = 4,
     per_device_train_batch_size = 4,
-    # Explicit: the CPU single-process and tensor parallel routes default to different accumulation.
+    # Explicit: CPU single-process and tensor parallel routes default to different accumulation.
     gradient_accumulation_steps = 1,
     steps_per_generation = 2,
     num_train_epochs = 1,
@@ -158,7 +158,6 @@ trainer = GRPOTrainer(
     callbacks = [Watch()],
 )
 if tp > 1:
-    # Native tensor parallelism engaged: both ranks are copies of one data replica.
     assert getattr(trainer.accelerator, "_unsloth_tp_rollout_copies", None) == tp
 trainer.train()
 result = dict(

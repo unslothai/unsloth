@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Key-free signed links for gallery images, audio and video: mint with the bearer, fetch with
-nothing but the link, and only for the minting account while it is active and the link is fresh."""
+"""Signed links work only for the minting account, while active and the link is fresh."""
 
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ from utils.account_context import bind_account, reset_account, run_as
 
 from .test_account_media_isolation import ALICE, BOB, _save, isolated  # noqa: F401
 
-# kind -> (module holding the signer and its clock, signer, mount the links are fetched on)
+# kind -> (module with signer and clock, signer, clock name, link mount)
 KINDS = {
     "images": (inference, "_sign_image_id", "time", "/api/inference/images/gallery"),
     "audio": (inference, "_sign_audio_id", "time", "/v1/audio/gallery"),
@@ -31,7 +30,7 @@ KINDS = {
 
 
 def _app(account = None) -> TestClient:
-    """Mounted like main.py; with no account, the real auth dependency runs (no overrides)."""
+    """With no account, the real auth dependency runs."""
     app = FastAPI()
     if account is not None:
 
@@ -77,7 +76,7 @@ def test_a_minted_link_fetches_with_no_credential_at_all(kind):
         fetched = bare.get(url)
         assert fetched.status_code == 200, fetched.text
         assert "immutable" in fetched.headers["cache-control"]
-        # Control: the same client is refused on the bearer route, so the link is the credential.
+        # Control: the bearer route refuses this client, so the link is the credential.
         assert bare.get(f"{root}/{media_id}/file").status_code in (401, 403)
     with _app(ALICE) as client:
         assert fetched.content == client.get(f"{root}/{media_id}/file").content

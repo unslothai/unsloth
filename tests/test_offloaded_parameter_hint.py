@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Append the offload hint to the save error, never replace it; only when a meta parameter exists."""
 
 import ast
 import sys
@@ -48,7 +35,6 @@ def test_a_meta_parameter_produces_a_hint():
 
 
 def test_the_hint_names_the_offending_parameter():
-    """So the reader can tell which part of the model was offloaded."""
     m = _Model([("model.layers.31.mlp.experts.w1", _p("meta"))])
     assert "model.layers.31.mlp.experts.w1" in _offloaded_parameter_hint(m)
 
@@ -61,7 +47,6 @@ def test_the_hint_states_the_remedy():
 
 
 def test_it_reports_a_few_names_not_all_of_them():
-    """A 30B MoE has thousands of offloaded tensors; pasting them all would bury the error."""
     m = _Model([(f"layer.{i}.weight", _p("meta")) for i in range(500)])
     hint = _offloaded_parameter_hint(m)
     assert hint.count("layer.") <= 3
@@ -69,13 +54,11 @@ def test_it_reports_a_few_names_not_all_of_them():
 
 
 def test_a_mix_of_real_and_meta_still_fires():
-    """Partial offload is the normal case -- only some layers move."""
     m = _Model([("good", _p("cpu")), ("bad", _p("meta"))])
     assert _offloaded_parameter_hint(m)
 
 
 def test_a_fully_resident_model_gets_no_hint():
-    """An unrelated save failure must not be blamed on an offload that never happened."""
     m = _Model([("a", _p("cpu")), ("b", _p("cpu"))])
     assert _offloaded_parameter_hint(m) == ""
 
@@ -96,8 +79,6 @@ def test_none_gets_no_hint():
 
 
 def test_a_raising_named_parameters_gets_no_hint():
-    """A diagnostic must never replace the real error with its own."""
-
     class Boom:
         def named_parameters(self):
             raise RuntimeError("model is in a bad state")
@@ -117,7 +98,6 @@ SRC = (ROOT / "unsloth" / "save.py").read_text(encoding = "utf-8")
 
 
 def _save_failure_messages():
-    """Each `raise RuntimeError(f"Failed to save...")` in save.py, with whether its message carries the hint."""
     for node in ast.walk(ast.parse(SRC)):
         if not (
             isinstance(node, ast.Raise)
@@ -143,8 +123,7 @@ def _save_failure_messages():
 
 
 def test_every_save_failure_path_uses_it():
-    """GGUF export can fail at the merge, the plain save or (#20022) the GGUF-packed dense write; offloading
-    breaks each, so every "Failed to save" error names it. A count of call sites broke when a path was added."""
+    """The GGUF-packed write needs the hint too (#20022)."""
     messages = list(_save_failure_messages())
     assert {text.split(":")[0] for _, text, _ in messages} >= {
         "Failed to save/merge model",
@@ -154,7 +133,6 @@ def test_every_save_failure_path_uses_it():
 
 
 def test_the_original_error_is_still_reported():
-    """The original save error must still be reported; match the message text, not whole string literals."""
     for anchor in ("Failed to save/merge model: ", "Failed to save model: "):
         # All occurrences: a docstring also quotes these messages.
         windows = []
@@ -171,7 +149,6 @@ def test_the_original_error_is_still_reported():
 
 
 def test_it_still_raises_runtimeerror():
-    """Callers catch RuntimeError; changing the type would break them."""
     i = SRC.index("_offloaded_parameter_hint(self)")
     assert "raise RuntimeError(" in SRC[max(0, i - 300) : i]
 

@@ -16,8 +16,6 @@ export function isChatGgufTask(task: string | null | undefined): boolean {
   return !task || task === "text-generation" || task === "image-text-to-text";
 }
 
-/** A non-GGUF copy can sit beside the quants under the same bare pin, so deleting the last quant
-  must not drop the pin while it survives. */
 async function hasRunnableNonGgufCopy(
   repoId: string,
   hfToken?: string,
@@ -26,7 +24,7 @@ async function hasRunnableNonGgufCopy(
   if (models.scan_confirmed === false) return true;
   return models.cached.some(
     (copy) =>
-      // An adapter holds no base weights, so it is not a runnable copy.
+      // An adapter is not a runnable copy: no base weights.
       copy.model_format !== "adapter" &&
       copy.capabilities?.can_chat !== false &&
       modelIdsMatchForPicker(copy.repo_id, repoId),
@@ -80,6 +78,6 @@ export async function reconcileGgufPinsAfterDelete(
       }
     }
   } catch {
-    // An unavailable scan is not evidence that the last copy is gone.
+    // A failed scan is not evidence that the last copy is gone.
   }
 }

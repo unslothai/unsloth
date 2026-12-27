@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A pick's recipe claim must settle on every exit, including cancel and eject. Source-level.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -31,7 +29,7 @@ for (const [page, source] of [
   });
 
   test(`${page}: every pick baselines supersession on itself`, () => {
-    // A second pick reuses the first's rollback object, so the counter is read outside the claim.
+    // A second pick reuses the rollback object, so read the counter outside the claim.
     const apply = source.slice(
       source.indexOf("ModelDefaults = useCallback("),
       source.indexOf("const recommended = defaultsFor(repoId);"),
@@ -88,7 +86,7 @@ test("a preset write that failed gives its form claim back", () => {
 });
 
 test("state writes go out one at a time, newest last", () => {
-  // Concurrent PUTs land in arbitrary order and the store keeps the last.
+  // Concurrent PUTs land in any order and the store keeps the last.
   assert.match(
     HOOK,
     /inflightWriteRef\.current = inflightWriteRef\.current\s*\n?\s*\.catch\(\(\) => undefined\)\s*\n?\s*\.then\(write\);/,
@@ -125,7 +123,7 @@ test("a delete clears the selection even when a pick took the form meanwhile", (
 });
 
 test("a store with presets but no recipe still hydrates the library", () => {
-  // saved:false means recipe defaults, not that named presets are gone.
+  // saved:false means recipe defaults; named presets may still exist.
   assert.match(
     HOOK,
     /hydrateLocalSettings\("fresh", settings\.customPresets \?\? \[\]\)/,
@@ -135,7 +133,7 @@ test("a store with presets but no recipe still hydrates the library", () => {
 });
 
 test("video defers both status seeds to a preset picked during the load", () => {
-  // Duration and steps/guidance seed independently, so both must ask.
+  // Duration and steps/guidance seed separately, so both must ask.
   const asks = VIDEO.match(/pickRecipeSuperseded\.current\?\.\(\) \?\? false,/g) ?? [];
   assert.equal(asks.length, 2);
   const seed = VIDEO.slice(VIDEO.indexOf("const applyDefaults = shouldApplyModelDefaults("));

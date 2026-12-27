@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""DDP full finetune of a VLM with reentrant checkpointing (Gemma 4 / Gemma 3N): a text-only batch leaves the
-vision tower without gradients, and find_unused_parameters cannot run under reentrant checkpointing. Unsloth keeps
-the towers out of DDP and averages their gradients itself; two gloo ranks match one process."""
-
 import os
 import re
 import subprocess

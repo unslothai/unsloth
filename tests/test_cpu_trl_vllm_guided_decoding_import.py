@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU backend initialization must apply fix_vllm_guided_decoding_params before
-install_cpu_training_defaults() so TRL <= 0.28 GRPOTrainer / RLOOTrainer / OnlineDPOTrainer
-import cleanly and receive _unsloth_cpu_reference when vLLM >= 0.12 is installed."""
-
 import importlib.metadata
 import importlib.util
 import os
@@ -16,8 +12,7 @@ import pytest
 from packaging.version import Version
 
 
-# A vLLM >= 0.12 shaped package: StructuredOutputsParams only, plus dist-info so TRL's
-# metadata based availability check sees vLLM as installed and takes its vLLM import branch.
+# Fake vLLM >= 0.12 with dist-info, so TRL's metadata check takes its vLLM import branch.
 _FAKE_VLLM_FILES = {
     "vllm/__init__.py": """
         __version__ = "0.12.0"
@@ -109,7 +104,6 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
 
 
 def test_fix_vllm_guided_decoding_params_aliases_structured_outputs(tmp_path):
-    # Runs on every TRL version, so the patch keeps CI coverage where the trainer test skips the fake.
     repo_root = Path(__file__).resolve().parent.parent
     fake_root = tmp_path / "fake_vllm"
     _write_fake_vllm(fake_root)

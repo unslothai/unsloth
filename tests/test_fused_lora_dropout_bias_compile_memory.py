@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Dropout / lora_B bias fusion must not cost graph breaks or resident memory versus PEFT.
-
-Before torch 2.11 the fused LoRA Functions run behind torch._dynamo.disable (fast_lora._apply), so a
-dropout or bias projection routed into them while compiling turns a PEFT forward Dynamo traced into a
-graph break (fullgraph=True raises). Those configurations stay on PEFT while compiling there; plain
-LoRA keeps its existing routing. Eagerly, the dropout / bias path dequantizes 4-bit weights into a
-fresh tensor rather than the per-device global scratch, which PEFT never kept resident.
-"""
+"""Before torch 2.11, dropout / bias configs stay on PEFT while compiling, to avoid graph breaks."""
 
 from __future__ import annotations
 
@@ -92,7 +85,6 @@ def test_fullgraph_compiles_before_torch_2_11(monkeypatch, dropout, lora_bias, p
     compiled(X * 1).sum().backward()
     assert X.grad is not None and torch.isfinite(X.grad).all()
 
-    # Eagerly the same configuration still runs fused.
     calls = []
     real = fast_lora._apply
     monkeypatch.setattr(fast_lora, "_apply", lambda f, *a: calls.append(f) or real(f, *a))
