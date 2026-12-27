@@ -106,15 +106,20 @@ function withNames(text: string, places: readonly ProjectPlace[]): string {
   }
   for (const { file, edits = "" } of places) {
     const prompt = edits.trim();
-    if (prompt) text = text.replaceAll(prompt, () => prompt.replace(file, () => splitProjectPath(file).name));
+    if (!prompt) continue;
+    const label = prompt.replace(file, () => splitProjectPath(file).name);
+    text = text.replaceAll(prompt, (match, at: number) =>
+      at === 0 || text.slice(at - 2, at) === "\n\n" ? label : match,
+    );
   }
   return text;
 }
 
 function withoutPathsElsewhere(content: readonly unknown[], attachments: readonly unknown[], sessionId?: string): unknown[] | null {
   const places = attachments.flatMap((attachment) => (attachment as Attachment).projectPlace ?? []);
-  const here = places.filter((place) => isPlacedIn(place, sessionId)).map(({ file }) => file);
-  const elsewhere = places.filter(({ file }) => !here.includes(file));
+  if (!places.length) return null;
+  const here = new Set(places.filter((place) => isPlacedIn(place, sessionId)).map(({ file }) => file));
+  const elsewhere = places.filter(({ file }) => !here.has(file));
   if (elsewhere.length === 0) return null;
   return content.map((part) => {
     const { text } = part as { text?: unknown };
@@ -140,8 +145,9 @@ export function withSandboxAttachmentPaths<
     name: path.slice(path.lastIndexOf("/") + 1),
   }));
   const annotated = messages.map((message) => {
+    if (!message.attachments?.length) return message;
     let changed = false;
-    const attachments = (message.attachments ?? []).map((given) => {
+    const attachments = message.attachments.map((given) => {
       const attachment = withMarkedFile(given, sessionId);
       if (attachment !== given) changed = true;
       const copy = sandboxCopy(attachment);
@@ -164,7 +170,7 @@ export function withSandboxAttachmentPaths<
         content: [{ type: "text", text: note }, ...content],
       };
     });
-    const content = withoutPathsElsewhere(message.content ?? [], message.attachments ?? [], sessionId);
+    const content = withoutPathsElsewhere(message.content ?? [], message.attachments, sessionId);
     return changed || content ? ({ ...message, attachments, ...(content && { content }) } as M) : message;
   });
   return { messages: annotated, sandboxAttachments };

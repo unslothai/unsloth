@@ -618,10 +618,12 @@ def _read_chat_files(
             (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
         )
         there, _, folder = str(there or "").partition("@")
-        # Marks name the file they are on, and a file from another folder was changed as its copy.
-        marks = content_to_text(attachment.get("content")).startswith("<document_annotations ")
         elsewhere = there == session and folder not in ("", str(project.get("folder")))
-        if there and not marks and not elsewhere:
+        if (
+            there
+            and not elsewhere
+            and not content_to_text(attachment.get("content")).startswith("<document_annotations ")
+        ):
             name = own if there == session else _moved_name(thread_id, copies, there, own)
         else:
             name = copies.get(path, path)

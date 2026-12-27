@@ -517,7 +517,8 @@ def test_a_file_picked_in_an_earlier_folder_is_read_from_its_copy(chats, monkeyp
     assert "1791" in _files_in(prompts) and "LOTUS-184" not in _files_in(prompts)
 
 
-def test_marks_on_a_project_file_are_not_replaced_by_the_file(chats, monkeypatch):
+@pytest.mark.parametrize("session", ["project-p1", "project-p1@0"])
+def test_marks_on_a_project_file_are_not_replaced_by_the_file(chats, monkeypatch, session):
     chats.project("p1")
     chats.move("thread-1", "p1")
     chats.edit("thread-1", "offer.md", ARTICLE)
@@ -526,7 +527,7 @@ def test_marks_on_a_project_file_are_not_replaced_by_the_file(chats, monkeypatch
     marked = {
         **_document(marks, "annotations.txt"),
         "original": {"sha256": digest},
-        "projectPlace": {"sessionId": "project-p1@0", "file": "offer.md"},
+        "projectPlace": {"sessionId": session, "file": "offer.md"},
     }
     prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [marked])
     assert "Make this 12 euros." in _files_in(prompts)

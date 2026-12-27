@@ -299,6 +299,7 @@ test("what Request edits wrote about a file from another folder has only its nam
     ["Edit letters/offer.md: ", "Edit letters/offer.md: make this 12 euros", "Edit offer.md: make this 12 euros"],
     ["letters/offer.md bearbeiten: ", "Kurz bitte.\n\nletters/offer.md bearbeiten: 12 Euro", "Kurz bitte.\n\noffer.md bearbeiten: 12 Euro"],
     ["Edit letters/offer.md: ", "Edit letters/offer.md: save it to letters/offer.md here", "Edit offer.md: save it to letters/offer.md here"],
+    ["Edit letters/offer.md: ", 'Edit letters/offer.md: quote "Edit letters/offer.md:"', 'Edit offer.md: quote "Edit letters/offer.md:"'],
   ] as const) {
     assert.equal(textSent(asked, "project-shop@1", [edited(edits)]), asked);
     for (const elsewhere of ELSEWHERE) assert.equal(textSent(asked, elsewhere, [edited(edits)]), named);
