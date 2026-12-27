@@ -178,7 +178,7 @@ def _shared_batch_rank(rank, world, port, queue):
         trainer.accelerator = SimpleNamespace(
             num_processes = world, gather = gather, parallelism_config = None
         )
-        trainer.get_tp_size = lambda: world
+        trainer._loss_shifts_labels, trainer.get_tp_size = False, lambda: world
         trainer.get_cp_size = trainer.get_sp_size = lambda: 1
         count = transformers.Trainer._get_num_items_in_batch
         trainer._get_num_items_in_batch = count.__get__(trainer)
@@ -188,6 +188,7 @@ def _shared_batch_rank(rank, world, port, queue):
         for config in (None, SimpleNamespace(tp_size = world, non_data_parallel_size = world)):
             trainer.accelerator.parallelism_config = config
             items = trainer._get_num_items_in_batch([{"labels": labels}], torch.device("cpu"))
+            assert items is not None  # the Trainer swallows errors of the count
             loss = trainer.compute_loss(_FusedModel(), {}, num_items_in_batch = items)
             losses.append(loss.item())
         queue.put(losses)
