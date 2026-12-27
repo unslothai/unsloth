@@ -2965,6 +2965,8 @@ async def get_gguf_variants_answer(
             try:
                 requirement = requirements_by_quant.get(variant.quant.lower())
                 variant_hashes = requirement.main_hashes if requirement is not None else None
+                if requirement and requirement.engram_shard in requirement.engram_tables:
+                    variant_hashes = variant_hashes - {requirement.engram_shard.sha256}
                 if variant_hashes is None and incomplete_hashes:
                     variant_hashes = gguf_variant_blob_hashes(
                         repo_id,
@@ -3061,6 +3063,7 @@ async def get_gguf_variants_answer(
             return size > 0 and any(
                 r is not None
                 and r.engram_shard is not None
+                and any(t.path == table_path for t in r.engram_tables)
                 and (r.engram_precision or "").upper() == precision
                 and int(r.engram_shard.size or 0) == size
                 and any(

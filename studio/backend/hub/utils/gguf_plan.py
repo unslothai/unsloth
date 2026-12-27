@@ -128,8 +128,10 @@ def _with_own_table(plan: GgufVariantPlan, table: ExpectedFile) -> GgufVariantPl
 def _with_engram_tables(plan: GgufVariantPlan, tables: tuple[ExpectedFile, ...]) -> GgufVariantPlan:
     if not tables:
         return plan
-    from core.inference.engram_tables import bundled_table, engram_tables
+    from core.inference.engram_tables import bundled_table, engram_tables, scoped_table_paths
 
+    scoped = scoped_table_paths(min(plan.main_filenames, default = ""), (t.path for t in tables))
+    tables = tuple(t for t in tables if t.path in scoped)
     known = engram_tables((t.path, t.size) for t in tables)
     main = [f for f in plan.expected_files if f.path in plan.main_filenames]
     bundled = bundled_table(((f.path, f.size) for f in main), known)

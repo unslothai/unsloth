@@ -2336,7 +2336,8 @@ function EngramTableRow({
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
             {tables.map((e) => {
-              const builtIn = sameEngramPrecision(e.precision, own);
+              const builtIn =
+                sameEngramPrecision(e.precision, own) && e.deletable !== true;
               const downloaded = !builtIn && e.downloaded;
               const deletable =
                 isAccountOwner &&

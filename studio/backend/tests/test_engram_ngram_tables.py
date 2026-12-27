@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -160,6 +161,26 @@ class TestRows:
 
 
 class TestPlan:
+    def test_tables_belong_to_the_selected_checkpoint(self, monkeypatch):
+        from core.inference import llama_cpp as lc
+
+        siblings = _siblings(
+            {
+                f"{scope}/{name}": size
+                for scope in ("base", "finetuned")
+                for name, size in ((IQ3_XXS, 100), (BF16_TABLE, 400), (Q8_TABLE, 200))
+            }
+        )
+        monkeypatch.setattr(lc, "_engram_model_info", lambda *a: SimpleNamespace(siblings = siblings))
+        plans = build_gguf_variant_plans(siblings, repo_id = REPO)
+        assert len(plans) == 2
+        for key, plan in plans.items():
+            scope = next(p for p in plan.main_filenames if p.endswith(IQ3_XXS)).split("/")[0]
+            assert plan.engram_shard.path == f"{scope}/{BF16_TABLE}"
+            assert plan.engram_table("Q8_0").path == f"{scope}/{Q8_TABLE}"
+            swap = lc._resolve_engram_swap(REPO, key, None, "BF16")
+            assert swap.table.filename == f"{scope}/{BF16_TABLE}"
+
     def test_the_most_precise_table_stands_in_for_the_unpublished_shard(self):
         plans = build_gguf_variant_plans(_siblings(), repo_id = REPO)
         assert sorted(plans) == ["iq2_s", "iq3_s", "iq3_xxs", "q2_k_xl"]
@@ -215,6 +236,20 @@ def _ista_snapshot(
 
 
 class TestCache:
+    def test_offline_load_uses_the_nearest_table(self, monkeypatch, tmp_path, listing_store):
+        from core.inference import llama_cpp as lc
+
+        snap = _ista_snapshot(tmp_path)
+        model = snap / "finetuned" / IQ3_XXS
+        _write(model, (snap / IQ3_XXS).read_bytes())
+        _write(snap / "finetuned" / Q8_TABLE, _gguf([(PLE, [160, 1024], Q8_0)]))
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        assert lc._default_engram_precision(None, None, str(model)) == "Q8_0"
+        assert set(cached_sizes(REPO, ["finetuned/" + IQ3_XXS])) == {
+            "finetuned/" + IQ3_XXS,
+            "finetuned/" + Q8_TABLE,
+        }
+
     def test_cached_ngram_tables_are_found_and_sized_under_their_own_path(
         self, monkeypatch, tmp_path
     ):
@@ -358,6 +393,7 @@ class TestVariantsListing:
         from utils import hf_cache_settings
 
         store = {}
+        monkeypatch.setattr(gv, "_VARIANT_REQUIREMENT_CACHE", OrderedDict())
         monkeypatch.setattr(hf_cache_settings, "_EXPLICIT_CACHE_ENV", {})
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
         monkeypatch.setattr(
@@ -384,6 +420,17 @@ class TestVariantsListing:
         monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
         inventory_scan.invalidate_hf_cache_scans()
         return snap
+
+    def test_partial_default_does_not_hide_complete_alternate(self, repo, monkeypatch):
+        from hub.services.models import gguf_variants as gv
+
+        (repo / BF16_TABLE).unlink()
+        monkeypatch.setattr(
+            gv.download_registry, "incomplete_blob_hashes", lambda *a, **kw: {f"{1:064x}"}
+        )
+        row = asyncio.run(gv.get_gguf_variants_response(REPO)).variants[0]
+        assert row.engram_ready == ["Q8_0"]
+        assert row.downloaded and not row.partial
 
     def test_the_downloaded_quant_offers_both_tables(self, repo):
         from hub.services.models import gguf_variants as gv

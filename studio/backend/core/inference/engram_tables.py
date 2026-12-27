@@ -33,6 +33,16 @@ def engram_table_precision(filename: str) -> Optional[str]:
     return match.group("precision") if match else None
 
 
+def scoped_table_paths(backbone: str, names: Iterable[str]) -> set[str]:
+    by_scope: dict[str, set[str]] = {}
+    for name in names:
+        if engram_table_precision(name):
+            scope = name.rpartition("/")[0].rpartition("/")[0]
+            if not scope or backbone.startswith(scope + "/"):
+                by_scope.setdefault(scope, set()).add(name)
+    return by_scope[max(by_scope, key = len)] if by_scope else set()
+
+
 def engram_tables(files: Iterable[tuple[str, int]]) -> list[EngramTable]:
     tables: dict[str, EngramTable] = {}
     for filename, size in files:
@@ -161,8 +171,16 @@ def external_table_precision(repo_id: Optional[str], quant: Optional[str]) -> Op
     return external_table_precisions(repo_id).get(quant.strip().lower())
 
 
-def cached_engram_tables(snapshot: Path) -> list[Path]:
-    """Standalone Engram tables in a local Hub snapshot."""
+def cached_engram_tables(snapshot: Path, backbone: str = "") -> list[Path]:
+    if "/" in backbone:
+        path = Path(backbone)
+        if path.anchor or ".." in path.parts:
+            return []
+        for parent in path.parents:
+            tables = cached_engram_tables(snapshot / parent)
+            if tables:
+                return tables
+        return []
     tables: list[Path] = []
     for name in ENGRAM_TABLE_FOLDERS:
         folder = snapshot / name
@@ -216,6 +234,8 @@ def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
                 return str(path)
         except OSError:
             continue
+    if table.filename.count("/") > 1:
+        return None
     return _table_shard_in(snapshots, table)
 
 
@@ -303,10 +323,11 @@ def builtin_table_precisions(repo_id: str) -> set[str]:
 def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
     sizes: dict[str, int] = {}
     snapshots = repo_snapshots(repo_id)
+    backbone = split[0] if split else ""
     for snapshot in snapshots:
         names = [
             *split,
-            *(t.relative_to(snapshot).as_posix() for t in cached_engram_tables(snapshot)),
+            *(t.relative_to(snapshot).as_posix() for t in cached_engram_tables(snapshot, backbone)),
         ]
         for name in names:
             if name not in sizes:
@@ -332,7 +353,10 @@ def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
         return False
     repo_id = root.parent.parent.name[len("models--") :].replace("--", "/")
     snapshots = [root, *(s for s in repo_snapshots(repo_id) if s != root)]
-    if not any(map(cached_engram_tables, snapshots)) and not _any_table_shard(snapshots):
+    backbone = present[0].relative_to(root).as_posix()
+    if not any(cached_engram_tables(s, backbone) for s in snapshots) and not _any_table_shard(
+        snapshots
+    ):
         return False
     from utils.models.gguf_metadata import read_gguf_ints
 

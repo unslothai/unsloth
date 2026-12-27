@@ -130,6 +130,7 @@ from core.inference.engram_tables import (
     engram_tables,
     external_table_precision,
     find_engram_table,
+    scoped_table_paths,
 )
 from core.inference.model_ids import (
     hf_cache_relative_path,
@@ -7019,11 +7020,14 @@ def _default_engram_precision(
     from utils.models.model_config import _engram_table_shard_skipped
 
     snapshot = _snapshot_dir_of(gguf_path)
-    if snapshot and (snapshot / "ngram").is_dir() and _engram_table_shard_skipped(Path(gguf_path)):
+    cached = (
+        cached_engram_tables(snapshot, hf_cache_relative_path(gguf_path) or "") if snapshot else []
+    )
+    if cached and _engram_table_shard_skipped(Path(gguf_path)):
         try:
             choices = engram_tables(
                 (p.relative_to(snapshot).as_posix(), p.stat().st_size)
-                for p in cached_engram_tables(snapshot)
+                for p in cached
                 if p.parent.name == "ngram"
             )
         except OSError:
@@ -7165,6 +7169,7 @@ def _resolve_engram_swap(
         hf_repo, hf_variant, hf_token, files = listing
     )
     split = [gguf_filename, *shards] if gguf_filename else []
+    backbone = hf_cache_relative_path(load_path) or gguf_filename or ""
     if info is not None:
         sizes = {
             sibling.rfilename: int(getattr(sibling, "size", 0) or 0)
@@ -7172,8 +7177,9 @@ def _resolve_engram_swap(
             if sibling.rfilename in split or engram_table_precision(sibling.rfilename)
         }
     else:
-        sizes = cached_sizes(hf_repo, split)
-    tables = engram_tables(sizes.items())
+        sizes = cached_sizes(hf_repo, split or ([backbone] if backbone else []))
+    scoped = scoped_table_paths(backbone, sizes)
+    tables = engram_tables((name, size) for name, size in sizes.items() if name in scoped)
     table = find_engram_table(tables, precision)
     if table is None:
         available = ", ".join(t.precision for t in tables)
