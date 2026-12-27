@@ -30,6 +30,7 @@ from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     MEDIA_ERROR_NUDGE,
+    MEDIA_GIVES_UP_NOTE,
     REPEATABLE,
     awaits_user,
     makes_media,
@@ -345,6 +346,8 @@ class ToolCallCompletion:
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
             content = content + tool_error_nudge(self.decision.tool_name)
+        # Where a replay looks for the notes under a result.
+        content += self.decision.provenance.get("model_suffix", "")
         message: dict[str, Any] = {
             "role": "tool",
             "name": self.decision.tool_name,
@@ -2038,6 +2041,7 @@ class ToolLoopController:
             self._media_error = output if failed else None
             if failed and output == self._media_error_before:
                 self._force_final_answer = True
+                decision.provenance["model_suffix"] = MEDIA_GIVES_UP_NOTE
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,

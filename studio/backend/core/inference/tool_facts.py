@@ -28,6 +28,11 @@ MEDIA_ERROR_NUDGE = (
     "Otherwise tell the user in plain words why it did not work. Do not try to make the "
     "picture, clip or sound with code, files or commands instead."
 )
+# Without it most answers of a small model were the same call again, written as text.
+MEDIA_GIVES_UP_NOTE = (
+    "\n\nIt failed twice in the same way, so there are no more tool calls in this reply. "
+    "Tell the user now, in plain words, that it did not work and why."
+)
 
 
 ASK_USER_TOOL_NAME = "ask_user"

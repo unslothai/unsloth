@@ -196,3 +196,28 @@ def test_a_refused_picture_clip_or_sound_is_not_tried_with_other_tools(name, med
     once = restore_replayed_tool_results([{**seen, "content": refusal}])
     assert once == [seen] == restore_replayed_tool_results(once)
     assert own_output(seen["content"]) == refusal
+
+
+def test_the_note_under_the_last_refusal_of_a_picture_is_replayed():
+    refusal = "Error: no downloaded image model matches 'org/model'."
+    controller = ToolLoopController(tools = [_tool("generate_image")])
+    for _ in range(2):
+        controller.begin_batch()
+        call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "generate_image", "arguments": "{}"},
+        }
+        completion = controller.record_result(controller.prepare_call(call), refusal)
+    seen = completion.model_message()
+    # The page keeps the end event and sends its suffix back beside the result.
+    ended = completion.tool_end_payload()
+    replayed = {
+        **seen,
+        "content": ended["result"],
+        "extra_content": {"studio_model_suffix": ended["provenance"]["model_suffix"]},
+    }
+
+    assert seen["content"].endswith(tool_facts.MEDIA_GIVES_UP_NOTE)
+    assert ended["result"] == refusal == own_output(seen["content"])
+    assert restore_replayed_tool_results([replayed]) == [seen]

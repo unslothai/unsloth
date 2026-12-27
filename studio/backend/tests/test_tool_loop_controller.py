@@ -1768,10 +1768,13 @@ def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
     controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
     for i, (name, result) in enumerate(steps):
         controller.begin_batch()
-        controller.record_result(
+        completion = controller.record_result(
             controller.prepare_call(_call(name, {"prompt": f"try {i}", "code": str(i)})), result
         )
     assert controller.force_final_answer is ends
+    # Without the note a small model writes the same call once more, as its answer.
+    note = tool_facts.MEDIA_GIVES_UP_NOTE
+    assert completion.model_message()["content"].endswith(note) is ends
 
 
 def test_two_pictures_refused_in_one_batch_leave_the_model_a_second_try():
