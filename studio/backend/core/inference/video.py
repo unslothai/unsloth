@@ -233,6 +233,7 @@ from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
 from . import diffusion_bg_compile
+from . import media_load_ids
 from . import video_lora
 from . import diffusion_render_thread as render_thread
 from .rocm_card_room import (
@@ -19493,12 +19494,14 @@ class VideoBackend:
             msg = str(exc)
             if msg not in (VIDEO_NOT_LOADED_MSG, VIDEO_CANCELLED_MSG):
                 logger.error("video.generate_failed: %s", exc, exc_info = True)
+                media_load_ids.forget_key("video")
                 msg = video_failure_detail(exc, _request_shape())
             _record_outcome(msg)
             self._finish_generate_job(job_token = job_token, cancel_event = cancel_event, error = msg)
             return
         except Exception as exc:  # noqa: BLE001 -- worker thread: never propagate
             logger.error("video.generate_failed: %s", exc, exc_info = True)
+            media_load_ids.forget_key("video")
             detail = video_failure_detail(exc, _request_shape())
             _record_outcome(detail)
             self._finish_generate_job(
@@ -19639,6 +19642,7 @@ class VideoBackend:
             except Exception as exc:  # noqa: BLE001 -- one clip's failure is its own
                 if str(exc) != VIDEO_CANCELLED_MSG:
                     logger.error("video.generate_failed: %s", exc, exc_info = True)
+                    media_load_ids.forget_key("video")
                     with self._lock:
                         self._settle_rider_locked(
                             rider, error = video_failure_detail(exc, self._last_request_shape)
