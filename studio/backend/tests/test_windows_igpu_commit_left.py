@@ -32,6 +32,7 @@ PROFILES = {
     "left_gb10": H.PROFILES["gb10_linux"],
 }
 QWEN4, IQ3 = "qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"
+KEEP_512 = {L._QWEN4_UBATCH_ENV: "0"}
 MODELS = {
     "left": (
         QWEN4,
@@ -57,7 +58,8 @@ def plans(tmp_path_factory):
     H.needs_fork()
     return H.plan_variants(
         tmp_path_factory.mktemp("commit_left"),
-        [(CELLS, {}, RELEASE), (CELLS, {SWITCH: "0"}, RELEASE)],
+        # Qwen4 spends a part of the memory left on a larger micro-batch, so both plans keep 512.
+        [(CELLS, KEEP_512, RELEASE), (CELLS, {SWITCH: "0", **KEEP_512}, RELEASE)],
         PROFILES,
     )
 
