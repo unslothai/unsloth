@@ -182,6 +182,8 @@ from .diffusion_conditioning import (
     effective_reference_resolution,
     reference_request_pixels,
     match_source_size,
+    qwen_edit_photo_pixels,
+    qwen_edit_reads_photo_at_output,
 )
 from .diffusion_ideogram4 import (
     IDEOGRAM4_COMPONENT_FOLDERS,
@@ -21972,6 +21974,15 @@ class DiffusionBackend:
                     guard_condition_pixels = _guard_condition_pixels(
                         fam, init_pil is not None, len(ref_extra), ref_resolution, ref_sizes
                     )
+
+                    def _photo_pixels(w: int, h: int) -> int:
+                        return qwen_edit_photo_pixels(fam, init_pil and init_pil.size, w, h)
+
+                    guard_photo_pixels = _photo_pixels(guard_width, guard_height)
+                    guard_condition_pixels += int(
+                        guard_photo_pixels * getattr(fam, "condition_pixel_weight", 1.0)
+                    )
+                    guard_flat_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA + guard_photo_pixels
                     # unweighted reference pixels: a measured placement prices them from their token count
                     if ref_resolution is not None and not layer_count:
                         guard_reference_pixels = reference_request_pixels(
@@ -21998,7 +22009,7 @@ class DiffusionBackend:
                     )
                     if guard_quadratic and edit_takes_extra_images(fam):
                         # the measured price of a picture holds only where attention memory grows linearly
-                        guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
+                        guard_condition_pixels = guard_flat_pixels
 
                     def _request_extra(guard_cfg: Optional[bool]) -> tuple:
                         guard_cfg, extra_mib = split_aware_request_extra(
@@ -22125,8 +22136,10 @@ class DiffusionBackend:
                             detail or ref_resolution,
                             ref_sizes[:fewer],
                         )
-                        if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
-                            pixels = fewer * EDIT_EXTRA_IMAGE_AREA
+                        photo_pixels = _photo_pixels(w, h)
+                        pixels += int(photo_pixels * getattr(fam, "condition_pixel_weight", 1.0))
+                        if guard_condition_pixels == guard_flat_pixels:
+                            pixels = fewer * EDIT_EXTRA_IMAGE_AREA + photo_pixels
                         if layer_count:
                             pixels += (layer_count + 1) * w * h
                         held = [init_pil, *ref_extra][:pictures] if guard_kv_mib else []
@@ -22210,7 +22223,7 @@ class DiffusionBackend:
                         free_mib = probe["device_memory"].free_mib
                         if free_mib is not None and whole_mib + need_mib > int(free_mib):
                             # The measured price does not fit beside the denoiser: the guard below decides by the flat one.
-                            guard_condition_pixels = len(ref_extra) * EDIT_EXTRA_IMAGE_AREA
+                            guard_condition_pixels = guard_flat_pixels
                             if (
                                 fits.action != ACTIVATION_REFUSE
                                 and state.memory_mode != MEMORY_MODE_LOW_VRAM
@@ -22723,6 +22736,7 @@ class DiffusionBackend:
                         # HiDream-I1 Fast/Dev: the LCM scheduler draws per-step noise the pipeline never seeds.
                         seeded_scheduler_step(pipe, chunk_kwargs.get("generator")),
                         edit_row_seeds(pipe, chunk_kwargs),
+                        qwen_edit_reads_photo_at_output(pipe, chunk_kwargs),
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)

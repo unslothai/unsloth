@@ -135,3 +135,42 @@ def test_the_area_is_384_squared_and_lands_on_diffusers_grid():
         beta = math.sqrt(area / (h * w))
         got = (max(28, round(h * beta / 28) * 28), max(28, round(w * beta / 28) * 28))
         assert got == expect
+
+
+@pytest.mark.parametrize(
+    "size, extra, want",
+    [
+        ((1760, 1312), 0, f"{QWEN_EDIT_REF_IMAGE_ARGS},vae_input_max_pixels={1760 * 1312}"),
+        ((1024, 768), 0, QWEN_EDIT_REF_IMAGE_ARGS),
+        # The engine has one limit for all photos: several stay at 1 MP, as before.
+        ((1760, 1312), 1, QWEN_EDIT_REF_IMAGE_ARGS),
+        # Another shape: Studio pads the photo to the output's first.
+        ((1536, 1536), 0, f"{QWEN_EDIT_REF_IMAGE_ARGS},vae_input_max_pixels={1536 * 1536}"),
+    ],
+)
+def test_an_output_above_one_megapixel_reads_the_photo_at_its_size(monkeypatch, size, extra, want):
+    monkeypatch.setattr(SdCppDiffusionBackend, "_native_edit_ready", lambda self, st: True)
+    server = _FakeServer("sd-server")
+    b = SdCppDiffusionBackend(engine = _FakeEngine())
+    b._state = _state("unsloth/Qwen-Image-Edit-2511-GGUF", mode = "server", server = server)
+    photo = _png((2048, 1536))
+    b.generate(
+        prompt = "p",
+        steps = 2,
+        workflow = "edit",
+        width = size[0],
+        height = size[1],
+        init_image = photo,
+        reference_images = [photo] * extra or None,
+    )
+    assert server.payloads[-1]["ref_image_args"] == want
+
+
+def test_the_reading_switch_covers_the_native_engine(monkeypatch):
+    from core.inference.diffusion_conditioning import QWEN_EDIT_REFERENCE_MATCH_ENV
+
+    state = _state("unsloth/Qwen-Image-Edit-2511-GGUF")
+    pngs = [base64.b64decode(_png((1760, 1312)))]
+    assert "vae_input_max_pixels" in bk._request_ref_image_args(state, pngs, 1760, 1312)
+    monkeypatch.setenv(QWEN_EDIT_REFERENCE_MATCH_ENV, "0")
+    assert bk._request_ref_image_args(state, pngs, 1760, 1312) == QWEN_EDIT_REF_IMAGE_ARGS

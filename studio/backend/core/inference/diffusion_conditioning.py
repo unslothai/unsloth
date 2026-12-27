@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import math
 import os
+import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Iterator, Optional, Sequence
 
 LOCALIZED_EDIT_MODES = ("annotate", "paint", "mask")
 
@@ -270,6 +273,65 @@ def decode_condition_images(
 
 # Area in pixels at which each image of a multi-image edit is VAE-encoded (QwenImageEditPlus VAE_IMAGE_SIZE).
 EDIT_EXTRA_IMAGE_AREA = 1024 * 1024
+
+
+QWEN_EDIT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_QWEN_EDIT_REFERENCE_MATCH"
+
+
+def qwen_edit_reference_matches(
+    source: tuple[int, int], width: Optional[int], height: Optional[int]
+) -> bool:
+    """Whether the first photo has the output's shape, so the two can share one grid."""
+    value = (os.environ.get(QWEN_EDIT_REFERENCE_MATCH_ENV) or "").strip().lower()
+    if value in ("0", "off", "false", "no") or not width or not height or not min(source):
+        return False
+    scale = math.sqrt(int(width) * int(height) / float(source[0] * source[1]))
+    return max(abs(source[0] * scale - width), abs(source[1] * scale - height)) <= 32
+
+
+def qwen_edit_photo_pixels(fam: Any, source: Any, width: int, height: int) -> int:
+    """Pixels at which the first photo is read beyond the size it is read at for a default output."""
+    if getattr(fam, "pipeline_class", None) != "QwenImageEditPlusPipeline" or not source:
+        return 0
+    if not qwen_edit_reference_matches(source, width, height):
+        return 0
+    default_w, default_h = match_source_size(fam, source, 1024)
+    return max(0, int(width) * int(height) - default_w * default_h)
+
+
+@contextmanager
+def qwen_edit_reads_photo_at_output(pipe: Any, call: dict[str, Any]) -> Iterator[None]:
+    """QwenImageEditPlus reads every photo at 1 MP; at another output size the scene comes back zoomed."""
+    module = sys.modules.get(type(pipe).__module__)
+    stock = getattr(module, "calculate_dimensions", None)
+    image, width, height = call.get("image"), call.get("width"), call.get("height")
+    first = image[0] if isinstance(image, (list, tuple)) and image else image
+    size = getattr(first, "size", None)
+    if (
+        type(pipe).__name__ != "QwenImageEditPlusPipeline"
+        or stock is None
+        or not isinstance(size, tuple)
+        or not qwen_edit_reference_matches(size, width, height)
+    ):
+        yield
+        return
+    condition_area = getattr(module, "CONDITION_IMAGE_SIZE", None)
+    thread, conditions = threading.get_ident(), [0]
+
+    def sized(area, ratio):
+        if threading.get_ident() == thread:
+            if area == condition_area:
+                conditions[0] += 1
+            elif conditions[0] == 1:
+                conditions[0] = 2  # the first photo's VAE size; later photos stay at 1 MP
+                return int(width), int(height)
+        return stock(area, ratio)
+
+    module.calculate_dimensions = sized
+    try:
+        yield
+    finally:
+        module.calculate_dimensions = stock
 
 
 def edit_takes_extra_images(fam: Any) -> bool:
