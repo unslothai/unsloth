@@ -956,7 +956,8 @@ def test_parking_is_on_only_where_it_was_measured(monkeypatch):
     assert not measured(True, {"cuda"}, rocm = True)
     assert not measured(True, {"cuda"}, wsl = True)
     assert not measured(True, {"vulkan"}) and not measured(True, {"base"})
-    for arch in ("qwen35", "qwen35moe", "qwen4exp", "inkling2", "deepseek41", "gemma3", None):
+    assert measured(True, {"cuda"}, arch = "qwen4exp")
+    for arch in ("qwen35", "qwen35moe", "inkling2", "deepseek41", "gemma3", None):
         assert not measured(True, {"cuda"}, arch = arch)
 
 
