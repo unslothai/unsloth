@@ -308,6 +308,7 @@ def is_quoted_call(
         words = [name for name in written if name in text] if rare in text else []
         if not words:
             continue
+        text = " ".join(text.split())
         call = call or _Call(map(_tight, names), values, keys - {""})
         if rare and text.count(rare) < sum(map(text.count, words)):
             words = [rare]

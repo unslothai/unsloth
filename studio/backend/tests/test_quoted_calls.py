@@ -76,6 +76,7 @@ def _quoted(
         html.escape(html.escape(_CALL)),
         _CALL.replace("one", "\\u006fne").replace("terminal", "term\\u0069nal"),
         _CALL.replace("terminal", "Terminal"),
+        _CALL.replace(", ", "," + " \n" * 5_000),
         "{\u201cname\u201d\uff1a\u201cterminal\u201d\uff0c\u201cparameters\u201d\uff1a"
         "{\u201ccommand\u201d\uff1a\u201cecho one && echo 'two'\u201d}}",
         [{"type": "text", "text": _CALL[:20]}, {"type": "text", "text": _CALL[20:]}],
