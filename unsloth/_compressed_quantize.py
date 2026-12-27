@@ -70,6 +70,7 @@ def compressed_ignore_patterns(config):
 
 
 def layers_text_skips(config):
+    # Llama 3.2 Vision has layers for the image between its text layers.
     looking = getattr(getattr(config, "text_config", None), "cross_attention_layers", None)
     return [f"re:.*\\.layers\\.{i}\\..*" for i in looking or ()]
 
