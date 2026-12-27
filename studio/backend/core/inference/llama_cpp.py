@@ -16046,6 +16046,51 @@ def _card24_fit_target_argv(
     return out
 
 
+# RTX 3090 at full context: a 256-token drafter ubatch frees memory, kept free since expert cache slowed 8K prompts 25%.
+_NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
+_NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
+_NEMOCHONK_CARD24_PLANNED_MIB = 736
+_NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
+
+
+def _nemochonk_card24_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
+    except ValueError:
+        return None
+    if (
+        arch not in _NEMOCHONK_ARCHS
+        or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or not _x86_64_linux()
+        or _is_wsl()
+        or not lends
+        or have <= 0
+        or free_mib is None
+        or len(free_mib) != 1
+        or not _KV_LEND_FREE_MIB_24[0] < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1024"
+        or _draft_n_ubatch(cmd, env) is not None
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    want = _NEMOCHONK_CARD24_FIT_TARGET_MIB
+    if have > _LLAMA_FIT_TARGET_DEFAULT_MIB:
+        want += have - _NEMOCHONK_CARD24_PLANNED_MIB
+    out[at] = str(want)
+    return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
+
+
 # Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer, leaving almost no VRAM free.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 
@@ -17152,6 +17197,7 @@ _MOE_CACHE_PLACED_MARKER = (
 # Reading a long prompt takes memory that fit does not count.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+_LM_LEND_RETRY_ENV = "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY"
 
 
 class _MeasuredReserve(NamedTuple):
@@ -43126,6 +43172,11 @@ class LlamaCppBackend:
             one_key = getattr(self, "_qsa_pool_inplace", False)
             if one_key:
                 floor = _CARD24_ONE_KEY_GROW_FLOOR_MIB
+        nemochonk = row is None and _nemochonk_card24_fit_target_argv(
+            cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+        )
+        if nemochonk:
+            floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
         if (
             floor
             and _LM_GROW_FLOOR_ENV not in _env
@@ -43137,6 +43188,9 @@ class LlamaCppBackend:
             _env[_LM_GROW_FLOOR_ENV] = str(floor)
             if one_key:
                 _env[_QSA_COMPACT_INDEXER_ENV] = "1"
+            if nemochonk:
+                # A fixed grow floor turns lend retry off, which would split groups that could borrow memory.
+                _env.setdefault(_LM_LEND_RETRY_ENV, "1")
             return _env
         return _env if _set else None
 
@@ -43273,6 +43327,7 @@ class LlamaCppBackend:
                 _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
+                or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
