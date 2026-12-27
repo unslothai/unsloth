@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 import types
 import weakref
@@ -450,9 +451,10 @@ def _shift(state):
     """What placement does to every fp8 weight on a card whose kernel sums in fp16."""
     from core.inference import diffusion_fp8_triton_gemm as tg
 
+    keep = qm.unmerged_weights(state.pipe)
     for layer in state.pipe.transformer.proj.values():
         if qm._weight_kind(layer.weight) == "fp8":
-            tg._shift_(layer.weight.qdata, layer.weight.scale)
+            tg._shift_(layer.weight.qdata, layer.weight.scale, id(layer.weight) in keep)
     return state
 
 
@@ -495,6 +497,100 @@ def test_a_shifted_layer_a_change_leaves_keeps_its_original():
             assert len(state.pipe.__dict__[qm._MERGED_ATTR]["layers"]) <= len(LAYERS)
     finally:
         tg._STATE["shifted"].clear()
+
+
+def _start_shifted():
+    from core.inference import diffusion_fp8_triton_gemm as tg
+
+    state = _load("fp8_rows", [("x", 1.0)])
+    keep = qm.unmerged_weights(state.pipe)
+    assert keep
+    files = _snapshot(state)
+    _shift(state)
+    assert not _same(files, _codes(state))
+    assert sum(len(at) for _ref, lost in tg._STATE["lost"].values() for at, _c, _s in lost)
+    return state
+
+
+def test_a_lora_with_more_layers_than_the_loaded_one_brings_the_shifted_codes_back():
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    try:
+        state = _start_shifted()
+        for loras in ([("wide", 1.0)], [("x", 1.0)], [("z", 0.5)], [("wide", 0.4)]):
+            _apply(state, loras)
+            assert _same(_codes(state), _codes(_shift(_load("fp8_rows", loras)))), loras
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+@pytest.mark.parametrize("step", ["_host_room", "_back_up", "_apply"])
+def test_an_error_after_the_codes_came_back_shifts_them_again(monkeypatch, step):
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    try:
+        state, real, calls = _start_shifted(), getattr(qm, step), []
+
+        def once(*args):
+            calls.append(1)
+            if len(calls) > 1:
+                return real(*args)
+            if step == "_host_room":
+                return False
+            real(*args)
+            raise RuntimeError("card")
+
+        monkeypatch.setattr(qm, step, once)
+        _refused(state, [("wide", 1.0)])
+        assert calls
+        calls.clear()
+        _refused(state, [("wide", 1.0)])
+        _apply(state, [("wide", 1.0)])
+        assert _same(_codes(state), _codes(_shift(_load("fp8_rows", [("wide", 1.0)]))))
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+def test_the_kept_codes_go_with_a_full_copy_and_with_the_model():
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    try:
+        state, other = _start_shifted(), _start_shifted()
+        held = len(tg._STATE["lost"])
+        assert held and not held % 2
+        _apply(state, [("wide", 1.0)])
+        assert len(tg._STATE["lost"]) == held // 2
+        assert _same(_codes(state), _codes(_shift(_load("fp8_rows", [("wide", 1.0)]))))
+        gc.collect()
+        assert len(tg._STATE["lost"]) == held // 2
+        del other
+        gc.collect()
+        assert not tg._STATE["lost"]
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+def test_a_shifted_weight_that_was_moved_since_asks_for_the_reload(monkeypatch):
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    from core.inference import diffusion_fp8_unit_scale as us
+
+    monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({None}))
+    try:
+        state = _start_shifted()
+        weight = state.pipe.transformer.proj["out"].weight
+        weight.qdata, weight.scale = weight.qdata.clone(), weight.scale.clone()
+        _refused(state, [("wide", 1.0)])
+    finally:
+        tg._STATE["shifted"].clear()
+        tg._STATE["lost"].clear()
+
+
+def test_no_codes_are_kept_when_ram_is_short(monkeypatch):
+    state = _load("fp8_rows", [("x", 1.0)])
+    assert qm.unmerged_weights(state.pipe) == {id(state.pipe.transformer.proj["out"].weight)}
+    monkeypatch.setattr(qm, "_host_room", lambda layers, share: False)
+    assert qm.unmerged_weights(state.pipe) == set()
+    assert qm.unmerged_weights(types.SimpleNamespace()) == set()
 
 
 def test_a_layer_replaced_since_the_load_asks_for_the_reload():
