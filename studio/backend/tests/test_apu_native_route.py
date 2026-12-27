@@ -7,7 +7,7 @@ import ctypes
 import mmap
 import sys
 import threading
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -257,11 +257,10 @@ def test_linux_gguf_does_not_download_what_the_load_refuses(ryzen, monkeypatch, 
         "_precast_text_encoder_mib",
         lambda *a, **k: (encoder // MIB, ("text_encoder",), True),
     )
-    monkeypatch.setattr(
-        d,
-        "_family_model_class",
-        lambda module, cls, *a, **k: _FakePipeline if "Pipeline" in cls else _FakeTransformer,
-    )
+    diffusers = ModuleType("diffusers")  # absent in CI
+    diffusers.QwenImagePipeline = _FakePipeline
+    diffusers.QwenImageTransformer2DModel = _FakeTransformer
+    monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     with pytest.raises(dm.UnifiedMemoryShortfallError):
         backend.load_pipeline(repo, **pick)
 
