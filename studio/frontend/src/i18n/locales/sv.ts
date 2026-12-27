@@ -110,6 +110,17 @@ export const sv = {
     openFailed: "Det gick inte att öppna {name}.",
     revealFailed: "Det gick inte att visa {name} i dess mapp.",
   },
+  paidPicture: {
+    ask: "Skapa bilder med {model}? {provider} tar betalt för varje bild. Ditt val gäller hela det här svaret (högst {count} bilder).",
+    setting: "Fråga före betalbilder",
+    settingDescription: "En chatt frågar innan den beställer bilder från en leverantör som tar betalt.",
+  },
+  imageStop: {
+    oneOrdered: "Stoppat. En bild var redan beställd och sparas ändå.",
+    manyOrdered: "Stoppat. {count} bilder var redan beställda och sparas ändå.",
+    temporaryOrdered: "Stoppat. En bild var redan beställd. Den behålls bara om du sparar chatten.",
+    failed: "Bilden du stoppade kunde inte skapas: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description:

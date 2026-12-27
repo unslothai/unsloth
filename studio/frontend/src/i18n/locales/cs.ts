@@ -112,6 +112,17 @@ export const cs = {
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
+  paidPicture: {
+    ask: "Vytvořit obrázky pomocí {model}? {provider} vám účtuje každý z nich. Vaše volba platí pro celou tuto odpověď (nejvyšší počet obrázků: {count}).",
+    setting: "Ptát se před placenými obrázky",
+    settingDescription: "Chat se zeptá, než objedná obrázky u poskytovatele, který si je účtuje.",
+  },
+  imageStop: {
+    oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",
+    temporaryOrdered: "Zastaveno. Obrázek už byl objednaný. Zůstane zachován, jen když tento chat uložíte.",
+    failed: "Zastavený obrázek se nepodařilo vytvořit: {reason}",
+  },
   imageViewer: {
     title: "Obrázek",
     description:

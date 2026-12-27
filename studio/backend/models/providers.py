@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
-ProviderCompactionMode = Literal["summary", "rolling", "checkpoint"]
+ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
 
 
 class ProviderReasoningConfig(BaseModel):
@@ -299,8 +299,9 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -363,8 +364,9 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
