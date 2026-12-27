@@ -422,6 +422,14 @@ _VLLM_CONTEXT_LIMIT_RE = _re.compile(
 )
 
 
+def _lost_connection_message() -> str:
+    try:
+        stopped = getattr(get_llama_cpp_backend(), "cuda_hang_stopped", None)
+    except Exception:
+        stopped = None
+    return stopped if isinstance(stopped, str) else _LOST_CONNECTION_MSG
+
+
 def _friendly_error(exc: Exception) -> str:
     """Extract a user-friendly message from known llama-server errors."""
     if isinstance(exc, context_refusal.ContextBudgetExceeded):
@@ -444,7 +452,7 @@ def _friendly_error(exc: Exception) -> str:
     if isinstance(exc, httpx.TimeoutException):
         return "Timed out communicating with the model server. Try again shortly."
     if isinstance(exc, httpx.RequestError):
-        return _LOST_CONNECTION_MSG
+        return _lost_connection_message()
     msg = str(exc)
     m = _OVERSIZE_TOKENS_RE.search(msg)
     if m:
@@ -460,7 +468,7 @@ def _friendly_error(exc: Exception) -> str:
             "Shorten the prompt or request fewer output tokens."
         )
     if "Lost connection to llama-server" in msg:
-        return _LOST_CONNECTION_MSG
+        return _lost_connection_message()
     template_msg = _template_raise_message(msg, _loaded_chat_template())
     if template_msg:
         return f"An internal error occurred: {template_msg}"
