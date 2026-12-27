@@ -1133,7 +1133,7 @@ _KOHYA_LAYER_NAMES = {
 _KREA2_UNNAMED_PARAM_RE = re.compile(
     r"(\.qnorm|\.knorm|\.prenorm|\.postnorm|txtmlp\.0|last\.norm|\.mod|last\.modulation)(?=\.(?:lora[._]|(?:alpha|scale|diff)$))"
 )
-# XLabs names a FLUX.1 block's attention processor: 1 is the picture's layer, 2 the prompt's.
+# XLabs' lora1 is the picture's layer, lora2 the prompt's (PyTorch's _convert_xlabs_flux_lora_to_diffusers).
 _XLABS_KEY_RE = re.compile(
     r"double_blocks\.(\d+)\.processor\.(qkv|proj)_lora([12])\.(down|up)\.weight"
 )
@@ -1538,7 +1538,9 @@ def write_native_lora_copy(
     source = _kept_source(src, family)
     before = file_identity(src)
     known = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
-    strict = known and _native_lora_family(family) != "flux.1"  # sd.cpp names a damaged FLUX.1 file
+    strict = (
+        known and _native_lora_family(family) != "flux.1"
+    )  # sd.cpp reports a damaged FLUX.1 file itself
     try:
         header_len, original = _read_safetensors_header(src)
         data_end = _tensor_data_end(original, os.path.getsize(src) - 8 - header_len)

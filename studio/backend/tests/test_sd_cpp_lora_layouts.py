@@ -419,7 +419,6 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
 
 @pytest.mark.parametrize("family", ["flux.1", "flux.1-kontext"])
 def test_xlabs_names_reach_sdcpp(tmp_path, family):
-    """PyTorch's reader (_convert_xlabs_flux_lora_to_diffusers): lora1 is the picture's layer, lora2 the prompt's."""
     want = {
         "qkv_lora1": "img_attn.qkv",
         "qkv_lora2": "txt_attn.qkv",
@@ -476,7 +475,6 @@ def test_a_flux1_file_with_bare_or_peft_names_reaches_sdcpp():
     ],
 )
 def test_a_flux1_layer_the_engine_skipped_reaches_it(tmp_path, old, new):
-    """The engine reads the underscores of FLUX.1's blocks only."""
     pair = _pair(old, "lora_down.weight", "lora_up.weight")
     tensors = _staged(tmp_path, {**pair, f"{old}.alpha": np.ones(())}, "flux.1-kontext")[1]
     assert set(tensors) == {
@@ -534,7 +532,6 @@ def test_flux1s_last_blocks_and_widths_are_accepted():
     ],
 )  # fmt: skip
 def test_a_flux1_file_that_cannot_work_is_refused(tmp_path, keys, width, reason):
-    """The engine applied none of these, or half of one, and drew the plain model's picture."""
     down, up = (
         ("down.weight", "up.weight")
         if "processor" in keys[0]
