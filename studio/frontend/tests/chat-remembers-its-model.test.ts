@@ -597,7 +597,8 @@ test("the notice is wired to the picker's own handler, not a private path", () =
   assert.match(wrapper, /handleCheckpointChange\(/);
   assert.match(wrapper, /chatModelSwitchMeta\(target, loraModels\)/);
   assert.match(page, /selectableModelIds=\{selectableModelIds\}/);
-  assert.match(page, /\(view\.mode === "single" \|\| splitFocused\) && \(\s*<ChatModelNotice/);
+  assert.match(page, /const singleHeader = view\.mode === "single" \|\| splitFocused;/);
+  assert.match(page, /singleHeader && \(\s*<ChatModelNotice/);
 });
 
 test("only models that can actually be selected are offered", () => {
@@ -695,7 +696,7 @@ test("the original-model control sits in the chat header", () => {
   assert.doesNotMatch(header, /<ModelSelector\b/);
   assert.match(
     header,
-    /\{\(view\.mode === "single" \|\| splitFocused\) && \(\s*<ChatModelNotice\s+active=\{active\}/,
+    /\{singleHeader && \(\s*<ChatModelNotice\s+active=\{active\}/,
   );
   // Hiding after the hook runs keeps the saved model and subscription off-route.
   assert.match(

@@ -6,10 +6,11 @@ import { normalizeModelRef } from "../lib/training-compare-handoff.ts";
 
 export function hubAutoLoadChatKey(
   search: ChatSearch,
-  drafts: { implicitKey: string | null; projectNonce: string },
+  drafts: { implicitKey: string | null; projectNonce: string; focusedSplitId?: string },
 ): string {
-  if (search.thread) {
-    return `thread:${search.thread}`;
+  const thread = drafts.focusedSplitId ?? search.thread;
+  if (thread) {
+    return `thread:${thread}`;
   }
   if (search.compare) {
     return `compare:${search.compare}`;

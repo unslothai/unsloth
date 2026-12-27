@@ -3385,7 +3385,7 @@ export function ChatPage({
       ? compactionSnapshot.count
       : 0;
   const latestResearchRunId = useResearchRunStore((state) =>
-    activeThreadId ? state.latestRunByThreadId[activeThreadId] : undefined,
+    contextThreadId ? state.latestRunByThreadId[contextThreadId] : undefined,
   );
   // Select status, not the run, which would re-render the page on every research delta.
   const latestResearchRunStatus = useResearchRunStore((state) =>
@@ -4210,21 +4210,6 @@ export function ChatPage({
     () => ({ key: baseAttachmentTargetKey, threadId: attachmentThreadId }),
     [baseAttachmentTargetKey, attachmentThreadId],
   );
-  const hubChatKey = hubAutoLoadChatKey(search, {
-    implicitKey: implicitDropTarget.current,
-    projectNonce: projectNewThreadNonce,
-  });
-  const hubPickChatRef = useRef<string | null>(null);
-  const shownDraftRef = useRef<{ key: string; threadId: string | null } | null>(null);
-  useEffect(() => {
-    const next = stepShownDraft(hubPickChatRef.current, shownDraftRef.current, {
-      key: hubChatKey,
-      threadId: unroutedThreadId,
-      active,
-    });
-    hubPickChatRef.current = next.pickKey;
-    shownDraftRef.current = next.shown;
-  }, [active, hubChatKey, unroutedThreadId]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(
@@ -4247,8 +4232,25 @@ export function ChatPage({
       : null,
   );
   const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
-  const splitOwnsFocus = useChatRuntimeStore((s) => s.activeThreadId === chatSplit?.threadId);
+  const splitOwnsFocus = contextThreadId === chatSplit?.threadId;
   const splitFocused = splitShown && splitOwnsFocus;
+  const focusedSplitId = splitFocused ? splitThreadId : undefined;
+  const hubChatKey = hubAutoLoadChatKey(search, {
+    focusedSplitId,
+    implicitKey: implicitDropTarget.current,
+    projectNonce: projectNewThreadNonce,
+  });
+  const hubPickChatRef = useRef<string | null>(null);
+  const shownDraftRef = useRef<{ key: string; threadId: string | null } | null>(null);
+  useEffect(() => {
+    const next = stepShownDraft(hubPickChatRef.current, shownDraftRef.current, {
+      key: hubChatKey,
+      threadId: focusedSplitId ? null : unroutedThreadId,
+      active,
+    });
+    hubPickChatRef.current = next.pickKey;
+    shownDraftRef.current = next.shown;
+  }, [active, focusedSplitId, hubChatKey, unroutedThreadId]);
   const shownChatKey =
     splitFocused && splitThreadId ? chatKeyOfThread(splitThreadId) :
     view.mode === "single"
@@ -4291,7 +4293,7 @@ export function ChatPage({
   }, [shownChatKey]);
 
   const hasActiveModel = Boolean(inferenceCheckpoint);
-  const chatContextKey = `${view.mode}|${activeThreadId ?? ""}|${search.new ?? ""}|${search.project ?? ""}`;
+  const chatContextKey = focusedSplitId ? hubChatKey : `${view.mode}|${activeThreadId ?? ""}|${search.new ?? ""}|${search.project ?? ""}`;
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
   const stagePickRef = useRef(0);
@@ -5084,7 +5086,7 @@ export function ChatPage({
     { enabled: active, claims: chatUncovered },
   );
 
-  const researchShown = isMobile
+  const researchShown = isMobile || splitFocused
     ? openResearchRunId === latestResearchRunId
     : researchTabShown;
   // After the chat key effect, so the tab lands in the chat on screen.
@@ -5617,9 +5619,14 @@ export function ChatPage({
     ) : null;
   const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
   const activityDocked = useActivityDocked() && active && hasConversationLayout;
+  const singleHeader = view.mode === "single" || splitFocused;
+  const headerProjectId = splitFocused ? chatSplit.projectId : currentProjectId;
+  const headerProject = splitFocused
+    ? projects.find((project) => project.id === headerProjectId) ?? null
+    : currentProject;
   const showContextMeter =
     showContextWindowUsage &&
-    (view.mode === "single" ||
+    (singleHeader ||
       (view.mode === "project" && activeThreadId != null)) &&
     Boolean(contextUsage || contextWindowKnown);
   const actionsInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
@@ -5633,18 +5640,18 @@ export function ChatPage({
           onDiscard={toggleIncognito}
         />
       ) : null}
-      {view.mode === "single" ||
+      {singleHeader ||
       (view.mode === "project" && projectChatShownId != null) ? (
         <ChatFilesMenu />
       ) : null}
-      {view.mode === "single" ? <ChatViewMenu threadId={activeThreadId} /> : null}
-      {view.mode === "single" && (
+      {singleHeader ? <ChatViewMenu threadId={contextThreadId} /> : null}
+      {singleHeader && (
         <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
       )}
     </>
   );
   const researchToggle =
-    view.mode === "single" &&
+    singleHeader &&
     latestResearchRunId &&
     latestResearchRunStatus ? (
       <Tooltip>
@@ -5758,7 +5765,7 @@ export function ChatPage({
           />
         </Suspense>
       )}
-      compactUnknownAsIcon={view.mode === "single"}
+      compactUnknownAsIcon={singleHeader}
       used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
       total={isExternalModel ? cloudContextWindow : loadedContextLength}
       cloud={isExternalModel}
@@ -5856,17 +5863,17 @@ export function ChatPage({
                 />
               </Button>
             )}
-            {view.mode === "single" && !currentProjectId && !incognito && (
-              <ChatTitleMenu threadId={activeThreadId} />
+            {singleHeader && !headerProjectId && !incognito && (
+              <ChatTitleMenu threadId={contextThreadId} />
             )}
-            {view.mode === "single" && !currentProjectId ? (
+            {singleHeader && !headerProjectId ? (
               <CastChip
-                threadId={activeThreadId}
+                threadId={contextThreadId}
                 expanded={settingsOpen}
                 onToggle={toggleCastPanel}
               />
             ) : null}
-            {(view.mode === "single" || splitFocused) && (
+            {singleHeader && (
               <ChatModelNotice
                 active={active}
                 threadId={noticeThreadId}
@@ -5878,13 +5885,13 @@ export function ChatPage({
                 onAutoSwitch={handleAutoSwitchToChatModel}
               />
             )}
-            {view.mode !== "compare" && currentProjectId && (
+            {view.mode !== "compare" && headerProjectId && (
               <nav
                 aria-label={t("chatPage.projectLocation")}
                 className="flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-1.5 self-center text-ui-13p5 tracking-nav text-muted-foreground"
               >
                 <ProjectSwitcher
-                  currentProject={currentProject}
+                  currentProject={headerProject}
                   projects={projects}
                   isLoading={projectsLoading}
                   loadFailed={projectsLoadFailed}
@@ -5893,21 +5900,21 @@ export function ChatPage({
                   open={projectPickerOpen}
                   onOpenChange={setProjectPickerOpen}
                 />
-                {currentProject && activeThreadId ? (
+                {headerProject && contextThreadId ? (
                   <ChatTitleMenu
-                    threadId={incognito ? null : activeThreadId}
+                    threadId={incognito ? null : contextThreadId}
                     fallback={
                       <span className="min-w-0 truncate">
-                        {currentChatTitle ?? t("chatPage.newChat")}
+                        {(splitFocused ? chatSplit.title : currentChatTitle) ?? t("chatPage.newChat")}
                       </span>
                     }
                   />
                 ) : null}
               </nav>
             )}
-            {view.mode === "single" && currentProjectId ? (
+            {singleHeader && headerProjectId ? (
               <CastChip
-                threadId={activeThreadId}
+                threadId={contextThreadId}
                 expanded={settingsOpen}
                 onToggle={toggleCastPanel}
               />
