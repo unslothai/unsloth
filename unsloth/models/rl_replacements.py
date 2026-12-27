@@ -11780,6 +11780,68 @@ RL_PRE_ITEMS["gkd_trainer"].append(
 )
 
 
+def _unsloth_gold_share(self, inputs, num_items_in_batch):
+    """Factor for GOLD's mean loss of a micro-batch, which the Trainer adds up undivided once it counts tokens."""
+    if (
+        num_items_in_batch is None
+        or not torch.is_grad_enabled()
+        or getattr(self, "xtoken_loss_fn", None) is not None
+        or "labels" not in inputs
+        or getattr(self.args, "n_gpu", 1) > 1
+    ):
+        return None
+    window = getattr(self, "_buffered_inputs", None)
+    # Before TRL 1.0 each step writes its own answers, so nothing knows the total of the update in advance.
+    unknown_total = not window and (self.lmbda > 0 or self.seq_kd)
+    if unknown_total or (self.use_uld_loss and self.teacher_tokenizer is not None):
+        return 1 / getattr(
+            self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
+        )
+    count = lambda x: (x["labels"][:, 1:] != -100).sum()
+    # TRL repeats each batch per step, so the Trainer's count is too high and does not know the student's answers.
+    if window and all("labels" in x for x in window):
+        cached = self.__dict__.get("_unsloth_gold_window")
+        if cached is None or cached[0] is not window:
+            total = sum(count(x) for x in window)
+            if self.args.average_tokens_across_devices:
+                total = self.accelerator.reduce(total, reduction = "sum")
+            cached = self._unsloth_gold_window = (window, total)
+        num_items_in_batch = cached[1]
+    share = count(inputs) / torch.as_tensor(
+        num_items_in_batch, device = inputs["labels"].device
+    ).clamp_min(1)
+    return share * (
+        self.accelerator.num_processes if self.args.average_tokens_across_devices else 1
+    )
+
+
+def gold_trainer_compute_loss(function_name, function):
+    if function_name != "compute_loss" or "_unsloth_trl_compute_loss" in function:
+        return function
+    renamed, n = re.subn(
+        r"\bdef compute_loss\(", "def _unsloth_trl_compute_loss(", function, count = 1
+    )
+    if n != 1:
+        return function
+    indent = re.search(r"^([ \t]*)def compute_loss\(", function, flags = re.MULTILINE).group(1)
+    wrapper = textwrap.indent(
+        "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
+        "    share = _unsloth_gold_share(self, inputs, num_items_in_batch)\n"
+        "    if share is None:\n"
+        "        return self._unsloth_trl_compute_loss(model, inputs, return_outputs, num_items_in_batch)\n"
+        "    result = self._unsloth_trl_compute_loss(model, inputs, return_outputs)\n"
+        "    loss = result[0] if return_outputs else result\n"
+        "    loss = loss * (share.to(loss.device) if torch.is_tensor(share) else share)\n"
+        "    return (loss, result[1]) if return_outputs else loss\n",
+        indent,
+    )
+    return wrapper + "\n" + renamed
+
+
+RL_FUNCTIONS["gold_trainer"].append(gold_trainer_compute_loss)
+RL_PRE_ITEMS["gold_trainer"].append(inspect.getsource(_unsloth_gold_share))
+
+
 # ORPO / CPO: anything the chunked head does not reproduce exactly runs TRL's body.
 try:
     from unsloth_zoo.fused_losses.chunked_logprob import unsloth_chunked_logprobs
