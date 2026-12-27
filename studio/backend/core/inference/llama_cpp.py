@@ -188,6 +188,7 @@ from core.inference.llama_server_args import (
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
     apply_model_memory_policy,
+    args_are_server_defaults,
     args_beside_auto,
     args_repeat,
     args_set_by_hand,
@@ -6640,13 +6641,24 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
+    def _only_defaults(self) -> bool:
+        """llama-server does the same without these arguments, so nothing can be lost."""
+        return (
+            self.now.only_args
+            and not self.now.own_settings
+            and args_are_server_defaults(self.now.extra_args)
+        )
+
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
         return (
             (ctx <= 0 or auto.ctx == ctx)
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
             and self._set_values_kept(auto)
-            and auto.costs_nothing(self.own, self._repeats_auto(auto, True))
+            and (
+                self._only_defaults()
+                or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
+            )
         )
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
@@ -6661,7 +6673,9 @@ class _AsAutoPlan(Exception):
         if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
-            better = not auto.same_server(own) and auto.gives_back(own, True)
+            better = self._only_defaults() or (
+                not auto.same_server(own) and auto.gives_back(own, True)
+            )
             if not self.now.own_settings:
                 if better:
                     return

@@ -373,6 +373,21 @@ _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
         "--reasoning",
         "--reasoning-budget",
         "--reasoning-budget-message",
+        # How a draft is made and when it is dropped: its longest length and its memory stay Auto's.
+        "--spec-draft-p-min",
+        "--draft-p-min",
+        "--spec-draft-p-split",
+        "--draft-p-split",
+        "--spec-draft-n-min",
+        "--spec-draft-sampling",
+        "--spec-draft-prio",
+        "--prio-draft",
+        "--spec-draft-prio-batch",
+        "--prio-batch-draft",
+        "--spec-draft-poll",
+        "--poll-draft",
+        "--spec-draft-poll-batch",
+        "--poll-batch-draft",
         # The planner prices its value, as it does for the setting.
         *_CACHE_RAM_FLAGS,
     }
@@ -401,6 +416,9 @@ _NEUTRAL_SWITCHES: frozenset[str] = frozenset(
         "--no-log-prefix",
         "--log-timestamps",
         "--no-log-timestamps",
+        "--spec-draft-adaptive",
+        "--spec-draft-backend-sampling",
+        "--no-spec-draft-backend-sampling",
     }
 )
 # They change nothing that a plan is about, but today's launch may give more than Auto's: both are compared.
@@ -526,8 +544,25 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
+# What llama-server uses without the flag. Auto leaves these out.
+_SERVER_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("-ngl", "auto"),
+    ("-ngld", "auto"),
+)
+
+
+def args_are_server_defaults(args: Optional[Iterable[str]]) -> bool:
+    by_hand = _argument_values(args_set_by_hand(args))
+    defaults = {next(g for g in _SAME_VALUE_FLAGS if f in g): v for f, v in _SERVER_DEFAULTS}
+    return bool(by_hand) and all(
+        _same_value(typed[-1], defaults.get(key, "")) for key, typed in by_hand.items()
+    )
+
+
 def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
     has = _argument_values(command)
+    for flag, value in _SERVER_DEFAULTS:
+        has.setdefault(next(g for g in _SAME_VALUE_FLAGS if flag in g), [value])
     by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
     for key, typed in _argument_values(by_hand).items():
         there = has.get(key)
