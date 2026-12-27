@@ -320,6 +320,8 @@ def test_a_lora_as_peft_stores_it(everywhere, monkeypatch, tmp_path, case, confi
         # Flash: 512 experts of 2560 x 640
         (86, False, 2, 10, 2560, 640, 0, True, 0),
         (86, False, 2, 10, 2560, 640, 512, False, 0),
+        (89, False, 4, 10, 2560, 640, 512, False, 4),
+        (120, False, 4, 10, 2560, 640, 512, True, 4),
         (120, False, 2, 8, 2048, 512, 0, True, 0),
         (120, False, 2, 8, 2816, 704, 0, True, 2),
         (120, False, 4, 8, 2048, 512, 0, True, 4),

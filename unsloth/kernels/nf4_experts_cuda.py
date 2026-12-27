@@ -424,7 +424,9 @@ def _pays(gate, tokens, slots, N, K, capability, whole, beside):
     work = slots * N * K
     if _ENV == "all":
         return True
-    if beside >= 256 and slots * beside < 12_000:
+    if beside >= 256 and (slots * beside < 12_000 or (capability == 89 and tokens <= 4)):
+        return False
+    if beside >= 128 and capability == 89 and tokens == 1:
         return False
     if capability == 86 and (
         (tokens < 8 and N * K < (2_500_000 if gate else 1_100_000)) or (whole and beside >= 512)
