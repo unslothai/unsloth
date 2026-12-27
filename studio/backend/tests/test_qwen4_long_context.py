@@ -460,7 +460,6 @@ def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(t
         "target": {**card, "extra_args": ("--fit-target", "1536")},
         "batch": {**card, "n_batch": 1536},
         "own_batch": {**card, "n_batch": 3072},
-        # Auto's batch before this launch, which a user may have saved.
         "saved_batch": {**card, "n_batch": 2048},
     }
     release = {"LAUNCH_PLAN_RELEASE": "1"}

@@ -15868,7 +15868,7 @@ def _qwen4_windows_long_launch(
     )
 
 
-# Native Windows, UD-IQ3_XXS with 32,768 tokens: with 1,024 MiB one CUDA graph found no room, and later turns wrote 1.5x slower.
+# Native Windows, UD-IQ3_XXS at 32,768 tokens: 1,024 MiB left no room for one CUDA graph; later turns wrote 1.5x slower.
 _QWEN4_WINDOWS_SHORT_CTX = 32768
 _QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB = 1152
 _QWEN4_WINDOWS_SHORT_SWITCHES = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
@@ -62280,7 +62280,7 @@ class LlamaCppBackend:
                         _windows_short = (
                             sys.platform == "win32"
                             and _long_ctx is None
-                            # A batch set by hand must find the Auto launch that has it: 2,048 is the one without this reserve.
+                            # A hand-set batch gets the reserve only at the Auto batch; the older 2,048 has no reserve.
                             and (not _batch_named or _batch == _QWEN4_PROMPT_GROUP_BATCH)
                             and len(_detected_gpus or ()) == 1
                             and self._is_qwen4_model(model_path)
