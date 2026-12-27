@@ -7208,19 +7208,11 @@ def _carried_call(pipe: Any, kwargs: dict, has_step_callback: bool) -> Any:
         return pipe(**kwargs)
 
 
-def _streams_torchao_encoder(pipe: Any) -> bool:
-    from .diffusion_te_residency import _encoders, _holds_subclass_weights
-    return any(
-        _video_group_hooked(m) and _holds_subclass_weights(m) for m in _encoders(pipe).values()
-    )
-
-
 def _render_under_no_grad(state: Any) -> bool:
     """Use no_grad: offload moves of torchao weights and stored fp8 codes go wrong under inference_mode."""
     if not getattr(state, "transformer_quant", None):
-        pipe = getattr(state, "pipe", None)
         return getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_NONE and bool(
-            pipe_fp8_stored_layers(pipe) or _streams_torchao_encoder(pipe)
+            pipe_fp8_stored_layers(getattr(state, "pipe", None))
         )
     if getattr(state, "denoiser_streamed", False):
         return True

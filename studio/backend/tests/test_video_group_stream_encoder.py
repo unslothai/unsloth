@@ -242,22 +242,6 @@ def test_a_move_that_frees_nothing_is_undone(monkeypatch):
     assert not hasattr(pipe, V._ENCODER_STREAMED_ATTR)
 
 
-@pytest.mark.parametrize("hooked", [True, False])
-def test_a_streamed_torchao_encoder_beside_a_gguf_denoiser_renders_under_no_grad(
-    monkeypatch, hooked
-):
-    torch = pytest.importorskip("torch")
-    from core.inference import diffusion_te_residency as residency
-
-    pipe = _pipe(torch, encoder_hooked = hooked)
-    state = types.SimpleNamespace(pipe = pipe, offload_policy = "group", transformer_quant = None)
-    assert not V._render_under_no_grad(state)
-    monkeypatch.setattr(
-        residency, "_holds_subclass_weights", lambda m: m is pipe.components["text_encoder"]
-    )
-    assert V._render_under_no_grad(state) is hooked
-
-
 def test_a_real_encoder_streams_with_the_same_output(monkeypatch):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
