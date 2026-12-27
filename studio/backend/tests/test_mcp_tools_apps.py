@@ -254,11 +254,14 @@ def test_a_turned_off_app_or_tool_stays_off_for_agents(studio):
         "http://127.0.0.1:8888/mcp/studio-tools",
         "http://localhost:8888/mcp",
         "http://127.0.0.1:8889/mcp",
+        "https://app.example:not-a-port/mcp",
     ],
 )
-def test_unsloth_itself_cannot_be_shared(studio, url):
-    own = studio.add("Unsloth", url)
-    assert studio.edit(own, shared_with_agents = True).status_code == 400
+def test_studio_and_invalid_addresses_cannot_be_shared(studio, url):
+    app = studio.add("Unavailable", url)
+    refused = studio.edit(app, shared_with_agents = True)
+    assert refused.status_code == 400
+    assert "web-based apps" in refused.json()["detail"]
     assert not APP_TOOLS & studio.listed()
 
 
@@ -280,9 +283,12 @@ def test_another_account_never_reaches_the_owners_app(studio):
 
 def test_the_app_decides_what_failed_and_its_words_arrive_whole(studio, monkeypatch):
     studio.edit(shared_with_agents = True)
-    # Left over from an earlier call, which must not count for the next one.
-    mcp_client.APP_FAILED.set(False)
-    log = studio.use("get_build_log")
+    assert APP_TOOLS <= studio.listed()
+    previous = mcp_client.APP_FAILED.set(False)
+    try:
+        log = studio.use("get_build_log")
+    finally:
+        mcp_client.APP_FAILED.reset(previous)
     assert not log.get("isError") and log["structuredContent"] == {"text": BUILD_LOG}
     studio.tool("find_app_tools")
     notes = studio.use("read_resource", uri = "notes://build")
@@ -385,12 +391,15 @@ def test_a_call_still_connecting_stops_when_the_owner_takes_access_back(
     studio, chat_app, monkeypatch, meanwhile
 ):
     studio.edit(shared_with_agents = True, tool_permissions = {"send_message": "allow"})
+    reached = threading.Event()
 
     async def connected(*_):
+        reached.set()
         meanwhile(studio.app)
 
     monkeypatch.setattr(mcp_client, "_check_tool_grant", connected)
     assert studio.use("send_message", channel = "eng", text = "hi")["isError"] is True
+    assert reached.is_set()
     assert chat_app[1] == []
 
 
@@ -401,11 +410,6 @@ def test_nulls_in_an_apps_error_reach_the_agent():
     words = '{"actual": null, "expected": {"const": null}}'
     failed = ToolResult(content = [TextContent(type = "text", text = words)], is_error = True)
     assert text_without_nulls(failed).content[0].text == words
-
-
-def test_an_address_with_a_bad_port_is_refused_not_a_crash(studio):
-    app = studio.add("Broken", "https://app.example:not-a-port/mcp")
-    assert studio.edit(app, shared_with_agents = True).status_code == 400
 
 
 def test_nulls_in_an_apps_schema_reach_the_agent(studio):

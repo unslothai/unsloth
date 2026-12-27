@@ -295,7 +295,7 @@ export function ConnectorDetail({
               </SelectContent>
             </Select>
           </FieldRow>
-          {!isLocalServer(server) && (
+          {!local && (
             <FieldRow id="app-share" label={t("settings.connectors.shareAgents")} description={t("settings.connectors.shareAgentsHint")}>
               <Switch
                 id="app-share"

@@ -90,11 +90,11 @@ async def _tools_of(rows: list[dict]) -> list[tuple[dict, str, dict]]:
 
     by_id = {row["id"]: row for row in rows}
     specs = await get_enabled_mcp_tools(include_stdio = False, server_ids = set(by_id))
-    names = [spec["function"]["name"] for spec in specs]
-    return [
-        (by_id[name.split("__", 2)[1]], _mcp_raw_tool_name(name), spec)
-        for name, spec in zip(names, specs)
-    ]
+    listed = []
+    for spec in specs:
+        name = spec["function"]["name"]
+        listed.append((by_id[name.split("__", 2)[1]], _mcp_raw_tool_name(name), spec))
+    return listed
 
 
 @router.get("", response_model = AgentApps)
@@ -133,9 +133,12 @@ async def find_agent_app_tools(
         return found
 
     tools = await asyncio.to_thread(match)
+    by_app = {row["id"]: [] for row in rows}
+    for owner, tool, _ in listed:
+        by_app[owner["id"]].append(tool)
     apps = []
     for row in rows:
-        names = [tool for owner, tool, _ in listed if owner is row]
+        names = by_app[row["id"]]
         apps.append(
             AgentApp(
                 app_id = row["id"],
@@ -174,11 +177,9 @@ async def call_agent_app_tool(payload: AgentAppCall, rows: list[dict] = Depends(
         )
     cancelled = threading.Event()
 
-    def still_allowed() -> bool:
-        current = mcp_servers_db.get_server(row["id"])
+    def still_allowed(current: dict) -> bool:
         return (
-            current is not None
-            and bool(current.get("shared_with_agents"))
+            bool(current.get("shared_with_agents"))
             and _off_reason("use_app_tool") is None
             and not _needs_permission(name, payload.arguments)
         )

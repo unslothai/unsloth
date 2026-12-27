@@ -16933,7 +16933,7 @@ def execute_tool(
                 and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
-                and (mcp_still_allowed is None or mcp_still_allowed())
+                and (mcp_still_allowed is None or mcp_still_allowed(row))
             )
 
         if tool_name == MCP_RESOURCE_TOOL and _mcp_listed_resources(server):
