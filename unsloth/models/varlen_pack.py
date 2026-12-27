@@ -184,9 +184,11 @@ def rows_alone_mode() -> str:
 def together_fits(causal_lm, tokens, device) -> bool:
     try:
         from unsloth_zoo.block_swap import training_step_bytes
-        from ._utils import usable_cuda_bytes
+        from ._utils import _kept_decoded_bytes, usable_cuda_bytes
 
-        need = training_step_bytes(causal_lm.config, tokens, device = device)
+        decoded = _kept_decoded_bytes(causal_lm)
+        known = {"decoded_bytes": decoded} if decoded else {}
+        need = training_step_bytes(causal_lm.config, tokens, device = device, **known)
         return need <= usable_cuda_bytes(device)
     except Exception:
         return True
