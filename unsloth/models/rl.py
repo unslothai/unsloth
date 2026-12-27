@@ -6077,6 +6077,34 @@ def _first_tensor_device(args, kwargs):
     return None
 
 
+@contextlib.contextmanager
+def _router_loss_on_head_device(model):
+    """TRL adds the router loss, computed on the first router's GPU, to a loss on the head's GPU."""
+    try:
+        from transformers.models.mixtral import modeling_mixtral as mixtral
+
+        router_loss = mixtral.load_balancing_loss_func
+        head = model.get_output_embeddings()
+        meta = getattr(head, "unsloth_weight_meta", None)  # a packed head would unpack for .weight
+        device = (meta() if callable(meta) else head.weight).device
+        if device.type == "meta" and getattr(head, "_hf_hook", None) is not None:
+            device = head._hf_hook.execution_device
+    except (ImportError, AttributeError):
+        yield
+        return
+
+    @functools.wraps(router_loss)
+    def on_head_device(*args, **kwargs):
+        loss = router_loss(*args, **kwargs)
+        return loss.to(device) if isinstance(loss, torch.Tensor) else loss
+
+    mixtral.load_balancing_loss_func = on_head_device
+    try:
+        yield
+    finally:
+        mixtral.load_balancing_loss_func = router_loss
+
+
 class _ApplyOnInputDevice:
     # Triton launches on the current device, not the tensors': off it, TRL's log-prob kernel returns inf.
     _unsloth_device_patched = True
@@ -6158,9 +6186,10 @@ def patch_trl_fused_lm_head_devices():
 
         @functools.wraps(fused_forward)
         def forward(*f_args, **f_kwargs):
-            outputs = fused_forward(*f_args, **f_kwargs)
             if not f_kwargs.get("fused_lm_head", False):
-                return outputs
+                return fused_forward(*f_args, **f_kwargs)
+            with _router_loss_on_head_device(model):
+                outputs = fused_forward(*f_args, **f_kwargs)
             device = _first_tensor_device(f_args, f_kwargs)
             if device is None:
                 return outputs

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import os
 import sys
@@ -21,6 +22,7 @@ RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
     "_spans_several_devices",
     "_first_tensor_device",
+    "_router_loss_on_head_device",
     "_ApplyOnInputDevice",
     "_bf16_autocast_fused_forward",
     "_keep_bf16_autocast_on_fused_forward",
@@ -34,7 +36,13 @@ class _Outputs(OrderedDict):
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"torch": torch, "functools": functools, "sys": sys, "types": types}
+    ns = {
+        "torch": torch,
+        "contextlib": contextlib,
+        "functools": functools,
+        "sys": sys,
+        "types": types,
+    }
     for node in ast.parse(src).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in NAMES:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
@@ -214,3 +222,40 @@ def test_missing_trl_helper_is_a_no_op(monkeypatch):
     sys.modules["trl.trainer"].utils = utils
     _load()["patch_trl_fused_lm_head_devices"]()
     assert not hasattr(utils, "add_fused_lm_head")
+
+
+def test_the_router_loss_joins_the_loss_on_the_device_of_the_head(fake_trl):
+    mixtral = pytest.importorskip("transformers.models.mixtral.modeling_mixtral")
+    utils, _, _ = fake_trl
+    seen = []
+
+    def _moe_fused_lm_head(model, *args, **kwargs):
+        def _fused_forward(
+            self,
+            *f_args,
+            fused_lm_head = False,
+            labels = None,
+            **f_kwargs,
+        ):
+            from transformers.models.mixtral.modeling_mixtral import load_balancing_loss_func
+
+            gates = (torch.randn(labels.numel(), 4),)  # on the first router's device
+            seen.append(load_balancing_loss_func(gates, 4, 2, None))
+            loss = torch.zeros((), device = self.lm_head.weight.device)
+            return _Outputs(loss = loss, aux_loss = seen[-1])
+
+        model.forward = types.MethodType(_fused_forward, model)
+
+    utils.add_fused_lm_head = _moe_fused_lm_head
+    _load()["patch_trl_fused_lm_head_devices"]()
+    model = _Model({"model.layers.0": 0, "lm_head": 1})
+    model.lm_head = torch.nn.Linear(4, 8, device = "meta")
+    model.get_output_embeddings = lambda: model.lm_head
+    utils.add_fused_lm_head(model)
+    router_loss = mixtral.load_balancing_loss_func
+    ids = torch.zeros(2, 5, dtype = torch.long)
+    model(labels = ids.to("meta"), fused_lm_head = True)
+    assert seen[-1].device.type == "meta"
+    assert mixtral.load_balancing_loss_func is router_loss
+    model(labels = ids)  # not the fused head: transformers moves it itself
+    assert seen[-1].device.type == "cpu"
