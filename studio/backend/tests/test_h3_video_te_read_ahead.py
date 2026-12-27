@@ -540,7 +540,7 @@ def test_layers_that_move_between_two_prompts_are_followed(env, monkeypatch):
 
     total = 32 * 1024
     monkeypatch.setattr(
-        sh, "host_ram_mib", lambda: (total, sh.encoder_resident_keep_mib(total) + 4)
+        sh, "host_ram_mib", lambda keep_mib = 0: (total, sh.encoder_resident_keep_mib(total) + 4)
     )
     assert te.top_up_h3_te_resident(encoder) > 0
     assert torch.equal(_text_hidden(encoder, [3, 12, 15]), _text_hidden(ref, [3, 12, 15]))
