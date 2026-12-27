@@ -80,7 +80,6 @@ def test_another_model_on_that_card_gets_the_memory_of_the_copy(studio, owner, p
 
 
 def test_no_reading_from_before_the_release_is_served_after_it(studio, monkeypatch):
-    """A chat load would join the monitor's nvidia-smi call that began while the copy was there."""
     from utils import gpu_memory_events
 
     drop, seen = studio.router.drop_replica, []
@@ -218,7 +217,7 @@ def test_a_guided_picture_uses_the_copy_again_once_the_other_model_is_gone(studi
             [100.0, 0.0],
             True,
             1,
-        ),  # measured on two RTX 3060: 100% busy 0.4 s after the release
+        ),
         (CARD_MIB, [100.0, 100.0], False, 1),
         (CARD_MIB, [0.0], True, 0),
         (CARD_MIB - 6000, [100.0], False, 0),

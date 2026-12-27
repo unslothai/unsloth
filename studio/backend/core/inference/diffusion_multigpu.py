@@ -2915,7 +2915,7 @@ def plan_encoder_park(
     )
 
 
-# Two RTX 3060: FLUX.3 Klein's copy, priced with 428 MiB to spare beside the encoder, left 263 MiB free.
+# Two RTX 3060: Klein's copy beside the text encoder left 263 MiB free.
 _COPY_BESIDE_ENCODER_SPARE_MIB = 1024
 
 
@@ -3959,7 +3959,7 @@ def build_replica(module: Any, device: Any) -> Any:
 
 
 def _set_up_kernels(replica: Any, device: Any) -> None:
-    """Kernels are chosen per card: not set up for its own, a copy runs slower paths that round differently."""
+    """Kernels are chosen per card; without them a copy runs slower paths that round differently."""
     if device.type != "cuda" or device.index is None or _rocm_torch():
         return
     from loggers import get_logger
@@ -3975,7 +3975,6 @@ def _set_up_kernels(replica: Any, device: Any) -> None:
 
 
 def _compiled_below_hook(module: Any) -> bool:
-    """compile_below_offload_hooks put the compiled forward into the hook, which a copy does not take along."""
     ref = module.__dict__.get("_unsloth_below_hook_ref")
     if ref is None or "_unsloth_compile_args" not in module.__dict__:
         return False
@@ -4856,7 +4855,6 @@ class CfgParallelRouter:
         self.replica_factory = replica_factory or (lambda: build_replica(module, self.secondary))
         self.worker: Optional[_ReplicaWorker] = None
         self.disabled_reason: Optional[str] = None
-        # The copy made room for another model: a shortage then ends with that model, so each render asks again.
         self.lent = False
         self.short_this_render: Optional[str] = None
         self.prev_latent: Any = None
@@ -5858,7 +5856,6 @@ class CfgParallelRouter:
                     util_pct = util,
                 )
                 if self.lent and _idle_card(dataclasses.replace(probe, util_pct = None), own_mib):
-                    # nobody's memory is there: the reading may still cover the release of the copy itself
                     settled = _settled_util_pct(self.secondary.index, util, max(1, own_mib))
                     util, probe = settled, dataclasses.replace(probe, util_pct = settled)
                 if not _idle_card(probe, own_mib):
@@ -5878,7 +5875,6 @@ class CfgParallelRouter:
             self.fingerprint = weights_fingerprint(module)
             # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
-                # the encoder's unused cache there is too scattered for the copy's weights
                 _empty_cache_synced()
                 before = _card_mib(self.secondary)
                 self.probe = weights_probe(module, self.probe_index)
@@ -6540,7 +6536,6 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
 
     router.rows_paired = True
     try:
-        # decoded together, FLUX.3 Klein's two rows took 470 MiB more of the first card than one picture does
         with _flux2_encodes_alone(pipe), _sliced_decode(getattr(pipe, "vae", None)):
             yield
     finally:
@@ -6894,7 +6889,6 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
 
 
 def prepare_copy_while_idle(pipe: Any) -> Optional[int]:
-    """Build the armed copy before its first picture: the pictures one request needs, or None when no copy is built now."""
     if not replica_at_load_enabled():
         return None
     try:
@@ -6918,7 +6912,6 @@ def release_idle_copy(
     wanted: Callable[[int], bool],
     logger: Any = None,
 ) -> bool:
-    """Free the copy's card for another model while idle; the next picture that can use a copy builds it again if there is room."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:

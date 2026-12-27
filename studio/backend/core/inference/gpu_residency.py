@@ -1743,7 +1743,6 @@ def _release_video_dense_weights(owner: str) -> None:
 
 
 def _release_image_copy(owner: str, target: Optional[Iterable[int]]) -> None:
-    """The image model's copy on a second card is in no admitted price, so it would read as used memory."""
     if owner == arb.DIFFUSION:
         return
     engine = getattr(sys.modules.get("core.inference.diffusion"), "_diffusion_backend", None)
@@ -1777,7 +1776,6 @@ def coreside_locked(
         if gpu_ids is not None
         else (frozenset(need_mib) if need_mib else None)
     )
-    # before the overlap: the image model may be registered on its first card only
     _release_image_copy(owner, target)
     overlap = [
         name for name, gpus in arb._view().items() if name != owner and _overlaps(gpus, target)

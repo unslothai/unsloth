@@ -6299,7 +6299,6 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
 
 
 def flux3_pair_tokenizer_missing(state: Any) -> bool:
-    """Shared calls on a second card's copy need a private tokenizer (0.8 s for Klein's), else the first picture pays."""
     from .image_request_batching import batch_max
 
     if batch_max() <= 1 or not is_flux3_family(getattr(state, "family", None)):
@@ -23759,7 +23758,6 @@ class DiffusionBackend:
 
     def _arm_after_load(self, state: Any) -> None:
         try:
-            # a load that compiles nothing still needs the tokenizer for its copy on the second card
             if getattr(state, "after_load", None) is None and not (
                 _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
             ):
@@ -23777,7 +23775,6 @@ class DiffusionBackend:
         """Whether ``after_load_pass`` may start now; None: the load is gone, or rendered and has nothing left to do."""
         if self._state is not state:
             return None
-        # first: the tokenizer check sizes the model and asks nvidia-smi, too much for every poll beside a render
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
             return False
         if state.generation_count and not (
@@ -23811,7 +23808,6 @@ class DiffusionBackend:
                 return False
             pictures = 1
             if _on_two_cards(state.pipe):
-                # The first request that runs on the copy would wait for its build and its compile.
                 if not self._generate_lock.acquire(blocking = False):
                     return False
                 try:
@@ -23879,7 +23875,7 @@ class DiffusionBackend:
                         live_preview = False,
                     )
                 complete = True
-            except Exception as exc:  # noqa: BLE001 - stopped on purpose, or this load cannot be prepared
+            except Exception as exc:  # noqa: BLE001
                 complete = left[0] <= 0
                 if not complete and not asked():
                     raise RuntimeError(
@@ -24074,7 +24070,6 @@ class DiffusionBackend:
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):
             return False
-        # The pass after the load stops for this one; a copy it is building right now is finished first.
         idle = batch_idle_race.running()
         batch_idle_race.activity()
         if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):

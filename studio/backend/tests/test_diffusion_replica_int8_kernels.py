@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A copy on the second card needs that card's INT8 kernels: 50.97 s without them, 23.12 s with, for four pictures."""
-
 from __future__ import annotations
 
 import contextlib

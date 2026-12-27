@@ -5760,7 +5760,6 @@ def after_layer_split(
     logger: Any = None,
     copy_card: Optional[int] = None,
 ) -> dict:
-    """Arm kernel tables for a split's cards or a copy's ``copy_card``: after placement, before the first forward."""
     out: dict = {"cards": (), "gemm": 0}
     cards = _split_cards(transformer) if copy_card is None else (int(copy_card),)
     if copy_card is None and len(cards) < 2:

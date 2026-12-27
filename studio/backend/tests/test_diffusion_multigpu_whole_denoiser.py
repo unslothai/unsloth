@@ -193,7 +193,6 @@ def test_flux3_klein_stays_whole(monkeypatch):
 
 @pytest.mark.parametrize("gb, stays", [(12, False), (16, True)])
 def test_the_encoder_leaves_the_card_that_the_copy_would_nearly_fill(monkeypatch, gb, stays):
-    """Measured on two RTX 3060: with both on card 2 a request for four pictures left 263 MiB free there."""
     monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: 6632)
     cards = _pair(gb * 1024)
     got = _place(monkeypatch, cards, KLEIN3, model = Flux3Transformer2DModel, peak = 2816)
@@ -202,7 +201,7 @@ def test_the_encoder_leaves_the_card_that_the_copy_would_nearly_fill(monkeypatch
         return
     assert got[1].parked_ordinal is None and got[1].layer_split is None
     assert got[1].secondary_ordinal is None and got[1].stream_text_encoders
-    assert got[1].offload_policy == dm.OFFLOAD_GROUP  # the streaming tier takes no copy
+    assert got[1].offload_policy == dm.OFFLOAD_GROUP
     assert any("beside the text encoder" in r.reason for r in got[2].rejected)
 
 
