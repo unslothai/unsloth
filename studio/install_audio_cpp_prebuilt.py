@@ -2101,7 +2101,7 @@ def _report_denied(exc: PermissionError, target: Path) -> int:
     try:
         in_use = _tree_in_use(target)
         kept = _intact_install(target, read_install_record(target)) is not None
-    except OSError:  # a folder this account cannot enter
+    except OSError:
         in_use = kept = False
     if in_use:
         print(

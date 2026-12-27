@@ -714,7 +714,6 @@ def _windows_refuses(
     times,
     winerror = 5,
 ):
-    """The first ``times`` renames of ``source`` fail as on Windows; returns the waits."""
     waits, left = [], [times]
 
     class FakeOs:

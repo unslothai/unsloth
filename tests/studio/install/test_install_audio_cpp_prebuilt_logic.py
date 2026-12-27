@@ -1811,7 +1811,6 @@ def _windows_refuses_the_new_tree(monkeypatch, times):
         def __getattr__(self, item):
             return getattr(os, item)
 
-    # The installer's own renames and the shared helper's.
     for module in (M, M.core):
         monkeypatch.setattr(module, "os", FakeOs())
     monkeypatch.setattr(M.core.time, "sleep", waits.append)
