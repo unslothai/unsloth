@@ -627,7 +627,10 @@ def typed(tmp_path_factory):
         name[2:]: {**AUTO, "extra_args": [name], "server_runs": 1} for name in NO_PROJECTOR
     }
     profiles["vision_off"] = {**AUTO, "disable_vision": True}
+    named = {"spec": "mtp", "extra_args": ["--spec-type", "draft-mtp"], "server_runs": 1}
+    profiles["drafter_twice"] = {**AUTO, **named}
     cells += [QWEN4_12 + name[2:] for name in NO_PROJECTOR]
+    cells.append(QWEN38_6 + "drafter_twice")
     autos = [IQ3 + "auto", GEMMA_8 + "auto", QWEN4_12 + "vision_off"]
     return H.plan_variants(
         tmp_path_factory.mktemp("extra_args"),
@@ -675,6 +678,12 @@ def test_other_arguments_plan_as_before(typed, name):
 def test_the_same_arguments_again_keep_the_running_server(typed):
     for name in ("ctx_fps", "offline"):
         assert typed[0][IQ3 + name][0]["started"]["reused"], name
+
+
+def test_a_drafter_in_the_settings_and_the_arguments_keeps_the_running_server(typed):
+    on, off = (plans[QWEN38_6 + "drafter_twice"] for plans in typed)
+    assert _server(on) != _server(off), "Auto's launch was not used"
+    assert on[0]["started"]["reused"] and off[0]["started"]["reused"]
 
 
 def _tries(**intent):

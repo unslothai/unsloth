@@ -63591,8 +63591,6 @@ class LlamaCppBackend:
                 if _as_auto_trial and _as_auto_try.extra_args:
                     # What the user asked for, not what this plan left out.
                     extra_args = _extra_args_as_requested = list(intent.extra_args)
-                    if _extra_args_set_spec_type(extra_args):
-                        self._requested_spec_mode = None
                 # Launch rewrites can reset quantized V to f16; the matcher needs the requested pair or rejects repeat loads.
                 self._requested_cache_types = (
                     _planned_main_cache_types(intent.cache_type_kv, extra_args)
@@ -63605,6 +63603,8 @@ class LlamaCppBackend:
                         _canonicalize_spec_mode(intent.speculative_type) or "auto"
                     )
                     self._spec_draft_n_max = intent.spec_draft_n_max
+                if _as_auto_trial and _extra_args_set_spec_type(extra_args):
+                    self._requested_spec_mode = None
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
