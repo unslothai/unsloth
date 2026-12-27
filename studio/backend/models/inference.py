@@ -7258,6 +7258,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none. The "
         "Images page compares a LoRA selection against it to tell whether Generate needs a reload first",
     )
+    lora_slots: int = Field(
+        0,
+        description = "How many other LoRAs a request can put in the place of the baked ones without a reload, "
+        "where they fit; 0 when any other LoRA needs one",
+    )
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the attached LoRA set is folded into the denoiser weights: fused | pending | "

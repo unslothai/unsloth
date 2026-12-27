@@ -59,6 +59,18 @@ def test_other_launches_stay(cmd, env, arch):
 LEND = {"LLAMA_KV_LEND": "20480"}
 
 
+def test_a_lend_of_0_keeps_the_target_of_a_launch_that_does_not_lend():
+    small = ("--spec-draft-n-ubatch", str(L._QWEN4_SMALL_CACHE_DRAFT_UBATCH))
+    for quant in L._QWEN4_LONG_CTX_QUANTS:
+        cmd = [*_cmd(), *small, "-m", f"{quant}.gguf"]
+        none, zero, lent = (
+            L._cache_fit_target_argv(cmd, env, "qwen4exp")
+            for env in ({}, {"LLAMA_KV_LEND": "0"}, LEND)
+        )
+        assert zero == none, quant
+        assert (lent == none) == (quant != L._QWEN4_LONG_CTX_QUANTS[1]), quant
+
+
 def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(L, "_is_wsl", lambda: False)
@@ -695,3 +707,72 @@ def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_on
     assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
     new, off = rows[ids[0]], rows[ids[1]]
     assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_path):
+    plans_env, switch = "GGML_ALLOC_PLANS", "UNSLOTH_ALLOC_PLANS"
+    want = {
+        ("q4kxl", "v08"): ("512", "960", "none", "draft-mtp"),
+        ("q4kxl", "v10"): ("512", "1024", "none", "draft-mtp"),
+        ("iq3xxs", "v08"): ("512", "960", "none", "draft-mtp"),
+        ("q4kxl", "v12"): ("992", "992", "draft-mtp", "draft-mtp"),
+        ("iq3xxs", "v10"): ("992", "992", "draft-mtp", "draft-mtp"),
+    }
+    plain = {("q4kxl", "v08"): "896", ("q4kxl", "v10"): "896", ("iq3xxs", "v08"): "896"}
+    arms = {
+        "vkroom": {},
+        "vkoff": {"env": {switch: "0"}},
+        "vknodraft": {"spec": "off"},
+        "vkuser": {"env": {"LLAMA_ARG_FIT_TARGET": "600"}},
+        "vkf16": {"kv": "f16"},
+        "vkcache": {"extra_args": ("--moe-cache-mib", "auto")},
+        "vkown": {"env": {plans_env: "1"}},
+        "vkneutral": {"extra_args": ("--verbose",)},
+        "vkownoff": {"env": {plans_env: "1", switch: "0"}},
+        "vkbesideigpu": {"vk_igpu": (0, "AMD Radeon(TM) Graphics", 16000)},
+        "vkapu": {"rocm_torch": "gfx1200", "rocm_igpu": "gfx1036"},
+        "vkbusy": {"card": "AMD Radeon RX 6900 XT", "total_mib": 32752, "n_parallel": 1},
+        "vknv": {"card": "NVIDIA GeForce RTX 3080"},
+        "vknvoff": {"card": "NVIDIA GeForce RTX 3080", "env": {switch: "0"}},
+        "vkintel": {"card": "Intel(R) Arc(TM) A750 Graphics"},
+        "vkinteloff": {"card": "Intel(R) Arc(TM) A750 Graphics", "env": {switch: "0"}},
+    }
+    cell = "vulkan-linux|qwen4_35b_a3b_{}|{}|g4|r32|{}".format
+    ids = [cell(quant, card, arm) for quant, card in want for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    drop = ("--fit-target", "--spec-type", "--spec-draft-n-max", "--spec-draft-sampling")
+
+    def rest(argv):
+        argv = H.normalize(argv, None)
+        return [a for i, a in enumerate(argv) if a not in drop and argv[i - 1] not in drop]
+
+    for (quant, card), (today, target, spec, drafter) in want.items():
+        rows = {arm: plans[cell(quant, card, arm)][0] for arm in arms}
+        on, off, none = rows["vkroom"], rows["vkoff"], rows["vknodraft"]
+        flags = {
+            arm: (H.flag(row["argv"], "--fit-target"), H.flag(row["argv"], "--spec-type"))
+            for arm, row in rows.items()
+        }
+        assert flags["vkoff"] == (today, spec), (quant, card)
+        assert flags["vkroom"] == (target, drafter), (quant, card)
+        assert on["env_added"].get(plans_env) == ("1" if target != today else None), (quant, card)
+        assert rest(on["argv"]) == rest(off["argv"]), (quant, card)
+        if (quant, card) in plain:
+            assert flags["vknodraft"][0] == plain[quant, card], (quant, card)
+            assert none["env_added"].get(plans_env) == "1", (quant, card)
+            assert flags["vkapu"] == (None, drafter), (quant, card)
+        for arm in ("vkown", "vkneutral"):
+            assert flags[arm] == flags["vkroom"], (quant, card, arm)
+        assert flags["vkownoff"] == flags["vkoff"], (quant, card)
+        assert flags["vkbesideigpu"] == flags["vkroom"], (quant, card)
+        if target != today:
+            assert int(flags["vkbusy"][0]) == max(982, int(target)), (quant, card)
+        for maker in ("vknv", "vkintel"):
+            assert flags[maker] == flags[maker + "off"], (quant, card, maker)
+            assert plans_env not in rows[maker]["env_added"], (quant, card, maker)
+        for arm in ("vkoff", "vkf16", "vkcache"):
+            assert plans_env not in rows[arm]["env_added"], (quant, card, arm)
+        for arm in ("vkuser", "vkf16", "vkcache"):
+            assert flags[arm][0] not in ("896", "960", "1024"), (quant, card, arm)

@@ -22,7 +22,7 @@ import structlog
 from loggers import get_logger
 from enum import Enum
 from pathlib import Path, PureWindowsPath
-from typing import Optional, Dict, Any
+from typing import Any, Callable, Collection, Dict, Optional
 
 logger = get_logger(__name__)
 
@@ -3117,6 +3117,20 @@ def other_programs_bytes(device: Any = None) -> int:
 
     free_bytes, total_bytes = torch.cuda.mem_get_info(device)
     return free_bytes - _without_other_programs(torch.cuda, device, free_bytes, total_bytes)
+
+
+def linux_staying_bytes(loaded_servers: Callable[[], Collection[int]]) -> Optional[int]:
+    """Held on this card by staying programs; None where WDDM answers. Only for a wait, never added back on refusal."""
+    from utils.paths.path_utils import _is_wsl
+
+    if not sys.platform.startswith("linux") or _is_wsl():
+        return None
+    import torch
+
+    from .gpu_holders import staying_bytes
+
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    return staying_bytes(props, rocm = IS_ROCM, loaded_servers = loaded_servers())
 
 
 def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
