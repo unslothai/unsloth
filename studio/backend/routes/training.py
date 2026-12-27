@@ -1998,6 +1998,8 @@ def _prepare_resume_resource_provenance(
         overrides["gguf_file"] = stored["gguf_file"]
         origin = hf_cache_origin(stored["gguf_file"])
         request.gguf_variant = origin["filename"] if origin else None
+        # The preflight otherwise searches only the active cache.
+        request.model_local_path = request.model_snapshot_path
     return (
         _normalized_optional_string(stored.get("actual_model_repo_id")),
         requires_exact_model,

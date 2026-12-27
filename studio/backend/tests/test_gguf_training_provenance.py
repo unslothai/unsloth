@@ -386,10 +386,22 @@ def test_a_split_dynamic_quant_in_a_custom_cache_on_another_drive_resumes(
             format_type = "alpaca",
             hf_dataset = "org/dataset",
         )
-        repo_id, *_, mode, overrides = _load_training_route()._prepare_resume_resource_provenance(
+        route = _load_training_route()
+        repo_id, *_, mode, overrides = route._prepare_resume_resource_provenance(
             request, {"model_name": REPO, "config_json": stored}
         )
         assert request.gguf_variant == shards[0]
+        # The active cache is another one, so the start's checks must look at the run's own file.
+        request.resume_from_checkpoint = "/outputs/run/checkpoint-4"
+        monkeypatch.setattr(route, "cached_read_refused", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            "utils.models.gguf_training.gguf_training_block_reason", lambda path: None
+        )
+        monkeypatch.setattr(
+            "utils.transformers_version.gguf_training_transformers_ready", lambda path: (True, None)
+        )
+        preflight = route._reject_untrainable_model_request(request, repo_id, None)
+        assert Path(preflight.gguf_file).samefile(stored["gguf_file"])
         resumed = {
             **stored,
             **overrides,
