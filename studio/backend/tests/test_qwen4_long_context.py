@@ -405,7 +405,7 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     grown = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in ("w50", "whole")]
     kept = [f"{q}r64|{p}" for q in (iq3, q4) for p in profiles if p not in ("w50", "whole")]
-    kept += [iq3 + "r32|w50", q4 + "r32|w50"]
+    kept += [q4 + "r32|w50"]
     on, off = H.plan_variants(
         tmp_path,
         [
@@ -440,6 +440,59 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
     for cell in kept:
         assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
         assert on[cell][2] == off[cell][2], cell
+
+
+def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(tmp_path):
+    iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|r32|" for q in ("iq3xxs", "q4kxl"))
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 5070", "12.0"),
+        "total_mib": 12227,
+        "free_mib": 11700,
+        "width": 16,
+    }
+    profiles = {
+        "w50": card,
+        "own": {**card, "n_ubatch": 1536, "ctx": 32768, "n_parallel": 1},
+        "desktop": {**card, "free_mib": 11520},
+        "w40": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")},
+        "x4": {**card, "width": 4},
+        "slots": {**card, "n_parallel": 2},
+        "target": {**card, "extra_args": ("--fit-target", "1536")},
+        "batch": {**card, "n_batch": 1536},
+        "own_batch": {**card, "n_batch": 3072},
+        # Auto's batch before this launch, which a user may have saved.
+        "saved_batch": {**card, "n_batch": 2048},
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            ([f"{q}{p}" for q in (iq3, q4) for p in profiles], {}, dict(release)),
+            (
+                [f"{q}{p}" for q in (iq3, q4) for p in profiles],
+                {"UNSLOTH_MOE_PROMPT_CHAIN": "off"},
+                release,
+            ),
+        ],
+        profiles,
+    )
+    for cell in on:
+        argv, was = on[cell][2], off[cell][2]
+        new = dict(on[cell][0]["env_added"].items() - off[cell][0]["env_added"].items())
+        if cell not in (iq3 + "w50", iq3 + "own", iq3 + "own_batch"):
+            assert (argv, new) == (was, {}), cell
+            if cell == iq3 + "saved_batch":
+                assert _flag(argv, "--ubatch-size") == "1536", cell
+            continue
+        assert _flag(argv, "-c") == _flag(was, "-c") == "32768"
+        assert _flag(argv, "--batch-size") == "3072" and _flag(argv, "--fit-target") == "1152"
+        assert "own_batch" in cell or "--batch-size" not in was
+        assert "--fit-target" not in was
+        assert new == {
+            "LLAMA_MOE_EXPERTS_AT": "1",
+            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+            "LLAMA_MOE_PROMPT_CHAIN": "1",
+        }
 
 
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
