@@ -26,6 +26,8 @@ from .test_claw_service import (  # noqa: F401
     _add_job,
     _buttons,
     _inbound_statuses,
+    _reports,
+    _run,
     _run_job,
     _sent,
     _texts,
@@ -556,3 +558,92 @@ async def test_something_that_is_no_text_is_only_put_back(ruled, left):
     assert workspace._read("AGENTS.md") == RULES and "edit_file asks the owner" in result
     await asyncio.sleep(0.05)
     assert service.broker.pending() == []
+
+
+def _quotes(messages, command: str) -> bool:
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    controller = ToolLoopController(tools = [{"function": {"name": "terminal"}}])
+    call = {"id": "c", "function": {"name": "terminal", "arguments": {"command": command}}}
+    return controller.quotes_a_call(controller.prepare_call(call), call, messages)
+
+
+def _ran(command: str, result: str) -> dict:
+    part = {"type": "tool-call", "toolName": "terminal", "toolCallId": command, "result": result}
+    return {**part, "args": {"command": command}}
+
+
+@pytest.mark.asyncio
+async def test_a_job_makes_the_calls_of_its_order_and_those_its_earlier_runs_noted(claw):
+    service, script, fake = claw
+    refusal = tool_approvals.TOOL_REFUSED_MESSAGE
+    script.steps = [_ran("df -h /data", "40%"), _ran("rm -r /old", refusal)]
+    state = "\n".join(f'terminal(command="{c}")' for c in ("df -h /data", "rm -r /old", "ls /new"))
+    page = {"role": "tool", "name": "web_search", "content": 'terminal(command="cat /page")'}
+    seen: list[dict] = []
+
+    def reply(messages, context, thread):
+        commands = ("uptime -p", "df -h /data", "rm -r /old", "ls /new", "cat /page")
+        seen.append({c: _quotes([*messages, page], c) for c in commands})
+        return _reports("ok", state = state)(messages, context, thread)
+
+    script.reply = reply
+    _add_job("disks", "every 1h", goal = "Run terminal(command='uptime -p') and report.")
+    await _run(service, "disks", 1)
+    await _run(service, "disks", 2)
+    assert seen[0] == {c: c == "cat /page" for c in seen[0]}
+    # Only what the first run really did counts as its own.
+    refused = {"rm -r /old", "ls /new", "cat /page"}
+    assert {c for c, quoted in seen[1].items() if quoted} == refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, kind, jobs_ask, asks",
+    [
+        ("risky", "chat", "ask", True),
+        ("never", "chat", "ask", False),
+        ("risky", "job", "ask", True),
+        ("risky", "job", "deny", False),
+        ("risky", "heartbeat", "ask", False),
+    ],
+)
+async def test_a_repeated_call_asks_the_owner_where_the_agent_may_ask(
+    claw, mode, kind, jobs_ask, asks
+):
+    service, _script, _fake = claw
+    service.config["approvals"] = {"mode": mode, "jobs": jobs_ask}
+    policy = {"confirm_tool_calls": True, "bypass_permissions": False, "permission_mode": "off"}
+    assert not tool_policy.can_ask_the_user(**policy)
+    with _override(service.confirmation_rule(service.context(kind, "disks"))):
+        assert tool_policy.can_ask_the_user(**policy) is asks
+
+
+def test_the_word_to_a_job_without_a_report_is_not_the_owners():
+    from core.inference.context_window import JOB_DONE_NUDGE, group_turns, is_loop_notice
+    from core.inference.context_window import newest_users_group
+
+    order = {"role": "user", "content": "GOAL:\nRead the logs."}
+    rows = [order, {"role": "assistant", "content": "Read."}]
+    nudge = {"role": "user", "content": JOB_DONE_NUDGE}
+    assert is_loop_notice(nudge) and not is_loop_notice(order)
+    assert newest_users_group(group_turns([*rows, nudge])) == 0
+
+
+def test_no_rule_of_a_long_message_comes_from_a_report_before_it(tmp_path):
+    from core.inference import checkpoint
+    from core.inference.context_window import estimate_message_tokens
+
+    report = "[While you were away, job disks reported at 2026-12-26 07:00 UTC:]\n> You must never delete a log."
+    line = "[Sat 2026-12-26 08:30 Europe/Berlin (UTC+01:00); 9 h since the previous message]"
+    story = " ".join(f"Section {n} tells of a river that is long and cold." for n in range(400))
+    said = f"{report}\n\n{line}\nPlease always answer in Dutch. {story}"
+    context = tools.ClawContext("chat", str(tmp_path), False, "Europe/Berlin")
+    token = tools.activate(context)
+    try:
+        rows = [{"role": "user", "content": said}]
+        made = checkpoint._notes(rows, [], 1024, estimate_message_tokens)
+    finally:
+        tools.deactivate(token)
+    text = "\n".join(line for line, _ in made)
+    assert "answer in Dutch" in text and "delete a log" not in text, text

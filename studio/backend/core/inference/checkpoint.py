@@ -961,6 +961,8 @@ def _notes(
     estimate_message: Callable[[dict], int],
     searchable = None,
 ) -> list[_Note]:
+    from core.claw.tools import owner_text
+
     alive = {id(message) for message in kept}
     given = {id(message) for message in messages}
     # A look-up or a notice joined to a kept message makes a copy of it.
@@ -993,11 +995,11 @@ def _notes(
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
             if long:
-                said.append(without_loop_notice(_user_text(message)).strip())
+                said.append(without_loop_notice(owner_text(_user_text(message))).strip())
             continue
         if not is_substantive(message, min_chars = 0):
             continue
-        text = without_loop_notice(_user_text(message))
+        text = without_loop_notice(owner_text(_user_text(message)))
         for name in _attached_names(text):
             names.pop(name, None)
             names[name] = None

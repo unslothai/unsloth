@@ -1994,7 +1994,11 @@ class ToolLoopController:
             return False
         written = str((tool_call.get("function") or {}).get("name") or "").strip()
         names = {name, written or name}
-        return is_quoted_call(names, decision.arguments, chat)
+        if not is_quoted_call(names, decision.arguments, chat):
+            return False
+        from core.claw.tools import own_call
+
+        return not own_call(names, decision.arguments)
 
     def refused_as_quote(self, decision: ToolCallDecision) -> ToolCallDecision:
         return replace(

@@ -61,6 +61,8 @@ class ClawContext:
     tool_tokens: int = 0
     said: str = ""
     turn: str = field(default_factory = lambda: uuid.uuid4().hex)
+    # What the owner set the job to do, as it was when the run began.
+    orders: str = ""
     memory_before: str = ""
     memory_shown: str = ""
     live: Any = None
@@ -429,6 +431,32 @@ def search_words(query: str) -> str:
         return query
     from core.claw import prompt
     return prompt.asked(query)
+
+
+def own_call(names, arguments: Any) -> bool:
+    """A call that stands in a job's order, or that an earlier run of the job made and noted: no quote."""
+    context = current()
+    if context is None or not context.job_slug:
+        return False
+    from core.inference.quoted_calls import is_quoted_call, ran_before
+
+    if is_quoted_call(names, arguments, [{"role": "user", "content": context.orders}]):
+        return True
+    return any(ran_before(names, arguments, run) for run in _earlier_runs(context))
+
+
+def _earlier_runs(context: ClawContext):
+    from core.claw import prompt, store
+    from storage import studio_db
+
+    job = store.get_job(context.job_slug)
+    for run in store.recent_runs(job["id"]) if job else []:
+        thread_id = run.get("threadId")
+        if not thread_id or thread_id == context.thread_id:
+            continue
+        for message in studio_db.list_chat_messages(thread_id):
+            if message.get("role") == "assistant":
+                yield prompt._assistant_messages(message.get("content"), [0])
 
 
 def owner_question(messages: list[dict]) -> list[dict]:

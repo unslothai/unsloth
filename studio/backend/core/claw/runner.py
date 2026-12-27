@@ -231,6 +231,8 @@ class JobRunner:
             )
             context = claw.context(kind, job["slug"])
             context.thread_id = thread_id
+            orders = tasks if kind == "heartbeat" else workspace.read_job_goal(job["slug"])
+            context.orders = "\n".join(orders)
             window = None
             if not is_connection(self.turn_model(job)):
                 window = (await claw.models.model_state()).get("context")
@@ -294,14 +296,12 @@ class JobRunner:
                 )
                 if not done or done[-1].get("tool_calls"):
                     done.append({"role": "assistant", "content": "(no reply)"})
+                from core.inference.context_window import JOB_DONE_NUDGE
+
                 nudge = [
                     *messages,
                     *done,
-                    {
-                        "role": "user",
-                        "content": "You did not call job_done. Call job_done now with notify, "
-                        "message and state for this run. Do not start new work.",
-                    },
+                    {"role": "user", "content": JOB_DONE_NUDGE},
                 ]
                 try:
                     nudged = await self.job_turn(

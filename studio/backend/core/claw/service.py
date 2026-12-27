@@ -807,6 +807,11 @@ class ClawService:
                 copies_outside = context.copies_outside,
             )(name, arguments)
 
+        def can_ask() -> bool:
+            approvals = self.config.get("approvals") or {}
+            return approvals.get("mode") != "never" and not self.refuses(context.kind)
+
+        rule.can_ask = can_ask
         return rule
 
     def usable_mcp(self, server_ids: list[str]) -> list[str]:
