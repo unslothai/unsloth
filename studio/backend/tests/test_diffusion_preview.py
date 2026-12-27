@@ -131,6 +131,18 @@ def test_scheduler_step_preview_feeds_and_restores():
         assert "step" not in pipe.scheduler.__dict__
 
 
+def test_mps_preview_upload_does_not_require_pinned_memory(monkeypatch):
+    def no_pin(*args, **kwargs):
+        pytest.fail("MPS has no pinned allocator")
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", no_pin)
+    monkeypatch.setattr(torch.Tensor, "to", lambda self, *args, **kwargs: self)
+    monkeypatch.setattr(DP, "_DEVICE_MAPS", {})
+    spec = _spec("tokens", 4, 1)
+    weight, bias = DP._device_map(spec, torch.device("mps"))
+    assert weight.shape == (4, 3) and bias.shape == (3,)
+
+
 def test_create_declines_without_a_map_or_off_cuda(monkeypatch):
     monkeypatch.delenv(DP.PREVIEW_ENV, raising = False)
     pub = lambda url, seq: None

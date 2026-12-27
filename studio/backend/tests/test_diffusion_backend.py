@@ -771,7 +771,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
     torch.no_grad = lambda: contextlib.nullcontext()
     # Adapter loads snapshot nn.Module requires_grad flags (#18081); fakes are not modules.
     torch.nn = types.SimpleNamespace(Module = type("Module", (), {}))

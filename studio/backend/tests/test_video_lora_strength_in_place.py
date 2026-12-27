@@ -453,6 +453,7 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     # The auto card moves with free memory; a modulation LoRA pins unset precision.
     monkeypatch.setattr(vid, "auto_cuda_ordinal_for_load", lambda: next(cards))
     monkeypatch.setattr(video_lora, "planned_side_branch_quant", lambda *a, **k: "none")
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", plan)
     monkeypatch.setattr(backend, "_run_load", worker)
     monkeypatch.setattr(

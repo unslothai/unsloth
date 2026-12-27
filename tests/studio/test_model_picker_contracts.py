@@ -1978,7 +1978,7 @@ def test_a_lost_generate_post_must_prove_it_reached_the_backend():
     assert args == ["galleryCache.images", "galleryCache.hasMore", known_ids], args
     baseline = src.index("const probeBaseline = newRecordProbeBaseline(")
     assert snapshot.start() < baseline
-    assert baseline < src.index("await generateDiffusionImage(", baseline)
+    assert baseline < src.index("generateDiffusionImage(")
     assert "settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive)" in src
 
     flags = _read("lib/gallery-flags.ts")

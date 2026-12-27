@@ -934,7 +934,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
-        from core.inference import temporary_media
+        from core.inference import image_gallery, temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -943,6 +943,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                 return
             run_as(account, chat_originals.sweep, True)
             run_as(account, temporary_media.sweep)
+            run_as(account, image_gallery.sweep_uploads)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1337,6 +1338,10 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(_stop_tool_tasks)
     except Exception as exc:
         logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
+
+    from core.inference.llama_keepwarm import purge_kv_resume
+
+    await asyncio.to_thread(purge_kv_resume)
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,
@@ -3549,13 +3554,13 @@ def get_system_info(
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
+    from utils.system_disk import cached_models_disk_usage, system_disk_usage
+
     try:
-        disk = psutil.disk_usage(os.path.abspath(os.sep))
+        disk = system_disk_usage()
     except Exception as e:
         logger.debug(f"Failed to get disk usage: {e}")
         disk = None
-
-    from utils.system_disk import cached_models_disk_usage
 
     models_disk = cached_models_disk_usage()
 
