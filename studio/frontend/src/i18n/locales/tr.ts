@@ -112,6 +112,11 @@ export const tr = {
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
+  clipStop: {
+    oneOrdered: "Durduruldu. Bir klip zaten sipariş edilmişti ve yine de kaydedilecek.",
+    manyOrdered: "Durduruldu. {count} klip zaten sipariş edilmişti ve yine de kaydedilecek.",
+    coming: "Zaten sipariş edildi. Hazır olunca kaydedilir.",
+  },
   imageStop: {
     oneOrdered: "Durduruldu. Bir görsel zaten sipariş edilmişti ve yine de kaydedilecek.",
     manyOrdered: "Durduruldu. {count} görsel zaten sipariş edilmişti ve yine de kaydedilecek.",

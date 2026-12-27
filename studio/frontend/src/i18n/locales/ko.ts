@@ -113,6 +113,11 @@ export const ko = {
     openFailed: "{name}을(를) 열지 못했습니다.",
     revealFailed: "{name}을(를) 폴더에서 보여주지 못했습니다.",
   },
+  clipStop: {
+    oneOrdered: "중지했습니다. 클립 1개는 이미 주문되어 완성되면 저장됩니다.",
+    manyOrdered: "중지했습니다. 클립 {count}개는 이미 주문되어 완성되면 저장됩니다.",
+    coming: "이미 주문되었습니다. 완성되면 저장됩니다.",
+  },
   imageStop: {
     oneOrdered: "중지했습니다. 이미지 1개는 이미 주문되어 도착하면 저장됩니다.",
     manyOrdered: "중지했습니다. 이미지 {count}개는 이미 주문되어 도착하면 저장됩니다.",

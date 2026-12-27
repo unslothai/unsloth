@@ -110,6 +110,11 @@ export const it = {
     openFailed: "Impossibile aprire {name}.",
     revealFailed: "Impossibile mostrare {name} nella sua cartella.",
   },
+  clipStop: {
+    oneOrdered: "Interrotto. Una clip era già stata ordinata e verrà comunque salvata.",
+    manyOrdered: "Interrotto. {count} clip erano già state ordinate e verranno comunque salvate.",
+    coming: "Già ordinata. Verrà salvata quando sarà pronta.",
+  },
   imageStop: {
     oneOrdered: "Interrotto. Un'immagine era già stata ordinata e verrà comunque salvata.",
     manyOrdered: "Interrotto. {count} immagini erano già state ordinate e verranno comunque salvate.",

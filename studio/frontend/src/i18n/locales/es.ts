@@ -113,6 +113,11 @@ export const es = {
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
+  clipStop: {
+    oneOrdered: "Detenido. Un clip ya estaba pedido y se guardará de todos modos.",
+    manyOrdered: "Detenido. {count} clips ya estaban pedidos y se guardarán de todos modos.",
+    coming: "Ya pedido. Se guardará cuando esté listo.",
+  },
   imageStop: {
     oneOrdered: "Detenido. Una imagen ya estaba pedida y se guardará de todos modos.",
     manyOrdered: "Detenido. {count} imágenes ya estaban pedidas y se guardarán de todos modos.",

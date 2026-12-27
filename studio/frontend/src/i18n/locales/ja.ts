@@ -114,6 +114,11 @@ export const ja = {
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },
+  clipStop: {
+    oneOrdered: "停止しました。クリップ 1 本はすでに注文済みのため、届きしだい保存されます。",
+    manyOrdered: "停止しました。クリップ {count} 本はすでに注文済みのため、届きしだい保存されます。",
+    coming: "注文済みです。完成したら保存されます。",
+  },
   imageStop: {
     oneOrdered: "停止しました。画像 1 枚はすでに注文済みのため、届きしだい保存されます。",
     manyOrdered: "停止しました。画像 {count} 枚はすでに注文済みのため、届きしだい保存されます。",

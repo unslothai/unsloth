@@ -9,6 +9,7 @@ import {
   type GalleryVideo,
   getVideoGenerateProgress,
   getVideoQueue,
+  getVideoQueueState,
   type VideoGenerateProgress,
 } from "./api";
 import { type MoreClip, newClip, progressReading, queueReading, sortClips } from "./more-clips";
@@ -17,16 +18,19 @@ import { VIDEO_QUEUE_POLL_MS } from "./video-queue";
 export function useMoreClips({
   onCompleted,
   onFailed,
+  onLate,
 }: {
   onCompleted: (clip: GalleryVideo) => void;
   onFailed: (error: string | null, tryAgain?: () => void) => void;
+  /** `count`: the clips still coming although they were stopped. */
+  onLate: (count: number) => void;
 }) {
   const [clips, setClips] = useState<MoreClip[]>([]);
   const held = useRef<MoreClip[]>([]);
-  const handlers = useRef({ onCompleted, onFailed });
+  const handlers = useRef({ onCompleted, onFailed, onLate });
   useEffect(() => {
-    handlers.current = { onCompleted, onFailed };
-  }, [onCompleted, onFailed]);
+    handlers.current = { onCompleted, onFailed, onLate };
+  }, [onCompleted, onFailed, onLate]);
 
   const put = useCallback((next: MoreClip[]) => {
     held.current = sortClips(next);
@@ -40,8 +44,17 @@ export function useMoreClips({
     [put],
   );
   const drop = useCallback((videoId: string) => put(held.current.filter((c) => c.videoId !== videoId)), [put]);
+  const keepLate = useCallback(
+    async (videoId: string, provider: string | null) => {
+      const state = await getVideoQueueState().catch(() => null);
+      const prompt = state?.running.find((clip) => clip.video_id === videoId)?.prompt ?? null;
+      add(videoId, prompt, { status: "rendering", provider, late: true });
+      handlers.current.onLate(held.current.filter((c) => c.late).length);
+    },
+    [add],
+  );
   const takeNext = useCallback((): MoreClip | null => {
-    const next = held.current[0] ?? null;
+    const next = held.current.find((c) => !c.late) ?? null;
     if (next) drop(next.videoId);
     return next;
   }, [drop]);
@@ -50,7 +63,6 @@ export function useMoreClips({
       const mark = (stopping: boolean) =>
         put(held.current.map((c) => (c.videoId === videoId ? { ...c, stopping } : c)));
       mark(true);
-      // Followed to its outcome: a provider that cannot stop a clip may still charge for it.
       await cancelVideoGeneration(videoId).catch(() => mark(false));
     },
     [put],
@@ -72,7 +84,7 @@ export function useMoreClips({
 
   /** Whatever is here by now, the waiting ones first: a place freed before that would start, and charge for, one. */
   const cancelAll = useCallback(async () => {
-    const all = held.current;
+    const all = held.current.filter((c) => !c.late);
     await Promise.all(all.filter((c) => c.status === "waiting").map((c) => cancel(c.videoId)));
     await Promise.all(all.filter((c) => c.status !== "waiting").map((c) => cancel(c.videoId)));
   }, [cancel]);
@@ -97,6 +109,7 @@ export function useMoreClips({
           if (stopped || !held.current.some((c) => c.videoId === clip.videoId)) continue;
           if (reading.kind === "keep") {
             put(held.current.map((c) => (c.videoId === clip.videoId ? reading.clip : c)));
+            if (reading.clip.late && !clip.late) handlers.current.onLate(held.current.filter((c) => c.late).length);
             continue;
           }
           drop(clip.videoId);
@@ -118,5 +131,5 @@ export function useMoreClips({
     };
   }, [drop, put, tryAgain, waiting]);
 
-  return { clips, add, drop, takeNext, cancel, cancelAll, tryAgain };
+  return { clips, add, keepLate, drop, takeNext, cancel, cancelAll, tryAgain };
 }

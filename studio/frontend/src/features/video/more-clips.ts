@@ -11,8 +11,9 @@ export interface MoreClip {
   etaSeconds: number | null;
   missed: number;
   provider: string | null;
-  canCancel: boolean;
   stopping?: boolean;
+  /** Stopped when its provider could not stop it any more: charged, so it is saved when it comes. */
+  late?: boolean;
 }
 
 export type ClipReading =
@@ -25,7 +26,6 @@ export type ClipReading =
 const MISSED_POLLS = 5;
 
 export function newClip(videoId: string, prompt: string | null, known: Partial<MoreClip> = {}): MoreClip {
-  const provider = known.provider ?? null;
   return {
     videoId,
     prompt,
@@ -33,9 +33,8 @@ export function newClip(videoId: string, prompt: string | null, known: Partial<M
     position: null,
     etaSeconds: null,
     missed: 0,
-    canCancel: provider === null,
+    provider: null,
     ...known,
-    provider,
   };
 }
 
@@ -71,7 +70,7 @@ export function progressReading(clip: MoreClip, progress: VideoGenerateProgress)
         position: null,
         etaSeconds: progress.eta_seconds ?? null,
         provider: progress.provider ?? clip.provider,
-        canCancel: progress.can_cancel ?? clip.canCancel,
+        late: progress.stopped_late === true,
         missed: 0,
       },
     };

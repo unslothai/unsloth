@@ -113,6 +113,11 @@ export const ptBR = {
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },
+  clipStop: {
+    oneOrdered: "Interrompido. Um clipe já tinha sido pedido e ainda será salvo.",
+    manyOrdered: "Interrompido. {count} clipes já tinham sido pedidos e ainda serão salvos.",
+    coming: "Já pedido. Será salvo quando ficar pronto.",
+  },
   imageStop: {
     oneOrdered: "Interrompido. Uma imagem já tinha sido pedida e ainda será salva.",
     manyOrdered: "Interrompido. {count} imagens já tinham sido pedidas e ainda serão salvas.",

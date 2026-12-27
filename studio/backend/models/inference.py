@@ -9007,6 +9007,10 @@ class HostedVideoRunning(BaseModel):
     created_at: int
     provider: str
     generator: str
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the provider could no longer stop it: it is still charged, so it is saved when it comes",
+    )
 
 
 class VideoQueueResponse(BaseModel):
@@ -9075,6 +9079,10 @@ class VideoGenerateProgressResponse(BaseModel):
         False,
         description = "The connection's provider made this clip, but it could not be fetched: "
         "POST /video/generate/fetch-again asks for it again without a new order",
+    )
+    stopped_late: bool = Field(
+        False,
+        description = "Stopped when the connection's provider could no longer stop this clip: it is still saved when it comes",
     )
 
 

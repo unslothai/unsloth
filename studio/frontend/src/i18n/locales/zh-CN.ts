@@ -113,6 +113,11 @@ export const zhCN = {
     openFailed: "无法打开 {name}。",
     revealFailed: "无法在文件夹中显示 {name}。",
   },
+  clipStop: {
+    oneOrdered: "已停止。有 1 个片段已经下单，完成后仍会保存。",
+    manyOrdered: "已停止。有 {count} 个片段已经下单，完成后仍会保存。",
+    coming: "已下单，完成后会保存。",
+  },
   imageStop: {
     oneOrdered: "已停止。有 1 张图片已经下单，完成后仍会保存。",
     manyOrdered: "已停止。有 {count} 张图片已经下单，完成后仍会保存。",

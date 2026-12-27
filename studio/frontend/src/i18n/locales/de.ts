@@ -113,6 +113,11 @@ export const de = {
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
+  clipStop: {
+    oneOrdered: "Gestoppt. Ein Clip war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Clips waren schon bestellt und werden trotzdem gespeichert.",
+    coming: "Schon bestellt. Er wird gespeichert, sobald er fertig ist.",
+  },
   imageStop: {
     oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
     manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",

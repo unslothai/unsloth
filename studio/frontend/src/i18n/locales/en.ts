@@ -110,6 +110,11 @@ export const en = {
     openFailed: "Couldn't open {name}.",
     revealFailed: "Couldn't show {name} in its folder.",
   },
+  clipStop: {
+    oneOrdered: "Stopped. One clip was already ordered and will still be saved.",
+    manyOrdered: "Stopped. {count} clips were already ordered and will still be saved.",
+    coming: "Already ordered. It is saved when it is done.",
+  },
   imageStop: {
     oneOrdered: "Stopped. One picture was already ordered and will still be saved.",
     manyOrdered: "Stopped. {count} pictures were already ordered and will still be saved.",

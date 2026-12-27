@@ -1490,8 +1490,8 @@ async def video_generate_progress(
     answer = await _local_generate_progress(video_id, preview)
     if video_id or getattr(answer, "active", False):
         return answer
-    cloud = hosted_video_jobs.running(account_id)
-    return VideoGenerateProgressResponse(**cloud[0].progress()) if cloud else answer
+    cloud = hosted_video_jobs.followed(account_id)
+    return VideoGenerateProgressResponse(**cloud.progress()) if cloud else answer
 
 
 async def _local_generate_progress(video_id: Optional[str], preview: bool):
@@ -3784,6 +3784,7 @@ def _own_video_queue() -> VideoQueueResponse:
                 created_at = int(job.created_at),
                 provider = job.provider,
                 generator = job.generator,
+                stopped_late = job.late,
             )
             for job in hosted_video_jobs.running(account_id)
         ],

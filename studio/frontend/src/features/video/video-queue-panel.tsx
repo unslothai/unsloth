@@ -6,6 +6,8 @@ import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 
+import { useT } from "@/i18n";
+
 import type { MoreClip } from "./more-clips";
 import { queuedVideoLabel } from "./video-queue";
 
@@ -18,17 +20,21 @@ export function VideoQueuePanel({
   onCancel: (clip: MoreClip) => void;
   onCancelAll: () => void;
 }) {
+  const t = useT();
   if (clips.length === 0) return null;
+  const stoppable = clips.filter((clip) => !clip.late).length;
   const waiting = clips.filter((clip) => clip.status === "waiting").length;
   return (
     <div className="mx-4 mb-2 rounded-lg border bg-muted/30 text-xs" data-testid="video-queue-panel">
       <div className="flex items-center justify-between px-3 pt-2 pb-1">
         <span className="font-medium">
-          {waiting > 0 ? `Queue · ${waiting} waiting` : `${clips.length} more in progress`}
+          {waiting > 0 ? `Queue · ${waiting} waiting` : `${clips.length}${stoppable > 0 ? " more" : ""} in progress`}
         </span>
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onCancelAll}>
-          {clips.length > 1 ? `Cancel all ${clips.length}` : "Cancel"}
-        </Button>
+        {stoppable > 0 && (
+          <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onCancelAll}>
+            {stoppable > 1 ? `Cancel all ${stoppable}` : "Cancel"}
+          </Button>
+        )}
       </div>
       <ol className="max-h-48 overflow-y-auto pb-1">
         {clips.map((clip) => {
@@ -43,20 +49,22 @@ export function VideoQueuePanel({
                   {clip.prompt || "Untitled clip"}
                 </div>
                 <div className="text-muted-foreground tabular-nums">
-                  {clip.stopping ? "Stopping…" : clip.status === "rendering" ? (clip.provider ? `${clip.provider} is making it` : "Rendering") : queuedVideoLabel(clip.position, clip.etaSeconds)}
+                  {clip.late ? t("clipStop.coming") : clip.stopping ? "Stopping…" : clip.status === "rendering" ? (clip.provider ? `${clip.provider} is making it` : "Rendering") : queuedVideoLabel(clip.position, clip.etaSeconds)}
                 </div>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6 shrink-0 pointer-coarse:size-10"
-                aria-label={`${label}: ${clip.prompt || "Untitled clip"}`}
-                title={label}
-                disabled={clip.stopping}
-                onClick={() => onCancel(clip)}
-              >
-                <X className="size-3.5" />
-              </Button>
+              {!clip.late && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-6 shrink-0 pointer-coarse:size-10"
+                  aria-label={`${label}: ${clip.prompt || "Untitled clip"}`}
+                  title={label}
+                  disabled={clip.stopping}
+                  onClick={() => onCancel(clip)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              )}
             </li>
           );
         })}

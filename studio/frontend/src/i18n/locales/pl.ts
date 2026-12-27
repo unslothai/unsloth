@@ -112,6 +112,11 @@ export const pl = {
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
+  clipStop: {
+    oneOrdered: "Zatrzymano. Jeden klip był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione klipy, które mimo to zostaną zapisane: {count}.",
+    coming: "Już zamówiony. Zostanie zapisany, gdy będzie gotowy.",
+  },
   imageStop: {
     oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
     manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",

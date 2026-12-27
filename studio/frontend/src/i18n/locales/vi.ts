@@ -112,6 +112,11 @@ export const vi = {
     openFailed: "Không thể mở {name}.",
     revealFailed: "Không thể hiển thị {name} trong thư mục chứa nó.",
   },
+  clipStop: {
+    oneOrdered: "Đã dừng. Một clip đã được đặt và vẫn sẽ được lưu.",
+    manyOrdered: "Đã dừng. {count} clip đã được đặt và vẫn sẽ được lưu.",
+    coming: "Đã đặt. Clip được lưu khi hoàn tất.",
+  },
   imageStop: {
     oneOrdered: "Đã dừng. Một hình ảnh đã được đặt và vẫn sẽ được lưu.",
     manyOrdered: "Đã dừng. {count} hình ảnh đã được đặt và vẫn sẽ được lưu.",

@@ -112,6 +112,11 @@ export const cs = {
     openFailed: "Nepodařilo se otevřít: {name}.",
     revealFailed: "Nepodařilo se zobrazit ve složce: {name}.",
   },
+  clipStop: {
+    oneOrdered: "Zastaveno. Jeden klip už byl objednaný a přesto se uloží.",
+    manyOrdered: "Zastaveno. Už objednané klipy, které se přesto uloží: {count}.",
+    coming: "Už objednaný. Uloží se, jakmile bude hotový.",
+  },
   imageStop: {
     oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
     manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",

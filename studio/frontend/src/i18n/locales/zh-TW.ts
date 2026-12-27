@@ -112,6 +112,11 @@ export const zhTW = {
     openFailed: "無法開啟 {name}。",
     revealFailed: "無法在資料夾中顯示 {name}。",
   },
+  clipStop: {
+    oneOrdered: "已停止。有 1 個片段已經下單，完成後仍會儲存。",
+    manyOrdered: "已停止。有 {count} 個片段已經下單，完成後仍會儲存。",
+    coming: "已下單，完成後會儲存。",
+  },
   imageStop: {
     oneOrdered: "已停止。有 1 張圖片已經下單，完成後仍會儲存。",
     manyOrdered: "已停止。有 {count} 張圖片已經下單，完成後仍會儲存。",

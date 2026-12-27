@@ -14,41 +14,6 @@ import {
 
 import type { OrderSummary } from "./clip-order";
 
-export interface StopAsk {
-  provider: string;
-  clips: number;
-  stop: () => void;
-}
-
-export function StopClipsDialog({ ask, onClose }: { ask: StopAsk | null; onClose: () => void }) {
-  const several = (ask?.clips ?? 1) > 1;
-  return (
-    <AlertDialog open={ask !== null} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent size="sm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{several ? "Stop following these clips?" : "Stop following this clip?"}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {ask?.provider} cannot stop a clip it has started. It may still finish {several ? "them" : "it"} and charge
-            you, and {several ? "they" : "it"} will not be saved here.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Keep waiting</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            onClick={() => {
-              ask?.stop();
-              onClose();
-            }}
-          >
-            Stop following
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
 export interface OrderAsk extends OrderSummary {
   provider: string;
   clips: number;

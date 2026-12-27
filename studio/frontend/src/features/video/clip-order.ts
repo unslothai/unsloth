@@ -80,13 +80,3 @@ export function partlyTaken(asked: number, taken: number): string | null {
   if (taken === 0) return null;
   return `${taken} of ${asked} clips were taken. The number of clips is now set to the ${asked - taken} that ${asked - taken === 1 ? "is" : "are"} left.`;
 }
-
-export interface StoppableClip {
-  provider: string | null;
-  canCancel: boolean;
-  waiting: boolean;
-}
-
-export function chargesAfterStop(clips: readonly StoppableClip[]): string | null {
-  return clips.find((clip) => clip.provider !== null && !clip.canCancel && !clip.waiting)?.provider ?? null;
-}

@@ -74,6 +74,8 @@ class HostedVideoJob:
     ended: bool = False
     held: bool = False
     told: bool = False
+    # Stopped too late: the provider cannot stop it any more and charges for it, so it is still followed and saved.
+    late: bool = False
     lock: Optional[BinaryIO] = field(default = None, repr = False)
     turn: asyncio.Event = field(default_factory = asyncio.Event, repr = False)
     stop: asyncio.Event = field(default_factory = asyncio.Event, repr = False)
@@ -96,10 +98,12 @@ class HostedVideoJob:
             "video_id": self.id,
             "provider": self.provider,
             "can_fetch_again": self.held,
-            "can_cancel": not self.ordering
-            or self.spec is None
-            or hosted_videos.can_cancel(self.spec),
+            "can_cancel": self._can_stop() and not self.late,
+            "stopped_late": self.late,
         }
+
+    def _can_stop(self) -> bool:
+        return not self.ordering or self.spec is None or hosted_videos.can_cancel(self.spec)
 
     def record(self) -> dict[str, Any]:
         order = self.order
@@ -118,6 +122,7 @@ class HostedVideoJob:
             "request_id": self.request_id,
             "created_at": self.created_at,
             "conditioning": self.conditioning,
+            "late": self.late,
             "order": {
                 "prompt": order.prompt,
                 "duration": order.duration,
@@ -139,6 +144,11 @@ def _open(account_id: str) -> list[HostedVideoJob]:
 
 def running(account_id: str) -> list[HostedVideoJob]:
     return [job for job in _open(account_id) if job.started]
+
+
+def followed(account_id: str) -> Optional[HostedVideoJob]:
+    """The clip a page without an id asks about: not one it has already let go."""
+    return next((job for job in running(account_id) if not job.late), None)
 
 
 def waiting(account_id: str) -> list[HostedVideoJob]:
@@ -303,6 +313,7 @@ def _resumed(
             conditioning = str(record["conditioning"]),
             handle = record.get("handle"),
             ordering = record["state"] != "waiting",
+            late = record.get("late") is True,
             started = True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -349,15 +360,25 @@ def add(job: HostedVideoJob) -> int:
 
 def cancel(account_id: str, video_id: Optional[str] = None) -> Optional[bool]:
     """None: no such clip here. False: too late, it is paid for and is saved."""
-    job = get(account_id, video_id) if video_id else next(iter(running(account_id)), None)
+    job = get(account_id, video_id) if video_id else followed(account_id)
     if job is None:
         return None
     if job.ended or job.phase in ("downloading", "saving"):
         return False
+    if not job._can_stop():
+        _too_late(job)
+        return True
     job.stop.set()
     if not job.started:
         _end(job, "failed", error = VIDEO_CANCELLED_MSG)
     return True
+
+
+def _too_late(job: HostedVideoJob) -> None:
+    job.late = True
+    job.stop.clear()
+    _keep_record(job)
+    _start_next(job.account_id)
 
 
 def fetch_again(account_id: str, video_id: str) -> bool:
@@ -428,7 +449,8 @@ def forget(account_id: str, video_id: Optional[str]) -> None:
 
 
 def _start_next(account_id: str) -> None:
-    for job in waiting(account_id)[: max(0, MAX_RUNNING - len(running(account_id)))]:
+    going = sum(not job.late for job in running(account_id))
+    for job in waiting(account_id)[: max(0, MAX_RUNNING - going)]:
         job.started = True
         job.phase = "submitting"
         job.turn.set()
@@ -569,11 +591,9 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
                 raise _lost(job, f"Studio lost track of this clip: {exc}") from None
         if report is not None and report.done:
             break
-        if stops >= (_STOP_TRIES if hosted_videos.can_cancel(job.spec) else 1):
-            raise HostedVideoError(
-                f"Studio stopped following this clip but could not stop it at {job.provider}, "
-                "which may still finish it and charge you."
-            )
+        if stops >= _STOP_TRIES or (stops and not hosted_videos.can_cancel(job.spec)):
+            _too_late(job)
+            stops = 0
         if waited > _LONGEST_S:
             raise _lost(job, "This clip took more than two hours, so Studio stopped waiting.")
     job.phase, job.percent = "downloading", None
