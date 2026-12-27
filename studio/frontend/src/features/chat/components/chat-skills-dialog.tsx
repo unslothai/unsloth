@@ -280,12 +280,13 @@ export function ChatSkillsDialog({
     drafting.current = controller;
     const taken = new Set(skills.map((skill) => skill.name));
     const renames = /\b(re)?name|\bcall it\b/i.test(change);
-    let shown: DraftedSkill | null = null;
+    let hasSteps = false;
     const show = (text: string) => {
       if (drafting.current !== controller) return;
       const drafted = parseSkillDraft(text, about);
       // Small models rename a skill while changing it.
-      shown = { ...drafted, name: before && !renames ? before.name : freeSkillName(drafted.name, taken) };
+      const shown = { ...drafted, name: before && !renames ? before.name : freeSkillName(drafted.name, taken) };
+      hasSteps = shown.instructions !== "";
       setNewDraft(shown);
       return shown;
     };
@@ -294,7 +295,9 @@ export function ChatSkillsDialog({
     setWriteError(null);
     setUnchanged(false);
     try {
-      const after = show(await askChatModel(DRAFT_SYSTEM, prompt, DRAFT_LENGTH, controller.signal, show));
+      const answer = await askChatModel(DRAFT_SYSTEM, prompt, DRAFT_LENGTH, controller.signal, show);
+      controller.signal.throwIfAborted();
+      const after = show(answer);
       const same = before && after && after.instructions === before.instructions && after.description === before.description;
       if (same) setUnchanged(true);
       else setChange("");
@@ -303,7 +306,8 @@ export function ChatSkillsDialog({
         setWriteError(describe(cause) ?? t("desktopStartup.somethingWrong"));
       }
       if (before) setNewDraft(before);
-      else if (drafting.current === controller && !shown) setStarting(true);
+      // Null after Stop: with no steps yet there is no draft to stay on.
+      else if ((drafting.current === controller || drafting.current === null) && !hasSteps) setStarting(true);
     } finally {
       if (drafting.current === controller) {
         drafting.current = null;

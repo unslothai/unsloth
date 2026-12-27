@@ -270,10 +270,13 @@ class Blank(NamedTuple):
     kind: str  # "folder", "path" for a file, or "value"
 
 
+_BLANK_FOLDER = (
+    r"(?:(?:(?:(?<!\w)[A-Z]:|~|\.{1,2})?[\\/]|(?<![\w.\\/-]))(?:[\w.-]{1,64}[\\/]){0,8}?path[\\/]to[\\/]"
+    r"|(?:[A-Z]:[\\/]Users|/Users|/home)[\\/](?:username|you\b|your[\w-]*|<[^<>]+>))"
+)
+# A path that is a whole value may hold spaces; one inside a longer text ends at the first.
 _BLANK_PATH = re.compile(
-    r"(?:[A-Z]:|~|\.)?[\\/]?\bpath[\\/]to[\\/][^\s,:;\"']*"
-    r"|(?:[A-Z]:[\\/]Users|/Users|/home)[\\/](?:username|you\b|your[\w-]*|<[^<>]+>)[^\s,:;\"']*",
-    re.I,
+    rf"(?:^|(?<==)){_BLANK_FOLDER}(?:[^\s,:;\"']| (?!-))*|{_BLANK_FOLDER}[^\s,:;\"']*", re.I
 )
 _BLANK_VALUE = re.compile(r"<[^<>\s=][^<>]*>|\$?\{[A-Za-z][\w-]*\}|(?<![\w-])your[_-][\w-]+", re.I)
 _FOLDER_WORDS = re.compile(r"folder|dir|path|repo(?!rt)|workspace|vault", re.I)
@@ -281,10 +284,11 @@ _FOLDER_WORDS = re.compile(r"folder|dir|path|repo(?!rt)|workspace|vault", re.I)
 
 def _blanks_in(text: str) -> list[Blank]:
     found = []
-    for match in _BLANK_PATH.finditer(text):
+    web = re.search(r"://[^/]", text)
+    for match in () if web else _BLANK_PATH.finditer(text):
         last = re.split(r"[\\/]", match[0].rstrip("\\/"))[-1]
         found.append(Blank(match[0], "path" if re.search(r"\.\w{1,5}$", last) else "folder"))
-    rest = _BLANK_PATH.sub(" ", text)
+    rest = text if web else _BLANK_PATH.sub(" ", text)
     for match in _BLANK_VALUE.finditer(rest):
         found.append(Blank(match[0], "folder" if _FOLDER_WORDS.search(match[0]) else "value"))
     return found
@@ -295,23 +299,28 @@ def blanks(entry: ParsedMcpEntry) -> list[Blank]:
         parts = parse_stdio_command(entry.url)[1:] if entry.is_stdio else [entry.url]
     except ValueError:
         return []
-    return list(dict.fromkeys(blank for part in parts for blank in _blanks_in(part)))
+    # A server such as mcp-remote reads ${NAME} from the variables set for it.
+    own = {f"${{{name}}}" for name in entry.headers or {}} if entry.is_stdio else set()
+    found = dict.fromkeys(blank for part in parts for blank in _blanks_in(part))
+    return [blank for blank in found if blank.text not in own]
 
 
 def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEntry:
     """One argument at a time, so a space in a value cannot split it."""
-    wanted = [
-        (blank.text, values[blank.text].strip())
+    wanted = {
+        blank.text: values[blank.text].strip()
         for blank in blanks(entry)
         if values.get(blank.text, "").strip()
-    ]
+    }
     if not wanted:
         return entry
+    # Longest first: YOUR_API_KEY also begins YOUR_API_KEY_SECRET.
+    names = re.compile("|".join(map(re.escape, sorted(wanted, key = len, reverse = True))))
 
     def filled(part: str, encode: bool = False) -> str:
-        for text, value in wanted:
-            part = part.replace(text, quote(value, safe = "") if encode else value)
-        return part
+        return names.sub(
+            lambda match: quote(wanted[match[0]], safe = ":") if encode else wanted[match[0]], part
+        )
 
     if entry.is_stdio:
         program, *rest = parse_stdio_command(entry.url)

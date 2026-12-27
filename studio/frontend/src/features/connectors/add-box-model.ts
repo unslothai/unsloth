@@ -21,6 +21,12 @@ export function filledHeaders(
   return headers;
 }
 
+export function fillBlanks(command: string, values: Record<string, string>): string {
+  const names = Object.keys(values).filter((name) => values[name]).sort((a, b) => b.length - a.length);
+  if (!names.length) return command;
+  return command.replace(new RegExp(names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), (name) => values[name]);
+}
+
 export function tokenHeader(token: string): Record<string, string> {
   const value = token.trim();
   return { Authorization: /^\w+ \S/.test(value) ? value : `Bearer ${value}` };

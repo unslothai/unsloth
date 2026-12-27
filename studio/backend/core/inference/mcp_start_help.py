@@ -94,8 +94,9 @@ def start_failure(
         return f"{registry or 'The registry'} has nothing called {shown}. Check the name.", []
     if _OFFLINE.search(log):
         return f"Could not download {shown}. Check your internet connection, then try again.", []
-    if _KEY_WANTED.search(log):
-        keys = [key for key in dict.fromkeys(_KEY_NAME.findall(log)) if key not in (sent or {})]
+    needed = "\n".join(line for line in log.splitlines() if "optional" not in line.lower())
+    if _KEY_WANTED.search(needed):
+        keys = [key for key in dict.fromkeys(_KEY_NAME.findall(needed)) if key not in (sent or {})]
         if keys:
             return "It needs a key before it can start.", keys[:3]
     if _NOT_GIT.search(log):

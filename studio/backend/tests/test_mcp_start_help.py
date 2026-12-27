@@ -20,6 +20,7 @@ STOPPED = "npx stopped right after it started"
         ("npx -y @a/b", "npm error code ENOTFOUND", "Check your internet connection"),
         ("docker run -i a/b", "Cannot connect to the Docker daemon at unix://", "Start Docker"),
         ("npx -y @a/b", "something else broke", STOPPED),
+        ("npx -y @a/b", "optional X_API_KEY not set\nTypeError: bad port", "TypeError: bad port"),
         ("npx -y @a/b", "npm error 404 '@a/b@*' could not be found", "npm has nothing called @a/b"),
         (
             "uvx mcp-server-git",

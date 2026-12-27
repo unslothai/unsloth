@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { filledHeaders, githubLink, githubProject, isSearch, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { fillBlanks, filledHeaders, githubLink, githubProject, isSearch, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -40,6 +40,11 @@ test("a tool follows its own choice, then the app's, then whether it changes thi
   assert.equal(send({ tool_permissions: { "*": "allow" } }), "allow");
   assert.equal(send({ tool_permissions: { "*": "allow", send: "ask" } }), "ask");
   assert.equal(send({ disabled_tools: ["send"] }), "off");
+});
+
+test("a blank that begins another one keeps its hands off it", () => {
+  assert.equal(fillBlanks("npx a /path/to/repo /path/to/repo2", { "/path/to/repo": "/A", "/path/to/repo2": "/B" }), "npx a /A /B");
+  assert.equal(fillBlanks("npx a {folder}", { "{folder}": "" }), "npx a {folder}");
 });
 
 test("owner/repo is enough to import skills from GitHub", () => {

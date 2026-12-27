@@ -15,7 +15,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, Suspense, lazy, useEffect, useId, useRef, useState } from "react";
-import { filledHeaders, suggestedConfig, tokenHeader } from "./add-box-model";
+import { fillBlanks, filledHeaders, suggestedConfig, tokenHeader } from "./add-box-model";
 import { type Added, connectDraft, errorText } from "./connect-draft";
 import { ConnectSteps } from "./connect-steps";
 import { SecretInput } from "./connector-connect";
@@ -114,7 +114,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
   const [secret, setSecret] = useState(draft.client_secret ?? "");
   const [step, setStep] = useState<number | null>(null);
   const [failure, setFailure] = useState<{ reason: string | null; log: string | null } | null>(null);
-  const [askedWhy, setAskedWhy] = useState<string | null>(null);
+  const [askedWhy, setAskedWhy] = useState<{ reason: string | null; log: string | null } | null>(null);
   const run = useRef(0);
   useEffect(() => () => { run.current += 1; }, []);
   const busy = step !== null;
@@ -122,7 +122,9 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
   const keys = [...draft.missing, ...asked.filter((key) => !draft.missing.includes(key))];
   const blanks = onFill ? (draft.blanks ?? []) : [];
   const elsewhere = app && !insists ? app : null;
-  const complete = !draft.cannot_start && keys.every((key) => values[key]?.trim()) && blanks.every(({ text }) => fill[text]?.trim())
+  const complete = !draft.cannot_start && draft.missing.every((key) => values[key]?.trim())
+    // A log can name alternatives, so one of the keys it asks for is enough to try.
+    && (asked.length === 0 || asked.some((key) => values[key]?.trim())) && blanks.every(({ text }) => fill[text]?.trim())
     && (wants !== "token" || token.trim()) && (!draft.needs_secret || secret.trim());
 
   const withBlanks = async () => (blanks.length && onFill ? onFill(fill) : draft);
@@ -155,7 +157,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
       if (outcome.kind !== "failed") return setWants(outcome.kind);
       if (outcome.keys.length) {
         setAsked((keys) => [...new Set([...keys, ...outcome.keys])]);
-        setAskedWhy(outcome.reason);
+        setAskedWhy(outcome);
       } else setFailure(outcome);
     } catch (cause) {
       if (wanted()) setFailure({ reason: errorText(cause), log: null });
@@ -174,7 +176,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
   const title = t(failure && !busy ? "settings.connectors.couldNot" : "settings.connectors.connectNamed", { name: elsewhere?.name ?? shownName });
   const shownCommand = suggested ? suggestedConfig(draft) : draft.local && !pick ? draft.url : null;
   const inPlace = (command: string) =>
-    blanks.reduce((shown, { text, kind }) => (kind !== "value" && fill[text]?.trim() ? shown.replaceAll(text, () => fill[text].trim()) : shown), command);
+    fillBlanks(command, Object.fromEntries(blanks.filter(({ kind }) => kind !== "value").map(({ text }) => [text, fill[text]?.trim() ?? ""])));
   const facts = (
     <ul className={cn(CARD, "flex flex-col gap-4")} data-draft-facts="">
       <Fact icon={draft.local ? LaptopIcon : Globe02Icon} title={draft.local ? t("settings.connectors.runsLocal") : t("settings.connectors.connectsTo", { host: draft.program })}>
@@ -264,7 +266,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
           </FieldRow>
         );
       })}
-      {askedWhy && !failure && <p role="status" className="text-center text-sm text-muted-foreground" data-draft-asks="">{askedWhy}</p>}
+      {askedWhy && !failure && <p role="status" className="text-center text-sm text-muted-foreground" data-draft-asks="">{askedWhy.reason}</p>}
       {keys.map((key, index) => (
         <FieldRow key={key} stacked id={`${formId}-${index}`} label={key} description={t("settings.connectors.keyHint")}>
           <SecretInput
@@ -286,7 +288,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
       )}
       {!failure && !askedWhy && facts}
       <FlowDetails label={t("common.technicalDetails")}>
-        {failure?.log && <Command>{failure.log}</Command>}
+        {(failure ?? askedWhy)?.log && <Command>{(failure ?? askedWhy)?.log ?? ""}</Command>}
         <FieldRow stacked id={`${formId}-name`} label={t("settings.apiKeys.columnName")}>
           <Input id={`${formId}-name`} value={name} disabled={draft.exists} onChange={(event) => setName(event.target.value)} />
         </FieldRow>
@@ -323,7 +325,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
         </div>
       )}
       <FlowActions
-        start={!busy && failure ? (
+        start={!busy && (failure || askedWhy) ? (
           <Button type="button" variant="ghost" className="-ms-3 text-muted-foreground" onClick={() => void add(true)}>
             {t("settings.connectors.addAnyway")}
           </Button>
