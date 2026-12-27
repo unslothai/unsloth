@@ -12,6 +12,7 @@ import {
   useChatSplitStore,
 } from "../src/features/chat/stores/chat-split-store.ts";
 import {
+  isComposerStarting,
   releasePreStreamRunReservation,
   reservePreStreamRun,
 } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
@@ -77,6 +78,19 @@ test("leaving the split does not undo a newer navigation", () => {
   assert.equal(useChatSplitStore.getState().returnTo, undefined);
 });
 
+test("the first send owns its settings until the draft gets a saved ID", () => {
+  const token = reservePreStreamRun(["local"], { usesLocalModel: false });
+  assert.ok(token);
+  try {
+    assert.ok(isComposerStarting(null));
+    assert.ok(isComposerStarting("local"));
+    assert.ok(!isComposerStarting("other"));
+  } finally {
+    releasePreStreamRunReservation(token);
+  }
+  assert.ok(!isComposerStarting(null));
+});
+
 test("a pending send or live reply blocks both close and replacement", () => {
   const store = runtime("A");
   changeSplit(store, chat("B"));
@@ -109,8 +123,10 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   );
   assert.match(
     provider,
-    /splitPane && backgroundRuns\.get[\s\S]*?aui\.thread\(\)\.import\(source\.export\(\)\)[\s\S]*?source\.subscribe\(mirror\)/,
+    /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\)\)[\s\S]*?local\.import\(source\.export\(\)\)[\s\S]*?source\.subscribe\(mirror\)/,
   );
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /overlayRef\.current\?\.closest\("\.aui-thread-root"\)/);
   assert.match(pane, /splitPane=\{true\}/);
   assert.match(pane, /targetThreadId=\{split.threadId\}/);
   assert.match(pane, /syncActiveThreadId=\{false\}/);

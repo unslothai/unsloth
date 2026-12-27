@@ -84,6 +84,7 @@ function bridges(view: View): number {
     baseView: view,
     projectNewThreadNonce: "draft",
     baseBackgrounded: false,
+    splitFocused: false,
     contextMeterHost: null,
     markProjectRuntimeReady: () => {},
     handleCompactionCountChange: () => {},

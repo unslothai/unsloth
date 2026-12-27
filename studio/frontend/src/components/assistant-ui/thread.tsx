@@ -2959,13 +2959,14 @@ const GeneratedImageViewportOverlay: FC<{
 }> = ({ hideComposer, bottomOffsetPx }) => {
   const t = useT();
   const { overlay, closeOverlay } = useGeneratedImageOverlay();
+  const overlayRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!overlay) {
       return;
     }
-    document
-      .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
+    overlayRef.current?.closest(".aui-thread-root")
+      ?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
       ?.focus();
   }, [overlay]);
 
@@ -2974,7 +2975,7 @@ const GeneratedImageViewportOverlay: FC<{
   }
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-30">
+    <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-30">
       <button
         type="button"
         className="pointer-events-auto absolute inset-0 bg-background/65 dark:bg-background/55"

@@ -4472,6 +4472,7 @@ function ThreadContextUsageRecount({
 }
 
 const backgroundRuns = new Map<string, ThreadRuntime>();
+const splitThreads = new Map<string, ThreadRuntime>();
 
 function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | null {
   const aui = useAui();
@@ -4480,7 +4481,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     ({ threadListItem }) => threadListItem.remoteId,
   );
 
-  const loading = useAuiState(({ thread }) => splitPane && thread.isLoading);
+  const loading = useAuiState(({ thread }) => thread.isLoading);
   useEffect(() => {
     if (!mainThreadId || loading) return;
     const runtime = aui.threads().__internal_getAssistantRuntime?.();
@@ -4501,27 +4502,39 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         }
       }
     };
+    const id = remoteThreadId ?? mainThreadId;
+    const local = runtime?.threads.getById(mainThreadId);
     const register = () => {
-      for (const id of threadIds) useChatRuntimeStore.getState().registerThreadCancel(id, cancel);
+      if (splitPane && local) splitThreads.set(id, local);
+      for (const threadId of threadIds) {
+        useChatRuntimeStore.getState().registerThreadCancel(threadId, cancel);
+      }
     };
-    const source = splitPane && backgroundRuns.get(remoteThreadId ?? mainThreadId);
+    const source = (splitPane ? backgroundRuns : splitThreads).get(id);
     let unsubscribeMirror: (() => void) | undefined;
-    if (source) {
+    if (source?.getState().isRunning && local) {
       // Local live runs are excluded from backend history recovery.
+      const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
       const mirror = () => {
-        aui.thread().import(source.export());
+        local.import(source.export());
         if (!source.getState().isRunning) {
           unsubscribeMirror?.();
+          unsubscribeMirror = undefined;
           register();
         }
       };
-      unsubscribeMirror = source.subscribe(mirror);
+      const unsubscribe = source.subscribe(mirror);
+      unsubscribeMirror = () => {
+        unsubscribe();
+        unregisterStop();
+      };
       mirror();
     } else {
       register();
     }
     return () => {
-      unsubscribeMirror?.();
+      if (unsubscribeMirror) return unsubscribeMirror();
+      if (splitThreads.get(id) === local) splitThreads.delete(id);
       const store = useChatRuntimeStore.getState();
       let thread = null;
       for (const threadId of threadIds) {

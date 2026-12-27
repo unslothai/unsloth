@@ -352,6 +352,7 @@ import {
   resolvePreserveThinkingOnLoad,
   takeEffortDisplacedByPin,
   useChatRuntimeStore,
+  deferWhileThreadSettingsLoad,
 } from "./stores/chat-runtime-store";
 import {
   cancelContextBreakdownRefresh,
@@ -397,7 +398,7 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
-import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
+import { hasPreStreamRunReservation, isComposerStarting, subscribePreStreamRunReservations } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
@@ -5644,8 +5645,30 @@ export function ChatPage({
     !baseBackgrounded && !sameChat;
   const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
   const splitFocused = useChatRuntimeStore((s) => splitShown && s.activeThreadId === chatSplit?.threadId);
-  const focusMainPane = () => focusPane(useChatRuntimeStore.getState(), false);
-  const focusSplitPane = () => focusPane(useChatRuntimeStore.getState(), true);
+  const pendingFocus = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => pendingFocus.current?.(), [splitShown, chatSplit?.threadId]);
+  const requestPane = (right: boolean) => {
+    pendingFocus.current?.();
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    pendingFocus.current = () => {
+      cancelled = true;
+      stop?.();
+    };
+    const apply = () => {
+      if (cancelled) return;
+      const runtime = useChatRuntimeStore.getState();
+      if (isComposerStarting(runtime.activeThreadId)) {
+        stop ??= subscribePreStreamRunReservations(apply);
+        return;
+      }
+      stop?.();
+      if (!deferWhileThreadSettingsLoad(apply)) focusPane(runtime, right);
+    };
+    apply();
+  };
+  const focusMainPane = () => requestPane(false);
+  const focusSplitPane = () => requestPane(true);
   useLayoutEffect(() => {
     if (!splitFocused || (search.thread && search.thread !== activeThreadId)) {
       focusPane(useChatRuntimeStore.getState(), false);

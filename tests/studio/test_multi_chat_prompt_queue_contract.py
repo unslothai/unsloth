@@ -154,7 +154,7 @@ def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
     assert re.search(r"\breturn\b", after_stop)
     cancel_registrar = _between(
         RUNTIME_PROVIDER,
-        "function CancelRegistrar()",
+        "function CancelRegistrar(",
         "function ThreadBackendAutosave(",
     )
     assert "thread?.getState().isRunning" in cancel_registrar
@@ -1053,9 +1053,8 @@ def test_a_backgrounded_pane_autosaves_without_naming_itself_active():
     assert (
         "backgrounded: boolean;" in autosave
     ), "ThreadBackendAutosave has to be told, like every other sync component here"
-    assert (
-        "backgrounded={backgrounded || detached}" in RUNTIME_PROVIDER
-    ), "and the provider has to pass it, for a side chat too, or the prop is inert"
+    assert "const passive = backgrounded || detached || !syncActiveThreadId;" in RUNTIME_PROVIDER
+    assert "backgrounded={passive}" in RUNTIME_PROVIDER
 
     # Read at publish time: the save may resolve long after Compare hid the pane.
     assert "const backgroundedRef = useRef(backgrounded);" in autosave
@@ -1111,8 +1110,8 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         and append.index("!switchInFlight") < publish.start()
     ), "the guards have to come before the write they guard"
 
-    assert "const backgroundedRef = useRef(backgrounded || detached);" in RUNTIME_PROVIDER
-    assert "backgroundedRef.current = backgrounded || detached;" in RUNTIME_PROVIDER
+    assert "const backgroundedRef = useRef(passive);" in RUNTIME_PROVIDER
+    assert "backgroundedRef.current = passive;" in RUNTIME_PROVIDER
 
     # A ref, not the boolean, so the memoized runtime hook keeps its identity.
     hook_build = _between(
