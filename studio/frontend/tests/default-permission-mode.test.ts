@@ -27,8 +27,11 @@ type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts"
 
 const MODE_KEY = "unsloth_chat_permission_mode";
 const FULL_KEY = "unsloth_chat_full_access_saved";
-const ALWAYS_KEY = "unsloth_chat_always_allow";
-test.beforeEach(() => { browser.store.delete(ALWAYS_KEY); });
+const ALWAYS_PREFIX = "unsloth_chat_always_allow:";
+const savedKeys = () => [...browser.store.keys()].filter(key => key.startsWith(ALWAYS_PREFIX));
+test.beforeEach(() => {
+  for (const key of savedKeys()) browser.store.delete(key);
+});
 const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
@@ -219,7 +222,7 @@ test("Reset preferences forgets a saved Full access and its banner choice", asyn
     list.includes(`"${FULL_ACCESS_BANNER_HIDDEN_KEY}"`),
     "banner choice survives a reset",
   );
-  assert.ok(list.includes(`"${ALWAYS_KEY}"`), "Always allow survives a reset");
+  assert.match(source, /forgetAlwaysAllowed\(\)/);
 });
 
 test("Settings shows the saved default, and can save the open chat's own level as the default", async () => {
@@ -425,7 +428,7 @@ test("Always allow for a built-in tool holds in its chat after a restart, and As
   open(restarted, "chat-a");
   restarted().setPermissionMode("ask");
   restarted.module.forgetChatPermissions("chat-b");
-  assert.equal(browser.store.has(ALWAYS_KEY), false);
+  assert.deepEqual(savedKeys(), []);
   assert.equal((await load("always-allow-taken-back"))().alwaysAllowToolsBySession.size, 0);
 });
 
@@ -443,6 +446,24 @@ test("app tools, chats with no id yet and temporary chats are allowed only until
   assert.deepEqual([...(await load("saved-only"))().alwaysAllowToolsBySession.keys()], ["_default:saved"]);
 });
 
+test("an overlapping write in a second window cannot restore a revoked choice", async () => {
+  const first = await load("revoke-during-write");
+  first().allowToolAlways("_default:a", "read_file");
+  const second = await load("concurrent-write");
+  const write = browser.storage.setItem;
+  browser.storage.setItem = (key, value) => {
+    browser.storage.setItem = write;
+    first.module.forgetChatPermissions("a");
+    write(key, value);
+  };
+  try {
+    second().allowToolAlways("_default:b", "read_file");
+  } finally {
+    browser.storage.setItem = write;
+  }
+  assert.deepEqual([...(await load("after-overlap"))().alwaysAllowToolsBySession.keys()], ["_default:b"]);
+});
+
 test("a window editing before the storage event keeps the other window's choices", async () => {
   const first = await load("first-window");
   first().allowToolAlways("_default:a", "read_file");
@@ -458,17 +479,22 @@ test("a grant taken back in another window is not written back, and unreadable s
   const state = await load("always-allow-windows");
   state().allowToolAlways("_default:chat-a", "terminal");
   state().allowToolAlways("_default:chat-a", "mcp__cafe__send", "conn-a");
-  browser.store.delete(ALWAYS_KEY);
-  browser.fireWindowEvent("storage", { key: ALWAYS_KEY, newValue: null });
+  const [key] = savedKeys();
+  assert.ok(key);
+  browser.store.delete(key);
+  browser.fireWindowEvent("storage", { key, newValue: null });
   assert.deepEqual(
     [...(state().alwaysAllowToolsBySession.get("_default:chat-a") ?? [])],
     [["mcp__cafe__send", "conn-a"]],
   );
   state().allowToolAlways("_default:chat-b", "python");
-  assert.equal(browser.store.get(ALWAYS_KEY), '[["_default:chat-b",["python"]]]');
+  assert.deepEqual([...(await load("reopened-b"))().alwaysAllowToolsBySession.keys()], ["_default:chat-b"]);
+});
 
-  for (const bad of ["{", "{}", '[["_default",["terminal"]],["a:b",[1]],["a:b","terminal"],7]']) {
-    browser.store.set(ALWAYS_KEY, bad);
-    assert.equal((await load(`always-allow-bad-${bad.length}`))().alwaysAllowToolsBySession.size, 0);
+test("invalid saved choices allow nothing", async () => {
+  for (const bad of ["{", "{}", '["_default","terminal"]', '["a:b",1]', '["a:b","mcp__x__y"]']) {
+    browser.store.set(ALWAYS_PREFIX + bad, "1");
   }
+  browser.store.set(ALWAYS_PREFIX + '["a:b","terminal"]', "broken");
+  assert.equal((await load("always-allow-bad"))().alwaysAllowToolsBySession.size, 0);
 });

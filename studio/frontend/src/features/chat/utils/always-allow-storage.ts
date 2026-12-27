@@ -1,71 +1,82 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isThreadIncognito } from "./incognito-threads";
 import { isMcpToolName } from "./mcp-tool-name";
 
 type Grants = Map<string, Map<string, string>>;
-export const ALWAYS_ALLOW_KEY = "unsloth_chat_always_allow";
-const MAX_SAVED_CHATS = 500;
+export const ALWAYS_ALLOW_PREFIX = "unsloth_chat_always_allow:";
+const MAX_GRANTS = 500;
 
-function savedChat(scope: string): string {
+function threadOf(scope: string): string {
   const colon = scope.indexOf(":");
   return colon > 0 ? scope.slice(colon + 1) : "";
+}
+
+function canSave(scope: string, tool: string, connection: string, temporary?: ReadonlyMap<string, unknown>) {
+  const id = threadOf(scope);
+  return id && !temporary?.has(id) && !isThreadIncognito(id) && !connection && tool && !isMcpToolName(tool);
+}
+
+function grantKeys(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(ALWAYS_ALLOW_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+function parseKey(key: string): [string, string] | undefined {
+  try {
+    const pair: unknown = JSON.parse(key.slice(ALWAYS_ALLOW_PREFIX.length));
+    if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string") {
+      return [pair[0], pair[1]];
+    }
+  } catch { /* malformed key */ }
 }
 
 export function loadAlwaysAllowed(current?: Grants, temporary?: ReadonlyMap<string, unknown>): Grants {
   const grants: Grants = new Map();
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(ALWAYS_ALLOW_KEY) ?? "[]");
-    if (Array.isArray(raw)) {
-      for (const entry of raw.slice(-MAX_SAVED_CHATS)) {
-        if (!Array.isArray(entry)) continue;
-        const [scope, tools] = entry;
-        if (typeof scope !== "string" || !savedChat(scope) || !Array.isArray(tools)) continue;
-        const allowed = new Map<string, string>();
-        for (const tool of tools) {
-          if (typeof tool === "string" && tool && !isMcpToolName(tool)) allowed.set(tool, "");
-        }
-        if (allowed.size) grants.set(scope, allowed);
-      }
+    for (const key of grantKeys()) {
+      const pair = parseKey(key);
+      if (!pair || !canSave(pair[0], pair[1], "", temporary) || !(Number(localStorage.getItem(key)) > 0)) continue;
+      const [scope, tool] = pair;
+      grants.set(scope, (grants.get(scope) ?? new Map()).set(tool, ""));
     }
   } catch {
-    // Unreadable: every call asks again.
+    grants.clear();
   }
   for (const [scope, tools] of current ?? []) {
-    const thread = savedChat(scope);
     for (const [tool, connection] of tools) {
-      if (thread && !temporary?.has(thread) && !connection && !isMcpToolName(tool)) continue;
-      grants.set(scope, (grants.get(scope) ?? new Map()).set(tool, connection));
+      if (!canSave(scope, tool, connection, temporary)) {
+        grants.set(scope, (grants.get(scope) ?? new Map()).set(tool, connection));
+      }
     }
   }
   return grants;
 }
 
-function save(grants: Grants): void {
-  try {
-    if (!grants.size) return localStorage.removeItem(ALWAYS_ALLOW_KEY);
-    const entries = [...grants].slice(-MAX_SAVED_CHATS).map(([scope, tools]) => [scope, [...tools.keys()]]);
-    localStorage.setItem(ALWAYS_ALLOW_KEY, JSON.stringify(entries));
-  } catch {
-    // Never leave a revoked choice on disk if rewriting fails.
-    try { localStorage.removeItem(ALWAYS_ALLOW_KEY); } catch { /* storage unavailable */ }
-  }
-}
-
-// Another window's storage event may still be queued. Apply only this edit.
+// Independent keys: a concurrent grant must never rewrite another window's revocation.
 export function rememberTool(scope: string, tool: string, connection: string, temporary: ReadonlyMap<string, unknown>): void {
-  const thread = savedChat(scope);
-  if (!thread || temporary.has(thread) || connection || isMcpToolName(tool)) return;
-  const grants = loadAlwaysAllowed();
-  const tools = grants.get(scope) ?? new Map();
-  grants.delete(scope);
-  grants.set(scope, tools.set(tool, ""));
-  save(grants);
+  if (!canSave(scope, tool, connection, temporary)) return;
+  try {
+    localStorage.setItem(ALWAYS_ALLOW_PREFIX + JSON.stringify([scope, tool]), String(Date.now()));
+    const keys = grantKeys();
+    if (keys.length <= MAX_GRANTS) return;
+    const ages = keys.map(key => ({ key, time: Number(localStorage.getItem(key)) || 0 }));
+    ages.sort((a, b) => a.time - b.time);
+    for (const { key } of ages.slice(0, -MAX_GRANTS)) localStorage.removeItem(key);
+  } catch { /* memory only */ }
 }
 
-export function forgetAlwaysAllowed(current: Grants, threads?: (string | null | undefined)[]): Grants {
-  const keep = ([scope]: [string, Map<string, string>]) =>
-    !threads?.some((id) => id && scope.endsWith(`:${id}`));
-  save(threads ? new Map([...loadAlwaysAllowed()].filter(keep)) : new Map());
-  return threads ? new Map([...current].filter(keep)) : new Map();
+export function forgetAlwaysAllowed(current: Grants = new Map(), threads?: (string | null | undefined)[]): Grants {
+  const forget = (scope: string) => !threads || threads.some(id => id && scope.endsWith(`:${id}`));
+  try {
+    for (const key of grantKeys()) {
+      if (forget(parseKey(key)?.[0] ?? "")) localStorage.removeItem(key);
+    }
+  } catch { /* storage unavailable */ }
+  return new Map([...current].filter(([scope]) => !forget(scope)));
 }

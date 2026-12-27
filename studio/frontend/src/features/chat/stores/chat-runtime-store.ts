@@ -179,7 +179,7 @@ import {
 import { shouldAdvanceQueuedSettingsEpoch } from "../utils/queued-settings-epoch";
 import { prefillLabelShown, withPrefillFit } from "../lib/generation-progress";
 import {
-  ALWAYS_ALLOW_KEY,
+  ALWAYS_ALLOW_PREFIX,
   loadAlwaysAllowed,
   forgetAlwaysAllowed,
   rememberTool,
@@ -8149,10 +8149,10 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key === ALWAYS_ALLOW_KEY) {
+    if (event.key === null || event.key.startsWith(ALWAYS_ALLOW_PREFIX)) {
       useChatRuntimeStore.setState((state) => ({
         alwaysAllowToolsBySession: loadAlwaysAllowed(state.alwaysAllowToolsBySession, temporaryChatSettings),
-        chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+        chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + (event.newValue === null ? 1 : 0),
       }));
       return;
     }

@@ -19,6 +19,7 @@ import {
   useTemperatureUnit,
 } from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
+import { forgetAlwaysAllowed } from "@/features/chat/utils/always-allow-storage";
 // both are in an import cycle with this file, so their keys would still be in the temporal dead zone.
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
@@ -165,7 +166,6 @@ const PREFS_KEYS: string[] = [
   // Spelled out for the import cycle; pinned by a test.
   "unsloth_chat_full_access_saved",
   "unsloth_full_access_banner_hidden",
-  "unsloth_chat_always_allow",
   "unsloth_chat_sandbox_level",
   // loadPermissionMode falls back to this legacy key, so clear both or a reset restores it.
   "unsloth_chat_confirm_tool_calls",
@@ -228,6 +228,7 @@ async function resetAllPrefs() {
     return;
   }
   resetInProgress = true;
+  forgetAlwaysAllowed();
   for (const key of PREFS_KEYS) {
     try {
       localStorage.removeItem(key);
