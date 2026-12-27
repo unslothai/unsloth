@@ -3151,10 +3151,12 @@ def holds_an_answer(
 ) -> bool:
     asked = [
         word
-        for word in _words_or_pairs(query)
+        for word in dict.fromkeys(_words_or_pairs(query))
         if word not in store._ARCHIVE_STOPWORDS and not _HIRAGANA.fullmatch(word)
     ]
     words = list(dict.fromkeys(map(_singular, asked)))
+    if len(words) == 2 and _UNSPACED_RUN.match(words[0]) and words[0][1:] == words[1][:1]:
+        return False  # Three characters are one word.
     if not thread_id or len(words) < _LATER_WORDS or not enabled():
         return False
     conn = None
