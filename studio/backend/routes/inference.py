@@ -86,6 +86,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
     nullcontext,
+    suppress,
 )
 from dataclasses import dataclass, fields as dataclass_fields, replace
 
@@ -2138,6 +2139,7 @@ _TEARDOWN_TASK_RECANCEL_S = 0.01
 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S = 15.0
 _LIVE_PROGRESS_POLL_S = 0.25
 _ABANDONED_POLL_S = 0.5
+_PAUSE_POLL_S = 2.0
 _LIVE_DECODE_FRAME_INTERVAL_S = 0.25
 _APPROVAL_CACHE_RECLAIM_POLL_S = 0.25
 
@@ -4340,6 +4342,104 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
               (+c ^ (randomByte() & (15 >> (+c / 4)))).toString(16));
         };
+        const installPause = () => {
+          let paused = false;
+          const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
+          // String timers need global scope, never the shell's closure. Strict previews leave them to CSP.
+          const evaluate = new URLSearchParams(location.search).get("allow_network") === "1" ? window.eval : null;
+          // This name lets canvasStack() cut it from an error's stack.
+          const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
+          // WebKit keeps drawing in a hidden frame.
+          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"], ["requestIdleCallback", "cancelIdleCallback", "idle"]]) {
+            const start = window[name], clear = window[stop];
+            if (!start) continue;
+            window[name] = (run, ...rest) => {
+              if (typeof run !== "function") {
+                if (kind !== "timer" || !evaluate) return start(run, ...rest);
+                const source = String(run);
+                run = () => evaluate(source);
+              }
+              const id = start((...args) => {
+                if (!paused) unslothRenderArtifactTimer(run, args);
+                else if (name !== "setInterval") due.set(kind + id, [run, args]);
+              }, ...rest);
+              return id;
+            };
+            window[stop] = (id) => { due.delete(kind + id); clear(id); };
+          }
+          const forget = () => { for (const item of playing) if (item.paused ?? item.state !== "running") playing.delete(item); };
+          const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
+          const hold = (item) => {
+            if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
+            item.pause ? item.pause() : item.suspend();
+            wait(item);
+          };
+          for (const [kind, go, ...stops] of [["HTMLMediaElement", "play", "pause", "load"], ["AudioContext", "resume", "suspend"], ["SpeechSynthesis", "resume", "pause"]]) {
+            const proto = window[kind]?.prototype, start = proto?.[go];
+            if (!start) continue;
+            proto[go] = function () {
+              if (paused) {
+                wait(this);
+                return Promise.resolve();
+              }
+              forget();
+              playing.add(this);
+              return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
+            };
+            for (const name of stops) {
+              const stop = proto[name];
+              proto[name] = function () {
+                stopped.delete(this);
+                return stop.call(this);
+              };
+            }
+          }
+          const started = ({ target }) => {
+            playing.add(target);
+            forget();
+            if (paused) hold(target);
+          };
+          const { connect } = window.AudioNode?.prototype ?? {}, { speak, cancel } = window.SpeechSynthesis?.prototype ?? {};
+          if (connect) AudioNode.prototype.connect = function (...to) {
+            const { context } = this;
+            if (context.close) {
+              context.addEventListener("statechange", started);
+              started({ target: context });
+            }
+            return connect.apply(this, to);
+          };
+          if (speak) {
+            SpeechSynthesis.prototype.speak = function (text) {
+              if (paused) due.set(text, [() => this.speak(text), []]);
+              else speak.call(this, text);
+            };
+            SpeechSynthesis.prototype.cancel = function () {
+              for (const key of due.keys()) if (typeof key !== "string") due.delete(key);
+              cancel.call(this);
+            };
+          }
+          const autoplay = Object.getOwnPropertyDescriptor(window.HTMLMediaElement?.prototype ?? {}, "autoplay");
+          if (autoplay) Object.defineProperty(HTMLMediaElement.prototype, "autoplay", {
+            ...autoplay,
+            set(on) {
+              this.addEventListener("play", started);
+              autoplay.set.call(this, on);
+            },
+          });
+          return (on) => {
+            if (on === paused) return;
+            paused = on;
+            if (on) {
+              window.addEventListener("play", started, true);
+              return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
+            }
+            for (const [item, [src, shown]] of stopped) {
+              if (item.src === src && (!shown || item.isConnected)) (item.play ? item.play() : item.resume())?.catch(() => {});
+            }
+            stopped.clear();
+            for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
+          };
+        };
         // Stamp the load this frame was served for. A report still in flight
         // when the canvas is swapped would otherwise be read as the new one's.
         const loadVersion = new URLSearchParams(location.search).get("v") || "";
@@ -4504,7 +4604,8 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             } else if (data.command === "annotate") {
               if (data.on === true) annotation?.start(data.color);
               else annotation?.stop();
-            } else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
+            } else if (data.command === "pause") pause(data.on === true);
+            else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
             else if (data.command === "annotateNumbers") annotation?.number(data.numbers);
             else if (data.command === "agent" && typeof data.id === "string") {
               if (!agent && typeof data.code === "string" && data.code.length <= 262144) agent = buildAgent(data.code);
@@ -4518,12 +4619,19 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.
         installRandomUUIDFallback();
+        const pause = installPause();
         window.addEventListener("message", (event) => {
           // The canvas shares this window, so it can post to itself. Only the embedder drives unslothRenderArtifact().
           if (event.source !== parent) return;
           const data = event.data;
           if (!data || data.type !== "unsloth:artifact-html" || typeof data.html !== "string") return;
+          const usage = event.ports?.[0];
           unslothRenderArtifact(data.html);
+          if (!usage) return;
+          const reportUse = (event) => {
+            if (event.isTrusted) usage.postMessage(event.type !== "pagehide");
+          };
+          for (const type of ["pointerup", "keydown", "input", "drop", "pagehide"]) window.addEventListener(type, reportUse, true);
         });
       })();
     </script>
@@ -8821,6 +8929,9 @@ class _PrefillProgressSignal:
         self._decode: Optional[dict] = None
         self._decode_sent_at = 0.0
         self._decode_started = False
+        self.samples = 0
+        self.decoded = 0
+        self.tool_running = False
         # Counters, not a frame: the event loop sends each new compaction report once.
         self._compactions = 0
         self._compactions_sent = 0
@@ -8831,6 +8942,13 @@ class _PrefillProgressSignal:
         self._prefill_sent = self._prefill
         self._decode = None
         self._decode_started = False
+        self.decoded = 0
+
+    def tool_event(self, event: dict) -> None:
+        # A tool_start without arguments_text is still being written, not running.
+        self.tool_running = event["type"] == "tool_start" and "arguments_text" in event
+        if event["type"] == "tool_end":
+            self.round_ended()
 
     def compacting(self) -> None:
         if self._live:
@@ -8847,8 +8965,10 @@ class _PrefillProgressSignal:
         return self._live
 
     def __call__(self, sample: dict) -> None:
+        self.samples += 1
         progress = sample.get("prompt_progress")
         if isinstance(progress, dict):
+            self.decoded = 0
             processed = progress.get("processed")
             # Any change counts, so a new prefill round with a lower count renews too.
             if processed is not None and processed != self._last_processed:
@@ -8887,6 +9007,7 @@ class _PrefillProgressSignal:
         tokens = _live_count(sample.get("predicted_n"))
         if not tokens:
             return
+        self.decoded = tokens
         if not self._decode_started:
             # The first token has no decode rate; allow a full interval for speculative timing to settle.
             self._decode_started = True
@@ -8935,11 +9056,75 @@ class _PrefillProgressSignal:
         return True
 
 
+class _PauseWatch:
+    _AHEAD = 32
+
+    def __init__(self, llama_backend, signal: _PrefillProgressSignal):
+        slots = _positive_int_or_none(getattr(llama_backend, "effective_parallel_slots", None))
+        self._backend = llama_backend if signal.live and slots != 1 else None
+        self._signal = signal
+        self._samples = -1
+        self._ask_at = 0.0
+        self._asked: Optional[asyncio.Task] = None
+        self._shown = False
+
+    def _paused(self, slots) -> bool:
+        mine = self._signal.decoded
+        waits = False
+        for slot in slots or ():
+            if not isinstance(slot, dict) or not slot.get("is_processing"):
+                continue
+            step = slot.get("next_token")
+            # Older llama.cpp builds send an object here, not a list.
+            if isinstance(step, list) and step:
+                step = step[0]
+            decoded = _live_count(step.get("n_decoded")) if isinstance(step, dict) else None
+            near = 0 <= (decoded or 0) - mine <= self._AHEAD
+            # A paused slot shows n_prompt_tokens 0, or is_preempted when parked.
+            if decoded and (slot.get("is_preempted") or slot.get("n_prompt_tokens") == 0):
+                waits = waits or near or not mine
+            elif near:
+                return False
+        return waits
+
+    def poll(self) -> Optional[str]:
+        if self._backend is None:
+            return None
+        now = time.monotonic()
+        if self._signal.samples != self._samples or self._signal.tool_running:
+            self._samples = self._signal.samples
+            self._ask_at = now + _PAUSE_POLL_S
+            return self.end()
+        if self._asked is not None:
+            if not self._asked.done():
+                return None
+            slots, self._asked = self._asked.result(), None
+            if slots is False:
+                self._backend = None
+            elif self._paused(slots) and not self._shown:
+                self._shown = True
+                return 'data: {"type":"admission_status","state":"waiting","reason":"context_full"}\n\n'
+        elif now >= self._ask_at and not self._shown:
+            self._ask_at = now + _PAUSE_POLL_S
+            self._asked = asyncio.create_task(_llama_slots(self._backend))
+        return None
+
+    def end(self) -> Optional[str]:
+        if self._asked is not None:
+            self._asked.cancel()
+            self._asked = None
+        if not self._shown:
+            return None
+        self._shown = False
+        return 'data: {"type":"admission_status","state":"admitted"}\n\n'
+
+
 async def _stall_wait_frames(
     next_task,
     signal: _PrefillProgressSignal,
     first_timeout: float,
     abandoned: Optional[Callable[[], bool]] = None,
+    pause: Optional[_PauseWatch] = None,
 ):
     timeout = first_timeout
     waited = 0.0
@@ -8948,6 +9133,10 @@ async def _stall_wait_frames(
         if abandoned is not None:
             poll = min(poll, _ABANDONED_POLL_S)
         done_tasks, _ = await asyncio.wait({next_task}, timeout = poll)
+        if pause is not None:
+            frame = pause.end() if done_tasks else pause.poll()
+            if frame is not None:
+                yield frame
         if done_tasks:
             # Steps faster than the poll get their pending frames sent here.
             for _ in range(2):
@@ -10624,6 +10813,36 @@ def _as_ollama_manifest_request(request):
     except Exception:
         return request
     return request.model_copy(update = {"model_path": ref})
+
+
+def _as_strata_catalog_request(request):
+    """A cached copy of a Strata catalog build loads by repo id, as the Hub picker sends it."""
+    if getattr(request, "engine", None) != "strata" or getattr(request, "native_path_lease", None):
+        return request
+    from core.inference.engine_strata import (
+        QWEN4_REPO,
+        is_cached_catalog_copy,
+        is_qwen4_catalog_selection,
+    )
+    from core.inference.model_ids import hf_cache_repo_id
+    from hub.utils.paths import normalize_path
+
+    # Strata refuses these files by path, and an auto-switch sends the snapshot path.
+    path = normalize_path((request.model_path or "").strip())
+    if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
+        return request
+    copy = re.match(r"(.*?models--[^/]+/snapshots/[^/]+)(?:/+([^/]+))?", path)
+    if copy is None:
+        return request
+    variant = copy.group(2) or request.gguf_variant
+    if request.gguf_variant and variant.lower() != request.gguf_variant.lower():
+        return request
+    if not is_qwen4_catalog_selection(QWEN4_REPO, variant) or not is_cached_catalog_copy(
+        Path(copy.group(1)), variant
+    ):
+        return request
+    logger.info("Loading the cached Strata build %s by repo id", variant)
+    return request.model_copy(update = {"model_path": QWEN4_REPO, "gguf_variant": variant})
 
 
 def _as_local_scan_folder_request(request, owner_session: bool):
@@ -22758,6 +22977,7 @@ async def _load_model_impl(
     await _require_drafter_access(request)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     _requested_model_id = request.model_path
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -24373,6 +24593,7 @@ async def validate_model(
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     # Validation runs before /load; offline, the remote probe would refuse the id.
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -25920,7 +26141,7 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
     return {"cancelled": n}
 
 
-async def _llama_busy_slots(llama_backend) -> Optional[int]:
+async def _llama_slots(llama_backend) -> Union[list, bool, None]:
     port = getattr(llama_backend, "_port", None)
     if not getattr(llama_backend, "is_loaded", False) or not port:
         return None
@@ -25933,11 +26154,21 @@ async def _llama_busy_slots(llama_backend) -> Optional[int]:
                 headers = dict(getattr(llama_backend, "_auth_headers", None) or {}),
                 timeout = 2.0,
             )
+        if response.status_code == 501:
+            return False
         response.raise_for_status()
-        return sum(1 for s in response.json() if isinstance(s, dict) and s.get("is_processing"))
+        slots = response.json()
+        return slots if isinstance(slots, list) else None
     except Exception as exc:
         logger.debug("llama-server /slots read failed: %s", exc)
         return None
+
+
+async def _llama_busy_slots(llama_backend) -> Optional[int]:
+    slots = await _llama_slots(llama_backend)
+    if not isinstance(slots, list):
+        return None
+    return sum(1 for s in slots if isinstance(s, dict) and s.get("is_processing"))
 
 
 def _live_requests_on(slot) -> int:
@@ -33277,7 +33508,7 @@ def _build_external_messages(
     from core.inference.earlier_recalls import without_later_recalls
 
     # Before a provider's own ids replace the ones it goes by.
-    result = without_later_recalls(result)
+    result = close_open_tool_calls(without_later_recalls(result))
     originals = {
         tc["id"]
         for entry in result
@@ -34129,6 +34360,10 @@ class _ExternalCompactionPlan:
         "summary_failed",
         "summary_error",
         "record",
+        "writer",
+        "state",
+        "by_provider",
+        "cut_off",
     )
 
 
@@ -34143,9 +34378,10 @@ def _plan_external_compaction(
     branch: Optional[list[dict]] = None,
     written: tuple[dict, ...] = (),
     anchor = None,
+    writer = None,
 ) -> _ExternalCompactionPlan:
     """force ("manual": /compact, "overflow": provider refusal) summarises before the newest user turn even if it fits."""
-    from core.inference import cloud_compaction
+    from core.inference import cloud_compaction, provider_compaction
     from core.inference.context_window import (
         estimate_message_tokens_without_unpriced_media,
         prompt_budget,
@@ -34176,11 +34412,28 @@ def _plan_external_compaction(
         plan.pins = set()
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
-    record = cloud_compaction.stored_summary(thread_id, plan.body, written) if summarise else None
+    asks_provider = writer is not None and (
+        force == "manual" or not provider_compaction.failed_before(thread_id, writer)
+    )
+    plan.writer = writer if asks_provider else None
+
+    def _readable(state: dict) -> bool:
+        return provider_compaction.reads(writer, state)
+
+    record = (
+        cloud_compaction.stored_summary(thread_id, plan.body, written, _readable)
+        if summarise
+        else None
+    )
     plan.covered = int(record["covered_messages"]) if record else 0
     plan.summary = record["summary"] if record else None
+    state = record.get("provider_state") if record else None
+    plan.by_provider = state is not None
+    plan.state = state if state and _readable(state) else None
     plan.current = (
-        cloud_compaction.apply_summary(messages, plan.summary, plan.covered, keep_ids = plan.pins)
+        cloud_compaction.apply_summary(
+            messages, plan.summary, plan.covered, keep_ids = plan.pins, state = plan.state
+        )
         if record
         else messages
     )
@@ -34195,10 +34448,10 @@ def _plan_external_compaction(
             plan.budget,
             "search_conversation" not in _catalog_names(tools) and not skips_lookup,
         )
-    cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
+    plan.cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
     )
-    if summarise and (force or over) and cut_off:
+    if summarise and (force or over) and plan.cut_off and not plan.writer:
         plan.summary_failed = True
     elif summarise and (force or over):
         tail_tokens = 0 if force else cloud_compaction.tail_token_budget(plan.budget)
@@ -34221,6 +34474,73 @@ def _plan_external_compaction(
     return plan
 
 
+async def _compact_by_provider(
+    plan: _ExternalCompactionPlan,
+    payload,
+    *,
+    client,
+    tools: Optional[list[dict]],
+    hosted_tools: Optional[list[str]],
+    as_sent: Callable[[list[dict]], list[dict]],
+) -> bool:
+    from core.inference import cloud_compaction, provider_compaction
+
+    thread_id = str(payload.thread_id) if payload.thread_id else None
+    if any(
+        isinstance(message.get("content"), list)
+        and any(
+            isinstance(part, dict) and part.get("type") == "compaction"
+            for part in message["content"]
+        )
+        for message in plan.body
+    ):
+        return False
+    kept = {id(message) for message in plan.body[plan.cut :]}
+    older = as_sent([message for message in plan.current if id(message) not in kept])
+    prompt_tokens = plan.count(older)
+    try:
+        state = await provider_compaction.compact(
+            plan.writer,
+            older,
+            payload,
+            client = client,
+            thread_id = thread_id,
+            tools = tools,
+            hosted_tools = hosted_tools,
+            prompt_tokens = prompt_tokens,
+        )
+        summary = state["block"].get("content") or ""
+        if not summary:
+            state["quoted_tokens"] = cloud_compaction.quote_budget(plan.budget, prompt_tokens)
+        current = cloud_compaction.apply_summary(
+            plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
+        )
+        beside = plan.count([message for message in current if id(message) not in kept])
+        room = (1 - cloud_compaction.TAIL_BUDGET_SHARE) * (plan.budget or math.inf)
+        if beside > room or plan.count(current) >= plan.count(plan.current):
+            if plan.force != "manual":
+                provider_compaction.remember_failure(thread_id, plan.writer)
+            raise cloud_compaction.SummaryFailed("the provider's result freed too little room")
+    except cloud_compaction.SummaryFailed as exc:
+        logger.warning(
+            "external_provider.compaction_failed", error = str(exc), model = plan.writer.model
+        )
+        return False
+    plan.record = await asyncio.to_thread(
+        cloud_compaction.save_summary,
+        thread_id,
+        covered = plan.body[: plan.cut],
+        summary = summary,
+        model = plan.writer.model,
+        manual = plan.force == "manual",
+        state = state,
+    )
+    plan.summary, plan.covered, plan.current = summary, plan.cut, current
+    plan.state, plan.by_provider = state, True
+    provider_compaction.forget_failure(thread_id, plan.writer)
+    return True
+
+
 async def _finish_external_compaction(
     plan: _ExternalCompactionPlan,
     payload,
@@ -34230,6 +34550,8 @@ async def _finish_external_compaction(
     tools: Optional[list[dict]] = None,
     branch: Optional[list[dict]] = None,
     tool_loop: bool = False,
+    hosted_tools: Optional[list[str]] = None,
+    as_sent: Callable[[list[dict]], list[dict]] = lambda messages: messages,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """Summarise what the plan asked for (falling back to eviction when the call fails), then
     let the evicting fit catch whatever still does not fit."""
@@ -34242,10 +34564,21 @@ async def _finish_external_compaction(
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
     count = plan.count
+    summarised_now = bool(plan.to_summarise and plan.writer) and await _compact_by_provider(
+        plan,
+        payload,
+        client = client,
+        tools = tools,
+        hosted_tools = hosted_tools,
+        as_sent = as_sent,
+    )
     current = plan.current
     summary_failed = plan.summary_failed
-    summarised_now = False
-    if plan.to_summarise:
+    if plan.to_summarise and not summarised_now and plan.cut_off:
+        summary_failed = True
+    elif plan.to_summarise and not summarised_now:
+        if plan.covered and not plan.summary:
+            plan.to_summarise = plan.body[: plan.cut]
         reply_tokens = cloud_compaction.summary_max_tokens(plan.budget)
         # The whole window when it is known: the threshold only says when to compact.
         room = payload.context_window or plan.context_length
@@ -34326,6 +34659,7 @@ async def _finish_external_compaction(
                 manual = plan.force == "manual",
             )
             plan.summary, plan.covered = summary, plan.cut
+            plan.state, plan.by_provider = None, False
             current = cloud_compaction.apply_summary(
                 plan.messages, summary, plan.covered, keep_ids = plan.pins
             )
@@ -34381,7 +34715,7 @@ async def _finish_external_compaction(
             "boundary_messages": plan.covered,
             "fits": True,
             "summarized": True,
-            "summary_source": "unsloth",
+            "summary_source": "provider" if plan.by_provider else "unsloth",
             "prompt_tokens_before": plan.prompt_tokens,
             "prompt_tokens_after": count(current),
         }
@@ -34959,19 +35293,46 @@ async def _proxy_to_external_provider(
             from core.inference import cloud_compaction
 
             class _SummaryClient:
-                def stream_chat_completion(self, *, messages, max_tokens, **kwargs):
-                    return client.stream(
+                provider_type = "openai_codex"
+
+                async def stream_chat_completion(
+                    self,
+                    *,
+                    messages,
+                    max_tokens,
+                    tools = None,
+                    tool_choice = None,
+                    reasoning_effort = None,
+                    compact = False,
+                    read_timeout = None,
+                    **_kwargs,
+                ):
+                    stream = client.stream(
                         provider_id = payload.provider_id,
                         thread_id = payload.thread_id,
                         messages = messages,
                         model = model,
                         max_tokens = max_tokens,
-                        reasoning_effort = None,
-                        tools = None,
-                        tool_choice = "none",
+                        reasoning_effort = reasoning_effort,
+                        tools = tools,
+                        tool_choice = tool_choice,
                         cancel_event = cancel_event,
+                        **({"compact": True, "read_timeout": read_timeout} if compact else {}),
                     )
+                    try:
+                        async for line in stream:
+                            yield line
+                    finally:
+                        await stream.aclose()
+                    if cancel_event.is_set():
+                        raise CodexTransportError("The reply was stopped.")
 
+            compaction_writer = None
+            if payload.compaction_mode == "provider":
+                from core.inference import provider_compaction
+                compaction_writer = provider_compaction.writer_for(
+                    _SummaryClient, model, payload.provider_id
+                )
             manual = bool(payload.compact_context and payload.thread_id)
             checkpoint = payload.compaction_mode == "checkpoint"
             replay = False
@@ -34993,8 +35354,19 @@ async def _proxy_to_external_provider(
                 from core.inference.prompt_usage import PromptUsage
                 codex_usage = PromptUsage(_codex_window)
 
-            async def fit_turn(messages, tools, refused):
+            async def fit_turn(
+                messages,
+                tools,
+                refused,
+                block_refused = False,
+            ):
                 nonlocal manual
+                if block_refused:
+                    refused = None
+                    await asyncio.to_thread(
+                        cloud_compaction.forget_provider_state, payload.thread_id
+                    )
+                    written[:] = cloud_compaction.without_provider_state(written)
                 if refused is not None:
                     if not _codex_auto:
                         yield None
@@ -35056,6 +35428,7 @@ async def _proxy_to_external_provider(
                         branch = chat_messages,
                         written = tuple(written),
                         anchor = codex_usage,
+                        writer = compaction_writer,
                     )
                     if plan.to_summarise:
                         yield cloud_compaction.COMPACTING_SSE_LINE
@@ -35067,6 +35440,9 @@ async def _proxy_to_external_provider(
                         tools = tools,
                         branch = chat_messages,
                         tool_loop = bool(policy),
+                        as_sent = lambda sent: _date_a_fitted_system_turn(
+                            sent, request, bool(policy)
+                        ),
                     )
                     if plan.record:
                         written.append(plan.record)
@@ -35775,6 +36151,10 @@ async def _proxy_to_external_provider(
         client.stream_chat_completion = _stream_chat_or_without_thoughts
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
+    _compaction_writer = None
+    if managed is None and payload.compaction_mode == "provider":
+        from core.inference import provider_compaction
+        _compaction_writer = provider_compaction.writer_for(client, model, payload.provider_id)
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
     _auto_summary = bool(payload.compaction_threshold) and _rolling and not _evict_only
     # /compact. A saved thread only, so the summary outlives this request.
@@ -35877,6 +36257,14 @@ async def _proxy_to_external_provider(
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
+        block_refused = force == "overflow" and cloud_compaction.compacted_block_refused()
+        if block_refused:
+            force = None
+            await asyncio.to_thread(
+                cloud_compaction.forget_provider_state,
+                str(payload.thread_id) if payload.thread_id else None,
+            )
+            _written_summaries[:] = cloud_compaction.without_provider_state(_written_summaries)
         if force == "overflow":
             # Unfitted rounds send the live conversation, leaving _last_fit stale.
             refused = _last_fit if _fit_active and _last_fit is not None else messages
@@ -35921,6 +36309,7 @@ async def _proxy_to_external_provider(
                     branch = _request_branch,
                     written = tuple(_written_summaries),
                     anchor = _usage_anchor,
+                    writer = _compaction_writer,
                 )
             if plan.to_summarise and not _non_stream_custom_responses:
                 yield cloud_compaction.COMPACTING_SSE_LINE
@@ -35932,6 +36321,14 @@ async def _proxy_to_external_provider(
                 tools = tools,
                 branch = _request_branch,
                 tool_loop = run_studio_tool_loop and not _calls_disabled and not _recall_withdrawn,
+                hosted_tools = (
+                    hosted_only_tools(provider_type, payload.enabled_tools)
+                    if run_studio_tool_loop and not _recall_only_loop
+                    else payload.enabled_tools
+                ),
+                as_sent = lambda sent: _date_a_fitted_system_turn(
+                    sent, request, run_studio_tool_loop
+                ),
             )
             if plan.record is not None:
                 _written_summaries.append(plan.record)
@@ -35940,7 +36337,7 @@ async def _proxy_to_external_provider(
         _refuse_what_ollama_would_cut(provider_type, truncation, payload.context_window)
         fitted = _date_a_fitted_system_turn(fitted, request, run_studio_tool_loop)
         # Measure whether the refit shrank: a replayed summary reports drops on every fit.
-        _overflow_shrunk = (
+        _overflow_shrunk = block_refused or (
             force == "overflow" and _external_token_counter(payload, tools)(fitted) < refused_tokens
         )
         _last_fit = fitted
@@ -35982,6 +36379,11 @@ async def _proxy_to_external_provider(
     async def _external_overflow_refit(messages, tools = _external_fit_tools):
         """Returns (None, None, None) if the refit is no smaller, so the refusal stands."""
         nonlocal _external_truncation
+        from core.inference.cloud_compaction import compacted_block_refused
+
+        if not _rolling and not compacted_block_refused():
+            yield (None, None, None)
+            return
         earlier, _external_truncation = _external_truncation, None
         async for step in _external_fit_steps(messages, tools, force = "overflow"):
             if isinstance(step, str):
@@ -35992,8 +36394,7 @@ async def _proxy_to_external_provider(
                 _external_truncation = earlier
             yield step if changed else (None, None, None)
 
-    # With auto-compact off, the user gets the provider's refusal as is.
-    _overflow_recovery = managed is None and _rolling
+    _overflow_recovery = managed is None and (_rolling or _compaction_writer is not None)
 
     _deferred_fit_plan = None
     # An overflow refit starts from the transcript, not a prompt already holding a summary.
@@ -36026,6 +36427,7 @@ async def _proxy_to_external_provider(
             tools = _external_fit_tools,
             auto = _auto_summary,
             force = "manual" if _manual_summary_pending else None,
+            writer = _compaction_writer,
         )
         _manual_summary_pending = False
         if _prefit_plan.to_summarise and payload.stream and not _non_stream_custom_responses:
@@ -39561,6 +39963,7 @@ async def produce_openai_chat_completions(
             _gguf_monitor_callback,
             live = bool(payload.stream and _ui_events and not _wants_multiple_choices(payload)),
         )
+        _gguf_pause = _PauseWatch(llama_backend, _gguf_prefill_signal)
         _gguf_perf_callback = _gguf_prefill_signal if payload.stream else _gguf_monitor_callback
 
         # mcp_enabled also opens the tool loop but must still honor a CLI --disable-tools policy.
@@ -40077,7 +40480,11 @@ async def produce_openai_chat_completions(
                                 else _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S
                             )
                             async for stall_line in _stall_wait_frames(
-                                next_task, _gguf_prefill_signal, wait_timeout, abandoned
+                                next_task,
+                                _gguf_prefill_signal,
+                                wait_timeout,
+                                abandoned,
+                                _gguf_pause,
                             ):
                                 yield stall_line
                             if not next_task.done():
@@ -40147,8 +40554,7 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] in ("tool_start", "tool_end"):
-                            if event["type"] == "tool_end":
-                                _gguf_prefill_signal.round_ended()
+                            _gguf_prefill_signal.tool_event(event)
                             if event["type"] == "tool_start":
                                 # Gated on _ui_events: the stamp is set once, and a caller blind to the card would report the tool run as TTFT.
                                 if _ui_events:
@@ -40847,6 +41253,7 @@ async def produce_openai_chat_completions(
                                 _gguf_prefill_signal,
                                 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
                                 abandoned,
+                                _gguf_pause,
                             ):
                                 yield stall_line
                             if not next_task.done():
@@ -51166,10 +51573,8 @@ def _count_chat_context_tokens(
             backend,
             thread_id,
             messages,
-            tuple(
-                (template_kwargs or {}).get(name)
-                for name in ("enable_thinking", "preserve_thinking", "reasoning_effort")
-            ),
+            template_kwargs,
+            tools,
         )
         if sticky > 0 or recap.get("sticky_thoughts") or earlier.goes_on(messages):
             fitted, truncation = _fit_with_instruction_pins(
@@ -55543,7 +55948,80 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    return _tool_results_in_call_order(_drop_empty_assistant_sentinels(merged))
+    # Closed first: results are only put in order once every call has one.
+    return _tool_results_in_call_order(
+        close_open_tool_calls(_drop_empty_assistant_sentinels(merged))
+    )
+
+
+_TOOL_INTERRUPTED = "Error: the tool call was interrupted before it returned a result."
+
+
+_FOLDED_RESULT_ID = re.compile(r'"tool_call_id": ("(?:[^"\\]|\\.)*")')
+
+
+def _folded_result_ids(content) -> list[str]:
+    parts = content if isinstance(content, list) else [{"text": content}]
+    texts = [part.get("text") for part in parts if isinstance(part, dict)]
+    ids = []
+    for text in texts:
+        if isinstance(text, str) and '"tool_response"' in text:
+            for found in _FOLDED_RESULT_ID.findall(text):
+                with suppress(ValueError):
+                    ids.append(json.loads(found))
+    return ids
+
+
+def close_open_tool_calls(messages: list[dict]) -> list[dict]:
+    missing: dict[int, list[dict]] = {}
+    # Backwards, so an id a server uses again in a later turn only answers the call before it.
+    answered: set = set()
+    unnamed = followed = False
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        role = message.get("role")
+        if role == "tool":
+            result_id = message.get("tool_call_id")
+            if isinstance(result_id, str) and result_id:
+                answered.add(result_id)
+            else:
+                unnamed = True
+            continue
+        if role == "user":
+            answered.update(_folded_result_ids(message.get("content")))
+        elif role == "assistant":
+            calls = message.get("tool_calls")
+            ids = [
+                call["id"] if isinstance(call, dict) and isinstance(call.get("id"), str) else ""
+                for call in (calls if isinstance(calls, list) else ())
+            ]
+            # Open unless a user or assistant follows: the client may still be running its tools.
+            if followed and not unnamed:
+                missing[i] = [
+                    _interrupted_result(call)
+                    for call, call_id in zip(calls or (), ids)
+                    if call_id and call_id not in answered and not is_server_builtin_call(call)
+                ]
+            answered.difference_update(ids)
+            unnamed = False
+        followed = True
+    if not any(missing.values()):
+        return messages
+    out: list[dict] = []
+    pending: list[dict] = []
+    for i, message in enumerate(messages):
+        if message.get("role") != "tool":
+            out += pending
+            pending = missing.get(i, [])
+        out.append(message)
+    return out + pending
+
+
+def _interrupted_result(call: dict) -> dict:
+    result = {"role": "tool", "tool_call_id": call["id"], "content": _TOOL_INTERRUPTED}
+    function = call.get("function")
+    name = function.get("name") if isinstance(function, dict) else None
+    return {**result, "name": name} if name else result
 
 
 # Some local templates pair tool results by position.
@@ -57477,7 +57955,7 @@ def _refuse_disabled_nvfp4_request(request: Any) -> None:
         raise HTTPException(status_code = 400, detail = str(exc))
 
 
-async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
+async def _refuse_disabled_nvfp4_checkpoint(request: Any, allow_network: bool = True) -> None:
     """Must run after account checks."""
     from core.inference.diffusion_nvfp4_flag import (
         nvfp4_diffusion_enabled,
@@ -57491,6 +57969,9 @@ async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
             refuse_disabled_nvfp4_checkpoint,
             getattr(request, "model_path", None),
             getattr(request, "base_repo", None),
+            getattr(request, "gguf_filename", None),
+            getattr(request, "hf_token", None),
+            allow_network,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
@@ -57988,7 +58469,7 @@ async def load_diffusion_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request)
+    await _refuse_disabled_nvfp4_checkpoint(request, allow_network)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "image", user_initiated = user_initiated

@@ -43,6 +43,7 @@ from core.inference.llama_server_args import (
 )
 from core.inference.runtime_context import MAX_REQUESTABLE_CONTEXT
 from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
+from utils.valid_unicode import valid_unicode
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
@@ -3085,6 +3086,8 @@ class ChatMessage(BaseModel):
     ``role="tool"`` is resolved at the ``ChatCompletionRequest`` layer.
     """
 
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     role: Literal["system", "user", "assistant", "tool", "developer"] = Field(
         ..., description = "Message role"
     )
@@ -3843,12 +3846,14 @@ class ChatCompletionRequest(BaseModel):
             "keeps the loaded context minus the reply reserve."
         ),
     )
-    compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
+    compaction_mode: Optional[Literal["summary", "provider", "rolling", "checkpoint"]] = Field(
         None,
         description = (
             "[x-unsloth] How a cloud connection compacts once compaction_threshold is "
             "passed, and on compact_context. "
             "'summary' (the default) asks the same model to summarise the older turns. "
+            "'provider' has Claude or OpenAI compact them itself, and is 'summary' on any "
+            "other connection or when that fails. "
             "'rolling' and 'checkpoint' make no summary call and drop whole oldest turns "
             "into the thread's archive, where search_conversation and inline recall find "
             "them: 'rolling' drops just enough on each request, 'checkpoint' resets to the "
@@ -4594,6 +4599,8 @@ class ResponsesFunctionTool(BaseModel):
 class ResponsesRequest(BaseModel):
     """OpenAI Responses API request."""
 
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     model: str = Field("default", description = "Model identifier")
     input: Union[str, list[ResponsesInputItem]] = Field(
         default = [],
@@ -4940,6 +4947,8 @@ def _is_repeated_claude_style_reminder(text: str, retained_system: list[str]) ->
 
 
 class AnthropicMessage(BaseModel):
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     role: Literal["user", "assistant"]
     content: Union[str, list[AnthropicContentBlock]]
 

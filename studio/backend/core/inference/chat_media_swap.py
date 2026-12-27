@@ -613,6 +613,26 @@ def resolve_swap_pick(name: str):
     return None if pick is None else _retired_copy_as_base(pick)
 
 
+def _downloaded_build(pick) -> dict:
+    """Load settings of a build that is on disk; a load by repo id would otherwise download the rest unasked."""
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_locality import cached_build, snapshot_load_repo
+    from core.inference.media_switch_errors import UNSIZED_MISSING
+
+    if pick.gguf_filename or (
+        os.path.isdir(pick.model_path) and snapshot_load_repo(DIFFUSION, pick) is None
+    ):
+        return {}
+    missing, overrides = cached_build(DIFFUSION, pick)
+    # None is no answer, as offline: that load cannot download either.
+    if missing:
+        size = "" if missing == UNSIZED_MISSING else f" About {missing / 1e9:.1f} GB is missing."
+        raise SwapUnavailable(
+            f"Error: '{pick.model_id}' is not fully downloaded.{size} Load it once on the Images page."
+        )
+    return overrides
+
+
 class StudioImage:
     def __init__(
         self,
@@ -626,7 +646,7 @@ class StudioImage:
         self.load_timeout_s = 600.0
         # Only this swap's admitted load is ever unloaded.
         self._admitted: Optional[tuple[str, Any]] = None
-        self._prepared: Optional[tuple[str, Any]] = None
+        self._prepared: Optional[tuple[str, Any, dict]] = None
 
     async def prepare(self, name: str) -> None:
         from core.inference.media_locality import is_edit_only
@@ -636,7 +656,7 @@ class StudioImage:
             raise SwapUnavailable(f"Error: no downloaded image model matches '{name}'.")
         if await asyncio.to_thread(is_edit_only, pick):
             raise SwapUnavailable(f"Error: '{pick.model_id}' only edits images.")
-        self._prepared = (name, pick)
+        self._prepared = (name, pick, await asyncio.to_thread(_downloaded_build, pick))
 
     async def load(self, name: str, should_abort) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -646,9 +666,9 @@ class StudioImage:
 
         if self._prepared is None or self._prepared[0] != name:
             await self.prepare(name)
-        pick = self._prepared[1]
+        _, pick, build = self._prepared
         await _start_load(
-            DIFFUSION, pick, self.subject, **({"loras": self.loras} if self.loras else {})
+            DIFFUSION, pick, self.subject, **build, **({"loras": self.loras} if self.loras else {})
         )
         self._admitted = (name, pick)
         backend = backend_for(DIFFUSION)

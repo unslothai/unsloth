@@ -69,7 +69,7 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
 }
 
 function editHint({ sessionId, file, edits }: ProjectPlace, above = false): string {
-  // Told to "edit" a .docx, small models write plain text over it, so only text and HTML say "edit".
+  // Told to "edit" a .docx, small models overwrite it with text.
   const verb = isTextAttachmentName(file) || /\.x?html?$/i.test(file) ? "edit" : "save your change to";
   const change = `${verb} ${JSON.stringify(file)}${sessionId.startsWith("project-") ? " in the project" : ""}`;
   if (!edits && !above) return `; only when the user asks to change this file, ${change}; a new version gets its own file`;
@@ -90,7 +90,7 @@ function withMarkedFile(attachment: unknown, sessionId?: string): unknown {
   if (!projectPlace || !isPlacedIn(projectPlace, sessionId)) return attachment;
   const marks = parseAnnotationsContent((content[0] as { text?: string } | undefined)?.text);
   if (!marks) return attachment;
-  // Above the marks, small models often only sum up what is asked.
+  // Above the marks, small models often only sum up the request.
   const note = { type: "text", text: savedNote(marks.file, projectPlace.file, editHint(projectPlace, true)) };
   return { ...(attachment as object), content: [...content, note], projectPlace: undefined };
 }

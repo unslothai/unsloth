@@ -4293,6 +4293,8 @@ export const tr = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Bellek bekleniyor: çalışan diğer sohbetler paylaşılan bağlamı dolduruyor. Bu sohbet kendiliğinden devam edecek.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Yanıtlar" },

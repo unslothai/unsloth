@@ -121,6 +121,15 @@ def test_gemma_on_rocm_raises_the_target_once(have):
     assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
 
 
+def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2620")
+    steps = {**LEND, "LLAMA_KV_LEND_STEP": "16384"}
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), steps, "qwen4exp", 1500) == _cmd("2812")
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), steps, "qwen4exp") is None
+    assert L._gemma_rocm_fit_target_argv(_cmd("2012"), {}, "gemma4", 1500) == _cmd("2268")
+    assert L._gemma_rocm_fit_target_argv(_cmd("2268"), {}, "gemma4", 1500) is None
+
+
 @pytest.mark.parametrize(
     "cmd, arch",
     [
@@ -541,7 +550,12 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     want = ["608" if f == "--fit-target" else x for f, x in zip(flags, off["argv"])]
     assert H.normalize(on["argv"], None) == H.normalize(want, None)
     today = {k: v for k, v in off["env_added"].items() if k != switch}
-    prompts = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_EXPERTS_AT": "1"}
+    prompts = {
+        "LLAMA_MOE_PROMPT_CHAIN": "1",
+        "LLAMA_MOE_EXPERTS_AT": "1",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+        "GGML_CUDA_HC_UPMIX": "3",
+    }
     assert on["env_added"] == {**today, **prompts, pool: "288", graphs: "224"}
     assert H.flag(user["argv"], "--fit-target") != "608"
     assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
@@ -658,3 +672,26 @@ def test_qwen4_iq3_on_a_16_gb_radeon_keeps_room_in_a_full_context(tmp_path):
         before = {k: v for k, v in off["env_added"].items() if k != "UNSLOTH_MOE_PROMPT_FREE_FLOOR"}
         assert not set(room) & set(before), ram
         assert new["env_added"] == {**before, **room}, ram
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_only(tmp_path):
+    switches = tuple(f"LLAMA_MOE_PROMPT_{x}" for x in ("CHAIN", "IDS_ONCE", "CHAIN_LAYER"))
+    build = {"lib_names": ("GGML_HIP_FREE_WAIT_MS", *switches)}
+    r9700 = {"card": "AMD Radeon AI PRO R9700", **build}
+    cards = {
+        "new": r9700,
+        "off": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_CHAIN": "0"}},
+        "nofloor": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "rx9060": {"card": "AMD Radeon RX 9060 XT", **build},
+    }
+    cell = "rocm-linux|qwen4_35b_a3b_{}|v16|g4|r{}|{}".format
+    ids = [cell("q4kxl", 64, card) for card in cards]
+    ids += [cell("q4kxl", 32, "new"), cell("iq3xxs", 64, "new")]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
+    rows = {id_: plans[id_][0] for id_ in ids}
+    got = {id_: [row["env_added"].get(x) for x in switches] for id_, row in rows.items()}
+    assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
+    new, off = rows[ids[0]], rows[ids[1]]
+    assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)

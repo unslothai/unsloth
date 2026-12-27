@@ -14,6 +14,10 @@ export function queueTemporaryCharacterChat(nonce: string, chat: TemporaryCharac
   waiting = { nonce, chat };
 }
 
+export function awaitsTemporaryCharacterChat(nonce: string): boolean {
+  return waiting?.nonce === nonce;
+}
+
 export function takeTemporaryCharacterChat(nonce: string): TemporaryCharacterChat | null {
   if (waiting?.nonce !== nonce) return null;
   const { chat } = waiting;
