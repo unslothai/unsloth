@@ -5883,3 +5883,173 @@ def test_a_turn_found_only_by_its_meaning_comes_before_matches_on_common_words(c
 
     monkeypatch.setattr(retrieval, "retrieve_dense", no_model)
     assert order(query)
+
+
+def _vectors(conn, thread_id):
+    rows = conn.execute(
+        "SELECT sha256, embedding_model FROM documents WHERE scope = ?",
+        (store.conversation_archive_scope(thread_id),),
+    ).fetchall()
+    return len(rows), sum(row[1] != conversation_archive.LEXICAL_ONLY_IDENTITY for row in rows)
+
+
+def test_a_question_leaves_many_missing_vectors_to_the_gap_after_the_reply(conn, monkeypatch):
+    turns = _gap_thread("later-vectors", 90, tag = "later")
+    calls = _counting_encoder(monkeypatch)
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("later-vectors", turns, evicted = evicted)
+    assert conversation_archive.archive_turns("later-vectors", *evicted, rest_later = True) == 90
+    assert calls == [] and _vectors(conn, "later-vectors") == (90, 0)
+    found = conversation_archive.recall("later-vectors", "later question 80 unique 80")
+    assert "later answer 80" in found[0]
+    with monkeypatch.context() as patch:
+        # The next question sees that before it splits a single turn.
+        patch.setattr(conversation_archive, "_turn_chunks", None)
+        conversation_archive.archive_turns("later-vectors", *evicted, rest_later = True)
+
+    monkeypatch.setattr(conversation_archive, "_STORE_EVERY", 32)
+    _run_gap()
+    assert _vectors(conn, "later-vectors") == (90, 90)
+    calls.clear()
+    more = turns + _gap_thread("later-vectors", 3, tag = "few")
+    assert (
+        conversation_archive.archive_turns("later-vectors", more, None, more, rest_later = True) == 3
+    )
+    assert calls and _vectors(conn, "later-vectors") == (93, 93)
+
+
+def test_a_question_embeds_for_a_moment_and_leaves_the_rest(conn, monkeypatch):
+    turns = _gap_thread("moment", 20, tag = "moment")
+    # Below zero: the clock of Windows may not move during a batch.
+    monkeypatch.setattr(conversation_archive, "_QUESTION_EMBED_S", -1)
+    calls = _counting_encoder(monkeypatch)
+    ready = []
+    for _question in range(3):
+        conversation_archive.archive_turns("moment", turns, None, turns, rest_later = True)
+        ready.append(_vectors(conn, "moment"))
+    assert ready == [(20, 8), (20, 16), (20, 20)]
+    assert len({text for call in calls for text in call}) == sum(map(len, calls)) == 20
+
+
+@pytest.mark.parametrize("n, at_once", [(20, 20), (90, 0)])
+def test_ready_vectors_of_many_turns_are_written_in_the_gap_too(conn, monkeypatch, n, at_once):
+    turns = _gap_thread("ready-vectors", n, tag = "ready")
+    conversation_archive.note_branch("ready-vectors", turns)
+    _run_gap()
+    calls = _counting_encoder(monkeypatch)
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("ready-vectors", turns, evicted = evicted)
+    conversation_archive.archive_turns("ready-vectors", *evicted, rest_later = True)
+    assert _vectors(conn, "ready-vectors") == (n, at_once)
+    _run_gap()
+    assert _vectors(conn, "ready-vectors") == (n, n)
+    assert calls == []
+
+
+@pytest.mark.parametrize("end", ["edited", "deleted", "next question"])
+def test_the_gap_stores_no_turn_anew_and_ends_with_the_next_question(conn, monkeypatch, end):
+    from storage import studio_db
+
+    thread_id = f"gap-ends-{end}"
+    turns = _gap_thread(thread_id, 40, tag = "ends")
+    monkeypatch.setattr(conversation_archive, "_QUESTION_MAX_TURNS", 1)
+    evicted = (turns, None, turns)
+    conversation_archive.archive_turns(thread_id, *evicted, rest_later = True)
+    conversation_archive.note_branch(thread_id, turns, evicted = evicted)
+    if end == "edited":
+        conversation_archive.delete_for_thread(thread_id)
+        _run_gap()
+        assert _vectors(conn, thread_id) == (0, 0)
+        return
+    real, holds = store.add_chunks, []
+
+    def add(*args, **kwargs):
+        done = real(*args, **kwargs)
+        if len(holds) < 3:
+            holds.append(1)
+        elif end == "deleted":
+            studio_db.delete_chat_threads_with_active_runs([thread_id])
+        else:
+            holds.append(conversation_archive.hold_inference())
+            monkeypatch.setattr(store, "add_chunks", real)
+        return done
+
+    monkeypatch.setattr(store, "add_chunks", add)
+    _run_gap()
+    if end == "deleted":
+        assert _vectors(conn, thread_id) == (0, 0)
+        return
+    stored, ready = _vectors(conn, thread_id)
+    assert stored == 40 and 3 <= ready <= 6
+    conversation_archive._noted_branches.clear()
+    holds[-1]()
+
+
+def test_a_later_step_of_the_same_reply_keeps_what_the_gap_has_to_store(conn, monkeypatch):
+    turns = _gap_thread("steps", 90, tag = "steps")
+    fitted, last = turns[176:], turns[178:]
+    for evicted, live in (
+        ((turns[:176], fitted, turns), turns),
+        ((turns[176:178], last, turns), fitted),
+    ):
+        conversation_archive.note_branch("steps", live, evicted = evicted)
+        conversation_archive.archive_turns("steps", *evicted, rest_later = True)
+    conversation_archive.note_branch("steps", last)
+    assert _vectors(conn, "steps") == (89, 1)
+    _run_gap()
+    assert _vectors(conn, "steps") == (89, 89)
+
+
+def test_a_turn_that_left_in_another_form_does_not_end_the_work_of_the_gap(conn, monkeypatch):
+    turns = _gap_thread("form", 90, tag = "form")
+    sent = [{**turns[0], "content": f"[recalled passage] {turns[0]['content']}"}, *turns[1:]]
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("form", sent, evicted = evicted)
+    conversation_archive.archive_turns("form", *evicted, rest_later = True)
+    _run_gap()
+    assert _vectors(conn, "form") == (90, 90)
+
+
+def test_the_gap_brings_back_no_turn_deleted_while_it_writes(conn, monkeypatch):
+    turns = _gap_thread("gone", 90, tag = "gone")
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("gone", turns, evicted = evicted)
+    conversation_archive.archive_turns("gone", *evicted, rest_later = True)
+    real = conversation_archive._embed_pending_chunks
+
+    def deleted(*args, **kwargs):
+        done = real(*args, **kwargs)
+        conversation_archive.delete_for_thread("gone")
+        return done
+
+    monkeypatch.setattr(conversation_archive, "_embed_pending_chunks", deleted)
+    _run_gap()
+    assert _vectors(conn, "gone") == (0, 0)
+
+
+def test_a_remote_embedder_gets_as_few_requests_from_the_gap_as_from_a_question(conn, monkeypatch):
+    from core.rag import config
+
+    turns = _gap_thread("remote", 128, tag = "remote")
+    calls = _counting_encoder(monkeypatch)
+    monkeypatch.setattr(config, "is_connection_model", lambda *_args: True)
+    evicted = (turns, None, turns)
+    conversation_archive.note_branch("remote", turns, evicted = evicted)
+    conversation_archive.archive_turns("remote", *evicted, rest_later = True)
+    _run_gap()
+    assert [len(call) for call in calls] == [64, 64]
+    assert _vectors(conn, "remote") == (128, 128)
+
+
+def test_a_stop_ends_a_question_that_splits_its_turns(conn, monkeypatch):
+    turns = _gap_thread("stop-split", 20, tag = "stopsplit")
+    split, real = [], conversation_archive._turn_chunks
+
+    def counted(*args):
+        split.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(conversation_archive, "_turn_chunks", counted)
+    evicted = (turns, None, turns, lambda: len(split) >= 3)
+    assert conversation_archive.archive_turns("stop-split", *evicted, rest_later = True) == 0
+    assert len(split) == 3

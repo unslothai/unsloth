@@ -9931,10 +9931,13 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
     _release_inference_replica(self.model)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(output_dir, rank)
+    from .pp_native import tied_copy_of
+
+    copy = tied_copy_of(self.model)
     trainables = {
         name: (p._local_tensor if _is_dtensor(p) else p).detach()
         for name, p in self.model.named_parameters()
-        if p.requires_grad
+        if p.requires_grad and p is not copy
     }
     optimizer = getattr(self, "optimizer", None)
     shared = _shared_low_bit_state(optimizer) if optimizer is not None else None
@@ -10108,9 +10111,12 @@ def _tp_load_from_checkpoint(
             f"{resume_from_checkpoint}'s 1-GPU adapter."
         )
         return
+    from .pp_native import tied_copy_of
+
+    copy = tied_copy_of(self.model)
     with torch.no_grad():
         for name, p in target.named_parameters():
-            if p.requires_grad:
+            if p.requires_grad and p is not copy:
                 local = p._local_tensor if _is_dtensor(p) else p
                 local.copy_(payload["trainables"][name].to(local.device))
     _print_rank0(
