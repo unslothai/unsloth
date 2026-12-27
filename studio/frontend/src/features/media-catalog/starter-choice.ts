@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import {
+  type HostClass,
+  curatedArtifactIsOfferable,
+  hostIsGgufOnly,
+  hostRunsDenseQuant,
+} from "../model-picker/components/model-selector/host-artifact-policy.ts";
+import { curatedPickerFit } from "../model-picker/components/model-selector/media-picker-fit.ts";
+import {
+  type CatalogGroup,
+  type DeviceBudget,
+  type ModelArtifact,
+  classifyMediaGgufFit,
+  groupForRepoId,
+  hostImageQuantPick,
+  pickDefaultArtifact,
+  recommendedQuantForDevice,
+} from "../model-picker/components/model-selector/model-catalog.ts";
+import {
+  type MergedMediaCatalog,
+  type RecommendedSettings,
+  type StarterEntry,
+  type StarterFile,
+  type StarterVariant,
+  lookupRecommendedSettings,
+} from "./media-catalog.ts";
+
+export interface StarterHost {
+  hostClass: HostClass;
+  budgetKnown: boolean;
+  budget: DeviceBudget & { hostPooledMemory?: boolean };
+  isMac: boolean;
+}
+
+export interface StarterDownloads {
+  repos: ReadonlySet<string>;
+  variants: Readonly<Record<string, readonly StarterVariant[]>>;
+}
+
+export const NO_STARTER_DOWNLOADS: StarterDownloads = { repos: new Set(), variants: {} };
+
+export interface StarterOption {
+  id: string;
+  meta: {
+    source: "hub";
+    isLora: false;
+    isGguf: boolean;
+    isDownloaded: boolean;
+    ggufVariant?: string;
+    ggufFilename?: string;
+    expectedBytes?: number;
+  };
+  modelName: string;
+  downloaded: boolean;
+  downloadBytes: number | null;
+  usesSystemMemory: boolean;
+  settings: RecommendedSettings | null;
+}
+
+export interface StarterCard {
+  entry: StarterEntry;
+  option: StarterOption;
+}
+
+type Pick = Omit<StarterOption, "modelName" | "settings">;
+
+const checkpointOf = (v: StarterVariant) => v.filename.toLowerCase().replace(v.quant.toLowerCase(), "");
+
+function quantsOnDisk(file: StarterFile | undefined, downloads: StarterDownloads): StarterVariant[] {
+  const wanted = file?.variants?.[0];
+  if (!file || !wanted) return [];
+  const onDisk = downloads.variants[file.repoId.toLowerCase()] ?? [];
+  return onDisk.filter((v) => checkpointOf(v) === checkpointOf(wanted));
+}
+
+function densePick(
+  artifact: ModelArtifact,
+  file: StarterFile | undefined,
+  catalog: CatalogGroup[],
+  host: StarterHost,
+  downloaded: boolean,
+): Pick | null {
+  const fit = curatedPickerFit(artifact.repoId, catalog, host.budget);
+  if (!fit?.fits) return null;
+  const quantised = hostRunsDenseQuant(host.hostClass) ? file?.quantisedDownloadBytes : undefined;
+  return {
+    id: artifact.repoId,
+    meta: { source: "hub", isLora: false, isGguf: false, isDownloaded: downloaded },
+    downloaded,
+    downloadBytes: quantised ?? file?.downloadBytes ?? null,
+    usesSystemMemory: fit.status === "offload",
+  };
+}
+
+function ggufPick(
+  repoId: string,
+  file: StarterFile | undefined,
+  scope: StarterEntry["scope"],
+  host: StarterHost,
+  onDisk: readonly StarterVariant[],
+): Pick | null {
+  const { gpuGb, systemRamGb, hostPooledMemory } = host.budget;
+  if (gpuGb <= 0 && systemRamGb <= 0) return null;
+  const fitOf = (bytes: number) => classifyMediaGgufFit(bytes, gpuGb, hostPooledMemory ? 0 : systemRamGb);
+  const torchFree = host.hostClass === "torch-free" ? file?.torchFreeCompanionBytes : undefined;
+  const companions = torchFree ?? file?.companionBytes ?? 0;
+  if (fitOf(companions) === "oom") return null;
+  // One memory pool holds the model and its companions together; with a card they load in turn.
+  const pooled = host.isMac || Boolean(hostPooledMemory) || gpuGb <= 0;
+  const sized = (variants: readonly StarterVariant[]) =>
+    variants.map((v) => ({
+      quant: v.quant,
+      filename: v.filename,
+      size_bytes: v.sizeBytes,
+      download_size_bytes: pooled ? v.sizeBytes + companions : undefined,
+    }));
+  const needOf = (v: { size_bytes: number }) => v.size_bytes + (pooled ? companions : 0);
+  const local = sized(onDisk)
+    .filter((v) => fitOf(needOf(v)) !== "oom")
+    .sort((a, b) => b.size_bytes - a.size_bytes)[0];
+  const listed = sized(file?.variants ?? []);
+  const ladder =
+    scope === "image" && pooled
+      ? hostImageQuantPick(listed, fitOf, repoId)
+      : null;
+  const pick =
+    local ??
+    ladder ??
+    recommendedQuantForDevice(listed, fitOf, listed[0] ?? null);
+  if (!pick || fitOf(needOf(pick)) === "oom") return null;
+  const downloaded = local !== undefined;
+  return {
+    id: repoId,
+    meta: {
+      source: "hub",
+      isLora: false,
+      isGguf: true,
+      isDownloaded: downloaded,
+      ggufVariant: pick.quant,
+      ggufFilename: pick.filename,
+      expectedBytes: pick.size_bytes,
+    },
+    downloaded,
+    downloadBytes: pick.size_bytes + companions,
+    usesSystemMemory: fitOf(needOf(pick)) === "partial",
+  };
+}
+
+function denseOnDisk(artifact: ModelArtifact, host: StarterHost, downloads: StarterDownloads): boolean {
+  const ids = [
+    artifact.repoId,
+    artifact.fetchedFrom,
+    hostRunsDenseQuant(host.hostClass) ? artifact.prequantRepo : undefined,
+  ];
+  return ids.some((id) => id !== undefined && downloads.repos.has(id.toLowerCase()));
+}
+
+function chooseFromGroup(
+  entry: StarterEntry,
+  group: CatalogGroup,
+  catalog: MergedMediaCatalog,
+  host: StarterHost,
+  downloads: StarterDownloads,
+): StarterOption | null {
+  const rows = catalog[entry.scope];
+  const fileFor = (repoId: string) =>
+    entry.files.find((f) => f.repoId.toLowerCase() === repoId.toLowerCase());
+  const isDownloaded = (repoId: string) => {
+    const artifact = group.artifacts.find((a) => a.repoId === repoId);
+    if (!artifact) return false;
+    return artifact.format === "gguf"
+      ? quantsOnDisk(fileFor(repoId), downloads).length > 0
+      : denseOnDisk(artifact, host, downloads);
+  };
+  let left = group.artifacts.filter(
+    (a) =>
+      curatedArtifactIsOfferable(a.repoId, host.hostClass, group) &&
+      (a.format === "gguf" || !hostIsGgufOnly(host.hostClass)) &&
+      (!a.gated || isDownloaded(a.repoId)),
+  );
+  while (left.length) {
+    const artifact = pickDefaultArtifact({ ...group, artifacts: left }, { ...host.budget, isDownloaded });
+    const { repoId } = artifact;
+    const file = fileFor(repoId);
+    const pick =
+      artifact.format === "gguf"
+        ? ggufPick(repoId, file, entry.scope, host, quantsOnDisk(file, downloads))
+        : densePick(artifact, file, rows, host, isDownloaded(repoId));
+    if (pick) {
+      const recipe = lookupRecommendedSettings(repoId, entry.scope, catalog, pick.meta.ggufFilename);
+      return { ...pick, modelName: group.displayName, settings: recipe };
+    }
+    left = left.filter((a) => a !== artifact);
+  }
+  return null;
+}
+
+export function chooseStarter(
+  entry: StarterEntry,
+  catalog: MergedMediaCatalog,
+  host: StarterHost,
+  downloads: StarterDownloads = NO_STARTER_DOWNLOADS,
+): StarterOption | null {
+  if (!host.budgetKnown) return null;
+  const rows = catalog[entry.scope];
+  const ids = [entry.model, ...entry.files.map((file) => file.repoId)];
+  for (const group of new Set(ids.map((id) => groupForRepoId(id, rows)))) {
+    const option = group && chooseFromGroup(entry, group, catalog, host, downloads);
+    if (option) return option;
+  }
+  return null;
+}
+
+export function starterCards(
+  entries: readonly StarterEntry[],
+  catalog: MergedMediaCatalog,
+  host: StarterHost,
+  downloads: StarterDownloads = NO_STARTER_DOWNLOADS,
+): StarterCard[] {
+  const cards = entries.flatMap((entry) => {
+    const option = chooseStarter(entry, catalog, host, downloads);
+    return option ? [{ entry, option }] : [];
+  });
+  return [...cards.filter((c) => c.option.downloaded), ...cards.filter((c) => !c.option.downloaded)];
+}
+
+export function promptAfterStarter(
+  current: string,
+  entry: StarterEntry,
+  starters: readonly StarterEntry[],
+): string {
+  const text = current.trim();
+  return !text || starters.some((s) => s.prompt === text) ? entry.prompt : current;
+}

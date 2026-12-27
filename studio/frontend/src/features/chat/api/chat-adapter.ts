@@ -9704,7 +9704,10 @@ export function createOpenAIStreamAdapter(
         if (savedReply) {
           yield {
             content: savedReply.content as ChatModelRunResult["content"],
-            metadata: { custom: savedReply.metadata },
+            metadata: {
+              custom: savedReply.metadata,
+              timing: savedReply.metadata?.timing as MessageTiming | undefined,
+            },
           };
           return;
         }

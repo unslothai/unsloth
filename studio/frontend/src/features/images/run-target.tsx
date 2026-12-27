@@ -17,26 +17,32 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ApiProviderLogo } from "@/features/chat";
+import { newConnectionRequest } from "@/features/chat/external-providers";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import type { ExternalModelOption } from "@/features/model-picker/components/model-selector/types";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
-  billingNote,
   choiceOptionLabel,
   type ConnectedImageModel,
   connectedChoiceValues,
+  connectionToOpen,
+  lostComputer,
+  runNote,
+  type UnreachableComputer,
 } from "./lib/connected-models";
 
 const LAST_CONNECTED_KEY = "unsloth_images_connected_model";
 
-function rememberedConnection(models: readonly ExternalModelOption[]): string | null {
-  let last: string | null = null;
+function lastConnected(): string | null {
   try {
-    last = localStorage.getItem(LAST_CONNECTED_KEY);
+    return localStorage.getItem(LAST_CONNECTED_KEY);
   } catch {
+    return null;
   }
-  return (models.find((m) => m.id === last) ?? models[0])?.id ?? null;
 }
+
+const isComputer = (model: ExternalModelOption) => model.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
 
 function byProvider(models: readonly ExternalModelOption[]) {
   const groups = new Map<string, ExternalModelOption[]>();
@@ -50,14 +56,18 @@ function byProvider(models: readonly ExternalModelOption[]) {
 
 export function RunTarget({
   models,
+  unreachable,
   value,
+  checking,
   hosted,
   disabled,
   onPick,
   onLocal,
 }: {
   models: readonly ExternalModelOption[];
+  unreachable: readonly UnreachableComputer[];
   value: string | null;
+  checking: boolean;
   hosted: ConnectedImageModel | null;
   disabled: boolean;
   onPick: (id: string) => void;
@@ -78,10 +88,16 @@ export function RunTarget({
       onLocal();
       return;
     }
-    const id = rememberedConnection(models);
+    const id = connectionToOpen(models, unreachable, lastConnected());
     if (id) pick(id);
   };
   const openConnections = () => useSettingsDialogStore.getState().openDialog("connections");
+  const openAddComputer = () =>
+    useSettingsDialogStore.getState().openConnectionSettings(newConnectionRequest(REMOTE_UNSLOTH_PROVIDER_TYPE));
+  const computers = models.filter(isComputer);
+  const providers = models.filter((model) => !isComputer(model));
+  const lost = lostComputer(unreachable, value);
+  const offKey = (computer: UnreachableComputer) => `off:${computer.provider_id}`;
 
   return (
     <div data-testid="images-run-target" className="space-y-2">
@@ -89,8 +105,8 @@ export function RunTarget({
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           Run on
           <InfoHint>
-            This computer uses the model you load above. Connected uses an image model of a provider or server you added
-            in Settings, such as OpenAI or Google Gemini.
+            This computer uses the model you load above. Connected uses an image model of a provider you added in
+            Settings, such as OpenAI or Google Gemini, or the one loaded on another computer running Unsloth.
           </InfoHint>
         </span>
         <PillTabs
@@ -114,29 +130,70 @@ export function RunTarget({
           ]}
         />
       </div>
-      {connected && models.length === 0 && (
+      {connected && value === null && (
         <div className="space-y-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
+          {unreachable.map((computer) => (
+            <p key={computer.provider_id}>
+              <span className="font-medium text-foreground">{computer.provider_name}</span>: {computer.problem}
+            </p>
+          ))}
           <p>
             Add OpenAI, Google Gemini or your own image server once, and its image models show up here and in chat&apos;s
-            Create image.
+            Create image. Another computer running Unsloth works too.
           </p>
-          <Button type="button" size="sm" variant="secondary" className="text-xs" onClick={openConnections}>
-            Add a provider
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="secondary" className="text-xs" onClick={openConnections}>
+              Add a provider
+            </Button>
+            {unreachable.length === 0 && (
+              <Button type="button" size="sm" variant="secondary" className="text-xs" onClick={openAddComputer}>
+                Another computer…
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {value !== null && (
         <>
           <Select
-            value={value}
-            onValueChange={(id) => (id === "add" ? openConnections() : pick(id))}
+            value={checking ? "" : lost ? offKey(lost) : value}
+            onValueChange={(id) => (id === "add" ? openConnections() : id === "computer" ? openAddComputer() : pick(id))}
             disabled={disabled}
           >
             <SelectTrigger aria-label="Connected image model" className="w-full">
-              <SelectValue />
+              <SelectValue placeholder="Checking the connection…" />
             </SelectTrigger>
             <SelectContent>
-              {byProvider(models).map((rows) => (
+              {computers.length + unreachable.length > 0 && (
+                <SelectGroup>
+                  <SelectLabel>Other computers</SelectLabel>
+                  {computers.map((model) => (
+                    <SelectItem key={model.id} value={model.id} textValue={model.providerName}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <HugeiconsIcon icon={ComputerIcon} className="size-3.5 shrink-0" />
+                        <span className="shrink-0">{model.providerName}</span>
+                        <span className="truncate text-muted-foreground">{model.name}</span>
+                      </span>
+                    </SelectItem>
+                  ))}
+                  {unreachable.map((computer) => (
+                    <SelectItem
+                      key={offKey(computer)}
+                      value={offKey(computer)}
+                      textValue={computer.provider_name}
+                      title={computer.problem}
+                      disabled
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <HugeiconsIcon icon={ComputerIcon} className="size-3.5 shrink-0" />
+                        <span className="shrink-0">{computer.provider_name}</span>
+                        <span className="truncate text-muted-foreground">{computer.problem}</span>
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              )}
+              {byProvider(providers).map((rows) => (
                 <SelectGroup key={rows[0].providerId}>
                   <SelectLabel>{rows[0].providerName}</SelectLabel>
                   {rows.map((model) => (
@@ -155,12 +212,15 @@ export function RunTarget({
               ))}
               <SelectGroup>
                 <SelectItem value="add">Add a provider…</SelectItem>
+                {computers.length + unreachable.length === 0 && (
+                  <SelectItem value="computer">Another computer…</SelectItem>
+                )}
               </SelectGroup>
             </SelectContent>
           </Select>
-          {hosted && (
-            <p className="text-ui-11 leading-snug text-muted-foreground">
-              {hosted.note} {billingNote(hosted)}
+          {(hosted || lost) && (
+            <p role={lost ? "status" : undefined} className="text-ui-11 leading-snug text-muted-foreground">
+              {hosted ? runNote(hosted) : `${lost?.provider_name}: ${lost?.problem}`}
             </p>
           )}
         </>
