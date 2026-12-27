@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compaction written by Claude or OpenAI itself, asked for in a request of its own.
-
-Whatever goes wrong here ends in ``SummaryFailed``, and the caller writes Unsloth's summary."""
+"""Compaction written by Claude or OpenAI itself; ``SummaryFailed`` means Unsloth writes it."""
 
 from __future__ import annotations
 
@@ -30,8 +28,6 @@ _BLOCK_FIELDS = ("content", "encrypted_content", "signature")
 
 
 class Writer(NamedTuple):
-    """Who compacts this chat. OpenAI's result is opaque and only read back by the same writer."""
-
     provider: str
     model: str
     connection: Optional[str]
@@ -65,7 +61,7 @@ def _reply_limit(
     if room is not None and room < _CLAUDE_MIN_TOKENS:
         raise SummaryFailed("the chat leaves no room for the provider to compact it")
     if writer.provider == "openai":
-        # A cap would cut the encrypted item off, and there is no partial one.
+        # A cap would cut the encrypted item off.
         return None
     limit = _CLAUDE_MAX_TOKENS_AT_TOP_EFFORT if effort in ("xhigh", "max") else _CLAUDE_MAX_TOKENS
     return limit if room is None else min(limit, room)
@@ -99,8 +95,7 @@ async def compact(
     hosted_tools: Optional[list[str]],
     count: Callable[[list[dict]], int],
 ) -> dict:
-    """The chat's own request plus the ask to compact it, so its cached prefix is reused and the
-    thinking Claude signed after these messages stays valid."""
+    """Sent like the chat itself: keeps its cached prefix and the thinking Claude signed valid."""
     calls_off = isinstance(payload.tool_choice, str) and payload.tool_choice == "none"
     limit = _reply_limit(writer, payload.reasoning_effort, count(messages), payload.context_window)
     found: dict[str, Any] = {}
@@ -116,7 +111,7 @@ async def compact(
                         max_tokens = limit,
                         tools = tools,
                         tool_choice = "none" if calls_off else None,
-                        # Its earlier results can only be referred to by a request that draws again.
+                        # Would replay earlier images by response id, in place of the messages.
                         enabled_tools = [t for t in hosted_tools or () if t != "image_generation"],
                         enable_thinking = payload.enable_thinking,
                         reasoning_effort = payload.reasoning_effort,
@@ -145,19 +140,16 @@ async def compact(
     state = {**writer._asdict(), "block": block}
     if writer.provider == "openai":
         tokens = found.get("tokens")
-        # Roughly four characters a token, less what base64 adds.
         state["tokens"] = tokens or len(block["encrypted_content"]) // 5
     return state
 
 
-# An unusable result would only repeat, and is billed again. /compact still asks.
 _FAILURES_MAX = 64
 _failures: "OrderedDict[tuple[str, str], None]" = OrderedDict()
 _failures_lock = threading.Lock()
 
 
 def _would_repeat(error: Optional[dict]) -> bool:
-    """Not for a bad key, an empty balance, a busy server, or a chat or saved block that will differ."""
     if error is None:
         return True
     return (

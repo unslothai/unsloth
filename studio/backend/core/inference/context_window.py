@@ -24,7 +24,7 @@ _COMPACTION_HEADROOM_RATIO = max(
 
 
 def _priced_as_reported(part: Any) -> Any:
-    """An encrypted or signed compaction block is far longer than what the model reads of it."""
+    """An encrypted block is far longer than what the model reads of it."""
     if not (isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part):
         return part
     if part["tokens"]:

@@ -34358,7 +34358,6 @@ async def _compact_by_provider(
     hosted_tools: Optional[list[str]],
     as_sent: Callable[[list[dict]], list[dict]],
 ) -> bool:
-    """False leaves the plan as it was, for Unsloth's own summary."""
     from core.inference import cloud_compaction, provider_compaction
 
     thread_id = str(payload.thread_id) if payload.thread_id else None
@@ -34370,7 +34369,7 @@ async def _compact_by_provider(
         )
         for message in plan.body
     ):
-        # Saved by an older version: only one block may be sent.
+        # Only one block may be sent, and an older version saved one.
         return False
     kept = {id(message) for message in plan.body[plan.cut :]}
     try:
@@ -34388,7 +34387,7 @@ async def _compact_by_provider(
         current = cloud_compaction.apply_summary(
             plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
         )
-        # Without room beside it for the turns that stay, the next message would compact again.
+        # Too big a result would be compacted again on the next message.
         beside = plan.count([message for message in current if id(message) not in kept])
         room = (1 - cloud_compaction.TAIL_BUDGET_SHARE) * (plan.budget or math.inf)
         if beside > room or plan.count(current) >= plan.count(plan.current):
@@ -34452,7 +34451,7 @@ async def _finish_external_compaction(
         summary_failed = True
     elif plan.to_summarise and not summarised_now:
         if plan.covered and not plan.summary:
-            # Only the provider can read what it wrote, so start again from the messages.
+            # Only the provider can read its block: start from the messages.
             plan.to_summarise = plan.body[: plan.cut]
         reply_tokens = cloud_compaction.summary_max_tokens(plan.budget)
         # The whole window when it is known: the threshold only says when to compact.
@@ -36090,7 +36089,6 @@ async def _proxy_to_external_provider(
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
-        # Not too long: the provider no longer takes the block it wrote.
         block_refused = force == "overflow" and cloud_compaction.compacted_block_refused()
         if block_refused:
             force = None

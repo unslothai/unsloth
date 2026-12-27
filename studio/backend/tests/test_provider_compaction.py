@@ -40,8 +40,6 @@ def _event_stream(events: list[dict]) -> bytes:
 
 
 class _Api(_Handler):
-    """Claude and OpenAI as their compaction guides describe them, refusing what they refuse."""
-
     failure: str | tuple[int, str] | None = None
     revoked = False
 
@@ -204,7 +202,6 @@ def _ask(
     failure: str | tuple[int, str] | None = None,
     **fields,
 ):
-    """The client's chunks and every request the provider got."""
     recorded: list[dict] = []
 
     class Recording(_Api):
@@ -269,7 +266,6 @@ def test_the_provider_compacts_in_its_own_request_and_gets_its_block_back(provid
     system = "system" if provider == "anthropic" else "instructions"
     assert "Answer in French" in json.dumps(asked[system]) and asked["tools"] == sent["tools"]
     assert json.dumps(asked[system]) == json.dumps(sent[system])
-    # Between them the two requests carry every turn, each once and word for word.
     older, recent = (json.dumps(_turns(body)) for body in calls)
     for message in chat[1:]:
         assert (message["content"] in older) != (message["content"] in recent)
@@ -294,7 +290,6 @@ def test_a_saved_block_is_reused_and_then_compacted_again(provider):
     chat = _more(_more(chat, 9_000))
     _, third = _ask(provider, chat, thread_id = thread)
     assert _kinds(third) == ["compact", "chat"]
-    # The next one starts from the last, without the turns that one already covers.
     assert _block(third[0]) is not None and "question 0" not in json.dumps(third[0])
 
 
@@ -369,7 +364,6 @@ def test_the_provider_is_asked_where_unsloths_summary_was_cut_off(provider):
 
 @both
 def test_a_result_that_would_be_compacted_again_at_once_is_not_kept(provider):
-    """Smaller than the chat, but on its own it nearly fills the prompt the trigger allows."""
     thread = _saved_thread(f"bulky-{provider}")
     chat = _long_chat()
     _, calls = _ask(provider, chat, "bulky", thread_id = thread)
@@ -410,7 +404,6 @@ def test_a_compaction_that_worked_clears_an_earlier_failure(provider):
 
 
 def test_an_expired_claude_container_is_not_part_of_the_request():
-    """Nothing runs in it, and naming one that is gone fails the request."""
     fields = {"anthropic_code_exec_container_id": "gone", "enabled_tools": ["code_execution"]}
     _, calls = _ask("anthropic", _long_chat(), **fields)
     assert _kinds(calls) == ["compact", "chat"]
@@ -434,7 +427,6 @@ def test_another_provider_reads_what_claude_wrote_but_not_what_openai_did():
         if written:
             assert _kinds(calls) == ["chat"] and written in text
         else:
-            # Written from the messages themselves, since the block says nothing to anyone else.
             assert "summary" in _kinds(calls) and "question 0" in json.dumps(calls[0])
 
 
@@ -546,7 +538,6 @@ def test_a_fork_keeps_the_block_and_a_text_reader_never_sees_an_opaque_row():
     [row] = studio_db.list_chat_thread_summaries(thread)
     assert row["summary"] == "" and row["provider_state"]["model"] == OPENAI
     body = cloud_compaction.body_messages(chat)
-    # What a version without this feature compares.
     assert row["covered_digest"] != cloud_compaction.messages_digest(
         body[: row["covered_messages"]]
     )
@@ -569,7 +560,6 @@ def test_an_older_database_gains_the_column(tmp_path, monkeypatch):
 
 
 def test_claude_refusing_signed_thinking_is_asked_again_without_it():
-    """Every compaction changes what the turn in progress was thinking about."""
     thinking = {"type": "thinking", "thinking": "hm", "signature": "s"}
     use = {"type": "tool_use", "id": "t1", "name": "look_up", "input": {}}
     chat = [
@@ -663,6 +653,5 @@ def test_a_tool_task_compacted_partway_keeps_its_thinking(monkeypatch):
     )
     assert _kinds(calls) == ["chat", "compact", "chat"] and _reply(chunks).endswith("ok")
     _, question, working, result = (turn["content"] for turn in calls[-1]["messages"])
-    # Nothing comes between the block and the turn that holds the thinking, so it stays valid.
     assert _block(calls[-1]) is not None and "latest question" in json.dumps(question)
     assert working[0]["signature"] == "signed" and "row row" in json.dumps(result)

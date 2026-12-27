@@ -254,7 +254,6 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
 
 
 def compacted_block_refused() -> bool:
-    """Inside a recover(): the provider refused the block it wrote, so the chat is built without it."""
     error = (sse_payload(_refusal_line.get() or "") or {}).get("error")
     return isinstance(error, dict) and bool(error.get("compaction_refused"))
 
@@ -643,7 +642,7 @@ def summary_was_cut_off(thread_id: Optional[str], model: Optional[str]) -> bool:
         return bool(thread_id) and (thread_id, model) in _cut_off_summaries
 
 
-# Keeps a row with no text apart from a summary of the same turns, and from versions that read only text.
+# Older versions read only text, so a row without any must not match for them.
 _OPAQUE = "opaque:"
 
 
@@ -703,7 +702,6 @@ def without_provider_state(records: list[dict]) -> list[dict]:
 
 
 def forget_provider_state(thread_id: Optional[str]) -> None:
-    """Leaves the text Claude wrote, which any model can read."""
     if not thread_id:
         return
     with _memory_lock:
@@ -727,7 +725,6 @@ def stored_summary(
     extra: tuple[dict, ...] = (),
     readable: Callable[[dict], bool] = lambda state: False,
 ) -> Optional[dict]:
-    """`readable` says whether the model can take a provider's own block back."""
     records: list[dict] = list(extra)
     if thread_id:
         try:
@@ -763,7 +760,7 @@ _PINS_HEADER = "## Instructions kept word for word\n"
 
 
 def is_provider_block(part: Any) -> bool:
-    """One this module replays; `tokens` tells it from a block saved in an older chat's message."""
+    """`tokens` tells it from a block saved in an older chat's message."""
     return isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part
 
 
@@ -780,9 +777,7 @@ def apply_summary(
     keep_ids: Optional[set[int]] = None,
     state: Optional[dict] = None,
 ) -> list[dict]:
-    """Pins are quoted in the summary turn: strict templates reject two user turns in a row.
-
-    `state` sends the provider its own block, which has to come first."""
+    """Pins are quoted in the summary turn: strict templates reject two user turns in a row."""
     keep_ids = keep_ids or set()
     body = [m for m in messages if m.get("role") not in ("system", "developer")]
     pinned = [

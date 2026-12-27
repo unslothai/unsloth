@@ -811,9 +811,8 @@ def _refuses_thinking(line: str) -> bool:
 
 
 def _refused_line(line: str, response_text: str, sent_block: bool) -> str:
-    """Marks a refusal of the block an earlier compaction returned, so the chat is sent without it."""
     error = _json.loads(line.removeprefix("data: "))["error"]
-    # Claude names the reason only in details.error_code, which the message can leave out.
+    # Claude may name the reason only in details.error_code.
     about_it = re.search(r"compaction|encrypted.content", response_text, re.IGNORECASE)
     if not (sent_block and about_it and error["code"] in ("400", "403", "404", "422")):
         return line
@@ -2335,9 +2334,7 @@ class ExternalProviderClient:
         grammar_tools: Optional[list[dict[str, Any]]] = None,
         compact: bool = False,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools, so they cannot bill or leak.
-
-        `compact` (Claude and OpenAI) asks for a `compaction_block` event in place of a reply."""
+        """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":

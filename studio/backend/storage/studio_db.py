@@ -6359,7 +6359,6 @@ def save_chat_thread_summary(
 
 
 def clear_chat_thread_provider_state(thread_id: str) -> None:
-    """A row without text holds only what the provider wrote, so it goes."""
     conn = get_connection()
     try:
         conn.execute(

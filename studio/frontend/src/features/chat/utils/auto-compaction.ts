@@ -218,7 +218,6 @@ export type ProviderCompactionMode =
   | "rolling"
   | "checkpoint";
 
-/** Who can compact chats itself: only API key connections, not subscriptions. */
 export function compactingProviderName(
   providerType: string | null | undefined,
 ): "Claude" | "OpenAI" | null {
