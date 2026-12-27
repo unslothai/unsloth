@@ -750,24 +750,10 @@ def parse_rgb(s):
 
 
 def exercise_floating_monitor_geometry(page):
-    """The monitor adds a row once the machine swaps, so a busy runner grew it between two readings."""
-
-    def without_swap(route):
-        response = route.fetch()
-        payload = response.json()
-        if isinstance(payload.get("memory"), dict):
-            payload["memory"]["swap_used_gb"] = 0
-        route.fulfill(response = response, json = payload)
-
-    system_url = re.compile(r"/api/system(\?|$)")
-    page.route(system_url, without_swap)
-    try:
-        check_floating_monitor_geometry(page)
-    finally:
-        page.unroute(system_url, without_swap)
-
-
-def check_floating_monitor_geometry(page):
+    # The swap row appears once the machine swaps, so a busy runner grew the card between readings.
+    page.add_style_tag(
+        content = '[data-testid="floating-monitor-swap"] { display: none !important; }'
+    )
     monitor = page.get_by_test_id("floating-monitor")
     monitor.wait_for(state = "visible", timeout = 10_000)
     monitor_handle = page.get_by_test_id("floating-monitor-drag-handle")
@@ -860,7 +846,6 @@ def check_floating_monitor_geometry(page):
                     '[data-testid="floating-monitor-content"]'
                 );
                 if (!(monitor && content)) return false;
-                if (content.querySelector('[data-testid="floating-monitor-swap"]')) return false;
                 // DEFAULT_SYSTEM reports a 0 GiB RAM total; a real payload never does.
                 const readout = content.innerText.match(
                     /([\d.]+)\s*\/\s*([\d.]+)\s*GiB/
