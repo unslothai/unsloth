@@ -1046,6 +1046,7 @@ _EXPANSION_CHARS = frozenset("$`")
 _QUOTED_EXPANSION_MARK = "\x04"
 _HASH_MARK = "\x05"
 _MAX_SUBST_DEPTH = 8
+_MAX_HEREDOC_SUBSTS = 8
 # punctuation_chars glue runs like `|&` that match no separator entry; `{}` must stay a word.
 _OPERATOR_TOKEN_CHARS = frozenset(";&|()`\n")
 _COMMAND_POSITION_PUNCTUATION = ";&|()`\n"
@@ -1863,7 +1864,7 @@ _ARITHMETIC_RE = re.compile(r"\$?\(\([^()]*(?:\([^()]*\)[^()]*)*\)(?:\\\n)*\)")
 _ANSI_C_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.DOTALL)
 _HEREDOC_TO_A_SHELL_RE = re.compile(r"\b(?:ba|z|da|k|a|fi)?sh\b")
 _HEREDOC_START_RE = re.compile(
-    r"<<<|<<(?P<dash>-?)(?:[ \t]|\\\n)*(?P<word>(?:\\\n|'[^'\n]*'|\"[^\"\n]*\"|\\[^\n]|[^\s;&|()<>'\"\\$`])+)"
+    r"<<<|<<(?P<dash>-?)(?:[ \t]|\\\n)*(?P<word>(?:\\\n|'[^']*'|\"[^\"]*\"|\\[^\n]|[^\s;&|()<>'\"\\$`])+)"
 )
 
 
@@ -1900,11 +1901,17 @@ def _heredoc_expansions(
             kept.append("bash -c " + shlex.quote("\n".join(body)) + "\n")
         if not quoted:
             live = re.sub(r"\\[\\$`]", "", "\n".join(body))
-            kept += [
-                f": {_join_escaped_newlines(expansion, only_what_runs = True)}\n"
-                for expansion in _shell_expansions(live, quoted = False)
-                if expansion.startswith(("$(", "`"))
-            ]
+            runs = [r for r in _shell_expansions(live, quoted = False) if r.startswith(("$(", "`"))]
+            starts = []
+            if "#" in live:
+                runs = [run for run in runs if run[0] == "`"]
+                starts = [match.start() for match in re.finditer(r"\$\((?!\()", live)]
+            # Each is cut to its end only once the comments in it are out.
+            for start in starts[:_MAX_HEREDOC_SUBSTS]:
+                rest = _join_escaped_newlines(live[start:], only_what_runs = True)
+                runs += _shell_expansions(rest, quoted = False)[:1]
+            runs += [live[start:] for start in starts[_MAX_HEREDOC_SUBSTS:][:1]]
+            kept += [f": {_join_escaped_newlines(run, only_what_runs = True)}\n" for run in runs]
     return "".join(kept), min(i, n)
 
 
