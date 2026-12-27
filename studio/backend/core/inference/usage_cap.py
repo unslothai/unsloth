@@ -9,6 +9,8 @@ import asyncio
 import functools
 import json
 import math
+import os
+import re
 import sqlite3
 import time
 import uuid
@@ -29,10 +31,9 @@ from auth.hashing import hash_password, verify_password
 from core.scheduled_tasks.schedule import resolve_timezone
 from loggers import get_logger
 from storage import usage_cap_db as db
-from storage.studio_db import connection
-from utils.account_context import current_account, run_as
+from storage.studio_db import on_wal_keeper_closed, usage_connection as connection
+from utils.account_context import current_account, current_account_id, run_as
 from utils.hf_endpoint import is_loopback_host
-from utils.paths import studio_db_path
 
 logger = get_logger(__name__)
 
@@ -52,6 +53,8 @@ _LONGEST_PLAIN_RUN = 4096
 _ledger = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "usage-cap")
 _off_until: dict[Any, float] = {}
 _limited: set[Any] = set()
+on_wal_keeper_closed(_off_until.clear)
+on_wal_keeper_closed(_limited.clear)
 _extra_in_flight: Counter[str] = Counter()
 _input_is_old: ContextVar[bool] = ContextVar("usage_cap_input_is_old", default = False)
 
@@ -274,7 +277,12 @@ def change_plan(changes: dict[str, Any], password: Optional[str] = None) -> Stan
             _unlock(conn, password)
         db.write(conn, **vars(plan))
         after = _standing(conn, time.time())
-    _off_until.pop(studio_db_path(), None)
+    key = _account_key()
+    _off_until.pop(key, None)
+    if plan.active:
+        _limited.add(key)
+    else:
+        _limited.discard(key)
     return after
 
 
@@ -319,7 +327,7 @@ def _open_charge(
     with connection("BEGIN IMMEDIATE") as conn:
         standing, extra = _refuse_if_reached(conn, source, reply, now)
         if not standing.plan.active:
-            _limited.discard(studio_db_path())
+            _limited.discard(_account_key())
             return None
         slot = int(now // db.SLOT_SECONDS)
         # Charged before it runs, so calls started together see each other.
@@ -334,7 +342,9 @@ def _open_charge(
 def _close_charge(charge: _Charge, input: int, new_input: int, output: int) -> None:
     reply = charge.extra_reply
     if reply is not None:
-        _extra_in_flight.subtract((reply,))
+        _extra_in_flight[reply] -= 1
+        if not _extra_in_flight[reply]:
+            del _extra_in_flight[reply]
     with connection("BEGIN IMMEDIATE") as conn:
         db.add_use(
             conn,
@@ -361,7 +371,7 @@ def _text_tokens(text: str) -> int:
 def _rough_tokens(value: Any) -> int:
     if isinstance(value, str):
         start = value[:_LONGEST_PLAIN_RUN]
-        base64 = len(value) > len(start) and start.isascii() and len(start.split(None, 1)) == 1
+        base64 = len(value) > len(start) and re.fullmatch(r"[a-zA-Z0-9+/=_-]+", start)
         return _MEDIA_TOKENS if base64 or value.startswith("data:") else _text_tokens(value)
     if isinstance(value, dict):
         return sum(map(_rough_tokens, value.values()))
@@ -398,7 +408,7 @@ class ModelCall:
         self._payload = payload
         self._charge: Optional[_Charge] = None
         self._share = 1.0
-        self._input = self._output = 0
+        self._input = self._output = self._total = 0
         self._heard = self._heard_wide = 0
         self._failed = self._followed = False
         self._line = b""
@@ -447,7 +457,7 @@ class ModelCall:
 
     def hear(self, text: Any) -> None:
         if self._charge is not None and isinstance(text, str):
-            plain = len(text.encode("ascii", "ignore"))
+            plain = len(text) if text.isascii() else len(text.encode("ascii", "ignore"))
             self._heard += plain
             self._heard_wide += len(text) - plain
 
@@ -458,15 +468,18 @@ class ModelCall:
             self._failed = True
         usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
         timings = event.get("timings") if isinstance(event.get("timings"), dict) else {}
-        input = _count(usage.get("prompt_tokens")) or _count(usage.get("input_tokens"))
+        input = _count(usage.get("prompt_tokens")) or (
+            _count(usage.get("input_tokens"))
+            + _count(usage.get("cache_read_input_tokens"))
+            + _count(usage.get("cache_creation_input_tokens"))
+        )
         output = _count(usage.get("completion_tokens")) or _count(usage.get("output_tokens"))
-        # Some providers leave thinking out of the completion but not out of the total.
-        output = max(output, _count(usage.get("total_tokens")) - input if input else 0)
+        self._total = max(self._total, _count(usage.get("total_tokens")))
+        progress = event.get("prompt_progress")
         self._input = (
             input
             or _count(timings.get("prompt_n")) + _count(timings.get("cache_n"))
-            # llama-server names the prompt's size while still reading it.
-            or _count((event.get("prompt_progress") or {}).get("total"))
+            or (_count(progress.get("total")) if isinstance(progress, dict) else 0)
             or self._input
         )
         self._output = max(self._output, output, _count(timings.get("predicted_n")))
@@ -479,8 +492,13 @@ class ModelCall:
             if isinstance(said, dict):
                 self.hear(said.get("content"))
                 self.hear(said.get("reasoning_content") or said.get("reasoning"))
-                for tool in said.get("tool_calls") or ():
-                    self.hear(((tool or {}).get("function") or {}).get("arguments"))
+                tools = said.get("tool_calls")
+                for tool in tools if isinstance(tools, list) else ():
+                    fn = tool.get("function") if isinstance(tool, dict) else None
+                    if isinstance(fn, dict):
+                        self.hear(fn.get("arguments"))
+                if isinstance(fn := said.get("function_call"), dict):
+                    self.hear(fn.get("arguments"))
 
     def read_worker(self, stats: Any, replies: Iterable[str]) -> None:
         for report in stats if isinstance(stats, list) else [stats]:
@@ -522,11 +540,19 @@ class ModelCall:
             self.read_line(line.strip())
 
     def settle(self, *, failed: bool = False) -> None:
+        if self._line:
+            self.read_line(self._line.strip())
+            self._line = b""
         charge, self._charge = self._charge, None
         if charge is None:
             return
-        output = self._output or self._heard_wide + self._heard // 4
+        output = self._output or self._heard_wide + (self._heard + 3) // 4
         input = self._input or charge.input
+        if self._total:
+            if self._input:
+                output = max(self._output, self._total - self._input)
+            output = min(output, self._total)
+            input = self._total - output
         if output == 0 and (failed or self._failed):
             input = 0
         _ledger.submit(
@@ -568,8 +594,19 @@ class _FollowedStream(httpx.SyncByteStream, httpx.AsyncByteStream):
             self._call.settle()
 
 
+def _account_key():
+    return (
+        os.getenv("UNSLOTH_STUDIO_HOME") or os.getenv("STUDIO_HOME") or os.getenv("UNSLOTH_HOME"),
+        current_account_id(),
+    )
+
+
+def enabled() -> bool:
+    return not _is_off()
+
+
 def _is_off() -> bool:
-    path = studio_db_path()
+    path = _account_key()
     if path in _limited:
         return False
     if monotonic() < _off_until.get(path, 0.0):
@@ -662,8 +699,7 @@ def meters_chat_lines(source: Callable[[Any], Optional[str]]):
         @functools.wraps(method)
         def stream(self, *args, **kwargs):
             lines = method(self, *args, **kwargs)
-            where = source(self)
-            if where is None or _is_off():
+            if _is_off() or (where := source(self)) is None:
                 return lines
             payload = {"messages": args[0] if args else kwargs.get("messages")}
             return metered_lines(where, {**payload, "tools": kwargs.get("tools")}, lines)
@@ -697,7 +733,10 @@ def meters_worker_reply(method, *, in_pieces: bool = False):
                     if hasattr(text, "openai_param"):  # a GenStreamError, also a str
                         metered.read({"error": str(text)})
                     elif isinstance(text, str):
-                        written[row] = written.get(row, "") + text if in_pieces else text
+                        if in_pieces:
+                            metered.hear(text)
+                        else:
+                            written[row] = text
                     yield piece
             finally:
                 metered.read_worker(kwargs["stats_holder"].get("stats"), written.values())

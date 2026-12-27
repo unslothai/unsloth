@@ -7193,6 +7193,29 @@ def _settings_reader(db_path: Path) -> _SettingsReader | None:
     return current
 
 
+@contextmanager
+def usage_connection(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    """Borrow the idle settings handle for one short ledger transaction."""
+    path = studio_db_path()
+    ensure_account_dir(path.parent)
+    reader = _settings_reader(path)
+    with _settings_reader_lock:
+        borrowed = (
+            reader and _settings_readers.get(path) is reader and reader.busy.acquire(blocking = False)
+        )
+    if not borrowed:
+        with connection(begin) as conn:
+            yield conn
+        return
+    try:
+        with reader.conn as conn:
+            if begin:
+                conn.execute(begin)
+            yield conn
+    finally:
+        reader.busy.release()
+
+
 def _shared_read_rows(sql: str, params: tuple | list) -> list:
     db_path = studio_db_path()
     ensure_account_dir(db_path.parent)  # get_connection's account-retirement check

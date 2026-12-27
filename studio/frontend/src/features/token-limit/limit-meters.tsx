@@ -27,7 +27,10 @@ export const periodAndReset = (
 ) =>
   `${t(PERIOD_LABELS[limit.period])} · ${t("tokenLimit.resets", { time: formatReset(limit, locale) })}`;
 
-function MeterRow({ meter }: { meter: TokenLimitMeter }) {
+function MeterRow({
+  meter,
+  exact,
+}: { meter: TokenLimitMeter; exact: boolean }) {
   const t = useT();
   const locale = useLocale();
   const scope = SCOPE_LABELS[meter.scope];
@@ -43,13 +46,18 @@ function MeterRow({ meter }: { meter: TokenLimitMeter }) {
             className="font-semibold"
             title={formatFullNumber(meter.used, locale)}
           >
-            {formatUsed(meter, locale)}
+            {exact
+              ? formatFullNumber(meter.used, locale)
+              : formatUsed(meter, locale)}
           </span>
           <span className="text-muted-foreground">
             {" / "}
             {meter.limit === null
               ? t("tokenLimit.noLimit")
-              : formatCompactNumber(meter.limit, locale)}
+              : (exact ? formatFullNumber : formatCompactNumber)(
+                  meter.limit,
+                  locale,
+                )}
           </span>
         </span>
         {meter.limit === null ? null : (
@@ -65,14 +73,17 @@ function MeterRow({ meter }: { meter: TokenLimitMeter }) {
   );
 }
 
-export function LimitMeters({ limit }: { limit: TokenLimit }) {
+export function LimitMeters({
+  limit,
+  exact = false,
+}: { limit: TokenLimit; exact?: boolean }) {
   const t = useT();
   const locale = useLocale();
   const reachedAt = reachedAtThisPace(limit);
   return (
     <div className="flex flex-col gap-4">
       {limit.meters.map((meter) => (
-        <MeterRow key={meter.scope} meter={meter} />
+        <MeterRow key={meter.scope} meter={meter} exact={exact} />
       ))}
       {reachedAt === null ? null : (
         <p className="text-xs text-muted-foreground">

@@ -14,6 +14,7 @@ import type { TokenLimit, TokenLimitMeter } from "./limit";
 
 const PATH = "/api/settings/token-limit";
 const DISMISSED_KEY = "unsloth_token_limit_dismissed";
+const CHANGE_KEY = "unsloth_token_limit_changed";
 const POLL_MS = 20_000;
 
 export class TokenLimitError extends Error {
@@ -69,12 +70,15 @@ export const useWarningDismissed = (meter: TokenLimitMeter | null) =>
       dismissed === warningKey(limit, meter),
   );
 
+let revision = 0;
+
 async function request(
   path = "",
   method = "GET",
   body?: Record<string, unknown>,
 ): Promise<TokenLimit> {
   const session = getAuthSessionEpoch();
+  const started = ++revision;
   const response = await authFetch(`${PATH}${path}`, {
     method,
     ...(body && {
@@ -84,7 +88,19 @@ async function request(
   });
   if (!response.ok) throw new TokenLimitError(response.status);
   const limit = (await response.json()) as TokenLimit;
-  if (getAuthSessionEpoch() === session) useStore.setState({ limit });
+  if (getAuthSessionEpoch() !== session) return limit;
+  if (method !== "GET") {
+    // A read started before the save completed can still see the old plan.
+    revision++;
+    try {
+      localStorage.setItem(CHANGE_KEY, String(Date.now()));
+    } catch {
+      // A failed cross-tab notification must not turn a save into an error.
+    }
+  } else if (started !== revision) {
+    return limit;
+  }
+  useStore.setState({ limit });
   return limit;
 }
 
@@ -111,34 +127,44 @@ let views = 0;
 let stopWatching = () => {};
 
 function watch(): () => void {
-  const poll = window.setInterval(() => {
+  let poll: number | undefined;
+  const refresh = () => void refreshTokenLimit();
+  const schedule = () => {
+    window.clearInterval(poll);
     const { limit } = useStore.getState();
-    // Without an answer yet, ask again: one failed request must not hide the limit.
     if (limit && !limit.enabled) return;
-    if (!document.hidden || Date.now() >= (limit?.resets_at ?? 0)) {
-      void refreshTokenLimit();
-    }
-  }, POLL_MS);
-  const unsubscribe = subscribeResidentStatusRefresh(
-    () => void refreshTokenLimit(),
-  );
+    poll = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, POLL_MS);
+  };
+  const changed = (event: StorageEvent) => {
+    if (event.key === CHANGE_KEY) refresh();
+  };
+  window.addEventListener("storage", changed);
+  const unsubscribe = subscribeResidentStatusRefresh(() => {
+    if (useStore.getState().limit?.enabled !== false) refresh();
+  });
+  const stop = useStore.subscribe((state, previous) => {
+    if (state.limit?.enabled !== previous.limit?.enabled) schedule();
+  });
+  schedule();
+  refresh();
   return () => {
     window.clearInterval(poll);
+    window.removeEventListener("storage", changed);
+    stop();
     unsubscribe();
   };
 }
 
+export function watchTokenLimit() {
+  if (++views === 1) stopWatching = watch();
+  return () => {
+    if (--views === 0) stopWatching();
+  };
+}
+
 export function useTokenLimit(): TokenLimit | null {
-  useEffect(() => {
-    views += 1;
-    if (views === 1) {
-      void refreshTokenLimit();
-      stopWatching = watch();
-    }
-    return () => {
-      views -= 1;
-      if (views === 0) stopWatching();
-    };
-  }, []);
+  useEffect(watchTokenLimit, []);
   return useSavedTokenLimit();
 }

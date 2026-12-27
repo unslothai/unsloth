@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Optional
 
 from auth.storage import validate_api_key_account
@@ -14,6 +15,7 @@ from core.inference import usage_cap
 from utils.account_context import arun_as, current_account, run_as
 
 _refusal: Optional[str] = None
+_inside = ContextVar("recipe_model_call", default = False)
 
 
 def refusal() -> Optional[str]:
@@ -28,10 +30,14 @@ def _is_our_key(key: str) -> bool:
 @contextmanager
 def _metered(facade, messages):
     global _refusal
+    if _inside.get() or not usage_cap.enabled():
+        yield None
+        return
     provider = facade.model_provider
     # Studio's own API charges its calls.
     ours = _is_our_key(provider.api_key or "")
     source = None if ours else usage_cap.source_of(provider.endpoint)
+    token = _inside.set(True)
     try:
         if ours:
             usage_cap.check(usage_cap.EVERYTHING)
@@ -43,6 +49,8 @@ def _metered(facade, messages):
     except Exception:
         _refusal = usage_cap.refusal(source) or _refusal
         raise
+    finally:
+        _inside.reset(token)
 
 
 def _note(call, response):
@@ -55,6 +63,8 @@ def _note(call, response):
 def install() -> None:
     from data_designer.engine.models.facade import ModelFacade
 
+    if getattr(ModelFacade, "_studio_metered", False):
+        return
     account = current_account()  # The recipe engine's threads do not inherit it.
     complete, acomplete = ModelFacade.completion, ModelFacade.acompletion
 
@@ -75,3 +85,4 @@ def install() -> None:
         return await arun_as(account, run())
 
     ModelFacade.completion, ModelFacade.acompletion = completion, acompletion
+    ModelFacade._studio_metered = True

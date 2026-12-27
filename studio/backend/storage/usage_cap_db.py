@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Optional
 
-TABLES = ("usage_cap", "usage_cap_use")
+TABLES = ("usage_cap", "usage_cap_use", "usage_cap_totals")
 # Every time zone's midnight falls on a quarter hour, so these add up to any zone's day.
 SLOT_SECONDS = 15 * 60
 _KEPT_SLOTS = 62 * 24 * 4
@@ -31,6 +31,12 @@ _COLUMNS = (
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS usage_cap_totals (
+            source TEXT PRIMARY KEY, first_slot INTEGER, end_slot INTEGER,
+            input INTEGER, new_input INTEGER, output INTEGER
+        ) WITHOUT ROWID"""
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS usage_cap (
@@ -100,15 +106,31 @@ def add_use(
             "output": output,
         },
     )
+    conn.execute(
+        """UPDATE usage_cap_totals
+           SET input = input + ?, new_input = new_input + ?, output = output + ?
+           WHERE source = ? AND first_slot <= ? AND ? < end_slot""",
+        (input, new_input, output, source, slot, slot),
+    )
     conn.execute("DELETE FROM usage_cap_use WHERE slot < ?", (slot - _KEPT_SLOTS,))
 
 
 def use_between(conn: sqlite3.Connection, start: float, end: float) -> dict[str, sqlite3.Row]:
+    window = int(start // SLOT_SECONDS), int(end // SLOT_SECONDS)
     rows = conn.execute(
-        """
-        SELECT source, SUM(input) AS input, SUM(new_input) AS new_input, SUM(output) AS output
-        FROM usage_cap_use WHERE slot >= ? AND slot < ? GROUP BY source
-        """,
-        (int(start // SLOT_SECONDS), int(end // SLOT_SECONDS)),
-    )
+        "SELECT * FROM usage_cap_totals WHERE first_slot = ? AND end_slot = ?", window
+    ).fetchall()
+    if not rows:
+        # Rebuild only at rollover or a period change. Recipe processes share the same totals.
+        rows = conn.execute(
+            """SELECT source, SUM(input) AS input, SUM(new_input) AS new_input, SUM(output) AS output
+               FROM usage_cap_use WHERE slot >= ? AND slot < ? GROUP BY source""",
+            window,
+        ).fetchall()
+        if conn.in_transaction:
+            used = {row["source"]: tuple(row)[1:] for row in rows}
+            conn.executemany(
+                "INSERT OR REPLACE INTO usage_cap_totals VALUES (?, ?, ?, ?, ?, ?)",
+                [(s, *window, *used.get(s, (0, 0, 0))) for s in ("local", "cloud")],
+            )
     return {row["source"]: row for row in rows}

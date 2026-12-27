@@ -34,7 +34,7 @@ export function TokenLimitCard() {
         </Button>
       }
     >
-      {enabled ? <LimitMeters limit={limit} /> : null}
+      {enabled ? <LimitMeters limit={limit} exact /> : null}
       {editing && limit ? (
         <TokenLimitDialog limit={limit} onClose={() => setEditing(false)} />
       ) : null}

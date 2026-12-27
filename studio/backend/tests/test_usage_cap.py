@@ -267,6 +267,70 @@ def test_running_totals_are_not_added_up():
 
 
 @pytest.mark.parametrize(
+    "usage, expected",
+    [
+        ({"total_tokens": 200}, 200),
+        ({"total_tokens": 200, "completion_tokens": 50}, 200),
+        (
+            {
+                "input_tokens": 2,
+                "cache_read_input_tokens": 50,
+                "cache_creation_input_tokens": 10,
+                "output_tokens": 8,
+            },
+            70,
+        ),
+    ],
+)
+def test_partial_usage_survives_an_unterminated_final_frame(usage, expected):
+    limit()
+    with ModelCall(CLOUD, HELLO) as call:
+        call.read_bytes(b'data: {"usage":')
+        call.read_bytes(json.dumps(usage).encode() + b"}")
+    assert used() == expected
+
+
+def test_final_total_corrects_prompt_progress():
+    limit()
+    with ModelCall(LOCAL, HELLO) as call:
+        call.read({"prompt_progress": {"total": 500}})
+        call.read({"usage": {"total_tokens": 300, "completion_tokens": 30}})
+    assert used() == 300
+
+
+def test_small_reply_consumes_the_extra():
+    spend_the_limit()
+    allow_extra_reply()
+    with replying(), ModelCall(LOCAL, HELLO) as call:
+        call.hear("ok")
+    assert settled().extra == "used"
+
+
+def test_switching_plans_and_late_receipts_share_one_running_count(clock):
+    limit()
+    with ModelCall(LOCAL, HELLO) as call:
+        clock.at += 86400
+        use(20, 10, CLOUD)
+        call.read({"usage": {"prompt_tokens": 80, "completion_tokens": 20}})
+    assert used() == 30
+    change_plan({"period": "monthly", "separate": True, "local_cap": 100})
+    assert (used(LOCAL), used(CLOUD)) == (100, 30)
+    studio_db.close_wal_keeper()
+    with pytest.raises(TokenLimitReached):
+        use(1, 1)
+    use(15, 5, CLOUD)
+    assert (used(LOCAL), used(CLOUD)) == (100, 50)
+    queries = []
+    with usage_cap.connection() as conn:
+        conn.set_trace_callback(queries.append)
+        try:
+            assert usage_cap._standing(conn, clock.at).meters[0].used == 100
+        finally:
+            conn.set_trace_callback(None)
+    assert queries and not any("usage_cap_use" in sql for sql in queries)
+
+
+@pytest.mark.parametrize(
     "in_pieces, replies", [(False, ["abcd", "abcdefgh"]), (True, ["abcd", "efgh"])]
 )
 def test_a_worker_that_reports_no_usage_is_charged_for_its_whole_text(in_pieces, replies):
@@ -337,6 +401,8 @@ def test_media_is_not_priced_by_its_base64():
     assert usage_cap._rough_tokens("A" * 10**6) == 1000
     assert usage_cap._rough_tokens("word " * 10_000) == 12_500
     assert usage_cap._rough_tokens("漢" * 5000) == 5000
+    arguments = json.dumps({"text": "x" * 48_000}, separators = (",", ":"))
+    assert usage_cap._rough_tokens({"function": {"arguments": arguments}}) >= 12_000
 
 
 def test_calls_started_together_see_each_other():
@@ -988,6 +1054,33 @@ def test_recipe_models_are_metered_in_the_job_process(monkeypatch):
         with pytest.raises(TokenLimitReached):
             asyncio.run(facade.acompletion(question))
     assert "110 of 100" in token_meter.refusal()
+
+
+def test_recipe_hooks_are_idempotent_and_inert_when_off(monkeypatch):
+    from core.data_recipe import token_meter
+
+    class Facade:
+        model_provider = SimpleNamespace(api_key = "", endpoint = "https://example.com")
+
+        def completion(self, messages):
+            return SimpleNamespace(
+                message = SimpleNamespace(content = "ok"),
+                usage = SimpleNamespace(input_tokens = 10, output_tokens = 5),
+            )
+
+        async def acompletion(self, messages):
+            return self.completion(messages)
+
+    monkeypatch.setitem(
+        sys.modules, "data_designer.engine.models.facade", SimpleNamespace(ModelFacade = Facade)
+    )
+    monkeypatch.setattr(token_meter, "_is_our_key", lambda key: False)
+    token_meter.install()
+    token_meter.install()
+    assert Facade().completion([object()]).message.content == "ok"
+    limit()
+    asyncio.run(Facade().acompletion([]))
+    assert used() == 15
 
 
 def test_a_recipe_tells_why_studio_refused_its_calls_under_separate_limits(monkeypatch):

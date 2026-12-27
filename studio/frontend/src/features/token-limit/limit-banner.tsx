@@ -43,22 +43,22 @@ export function LimitBanner({
   /** None in a comparison: one extra reply would be half of it. */
   threadId?: string;
   checkpoints?: readonly string[];
-}): ReactElement {
+}): ReactElement | null {
   const t = useT();
   const locale = useLocale();
   const { limit, meter } = useChatTokenLimit(checkpoints);
   const dismissed = useWarningDismissed(meter);
   const [open, setOpen] = useState<LimitDialog>(null);
   const enabled = limit?.enabled === true;
-  const running = useChatRuntimeStore((s) =>
-    Object.keys(s.runningByThreadId)
-      .filter((id) => s.runningByThreadId[id])
-      .join(),
-  );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each reply that starts or ends moves the count.
   useEffect(() => {
-    if (enabled) void refreshTokenLimit();
-  }, [running]);
+    if (!enabled) return;
+    return useChatRuntimeStore.subscribe((state, previous) => {
+      if (state.runningByThreadId !== previous.runningByThreadId) {
+        void refreshTokenLimit();
+      }
+    });
+  }, [enabled]);
+  if (!enabled) return null;
 
   const reached = meter?.reached === true;
   const refusing = reached && limit?.extra_reply !== "ready";
@@ -77,9 +77,7 @@ export function LimitBanner({
 
   return (
     <>
-      <span role="status" className="sr-only">
-        {text()}
-      </span>
+      <output className="sr-only">{text()}</output>
       {visible ? (
         <div
           className={cn(

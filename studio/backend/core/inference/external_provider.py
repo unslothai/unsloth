@@ -6,6 +6,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import inspect
 import io
 import json as _json
 import math
@@ -2097,6 +2098,36 @@ class _StreamBounds:
             await lines.aclose()
 
 
+def _kimi_search(enabled_tools, tool_choice):
+    disabled = isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
+    forced = (
+        isinstance(tool_choice, dict)
+        and tool_choice.get("type") == "function"
+        and isinstance(tool_choice.get("function"), dict)
+        and bool(tool_choice["function"].get("name"))
+    )
+    return not disabled and not forced and "web_search" in (enabled_tools or ())
+
+
+def _meter_provider_chat(method):
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    def stream(self, *args, **kwargs):
+        lines = method(self, *args, **kwargs)
+        if self.provider_type == "claude_agent" or not usage_cap.enabled():
+            return lines
+        params = signature.bind(self, *args, **kwargs).arguments if args else kwargs
+        if self.provider_type == "kimi" and _kimi_search(
+            params.get("enabled_tools"), params.get("tool_choice")
+        ):
+            return lines
+        payload = {"messages": params["messages"], "tools": params.get("tools")}
+        return usage_cap.metered_lines(self.token_source(), payload, lines)
+
+    return stream
+
+
 class ExternalProviderClient:
     def __init__(
         self,
@@ -2278,10 +2309,7 @@ class ExternalProviderClient:
         managed = getattr(self, "_managed_loopback", False)
         return usage_cap.source_of(self.base_url, managed = managed)
 
-    # Claude Agent's own transport meters each of its steps.
-    @usage_cap.meters_chat_lines(
-        lambda self: None if self.provider_type == "claude_agent" else self.token_source()
-    )
+    @_meter_provider_chat
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -2428,19 +2456,7 @@ class ExternalProviderClient:
             return
 
         # Kimi $web_search: 2-call round-trip with thinking off; forced-function tool_choice suppresses it.
-        _kimi_tool_choice_forced_function = (
-            isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-            and isinstance(tool_choice.get("function"), dict)
-            and bool(tool_choice["function"].get("name"))
-        )
-        if (
-            self.provider_type == "kimi"
-            and not tool_choice_disabled
-            and not _kimi_tool_choice_forced_function
-            and enabled_tools
-            and "web_search" in enabled_tools
-        ):
+        if self.provider_type == "kimi" and _kimi_search(enabled_tools, tool_choice):
             async for line in self._stream_kimi_web_search(
                 messages,
                 model,
@@ -2915,6 +2931,20 @@ class ExternalProviderClient:
                 self.provider_type,
             )
 
+    @contextlib.asynccontextmanager
+    async def _kimi_post(self, bounds, url, body):
+        async with (
+            usage_cap.ModelCall(self.token_source(), body) as call,
+            bounds.opened(
+                _client().stream(
+                    "POST", url, json = body, headers = self._auth_headers(), timeout = bounds.timeout
+                )
+            ) as response,
+        ):
+            if response.status_code != 200:
+                call.read({"error": True})
+            yield response, call
+
     async def _stream_kimi_web_search(
         self,
         messages: list[dict[str, Any]],
@@ -2957,15 +2987,7 @@ class ExternalProviderClient:
         reasoning_parts: list[str] = []
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -2998,6 +3020,7 @@ class ExternalProviderClient:
                             parsed = _json.loads(data_str)
                         except Exception:
                             continue
+                        call.read(parsed)
                         for choice in parsed.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
@@ -3041,14 +3064,6 @@ class ExternalProviderClient:
             )
             return
 
-        # Only the second call's usage reaches the meter around this stream, so charge the first here.
-        async with usage_cap.ModelCall(self.token_source(), body) as first_call:
-            for text in (
-                *reasoning_parts,
-                *(c["function"]["arguments"] for c in tool_calls_acc.values()),
-            ):
-                first_call.hear(text)
-
         search_calls = [
             tc for tc in tool_calls_acc.values() if tc["function"]["name"] == "$web_search"
         ]
@@ -3062,15 +3077,7 @@ class ExternalProviderClient:
             fallback_body["stream_options"] = {"include_usage": True}
             try:
                 bounds = self._stream_bounds()
-                async with bounds.opened(
-                    _client().stream(
-                        "POST",
-                        url,
-                        json = fallback_body,
-                        headers = self._auth_headers(),
-                        timeout = bounds.timeout,
-                    )
-                ) as response:
+                async with self._kimi_post(bounds, url, fallback_body) as (response, call):
                     if response.status_code != 200:
                         error_body = await response.aread()
                         error_text = error_body.decode("utf-8", errors = "replace")
@@ -3095,6 +3102,7 @@ class ExternalProviderClient:
                             except StopAsyncIteration:
                                 break
                             if line.strip():
+                                call.read_line(line)
                                 # Never let the endpoint emit Unsloth's control vocabulary.
                                 relayed = sanitize_provider_sse_line(line)
                                 if relayed is not None:
@@ -3168,15 +3176,7 @@ class ExternalProviderClient:
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = followup_body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, followup_body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3212,6 +3212,7 @@ class ExternalProviderClient:
                                 except Exception:
                                     parsed = None
                                 if isinstance(parsed, dict):
+                                    call.read(parsed)
                                     usage = parsed.get("usage")
                                     if isinstance(usage, dict):
                                         last_usage = usage

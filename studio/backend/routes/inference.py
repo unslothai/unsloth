@@ -4366,6 +4366,104 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
               (+c ^ (randomByte() & (15 >> (+c / 4)))).toString(16));
         };
+        const installPause = () => {
+          let paused = false;
+          const due = new Map(), playing = new Set(), stopped = new Map(), later = window.setTimeout;
+          // String timers need global scope, never the shell's closure. Strict previews leave them to CSP.
+          const evaluate = new URLSearchParams(location.search).get("allow_network") === "1" ? window.eval : null;
+          // This name lets canvasStack() cut it from an error's stack.
+          const unslothRenderArtifactTimer = (run, args) => run.apply(window, args);
+          // WebKit keeps drawing in a hidden frame.
+          for (const [name, stop, kind] of [["setTimeout", "clearTimeout", "timer"], ["setInterval", "clearInterval", "timer"], ["requestAnimationFrame", "cancelAnimationFrame", "frame"], ["requestIdleCallback", "cancelIdleCallback", "idle"]]) {
+            const start = window[name], clear = window[stop];
+            if (!start) continue;
+            window[name] = (run, ...rest) => {
+              if (typeof run !== "function") {
+                if (kind !== "timer" || !evaluate) return start(run, ...rest);
+                const source = String(run);
+                run = () => evaluate(source);
+              }
+              const id = start((...args) => {
+                if (!paused) unslothRenderArtifactTimer(run, args);
+                else if (name !== "setInterval") due.set(kind + id, [run, args]);
+              }, ...rest);
+              return id;
+            };
+            window[stop] = (id) => { due.delete(kind + id); clear(id); };
+          }
+          const forget = () => { for (const item of playing) if (item.paused ?? item.state !== "running") playing.delete(item); };
+          const wait = (item) => stopped.set(item, [item.src, item.isConnected]);
+          const hold = (item) => {
+            if (!item || (item.speaking === false && !item.pending) || (item.paused ?? item.state !== "running")) return;
+            item.pause ? item.pause() : item.suspend();
+            wait(item);
+          };
+          for (const [kind, go, ...stops] of [["HTMLMediaElement", "play", "pause", "load"], ["AudioContext", "resume", "suspend"], ["SpeechSynthesis", "resume", "pause"]]) {
+            const proto = window[kind]?.prototype, start = proto?.[go];
+            if (!start) continue;
+            proto[go] = function () {
+              if (paused) {
+                wait(this);
+                return Promise.resolve();
+              }
+              forget();
+              playing.add(this);
+              return start.call(this)?.catch((error) => { if (!stopped.has(this)) throw error; });
+            };
+            for (const name of stops) {
+              const stop = proto[name];
+              proto[name] = function () {
+                stopped.delete(this);
+                return stop.call(this);
+              };
+            }
+          }
+          const started = ({ target }) => {
+            playing.add(target);
+            forget();
+            if (paused) hold(target);
+          };
+          const { connect } = window.AudioNode?.prototype ?? {}, { speak, cancel } = window.SpeechSynthesis?.prototype ?? {};
+          if (connect) AudioNode.prototype.connect = function (...to) {
+            const { context } = this;
+            if (context.close) {
+              context.addEventListener("statechange", started);
+              started({ target: context });
+            }
+            return connect.apply(this, to);
+          };
+          if (speak) {
+            SpeechSynthesis.prototype.speak = function (text) {
+              if (paused) due.set(text, [() => this.speak(text), []]);
+              else speak.call(this, text);
+            };
+            SpeechSynthesis.prototype.cancel = function () {
+              for (const key of due.keys()) if (typeof key !== "string") due.delete(key);
+              cancel.call(this);
+            };
+          }
+          const autoplay = Object.getOwnPropertyDescriptor(window.HTMLMediaElement?.prototype ?? {}, "autoplay");
+          if (autoplay) Object.defineProperty(HTMLMediaElement.prototype, "autoplay", {
+            ...autoplay,
+            set(on) {
+              this.addEventListener("play", started);
+              autoplay.set.call(this, on);
+            },
+          });
+          return (on) => {
+            if (on === paused) return;
+            paused = on;
+            if (on) {
+              window.addEventListener("play", started, true);
+              return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
+            }
+            for (const [item, [src, shown]] of stopped) {
+              if (item.src === src && (!shown || item.isConnected)) (item.play ? item.play() : item.resume())?.catch(() => {});
+            }
+            stopped.clear();
+            for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
+          };
+        };
         // Stamp the load this frame was served for. A report still in flight
         // when the canvas is swapped would otherwise be read as the new one's.
         const loadVersion = new URLSearchParams(location.search).get("v") || "";
@@ -4530,7 +4628,8 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             } else if (data.command === "annotate") {
               if (data.on === true) annotation?.start(data.color);
               else annotation?.stop();
-            } else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
+            } else if (data.command === "pause") pause(data.on === true);
+            else if (data.command === "annotateForget") annotation?.forget(Number(data.id));
             else if (data.command === "annotateNumbers") annotation?.number(data.numbers);
             else if (data.command === "agent" && typeof data.id === "string") {
               if (!agent && typeof data.code === "string" && data.code.length <= 262144) agent = buildAgent(data.code);
@@ -4544,12 +4643,19 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
         installStorageFallbacks();
         // Survives the document.open() in unslothRenderArtifact(), so once is enough.
         installRandomUUIDFallback();
+        const pause = installPause();
         window.addEventListener("message", (event) => {
           // The canvas shares this window, so it can post to itself. Only the embedder drives unslothRenderArtifact().
           if (event.source !== parent) return;
           const data = event.data;
           if (!data || data.type !== "unsloth:artifact-html" || typeof data.html !== "string") return;
+          const usage = event.ports?.[0];
           unslothRenderArtifact(data.html);
+          if (!usage) return;
+          const reportUse = (event) => {
+            if (event.isTrusted) usage.postMessage(event.type !== "pagehide");
+          };
+          for (const type of ["pointerup", "keydown", "input", "drop", "pagehide"]) window.addEventListener(type, reportUse, true);
         });
       })();
     </script>
@@ -10670,6 +10776,36 @@ def _as_ollama_manifest_request(request):
     except Exception:
         return request
     return request.model_copy(update = {"model_path": ref})
+
+
+def _as_strata_catalog_request(request):
+    """A cached copy of a Strata catalog build loads by repo id, as the Hub picker sends it."""
+    if getattr(request, "engine", None) != "strata" or getattr(request, "native_path_lease", None):
+        return request
+    from core.inference.engine_strata import (
+        QWEN4_REPO,
+        is_cached_catalog_copy,
+        is_qwen4_catalog_selection,
+    )
+    from core.inference.model_ids import hf_cache_repo_id
+    from hub.utils.paths import normalize_path
+
+    # Strata refuses these files by path, and an auto-switch sends the snapshot path.
+    path = normalize_path((request.model_path or "").strip())
+    if (hf_cache_repo_id(path) or "").lower() != QWEN4_REPO.lower():
+        return request
+    copy = re.match(r"(.*?models--[^/]+/snapshots/[^/]+)(?:/+([^/]+))?", path)
+    if copy is None:
+        return request
+    variant = copy.group(2) or request.gguf_variant
+    if request.gguf_variant and variant.lower() != request.gguf_variant.lower():
+        return request
+    if not is_qwen4_catalog_selection(QWEN4_REPO, variant) or not is_cached_catalog_copy(
+        Path(copy.group(1)), variant
+    ):
+        return request
+    logger.info("Loading the cached Strata build %s by repo id", variant)
+    return request.model_copy(update = {"model_path": QWEN4_REPO, "gguf_variant": variant})
 
 
 def _as_local_scan_folder_request(request, owner_session: bool):
@@ -22804,6 +22940,7 @@ async def _load_model_impl(
     await _require_drafter_access(request)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     _requested_model_id = request.model_path
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -24419,6 +24556,7 @@ async def validate_model(
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = await asyncio.to_thread(_as_strata_catalog_request, request)
     # Validation runs before /load; offline, the remote probe would refuse the id.
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
@@ -46787,11 +46925,19 @@ async def _studio_embeddings(
             raise HTTPException(
                 status_code = 400, detail = f"'dimensions' is not supported by {label}."
             )
-        # An ST failure can swap to llama-server mid-encode; report the identity actually used.
-        vectors, identity = rag_embeddings.encode_with_identity(
-            inputs, model_name = model_name, normalize = True
-        )
-        return vectors, identity, sum(token_counts), limit
+        source = usage_cap.LOCAL
+        if rag_config.is_connection_model(model_name) and usage_cap.enabled():
+            from core.rag.embed_connection import resolve_connection_model
+            provider, _ = resolve_connection_model(model_name)
+            source = usage_cap.source_of(provider["base_url"])
+        # Cancelling the HTTP request doesn't stop this worker or release its charge.
+        with usage_cap.ModelCall(source, {"prompt": inputs}) as metered:
+            vectors, identity = rag_embeddings.encode_with_identity(
+                inputs, model_name = model_name, normalize = True
+            )
+            prompt_tokens = sum(token_counts)
+            metered.read({"usage": {"prompt_tokens": prompt_tokens}})
+            return vectors, identity, prompt_tokens, limit
 
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
@@ -47050,6 +47196,7 @@ def _embeddings_input_present(body: dict) -> bool:
 async def openai_embeddings(request: Request, current_subject: str = Depends(get_current_subject)):
     """OpenAI-compatible embeddings: the resident embedding GGUF when one is loaded,
     else Unsloth's configured embedding model."""
+    await usage_cap.require(usage_cap.EVERYTHING)
     try:
         requested_model = _raw_body_model(await request.json())
     except (json.JSONDecodeError, ValueError):
@@ -47121,6 +47268,11 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
     if account_access.managed_account():
         # llama-server fetches media URLs, so managed accounts may send only text or tokens.
         _embeddings_items(body, tokens_ok = True)
+    async with usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": body.get("input")}) as metered:
+        return await _resident_embeddings(request, current_subject, llama_backend, body, metered)
+
+
+async def _resident_embeddings(request, current_subject, llama_backend, body, metered):
     dimensions = body.pop("dimensions", None)
     shorter_qwen_width = (
         type(dimensions) is int
@@ -47170,14 +47322,15 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         if shorter_qwen_width and resp.status_code == 200:
             hf_repo = getattr(llama_backend, "hf_repo", None)
             gguf_path = getattr(llama_backend, "gguf_path", None)
-    # A full parse holds the GIL even in a thread; the monitor alone needs only the tail's usage.
+    # A full parse holds the GIL even in a thread; for usage alone read just the tail.
+    need_usage = monitor_id or usage_cap.enabled()
     data = None
     content = resp.content
     dimensions_match = dimensions is None
-    if resp.status_code == 200 and monitor_id and dimensions is None:
+    if resp.status_code == 200 and need_usage and dimensions is None:
         usage = _embedding_tail_usage(resp.content)
         data = None if usage is None else {"usage": usage}
-    if resp.status_code == 200 and data is None and (dimensions is not None or monitor_id):
+    if resp.status_code == 200 and data is None and (dimensions is not None or need_usage):
         try:
             data = await asyncio.to_thread(_embedding_response_json, resp)
             if dimensions is not None:
@@ -47197,8 +47350,10 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         api_monitor.fail(monitor_id, detail)
         raise HTTPException(status_code = 400, detail = detail)
     if resp.status_code != 200:
+        metered.read({"error": True})
         api_monitor.fail(monitor_id, resp.text[:500])
     else:
+        metered.read(data)
         if monitor_id and not isinstance(data, Exception):
             try:
                 _monitor_openai_chunk(monitor_id, data, _monitor_context_length())

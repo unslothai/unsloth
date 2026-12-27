@@ -70,9 +70,12 @@ export function CurrentPassword({
       <ErrorText>{error}</ErrorText>
       <p className="text-xs leading-relaxed text-muted-foreground">
         {t("tokenLimit.forgot")}{" "}
-        <code className="select-all break-words rounded bg-muted px-1 py-0.5 text-foreground">
+        <code
+          dir="ltr"
+          className="select-all break-words rounded bg-muted px-1 py-0.5 text-foreground"
+        >
           {account
-            ? `${RECOVERY_COMMAND} --username ${account.username}`
+            ? `${RECOVERY_COMMAND} --username="${/^[a-zA-Z0-9._@-]+$/.test(account.username) ? account.username : "USERNAME"}"`
             : RECOVERY_COMMAND}
         </code>
       </p>
