@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   installLocalStorageFake,
   registerStoreStubResolver,
+  readSrc,
 } from "./helpers/kit.ts";
 registerStoreStubResolver();
 const { store } = installLocalStorageFake();
@@ -278,4 +279,62 @@ test("explicit stock Default retains legacy-readable settings while named choice
   assert.equal(toApiOverride(normalizePerModelConfig(stored)).llama_runtime_id, "default");
   assert.equal(toStoredPerModelConfig({...stock, llamaRuntimeId: profile}).version, 19);
   assert.equal(toStoredPerModelConfig({...stock, llamaRuntimeId: "unavailable"}).version, 19);
+});
+
+
+test("UI comparisons equate absent and explicit Default without discarding server-write intent", async () => {
+  const { runtimeChoiceForUiComparison } = await import(
+    "../src/features/model-picker/model-config/per-model-config.ts"
+  );
+  const explicit = { ...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default" };
+  assert.equal(perModelConfigsEqual(runtimeChoiceForUiComparison(explicit),
+    runtimeChoiceForUiComparison(DEFAULT_PER_MODEL_CONFIG)), true);
+  assert.equal(isDefaultConfig(runtimeChoiceForUiComparison(explicit)), true);
+  assert.equal(isDefaultConfig(explicit), false);
+  assert.equal(toApiOverride(explicit).llama_runtime_id, "default");
+  assert.equal(explicit.llamaRuntimeId, "default");
+  assert.equal(perModelConfigsEqual(runtimeChoiceForUiComparison(cfg),
+    runtimeChoiceForUiComparison(explicit)), false);
+  assert.equal(perModelConfigsEqual(runtimeChoiceForUiComparison({ ...cfg, llamaRuntimeId: "unavailable" }),
+    runtimeChoiceForUiComparison(explicit)), false);
+});
+
+
+test("Model Config compares effective Default but saves explicit choices unchanged", () => {
+  const page = readSrc("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /const atDefault =[\s\S]*?runtimeChoiceForUiComparison\(normalizePerModelConfig\(/);
+  assert.match(page, /const matchesStored =[\s\S]*?runtimeChoiceForUiComparison\(storedRecord.config\)/);
+  assert.match(page, /const forSetStore = \(next: PerModelConfig\) =>\s*runtimeChoiceForUiComparison\(normalizedForSetPersistence\(next\)\)/);
+  assert.match(page, /const saveSharedSet =[\s\S]*?const stored = normalizedForSetPersistence\(committed\)/);
+  assert.match(page, /const committedCustomName =[\s\S]*?isDefaultConfig\(forSetStore\(committed\)\)/);
+});
+
+
+test("Default reset stays unnamed but persists the explicit runtime marker", async () => {
+  const { runSettingsPersistenceMode } = await import(
+    "../src/features/model-picker/model-config/per-model-config.ts"
+  );
+  const explicit = { ...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default" };
+  for (const savedRemember of [false, true]) {
+    store.clear();
+    assert.equal(runSettingsPersistenceMode(explicit, false, savedRemember), "save");
+    assert.equal(savePerModelConfig(model, "Q4_K_M", explicit), true);
+    assert.equal(resolveInitialConfig(model, "Q4_K_M").config.llamaRuntimeId, "default");
+    assert.equal(toApiOverride(explicit).llama_runtime_id, "default");
+    assert.equal(runSettingsPersistenceMode(DEFAULT_PER_MODEL_CONFIG, false, savedRemember),
+      savedRemember ? "forget" : "none");
+    for (const unresolved of [cfg, {...cfg, llamaRuntimeId: "unavailable"},
+      {...explicit, customContextLength: 8192}]) {
+      assert.equal(runSettingsPersistenceMode(unresolved, false, savedRemember), "refuse");
+      assert.equal(runSettingsPersistenceMode(unresolved, true, savedRemember), "save");
+    }
+  }
+  const page = readSrc("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /const committedCustomName =[\s\S]*?isDefaultConfig\(forSetStore\(committed\)\)/);
+  assert.match(page, /let loadSet = selectedSet \?\? committedCustomName\(effectiveRuntimeConfig\)/);
+  assert.match(page, /const target = into \?\? committedCustomName\(effectiveRuntimeConfig\)/);
+  assert.match(page, /persistConfig\(effectiveRuntimeConfig, loadSet !== null\)/);
+  assert.match(page, /runSettingsPersistenceMode\(normalized, keep, savedRemember\)/);
+  assert.match(page, /retain \? normalized : null/);
+  assert.match(page, /const pendingRuntimeReset = /);
 });

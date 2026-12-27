@@ -528,3 +528,26 @@ def test_managed_device_validation_leaves_cpu_and_unrestricted_gpu_policy_indepe
         jobs._require_managed_device_evidence(unrestricted, _gpu_evidence((("Vulkan0", ""),)))
     with pytest.raises(RuntimeError, match="device"):
         jobs._require_managed_device_evidence(unrestricted, _gpu_evidence((("Vulkan0", "software renderer"),)))
+
+
+def test_failed_validation_terminal_write_can_recover_without_restart(tmp_path, monkeypatch, registry_db, signed_owner):
+    from utils.prebuilt import runtime_install as jobs
+    root, record, release, review = _ready_candidate(tmp_path, monkeypatch)
+    before = jobs.profiles.read_registry()
+    with registry_db() as conn:
+        conn.execute("CREATE TRIGGER fail_terminalization BEFORE UPDATE ON app_settings "
+            "WHEN NEW.key = 'llama_runtime_install_jobs_v1' AND NEW.value_json LIKE '%\"phase\": \"failed\"%' "
+            "BEGIN SELECT RAISE(ABORT, 'injected terminalization failure'); END")
+
+    def failed_probe(_):
+        raise RuntimeError("synthetic probe failure")
+    with pytest.raises(RuntimeError, match="synthetic probe failure"):
+        _activate(root, record, release, review, probe=failed_probe)
+    assert jobs.get_job(record["job_id"])["phase"] == "validating"
+    assert jobs.profiles.read_registry() == before
+    # Durable DB is available again; no owner restart or previous UI binding needed.
+    with registry_db() as conn:
+        conn.execute("DROP TRIGGER fail_terminalization")
+    assert jobs.expire_waiting_jobs(root)[record["job_id"]] == "failed"
+    assert jobs.get_job(record["job_id"])["recovery"] == "abandoned"
+    assert jobs.profiles.read_registry() == before

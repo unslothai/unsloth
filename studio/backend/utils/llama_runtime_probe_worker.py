@@ -19,7 +19,11 @@ def main():
         return 1
     # The worker alone holds a non-inheritable job handle. Closing it on
     # exit or forced termination reaps only this probe and its descendants.
-    return subprocess.call(sys.argv[1:], shell = False)
+    # Explicitly forward the outer worker's two bounded output handles.
+    # Do not rely on platform-specific implicit inheritance or give the
+    # selected executable an interactive stdin.
+    return subprocess.call(sys.argv[1:], shell = False, stdin = subprocess.DEVNULL,
+                           stdout = sys.stdout, stderr = sys.stderr)
 
 
 if __name__ == "__main__":

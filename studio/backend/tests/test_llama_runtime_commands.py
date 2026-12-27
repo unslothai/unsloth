@@ -168,3 +168,42 @@ def test_confirm_reconciles_expired_reservations_with_worker_lock(tmp_path, regi
         new, _ = service.confirm("session", preview["reference"], catalog, host, nullcontext)
         assert new["job_id"] != old["job_id"]
         assert jobs.get_job(old["job_id"])["recovery"] == "expired"
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_confirm_reconciles_stranded_validating_reservation(tmp_path, registry_db, signed_owner, monkeypatch, locked):
+    from utils.prebuilt.runtime_commands import ManagedRuntimeApprovals
+    from utils.prebuilt import runtime_install as jobs
+    from utils.paths import storage_roots
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    monkeypatch.setattr(storage_roots, "studio_root", lambda: studio)
+    root = jobs.prepare_managed_root(studio, [])
+    service = ManagedRuntimeApprovals()
+    catalog = _parse(_manifest())
+    host = ("windows", "x64", {"vulkan"}, {"gfx1101"})
+    old, _ = service.confirm("session", _command(service, catalog)["reference"], catalog, host, nullcontext)
+    stored, registry, records = jobs._snapshot()
+    records["jobs"][old["job_id"]].update(
+        phase="validating", sequence=6,
+        review=dict(canonical_root=str((tmp_path / "candidate").resolve()),
+                    relative_executable="bin/llama-server.exe", bundle_digest="a"*64))
+    jobs._write(stored, records)
+    # Still within the approval window, and this new owner session cannot cancel
+    # the old bound request. Only an authenticated mutation may reclaim it.
+    assert not jobs._expired(jobs.get_job(old["job_id"]))
+    preview = service.preview("replacement", catalog, host, action="add", distribution_id="sample",
+        release_key="sample-r1-win-x64-vulkan", target_id=None, expected_revision=0,
+        expected_generation=None, label="Second", retained_id=None)
+    if locked:
+        with jobs.worker_lock(root, old["job_id"]):
+            with pytest.raises(RuntimeError, match="reserved"):
+                service.confirm("replacement", preview["reference"], catalog, host, nullcontext)
+        assert jobs.get_job(old["job_id"])["phase"] == "validating"
+    else:
+        replacement, _ = service.confirm("replacement", preview["reference"], catalog, host, nullcontext)
+        assert replacement["job_id"] != old["job_id"]
+        assert jobs.get_job(old["job_id"])["phase"] == "failed"
+        assert jobs.get_job(old["job_id"])["recovery"] == "abandoned"
+        assert jobs.get_job(old["job_id"])["sequence"] == 7
+    assert jobs._snapshot()[1] == registry

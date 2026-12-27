@@ -583,3 +583,15 @@ test("legacy saved sets explicitly replace known named choices without overwriti
   const page = readFileSync(new URL("../src/features/model-picker/components/model-config-page.tsx", import.meta.url), "utf8");
   assert.match(page, /const applyToPanel = [\s\S]*?applySavedSetRuntimeChoice\([\s\S]*?isExtraArgsHydratedForDraft\(draftKey\)/);
 });
+
+
+test("hydrating an explicit Default-only override must not manufacture a custom set", () => {
+  const explicit = {...DEFAULT_PER_MODEL_CONFIG, llamaRuntimeId: "default"};
+  assert.equal(perModel.savePerModelConfig(MODEL, "Q4_K_M", explicit), true);
+  assert.equal(saved.adoptRememberedRunSettings(MODEL, "Q4_K_M", explicit, "SmolLM"), null);
+  assert.equal(saved.getSelectedRunSettings(MODEL, "Q4_K_M"), null);
+  assert.deepEqual(saved.listSavedRunSettings(MODEL), []);
+  assert.equal(resolveInitialConfig(MODEL, "Q4_K_M").config.llamaRuntimeId, "default");
+  assert.equal(saved.adoptRememberedRunSettings(MODEL, "Q8_0",
+    {...explicit, customContextLength: 16384}, "SmolLM"), "SmolLM custom settings");
+});

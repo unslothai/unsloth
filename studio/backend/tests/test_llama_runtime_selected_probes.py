@@ -172,3 +172,34 @@ def test_completed_probe_rechecks_reader_terminal_flags(tmp_path, monkeypatch, f
             probe._bounded_command(["fake"], {}, tmp_path, timeout=1, limit=5)
     else:
         assert probe._bounded_command(["fake"], {}, tmp_path, timeout=1, limit=5).stdout == "valid"
+
+
+def test_supervisor_explicitly_forwards_bounded_std_streams(monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+    from utils import llama_runtime_probe_worker as worker
+    output = object()
+    error = object()
+    observed = []
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(platform="win32", argv=["worker", "synthetic"],
+        stdout=output, stderr=error))
+    monkeypatch.setattr(worker.runpy, "run_path", lambda _: {
+        "_install_windows_job": lambda: observed.append("job"),
+        "windows_job_status": lambda: (True, None),
+    })
+    monkeypatch.setattr(worker, "subprocess", SimpleNamespace(DEVNULL=subprocess.DEVNULL,
+        call=lambda argv, **kwargs: observed.append((argv, kwargs)) or 0))
+    assert worker.main() == 0
+    assert observed == ["job", (["synthetic"], dict(shell=False, stdin=subprocess.DEVNULL,
+        stdout=output, stderr=error))]
+
+
+def test_bounded_supervisor_captures_both_streams(tmp_path):
+    import os
+    import sys
+    from utils.llama_runtime_probe import _bounded_command
+    result = _bounded_command(
+        [sys.executable, "-B", "-c", "import sys; print('OUT'); print('ERR', file=sys.stderr)"],
+        dict(os.environ), tmp_path, timeout=5, limit=128)
+    assert result.returncode == 0
+    assert result.stdout.split() == ["ERR", "OUT"] or result.stdout.split() == ["OUT", "ERR"]

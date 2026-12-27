@@ -698,6 +698,14 @@ def recover_managed_jobs_on_startup():
     return recover_abandoned_jobs(prepare_studio_recovery_root())
 
 
+def _maintenance_reclaimable(record):
+    # A validating transition is written while the worker already holds its
+    # job lock. Unlike pending confirmations, it cannot legitimately wait for
+    # dispatch. A free lock proves the validation worker is gone; still acquire
+    # that lock and re-read the durable record before reclaiming it.
+    return record["phase"] == "validating" or _expired(record) or record["cancel_requested"]
+
+
 def _recover_jobs(root, *, expired_only):
     """Reconcile known records only. Never scan, delete, resume or execute files."""
     _, _, jobs = _snapshot()
@@ -705,7 +713,7 @@ def _recover_jobs(root, *, expired_only):
     for job_id, initial in jobs["jobs"].items():
         if initial["phase"] in _TERMINAL:
             continue
-        if expired_only and not (_expired(initial) or initial["cancel_requested"]):
+        if expired_only and not _maintenance_reclaimable(initial):
             continue
         with ExitStack() as stack:
             try:
@@ -719,7 +727,7 @@ def _recover_jobs(root, *, expired_only):
                 outcomes[job_id] = record["phase"]
                 continue
             expired = _expired(record)
-            if expired_only and not (expired or record["cancel_requested"]):
+            if expired_only and not _maintenance_reclaimable(record):
                 continue
             record["phase"] = "cancelled" if record["cancel_requested"] else "failed"
             record["recovery"] = "cancelled" if record["cancel_requested"] else ("expired" if expired else "abandoned")
@@ -735,7 +743,10 @@ def recover_abandoned_jobs(root):
 
 
 def expire_waiting_jobs(root):
-    """Explicit maintenance, not a side effect of a GET or polling."""
+    """Reclaim expired/cancelled waiting or lock-proven abandoned validation jobs.
+
+    Explicit maintenance only, never a side effect of a GET or polling.
+    """
     return _recover_jobs(root, expired_only = True)
 
 
@@ -754,7 +765,7 @@ def expire_studio_waiting_jobs():
     """Owner mutation only; do not create storage for users with no stale jobs."""
     _, _, jobs = _snapshot()
     if not any(record["phase"] not in _TERMINAL and
-               (_expired(record) or record["cancel_requested"])
+               _maintenance_reclaimable(record)
                for record in jobs["jobs"].values()):
         return {}
     return expire_waiting_jobs(prepare_studio_recovery_root())

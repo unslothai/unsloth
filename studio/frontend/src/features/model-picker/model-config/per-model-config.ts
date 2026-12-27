@@ -1544,6 +1544,36 @@ export function resolveOnlyRememberedGgufVariant(
   return { ggufVariant, config: normalize(map[key]) };
 }
 
+/** Absent and explicit Default are visually identical, but only an explicit
+ * Default overwrites a named runtime on the server. Compare a copy; never
+ * normalize away the marker when persisting settings or hydrating an edit.
+ */
+export function runtimeChoiceForUiComparison(config: PerModelConfig): PerModelConfig {
+  return config.llamaRuntimeId === "default"
+    ? { ...config, llamaRuntimeId: undefined }
+    : config;
+}
+
+/** This record only shadows a previously selected runtime; it is not a custom run set. */
+export function isExplicitDefaultRuntimeReset(config: PerModelConfig): boolean {
+  return config.llamaRuntimeId === "default" &&
+    isDefaultConfig(runtimeChoiceForUiComparison(config));
+}
+
+/** The run-set selection is a UI concern; a concrete runtime reset must still
+ * persist even without a named set. Only forget known remembered records.
+ */
+export function runSettingsPersistenceMode(
+  normalized: PerModelConfig,
+  keep: boolean,
+  savedRemember: boolean,
+): "save" | "forget" | "none" | "refuse" {
+  if (keep || isExplicitDefaultRuntimeReset(normalized)) return "save";
+  // A failed custom-set save must not become a forget of a concrete runtime.
+  if (normalized.llamaRuntimeId !== undefined) return "refuse";
+  return savedRemember ? "forget" : "none";
+}
+
 export function isDefaultConfig(config: PerModelConfig): boolean {
   return (
     config.llamaRuntimeId === undefined &&

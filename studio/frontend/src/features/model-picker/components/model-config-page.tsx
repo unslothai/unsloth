@@ -252,6 +252,9 @@ import {
   deletePerModelConfig,
   floorMaxSeqLength,
   isDefaultConfig,
+  runtimeChoiceForUiComparison,
+  isExplicitDefaultRuntimeReset,
+  runSettingsPersistenceMode,
   isReasoningBudgetMessageValid,
   contextPinPatch,
   isServedByMlx,
@@ -4019,9 +4022,9 @@ export function ModelConfigPage({
   const atDefault =
     contextAtDefault &&
     perModelConfigsEqual(
-      normalizePerModelConfig(
+      runtimeChoiceForUiComparison(normalizePerModelConfig(
         storedSpeculativeAuto({ ...config, customContextLength: null }, targetIsMlx),
-      ),
+      )),
       normalizePerModelConfig(
         storedSpeculativeAuto(DEFAULT_PER_MODEL_CONFIG, targetIsMlx),
       ),
@@ -4333,8 +4336,10 @@ export function ModelConfigPage({
   const matchesStored =
     storedRecord.remembered &&
     perModelConfigsEqual(
-      normalizePerModelConfig(storedSpeculativeAuto(runtimeConfig, targetIsMlx)),
-      storedRecord.config,
+      runtimeChoiceForUiComparison(
+        normalizePerModelConfig(storedSpeculativeAuto(runtimeConfig, targetIsMlx)),
+      ),
+      runtimeChoiceForUiComparison(storedRecord.config),
     );
   // Name NPU sets after the picker's name; before the NPU list arrives, the bare id it falls back to.
   const modelName =
@@ -4356,8 +4361,12 @@ export function ModelConfigPage({
       adoptRememberedRunSettings(configId, target.ggufVariant, storedRecord.config, modelName);
     }
   }, [storedRecord, persistedSet, configId, target.ggufVariant, modelName, npuNamePending]);
-  const forSetStore = (next: PerModelConfig) =>
+  const normalizedForSetPersistence = (next: PerModelConfig) =>
     normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
+  // Use only when comparing UI selections. Persistence must retain an explicit
+  // Default so the server does not inherit the previously named runtime.
+  const forSetStore = (next: PerModelConfig) =>
+    runtimeChoiceForUiComparison(normalizedForSetPersistence(next));
   const persistedEntry =
     typeof persistedSet === "string" ? findSavedRunSettings(savedSets, persistedSet) : null;
   // Its record is gone, so the set no longer loads and Save would write defaults over it.
@@ -4416,6 +4425,11 @@ export function ModelConfigPage({
     wantedSet === null ? null : findSavedRunSettings(savedSets, wantedSet);
   const selectedSet = selectedEntry?.name ?? null;
   const loadsOnce = pinnedSet !== null && selectedSet !== pinnedSet;
+  const pendingRuntimeReset = !loadsOnce &&
+    isExplicitDefaultRuntimeReset(normalizedForSetPersistence(runtimeConfig)) &&
+    (!storedRecord.remembered || storedRecord.config.llamaRuntimeId !== "default");
+  const hasRememberedCustomization = savedRemember &&
+    !(storedRecord.remembered && isExplicitDefaultRuntimeReset(storedRecord.config));
   const setUnsaved =
     selectedEntry !== null &&
     (!perModelConfigsEqual(forSetStore(runtimeConfig), forSetStore(selectedEntry.config)) ||
@@ -4432,18 +4446,18 @@ export function ModelConfigPage({
   const canSave = naming
     ? normalizeSavedRunSettingsName(naming.name) !== ""
     : selectedSet === null
-      ? !atDefault || (savedRemember && !loadsOnce)
+      ? !atDefault || (!loadsOnce && (hasRememberedCustomization || pendingRuntimeReset))
       : setUnsaved;
-  const pickEdited = selectedSet === null ? !atDefault : setUnsaved;
+  const pickEdited = selectedSet === null ? !atDefault || pendingRuntimeReset : setUnsaved;
   // Always mounted: a status appearing on save would move Load.
   const saveStatusKey: TranslationKey | null = naming
     ? null
     : loadsOnce && !pickEdited
       ? "modelConfigPage.saveStatus.loadsOnce"
       : selectedSet === null
-        ? !atDefault
+        ? !atDefault || pendingRuntimeReset
           ? "modelConfigPage.saveStatus.unsaved"
-          : savedRemember
+          : hasRememberedCustomization
             ? "modelConfigPage.saveStatus.willForget"
             : "modelConfigPage.saveStatus.usingDefault"
         : setUnsaved
@@ -4543,27 +4557,29 @@ export function ModelConfigPage({
     const normalized = normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
     const evicted: { modelId: string; ggufVariant: string | null }[] = [];
     // Only remembered settings can be forgotten: a seeded or failed read must not delete unseen rows.
-    const forgets = !keep && savedRemember;
-    const saved = keep
+    const persistence = runSettingsPersistenceMode(normalized, keep, savedRemember);
+    const retain = persistence === "save";
+    const forgets = persistence === "forget";
+    const saved = retain
       ? savePerModelConfig(configId, target.ggufVariant, normalized, evicted)
       : forgets
         ? deletePerModelConfig(configId, target.ggufVariant)
-        : true;
+        : persistence !== "refuse";
     // Best-effort mirror for API loads, skipped if the localStorage write failed (they would
     // disagree); gated on auto-switch reach, not GGUF-ness, since the resolver skips materialized
     // Ollama links and native-path leases; a forget also clears local records for every other
     // spelling the server reports.
     if (
       saved &&
-      (keep || forgets) &&
+      (retain || forgets) &&
       (target.apiLoadable ?? target.isGguf) &&
       !nativePathToken
     ) {
       syncModelOverride(
         configId,
         target.ggufVariant,
-        keep ? normalized : null,
-        keep
+        retain ? normalized : null,
+        retain
           ? {
               resetReasoningBudget:
                 baseline.reasoningBudget !== -1 &&
@@ -4637,7 +4653,7 @@ export function ModelConfigPage({
     }
   };
   const saveSharedSet = (name: string, committed: PerModelConfig): boolean => {
-    const stored = forSetStore(committed);
+    const stored = normalizedForSetPersistence(committed);
     if (!saveRunSettings(configId, name, stored)) {
       return false;
     }

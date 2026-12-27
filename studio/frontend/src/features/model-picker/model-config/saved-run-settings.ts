@@ -12,6 +12,7 @@ import {
   deletePerModelConfigsForOverrideKeys,
   fromStoredPerModelConfig,
   isChatTemplateWithinLimit,
+  isExplicitDefaultRuntimeReset,
   modelOverrideKeyOwners,
   perModelConfigChangedSince,
   toStoredPerModelConfig,
@@ -525,6 +526,12 @@ export function adoptRememberedRunSettings(
   config: PerModelConfig,
   modelName: string,
 ): string | null {
+  // A hydrated stock-runtime marker remains the unnamed Default, not an
+  // adopted custom setting. Keep the concrete marker in per-model storage.
+  if (isExplicitDefaultRuntimeReset(config)) {
+    setSelectedRunSettings(modelId, ggufVariant, null);
+    return null;
+  }
   const stored = JSON.stringify(toStoredPerModelConfig(config));
   const list = listSavedRunSettings(modelId);
   let name = list.find(
