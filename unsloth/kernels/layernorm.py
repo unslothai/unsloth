@@ -63,16 +63,20 @@ def layernorm_forward(
     saved_inv_var = inv_var
     # "not <=" also catches NaN: near the float32 max the row sum can hit +inf and -inf.
     if not (row_var <= 3.4028234663852886e38):
-        # Squares overflowed: redo the row scaled to a max of 16, a factor that is never subnormal.
-        inv_scale = 16.0 / tl.max(tl.abs(X_row), axis = 0)
+        # Squares overflowed: redo the row scaled to a max of 16, where eps vanishes. Centering on
+        # one of its values first makes a constant row exactly 0: it keeps inverse std 0, not inf.
+        max_abs = tl.max(tl.abs(X_row), axis = 0)
+        inv_scale = 16.0 / max_abs
         X_row = X_row * inv_scale
-        mean_scaled = tl.sum(X_row, axis = 0) / n_cols
-        XX = tl.where(mask, X_row - mean_scaled, 0)
+        shift = tl.max(tl.where(mask, X_row, -16.0), axis = 0)
+        XX = tl.where(mask, X_row - shift, 0)
+        mean_scaled = tl.sum(XX, axis = 0) / n_cols
+        XX = tl.where(mask, XX - mean_scaled, 0)
         row_var = tl.sum(XX * XX, axis = 0) / n_cols
-        inv_var = tl.math.rsqrt(row_var + eps_f32 * inv_scale * inv_scale)
+        inv_var = tl.where(row_var == 0, 0.0, tl.math.rsqrt(row_var))
         # backward reads r and mu in input units
         saved_inv_var = inv_var * inv_scale
-        mean_X = mean_scaled / inv_scale
+        mean_X = (mean_scaled + shift) * (max_abs * 0.0625)
     tl.store(r, saved_inv_var)
     tl.store(mu, mean_X)
     output = (XX * inv_var) * W_row

@@ -88,3 +88,26 @@ def test_large_row_beside_normal_and_constant_rows():
     _close(y[0], ey[0], torch.float32)
     assert torch.equal(y[1], alone)
     torch.testing.assert_close(y[2], layer.bias.detach(), rtol = 0, atol = 1e-6)
+
+
+@pytest.mark.parametrize("cols", [3, 1000, 1024])
+@pytest.mark.parametrize("value", [1e30, -1e30, 1e35, 3.4028234663852886e38])
+def test_constant_large_rows_give_the_bias(value, cols):
+    torch.manual_seed(0)
+    layer = _layer(cols, torch.float32)
+    inputs = torch.full((4, cols), value, device = "cuda")
+    y, dx, dw, _ = _fast(layer, inputs, torch.randn(4, cols, device = "cuda"))
+    assert torch.equal(y, layer.bias.detach().expand_as(y))
+    assert not dx.any() and not dw.any()
+
+
+def test_nonfinite_rows_stay_nan():
+    from unsloth.kernels.layernorm import fast_layernorm
+
+    inputs = torch.randn(3, 512, device = "cuda")
+    layer = _layer(512, torch.float32)
+    with torch.no_grad():
+        clean = fast_layernorm(layer, inputs)
+        inputs[0, 5], inputs[1, 9] = float("inf"), float("nan")
+        y = fast_layernorm(layer, inputs)
+    assert y[:2].isnan().all() and torch.equal(y[2], clean[2])
