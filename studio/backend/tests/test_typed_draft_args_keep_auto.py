@@ -21,7 +21,6 @@ pytestmark = pytest.mark.xdist_group("typed_draft_args")
 
 RELEASE = {"LAUNCH_PLAN_RELEASE": "1"}
 AUTO = H.PROFILES["auto"]
-# Kept beside Auto's launch: they change how a draft is made, not its longest length or its memory.
 KEPT = [
     a.split()
     for a in (
@@ -39,7 +38,6 @@ KEPT = [
         "--spec-draft-p-min 0.5 --temp 0.7",
     )
 ]
-# llama-server's own defaults: Auto's launch without them does the same.
 DEFAULTS = [
     a.split()
     for a in (
@@ -72,14 +70,12 @@ PROFILES = {
 QWEN4_12 = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
 CELLS = {
     QWEN4_12: 131072,
-    # Any of these arguments also took the drafter away there.
     "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|": 32768,
     "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|": None,
 }
 
 
 def _settings(argv):
-    """The launch without this run's own files, port and key."""
     out, skip = [], False
     for a in argv[1:]:
         if skip:
@@ -92,7 +88,6 @@ def _settings(argv):
 
 
 def _without(argv, args):
-    # A sampling choice of the user takes the place of Studio's own.
     flags = {a.partition("=")[0] for a in args if a.startswith("-")}
     out, i = [], 0
     while i < len(argv):
@@ -163,10 +158,8 @@ def test_only_real_defaults_count_as_defaults(monkeypatch):
     assert not args_are_server_defaults(["-ngl", "auto", "-c", "4096"])
     assert not args_are_server_defaults(["--spec-draft-p-min", "0.5"])
     assert args_are_server_defaults(["-ngl", "-1", "-ngld=-1"])
-    # Auto's launch may cost something beside these: both plans are still compared.
     assert not args_are_server_defaults(["--no-warmup"])
     assert not args_are_server_defaults(["-ngl", "auto", "--offline"])
-    # Auto's own value decides where it names one.
     assert not args_repeat(["-ngl", "auto"], ["llama-server", "-ngl", "20"])
     assert args_repeat(["-ngl", "auto"], ["llama-server", "-ngl", "-1"])
     for name, flag in zip(ENV, ("-ngl", "-ngld")):

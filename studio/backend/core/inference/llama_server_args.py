@@ -503,7 +503,6 @@ _SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
         ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
     )
 )
-# llama-server uses "auto" (-1) without these. Auto leaves them out.
 _SERVER_DEFAULTS: dict[Any, str] = {
     next(g for g in _SAME_VALUE_FLAGS if flag in g): env_name
     for flag, env_name in (
