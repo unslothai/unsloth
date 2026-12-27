@@ -163,7 +163,7 @@ class _Call:
         name = "|".join(map(re.escape, names))
         heads = "|".join(map(re.escape, sorted(self._heads, key = len, reverse = True)))
         words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
-        # After an underscore the name ends a longer one.
+        # Without white space the name touches its neighbours; after an underscore it ends a longer one.
         self._items = re.compile(f"{_OPENS}({heads})|(?<!_)(?:{name})")
         self._syntax = re.compile("|".join([_ID] * ("id" not in keys) + [_MARK, _OTHER, words]))
 
@@ -287,7 +287,7 @@ def ran_before(
 def is_quoted_call(
     names: Collection[str], arguments: Any, messages: Sequence[Mapping[str, Any]]
 ) -> bool:
-    """Whether the call stands in a text of the chat and the model had not made it before."""
+    """Whether the call stands in a text of the chat and the model had not made it before that text."""
     keys: set = set()
     strings, values = _values(arguments, keys, QUOTABLE_TOOLS.isdisjoint(names))
     if not values:
