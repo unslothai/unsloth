@@ -16712,6 +16712,11 @@ def _kv_lend_step_beside_others_env(
     return out
 
 
+# These keep their context beside other programs: the larger reserve alone keeps them in the card.
+# RX 9060 XT beside 1.6 GB: 12% more context than the shorter plan cost Inkling 2 4 to 7% and Qwen3.6 2 to 4% per answer, and nothing left the card.
+_LONG_CTX_BESIDE_OTHERS_ARCHS = _INKLING2_ARCHS | {_QWEN35_MOE_ARCH}
+
+
 def _qwen4_rocm_lends_in_steps(
     model_path: Optional[str], binary: Optional[str], is_vulkan: bool, card_free_mib: int
 ) -> bool:
@@ -44792,8 +44797,14 @@ class LlamaCppBackend:
                         and (is_vulkan_backend or not self._rocm_plans_as_apu(binary))
                     ):
                         _desktop_mib = _amd_others_mib
-                        if self._architecture in _QWEN4_ARCHS and _qwen4_rocm_lends_in_steps(
-                            model_path, binary, is_vulkan_backend, _gpu_mem[0][1] + _desktop_mib
+                        if (
+                            self._architecture in _LONG_CTX_BESIDE_OTHERS_ARCHS
+                            and not is_vulkan_backend
+                        ) or (
+                            self._architecture in _QWEN4_ARCHS
+                            and _qwen4_rocm_lends_in_steps(
+                                model_path, binary, is_vulkan_backend, _gpu_mem[0][1] + _desktop_mib
+                            )
                         ):
                             _ctx_others_mib = _desktop_mib
                     _held_by_others = self._other_planned_vram_mib()

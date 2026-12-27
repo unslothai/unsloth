@@ -10,8 +10,9 @@ pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
 TOTAL = 16 * 1019
 QWEN, GEMMA, DENSE = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "qwen38_27b_q4kxl"
 # Only Qwen4 as UD-Q4_K_XL lends its unused K/V to the expert cache.
-NO_LEND = (GEMMA, "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
-SPILLS = (QWEN, *NO_LEND)
+NO_LEND = (GEMMA, "qwen4_35b_a3b_iq3xxs")
+KEEPS_CTX = ("inkling2_mini_q4kxl", "qwen36_35b_a3b_q4kxl")
+SPILLS = (QWEN, *NO_LEND, *KEEPS_CTX)
 HELD = (0, 717, 1638, 2560)
 LOW_RAM_MIB = 18 * 1024
 # In the llama.cpp release after the one the fixtures describe.
@@ -67,13 +68,14 @@ def test_a_spilling_moe_stays_inside_the_memory_that_is_left(plans, model, held)
     assert free - target + held <= total - 512
 
 
-@pytest.mark.parametrize("ram", [32, 64])
+@pytest.mark.parametrize("model, ram", [(QWEN, 32), *((m, 64) for m in (QWEN, *KEEPS_CTX))])
 @pytest.mark.parametrize("held", HELD[1:])
-def test_programs_beside_qwen4_cost_no_context_slot_or_drafter(plans, ram, held):
-    empty, beside = plans[_cid(QWEN, 0, ram)], plans[_cid(QWEN, held, ram)]
+def test_other_programs_cost_no_context_slot_or_drafter(plans, model, ram, held):
+    empty, beside = plans[_cid(model, 0, ram)], plans[_cid(model, held, ram)]
     assert int(_flag(beside, "-c")) >= int(_flag(empty, "-c")) >= 65536
     assert _flag(beside, "--parallel") == _flag(empty, "--parallel")
     assert _drafts(beside) == _drafts(empty)
+    assert _flag(beside, "--cache-type-k") == _flag(empty, "--cache-type-k")
 
 
 @pytest.mark.parametrize("held", HELD[2:])
