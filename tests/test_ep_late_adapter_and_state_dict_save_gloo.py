@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel on gloo CPU (2 ranks): late-activated adapter grads and rank-local state_dict save refusal."""
 
 import multiprocessing
 import os
@@ -129,9 +128,7 @@ def _case_state_dict_save(rank, world, tmp, family):
 
 
 def _case_gathered_save(rank, world, tmp, variant):
-    """The Trainer's save (ep_full_adapter_state_dict -> save_pretrained) must not be refused: LoRA on attention
-    only (frozen expert lists stay rank-local in it), or 2 experts kept as 2 slots per rank (gathered shape ==
-    local shape)."""
+    """The Trainer's save must not be refused when gathered shapes equal local ones or experts are frozen."""
     import torch.distributed as dist
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh

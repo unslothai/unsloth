@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""install.ps1 must pick a uv cache by the same rules as install.sh; the copies drift silently."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ INSTALL_PS1 = REPO_ROOT / "install.ps1"
 
 requires_pwsh = pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 
-# Sliced from install.ps1 rather than copied, so an unexpected change there fails here.
 _FIRST = "    function Resolve-StudioUvCachePath {"
 _LAST = "    function Restore-StudioUvCacheEnvironment {"
 
@@ -29,19 +26,17 @@ def _selector_source() -> str:
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     start = source.index(_FIRST)
     end = source.index(_LAST)
-    # Dedented: these functions live inside Install-UnslothStudio in the real file.
     return "\n".join(
         line[4:] if line.startswith("    ") else line for line in source[start:end].splitlines()
     )
 
 
 def _ps_literal(value: str) -> str:
-    """Not json.dumps: JSON double quotes make PowerShell see doubled backslashes; '' is the only escape."""
+    """Not json.dumps: PowerShell keeps JSON's doubled backslashes; '' is the only escape."""
     return "'" + value.replace("'", "''") + "'"
 
 
 def _script(studio_root: Path, uv_stub: Path, isolated: bool) -> str:
-    """Run the real selector once and print its verdict as JSON."""
     return f"""
 $ErrorActionPreference = "Stop"
 function step {{ param($a, $b, $c) }}
@@ -74,7 +69,7 @@ def _select(
     env: dict | None = None,
 ) -> dict:
     studio_root.mkdir(parents = True, exist_ok = True)
-    # A .ps1 stub so this runs on Windows agents; `exit 0` sets $LASTEXITCODE, which the selector reads.
+    # A .ps1 stub so this runs on Windows; `exit 0` sets $LASTEXITCODE, which the selector reads.
     stub = studio_root.parent / "uv-stub.ps1"
     stub.write_text(f"Write-Output {_ps_literal(uv_answer)}\nexit 0\n", encoding = "utf-8")
     merged = {
@@ -95,7 +90,7 @@ def _select(
 
 
 def _warm(cache: Path) -> Path:
-    """A cache holding package BYTES, which is the only thing that counts as warm."""
+    """Only package bytes count as a warm cache."""
     (cache / "archive-v0" / "torch").mkdir(parents = True, exist_ok = True)
     (cache / "archive-v0" / "torch" / "libtorch.so").write_text("x")
     (cache / "CACHEDIR.TAG").write_text("x")
@@ -121,7 +116,6 @@ def test_a_warm_default_is_reused_and_the_launch_repoints(tmp_path):
     assert verdict["mode"] == "shared", verdict
     assert verdict["dir"] == str(default), verdict
     assert verdict["launch"] == str(root / "cache" / "uv"), verdict
-    # The marker names what the INSTALL used, which is what the update reads.
     assert verdict["marker"] == str(default), verdict
 
 
@@ -164,7 +158,6 @@ def test_isolation_wins_over_a_warm_default(tmp_path):
 @requires_pwsh
 @pytest.mark.parametrize("isolated", [False, True])
 def test_uv_no_cache_records_nothing_even_when_the_directory_is_decided(tmp_path, isolated):
-    """--no-cache leaves the directory empty, so no marker is written even if decided unprobed."""
     root = tmp_path / "studio"
     env = {"UV_NO_CACHE": "1"}
     if not isolated:
@@ -177,7 +170,6 @@ def test_uv_no_cache_records_nothing_even_when_the_directory_is_decided(tmp_path
 @requires_pwsh
 @pytest.mark.parametrize("isolated", [False, True])
 def test_the_same_two_branches_do_record_without_uv_no_cache(tmp_path, isolated):
-    """So the guard above is not simply switching recording off."""
     root = tmp_path / "studio"
     env = {} if isolated else {"UV_CACHE_DIR": str(tmp_path / "callercache")}
     verdict = _select(root, str(_warm(tmp_path / "uvdefault")), isolated = isolated, env = env)
@@ -186,7 +178,6 @@ def test_the_same_two_branches_do_record_without_uv_no_cache(tmp_path, isolated)
 
 @requires_pwsh
 def test_a_warm_recorded_cache_outranks_uvs_default(tmp_path):
-    """The rerun case. One unrelated wheel in uv's default must not cost a Torch redownload."""
     root = tmp_path / "studio"
     studio_cache = _warm(root / "cache" / "uv")
     _record(root, studio_cache)
@@ -197,7 +188,6 @@ def test_a_warm_recorded_cache_outranks_uvs_default(tmp_path):
 
 @requires_pwsh
 def test_a_recorded_cache_that_went_cold_loses_to_the_default(tmp_path):
-    """...and a machine that really has moved on still reaches the shared cache."""
     root = tmp_path / "studio"
     _record(root, tmp_path / "vanished")
     default = _warm(tmp_path / "uvdefault")
@@ -217,7 +207,6 @@ def test_uv_no_cache_stands_the_selection_down(tmp_path, value):
     root = tmp_path / "studio"
     verdict = _select(root, str(_warm(tmp_path / "uvdefault")), env = {"UV_NO_CACHE": value})
     assert verdict["mode"] == "studio", verdict
-    # A marker written here would name a cache this install never filled.
     assert verdict["marker"] == "", verdict
 
 
@@ -234,7 +223,6 @@ def test_a_false_uv_no_cache_does_not_stand_it_down(tmp_path, value):
 @requires_pwsh
 @pytest.mark.parametrize("name", ["archive-v0.backup", "archive-backup-v0", "archive-v0.tar.gz"])
 def test_a_bucket_lookalike_is_not_warmth(tmp_path, name):
-    """`archive-*` matches all three, and uv can reuse the bytes in none of them."""
     default = tmp_path / "uvdefault"
     (default / name / "pkg").mkdir(parents = True)
     (default / name / "pkg" / "payload.so").write_text("x")
@@ -244,7 +232,6 @@ def test_a_bucket_lookalike_is_not_warmth(tmp_path, name):
 
 @requires_pwsh
 def test_a_studio_cache_with_an_unusable_bucket_is_not_a_fallback(tmp_path):
-    """A file where a bucket belongs makes uv refuse it, so that unusable cache is no fallback."""
     root = tmp_path / "studio"
     (root / "cache" / "uv").mkdir(parents = True)
     (root / "cache" / "uv" / "archive-v0").write_text("not a directory")
@@ -257,7 +244,6 @@ def test_a_studio_cache_with_an_unusable_bucket_is_not_a_fallback(tmp_path):
 
 @requires_pwsh
 def test_the_launch_does_not_repoint_into_a_rejected_studio_cache(tmp_path):
-    """Selection prefers the warm cache; repoint must not hand over a rejected Studio cache."""
     root = tmp_path / "studio"
     (root / "cache" / "uv").mkdir(parents = True)
     (root / "cache" / "uv" / "archive-v0").write_text("not a directory")
@@ -269,7 +255,6 @@ def test_the_launch_does_not_repoint_into_a_rejected_studio_cache(tmp_path):
 
 @requires_pwsh
 def test_an_intact_studio_cache_is_still_the_ordinary_answer(tmp_path):
-    """So the two cases above are not simply switching the Studio cache off."""
     cold = tmp_path / "colddefault"
     cold.mkdir()
     assert _select(tmp_path / "studio", str(cold))["mode"] == "studio"
@@ -277,8 +262,7 @@ def test_an_intact_studio_cache_is_still_the_ordinary_answer(tmp_path):
 
 @requires_pwsh
 def test_a_marker_naming_a_deleted_cache_is_no_more_evidence_than_none(tmp_path):
-    """A stale marker ranks like no marker: behind a warm uv default, ahead of a cold one."""
-    # Fresh root per half: a reused root reads the marker the first half recorded, not a stale one.
+    # Fresh root per half, or the second reads the marker the first recorded.
     warm_root = tmp_path / "studio-warm"
     _warm(warm_root / "cache" / "uv")
     (warm_root / "cache" / "uv-cache-dir").write_text(
@@ -301,7 +285,6 @@ def test_a_marker_naming_a_deleted_cache_is_no_more_evidence_than_none(tmp_path)
 
 @requires_pwsh
 def test_a_cold_recorded_cache_that_still_exists_falls_through(tmp_path):
-    """The other half of the same rule: a machine that really has moved on still gets shared."""
     root = tmp_path / "studio"
     _warm(root / "cache" / "uv")
     cold = tmp_path / "coldrec"
@@ -327,7 +310,6 @@ def test_a_real_bucket_beside_a_lookalike_is_still_warm(tmp_path):
     reason = "root writes through the mode bits",
 )
 def test_a_populated_cache_we_cannot_write_is_refused(tmp_path):
-    """uv renames into buckets and aborts if it cannot, so an unwritable cache is refused."""
     default = _warm(tmp_path / "uvdefault")
     default.chmod(0o555)
     try:
@@ -346,7 +328,6 @@ def test_a_populated_cache_we_cannot_write_is_refused(tmp_path):
     reason = "root writes through the mode bits",
 )
 def test_an_unwritable_bucket_is_refused_too(tmp_path):
-    """The `sudo -E` leftover: the root is ours and one bucket is not."""
     default = _warm(tmp_path / "uvdefault")
     (default / "builds-v0").mkdir()
     (default / "builds-v0").chmod(0o555)
@@ -359,7 +340,6 @@ def test_an_unwritable_bucket_is_refused_too(tmp_path):
 
 @requires_pwsh
 def test_the_write_probe_leaves_nothing_behind(tmp_path):
-    """It writes into a cache uv is about to fill, and into the user's own shared one."""
     default = _warm(tmp_path / "uvdefault")
     _select(tmp_path / "studio", str(default))
     assert not list(default.rglob(".unsloth-write-probe.*"))
@@ -367,7 +347,6 @@ def test_the_write_probe_leaves_nothing_behind(tmp_path):
 
 @requires_pwsh
 def test_a_lost_and_found_does_not_condemn_the_cache(tmp_path):
-    """A cache-dir pointed at a mount point carries one, and uv never writes it."""
     default = _warm(tmp_path / "uvdefault")
     (default / "lost+found").mkdir()
     if os.name != "nt":
@@ -381,7 +360,6 @@ def test_a_lost_and_found_does_not_condemn_the_cache(tmp_path):
 
 @requires_pwsh
 def test_an_unknown_bucket_kind_does_not_condemn_the_cache(tmp_path):
-    """Unknown bucket kinds uv never opens must not condemn the cache, forcing a redownload."""
     default = _warm(tmp_path / "uvdefault")
     (default / "unused-v999").mkdir()
     if os.name != "nt":
@@ -395,8 +373,7 @@ def test_an_unknown_bucket_kind_does_not_condemn_the_cache(tmp_path):
 
 @requires_pwsh
 def test_a_read_only_managed_python_bucket_still_condemns_the_cache(tmp_path):
-    """python-v0 IS uv's, since 0.8.16, and the installer installs a managed CPython. Leaving
-    it out of the kind list would select a cache the install then fails to write."""
+    """python-v0 is uv's since 0.8.16, and the installer installs a managed CPython."""
     default = _warm(tmp_path / "uvdefault")
     (default / "python-v0").mkdir()
     if os.name != "nt":
@@ -410,7 +387,6 @@ def test_a_read_only_managed_python_bucket_still_condemns_the_cache(tmp_path):
 
 @requires_pwsh
 def test_a_differently_cased_bucket_follows_the_filesystem(tmp_path):
-    """An unwritable Python-V0 condemns the cache only where the probe finds case folding."""
     default = _warm(tmp_path / "uvdefault")
     (default / "Python-V0").mkdir()
     folds = (default / "python-v0").exists()
@@ -426,7 +402,6 @@ def test_a_differently_cased_bucket_follows_the_filesystem(tmp_path):
 
 @requires_pwsh
 def test_a_bucket_that_is_not_a_directory_is_refused(tmp_path):
-    """A file where a bucket goes is an existing path to the create uv makes, which fails."""
     default = _warm(tmp_path / "uvdefault")
     (default / "builds-v0").write_text("not a directory")
     assert _select(tmp_path / "studio", str(default))["mode"] == "studio"
@@ -434,8 +409,7 @@ def test_a_bucket_that_is_not_a_directory_is_refused(tmp_path):
 
 @requires_pwsh
 def test_an_unmarked_warm_studio_cache_is_kept_when_the_default_is_cold(tmp_path):
-    """Unmarked warm Studio cache ranks last behind uv's default: installs predate marker b66d2a4c8
-    and UV_CACHE_DIR block e12963071, so a repoint would leave wheels in the Studio cache."""
+    """Installs predating the marker may have wheels only in the Studio cache."""
     root = tmp_path / "studio"
     studio_cache = _warm(root / "cache" / "uv")
     cold = tmp_path / "colddefault"
@@ -447,7 +421,6 @@ def test_an_unmarked_warm_studio_cache_is_kept_when_the_default_is_cold(tmp_path
 
 @requires_pwsh
 def test_a_warm_default_outranks_an_unmarked_studio_cache(tmp_path):
-    """The other half of the same rule, and what the CLI updater has always done."""
     root = tmp_path / "studio"
     _warm(root / "cache" / "uv")
     default = _warm(tmp_path / "uvdefault")
@@ -475,8 +448,7 @@ def test_an_unmarked_cold_studio_cache_does_not_block_the_shared_one(tmp_path):
     reason = "root reads through the mode bits",
 )
 def test_a_marker_we_cannot_even_stat_does_not_cost_us_uvs_default(tmp_path):
-    """Test-Path throws in an ACL-denied directory under ErrorActionPreference Stop, and the
-    selector's candidate loop wrapped it, so an unreachable marker must not cost uv's default."""
+    """Test-Path throws in an ACL-denied directory under ErrorActionPreference Stop."""
     locked = tmp_path / "locked"
     (locked / "uv").mkdir(parents = True)
     locked.chmod(0o000)
@@ -493,7 +465,6 @@ def test_a_marker_we_cannot_even_stat_does_not_cost_us_uvs_default(tmp_path):
 
 @requires_pwsh
 def test_a_trailing_separator_in_the_marker_is_the_same_directory(tmp_path):
-    """Otherwise it compares unequal to the Studio cache and triggers the avoided repoint."""
     root = tmp_path / "studio"
     studio_cache = _warm(root / "cache" / "uv")
     (root / "cache" / "uv-cache-dir").write_text(f"{studio_cache}{os.sep}\n", encoding = "utf-8")
@@ -509,7 +480,6 @@ def test_a_trailing_separator_in_the_marker_is_the_same_directory(tmp_path):
     reason = "root writes through the mode bits",
 )
 def test_the_launch_does_not_repoint_at_a_studio_cache_it_cannot_fill(tmp_path):
-    """Repointing to a cache uv cannot fill leaves a dead cache; the shared cache is filled."""
     root = tmp_path / "studio"
     root.mkdir()
     default = _warm(tmp_path / "uvdefault")
@@ -531,8 +501,7 @@ def test_the_launch_does_not_repoint_at_a_studio_cache_it_cannot_fill(tmp_path):
     reason = "root writes through the mode bits",
 )
 def test_a_fallback_we_cannot_write_is_not_a_fallback(tmp_path):
-    """The probe refuses a whole cache for one bucket uv may never touch; that cache is only
-    suspect, while landing on the unwritable Studio root is a certain failure."""
+    """A refused cache is only suspect; an unwritable Studio root is certain failure."""
     default = _warm(tmp_path / "uvdefault")
     (default / "builds-v0").mkdir()
     (default / "builds-v0").chmod(0o555)
@@ -558,7 +527,6 @@ def test_a_fallback_we_cannot_write_is_not_a_fallback(tmp_path):
     reason = "root writes through the mode bits",
 )
 def test_a_writable_studio_cache_still_wins_over_a_refused_one(tmp_path):
-    """The rule above must not turn into "a refused cache always wins"."""
     default = _warm(tmp_path / "uvdefault")
     (default / "builds-v0").mkdir()
     (default / "builds-v0").chmod(0o555)
@@ -582,8 +550,6 @@ def test_a_writable_studio_cache_still_wins_over_a_refused_one(tmp_path):
     ],
 )
 def test_the_harness_hands_powershell_the_path_it_was_given(value):
-    """A path given to pwsh must arrive byte-identical: json.dumps escapes backslashes that
-    PowerShell double-quoted strings keep, doubling separators; only Windows CI sees it."""
     result = run_pwsh(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"Write-Output {_ps_literal(value)}"],
         check = True,

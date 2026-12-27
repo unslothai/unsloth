@@ -2,7 +2,6 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 # ruff: noqa
-"""GRPO smoke test for fast_inference=True; guards vLLM LoRA activation, broken on vLLM >= 0.25.0."""
 
 import math
 import sys
@@ -14,7 +13,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import pytest
 from real_accelerator import (
     has_real_accelerator,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 from tests.utils import header_footer_context
 
@@ -27,13 +26,12 @@ LORA_RANK = 8
 NUM_GENERATIONS = 2
 MAX_PROMPT_LENGTH = 64
 MAX_COMPLETION_LENGTH = 16
-# >1 so the LoRA adapter is re-synced into vLLM each step, the path that regressed.
+# >1 so the LoRA is re-synced into vLLM each step, the path that regressed.
 MAX_STEPS = 3
 GPU_MEMORY_UTILIZATION = 0.3
 COMPILATION_CONFIG = 0
 SEED = 42
 
-# Loose sanity bounds, not fitted values.
 MAX_CHARS_PER_TOKEN = 20
 MAX_GRAD_NORM = 1e3
 MAX_KL = 1.0
@@ -50,13 +48,12 @@ PROMPTS = [
 
 
 def length_reward_func(completions, **kwargs) -> list[float]:
-    """Reward is length plus a fractional tie-break so GRPO advantages are never all-zero."""
+    """Tie-break keeps GRPO advantages from being all zero."""
     n = len(completions)
     return [float(len(c[0]["content"])) + i / (n + 1) for i, c in enumerate(completions)]
 
 
 def _metric(metrics, *names):
-    """First present key; TRL spells some metrics differently across versions."""
     for name in names:
         if name in metrics:
             return metrics[name]
@@ -65,7 +62,7 @@ def _metric(metrics, *names):
 
 @pytest.mark.skipif(not has_real_accelerator(), reason = "fast_inference needs an accelerator + vLLM")
 def test_fast_inference():
-    # Deferred: importing unsloth errors on CPU-only machines. Unsloth must precede TRL.
+    # Unsloth import errors on CPU-only machines and must precede TRL.
     from unsloth import FastLanguageModel
     from datasets import Dataset
     from trl import GRPOConfig, GRPOTrainer
@@ -115,7 +112,6 @@ def test_fast_inference():
             train_dataset = dataset,
         )
     assert trainer.args.use_vllm, "GRPO is not configured to use vLLM"
-    # TRL >= 0.28 keeps the engine on trainer.vllm_generation.llm instead of trainer.llm.
     engine = getattr(trainer, "llm", None) or getattr(
         getattr(trainer, "vllm_generation", None), "llm", None
     )
@@ -131,7 +127,6 @@ def test_fast_inference():
     steps = [log for log in trainer.state.log_history if "loss" in log]
     assert len(steps) == MAX_STEPS, f"expected {MAX_STEPS} logged steps, got {len(steps)}"
 
-    # Reward is a completion's character count.
     max_reward = MAX_COMPLETION_LENGTH * MAX_CHARS_PER_TOKEN
 
     for i, step in enumerate(steps, start = 1):
@@ -146,7 +141,6 @@ def test_fast_inference():
         assert math.isfinite(loss), f"step {i}: loss not finite ({loss})"
         assert grad_norm is not None, f"step {i}: no grad_norm logged"
         assert math.isfinite(grad_norm), f"step {i}: grad_norm not finite ({grad_norm})"
-        # Sign check only: a step can legitimately be near zero.
         assert 0.0 < grad_norm < MAX_GRAD_NORM, f"step {i}: grad_norm {grad_norm}"
         assert length is not None, f"step {i}: no completion length logged"
         assert 0.0 < length <= MAX_COMPLETION_LENGTH, f"step {i}: empty rollout ({length})"

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF int8 base in Unsloth Studio training: the request field, the worker config, and the
-UNSLOTH_GGUF_LORA_INT8 value the training worker sets before importing unsloth."""
-
 from __future__ import annotations
 
 import pytest

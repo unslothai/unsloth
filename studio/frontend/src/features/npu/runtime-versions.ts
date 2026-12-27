@@ -9,7 +9,7 @@ export function npuVersionTag(
   return version ? `v${version.replace(/^v/, "")}` : null;
 }
 
-/** The NPU runtime versions, or null unless an AMD NPU is detected and FastFlowLM is installed. Lemonade is null when Studio runs FastFlowLM directly. */
+/** Direct FLM: no lemonade. */
 export function npuEngineVersions(
   status: Pick<NpuStatus, "hardware" | "versions"> | null | undefined,
 ): { fastflowlm: string; lemonade: string | null } | null {

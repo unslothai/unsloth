@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A top-level llama-server ``grammar`` / ``json_schema`` on /v1/chat/completions must reach
-llama-server on GGUF, constrain MLX decoding, or be refused, never silently dropped."""
+"""Top-level grammar fields are never silently dropped."""
 
 from __future__ import annotations
 

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/_shared/triton_interpret_splat.py: a block mask combined with a scalar comparison loads under the Triton
-interpreter once the fix is applied, the probe agrees with what the interpreter actually builds, and a second call
-is a no-op. TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
+"""TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
 
 import os
 import subprocess

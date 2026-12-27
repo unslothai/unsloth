@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Mac's GPU has a card identity (chip, GPU cores, unified memory, macOS build), so the measured races that already
-run on MPS (request batching, LTX-2.5 fused guidance) key and persist their verdicts there. CUDA keys are unchanged; an
-unidentified Mac, CPU and anything else still has no card. CPU only: sysctl / ioreg / torch.mps are faked."""
-
 from __future__ import annotations
 
 import json
@@ -101,11 +97,9 @@ def test_identity_reads_chip_cores_memory_and_build(monkeypatch):
     found = pc.mps_identity()
     assert found == M5
     assert pc.mps_label(found) == "Apple M5 Max, 40-core GPU, 128 GB"
-    assert (
-        "system_profiler SPDisplaysDataType -json" not in calls
-    )  # ioreg answered: the slow probe never ran
+    assert "system_profiler SPDisplaysDataType -json" not in calls
     n = len(calls)
-    assert pc.mps_identity() == M5 and len(calls) == n  # read once per process
+    assert pc.mps_identity() == M5 and len(calls) == n
 
 
 def test_identity_falls_back_to_system_profiler_for_cores(monkeypatch):
@@ -237,8 +231,7 @@ def test_device_class_is_the_chip_on_mps(monkeypatch):
 
 
 def test_mps_quality_gate_still_needs_a_verdict_for_the_chip(monkeypatch, tmp_path):
-    """The identity only names the card: a promoted race verdict serves on a Mac only with a passing G2c verdict for
-    the chip, as on CUDA. None is shipped for any Apple chip."""
+    """A Mac serves a promoted race verdict only with a passing G2c verdict for its chip."""
     _mps_on(monkeypatch)
     monkeypatch.setattr(bq, "_file", lambda: tmp_path / "batch_quality.json")
     assert not any("Apple" in str(k[1]) for k in bq.SHIPPED)
@@ -248,9 +241,6 @@ def test_mps_quality_gate_still_needs_a_verdict_for_the_chip(monkeypatch, tmp_pa
 
 
 def test_mps_on_device_pass_is_keyed_on_the_chip(monkeypatch, tmp_path):
-    """The on-device check works on a Mac as on any card: a neighbour-exact win needs it, its PASS records under the
-    chip and then serves there; another chip does not inherit it. An unpromoted verdict passes the gate untouched (no
-    ``quality_gate``: the speed rule already holds it)."""
     _mps_on(monkeypatch)
     monkeypatch.setattr(bq, "_file", lambda: tmp_path / "batch_quality.json")
     monkeypatch.setattr(bq, "SHIPPED", {})
@@ -291,10 +281,8 @@ def test_batch_race_verdict_persists_and_reads_back_on_mps(monkeypatch):
     (entry,) = data.values()
     assert entry["fingerprint"]["gpu_name"] == "Apple M5 Max"
     assert entry["fingerprint"]["namespace"] == "batch_race"
-    # A fresh process (store re-read from disk) finds the same verdict.
     monkeypatch.setattr(race, "_STORE", [])
     assert race.lookup(state, 512, 512, 1.0, (2,), steps = 4) == {2: verdict}
-    # Another Mac configuration does not.
     monkeypatch.setattr(race, "_STORE", [])
     monkeypatch.setattr(pc, "mps_identity", lambda: dict(M5, gpu_cores = 32))
     assert race.lookup(state, 512, 512, 1.0, (2,), steps = 4) == {}
@@ -359,7 +347,7 @@ def test_ltx_fused_guidance_keys_on_the_mac(monkeypatch, tmp_path):
         gguf_filename = "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
         resolved = {},
     )
-    assert fg.race_refusal(state) is None  # it refused only for the missing identity
+    assert fg.race_refusal(state) is None
     canvas = (768, 512, 49, 30, 4.0)
     assert fg.lookup_speed(state, *canvas) is None
     assert fg.record_speed(state, *canvas, {"promoted": True, "speedup_lb": 1.15}) is True

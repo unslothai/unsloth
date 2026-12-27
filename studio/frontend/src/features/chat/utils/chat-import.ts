@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** JSON records stream individually so large exports never become one JS string. */
-
 import {
+  ChatThreadDeletedError,
   ChatThreadWriteError,
   listChatProjects,
   notifyChatHistoryUpdated,
@@ -13,10 +12,13 @@ import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
+  getStoredChatThread,
+  listStoredChatMessages,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
-import { writeBranchHead } from "./branch-head";
+import { readBranchHead, writeBranchHead } from "./branch-head";
+import { isChatThreadDeleted } from "./chat-thread-tombstones";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -43,7 +45,18 @@ import {
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
 import { isChatImportName } from "./chat-import-names";
-import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
+import {
+  importedThreadId,
+  newImportedMessages,
+  withFinishedToolCalls,
+  withImportedIds,
+} from "./import-identity";
+import {
+  isLlamaCppChat,
+  llamaCppReader,
+  llamaCppToConversation,
+} from "./llamacpp-import";
+import { SOURCE_ID, SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -52,7 +65,6 @@ const NATIVE_CHUNK_BYTES = 8 * 1024 * 1024;
 
 const WRITE_CONCURRENCY = 6;
 
-/** Byte cadence too, so exports with a few huge chats still show progress. */
 const PROGRESS_BYTES = 4 * 1024 * 1024;
 
 export interface ImportProgress {
@@ -70,6 +82,8 @@ export interface ImportOptions {
 export interface ImportResult {
   imported: number;
   failed: number;
+  updated?: number;
+  unchanged?: number;
 }
 
 export { fileImportSource, type ImportSource };
@@ -85,10 +99,9 @@ async function* nativeBytes(handle: {
     const bytes = await readNativeChatImportChunk(
       handle.token,
       offset,
-      // Never past the recorded size: appended bytes are not part of the chosen export.
+      // Never past the recorded size: appended bytes aren't in the export.
       Math.min(NATIVE_CHUNK_BYTES, handle.size - offset),
     );
-    // A short read means the file shrank; do not pass a partial export as whole.
     if (bytes.byteLength === 0) {
       throw new Error(
         `${handle.name} ended after ${offset} of ${handle.size} bytes; it changed after it was picked.`,
@@ -107,13 +120,12 @@ export function nativeImportSource(handle: {
   return {
     name: handle.name,
     size: handle.size,
-    // Fatal decoding: invalid UTF-8 is rejected rather than saved as U+FFFD.
+    // Fatal: invalid UTF-8 is rejected, not saved as U+FFFD.
     chunks: () => decodeTextChunks(nativeBytes(handle), true),
     bytes: () => nativeBytes(handle),
   };
 }
 
-// role:"tool" and role:"function" results fold into a tool-call part's `result`.
 function oaiContentToParts(raw: unknown): unknown[] {
   if (!Array.isArray(raw)) {
     return typeof raw === "string" && raw.trim()
@@ -139,7 +151,6 @@ function oaiContentToParts(raw: unknown): unknown[] {
       return [{ type: "reasoning", text: part.text }];
     }
     if (part.type === "image_url" || part.type === "input_image") {
-      // Chat Completions nests {image_url:{url}}; Responses input_image is a string.
       const imageUrl =
         typeof part.image_url === "string"
           ? part.image_url
@@ -158,8 +169,9 @@ function oaiMessagesToRecords(
   oaiMsgs: unknown[],
   threadId: string,
   baseTs: number,
+  sourceIds?: Map<string, string>,
 ): MessageRecord[] {
-  // Waiting results under id:, name:, bare: (named, no id) and anon keys; cursors keep lookups linear.
+  // Waiting results are keyed id:, name:, bare: (named, no id) or anon.
   type Stashed = { result: unknown; used?: boolean };
   const buckets = new Map<string, { items: Stashed[]; start: number }>();
   const stash = (result: unknown, id?: string, name?: string) => {
@@ -208,6 +220,7 @@ function oaiMessagesToRecords(
   let idx = 0;
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = 0;
+  const sourceParts = new Map<string, number>();
 
   for (const m of oaiMsgs) {
     if (m === null || typeof m !== "object") continue;
@@ -220,7 +233,7 @@ function oaiMessagesToRecords(
       const idKey =
         typeof msg.tool_call_id === "string" ? msg.tool_call_id : undefined;
       const nameKey = typeof msg.name === "string" ? msg.name : undefined;
-      // An id always wins over a name; unnamed results bind in call order within the newest turn.
+      // An id wins over a name; unnamed results bind in newest-turn call order.
       const bound =
         idKey !== undefined
           ? bindResult((entry) => entry.part.toolCallId === idKey, result)
@@ -243,7 +256,7 @@ function oaiMessagesToRecords(
           ? fn.arguments
           : JSON.stringify(fn.arguments ?? {});
       const parseArgs = (argsStr: string): unknown => {
-        // _raw matches what the stream adapter and backend keep for invalid JSON arguments.
+        // _raw matches the stream adapter and backend for invalid JSON.
         try { return JSON.parse(argsStr); } catch { return { _raw: argsStr }; }
       };
       const callParts: unknown[] = [];
@@ -257,7 +270,7 @@ function oaiMessagesToRecords(
           argsText: argsStr,
         };
         callParts.push(part);
-        // An earlier result binds now (id, else id-less name, else anonymous), in arrival order.
+        // Earlier results bind by id, else id-less name, else anonymous.
         const early =
           (typeof callId === "string" ? take(`id:${callId}`) : undefined) ??
           take(`bare:${part.toolName}`) ??
@@ -265,7 +278,6 @@ function oaiMessagesToRecords(
         if (early !== undefined) part.result = early;
         else pending.push({ turn: idx, part, hasExplicitId: typeof callId === "string" });
       };
-      // LangChain nests both call shapes under additional_kwargs.
       const additional =
         typeof msg.additional_kwargs === "object" && msg.additional_kwargs !== null
           ? (msg.additional_kwargs as Record<string, unknown>)
@@ -293,7 +305,7 @@ function oaiMessagesToRecords(
         const fn = legacyCall as Record<string, unknown>;
         const name = typeof fn.name === "string" ? fn.name : "unknown";
         const args = JSON.stringify(parseArgs(argumentsText(fn)));
-        // Converters that upgraded the call to tool_calls sometimes leave the copy, maybe reserialized.
+        // Upgrading converters may leave a reserialized copy of a listed call.
         const alreadyListed = callParts.some((part) => {
           const p = part as { type?: string; toolName?: string; toolCallId?: string; args?: unknown };
           return (
@@ -331,11 +343,17 @@ function oaiMessagesToRecords(
       createdAt: ts,
       ...(ts !== sourceTs && { metadata: { createdAtEstimated: true } }),
     });
+    const sourceId = (msg as { [SOURCE_ID]?: string })[SOURCE_ID];
+    if (sourceId) {
+      const part = sourceParts.get(sourceId) ?? 0;
+      sourceParts.set(sourceId, part + 1);
+      sourceIds?.set(id, part ? `${sourceId}-${part}` : sourceId);
+    }
     prevId = id;
     idx++;
   }
 
-  // A keyed result binds by name only to a call without its own id; keyed leftovers drop.
+  // A keyed result binds by name only to a call without its own id.
   for (const { part, hasExplicitId } of pending) {
     if (part.result !== undefined) continue;
     part.result = take(`${hasExplicitId ? "bare" : "name"}:${part.toolName}`);
@@ -355,7 +373,6 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
   ["system", "system"],
 ]);
 
-// ShareGPT's own speaker names; an OpenAI message never uses them.
 const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
 
 function isShareGptTurn(turn: unknown): boolean {
@@ -379,7 +396,7 @@ function sharegptToRecords(
   for (const c of conversations) {
     if (typeof c !== "object" || c === null) continue;
     const conv = c as Record<string, unknown>;
-    // role/content beats from/value (backend formatter order); an unmapped role key is skipped, not mislabeled.
+    // role/content beats from/value, as in backend; unmapped role keys are skipped.
     const roleKey =
       typeof conv.role === "string" && conv.role.trim() ? conv.role : "";
     const from =
@@ -411,13 +428,11 @@ function sharegptToRecords(
   return records;
 }
 
-/** Renames a ShareGPT turn's speaker and from/value keys to OpenAI ones; per turn, so rich turns in the same list keep the OpenAI reader. */
 function sharegptTurnToOpenAI(turn: unknown): unknown {
   if (!isShareGptTurn(turn)) return turn;
   const msg = turn as Record<string, unknown>;
   const speaker =
     typeof msg.role === "string" && msg.role.trim() ? msg.role : (msg.from as string);
-  // Same field order as sharegptToRecords: non-empty content beats value.
   const content =
     (typeof msg.content === "string" && msg.content.trim()) ||
     (Array.isArray(msg.content) && msg.content.length > 0)
@@ -434,8 +449,14 @@ function messagesListToRecords(
   list: unknown[],
   threadId: string,
   baseTs: number,
+  sourceIds?: Map<string, string>,
 ): MessageRecord[] {
-  return oaiMessagesToRecords(list.map(sharegptTurnToOpenAI), threadId, baseTs);
+  return oaiMessagesToRecords(
+    list.map(sharegptTurnToOpenAI),
+    threadId,
+    baseTs,
+    sourceIds,
+  );
 }
 
 function markdownToRecords(
@@ -465,7 +486,6 @@ function markdownToRecords(
   return records;
 }
 
-// Markdown and CSV roles; developer maps to system as in the JSONL and ShareGPT importers.
 const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
   ["user", "user"],
   ["assistant", "assistant"],
@@ -473,7 +493,6 @@ const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
   ["developer", "system"],
 ]);
 
-// A combined export starts each row with the chat's number and title; a new number starts a new chat.
 function csvToConversations(csvText: string, basename: string): ParsedConversation[] {
   const parsed = parseCsv(csvText);
   const [header = [], ...rows] = parsed;
@@ -528,14 +547,13 @@ function csvToRecords(rows: string[][], threadId: string, baseTs: number): Messa
   return records;
 }
 
-// Alpaca input follows the instruction, as in the backend's dataset formatter.
 function pairToTurns(obj: Record<string, unknown>): unknown[] {
   const isAlpaca =
     typeof obj.instruction === "string" && typeof obj.output === "string";
   const isPair =
     typeof obj.prompt === "string" && typeof obj.completion === "string";
   if (!isAlpaca && !isPair) return [];
-  // Trim only to test emptiness: completion prompts can end in meaningful whitespace.
+  // Trim only to test emptiness: prompts can end in meaningful whitespace.
   const input = typeof obj.input === "string" && obj.input.trim() ? obj.input : "";
   const userText = isAlpaca
     ? input ? `${obj.instruction}\n\n${input}` : (obj.instruction as string)
@@ -549,9 +567,8 @@ function pairToTurns(obj: Record<string, unknown>): unknown[] {
   ];
 }
 
-// Live parser's {text, images} tool result; symbol-keyed so imported JSON cannot set it.
+// {text, images} tool result; symbol-keyed so imported JSON cannot set it.
 const STRUCTURED_RESULT = Symbol("structuredResult");
-// Item order of a merged Responses assistant run: content parts and tool_calls indices.
 const ITEM_ORDER = Symbol("itemOrder");
 
 function toolTurn(callId: string, output: unknown): Record<string | symbol, unknown> {
@@ -582,16 +599,15 @@ function toolTurn(callId: string, output: unknown): Record<string | symbol, unkn
   };
 }
 
-// Studio's names for provider-run Responses tools (chat-adapter SERVER_SIDE_BUILTIN_TOOL_NAMES).
+// Studio's names for provider-run Responses tools, as in chat-adapter SERVER_SIDE_BUILTIN_TOOL_NAMES.
 const BUILTIN_TOOL_NAMES: Record<string, string> = {
   web_search_call: "web_search",
   code_interpreter_call: "code_execution",
   shell_call: "code_execution",
 };
 
-// Adjacent assistant items share one turn, as in the backend's _normalise_responses_input.
+// Adjacent assistant items share a turn, as in backend _normalise_responses_input.
 function responsesToTurns(obj: Record<string, unknown>): unknown[] {
-  // A lone typed item (a raw function_call_output line) is not a transcript.
   if (typeof obj.type === "string") return [];
   const turns: Record<string | symbol, unknown>[] = [];
   const built = new Set<Record<string | symbol, unknown>>();
@@ -609,7 +625,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
     turn.content.push(...parts);
     turn[ITEM_ORDER].push(...parts);
   };
-  // Hosted results flush after the run: mid-run they split it and replay prunes the tool-only half.
+  // Hosted results wait for run end, or replay prunes the split-off tool half.
   const hosted = new Set<string>();
   const deferred: Record<string | symbol, unknown>[] = [];
   const push = (turn: Record<string | symbol, unknown>) => turns.push(...deferred.splice(0), turn);
@@ -663,9 +679,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
         BUILTIN_TOOL_NAMES[type] ??
         text(entry.name) ??
         (type === "function_call" || type === "custom_tool_call" ? "unknown" : type.replace(/_call$/, ""));
-      // mcp_call names its server in server_label.
       const namespace = text(entry.namespace) ?? text(entry.server_label);
-      // Hosted tools use the shapes Studio's own cards render (code_execution reads command).
       const payload =
         typeof entry.code === "string"
           ? { command: entry.code }
@@ -688,7 +702,7 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
             typeof entry.arguments === "string"
               ? entry.arguments
               : JSON.stringify(
-                  // Marked like Studio's own hosted-tool cards, so replay strips them.
+                  // Marked like Studio's hosted-tool cards, so replay strips them.
                   builtin && typeof payload === "object" && payload !== null
                     ? { ...payload, _server_tool: true }
                     : payload,
@@ -724,6 +738,19 @@ export function recordToConversation(
   input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
+  const conversation = isLlamaCppChat(input)
+    ? llamaCppToConversation(input, fallbackTitle)
+    : parsedRecord(input, fallbackTitle);
+  const importId = importedThreadId(input);
+  return conversation && importId
+    ? { ...conversation, importId }
+    : conversation;
+}
+
+function parsedRecord(
+  input: unknown,
+  fallbackTitle: string,
+): ParsedConversation | null {
   const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
@@ -732,20 +759,23 @@ export function recordToConversation(
   if (typeof record !== "object" || record === null) return null;
   const obj = record as Record<string, unknown>;
 
-  // Fresh ID: reusing the exported thread_id would clobber an existing thread.
+  // Reusing the exported thread_id would clobber a thread.
   const threadId = crypto.randomUUID();
   const title = typeof obj.title === "string" ? obj.title : fallbackTitle;
-  // Saved Response objects stamp created_at in seconds; chats use ms.
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
-    : createdAt < 1e12
-      ? createdAt * 1000
-      : createdAt;
+    : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
+  const sourceIds = new Map<string, string>();
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = messagesListToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(
+      obj.messages,
+      threadId,
+      baseTs,
+      sourceIds,
+    );
   }
   if (
     messages.length === 0 &&
@@ -763,11 +793,18 @@ export function recordToConversation(
 
   if (messages.length === 0) return null;
   return {
+    sourceIds,
     title,
     threadId,
     messages,
     ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
   };
+}
+
+// Qwen Chat's account export wraps chats as {success, data: [chats]}.
+function wrappedChats(record: unknown): unknown[] {
+  const chats = (record as { data?: unknown } | null)?.data;
+  return Array.isArray(chats) && chats.some(isOpenWebUIRecord) ? chats : [record];
 }
 
 export function parseImportText(
@@ -791,6 +828,7 @@ export function parseImportText(
 
   const results: ParsedConversation[] = [];
   const messageRecords: Record<string, unknown>[] = [];
+  const llamaCpp = llamaCppReader();
   let index = 0;
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -809,10 +847,15 @@ export function parseImportText(
       messageRecords.push(record);
       continue;
     }
-    const parsed = recordToConversation(record, `${basename} ${index}`);
-    if (parsed) results.push(parsed);
+    const llamaCppChat = llamaCpp.read(record);
+    if (llamaCppChat === null) continue;
+    for (const chat of wrappedChats(llamaCppChat ?? record)) {
+      const parsed = recordToConversation(chat, `${basename} ${index}`);
+      if (parsed) results.push(parsed);
+    }
   }
-  const messageConversation = messageJsonlConversationRecord(messageRecords);
+  const messageConversation =
+    messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
   if (messageConversation) {
     const parsed = recordToConversation(messageConversation, basename);
     if (parsed) results.push(parsed);
@@ -832,7 +875,7 @@ async function writeConversation(
     archived: conversation.archived ?? false,
     createdAt: messages[0]?.createdAt ?? conversation.createdAt ?? Date.now(),
     ...conversation.thread,
-    // undefined lets the backup's grouping decide; null is an explicit Recents choice.
+    // undefined lets the backup's grouping decide; null means Recents.
     projectId:
       projectId === undefined
         ? (conversation.thread?.projectId ?? null)
@@ -841,8 +884,7 @@ async function writeConversation(
   try {
     await saveStoredChatThread(thread);
   } catch (error) {
-    // Newer settings can fail strict validation; on a rejection only (not timeout/5xx), retry
-    // without settings.
+    // Newer settings may fail validation; retry without them only on a 422.
     const { settings, ...withoutSettings } = thread;
     const rejected =
       error instanceof ChatThreadWriteError && error.status === 422;
@@ -852,11 +894,55 @@ async function writeConversation(
   try {
     await syncStoredChatMessages(threadId, messages, { pruneMissing: false });
   } catch (error) {
-    // Remove the blank thread row, or the user must delete it and a retry adds another.
+    // Remove the blank thread, or a retry adds another.
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
   if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
+}
+
+type Outcome = { kind: "imported" | "updated" | "unchanged"; threadId: string };
+
+async function importConversation(
+  conversation: ParsedConversation,
+  projectId: string | null | undefined,
+): Promise<Outcome> {
+  if (!conversation.importId) {
+    await writeConversation(conversation, projectId);
+    return { kind: "imported", threadId: conversation.threadId };
+  }
+  for (let copy = 0; ; copy++) {
+    const threadId = `${conversation.importId}${copy ? `-${copy}` : ""}`;
+    if (isChatThreadDeleted(threadId)) continue;
+    const known = withImportedIds(conversation, threadId);
+    if (await getStoredChatThread(threadId)) {
+      const stored = await listStoredChatMessages(threadId);
+      const fresh = newImportedMessages(
+        known.messages,
+        new Set(stored.map(({ id }) => id)),
+      );
+      if (fresh === null) continue;
+      const changes = [
+        ...withFinishedToolCalls(known.messages, stored),
+        ...fresh,
+      ];
+      if (changes.length === 0) return { kind: "unchanged", threadId };
+      await syncStoredChatMessages(threadId, changes, { pruneMissing: false });
+      // Without a head, a new side branch would open as the newest message.
+      const open = known.messages.at(-1)?.id;
+      const present = [...stored, ...fresh].some(({ id }) => id === open);
+      if (open && present && !readBranchHead(threadId)) {
+        writeBranchHead(threadId, open);
+      }
+      return { kind: "updated", threadId };
+    }
+    try {
+      await writeConversation(known, projectId);
+      return { kind: "imported", threadId };
+    } catch (error) {
+      if (!(error instanceof ChatThreadDeletedError)) throw error;
+    }
+  }
 }
 
 async function restoreBackupProjects(
@@ -879,6 +965,29 @@ async function restoreBackupProjects(
   return known;
 }
 
+async function ensureProject({
+  id,
+  name,
+}: { id: string; name: string }): Promise<string | undefined> {
+  try {
+    const known = await listChatProjects({ includeArchived: true });
+    if (!known.some((project) => project.id === id)) {
+      const now = Date.now();
+      await saveChatProject({
+        id,
+        name,
+        instructions: "",
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function importConversationsFromSource(
   source: ImportSource,
   projectId?: string | null,
@@ -891,6 +1000,32 @@ export async function importConversationsFromSource(
     bytesRead: 0,
     totalBytes: source.size,
   };
+  const known = { updated: 0, unchanged: 0 };
+  const result = (): ImportResult => ({
+    imported: progress.imported,
+    failed: progress.failed,
+    ...(known.updated > 0 && { updated: known.updated }),
+    ...(known.unchanged > 0 && { unchanged: known.unchanged }),
+  });
+  const projects = new Map<string, Promise<string | undefined>>();
+  const projectOf = ({ project }: ParsedConversation) => {
+    if (!project || projectId !== undefined) return projectId;
+    const made = projects.get(project.id) ?? ensureProject(project);
+    projects.set(project.id, made);
+    return made;
+  };
+  const write = async (conversation: ParsedConversation) => {
+    const { kind, threadId } = await importConversation(
+      conversation,
+      await projectOf(conversation),
+    );
+    if (kind !== "imported") {
+      known[kind]++;
+      return;
+    }
+    progress.imported++;
+    saved({ threadId, thread: conversation.thread });
+  };
   const report = () => options.onProgress?.({ ...progress });
   const saved = (conversation: { threadId: string; thread?: { pairId?: string } }) =>
     options.onSaved?.(conversation.thread?.pairId ?? conversation.threadId);
@@ -898,14 +1033,14 @@ export async function importConversationsFromSource(
   if (/\.zip$/i.test(source.name)) {
     if (!source.bytes) throw new Error(`${source.name} cannot be read as an archive.`);
     let found = false;
-    // Loaded on demand, so the unzipper stays out of the chat bundle.
+    // Lazy import keeps the unzipper out of the chat bundle.
     const { zipEntries } = await import("./zip-entries");
     for await (const entry of zipEntries(
       source.bytes(),
       (name) => isChatImportName(name) && !/\.zip$/i.test(name),
     )) {
       found = true;
-      const result = await importConversationsFromSource(
+      const part = await importConversationsFromSource(
         { name: entry.name, chunks: () => decodeTextChunks(entry.data) },
         projectId,
         {
@@ -914,8 +1049,10 @@ export async function importConversationsFromSource(
             options.onProgress?.({ ...progress, imported: progress.imported + imported, failed: progress.failed + failed }),
         },
       );
-      progress.imported += result.imported;
-      progress.failed += result.failed;
+      progress.imported += part.imported;
+      progress.failed += part.failed;
+      known.updated += part.updated ?? 0;
+      known.unchanged += part.unchanged ?? 0;
     }
     if (!found) {
       throw new Error(
@@ -923,7 +1060,7 @@ export async function importConversationsFromSource(
       );
     }
     report();
-    return { imported: progress.imported, failed: progress.failed };
+    return result();
   }
 
   if (/\.(?:csv|md|markdown)$/i.test(source.name)) {
@@ -945,6 +1082,7 @@ export async function importConversationsFromSource(
 
   const inFlight = new Set<Promise<void>>();
   const messageRecords: Record<string, unknown>[] = [];
+  const llamaCpp = llamaCppReader();
   let index = 0;
   let failure: unknown;
   let reportedBytes = 0;
@@ -967,6 +1105,8 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      const chat = llamaCpp.read(record);
+      if (chat === null) continue;
       if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
@@ -976,15 +1116,13 @@ export async function importConversationsFromSource(
               ? await restoreBackupProjects(record).catch(() => new Set<string>())
               : undefined,
           )
-        : [recordToConversation(record, `${basename} ${index}`)];
+        : wrappedChats(chat ?? record).map((wrapped) =>
+            recordToConversation(wrapped, `${basename} ${index}`),
+          );
 
       for (const conversation of conversations) {
         if (!conversation) continue;
-        const task = writeConversation(conversation, projectId)
-          .then(() => {
-            progress.imported++;
-            saved(conversation);
-          })
+        const task = write(conversation)
           .catch(() => {
             progress.failed++;
           })
@@ -1001,15 +1139,14 @@ export async function importConversationsFromSource(
   }
 
   if (failure === undefined) {
-    const messageConversation = messageJsonlConversationRecord(messageRecords);
+    const messageConversation =
+      messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
     const conversation = messageConversation
       ? recordToConversation(messageConversation, basename)
       : null;
     if (conversation) {
       try {
-        await writeConversation(conversation, projectId);
-        progress.imported++;
-        saved(conversation);
+        await write(conversation);
       } catch {
         progress.failed++;
       }
@@ -1018,7 +1155,7 @@ export async function importConversationsFromSource(
 
   await Promise.allSettled(inFlight);
   // Notify even on failure, or saved chats stay hidden and a retry duplicates them.
-  if (progress.imported > 0) notifyChatHistoryUpdated();
+  if (progress.imported + known.updated > 0) notifyChatHistoryUpdated();
   report();
 
   if (failure !== undefined) {
@@ -1029,7 +1166,7 @@ export async function importConversationsFromSource(
         : reason,
     );
   }
-  return { imported: progress.imported, failed: progress.failed };
+  return result();
 }
 
 export async function importConversationsFromFile(

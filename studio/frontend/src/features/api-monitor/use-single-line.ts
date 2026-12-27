@@ -3,7 +3,7 @@
 
 import { useLayoutEffect, useState } from "react";
 
-/** Callback ref, so a box that mounts later is measured too; ResizeObserver catches wrapping. */
+/** Callback ref to measure late mounts. */
 export function useSingleLine<T extends HTMLElement>(): [
   (element: T | null) => void,
   boolean,

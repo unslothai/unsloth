@@ -1,4 +1,5 @@
-"""AST-extracts the function from vision.py so tests avoid the triton/CUDA-heavy unsloth import."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""AST extraction avoids the triton/CUDA-heavy unsloth import."""
 
 import ast
 import os
@@ -16,7 +17,6 @@ def _extract_fns_via_ast(
     fn_names,
     extra_ns = None,
 ):
-    """Exec the named top-level functions from a .py file so their mutual references resolve."""
     source = source_path.read_text(encoding = "utf-8")
     tree = ast.parse(source, filename = str(source_path))
     wanted = set(fn_names)
@@ -43,7 +43,6 @@ def _extract_fn_via_ast(
 
 @pytest.fixture(scope = "session")
 def check_dataset_for_missing_videos():
-    """Direct import when possible, else AST extraction from vision.py."""
     try:
         from unsloth.models.vision import check_dataset_for_missing_videos as fn
         return fn
@@ -65,8 +64,6 @@ def check_dataset_for_missing_videos():
 
 @pytest.fixture(scope = "session")
 def make_auto_validating_collator(check_dataset_for_missing_videos):
-    """Factory for a minimal collator mirroring the trainer.py wrapper."""
-
     class _FakeBase:
         def __init__(self, formatting_func = None):
             self.formatting_func = formatting_func
@@ -113,20 +110,17 @@ def _batch(*video_paths):
 
 
 def test_missing_local_file_raises(check_dataset_for_missing_videos):
-    """Missing local path raises FileNotFoundError."""
     ds = _make_video_dataset("/nonexistent/videos/clip.mp4")
     with pytest.raises(FileNotFoundError):
         check_dataset_for_missing_videos(ds)
 
 
 def test_remote_url_skipped(check_dataset_for_missing_videos):
-    """http/https URLs are not checked locally."""
     ds = _make_video_dataset("https://example.com/video.mp4")
     assert check_dataset_for_missing_videos(ds) == []
 
 
 def test_existing_file_accepted(check_dataset_for_missing_videos):
-    """Existing local file passes without error."""
     with tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False) as f:
         f.write(b"fake video bytes")
         tmp = f.name
@@ -138,14 +132,12 @@ def test_existing_file_accepted(check_dataset_for_missing_videos):
 
 
 def test_file_uri_scheme_stripped(check_dataset_for_missing_videos):
-    """file:// scheme is stripped before the path check."""
     ds = _make_video_dataset("file:///nonexistent/clip.mp4")
     with pytest.raises(FileNotFoundError):
         check_dataset_for_missing_videos(ds)
 
 
 def test_warn_only_mode(check_dataset_for_missing_videos):
-    """raise_error=False warns and returns the missing paths."""
     ds = _make_video_dataset("/nonexistent/videos/clip.mp4")
     with warnings.catch_warnings(record = True) as caught:
         warnings.simplefilter("always")
@@ -157,7 +149,6 @@ def test_warn_only_mode(check_dataset_for_missing_videos):
 
 
 def test_duplicate_paths_deduplicated(check_dataset_for_missing_videos):
-    """Repeated missing path is listed once."""
     ds = _make_video_dataset("/nonexistent/clip.mp4", "/nonexistent/clip.mp4")
     with pytest.raises(FileNotFoundError) as exc_info:
         check_dataset_for_missing_videos(ds)
@@ -165,7 +156,6 @@ def test_duplicate_paths_deduplicated(check_dataset_for_missing_videos):
 
 
 def test_collator_raises_on_first_batch_with_missing_video(make_auto_validating_collator):
-    """Collator raises on a missing path with no user action needed."""
     collator = make_auto_validating_collator()
     batch = _batch("/nonexistent/auto/clip.mp4")
     with pytest.raises(FileNotFoundError):
@@ -173,7 +163,6 @@ def test_collator_raises_on_first_batch_with_missing_video(make_auto_validating_
 
 
 def test_collator_passes_on_first_batch_with_valid_video(make_auto_validating_collator):
-    """Collator passes a valid batch through."""
     with tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False) as f:
         f.write(b"fake video bytes")
         tmp = f.name
@@ -187,7 +176,6 @@ def test_collator_passes_on_first_batch_with_valid_video(make_auto_validating_co
 
 
 def test_collator_validates_every_batch(make_auto_validating_collator):
-    """A missing video first appearing after batch 0 must still raise."""
     with tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False) as f:
         f.write(b"fake video bytes")
         tmp = f.name
@@ -201,7 +189,6 @@ def test_collator_validates_every_batch(make_auto_validating_collator):
 
 
 def test_collator_dedupes_across_batches(make_auto_validating_collator):
-    """The checked-path set is shared across batches."""
     with tempfile.NamedTemporaryFile(suffix = ".mp4", delete = False) as f:
         f.write(b"fake video bytes")
         tmp = f.name
@@ -215,7 +202,6 @@ def test_collator_dedupes_across_batches(make_auto_validating_collator):
 
 
 def test_conversations_column_missing_detected(check_dataset_for_missing_videos):
-    """'conversations' column is scanned."""
     ds = [
         {
             "conversations": [
@@ -231,7 +217,6 @@ def test_conversations_column_missing_detected(check_dataset_for_missing_videos)
 
 
 def test_prompt_completion_column_missing_detected(check_dataset_for_missing_videos):
-    """'prompt'/'completion' columns are scanned."""
     ds = [
         {
             "prompt": [
@@ -249,7 +234,6 @@ def test_prompt_completion_column_missing_detected(check_dataset_for_missing_vid
 
 
 def test_raw_message_list_example_missing_detected(check_dataset_for_missing_videos):
-    """Rows that are themselves message lists (no outer dict) are scanned."""
     ds = [
         [
             {
@@ -263,13 +247,11 @@ def test_raw_message_list_example_missing_detected(check_dataset_for_missing_vid
 
 
 def test_non_dict_message_entry_does_not_crash(check_dataset_for_missing_videos):
-    """Non-dict message entries are skipped."""
     ds = [{"messages": ["not a dict", {"role": "user", "content": []}]}]
     assert check_dataset_for_missing_videos(ds) == []
 
 
 def test_file_uri_percent_encoded(check_dataset_for_missing_videos, tmp_path):
-    """Percent-encoded file:// URIs decode to the real path."""
     target = tmp_path / "my video.mp4"
     target.write_bytes(b"x")
     uri = "file://" + str(target).replace(" ", "%20")
@@ -287,7 +269,6 @@ def test_file_uri_localhost_host(check_dataset_for_missing_videos, tmp_path):
 
 
 def test_checked_set_reused_across_calls(check_dataset_for_missing_videos, tmp_path):
-    """A supplied checked set is populated and deduped across calls."""
     target = tmp_path / "clip.mp4"
     target.write_bytes(b"x")
     shared = set()
@@ -309,13 +290,11 @@ def test_checked_set_reused_across_calls(check_dataset_for_missing_videos, tmp_p
     ],
 )
 def test_non_file_remote_scheme_skipped(check_dataset_for_missing_videos, uri):
-    """Non-file URI schemes are treated as remote and skipped."""
     ds = [{"messages": [{"role": "user", "content": [{"type": "video", "video": uri}]}]}]
     assert check_dataset_for_missing_videos(ds) == []
 
 
 def test_file_uri_non_localhost_host_skipped(check_dataset_for_missing_videos):
-    """file://<non-localhost>/path is remote (RFC 8089): skip local checks."""
     ds = [
         {
             "messages": [
@@ -331,7 +310,6 @@ def test_file_uri_non_localhost_host_skipped(check_dataset_for_missing_videos):
 
 @pytest.mark.parametrize("uri", ["file://", "file://hostname"])
 def test_degenerate_file_uri_skipped(check_dataset_for_missing_videos, uri):
-    """No path component must not produce a blank missing entry."""
     ds = [{"messages": [{"role": "user", "content": [{"type": "video", "video": uri}]}]}]
     assert check_dataset_for_missing_videos(ds) == []
 
@@ -348,7 +326,7 @@ def test_file_uri_double_encoded_percent(check_dataset_for_missing_videos, tmp_p
 def test_windows_style_absolute_path_not_mistaken_for_scheme(
     check_dataset_for_missing_videos, tmp_path
 ):
-    """The path C:/... has no '://' so it is a plain path, even where urlparse would yield scheme 'c'."""
+    """C:/... has no '://', so it is a plain path, though urlparse would yield scheme 'c'."""
     target = tmp_path / "clip.mp4"
     target.write_bytes(b"x")
     path = str(target)
@@ -372,7 +350,6 @@ def test_windows_style_absolute_path_not_mistaken_for_scheme(
 
 
 def test_iterable_dataset_warns_and_skips(check_dataset_for_missing_videos):
-    """Streaming IterableDataset: warn, return [], do not exhaust it."""
     datasets_mod = pytest.importorskip("datasets", reason = "real datasets package required")
     if not hasattr(datasets_mod, "IterableDataset"):
         pytest.skip("datasets.IterableDataset not available in this environment")
@@ -393,9 +370,6 @@ def test_iterable_dataset_warns_and_skips(check_dataset_for_missing_videos):
 
 
 def test_collator_applies_formatting_func_before_validation(make_auto_validating_collator):
-    """formatting_func runs before validation; super gets formatted examples
-    and must not re-apply it."""
-
     def fmt(example):
         return {
             "messages": [
@@ -426,13 +400,11 @@ def test_collator_applies_formatting_func_before_validation(make_auto_validating
 
 
 def test_data_uri_skipped(check_dataset_for_missing_videos):
-    """Inline data: URIs are not flagged missing."""
     ds = _make_video_dataset("data:video/mp4;base64,AAAABBBBCCCC")
     assert check_dataset_for_missing_videos(ds) == []
 
 
 def test_tuple_content_entries_checked(check_dataset_for_missing_videos):
-    """Tuple message content is validated like a list."""
     ds = [
         {
             "messages": [
@@ -448,7 +420,6 @@ def test_tuple_content_entries_checked(check_dataset_for_missing_videos):
 
 
 def test_duplicate_missing_deduped_in_warn_mode(check_dataset_for_missing_videos):
-    """Warn mode returns each missing path once."""
     ds = _make_video_dataset("/nonexistent/dup.mp4", "/nonexistent/dup.mp4")
     with warnings.catch_warnings(record = True):
         warnings.simplefilter("always")
@@ -482,7 +453,6 @@ def _make_real_collator(real_collator_classes, formatting_func = None):
 
 
 def test_real_collator_blocks_super_on_missing_video(real_collator_classes, monkeypatch):
-    """Missing path raises before the base __call__ runs."""
     _, zoo_base = real_collator_classes
     calls = []
     monkeypatch.setattr(zoo_base, "__call__", lambda self, examples: calls.append(examples))
@@ -493,8 +463,6 @@ def test_real_collator_blocks_super_on_missing_video(real_collator_classes, monk
 
 
 def test_real_collator_calls_super_with_formatting_disabled(real_collator_classes, monkeypatch):
-    """Base must see formatting_func=None and already-formatted examples;
-    the original formatting_func is restored afterwards."""
     seen = {}
 
     def spy(self, examples):
@@ -533,8 +501,6 @@ def test_real_collator_calls_super_with_formatting_disabled(real_collator_classe
 def test_real_collator_restores_formatting_func_when_super_raises(
     real_collator_classes, monkeypatch
 ):
-    """formatting_func is restored even when the base raises."""
-
     def boom(self, examples):
         raise RuntimeError("base collator failed")
 
@@ -551,8 +517,7 @@ def test_real_collator_restores_formatting_func_when_super_raises(
 
 
 def test_vision_collator_thread_safety(real_collator_classes, monkeypatch):
-    """Concurrent callers must never see formatting_func blanked on the shared
-    instance. Patches the zoo base, so the real trainer.py __call__ runs."""
+    """Patches the zoo base, so the real trainer.py __call__ runs."""
     _, zoo_base = real_collator_classes
 
     num_threads, num_examples = 32, 3

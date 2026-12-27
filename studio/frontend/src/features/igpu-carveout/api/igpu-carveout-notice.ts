@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Dismissal lives on the backend: the origin port changes, so localStorage would re-notice.
+// The origin port changes; localStorage would re-notice.
 
 import { authFetch } from "@/features/auth";
 
 import { type IgpuCarveoutNoticeState, parseCarveoutNoticeState } from "../types";
 
-/** Never throws or retries: a failure costs at most one repeat of the notice. */
 export async function dismissCarveoutNotice(currentGb: number | null): Promise<boolean> {
   try {
     const response = await authFetch(
@@ -25,7 +24,6 @@ export async function dismissCarveoutNotice(currentGb: number | null): Promise<b
   }
 }
 
-/** Never throws: null when unreadable. */
 export async function fetchCarveoutNotice(): Promise<IgpuCarveoutNoticeState | null> {
   try {
     const response = await authFetch("/api/settings/igpu-carveout-notice");
@@ -36,7 +34,6 @@ export async function fetchCarveoutNotice(): Promise<IgpuCarveoutNoticeState | n
   }
 }
 
-/** Never throws: false on any failure. */
 export async function restoreCarveoutNotice(): Promise<boolean> {
   try {
     const response = await authFetch("/api/settings/igpu-carveout-notice/dismiss", {

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""mm_fp4 tactics per (GEMM shape, M bucket): each bucket profiled once at its own M, reused by every M in it,
-persisted per GPU, CUDA and FlashInfer build (a tactic indexes a static, shape-independent config table)."""
+"""A tactic indexes a static, shape-independent config table, so a bucket can share it."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# auto (default): bucketed + on disk; memory: bucketed, never written; 0: the old per-length tuning.
+# auto: bucketed and on disk; memory: bucketed, never written; 0: tuned per length.
 NVFP4_TACTIC_CACHE_ENV = "UNSLOTH_NVFP4_TACTIC_CACHE"
 NVFP4_TACTIC_CACHE_DIR_ENV = "UNSLOTH_NVFP4_TACTIC_CACHE_DIR"
 MODE_AUTO = "auto"
@@ -52,7 +51,7 @@ def persistent_enabled() -> bool:
 
 
 def m_bucket(m: int) -> int:
-    """Largest bucket <= ``m``: powers of two, plus 1.5x each power from 768 up (spacing <= 1.5x)."""
+    """Largest bucket <= m: powers of two, plus 1.5x steps from 768 up."""
     m = int(m)
     if m <= 1:
         return 1
@@ -83,7 +82,7 @@ def environment(
     tactic_count: Any,
     backend: str = "cutlass",
 ) -> tuple[str, dict]:
-    """``(hash, meta)``: everything a stored tactic index depends on. Any change is a different file."""
+    """Everything a stored tactic index depends on; any change is a different file."""
     meta = {
         "schema": SCHEMA,
         "op": _OP,
@@ -106,7 +105,6 @@ def device_environment(
     tactic_count: Any,
     backend: str = "cutlass",
 ) -> tuple[str, dict]:
-    """``environment`` for a CUDA device, memoised per (device index, tactic count, backend)."""
     from .diffusion_nvfp4_ops import _device_index
 
     index = _device_index(device)
@@ -154,7 +152,7 @@ def _valid_tactic(value: Any, meta: dict) -> bool:
 
 
 def _read_file(path: Path, meta: dict) -> dict[str, int]:
-    """The valid entries of ``path``; a missing, foreign or corrupt file reads as empty, never raises."""
+    """A missing, foreign or corrupt file reads as empty, never raises."""
     try:
         with open(path, "r", encoding = "utf-8") as fh:
             data = json.load(fh)
@@ -174,8 +172,6 @@ def _read_file(path: Path, meta: dict) -> dict[str, int]:
 
 
 class _FileLock:
-    """Advisory cross-process lock where the OS has one (FlashInfer itself is Linux only)."""
-
     def __init__(self, path: Path):
         self.path = path.with_name(path.name + ".lock")
         self.fh = None
@@ -204,7 +200,6 @@ class _FileLock:
 
 
 def _persist(path: Path, meta: dict, update: dict[str, int]) -> bool:
-    """Merge ``update`` into the file and publish it with an atomic rename."""
     try:
         path.parent.mkdir(parents = True, exist_ok = True)
         with _FileLock(path):
@@ -227,7 +222,7 @@ def _persist(path: Path, meta: dict, update: dict[str, int]) -> bool:
 
 
 def _disk_ok(meta: dict) -> bool:
-    """On disk only when the table size is known: an index is only checkable against it."""
+    """A tactic index can only be checked against a known table size."""
     return persistent_enabled() and meta.get("tactic_count") is not None
 
 
@@ -251,7 +246,6 @@ def _ensure_loaded(env_hash: str, meta: dict) -> dict[str, int]:
 
 
 def lookup(env: tuple[str, dict], k: int, n: int, bucket: int) -> Optional[int]:
-    """The stored tactic for this GEMM shape and bucket (memory, then disk once per environment), or None."""
     env_hash, meta = env
     table = _ensure_loaded(env_hash, meta)
     got = table.get(_entry_key(k, n, bucket))
@@ -269,7 +263,7 @@ def record(
     *,
     persist: bool = True,
 ) -> int:
-    """Keep a tuned tactic (first writer wins in this process) and publish it; returns the kept one."""
+    """First writer wins in this process; returns the kept tactic."""
     env_hash, meta = env
     if not _valid_tactic(tactic, meta):
         raise ValueError(
@@ -290,7 +284,6 @@ def record(
 
 
 def forget_memory() -> None:
-    """Drop the in-process tables (tests; the disk is the source of truth across processes)."""
     with _LOCK:
         _MEMORY.clear()
         _LOADED.clear()

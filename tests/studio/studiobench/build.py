@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Builds one zipapp: Playwright cannot be carried, so --doctor tells the tester what to install."""
-
 from __future__ import annotations
 
 import shutil
@@ -23,7 +21,7 @@ def _copy_package(staging: Path) -> None:
     target = staging / "tests" / "studio" / "studiobench"
     target.parent.mkdir(parents = True, exist_ok = True)
     shutil.copytree(PKG, target, ignore = shutil.ignore_patterns(*EXCLUDE_DIRS, "*.pyc", "*.pyo"))
-    # Tests and tests/studio must be importable packages in the archive, though not in the repo.
+    # Must be packages in the archive, though not in the repo.
     for pkg_dir in (staging / "tests", staging / "tests" / "studio"):
         init = pkg_dir / "__init__.py"
         if not init.exists():
@@ -31,7 +29,7 @@ def _copy_package(staging: Path) -> None:
 
 
 def _copy_robust(staging: Path) -> bool:
-    """Vendored since the artifact runs with no checkout; without this file it loses its Chromium flags."""
+    """Vendored: the artifact runs with no checkout."""
     src = REPO / "tests" / "studio" / "_playwright_robust.py"
     if not src.exists():
         return False
@@ -58,7 +56,6 @@ def build(out: Path = DEFAULT_OUT, compressed: bool = True) -> Path:
             "artifact ships a benchmark with no content."
         )
 
-    # `python foo.pyz` runs the archive-root __main__.py.
     (staging / "__main__.py").write_text(
         "import sys\n"
         "from tests.studio.studiobench.__main__ import main\n"

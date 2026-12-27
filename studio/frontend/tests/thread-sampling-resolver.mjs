@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Re-instantiates SCENARIO_SCOPED modules per ?scenario=N so each ordering gets a fresh store.
 import { existsSync, readFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,7 +35,6 @@ export function resolve(specifier, context, next) {
     ? new URL(context.parentURL).searchParams.get("scenario")
     : null;
   if (scenario !== null && specifier.startsWith(".")) {
-    // Relative resolution drops the parent's query, so this is the plain path.
     const target = firstExisting(
       fileURLToPath(new URL(specifier, context.parentURL)),
     );

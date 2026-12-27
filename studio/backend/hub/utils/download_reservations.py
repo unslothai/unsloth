@@ -23,13 +23,12 @@ def pending_bytes(
     root,
     skip: Callable[[str], bool] = lambda _h: False,
 ) -> tuple[dict[str, int], int, int]:
-    """(size by blob hash, unhashed bytes, bytes already in blobs/) for the files not yet in the snapshot."""
+    """For files not yet in the snapshot: (size by blob hash, unhashed bytes, bytes already in blobs/)."""
     from hub.utils.download_registry import existing_blob_bytes
     from hub.utils.snapshot_reuse import paths_in_snapshot
 
     paths = [path for _, path, _ in files]
-    # A no-symlink cache moves each finished file into snapshots/ and leaves no blob behind, so a file
-    # finishing between the two reads would count in neither: reread until the snapshot is stable.
+    # No-symlink caches move finished files out of blobs/, so reread until the snapshot is stable.
     finished = paths_in_snapshot(repo_type, repo_id, commit_hash, paths, hub_cache = root)
     for _ in range(len(files) + 1):
         pending = [(h, size) for h, path, size in files if path not in finished]
@@ -58,7 +57,7 @@ def claim(
         return 0, *measure()
     device = os.stat(root).st_dev
     ledger = FileLock(parent / "ledger.lock")
-    # A soft lock outlives a killed worker, so it cannot tell a live reservation from a dead one.
+    # A soft lock outlives a killed worker, so live and dead reservations look alike.
     if isinstance(ledger, SoftFileLock):
         return 0, *measure()
     with ledger.acquire(timeout = _LEDGER_LOCK_TIMEOUT_SECONDS):
@@ -93,7 +92,7 @@ def claim(
             )
             counted.update((*repo, blob_hash) for blob_hash in sizes)
             reserved += max(0, sum(sizes.values()) + unhashed_bytes - have)
-        # Measured after the tally: a peer's bytes written mid-scan then shrink both sides alike.
+        # Measure after the tally, so peer bytes written mid-scan shrink both sides.
         remaining, free = measure()
         if free - reserved >= remaining:
             path = parent / f"{os.getpid()}.json"
