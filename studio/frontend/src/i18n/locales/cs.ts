@@ -9147,6 +9147,7 @@ export const cs = {
       mlxHint: "Počet odpovědí chatu, které tento model dekóduje najednou (--parallel). Ponecháte-li prázdné, použije se výchozí hodnota. Odpovědi sdílející dekódování skončí společně dříve, ale každá drží v paměti vlastní kontext, dokud běží, a nic počet nesnižuje, aby se vešel – zvyšujte ho jen tehdy, máte-li paměť.",
       label: "Paralelní sloty",
       aria: "Paralelní dekódovací sloty",
+      inUse: "používá se {value}",
     },
     speculative: {
       label: "Spekulativní dekódování",

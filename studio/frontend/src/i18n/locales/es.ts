@@ -8809,6 +8809,7 @@ export const es = {
       mlxHint: "Respuestas de chat que este modelo decodifica a la vez (--parallel). Déjalo en blanco para usar el valor predeterminado. Las respuestas que comparten decodificación terminan antes en conjunto, pero cada una mantiene su propio contexto en memoria mientras se ejecuta, y nada reduce el número para que quepa: súbelo solo si hay memoria suficiente.",
       label: "Ranuras paralelas",
       aria: "Ranuras de decodificación paralelas",
+      inUse: "{value} en uso",
     },
     speculative: {
       label: "Decodificación especulativa",

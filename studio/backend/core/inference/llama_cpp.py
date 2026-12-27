@@ -76,6 +76,7 @@ from core.inference.context_window import (
     clamp_compaction_headroom_ratio,
     local_fit_limits,
     prompt_budget,
+    reply_lends,
     prompt_trigger,
     compact_completed_tool_arguments,
     compact_newest_tool_arguments,
@@ -372,6 +373,7 @@ def _fit_context(messages, **kwargs):
     recovering_thought = kwargs.pop("recovering_thought", False)
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_exchanges = kwargs.pop("sticky_exchanges", None)
+    sticky_notes = kwargs.pop("sticky_notes", 0)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
@@ -406,6 +408,7 @@ def _fit_context(messages, **kwargs):
                 else False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_notes = sticky_notes,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 replay_only = True,
@@ -430,6 +433,7 @@ def _fit_context(messages, **kwargs):
                 searchable = False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_notes = sticky_notes,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 **kwargs,
@@ -458,6 +462,7 @@ def _fit_context(messages, **kwargs):
                 recovering_thought = recovering_thought,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_notes = sticky_notes,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -2675,6 +2680,7 @@ def _sticky_compaction_details(
         origins = []
         manual = []
         exchanges = []
+        notes = []
         thoughts = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
@@ -2730,10 +2736,13 @@ def _sticky_compaction_details(
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
             count = truncation.get("boundary_exchanges")
             exchanges.append(count if type(count) is int and count > 0 else 0)
+            count = truncation.get("boundary_notes")
+            notes.append(count if type(count) is int and count > 0 else 0)
         if not boundaries:
             return 0, False, False
         if recap is not None and all(origins):
             recap["sticky_exchanges"] = min(exchanges)
+            recap["sticky_notes"] = min(notes)
             if min(thoughts):
                 recap["sticky_thoughts"] = min(thoughts)
         return min(boundaries), all(origins), all(manual)
@@ -2880,6 +2889,7 @@ def _archive_and_recall(
     turn_record: Optional[TurnRecord] = None,
     first_step: bool = False,
     stays_within: Optional[int] = None,
+    lent: int = 0,
 ) -> dict:
     """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks."""
     result = {
@@ -3027,6 +3037,14 @@ def _archive_and_recall(
                         found = lookup(size) if size > 0 else None
                         if found is not None:
                             break
+                    if found is None and lent > 0 and count_tokens is not None:
+                        # The files' names and the parts in the kept block take no room from a result.
+                        from core.inference.checkpoint import without_notes
+                        bare = without_notes(conversation)
+                        if bare != conversation:
+                            size = count_tokens(conversation) - count_tokens(bare)
+                            left += min(size, lent)
+                            found = lookup(left) if left > 0 else None
             kept = {}
             updated = conversation
             if found is not None:
@@ -7414,6 +7432,8 @@ def _env_main_cache_type_for_budget(env: Optional[Mapping[str, str]] = None) -> 
 
 
 _KV_STEP_ENV = "UNSLOTH_KV_STEP"
+# 0 lowers slots set by hand again so that the whole model stays on the card.
+_KEEP_SLOTS_ENV = "UNSLOTH_KEEP_SLOTS_SET_BY_HAND"
 _KV_STEP_AUTO_TARGET_CTX = 131072
 _QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
 _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
@@ -22139,6 +22159,13 @@ class LlamaCppBackend:
         if self._placement_value("all_experts_in_ram"):
             return self.n_moe_layers or None
         return self._placement_value("overflow_layers")
+
+    def _weights_left_the_gpu(self) -> bool:
+        """What llama-server logged, not the plan. False when the log does not say."""
+        if self._placement_value("all_experts_in_ram") or (self.overflow_layers or 0) > 0:
+            return True
+        counts = self._gpu_offload_layers
+        return counts is not None and counts[0] < counts[1]
 
     @property
     def expert_cache_mib(self) -> Optional[float]:
@@ -45325,6 +45352,9 @@ class LlamaCppBackend:
                 _mtp_slot_near_slots: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
                 _host_ram_slots_asked: Optional[int] = None
+                # (slots set by hand, slots the card surely holds): a part of the model may run from RAM for them.
+                _slots_kept: Optional[tuple[int, int]] = None
+                _kv_step_for_slots = False
                 # --no-mmproj-offload gates clip.cpp's whole GPU backend, so a pinned projector uses no VRAM.
                 _mmproj_cpu_pinned = bool(
                     launch_mmproj_path
@@ -51259,31 +51289,59 @@ class LlamaCppBackend:
                             effective_ctx if explicit_ctx else min(effective_ctx, _FIT_MIN_CTX)
                         )
                         _base_footprint = model_size_fit - _compute_buffer_pipeline
-                        _gi_slots, _uf_slots, _slots = self._slots_that_fit_on_gpu(
-                            n_parallel,
-                            _reduce_ctx,
-                            gpus,
-                            total_by_idx,
-                            _base_footprint,
-                            cache_type_kv,
-                            _pin_fraction,
-                            _pipeline_overhead_bytes,
-                            _layer_min_gpus,
-                            _effective_ubatch,
-                            swa_full = swa_full,
-                            kv_unified = planned_kv_unified,
-                            flash_attn = planned_flash_attn,
-                            split_extra_for_slots = lambda s: _cc_split_extra(_reduce_ctx, s),
-                            ubatch_for_slots = _ubatch_for_slots,
-                            mtp_bytes_for_slots = lambda s, ub: _mtp_bytes(_reduce_ctx, s, ub),
-                            ctx_compute_for_slots = lambda s: _cc_bytes(_reduce_ctx, slots = s),
-                            ctx_checkpoints = _placement_ctx_checkpoints,
-                            integrated = _integrated_gpus,
-                            prefer_discrete = bool(_tier_gpus),
-                            discount_prefixes = _discount_prefixes,
-                            discrete_host_only_bytes = _discrete_host_only(),
-                            shared_gpu_ids = _shared_gpu_ids,
-                        )
+
+                        def _slot_fit(kv_type: Optional[str], **only) -> tuple:
+                            return self._slots_that_fit_on_gpu(
+                                n_parallel,
+                                _reduce_ctx,
+                                gpus,
+                                total_by_idx,
+                                _base_footprint,
+                                kv_type,
+                                _pin_fraction,
+                                _pipeline_overhead_bytes,
+                                _layer_min_gpus,
+                                _effective_ubatch,
+                                swa_full = swa_full,
+                                kv_unified = planned_kv_unified,
+                                flash_attn = planned_flash_attn,
+                                split_extra_for_slots = lambda s: _cc_split_extra(_reduce_ctx, s),
+                                ubatch_for_slots = _ubatch_for_slots,
+                                mtp_bytes_for_slots = lambda s, ub: _mtp_bytes(_reduce_ctx, s, ub),
+                                ctx_compute_for_slots = lambda s: _cc_bytes(_reduce_ctx, slots = s),
+                                ctx_checkpoints = _placement_ctx_checkpoints,
+                                integrated = _integrated_gpus,
+                                prefer_discrete = bool(_tier_gpus),
+                                discount_prefixes = _discount_prefixes,
+                                discrete_host_only_bytes = _discrete_host_only(),
+                                shared_gpu_ids = _shared_gpu_ids,
+                                **only,
+                            )
+
+                        _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
+                        # A trial plan may carry Studio's own slots as not default, so ask the intent too.
+                        if (
+                            not (_slots_from_default or intent.n_parallel_from_default)
+                            or _extra_args_n_parallel(extra_args, env = {}) is not None
+                        ) and _moe_switch(_KEEP_SLOTS_ENV) != "off":
+                            # Slots set by hand stay: what does not fit runs from RAM.
+                            if not _uf_slots:
+                                _slots_kept = (n_parallel, _slots)
+                            if (
+                                _slots_kept is not None
+                                and explicit_ctx
+                                and cache_type_kv is None
+                                and _kv_step_chosen is None
+                                and _kv_can_step()
+                            ):
+                                cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen = "q8_0"
+                                _kv_step_for_slots = True
+                                _gi_kept, _uf_kept, _ = _slot_fit(
+                                    cache_type_kv, include_requested = True, exact = True
+                                )
+                                if not _uf_kept:
+                                    gpu_indices, use_fit, _slots_kept = _gi_kept, False, None
+                            _uf_slots = True
 
                         def _cut_pin_splits(slots: int, devices: list[int]) -> bool:
                             if len(devices) < 2:
@@ -52067,7 +52125,9 @@ class LlamaCppBackend:
                         n_moe_layers = self.n_moe_layers,
                         experts_on_host = _moe_experts_on_host,
                         discrete_gpu = _moe_spill_discrete_gpu,
-                        user_named_batch = _user_named_batch,
+                        # RTX 3090: 2048 pushes experts out that fit with 512, and one chat writes 14 to 18% slower.
+                        user_named_batch = _user_named_batch
+                        or (_slots_kept is not None and explicit_ctx),
                     )
                     # Keep the Auto DSpark micro-batch ceiling: 2048 after dropping the draft can cut context below Auto.
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
@@ -54264,6 +54324,40 @@ class LlamaCppBackend:
                     )
                     if _ink_w1_host:
                         _fit_load_mode_kwargs["host_only_bytes"] += _ink_w1_host
+                    if _slots_kept is not None and not explicit_ctx:
+                        # What the context pushes off the card must fit in RAM beside the server: no swapping.
+                        _kept_embd = max(0, _host_input_embd - _fit_lazy_bytes)
+                        _kept_host = _fit_load_mode_kwargs["host_only_bytes"] - _ckpt_host_bytes
+
+                        def _kept_load(ctx: int) -> dict[str, Any]:
+                            ckpt = _kv_bytes(ctx, _effective_ctx_checkpoints) - _kv_bytes(ctx, 0)
+                            return dict(
+                                kv_cache_bytes = _kv_bytes(ctx, 0),
+                                mtp_bytes = _mtp_bytes(ctx, ubatch = _effective_ubatch),
+                                compute_buffer_ctx = _cc_bytes(ctx, _fit_devices),
+                                host_only_bytes = _kept_host + max(0, ckpt),
+                            )
+
+                        def _kept_in_ram(ctx: int) -> bool:
+                            load = {**_fit_load_mode_kwargs, **_kept_load(ctx), "announce": False}
+                            load["model_size"] = max(1, (load["model_size"] or 0) - _kept_embd)
+                            load["host_only_bytes"] += _kept_embd + _LLAMA_SERVER_HOST_MIB * 1024**2
+                            return self._fit_derived_load_mode(**load) == self._FIT_LOAD_MODE
+
+                        if self._host_ram_budget_mib() is not None and not _kept_in_ram(
+                            effective_ctx
+                        ):
+                            _kept_steps = self._largest_fitting_ctx(
+                                min(effective_ctx, _FIT_MIN_CTX) // 256,
+                                effective_ctx // 256,
+                                lambda i: _kept_in_ram(i * 256),
+                            )
+                            if _kept_steps:
+                                effective_ctx = max_available_ctx = _kept_steps * 256
+                                _fit_load_mode_kwargs.update(_kept_load(effective_ctx))
+                                _ckpt_host_bytes = (
+                                    _fit_load_mode_kwargs["host_only_bytes"] - _kept_host
+                                )
                     _private_host_bytes = sum(
                         max(0, int(_fit_load_mode_kwargs.get(k) or 0))
                         for k in (
@@ -55562,6 +55656,7 @@ class LlamaCppBackend:
                     if _kv_step_chosen is not None:
                         cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
                         _kv_step_chosen = None
+                    _slots_kept, _kv_step_for_slots = None, False
                     if _mtp_slots_asked is not None:
                         n_parallel = _mtp_slots_asked
                         _mtp_slots_asked = _mtp_slots_target_ctx = None
@@ -56526,7 +56621,10 @@ class LlamaCppBackend:
                     self._cache_type_kv = _kv_asked if _kv_asked in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
-                    if _kv_step_chosen is not None and explicit_ctx:
+                    if _kv_step_for_slots:
+                        # The context fits with f16 and fewer slots: no notice about the context.
+                        _kv_step_note = None
+                    elif _kv_step_chosen is not None and explicit_ctx:
                         _kv_step_note = (
                             f"The {requested_ctx:,}-token context does not fit with an f16 KV "
                             f"cache, so the KV cache was set to {cache_type_kv}; long-context "
@@ -56955,7 +57053,9 @@ class LlamaCppBackend:
                         )
                     ),
                     embedded_mtp_spill_keeps = (
-                        self._moe_cache_on_any_spill(model_path) or _dense_spill_kv_stepped
+                        self._moe_cache_on_any_spill(model_path)
+                        or _dense_spill_kv_stepped
+                        or _slots_kept is not None
                     )
                     and not _spill_mtp_stands_down,
                     spill_cache_capped = _cache_floor_live and not _small_cache_mtp,
@@ -61708,7 +61808,9 @@ class LlamaCppBackend:
                     else:
                         self._record_load_warning(_unmeasured_ctx_notice)
 
-                if _cuda_ctx_notice and use_fit:  # slot reduction may have re-pinned it
+                if (
+                    _cuda_ctx_notice and use_fit and _slots_kept is None
+                ):  # slot reduction may have re-pinned it
                     if self._last_load_warning:
                         self._amend_load_warning(" " + _cuda_ctx_notice)
                     else:
@@ -63408,6 +63510,20 @@ class LlamaCppBackend:
                     if self._gguf_path
                     else None,
                 )
+                if (
+                    _slots_kept is not None
+                    and n_parallel == _slots_kept[0]
+                    and self._weights_left_the_gpu()
+                    and fit_is_effectively_on(_last_spawn_cmd or cmd, env)
+                ):
+                    _kept_note = (
+                        f"{_slots_kept[0]} parallel slots are kept as you set them, so a part of the model "
+                        f"runs from RAM, which is slower. With {_slots_kept[1]} the whole model fits."
+                    )
+                    if self._last_load_warning:
+                        self._amend_load_warning(" " + _kept_note)
+                    else:
+                        self._record_load_warning(_kept_note)
                 self._gpu_backend_unavailable = bool(
                     _detected_gpus or _unusable_gpus or _metal_capable_host()
                 ) and (llama_saw_gpu_device(self._stdout_lines) is False)
@@ -70141,7 +70257,8 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return _fitted if preserve_thinking is not _kept_thoughts else None
+                shorter = preserve_thinking is not _kept_thoughts or (_truncation or {}).get("fits")
+                return _fitted if shorter else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -70724,6 +70841,11 @@ class LlamaCppBackend:
                                 compaction_headroom_ratio,
                             )
                             - int(truncation.get("prompt_tokens_after") or 0),
+                            lent = reply_lends(
+                                self._effective_context_length,
+                                _iteration_max_tokens,
+                                int(truncation.get("prompt_tokens_after") or 0),
+                            ),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]

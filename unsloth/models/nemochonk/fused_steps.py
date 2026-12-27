@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Fuses the steps between NemoChonk's matrix products, for training with frozen norms and gates."""
+"""Fuses the steps between NemoChonk's matrix products, for training with frozen norms and gates, and for generate."""
 
 import contextlib
 import functools
@@ -15,7 +15,15 @@ from torch.autograd.function import once_differentiable
 from ...rocm_build import is_rocm_torch
 from .frozen_experts import clamped_relu2_bwd, clamped_relu2_fwd
 
-__all__ = ["fused", "read_streams", "write_streams", "mix_qkv", "gated_norm", "fused_relu2"]
+__all__ = [
+    "fused",
+    "read_streams",
+    "write_streams",
+    "mix_qkv",
+    "next_window",
+    "gated_norm",
+    "fused_relu2",
+]
 
 try:
     import triton
@@ -144,13 +152,17 @@ try:
         tl.store(DU + n * D + d, du.to(DT), mask = mask)
 
     @triton.jit
-    def _conv(X, WEIGHT, t, at, channel, CX, TAPS: tl.constexpr, DIM: tl.constexpr):  # fmt: skip
-        """Causal depthwise convolution at one token: X points at the token's row, `at` into it."""
+    def _conv(X, WEIGHT, t, at, channel, CX, TAPS: tl.constexpr, DIM: tl.constexpr, WINDOW = None):  # fmt: skip
+        """Causal depthwise convolution at one token: X points at the token's row, `at` into it.
+        WINDOW: this sequence's TAPS - 1 inputs before the first row, [channels, TAPS - 1]."""
         i = tl.arange(0, DIM)
         z = tl.zeros([DIM], dtype = tl.float32)
         for j in tl.static_range(TAPS):
             back = TAPS - 1 - j
             x = tl.load(X - back * CX + at + i, mask = t >= back, other = 0.0).to(tl.float32)
+            if WINDOW is not None:
+                old = WINDOW + (channel + i) * (TAPS - 1) + TAPS - 1 - back + t
+                x += tl.load(old, mask = t < back, other = 0.0).to(tl.float32)
             z += x * tl.load(WEIGHT + (channel + i) * TAPS + j).to(tl.float32)
         return z
 
@@ -159,23 +171,24 @@ try:
         return y * tl.rsqrt(tl.sum(y * y) + 1e-6)
 
     @triton.jit
-    def _mix_kernel(Q, K, V, WEIGHT, YQ, YK, YV, T, H, R: tl.constexpr, DK: tl.constexpr, DV: tl.constexpr, TAPS: tl.constexpr):  # fmt: skip
+    def _mix_kernel(Q, K, V, WEIGHT, YQ, YK, YV, T, H, WINDOW, R: tl.constexpr, DK: tl.constexpr, DV: tl.constexpr, TAPS: tl.constexpr):  # fmt: skip
         row, h = tl.program_id(0).to(tl.int64), tl.program_id(1)
         t = row % T
+        if WINDOW is not None:
+            WINDOW += (row // T) * H * ((R + 1) * DK + R * DV) * (TAPS - 1)
         DT: tl.constexpr = YQ.dtype.element_ty
         ik, iv = tl.arange(0, DK), tl.arange(0, DV)
-        q = _silu(_conv(Q + row * H * DK, WEIGHT, t, h * DK, h * DK, H * DK, TAPS, DK))
+        q = _silu(_conv(Q + row * H * DK, WEIGHT, t, h * DK, h * DK, H * DK, TAPS, DK, WINDOW))
         q = _unit(q).to(DT)
         for r in tl.static_range(R):
             at = (row * R + r) * H + h
             tl.store(YQ + at * DK + ik, q if r == R - 1 else tl.zeros_like(q))
             c = (h * R + r) * DK
-            k = _conv(K + row * H * R * DK, WEIGHT, t, c, H * DK + c, H * R * DK, TAPS, DK)
+            k = _conv(K + row * H * R * DK, WEIGHT, t, c, H * DK + c, H * R * DK, TAPS, DK, WINDOW)
             tl.store(YK + at * DK + ik, _unit(_silu(k)).to(DT))
             c = (h * R + r) * DV
-            v = _conv(
-                V + row * H * R * DV, WEIGHT, t, c, H * (R + 1) * DK + c, H * R * DV, TAPS, DV
-            )
+            at_v = H * (R + 1) * DK + c
+            v = _conv(V + row * H * R * DV, WEIGHT, t, c, at_v, H * R * DV, TAPS, DV, WINDOW)
             tl.store(YV + at * DV + iv, _silu(v).to(DT))
 
     @triton.jit
@@ -321,9 +334,18 @@ def _write_backward_reference(grad, write, keep, forget):
     return (g * keep).to(grad.dtype), (g * gain).sum(-2).to(grad.dtype)
 
 
-def _convolved(q, k, v, weight):
+def _convolved(
+    q,
+    k,
+    v,
+    weight,
+    window = None,
+):
     x = torch.cat([q, k, v], dim = -1).to(_acc(q.dtype)).transpose(1, 2)
-    x = F.pad(x, (weight.shape[1] - 1, 0))
+    if window is None:
+        x = F.pad(x, (weight.shape[1] - 1, 0))
+    else:
+        x = torch.cat([window.to(x.dtype), x], dim = -1)
     return F.conv1d(x, weight.to(x.dtype).unsqueeze(1), groups = x.shape[1]).transpose(1, 2)
 
 
@@ -343,10 +365,17 @@ def _normalized(y):
     return y * torch.rsqrt(y.square().sum(-1, keepdim = True) + 1e-6)
 
 
-def _mix_reference(q, k, v, weight, sizes):
+def _mix_reference(
+    q,
+    k,
+    v,
+    weight,
+    sizes,
+    window = None,
+):
     h, r, dk, dv = sizes
     b, t, _ = q.shape
-    a, c, d = (F.silu(x) for x in _steps(_convolved(q, k, v, weight), sizes))
+    a, c, d = (F.silu(x) for x in _steps(_convolved(q, k, v, weight, window), sizes))
     a = F.pad(_normalized(a), (0, 0, 0, 0, r - 1, 0))
     out = (a, _normalized(c), d)
     return [x.reshape(b, t * r, h, x.shape[-1]).to(q.dtype).contiguous() for x in out]
@@ -456,16 +485,24 @@ def _write_backward(grad, write, keep, forget):
     return dx, du
 
 
-def _mix(q, k, v, weight, sizes):
+def _mix(
+    q,
+    k,
+    v,
+    weight,
+    sizes,
+    window = None,
+):
     if not q.is_cuda:
-        return _mix_reference(q, k, v, weight, sizes)
+        return _mix_reference(q, k, v, weight, sizes, window)
     h, r, dk, dv = sizes
     b, t, _ = q.shape
     out = [
         torch.empty((b, t * r, h, width), dtype = q.dtype, device = q.device) for width in (dk, dk, dv)
     ]
     taps = weight.shape[1]
-    _run(_mix_kernel, (b * t, h), q, k, v, weight, *out, t, h, R = r, DK = dk, DV = dv, TAPS = taps)
+    args = (q, k, v, weight, *out, t, h, None if window is None else window.contiguous())
+    _run(_mix_kernel, (b * t, h), *args, R = r, DK = dk, DV = dv, TAPS = taps)
     return out
 
 
@@ -553,18 +590,18 @@ class _WriteStreams(Function):
 
 class _MixQKV(Function):
     @staticmethod
-    def forward(ctx, q, k, v, weight, sizes):
+    def forward(ctx, q, k, v, weight, sizes, window):
         q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
         ctx.save_for_backward(q, k, v)
         ctx.rest = (weight, sizes)
         with _on(q):
-            return tuple(_mix(q, k, v, *ctx.rest))
+            return tuple(_mix(q, k, v, *ctx.rest, window))
 
     @staticmethod
     @once_differentiable
     def backward(ctx, *grads):
         with _on(grads[0]):
-            return (*_mix_backward(*ctx.saved_tensors, *ctx.rest, grads), None, None)
+            return (*_mix_backward(*ctx.saved_tensors, *ctx.rest, grads), None, None, None)
 
 
 class _GatedNorm(Function):
@@ -642,6 +679,8 @@ def _kernels_ok(index, dtype):
             pairs.append((_write_backward(*args), _write_backward_reference(*args)))
             args = (*qkv, weight, sizes)
             pairs.append((_mix(*args), _mix_reference(*args)))
+            window = make(2, weight.shape[0], 3)
+            pairs.append((_mix(*args, window), _mix_reference(*args, window)))
             pairs.append((_mix_backward(*args, grads), _mix_backward_reference(*args, grads)))
             args = (out, gate, norm, 1e-5)
             pairs.append(([_norm(*args)], [_gated_norm_reference(*args)]))
@@ -680,9 +719,26 @@ def write_streams(x, update, write, keep, forget):
     return _WriteStreams.apply(x, update.to(x.dtype), write, keep, forget)
 
 
-def mix_qkv(q, k, v, weight, sizes):
-    """Convolution, silu and normalization of the projections, as (q, k, v) with one row per update."""
-    return _MixQKV.apply(q, k, v, weight, sizes)
+def mix_qkv(
+    q,
+    k,
+    v,
+    weight,
+    sizes,
+    window = None,
+):
+    """Convolution, silu and normalization of the projections, as (q, k, v) with one row per update.
+    `window`: the convolution's inputs before the first token, [batch, channels, taps - 1]. It gets no gradient."""
+    return _MixQKV.apply(q, k, v, weight, sizes, window)
+
+
+def next_window(q, k, v, window, length):
+    """The last `length` inputs of the convolution, for the tokens to come."""
+    new = torch.cat([x[:, -length:] for x in (q, k, v)], dim = -1).transpose(1, 2)
+    if new.shape[-1] == length:
+        return new.contiguous()
+    old = new.new_zeros(*new.shape[:2], length) if window is None else window.to(new.dtype)
+    return torch.cat([old[..., new.shape[-1] :], new], dim = -1)
 
 
 def gated_norm(x, gate, weight, eps):
