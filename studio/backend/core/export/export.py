@@ -27,6 +27,14 @@ except Exception as _unsloth_exc:
     _IS_MLX = False
     _UNSLOTH_IMPORT_ERROR = _unsloth_exc
 
+try:
+    from unsloth.disk_utils import gguf_folder_name
+except Exception:
+
+    def gguf_folder_name(name):
+        return "model"
+
+
 from huggingface_hub import HfApi, ModelCard
 from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymous, normalize_token
 from utils.hardware import clear_gpu_cache
@@ -2291,12 +2299,10 @@ class ExportBackend:
         is_torchao = torchao_info is not None
         is_compressed = compressed_alias is not None and not is_torchao
         # Merged by Unsloth into the folder itself, without llm-compressor.
-        gpt_oss_mxfp4 = (
-            compressed_alias == "mxfp4"
-            and self.is_peft
-            and getattr(getattr(self.current_model, "config", None), "model_type", None)
-            == "gpt_oss"
-        )
+        gpt_oss_mxfp4 = False
+        if compressed_alias == "mxfp4" and self.is_peft and not _IS_MLX:
+            from unsloth.save import _is_gpt_oss
+            gpt_oss_mxfp4 = _is_gpt_oss(self.current_model)
         try:
             if _IS_MLX and (is_compressed or is_torchao):
                 return (
@@ -2853,7 +2859,9 @@ class ExportBackend:
                 model_tmp_root = tempfile.mkdtemp(prefix = "_tmp_model_", dir = abs_save_dir)
                 _own_staging(model_tmp_root)
                 model_tmp_path = Path(model_tmp_root)
-                _model_tmp = os.path.join(model_tmp_root, "model")
+                # llama.cpp's converter takes general.name from this folder.
+                named_after = repo_id if push_to_hub and repo_id else os.path.basename(abs_save_dir)
+                _model_tmp = os.path.join(model_tmp_root, gguf_folder_name(named_after))
                 # Resolve before anything can raise; the cleanup needs it too.
                 imatrix_path = _materialized_imatrix_path(_model_tmp, imatrix_file)
                 try:
@@ -3313,7 +3321,7 @@ class ExportBackend:
         parent = Path(destination).parent
         ensure_dir(parent)
         with tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX, dir = parent) as tmp_dir:
-            staged = os.path.join(tmp_dir, "adapter")
+            staged = os.path.join(tmp_dir, gguf_folder_name(Path(destination).name))
             saver(staged, adapter_format = "peft")
             self.current_tokenizer.save_pretrained(staged)
             if gguf_outtype:

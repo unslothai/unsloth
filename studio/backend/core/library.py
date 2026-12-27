@@ -2066,6 +2066,11 @@ def _refuse_overlap(target: Path, key: str, final: bool) -> None:
         raise ValueError("That folder is inside Unsloth's own folder. Choose one outside it.")
     if final and any(_inside(root, target) for root in (*others, current, home)):
         raise ValueError("That folder holds Unsloth's own folders. Choose another folder.")
+    if final:
+        from utils import backup_settings
+        backup = backup_settings.load()["folder"]
+        if backup and _inside(Path(backup), target):
+            raise ValueError("Choose a folder that does not contain your backups.")
 
 
 def _readable_size(size: int) -> str:
@@ -2281,7 +2286,10 @@ def _settle(
     only = None,
 ) -> None:
     deadline = time.monotonic() + _SETTLE_SECONDS
+    writing = wait and _writing_in(source)
     while True:
+        # A save seen writing before a pass can finish behind its back, so one more pass is needed.
+        was_writing = writing
         log = _MoveLog()
         try:
             _move_entries(source, target, log, only)
@@ -2289,7 +2297,7 @@ def _settle(
             logger.warning("library.move_straggler_failed: %s", source, exc_info = True)
             return
         writing = wait and _writing_in(source)
-        if not log.moved and not writing:
+        if not log.moved and not writing and not was_writing:
             return
         if time.monotonic() >= deadline:
             if writing:

@@ -83,7 +83,7 @@ def test_rng_usable_after_failed_decode_capture(monkeypatch):
     real_run_step = G._run_step
 
     def run_step(*args, **kwargs):
-        # A host sync in capture makes capture_end raise.
+        # Host sync in capture makes capture_end raise.
         if torch.cuda.is_current_stream_capturing():
             torch.cuda.synchronize()
         return real_run_step(*args, **kwargs)

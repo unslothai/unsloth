@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Launch-plan golden cell cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r128|x8c48_txt.
+# Golden cell cuda-linux|qwen4_35b_a3b_iq3xxs|v06|g3|r128|x8c48_txt.
 _CMD = [
     "--parallel",
     "1",

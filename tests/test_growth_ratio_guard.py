@@ -19,7 +19,7 @@ class FakeClock:
         self.now += seconds
 
 
-# Small enough that quadratic rows fail on the ratio, not the 60s backstop.
+# Small enough that quadratic rows fail on ratio, not the 60s backstop.
 _UNIT = 0.001
 
 

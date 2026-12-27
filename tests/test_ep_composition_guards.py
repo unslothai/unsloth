@@ -66,9 +66,10 @@ def test_launch_refuses_ep_with_a_third_axis(axis, form):
     assert environ == before
 
 
-def test_launch_composes_ep_with_tp():
+@pytest.mark.parametrize("axis", ["TP", "PP"])
+def test_launch_composes_ep_with_one_more_axis(axis):
     (pe,) = _package_modules("parallel_env")
-    var, key = "UNSLOTH_TP_SIZE", "tp=2"
+    var, key = f"UNSLOTH_{axis}_SIZE", f"{axis.lower()}=2"
     for environ in (
         {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", var: "2"},
         {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": key, "UNSLOTH_EP_SIZE": "2"},
@@ -79,6 +80,17 @@ def test_launch_composes_ep_with_tp():
         assert environ["UNSLOTH_EP_SIZE"] == "2" and environ[var] == "2", environ
     with pytest.raises(ValueError, match = f"{var}=2 asks for something else"):
         pe.apply_parallel_env({"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2", var: "2"})
+
+
+def test_launch_refuses_ep_with_tp_and_pp():
+    (pe,) = _package_modules("parallel_env")
+    for environ in (
+        {"UNSLOTH_PARALLEL": "ep=2,tp=2,pp=2"},
+        {"UNSLOTH_EP_SIZE": "2", "UNSLOTH_TP_SIZE": "2", "UNSLOTH_PP_SIZE": "2"},
+        {"UNSLOTH_PARALLEL": "tp=2,pp=2", "UNSLOTH_EP_SIZE": "2"},
+    ):
+        with pytest.raises(ValueError, match = "cannot be combined with both"):
+            pe.apply_parallel_env({"WORLD_SIZE": "8", **environ})
 
 
 def test_launch_composes_ep_with_cp():
@@ -237,9 +249,8 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
 
 
 def test_low_precision_loads_say_what_runs_instead(monkeypatch):
-    import types
-
     from unsloth.models import tp_env
+    from unsloth.parallel_env import ParallelLayout
 
     for name in _ENV:
         monkeypatch.delenv(name, raising = False)
@@ -253,8 +264,13 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     ):
         raise AssertionError("refused before the load")
 
-    def said(tp, pp, **asked):
-        layout = types.SimpleNamespace(tp = tp, pp = pp, env_vars = f"tp={tp},pp={pp}")
+    def said(
+        tp,
+        pp,
+        dp = 1,
+        **asked,
+    ):
+        layout = ParallelLayout(tp = tp, dp = dp, world = tp * pp * dp, fsdp2 = False, pp = pp)
         monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
         with pytest.raises(NotImplementedError) as info:
             tp_env.tensor_parallel_env_load(from_pretrained)("x", **asked)
@@ -263,13 +279,38 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     assert 'use load_in_8bit = "int8"' in said(2, 1, load_in_8bit = True)
     assert "use a model stored in FP8" in said(2, 1, load_in_fp8 = True)
     assert "use a model stored in FP8" in said(2, 2, load_in_fp8 = True)
-    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora")):
-        text = said(1, 2, **asked)  # the int8 base has no pipeline stages: it is not offered there
+    # The int8 base trains on plain stages only (UNSLOTH_PARALLEL = "pp=2"), so it is not offered here.
+    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora", dp = 2)):
+        text = said(1, 2, **asked)
         assert "load in 4-bit or 16-bit" in text and "use load_in_8bit" not in text, text
         assert "fp8" not in text.split("Unset")[0], text
     values = dict(float8_training = "int8_lora")
     assert tp_env._refused_under_ep(values) == []
     assert "the int8 base" in tp_env._refused_flags(tp_env._REFUSED_EP_LOAD_FLAGS, values)[0]
+
+
+@pytest.mark.parametrize("asked", [{}, dict(load_in_4bit = False, load_in_fp8 = True)])
+def test_int8_over_stages_needs_a_16bit_load_as_on_one_gpu(monkeypatch, asked):
+    from unsloth.models import tp_env
+    from unsloth.parallel_env import ParallelLayout
+    from unsloth.precision import PrecisionRefused
+
+    for name in _ENV:
+        monkeypatch.delenv(name, raising = False)
+
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_fp8 = False,
+        **kwargs,
+    ):
+        raise AssertionError("refused before the load")
+
+    layout = ParallelLayout(tp = 1, dp = 1, world = 2, fsdp2 = False, pp = 2)
+    monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+    load = tp_env.tensor_parallel_env_load(from_pretrained)
+    with pytest.raises(PrecisionRefused, match = "load_in_4bit = False"):
+        load("x", float8_training = "int8_lora", **asked)
 
 
 @pytest.mark.parametrize("key, value", [("offload_layers", 2), ("block_swap_layers", "auto")])

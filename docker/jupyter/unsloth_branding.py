@@ -91,7 +91,7 @@ def _nonempty_file(path):
 
 
 def _bundle_text(static_dir):
-    """The production build minifies only identifiers, so the attribution literals survive verbatim."""
+    """Minifying keeps string literals, so attribution survives verbatim."""
     if not os.path.isdir(static_dir):
         return ""
     parts = []
@@ -222,7 +222,7 @@ def _load_jupyter_server_extension(serverapp):
         serverapp.log.critical(msg)
     except Exception:
         pass
-    # studio_launch.sh refuses the container first; this backstops a direct run
+    # Backstops a direct run; studio_launch.sh checks first.
     try:
         serverapp.exit(1)
     except Exception:

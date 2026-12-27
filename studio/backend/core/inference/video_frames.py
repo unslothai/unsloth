@@ -11,9 +11,8 @@ import os
 from typing import Any, Callable, Iterator, Optional
 
 _SLICE_BYTES = 64 << 20
-# Elements per finiteness slice; keeps the bool temporary at 16 MiB however long the clip.
+# Elements per finiteness slice: the bool temporary stays 16 MiB for any clip length.
 _FINITE_SLICE_ELEMS = 16 << 20
-# "0" turns off the in-render NaN / inf refusal; the encoder's check remains.
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
 _WIDEN_MAX = 4096
@@ -84,9 +83,9 @@ def packet_frames(packet: Any) -> Iterator[Any]:
     if not codec.is_open:
         codec.thread_type = "AUTO"
         codec.thread_count = state.threads
-        # Errors the plain decode hides must end this one: the hidden pixels differ.
+        # Errors a plain decode hides must end this one: the hidden pixels differ.
         codec.options = {**(codec.options or {}), "err_detect": "explode"}
-    # A read that starts between two keyframes begins on made-up pictures.
+    # A read starting between keyframes begins on made-up pictures.
     if getattr(packet, "is_corrupt", False) or not (state.started or packet.is_keyframe):
         state.damaged = True
         raise RuntimeError(_DAMAGED)
@@ -156,7 +155,7 @@ def pixel_aspect(stream: Any) -> float:
 
 
 def square_pixels(image: Any, stream: Any) -> Any:
-    """Call it before any display rotation."""
+    """Call before any display rotation."""
     aspect = pixel_aspect(stream)
     if aspect == 1.0:
         return image
@@ -169,7 +168,7 @@ def square_pixels(image: Any, stream: Any) -> Any:
 
 
 def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
-    """(F, C, H, W) floats in [0, 1] to CPU uint8 (F, H, W, C); None when the fast path does not apply."""
+    """(F, C, H, W) floats in [0, 1] to CPU uint8 (F, H, W, C); None if the fast path does not apply."""
     import torch
 
     device = frames.device
@@ -196,7 +195,7 @@ def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
             if prepare is not None:
                 piece = prepare(piece, start)
             piece = piece.to(torch.float32)
-            # Per slice: a whole-clip reduction over the permuted view copies the clip first.
+            # Per slice: reducing the whole permuted view copies the clip first.
             lo, hi = torch.aminmax(piece)
             fits = (lo >= 0) & (hi <= 1)
             in_range = fits if in_range is None else in_range & fits
@@ -210,7 +209,7 @@ def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
 
 
 class NonFiniteFramesError(RuntimeError):
-    """The decoded clip holds NaN / inf: every encoder would refuse it (PyAV: "Expected numpy array with dtype uint8")."""
+    """The decoded clip holds NaN / inf: every encoder refuses it (PyAV: "Expected numpy array with dtype uint8")."""
 
 
 NON_FINITE_FRAMES_MSG = "The decoded video holds NaN or infinite values, so it was not saved. See the server log in Settings > Logs."
@@ -283,7 +282,7 @@ FINITE_DECODE_LAYER = "video_finite_decode"
 
 @contextlib.contextmanager
 def finite_video_decode(pipe: Any, attrs: "tuple[str, ...]" = ("vae",)) -> Iterator[None]:
-    """vae.decode raises NonFiniteFramesError on NaN / inf, before a pipeline clamp or uint8 conversion can hide it."""
+    """vae.decode raises on NaN / inf before a pipeline clamp or uint8 conversion hides it."""
     if not nonfinite_check_enabled():
         yield
         return
@@ -366,7 +365,7 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
         **kwargs: Any,
     ) -> Any:
         if check:
-            # The denormalize clamp (+inf -> 255) and the PIL cast (NaN -> 0) would hide a non-finite decode.
+            # The denormalize clamp (+inf -> 255) and PIL cast (NaN -> 0) hide a non-finite decode.
             refuse_non_finite_tensor(video)
         if (
             output_type not in ("np", "pil")
@@ -375,7 +374,7 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
         ):
             return original(video, output_type, **kwargs)
         rows = video.shape[0]
-        # Rows stopped mid-denoise were not decoded: zero rows the export discards.
+        # Rows stopped mid-denoise are undecoded: zero rows the export discards.
         from .video_batch import _cancelled_rows
 
         cancelled = _cancelled_rows(row_cancelled, rows)
@@ -395,7 +394,7 @@ def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None
                 return original(video, output_type, **kwargs)
             if rows == 1:
                 return clip.unsqueeze(0)
-            # torch.stack would keep every pinned clip alive at once.
+            # torch.stack keeps all pinned clips alive at once.
             if joined is None:
                 alloc = torch.zeros if has_cancelled else torch.empty
                 joined = alloc((rows, *clip.shape), dtype = clip.dtype, device = "cpu")

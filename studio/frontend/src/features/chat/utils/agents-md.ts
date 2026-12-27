@@ -15,7 +15,7 @@ export function agentsMdEditCount(): number {
   return agentsMdEdits;
 }
 
-/** Typed system prompt goes last so it wins. */
+/** Typed prompt goes last so it wins. */
 export function composeChatInstructions(parts: {
   agentsMd?: AgentsMdRecord;
   projectInstructions: string;

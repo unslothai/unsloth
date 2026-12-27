@@ -24,7 +24,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // ignore: the customization stays in memory for this session
+      // ignore: customization stays in memory this session
     }
   },
   removeItem: (name) => {
@@ -223,7 +223,7 @@ const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
 export const MAX_IMPORTED_FONTS = 3;
 /** Must match the backend name max_length. */
 export const MAX_IMPORTED_FONT_NAME_LENGTH = 100;
-/** Must stay in sync with the backend cap. */
+/** Must match the backend cap. */
 export const MAX_IMPORTED_FONT_DATA_URL_LENGTH = 2_200_000;
 export const MAX_TOTAL_IMPORTED_FONT_DATA_URL_LENGTH = 4_400_000;
 
@@ -238,7 +238,7 @@ export type AppearanceCustomization = {
   importedFonts: ImportedFont[];
   /** null = app default (15). */
   uiFontSize: number | null;
-  /** null = inherit each element's own size. */
+  /** null = each element's own size. */
   codeFontSize: number | null;
   /** 0–100; 50 is neutral. */
   contrast: number;
@@ -509,7 +509,7 @@ export function migrateShippedSidebarNavDefault(
   storedVersion: number,
   migrationVersion: number,
 ): AppearanceCustomization {
-  // Never re-adopt after this version; the layout may be a deliberate choice.
+  // Never re-adopt after this version; the layout may be deliberate.
   if (storedVersion >= migrationVersion) return customization;
   return isUntouchedSidebarNav(customization.sidebarNav)
     ? {
@@ -695,7 +695,7 @@ function readableForeground(hex: string): string {
   if (Math.max(darkContrast, lightContrast) >= FOREGROUND_CONTRAST_FLOOR) {
     return preferred;
   }
-  // Both preferred inks can fall below AA; true black closes that band.
+  // Both preferred inks can fail AA; true black closes that band.
   return FOREGROUND_DARK_FALLBACK;
 }
 
@@ -825,7 +825,7 @@ function syncImportedFonts(fonts: ImportedFont[]): void {
       document.fonts.add(face);
       face.load().catch(() => {
         document.fonts.delete(face);
-        // A same-name re-import may have replaced it during the load.
+        // A same-name re-import may have replaced it during load.
         if (registeredFontFaces.get(name)?.face === face) {
           registeredFontFaces.delete(name);
         }
@@ -836,7 +836,7 @@ function syncImportedFonts(fonts: ImportedFont[]): void {
   }
 }
 
-/** --ring and --verified are deliberately excluded. */
+/** Deliberately excludes --ring and --verified. */
 const ACCENT_VARS = ["--control-accent", "--chart-1", "--primary"] as const;
 const ACCENT_FG_VARS = [
   "--control-accent-foreground",
@@ -878,7 +878,7 @@ export function applyCustomizationToDocument(
   // Clear the token older builds wrote inline; it would pin the ink.
   setVar("--foreground", null);
   setVar("--action-base", colors.foreground ? "var(--foreground)" : null);
-  // keep the full-width inset from making narrow panes smaller than wide.
+  // Stop the full-width inset making narrow panes smaller than wide.
   setVar(
     "--custom-chat-max-width",
     c.chatWidth === "full"
@@ -896,7 +896,7 @@ export function applyCustomizationToDocument(
 
   syncImportedFonts(c.importedFonts);
 
-  // sanitizeFont strips quotes, so quoting here is safe.
+  // sanitizeFont strips quotes, so quoting is safe.
   setVar(
     "--font-sans",
     c.uiFont ? `"${c.uiFont}", ${DEFAULT_SANS_STACK}` : null,
@@ -914,7 +914,7 @@ export function applyCustomizationToDocument(
     "--font-mono",
     c.codeFont ? `"${c.codeFont}", ${DEFAULT_MONO_STACK}` : null,
   );
-  // Chat code defaults to Fira Code, not --font-mono, so it needs its own token.
+  // Chat code defaults to Fira Code, not --font-mono, so needs its own token.
   setVar(
     "--custom-code-font",
     c.codeFont ? `"${c.codeFont}", "Fira Code", ui-monospace, monospace` : null,
@@ -928,7 +928,7 @@ export function applyCustomizationToDocument(
     setVar("--custom-chat-font", null);
   }
 
-  // Scale type tokens, not root font size, so rem layout does not move.
+  // Scale type tokens, not root font size, so rem layout stays put.
   const effectiveUiFontSize = c.uiFontSize ?? UI_FONT_SIZE_RANGE.default;
   if (effectiveUiFontSize !== UI_FONT_SIZE_RANGE.default) {
     setVar(

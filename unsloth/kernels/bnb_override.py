@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Replaces bitsandbytes NF4 Linear4bit.forward with Unsloth's Triton dequant + F.linear and
-fast_gemv; from bnb 0.50 fused 4-bit GEMM shapes stay with bnb. On before 0.50, and from 0.50
-only on sm100/sm120, while the LoRA add (_nf4_lora_add) is on for every sm75+ card.
-UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
+"""NF4 forward; bnb>=0.50: sm100/120 only. UNSLOTH_BNB_NF4_LINEAR=1/0 forces, UNSLOTH_BNB_TRITON=0 disables."""
 
 import os
 
@@ -50,7 +47,7 @@ import torch.utils.checkpoint  # noqa: E402
 
 
 def _apply(function, *args):
-    # Dynamo special-cases Function.apply by name, so route through a plain function.
+    # Dynamo special-cases Function.apply by name: call it via a plain function.
     return function.apply(*args)
 
 
@@ -222,13 +219,12 @@ def _eligible(self, x, weight, quant_state):
 
 
 def _bnb_fused_takes(self, x, quant_state):
-    """True where bitsandbytes >= 0.50 runs its fused 4-bit GEMM."""
     K = x.shape[-1]
     n = x.numel()
     if n <= K or n > _BNB_FUSED_MAX_ROWS * K:
         return False
     if _BNB_PICK is None or torch.compiler.is_compiling():
-        # No heuristic to ask, or traced (symbolic sizes): leave the whole range to bitsandbytes.
+        # No heuristic, or traced (symbolic sizes): leave the whole range to bitsandbytes.
         return True
     picks = self.__dict__.get(_PICKS)
     take = None if picks is None else picks.get(n)
@@ -263,7 +259,7 @@ def _forward(self, x):
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     if weight.dtype is not torch.uint8:
-        # Gated on the weight itself: a process-global flag would become a Dynamo guard.
+        # Gated on the weight: a process-global flag would become a Dynamo guard.
         weight = _float_packed_as_uint8(weight)
     if (
         _BNB_FUSED
@@ -294,13 +290,12 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
-# Fewer rows stay with bitsandbytes' faster fused GEMM, which rounds before the LoRA term is added. From here on a
-# training step takes as long without it (RTX 3090, RTX 5060 Ti).
+# Below this, keep bitsandbytes' faster fused GEMM, although it rounds before adding the LoRA term.
 _LORA_ADD_MIN_ROWS = 128
 
 
 def _nf4_lora_add(self, x):
-    """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+    """Returns add(delta): delta + this layer's output without bias, rounded once; None if ineligible."""
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
     compiling = torch.compiler.is_compiling()
@@ -312,7 +307,7 @@ def _nf4_lora_add(self, x):
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
-            and not compiling  # compiled blocks never run it (_block_compile.py), and a limit would be one more guard
+            and not compiling  # compiled blocks never run it (_block_compile.py); a limit would add a guard
             and x.shape[0] < _LORA_ADD_MIN_ROWS
             and _bnb_fused_takes(self, x, quant_state)
         )
@@ -347,7 +342,6 @@ _nf4_forward._unsloth_nf4_override = True
 
 
 def _lora_add_wanted():
-    """Also on cards where bitsandbytes keeps its own forward."""
     if _LINEAR == "0" or _ROCM:
         return False
     n = torch.cuda.device_count()
@@ -355,7 +349,6 @@ def _lora_add_wanted():
 
 
 def install_bnb_nf4_override():
-    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
     global _BNB_OPS, _BNB_FUSED, _BNB_PICK, _BNB_FUSED_MAX_ROWS
     if not _ENABLED:
         return False

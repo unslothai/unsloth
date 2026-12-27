@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""4-bit GGUFs of Qwen-Image, Qwen-Image 2512 and Qwen-Image-Edit 2511 multiply in INT8 on an NVIDIA card."""
+
 import types
 
 import pytest
@@ -102,6 +104,7 @@ def _packed(model):
 @pytest.mark.parametrize(
     "repo, family",
     [
+        ("unsloth/Qwen-Image-GGUF", "qwen-image"),
         ("unsloth/Qwen-Image-2512-GGUF", "qwen-image"),
         ("unsloth/Qwen-Image-Edit-2511-GGUF", "qwen-image-edit"),
     ],
@@ -125,12 +128,13 @@ def test_a_4_bit_gguf_takes_the_int8_route(monkeypatch, repo, family):
 @pytest.mark.parametrize(
     "family, name, base, taken",
     [
-        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
-        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", False),
+        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
+        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", True),
         ("qwen-image", "Qwen-Image-Flash-Q4_K_M.gguf", "nvidia/Qwen-Image-Flash", False),
+        ("qwen-image", "Qwen-Image-Flash-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
         ("qwen-image", "Qwen_Image_2512-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
         ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", True),
-        ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
+        ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
         ("qwen-image", "qwen-image-2512-Q4_K_M.gguf", None, True),
         ("qwen-image-edit", "Qwen-Image-Edit-2509-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2509", False),
         ("qwen-image-edit", "Qwen-Image-Edit-2509-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2511", False),
@@ -139,14 +143,15 @@ def test_a_4_bit_gguf_takes_the_int8_route(monkeypatch, repo, family):
         ("qwen-image-edit", "mine-Q4_K_M.gguf", None, False),
     ],
 )
-def test_only_the_compared_release_leaves_the_stored_path(family, name, base, taken):
+def test_only_a_compared_release_leaves_the_stored_path(family, name, base, taken):
     assert gi8.takes(detect_family("", override = family), CARD, name, base) is taken
 
 
 def test_the_route_rotates_every_family_it_takes():
     """Unrotated INT8 costs accuracy: a family is in the rotation table, or `mark` rotates all it takes (group 0)."""
+    taken = {**gi8.COMPARED_RELEASE, "flux.1": "black-forest-labs/FLUX.1-dev"}
     for fam in _FAMILIES:
-        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", gi8.COMPARED_RELEASE.get(fam.name, fam.base_repo)):
+        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", taken.get(fam.name, fam.base_repo)):
             group = tq.convrot_spec_for_scheme(tq.TQ_INT8, fam.name)[0]
             assert group == (0 if fam.name in gi8.ROTATED_BY_THE_ROUTE else 256)
 
