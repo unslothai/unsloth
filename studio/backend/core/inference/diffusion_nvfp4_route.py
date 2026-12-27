@@ -262,7 +262,7 @@ def _normalized_pick(model_path: Optional[str], filename: Optional[str]) -> tupl
 
 def _dir_declares_nvfp4(path: str) -> bool:
     from .diffusion_prequant import declares_nvfp4_checkpoint
-    return bool(declares_nvfp4_checkpoint(path))
+    return path.rstrip("/\\").lower().endswith("-nvfp4") or declares_nvfp4_checkpoint(path)
 
 
 def _switch_refuses_checkpoint(*pick: Optional[str]) -> bool:
