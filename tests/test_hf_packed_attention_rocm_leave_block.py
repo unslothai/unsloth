@@ -203,3 +203,18 @@ def test_other_radeon_rows_keep_their_route(monkeypatch, routes, tiled, change):
         {"packed_seq_lengths": psl, "attention_mask": mask},
     )
     assert varlen == (None if change in ("dropout", "sdpa asked for") else hpa._LEAVE_BLOCK)
+
+
+def test_torchs_own_math_path_does_not_stop_the_tiled_kernels(monkeypatch):
+    """torch takes math for head size 512 on Radeon; a caller who turns its fast kernels off still gets SDPA."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    monkeypatch.setattr(
+        hpa, "_SDPA_MATH", [int(SDPBackend.MATH), lambda *a: (True, int(SDPBackend.MATH))]
+    )
+    shape = (torch.device("cpu"), torch.bfloat16, 512, 16, 4)
+    with sdpa_kernel([SDPBackend.MATH, SDPBackend.FLASH_ATTENTION]):
+        assert hpa._sdpa_policy_requested(*shape)
+        assert not hpa._sdpa_policy_requested(*shape, True)
+    with sdpa_kernel(SDPBackend.MATH):
+        assert hpa._sdpa_policy_requested(*shape, True)

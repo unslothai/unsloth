@@ -575,17 +575,30 @@ def _efficient_varlen(
 _SDPA_MATH = []
 
 
-def _sdpa_requested(query, key) -> bool:
+def _sdpa_requested(
+    query,
+    key,
+    tiled = False,
+) -> bool:
     """True when deterministic mode or the SDPA backend settings ask for SDPA itself, so no varlen kernel may run."""
     return _sdpa_policy_requested(
-        query.device, query.dtype, query.shape[-1], query.shape[1], key.shape[1]
+        query.device, query.dtype, query.shape[-1], query.shape[1], key.shape[1], tiled
     )
 
 
-def _sdpa_policy_requested(device, dtype, head_dim, n_heads, n_kv_heads) -> bool:
+def _sdpa_policy_requested(
+    device,
+    dtype,
+    head_dim,
+    n_heads,
+    n_kv_heads,
+    tiled = False,
+) -> bool:
     """Reads process state, so never call it while tracing."""
     if torch.are_deterministic_algorithms_enabled():
         return True
+    if tiled:  # torch takes its math path for shapes its own kernels lack, ours have them
+        return not torch.backends.cuda.flash_sdp_enabled()
     if not _SDPA_MATH:
         from torch.nn.attention import SDPBackend
         from .attention_dispatch import _sdpa_backend_state
@@ -845,7 +858,7 @@ def _sdpa_packed_varlen(
             torch.version.hip is not None
             and q_len >= _TILED_ROWS_MIN
             and q_len * n_heads * head_dim < 2**31
-            and not _sdpa_requested(query, key)
+            and not _sdpa_requested(query, key, True)
             and _tiled_rows(query)
         ):
             large_head = efficient = True
@@ -1289,7 +1302,7 @@ def _block_varlen_prepare(
         or not _hip_window_ok(hidden_states.device, window)
     ):
         return None
-    policy_args = (hidden_states.device, dtype, head_dim, n_heads, n_kv_heads)
+    policy_args = (hidden_states.device, dtype, head_dim, n_heads, n_kv_heads, tiled)
     wants_sdpa = _sdpa_policy_requested(*policy_args)
     if policy is not None:
         policy.append((policy_args, wants_sdpa))
