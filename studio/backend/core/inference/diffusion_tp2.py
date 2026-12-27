@@ -1782,6 +1782,8 @@ def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str
             return "it is a DoRA adapter"
         if key.endswith((".lora_B.bias", ".lora_up.bias")):
             return "it carries a LoRA bias"
+        if key.endswith((".diff", ".diff_b")):
+            return "it also changes norms or biases"
     return None
 
 
