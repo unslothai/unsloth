@@ -18,7 +18,6 @@ pytestmark = pytest.mark.xdist_group("typed_threads_load_mode")
 
 RELEASE = {"LAUNCH_PLAN_RELEASE": "1"}
 SWITCH = "UNSLOTH_OWN_VALUES_AS_AUTO"
-# The simulated PC has 8 cores with 16 threads, so llama-server takes 8.
 VALUES = {
     "auto": {},
     "t8": {"extra_args": ["--threads", "8"]},
@@ -37,7 +36,6 @@ GEMMA_24 = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|"
 VULKAN = "vulkan-linux|qwen4_35b_a3b_q4kxl|v16|g4|r32|"
 WINDOWS = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r32|"
 CARDS = [Q4_16, IQ3_LOW, GEMMA_24, VULKAN, WINDOWS]
-# 6 cores with 12 threads, PCIe 4 x8.
 RTX5060TI = {
     "cuda_card": ("NVIDIA GeForce RTX 5060 Ti", "12.0"),
     "width": 8,
@@ -91,7 +89,6 @@ def test_a_typed_thread_count_cost_context_before(plans):
     on, off = plans
     ctx = lambda rows, name: int(H.flag(rows[GEMMA_24 + name][2], "-c"))  # noqa: E731
     assert ctx(on, "t8") == ctx(on, "auto") > ctx(off, "t8")
-    # Another count than llama-server's is the user's own plan.
     assert on[GEMMA_24 + "t4"][2] == off[GEMMA_24 + "t4"][2]
 
 
@@ -133,7 +130,6 @@ def test_mapping_by_hand_costs_nothing_beside_other_settings(tmp_path):
         for kind, mapped in (("", {}), ("map_", {"load_mode": "mmap"}))
         for name, value in own.items()
     }
-    # llama-server's own thread count is not known on Windows.
     pairs = [(IQ3_LOW, n) for n in own] + [(WINDOWS, n) for n in ("ctx", "kv")]
     cells = [card + kind + n for card, n in pairs for kind in ("", "map_")]
     rows = H.plan_variants(tmp_path, [(cells, {}, RELEASE)], profiles)[0]
@@ -145,7 +141,6 @@ def test_mapping_by_hand_costs_nothing_beside_other_settings(tmp_path):
 
 def test_a_load_mode_that_auto_does_not_use_stays_the_users_plan(plans):
     on, off = plans
-    # Auto copies the file into RAM on the first card and maps it on the second.
     assert H.flag(on[Q4_16 + "auto"][2], "--load-mode") == "none"
     for cell in (Q4_16 + "map", Q4_16 + "lock", IQ3_LOW + "none", IQ3_LOW + "lock"):
         assert on[cell][2] == off[cell][2], cell
@@ -157,7 +152,6 @@ def test_the_thread_default_needs_a_known_count():
     server = ["llama-server"]
     assert args_repeat(["-t", "6"], server, 6) and args_repeat(["-tb", "6"], server, 6)
     assert not args_repeat(["-t", "6"], server) and not args_repeat(["-t", "4"], server, 6)
-    # Auto's own count goes before llama-server's, for both.
     assert not args_repeat(["-tb", "6"], [*server, "--threads", "2"], 6)
     assert args_repeat(["-t", "2"], [*server, "--threads", "2"], 6)
     assert args_are_server_defaults(["-t", "6", "-lm", "mmap"], 6, "mmap")

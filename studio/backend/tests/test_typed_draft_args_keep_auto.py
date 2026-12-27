@@ -50,7 +50,6 @@ DEFAULTS = [
         "-ngl auto -ngld auto --spec-draft-p-min 0.5",
         "-ctkd f16 -ctvd f16",
         "--spec-draft-type-k=f16",
-        # The simulated PC has 8 cores.
         "-td 8 -tbd 8",
         "--spec-draft-threads 8 -ctkd f16 -ngld auto",
     )
@@ -136,7 +135,6 @@ def test_the_default_micro_batch_of_the_drafter_counts_where_auto_has_it(plans):
         auto, typed = plans[cell + "auto"], plans[cell + "draft_ubatch"]
         size = H.flag(auto[2], "--spec-draft-n-ubatch")
         same = _settings(auto[2]) == _settings(typed[2])
-        # Elsewhere Auto takes a small one, so 0 is the user's own choice and stays.
         assert same == (cell == QWEN4_12) == (size is None), cell
         assert same or H.flag(typed[2], "--spec-draft-n-ubatch") == "0", cell
 
@@ -200,10 +198,8 @@ def test_the_drafters_own_defaults(monkeypatch):
     assert not args_repeat(["--spec-draft-n-ubatch", "0"], [*mtp, "--spec-draft-n-ubatch", "64"])
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "q8_0")
     assert not args_repeat(["-ctkd", "f16"], mtp)
-    # The drafter's counts follow the main ones.
     assert args_repeat(["-td", "8", "-tbd", "8"], mtp, 8) and not args_repeat(["-td", "8"], mtp)
     assert args_repeat(["-td", "4", "-tbd", "6"], [*mtp, "-t", "4", "-tb", "6"], 8)
     assert args_repeat(["-tbd", "4"], [*mtp, "-t", "4"], 8)
     assert not args_repeat(["-td", "8"], [*mtp, "-t", "4"], 8)
-    # A DFlash drafter runs on one thread unless a count is typed.
     assert not args_repeat(["-td", "8"], ["llama-server", "--spec-type", "draft-dflash"], 8)

@@ -568,7 +568,6 @@ def args_are_server_defaults(
     threads: Optional[int] = None,
     load_mode: Optional[str] = None,
 ) -> bool:
-    """``threads``: llama-server's own count on this PC, None when unknown. ``load_mode``: Auto's."""
     by_hand = _argument_values(args_set_by_hand(args))
     defaults = {
         **{key: value for key, (_env, value) in _SERVER_DEFAULTS.items()},
@@ -592,11 +591,11 @@ def args_repeat(
         inherited = (os.environ.get(name) or "").strip()
         if inherited in ("", value) or (inherited, value) == ("-1", "auto"):
             has.setdefault(key, [value])
-    # The batch count follows --threads, so a count of Auto's own replaces both.
+    # -tb follows -t: with no -t typed, the thread count fills the missing ones.
     if threads and _THREAD_COUNTS[0] not in has:
         for key in _THREAD_COUNTS:
             has.setdefault(key, [str(threads)])
-    # An MTP drafter takes the main counts; a DFlash one runs on one thread until a count is typed.
+    # MTP drafters take the main counts; DFlash runs on one thread unless a count is typed.
     if has.get("--spec-type", [""])[-1] == "draft-mtp":
         main = has.get(_THREAD_COUNTS[0])
         for key, counts in zip(_DRAFT_THREAD_COUNTS, (main, has.get(_THREAD_COUNTS[1]) or main)):

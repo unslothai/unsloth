@@ -18,7 +18,6 @@ _NEUTRAL = {
     "cache_ram": ["--cache-ram", "0"],
     "flash": ["--flash-attn", "on"],
 }
-# Another count than the 8 that llama-server takes on the simulated PC.
 _CAUTIOUS = {"threads": ["--threads", "6"], "unknown": ["--not-known-yet"]}
 
 

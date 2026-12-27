@@ -6600,7 +6600,7 @@ class _AsAutoTry(NamedTuple):
     only_args: bool = False
     own_settings: bool = False
     all_auto: bool = False
-    # Only the load mode is left to Auto; every other setting is unset or, with own_settings, kept.
+    # Auto sets only the load mode; other settings are unset, or kept with own_settings.
     only_load: bool = False
 
 
@@ -6657,7 +6657,6 @@ class _AsAutoPlan(Exception):
         )
 
     def _only_repeats(self, auto: _LaunchFacts) -> bool:
-        """The user set nothing but what llama-server or Auto does anyway, so nothing can be lost."""
         if self.now.extra_args and not args_are_server_defaults(
             self.now.extra_args, _server_thread_count(), auto.load_mode
         ):
@@ -6785,7 +6784,6 @@ def _load_mode_set_by_user(intent: GgufLoadIntent) -> bool:
 
 
 def _server_thread_count() -> Optional[int]:
-    """The generation threads llama-server takes without --threads."""
     return _linux_math_core_count() if _x86_64_linux() else None
 
 
@@ -6925,7 +6923,7 @@ def _trial_backend(backend):
 
 
 def _plan_again_as_auto(load: Callable):
-    """A context, K/V type, slots, batch size or load mode equal to Auto's own must not start a worse launch than Auto.
+    """A setting equal to Auto's own must not start a worse launch than Auto's.
 
     The user's own plan runs up to the start of its server. Auto's is then worked out in silence on a copy of the
     backend; only if it wins does the load begin again with it."""
