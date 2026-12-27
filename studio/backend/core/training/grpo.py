@@ -162,6 +162,8 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+# "2516_8" is 2516 in base 8, so the answer is 2516 and not 8. A subscript on a name (x_1) stays.
+_BASE_SUBSCRIPT = _re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)_(?:\{\s*\d{1,2}\s*\}|\d{1,2}(?!\d))")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
 _UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
@@ -355,6 +357,8 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
 def _plain_math(text: str) -> str:
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
     text = _LATEX_GROUP_COMMA.sub(",", text)
+    if "_" in text:
+        text = _BASE_SUBSCRIPT.sub(r"\1", text)
     return _FRAC_SHORTHAND.sub(
         lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
     )

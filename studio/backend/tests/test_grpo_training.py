@@ -852,6 +852,29 @@ def test_numeric_match_reads_latex_digit_group_commas_in_plain_fractions():
     assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 0]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    # The six base-n answers of MATH-500.
+    answers = ["4210_{5}", "204_5", "4343_6", "52_8", "40_9", "2516_8"]
+    boxed = [rf"\boxed{{{answer}}}" for answer in answers]
+    assert _score(spec, boxed, answers) == [1] * 6
+    # Other digits in the same base used to score 1, because only the base was compared.
+    wrong = ["4211_{5}", "304_5", "1_6", "8", "41_9", "1234_8"]
+    assert _score(spec, wrong, answers) == [0] * 6
+    # The question names the base, so leaving the subscript out is still right.
+    assert (
+        _score(spec, ["4210", "204_{5}", "= 2516_{ 8 }$."], ["4210_{5}", "204_5", "2516_8"])
+        == [1] * 3
+    )
+    assert _score(spec, ["-101_2", "1,101_2", "10.1_2"], ["-101", "1101", "10.1"]) == [1] * 3
+
+
+def test_numeric_match_keeps_subscripts_that_are_not_a_base():
+    completions = ["x_1 = 7", r"\log_2 8 = 3", "a_{10}", "x1_2", "7 = x_2"]
+    assert _score({"type": "numeric_match"}, completions, ["7", "3", "10", "2", "2"]) == [1] * 5
+
+
 def test_auto_answer_ignores_reasoning():
     draft = r"<think>Try \boxed{5}.</think>"
     completions = [
