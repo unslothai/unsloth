@@ -30,6 +30,7 @@ ALL = (
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
+    "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
     "LLAMA_LOGITS_BSUM",
@@ -617,6 +618,76 @@ def test_fp4_spawn_env(tmp_path, x86):
     # Spilled experts also take the AMD-only MMID row.
     out = backend._pin_opt_in_spawn_env(cmd + ["--cpu-moe"], base, (0,))
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
+
+
+def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    tree, compact = "LLAMA_SPEC_TREE_N", "LLAMA_Q4U"
+    model = ("libllama.so.1.1.1", (tree, compact))
+    common = ("libllama-common.so.1.1.1", (tree, "draft trees of up to"))
+    cuda = ("libggml-cuda.so", ("GGML_CUDA_U4_FORCE",))
+    args = [
+        "-m",
+        "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "--model-draft",
+        "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "--spec-type",
+        "ngram-mod,draft-dflash",
+        "--spec-draft-n-max",
+        "7",
+        "--spec-draft-sampling",
+        "probabilistic",
+        "--spec-draft-n-ubatch",
+        "68",
+        "--parallel",
+        "4",
+        "--kv-unified",
+        "--flash-attn",
+        "on",
+        "-ngl",
+        "-1",
+        "--fit",
+        "off",
+    ]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86, gpu_free_mib = [23851])
+    binary = _build(tmp_path, dict([model, common, cuda]))
+    off = ([], {})
+    assert _run(binary, args, **card) == ([tree], {tree: "32", compact: "1"})
+    for change in (
+        dict(cuda_sm = 89),
+        dict(gpu_free_mib = [22000]),
+        dict(n_gpus = 2),
+        dict(backend = "rocm"),
+        dict(weights_on_cpu = True),
+    ):
+        assert _run(binary, args, **{**card, **change}) == off
+    for extra in (
+        ["--draft-max", "15"],
+        ["--model-draft", "other.gguf"],
+        ["-m", "other.gguf"],
+        ["--cache-type-k", "q8_0"],
+        ["--fit", "on"],
+        ["--parallel", "1"],
+        ["--spec-draft-n-ubatch", "16"],
+        ["--spec-draft-sampling", "greedy"],
+    ):
+        assert _run(binary, args + extra, **card) == off
+    for key in (tree, compact, "LLAMA_SPEC_TREE_DEPTH", "GGML_CUDA_U4_BITS"):
+        assert _run(binary, args, env = {key: "0"}, **card) == ([], {key: "0"})
+    incomplete = (
+        [model, common],
+        [model, cuda],
+        [common, cuda],
+        [(model[0], (tree,)), common, cuda],
+        [(model[0], (compact,)), common, cuda],
+        [model, (common[0], (tree,)), cuda],
+    )
+    for i, libs in enumerate(incomplete):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        assert _run(_build(folder, dict(libs)), args, **card) == off
+    monkeypatch.setenv("UNSLOTH_MUSE_DFLASH_TREE", "off")
+    assert _run(binary, args, **card) == off
 
 
 def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
