@@ -73147,7 +73147,6 @@ class LlamaCppBackend:
                 tool_calls, _in_words = tool_controller.take_answer_sign(tool_calls)
                 if _in_words:
                     _forced_tool_call_pending = False
-                    # A final pass declares the tools of the round before it, and with them the model draws again.
                     _last_sent_tools = None
                     _unsent_text = _strip_tool_markup(cumulative_display, final = True, force = True)[
                         len(_last_emitted) :

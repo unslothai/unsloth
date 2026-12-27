@@ -36,7 +36,6 @@ ERR_TIMEOUT = "Error: image generation took too long and was stopped."
 ERR_OTHER_ACCOUNT = (
     "Error: another account is generating on the image model. Try again when it finishes."
 )
-# As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
 _MAX_CONNECTED_PER_REPLY = 10
 _CONNECTED_ORDER_LOCK = threading.Lock()
 # Not an "Error: ..." text: the loop would tell the model to try another way.
@@ -107,7 +106,6 @@ def _newest_picture() -> Optional[str]:
 
 
 def _edit_image_property() -> dict:
-    """For a picture made in this very reply: small models leave an optional field out."""
     return {
         "type": "string",
         "description": "To change a picture already in this chat, its file name as reported when it was made; the "
@@ -116,9 +114,7 @@ def _edit_image_property() -> dict:
 
 
 def edit_picture_schema() -> Optional[dict]:
-    """Offered with every model: one that cannot edit refuses the call, since a small chat model told not to call
-    generate_image for a change drew a new picture every time. ``picture`` is required: left optional, the
-    original photo was never named."""
+    """Offered to every model, which refuses if it cannot edit; ``picture`` is required, or the photo goes unnamed."""
     if _newest_picture() is None:
         return None
     return {
@@ -548,7 +544,6 @@ _EDIT_SOURCE_MAX_PIXELS = 120_000_000
 
 
 def _within_max_side(source: str) -> str:
-    """A phone photo can be larger than any engine takes; nobody in a chat can resize it first."""
     import base64
     import io
 
@@ -614,12 +609,10 @@ _MAX_EDIT_SOURCE_BYTES = 20 * 1024 * 1024
 
 
 def edit_workflow(workflows) -> Optional[str]:
-    """Keep in step with the picture viewer's editWorkflow: FLUX.2 klein edits through its reference picture."""
     return next((kind for kind in ("edit", "reference") if kind in (workflows or ())), None)
 
 
 def _shape_of(source: str, status: dict) -> dict[str, int]:
-    """The picture's own shape at up to a megapixel, as in the viewer: only "edit" takes it over by itself."""
     import base64
     import io
 
@@ -828,7 +821,6 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
 
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
-        # Before the load: nobody waits for a model that then refuses.
         if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:
             return CANNOT_EDIT
         return _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, loop)
@@ -978,7 +970,6 @@ def _await_render(
     *,
     late: Optional[str] = None,
 ) -> str:
-    """``late``: the answer for a picture that goes on without this tool once the time is up."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -1106,7 +1097,6 @@ def run_generate_image(
     try:
         text = _run(arguments, workdir, cancel_event, timeout)
         if arguments.get("edit_image"):
-            # The model tells the user what this says.
             text = re.sub(r"\AGenerated (?=a \d)", "Changed the picture into ", text)
         made, name = made_in_this_reply.get(), MADE_PICTURE.match(text)
         if made is not None and name:

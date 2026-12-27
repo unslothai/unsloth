@@ -70,7 +70,6 @@ def preview_wanted(requested: Optional[bool]) -> bool:
 
 
 def _device_ready(device: Any) -> Optional[str]:
-    """``cuda`` or ``mps`` when that device has an event to poll, else None: without one a preview would block."""
     import torch
 
     kind = torch.device(device).type

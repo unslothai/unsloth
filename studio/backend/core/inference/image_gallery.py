@@ -664,7 +664,6 @@ def release_uploads(directory: Path, keys: set[str]) -> None:
 
 
 def sweep_uploads() -> None:
-    """Uploads of edits that a Studio which was stopped or crashed never saved."""
     try:
         directory = gallery_dir()
         release_uploads(directory, image_sources.old_uploads(directory))

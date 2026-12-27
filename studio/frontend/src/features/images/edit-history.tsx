@@ -53,7 +53,7 @@ export function EditHistory({
   const [versions, setVersions] = useState<GalleryImage[]>([]);
   useEffect(() => {
     if (!related) {
-      // The rest of the chain may not be loaded in the strip, so a tree already read here stays.
+      // The strip may hold only part of the chain, so keep a tree already read here.
       setVersions((prev) => (prev.some((v) => v.id === image.id) ? prev : []));
       return;
     }
