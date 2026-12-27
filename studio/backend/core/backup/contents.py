@@ -30,7 +30,6 @@ FOLDERS = (
     "assets/datasets",
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
-UPLOAD_FOLDERS = ("rag/uploads", "library")
 DATABASES = ("studio.db", "rag/rag.db", "file_history/index.sqlite")
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 _SIDECARS = {db + suffix for db in DATABASES for suffix in SQLITE_SIDECARS}
@@ -164,18 +163,11 @@ def _is_junction(entry: os.DirEntry) -> bool:
     return bool(check and check())
 
 
-def collect(
-    root: Path,
-    account_ids: list[str],
-    include_media: bool,
-    *,
-    uploads_only: bool = False,
-) -> list[Source]:
+def sources(root: Path, account_ids: list[str], include_media: bool) -> Iterator[Source]:
     from utils.paths.path_utils import is_path_within
 
     moved = owner_folders(include_media)
-    names = UPLOAD_FOLDERS if uploads_only else item_names(include_media)
-    found: list[Source] = []
+    names = item_names(include_media)
     for account_id in (None, *account_ids):
         prefix = account_prefix(account_id)
         workspace = root / prefix
@@ -186,16 +178,11 @@ def collect(
             elif not is_path_within(path, workspace):
                 continue
             if name not in FILES:
-                found.extend(_walk(path, prefix + name))
+                yield from _walk(path, prefix + name)
                 continue
             try:
                 info = os.stat(path)
             except FileNotFoundError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                found.append(
-                    Source(prefix + name, path, info.st_size, info.st_mtime_ns, name in DATABASES)
-                )
-    if not uploads_only:
-        found.sort(key = lambda source: not source.database)
-    return found
+                yield Source(prefix + name, path, info.st_size, info.st_mtime_ns, name in DATABASES)

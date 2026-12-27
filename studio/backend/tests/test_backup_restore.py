@@ -203,27 +203,39 @@ def test_nothing_that_signs_in_is_in_a_backup(root):
     assert set(contents.item_names(True)).isdisjoint([*excluded, "project folders"])
 
 
-@pytest.mark.parametrize("action", ["upload", "edit", "remove"])
-def test_library_changes_during_backup_do_not_publish_an_inconsistent_copy(root, action):
-    from core import library
+@pytest.mark.parametrize("action", ["upload", "edit", "remove", "attachment", "avatar", "media"])
+def test_files_changed_during_backup_are_not_published(root, action):
+    from core import chat_originals, library
 
     upload = library.save_upload("before.txt", "text/plain", [b"hello"])
     changed = False
 
     def change(progress):
         nonlocal changed
-        if changed or (action != "upload" and not progress):
+        if changed or (action in ("edit", "remove") and not progress):
             return
         changed = True
-        if action == "upload":
+        if action == "attachment":
+            digest, size = chat_originals.save([b"new"])
+            studio_db.upsert_chat_thread({"id": "t", "modelType": "base", "createdAt": 1})
+            file = {"id": "a", "name": "note", "original": {"sha256": digest, "sizeBytes": size}}
+            studio_db.upsert_chat_message(
+                dict(id = "m", threadId = "t", role = "user", content = [], createdAt = 1, attachments = [file])
+            )
+            assert digest in studio_db.referenced_chat_original_hashes()
+        elif action == "avatar":
+            _write(root / "characters" / "new.png", b"new")
+        elif action == "media":
+            _write(root / "images" / "new.png", b"new")
+        elif action == "upload":
             library.save_upload("another.txt", "text/plain", [b"second"])
         elif action == "edit":
             library.write_upload_text(upload["id"], "new text is longer")
         else:
             library.upload_path(upload["id"]).unlink()
 
-    with pytest.raises(BackupError, match = "Library"):
-        _back_up(root, progress = change)
+    with pytest.raises(BackupError, match = "changed"):
+        _back_up(root, progress = change, media = action == "media")
     assert changed and not list((root / "backups").iterdir())
 
 
@@ -276,7 +288,7 @@ def upload_document(root):
 
 def test_document_uploaded_before_snapshot(root, upload_document):
     _setting("before")
-    with pytest.raises(BackupError, match = "document"):
+    with pytest.raises(BackupError, match = "changed"):
         _back_up(root, progress = upload_document)
     assert not list((root / "backups").iterdir())
     with zipfile.ZipFile(_back_up(root)) as backup:

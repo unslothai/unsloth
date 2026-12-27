@@ -18,6 +18,7 @@ import zlib
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Optional
 
@@ -45,6 +46,7 @@ _STORED_SUFFIXES = frozenset(
     " .docx .xlsx .pptx .epub .parquet".split()
 )
 DAMAGED = "This backup is damaged and cannot be used."
+_CHANGED = "Files changed during backup. Try again when idle."
 _FOREIGN = "This file is not an Unsloth backup."
 
 Progress = Callable[[float], None]
@@ -202,7 +204,9 @@ def create(
     progress: Progress = lambda _fraction: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Path:
-    sources = contents.collect(root, account_ids, include_media)
+    sources = sorted(
+        contents.sources(root, account_ids, include_media), key = lambda s: not s.database
+    )
     total = sum(source.size for source in sources) or 1
     largest_copy = max((s.size for s in sources if s.database), default = 0)
     require_free_space([(folder, total), (root, largest_copy)])
@@ -229,8 +233,8 @@ def create(
                         copy_database(source, path, missing)
                     try:
                         handle_in = open(path, "rb")
-                    except FileNotFoundError:
-                        continue
+                    except FileNotFoundError as exc:
+                        raise BackupError(_CHANGED) from exc
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
                         size, digest = transfer.copy(handle_in, out)
                     missing.discard(source.name)
@@ -246,14 +250,12 @@ def create(
                         path.unlink()
                 if missing:
                     raise BackupError("The file history changed during backup. Try again.")
-                prefixes = tuple(folder + "/" for folder in contents.UPLOAD_FOLDERS)
-                uploads = [
-                    s for s in sources if contents.split_account(s.name)[1].startswith(prefixes)
-                ]
-                if uploads != contents.collect(root, account_ids, False, uploads_only = True):
-                    raise BackupError(
-                        "The Library or uploaded documents changed during backup. Try again when idle."
-                    )
+                before = (s for s in sources if not s.database)
+                after = (
+                    s for s in contents.sources(root, account_ids, include_media) if not s.database
+                )
+                if any(a != b for a, b in zip_longest(before, after)):
+                    raise BackupError(_CHANGED)
                 manifest = {
                     "format": FORMAT,
                     "format_version": FORMAT_VERSION,
