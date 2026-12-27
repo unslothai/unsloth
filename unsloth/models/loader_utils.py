@@ -1353,12 +1353,17 @@ def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
     try:
         return plan_block_swap(*args, **kwargs), None
     except Exception as error:
-        if type(error).__name__ != "DeviceMapInfeasible" or "prefetch_depth" in kwargs:
+        if type(error).__name__ != "DeviceMapInfeasible":
             raise
-        try:
-            return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
-        except Exception:
-            raise error from None
+        if "prefetch_depth" not in kwargs:
+            try:
+                return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
+            except Exception:
+                pass
+        if kwargs.get("margin_bytes"):
+            # A plan without the margin of Windows is better than none.
+            return _plan_with_fewest_slots(plan_block_swap, *args, **{**kwargs, "margin_bytes": 0})
+        raise error from None
 
 
 def resolve_auto_block_swap(
