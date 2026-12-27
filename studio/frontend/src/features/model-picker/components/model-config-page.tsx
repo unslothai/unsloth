@@ -2219,9 +2219,12 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
       listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal });
     const show = (response: Awaited<ReturnType<typeof read>>) => {
       if (controller.signal.aborted) return;
-      const tables = response.engram_tables ?? [];
       const variant = response.variants.find(
         (v) => v.quant.toLowerCase() === ggufVariant.toLowerCase(),
+      );
+      const files = variant?.engram_table_files;
+      const tables = (response.engram_tables ?? []).filter(
+        (table) => !files || files.includes(table.filename),
       );
       const own = variant?.engram_precision ?? null;
       if (tables.length === 0 || !variant || !own) {

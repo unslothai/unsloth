@@ -44,12 +44,13 @@ def scoped_table_paths(backbone: str, names: Iterable[str]) -> set[str]:
 
 
 def engram_tables(files: Iterable[tuple[str, int]]) -> list[EngramTable]:
-    tables: dict[str, EngramTable] = {}
+    tables: dict[tuple[str, str], EngramTable] = {}
     for filename, size in files:
         precision = engram_table_precision(filename)
         if precision is None or not size:
             continue
-        tables.setdefault(precision.upper(), EngramTable(precision, filename, int(size)))
+        scope = filename.rpartition("/")[0].rpartition("/")[0]
+        tables.setdefault((scope, precision.upper()), EngramTable(precision, filename, int(size)))
     return sorted(tables.values(), key = lambda t: (-t.size_bytes, t.precision))
 
 
@@ -81,6 +82,7 @@ def remember_listing(
     tables: Sequence[EngramTable],
     own_by_quant: dict[str, Optional[str]],
     external: Optional[Iterable[str]] = None,
+    scopes: Optional[dict[str, str]] = None,
 ) -> None:
     entry = {
         "tables": [
@@ -93,6 +95,10 @@ def remember_listing(
     with _LISTING_LOCK:
         repos = _read_listings()
         stored = repos.get(key) if isinstance(repos.get(key), dict) else {}
+        if scopes is None:
+            scopes = stored.get("scopes")
+        if scopes:
+            entry["scopes"] = scopes
         kept = stored.get("external") if external is None else sorted({q.lower() for q in external})
         if isinstance(kept, list) and kept:
             entry["external"] = kept
@@ -115,10 +121,14 @@ def remember_listing(
                 pass
 
 
+def plan_tables(plans: Iterable) -> list[EngramTable]:
+    files = {f.path: f.size for plan in plans if plan for f in plan.engram_tables}
+    return engram_tables(files.items())
+
+
 def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
     present = {q: p for q, p in plans.items() if p is not None}
-    files = next((p.engram_tables for p in present.values() if p.engram_tables), ())
-    tables = engram_tables((f.path, int(f.size or 0)) for f in files)
+    tables = plan_tables(present.values())
     if not tables:
         return
     from hub.utils.gguf import bare_quant_alias
@@ -133,6 +143,11 @@ def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
         repo_id,
         tables,
         {q: p.engram_precision for q, p in present.items()},
+        scopes = {
+            q.lower(): p.engram_tables[0].path.rpartition("/")[0]
+            for q, p in present.items()
+            if p.engram_tables and p.engram_tables[0].path.count("/") > 1
+        },
         external = [
             q
             for q, p in present.items()
@@ -141,7 +156,9 @@ def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
     )
 
 
-def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
+def remembered_listing(
+    repo_id: str, quant: Optional[str] = None
+) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
     entry = _read_listings().get(repo_id.strip().lower())
     if not isinstance(entry, dict):
         return None
@@ -149,6 +166,13 @@ def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[s
         tables = engram_tables(
             (str(t["filename"]), int(t["size_bytes"])) for t in entry.get("tables") or ()
         )
+        if quant:
+            folder = (entry.get("scopes") or {}).get(quant.lower())
+            if folder:
+                tables = [t for t in tables if t.filename.rpartition("/")[0] == folder]
+            else:
+                paths = scoped_table_paths(quant, (t.filename for t in tables))
+                tables = [t for t in tables if t.filename in paths]
         own = {str(q): str(p) for q, p in (entry.get("own") or {}).items() if p}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
@@ -298,20 +322,19 @@ def has_cached_alternate(repo_id: str, snapshot: Path, missing: str) -> bool:
         return False
     prefix = missing[: match.start("precision")]
     listing = remembered_listing(repo_id)
-    sizes = {t.filename: t.size_bytes for t in listing[0]} if listing else {}
+    if not listing:
+        return False
+    sizes = {t.filename: t.size_bytes for t in listing[0]}
     for path in cached_engram_tables((snapshot / missing).parent.parent):
         name = path.relative_to(snapshot).as_posix()
         table = ENGRAM_TABLE_RE.match(name)
-        if not table or name[: table.start("precision")] != prefix:
+        if not table or name not in sizes or name[: table.start("precision")] != prefix:
             continue
-        if name in sizes:
-            try:
-                if path.stat().st_size == sizes[name]:
-                    return True
-            except OSError:
-                pass
-        elif _ple_table_type(str(path)) == table.group("precision").upper():
-            return True
+        try:
+            if path.stat().st_size == sizes[name]:
+                return True
+        except OSError:
+            continue
     return False
 
 
@@ -397,8 +420,12 @@ def find_engram_table(
     return next((t for t in tables if t.precision.upper() == wanted), None)
 
 
-def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
-    listing = remembered_listing(repo_id)
+def estimate_table_bytes(
+    repo_id: str,
+    precision: str,
+    quant: Optional[str] = None,
+) -> Optional[int]:
+    listing = remembered_listing(repo_id, quant) if quant else remembered_listing(repo_id)
     table = find_engram_table(listing[0], precision) if listing else None
     if table is None:
         table = find_engram_table(engram_tables(cached_sizes(repo_id, []).items()), precision)

@@ -161,6 +161,22 @@ class TestRows:
 
 
 class TestPlan:
+    def test_remembered_tables_keep_all_checkpoint_sizes(self, listing_store):
+        files = {
+            "base/" + IQ3_XXS: 100,
+            "base/" + BF16_TABLE: 400,
+            "finetuned/" + IQ3_XXS: 105,
+            "finetuned/" + Q8_TABLE: 200,
+            "finetuned/" + BF16_TABLE: 420,
+        }
+        plans = build_gguf_variant_plans(_siblings(files), REPO)
+        et.remember_plans(REPO, plans)
+        tables, _ = et.remembered_listing(REPO)
+        assert {t.filename for t in tables} == {f for f in files if engram_table_precision(f)}
+        assert et.estimate_table_bytes(REPO, "Q8_0") == 200
+        for key, plan in plans.items():
+            assert et.estimate_table_bytes(REPO, "BF16", key) == plan.engram_shard.size
+
     def test_tables_belong_to_the_selected_checkpoint(self, monkeypatch):
         from core.inference import llama_cpp as lc
 
@@ -435,6 +451,9 @@ class TestVariantsListing:
             default_engram_precision = "BF16",
         )
         (repo / BF16_TABLE).unlink()
+        assert inventory_scan.is_variant_partial(
+            REPO, "IQ3_XXS", repo, repo_cache_dir = repo.parents[1]
+        )
         row = asyncio.run(gv.get_gguf_variants_response(REPO)).variants[0]
         assert row.downloaded and not row.partial
         (repo / Q8_TABLE).write_bytes(b"bad")
@@ -488,6 +507,7 @@ class TestVariantsListing:
         assert row.downloaded is True
         assert row.engram_precision == "BF16"
         assert row.engram_ready == ["BF16", "Q8_0"]
+        assert set(row.engram_table_files) == {BF16_TABLE, Q8_TABLE}
         assert [(t.precision, t.downloaded) for t in response.engram_tables] == [
             ("BF16", True),
             ("Q8_0", True),

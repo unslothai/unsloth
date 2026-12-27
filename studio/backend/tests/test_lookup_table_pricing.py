@@ -879,7 +879,7 @@ class TestEstimate:
         _static(monkeypatch, "_get_gguf_size_bytes", lambda p: file_bytes)
         config = SimpleNamespace(gguf_file = main, is_gguf = True, gguf_cache_repo = "org/engram-gguf")
         monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
-        sizes = {(config.gguf_cache_repo, "BF16"): 2 * FLASH_NEXT_TABLE}
+        sizes = {(config.gguf_cache_repo, "BF16", None): 2 * FLASH_NEXT_TABLE}
         monkeypatch.setattr(engram_tables, "estimate_table_bytes", lambda *key: sizes.get(key))
 
         def estimate(precision, *overrides):
@@ -922,7 +922,7 @@ class TestEstimate:
             "external_table_precision",
             lambda repo, quant: "BF16" if (repo, quant) == ("org/ngram-gguf", "IQ3_XXS") else None,
         )
-        sizes = {("org/ngram-gguf", "BF16"): 2 * FLASH_NEXT_TABLE}
+        sizes = {("org/ngram-gguf", "BF16", "IQ3_XXS"): 2 * FLASH_NEXT_TABLE}
         monkeypatch.setattr(engram_tables, "estimate_table_bytes", lambda *key: sizes.get(key))
         request = EstimateMemoryRequest(
             model_path = "org/ngram-gguf",

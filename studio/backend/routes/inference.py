@@ -25596,17 +25596,21 @@ async def estimate_memory(
         config_repo = getattr(config, "gguf_hf_repo", None) or getattr(
             config, "gguf_cache_repo", None
         )
+        table_variant = request.gguf_variant or getattr(config, "gguf_variant", None)
         engram_precision = request.engram_precision or _default_engram_precision(
             config_repo,
-            request.gguf_variant or getattr(config, "gguf_variant", None),
+            table_variant,
             gguf_path,
             request.llama_extra_args,
         )
         if engram_precision:
             from core.inference.engram_tables import estimate_table_bytes
+            from core.inference.model_ids import hf_cache_relative_path
 
             repo = config_repo or _snapshot_repo_or_self(model_identifier, require_cache = True)
-            engram_table_bytes = estimate_table_bytes(repo, engram_precision)
+            engram_table_bytes = estimate_table_bytes(
+                repo, engram_precision, hf_cache_relative_path(gguf_path) or table_variant
+            )
             if engram_table_bytes is None:
                 return EstimateMemoryResponse(available = False, reason = "unsizable")
         price = functools.partial(

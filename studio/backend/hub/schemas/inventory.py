@@ -128,6 +128,7 @@ class GgufVariantDetail(BaseModel):
             "the repo publishes standalone tables to swap it for; None otherwise"
         ),
     )
+    engram_table_files: Optional[List[str]] = None
     engram_ready: List[str] = Field(
         default_factory = list,
         description = (
