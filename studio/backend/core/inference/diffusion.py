@@ -16254,6 +16254,7 @@ class DiffusionBackend:
                             pipe,
                             offloaded = plan.offload_policy != OFFLOAD_NONE or bool(split_expected),
                             split = bool(split_expected),
+                            resident = plan_keeps_transformer_resident(plan),
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
