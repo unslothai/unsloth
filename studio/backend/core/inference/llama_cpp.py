@@ -13576,10 +13576,8 @@ _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 _QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
 _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
-# Emptier card, 8-bit K/V picked by the user: 233,728 tokens take 2048 to 0.870. With the default launch's settings
-# prompts read 1.23x as fast as with 1536, writing 0.99x, and 512 instead of 128 MiB stay free at the fullest.
+# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts; above 24200 Auto runs four chats, untimed at 8-bit.
 _QWEN4_4090_PICKED_Q8_MIN_KEPT = 0.86
-# Above it Auto starts four chats at once, which was not timed with 8 bit.
 _QWEN4_4090_PICKED_Q8_FREE_MIB = (23552, 24200)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
 _QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
@@ -55143,7 +55141,7 @@ class LlamaCppBackend:
                         and str(n_ubatch) == _CARD24_DFLASH_UBATCH
                     ):
                         self._qsa_pool_inplace = True
-                        # Picked 8-bit K/V was timed at the context it has, where the saved memory stays free.
+                        # Picked 8-bit K/V was timed at its own context, where the saved memory stays free.
                         if not _q8_like_auto:
                             effective_ctx = _one_key_ctx[1]
                         max_available_ctx = max(max_available_ctx or 0, effective_ctx)

@@ -61,8 +61,8 @@ def test_the_timed_sizes(keeps):
 
 def test_picked_8_bit_kv_keeps_it_on_an_empty_card(keeps):
     assert keeps(24100, picked_q8 = True) and not keeps(24100)
-    assert not keeps(23200, picked_q8 = True)  # what Auto has there
-    assert not keeps(24201, picked_q8 = True)  # four chats at once
+    assert not keeps(23200, picked_q8 = True)
+    assert not keeps(24201, picked_q8 = True)
     assert not keeps(24100, picked_q8 = True, card = "NVIDIA GeForce RTX 3090")
     assert not keeps(24100, picked_q8 = True, env = {SWITCH: "0"})
 
