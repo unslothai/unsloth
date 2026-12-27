@@ -200,7 +200,7 @@ def test_a_written_token_reads_the_lora_of_the_experts_in_use_only(kind, monkeyp
     monkeypatch.setattr(MU, "take_moe_lora_stash", spy)
     with torch.no_grad():
         by_rows = wrapper(x, index, weights)
-        assert seen[-1].whole is None  # the LoRA of all experts was never put together
+        assert seen[-1].whole is None
         monkeypatch.setattr(MU, "_lora_by_routed_rows", lambda *args: False)
         whole = wrapper(x, index, weights)
         assert seen[-1].whole is not None

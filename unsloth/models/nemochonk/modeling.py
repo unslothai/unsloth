@@ -600,7 +600,7 @@ class NemoChonkExperts(nn.Module):
         out = self._linear("down", hidden, counts, offsets, experts)
         acc = _acc(x)
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
-        # In a fixed order: index_add on a card varies per run, and a decode graph has to repeat its eager step.
+        # Fixed-order combine: index_add varies per run on a card, and a decode graph must repeat its eager step.
         from unsloth_zoo.temporary_patches.moe_utils import combine_permuted_moe_outputs
 
         return combine_permuted_moe_outputs(out.to(acc) * scale, order, tokens, top_k, x.dtype)
@@ -647,9 +647,8 @@ def _expert_lora(module, name, rows, offsets, experts):
     lora = take_moe_lora_stash(module, name)
     if lora is None:
         return None
-    by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)  # None: an older unsloth_zoo
+    by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)
     if by_rows and by_rows(lora, len(rows), module, name, moe_utils._gc_moe_checkpoint_call()):
-        # A written token uses a few of the 512 experts: do not copy the LoRA of all of them.
         width = module.intermediate_dim if name == "gate_up_proj" else module.hidden_dim
         return lora.add_rows(rows.new_zeros(len(rows), width), rows, experts)
     first, second, scaling = lora[0].to(rows.dtype), lora[1].to(rows.dtype), lora[2]
