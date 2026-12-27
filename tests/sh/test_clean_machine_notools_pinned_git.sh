@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# `notools` allows git only for remotes named in UNSLOTH_ALLOW_GIT_FROM requirement files;
-# remoteless lines must be uv cache ops, counted only after an allowed fetch.
+# Remoteless git lines must be uv cache ops, counted only after an allowed fetch.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -11,8 +10,7 @@ ASSERT_SH="$REPO_ROOT/.github/scripts/clean-machine-assert.sh"
 SHIPPED_PIN="$REPO_ROOT/studio/backend/requirements/diffusers-main.txt"
 ROOT=$(mktemp -d)
 trap 'rm -rf "$ROOT"' EXIT
-# The shipped pin is commented out whenever a Diffusers release carries every family, so the
-# allowance is exercised on the same file with its requirement line uncommented (a no-op when active).
+# The shipped pin may be commented out, so uncomment it to exercise the allowance.
 PIN="$ROOT/diffusers-main.txt"
 sed 's/^# diffusers @ git+/diffusers @ git+/' "$SHIPPED_PIN" > "$PIN"
 PASS=0
@@ -20,7 +18,7 @@ FAIL=0
 
 expect_rc() {
     _label="$1"; _expected="$2"; _allow="$3"; _trace_content="$4"
-    # Where each git line ran: uv's checkout unless the row says otherwise, or "none".
+    # The directory each git line ran in: uv's checkout by default, or "none".
     _cwd="${5:-$CACHE/checkouts/76e25d04238765dd/${SHA:0:9}}"
     printf '%b' "$_trace_content" > "$ROOT/trace.log"
     rm -f "$ROOT/trace.log.git-cwd"
@@ -65,7 +63,7 @@ git\tsubmodule update --recursive --init
 xcode-select\t-p
 "
 
-# uv 0.13 (the pinned release): git-v1, and the pinned commit fetched by its own refspec.
+# uv 0.13 uses git-v1 and fetches the pinned commit by its own refspec.
 CACHE1=$UV_CACHE/git-v1
 UV13_CLONE="git\t--version
 git\t-c remote.origin.url=$REMOTE submodule update --init
@@ -91,8 +89,7 @@ expect_rc "the installer's git --version probe alone passes" 0 "$PIN" "git\t--ve
 COMMENTED_PIN="$ROOT/commented-diffusers-main.txt"
 sed 's/^diffusers @ git+/# diffusers @ git+/' "$SHIPPED_PIN" > "$COMMENTED_PIN"
 expect_rc "a commented-out pin allows no clone" 1 "$COMMENTED_PIN" "$UV_CLONE"
-# An overlay-free leg installs the released wheel, which can pin an older commit than this
-# checkout's file; uv's checkout is named after the commit it installs.
+# A released wheel can pin an older commit; uv's checkout is named after that commit.
 OLDER=1111111111111111111111111111111111111111
 FETCH="git\tfetch --tags --force --update-head-ok $REMOTE +HEAD:refs/remotes/origin/HEAD\n"
 OLDER_PIN="$ROOT/older-diffusers-main.txt"
@@ -117,7 +114,7 @@ expect_rc "an ssh requirement keeps its user in the allowed remote" 0 "$SSH_PIN"
     "git\tfetch --force ssh://git@github.com/org/repo.git +HEAD:refs/remotes/origin/HEAD\n"
 expect_rc "an ssh requirement does not allow its bare scheme and user" 1 "$SSH_PIN" \
     "git\tfetch --force ssh://git +HEAD:refs/remotes/origin/HEAD\n"
-# The installed package's pin file can differ from this checkout's; only the passed file counts.
+# Only the passed pin file counts, not this checkout's.
 INSTALLED_PIN="$ROOT/installed-diffusers-main.txt"
 printf 'diffusers @ git+https://github.com/example/diffusers-fork.git@%s\n' "$SHA" > "$INSTALLED_PIN"
 expect_rc "the installed package's remote is allowed" 0 "$INSTALLED_PIN" \
@@ -179,7 +176,7 @@ expect_rc "brew next to the allowed clone still fails" 1 "$PIN" \
     "${UV_CLONE}brew\tinstall cmake\n"
 
 echo "=== the trace wrapper's working-directory record ==="
-# A fresh trace must start the git-cwd record empty, or a rerun is judged by older rows.
+# A fresh trace must empty the git-cwd record, or a rerun is judged by older rows.
 ENV_SH="$REPO_ROOT/.github/scripts/clean-machine-env.sh"
 if command -v git >/dev/null 2>&1; then
     CM="$ROOT/cm"

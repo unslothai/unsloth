@@ -23,7 +23,7 @@ test("plain buttons still get the tap-pinned tooltip", () => {
   assert.equal(opensPopup(null), false);
 });
 
-// issue 18298: tap pin skips PopoverTrigger, since preventDefault cancels the popover open.
+// 18298: preventDefault cancels the popover open.
 test("the tap pin skips popup triggers before preventDefault", () => {
   const src = readFileSync(
     new URL("../src/components/ui/tooltip.tsx", import.meta.url),

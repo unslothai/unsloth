@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import ast
 import inspect
 import types
@@ -35,7 +36,7 @@ def test_unreadable_arch_does_not_disable_bf16(arch):
 
 
 def test_one_unreadable_device_keeps_the_others(monkeypatch):
-    """Only an unreadable device COUNT may empty the list; a wedged device must not (#7922)."""
+    """Only an unreadable device count may empty the list, not one wedged device (#7922)."""
     import types
 
     import unsloth.device_type as dt
@@ -129,8 +130,6 @@ def _fake_torch(
 
 
 def _device_type_imports() -> list[str]:
-    """What _gpu_init.py imports from .device_type, read from its source, so a name the chain
-    starts using (#11615's arch_lacks_buffer_ops) reaches this namespace without a hand edit."""
     tree = ast.parse(GPU_INIT.read_text(encoding = "utf-8"))
     return [
         alias.asname or alias.name
@@ -158,8 +157,6 @@ def _namespace(fake_torch, device_type, workarounds):
 
 
 def test_the_conftest_stub_carries_every_name_gpu_init_imports():
-    """tests/conftest.py installs a stub unsloth.device_type when the real one cannot load, and
-    `import unsloth` then imports these names from it. #11615 added two it did not have."""
     tree = ast.parse((REPO_ROOT / "tests" / "conftest.py").read_text(encoding = "utf-8"))
     stub = next(
         node
@@ -205,7 +202,7 @@ def _run_chain(monkeypatch, fake_torch, device_type):
 )
 @pytest.mark.parametrize("archs,expected", [(["gfx1032"], False), (["gfx1100"], True)])
 def test_patched_probe_accepts_every_call_form(monkeypatch, archs, expected, args, kwargs):
-    """including_emulation=False must not reopen the gate: ROCm torch returns True regardless."""
+    """ROCm torch returns True even for including_emulation=False."""
     fake = _fake_torch(archs)
     namespace = _run_chain(monkeypatch, fake, "hip")
     assert namespace["SUPPORTS_BFLOAT16"] is expected
@@ -236,7 +233,7 @@ def test_mixed_host_without_a_readable_current_device_judges_every_card(
     ],
 )
 def test_an_unreadable_probe_leaves_torchs_answer_alone(monkeypatch, archs, kwargs):
-    """Fail-open on purpose: guessing False would drop bf16 on any CDNA host whose probe hiccups."""
+    """Fail-open on purpose: guessing False would drop bf16 on CDNA hosts whose probe hiccups."""
     namespace = _run_chain(monkeypatch, _fake_torch(archs, **kwargs), "hip")
     assert namespace["SUPPORTS_BFLOAT16"] is True
 
@@ -263,7 +260,6 @@ def test_the_gate_does_not_leak_off_hip(monkeypatch, device_type):
 
 
 def test_importing_unsloth_twice_is_stable(monkeypatch):
-    """The second pass captures the already-patched probe, which must not recurse."""
     fake = _fake_torch(["gfx1032"])
     _run_chain(monkeypatch, fake, "hip")
     namespace = _run_chain(monkeypatch, fake, "hip")
@@ -284,7 +280,6 @@ def test_importing_unsloth_twice_is_stable(monkeypatch):
 def test_the_chain_turns_triton_buffer_ops_off_only_for_a_visible_gfx101x(
     monkeypatch, archs, device_type, applied
 ):
-    """#11615 put the RDNA1 buffer-op workaround inside this chain; RDNA2 (gfx103x) must not match."""
     namespace = _run_chain(monkeypatch, _fake_torch(archs), device_type)
     assert len(namespace["_workarounds"]) == (1 if applied else 0)
 
@@ -338,7 +333,6 @@ def _model_utils_is_bfloat16_supported(namespace):
 
 
 def test_is_bfloat16_supported_follows_set_device_on_hip(monkeypatch):
-    """The import-time constant alone would keep the first card's answer after a set_device."""
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     fake = _fake_torch(_R9700_HOST, current = 0)
     chain = _run_chain(monkeypatch, fake, "hip")
@@ -391,7 +385,6 @@ def test_fp32_attention_downcast_keeps_fp16_on_a_gfx10_card(monkeypatch, index, 
 def test_fp32_attention_downcast_follows_the_tensors_card(
     monkeypatch, device_type, by_device, index, expected
 ):
-    """SUPPORTS_BFLOAT16 False at import must not force fp16 on a bf16 card picked later (#7922)."""
     torch = pytest.importorskip("torch")
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
     monkeypatch.setattr(ad, "_SHARED_BF16", False)

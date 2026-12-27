@@ -7,6 +7,9 @@ import { test } from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const glass = await import("../src/features/chat-background/static-glass.ts");
+const { SOFTWARE_OVERRIDE_GLOBAL, resetSoftwareCompositing } = await import(
+  "../src/features/chat-background/software-compositing.ts"
+);
 const CSS = readSrc("index.css");
 
 test("the mirror band tiles the blur's reach exactly, each edge showing the backdrop folded back at that edge", () => {
@@ -169,7 +172,14 @@ let intervals: { fn: () => void; ms: number; next: number }[] = [];
 let dpr = 1;
 let stored: string | null = null;
 
+/** Whether the page is drawn without a GPU, as software-compositing.ts reads it. */
+function drawnInSoftware(on: boolean) {
+  Object.assign(globalThis, { [SOFTWARE_OVERRIDE_GLOBAL]: on });
+  resetSoftwareCompositing();
+}
+
 function world() {
+  drawnInSoftware(true);
   observers.length = 0;
   listeners.clear();
   intervals = [];
@@ -358,7 +368,7 @@ test("any change behind the sidebar hands it back to the live blur at once, and 
   stop();
 });
 
-test("scaled windows skip sidebar queries and resume after zoom returns to 1x", () => {
+test("scaled windows drawn in software skip sidebar queries and resume after zoom returns to 1x", () => {
   const w = world();
   const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
   advance(1000);
@@ -378,15 +388,36 @@ test("scaled windows skip sidebar queries and resume after zoom returns to 1x", 
   stop();
 });
 
+for (const frame of [false, true]) {
+  test(`with a GPU the copy stands in for the ${frame ? "Desktop frame's" : "sidebar's"} blur in scaled windows too`, () => {
+    for (const scale of [1.25, 1.5, 2]) {
+      const w = world();
+      drawnInSoftware(false);
+      if (frame) desktopFrame(w);
+      dpr = scale;
+      const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+      advance(1000);
+      assert.ok(engaged(w), `at ${scale}x snow or a spinner over a live blur blurs all of it again on every step`);
+      dpr = 1;
+      fire("resize", w.html);
+      assert.ok(!engaged(w), "a new scale rebuilds the copy");
+      advance(1000);
+      assert.ok(engaged(w));
+      stop();
+    }
+  });
+}
+
 test("the live blur stays wherever the copy cannot match it", () => {
   const cases: [string, (w: ReturnType<typeof world>) => void][] = [
-    ["a scaled or zoomed window", () => (dpr = 1.25)],
+    ["a scaled or zoomed window drawn in software", () => (dpr = 1.25)],
     ["the user switched it off", () => (stored = "0")],
     ["a material without blur", (w) => (w.host.computed.backdropFilter = "none")],
     ["a wallpaper crossfade", (w) => w.wallpaper.append(Object.assign(new El(), { attrs: new Map([["data-entering", ""]]) }))],
     ["a video wallpaper", (w) => w.wallpaper.append(new El("video"))],
     ["an image painted between the wallpaper and the sidebar", (w) => (w.container.computed.backgroundImage = "url(x.png)")],
     ["the floating sidebar over the chat", (w) => w.sidebar.attrs.set("data-variant", "floating")],
+    ["the unpinned Desktop sidebar held out over the chat", (w) => w.sidebar.attrs.set("data-collapsible", "zero")],
     ["the Desktop frame without glass", (w) => w.container.attrs.set("data-windows-glass-frame", "true")],
     ["the Desktop frame over docked Run settings", (w) => {
       desktopFrame(w);

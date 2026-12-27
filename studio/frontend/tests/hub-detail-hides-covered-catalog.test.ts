@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readSrcAsync } from "./helpers/kit.ts";
 
-// 17004: a background image makes .hub-canvas transparent, so the covered catalog showed through.
+// 17004: a clear .hub-canvas showed the catalog
 test("an open model page hides the catalog it covers", async () => {
   const css = await readSrcAsync("index.css");
   assert.match(css, /\[data-wallpaper-ready\][^{]*\.hub-page \.hub-canvas[^{]*\{ background: transparent; \}/);
@@ -18,7 +18,6 @@ test("an open model page hides the catalog it covers", async () => {
     page,
     /detailOpen && \(splitMode \? "max-lg:invisible" : "invisible"\)/,
   );
-  // An explicit `visible` on a descendant would repaint it through the hidden pane.
   const catalog = await readSrcAsync("features/hub/catalog/models-catalog.tsx");
   assert.doesNotMatch(catalog, /\bvisible\b(?![-:])"/);
   assert.match(catalog, /!discoverActive && "pointer-events-none invisible"/);

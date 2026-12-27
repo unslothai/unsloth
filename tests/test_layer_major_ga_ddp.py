@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""offload_layers layer-major gradient accumulation under DDP, two gloo ranks on CPU (tests/_layer_major_ddp_worker.py):
-- gradients at every optimizer step, final LoRA weights and logged losses bitwise equal to plain DDP, and within fp32
-  tolerance of one process running each step's global batch; one window and one gradient reduce per step;
-- a dropped reduce makes that comparison fail (the check can fail);
-- decoder layers with a constant DDP-broadcast buffer (as Unsloth's per-layer rotary inv_freq) keep their windows;
-  a forward that writes one makes every rank run the step the standard way;
-- a rank that cannot run a window (memory check, an abort in its forward or in its decoder backward) makes every
-  rank run the step the standard way, bitwise equal to plain DDP, with no hang;
-- TRL's SFTTrainer, whose loss parts gather metrics across ranks: weights and logged metrics bitwise, also when one
-  rank stops in its forward (no rank enters a loss part's gather alone)."""
-
 import importlib.util
 import inspect
 import json
@@ -63,10 +52,9 @@ def reports(tmp_path_factory):
     worker = Path(__file__).with_name("_layer_major_ddp_worker.py")
     env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TMPDIR = str(tmp), OMP_NUM_THREADS = "1")
     env.pop("UNSLOTH_OFFLOAD_LAYER_MAJOR", None)
-    # Earlier tests' Trainers export ACCELERATE_MIXED_PRECISION; the ranks and the fp32 reference must match.
     for key in [k for k in env if k.startswith("ACCELERATE_")]:
         env.pop(key)
-    # The suite's conftest refuses unsloth_zoo's CPU path; these ranks are CPU by design (gloo).
+    # The conftest refuses unsloth_zoo's CPU path, but these gloo ranks are CPU by design.
     env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     proc = subprocess.run(
         [
@@ -126,7 +114,6 @@ def test_a_rank_without_a_window_keeps_every_rank_standard(reports, arm, aborts)
         assert a["windows"] == 0 and a["reduces"] == 0, (rank, a)
         assert a["aborts"] == aborts[rank], (rank, a)
         assert a["bitwise_vs_plain"] and a["close_to_one_process"], (rank, a)
-    # Rank 0 could run its window and says why it did not.
     assert reports[0][arm]["other_rank_message"], reports[0][arm]
 
 
@@ -134,12 +121,10 @@ def test_a_forward_that_writes_a_broadcast_buffer_keeps_the_step_standard(report
     for rank, r in reports.items():
         b = r["buffer_written"]
         assert b["windows"] == 0 and b["aborts"] == 1 and b["reduces"] == 0, (rank, b)
-        # The output reads the buffer: the retry is bitwise plain DDP only if the window's writes were put back.
         assert b["bitwise_vs_its_plain"], (rank, b)
 
 
 def test_hooks_on_the_ddp_wrapper_keep_the_step_standard(reports):
-    """The window runs the module inside DDP: a hook on the wrapper would be skipped, so no window runs."""
     for rank, r in reports.items():
         h = r["ddp_wrapper_hook"]
         assert h["windows"] == 0 and h["reduces"] == 0 and h["wrapper_hook_message"], (rank, h)
@@ -147,8 +132,6 @@ def test_hooks_on_the_ddp_wrapper_keep_the_step_standard(reports):
 
 
 def test_unsloth_gradient_checkpointing_at_seq_512(reports):
-    """Unsloth's default (use_gradient_checkpointing = "unsloth", max_seq_length >= 512): its checkpoint shim on
-    every layer. An engine that accepts the shim runs windows; one that refuses it aborts on every rank alike."""
     for rank, r in reports.items():
         g = r["unsloth_gc"]
         if g is None:
@@ -174,8 +157,7 @@ def test_sft_trainer_metric_gathers_inside_windows(reports):
 
 
 def test_a_recoverable_abort_on_one_rank_does_not_stop_the_others(reports):
-    """Rank 1's first window rolls back for a reason it retries; rank 0 only sees that another rank stopped and must
-    not switch windows off for the run: the second step runs a window on both ranks, bitwise plain DDP."""
+    """Rank 0 only sees that another rank stopped; it must keep windows on."""
     path = os.path.join(_zoo_dir(), "unsloth_zoo", "block_swap_layer_major.py")
     if "COMPILED_IN_WINDOW" not in open(path).read():
         pytest.skip("unsloth_zoo without compile rollbacks (the retried reason)")

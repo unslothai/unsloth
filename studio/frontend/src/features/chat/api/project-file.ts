@@ -3,13 +3,16 @@
 
 import { create } from "zustand";
 import { libraryFileType } from "@/features/library/file-name";
-import { splitProjectPath } from "../utils/project-files";
+import { projectFolder } from "../hooks/use-chat-projects";
+import { splitProjectPath, withProjectPlace } from "../utils/project-files";
 import { readProjectFile } from "./chat-api";
 
 async function projectFile(projectId: string, path: string): Promise<File> {
-  const blob = await readProjectFile(projectId, path);
+  const { folder, sessionId } = projectFolder(projectId);
+  const blob = await readProjectFile(projectId, path, folder);
   const { name } = splitProjectPath(path);
-  return new File([blob], name, { type: libraryFileType(name, blob.type) });
+  const file = new File([blob], name, { type: libraryFileType(name, blob.type) });
+  return withProjectPlace(file, { sessionId, file: path });
 }
 
 type Loading = { loading: number; failed: number };

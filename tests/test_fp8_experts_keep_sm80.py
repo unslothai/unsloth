@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Block-FP8 MoE checkpoints keep their experts FP8 on sm80 / sm86 instead of a whole-model 16-bit dequantize."""
 
 import importlib
 import json
@@ -113,8 +112,8 @@ def test_index_read_only_after_cheap_checks(gpu, monkeypatch):
 def test_refusals(gpu, monkeypatch):
     gpu((8, 0))
     assert _decide(_Config(), DENSE_FP8) is False  # dense FP8Linear needs FP8 hardware
-    assert _decide(_Config(), {"a.weight": "x"}) is False  # nothing FP8
-    assert _decide(_Config(), None) is False  # unreadable index
+    assert _decide(_Config(), {"a.weight": "x"}) is False
+    assert _decide(_Config(), None) is False
     assert _decide(_Config(weight_block_size = None)) is False
     assert _decide(_Config(dequantize = True)) is False
     assert _decide(_Config(), dtype = torch.float16) is False
@@ -179,12 +178,12 @@ def test_vision_loader_wires_the_context():
     source = inspect.getsource(vision.FastBaseModel.from_pretrained)
     assert "keep_fp8_experts_below_sm89(_keep_fp8_experts)" in source
     assert "fp8_experts_stay_fp8_below_sm89(" in source
-    # The checkpoint's own FP8 config is rebuilt into kwargs before the decision: only the caller's may refuse.
+    # The checkpoint's FP8 config is rebuilt into kwargs first; only the caller's may refuse.
     assert "quantization_config = user_quantization_config," in source
 
 
 def test_real_qwen4_fp8_index_is_experts_only(gpu):
-    # Index of the Qwen4-35B-A3B-FP8 layout: experts + MTP experts block-FP8, n-gram table per-tensor FP8.
+    # Qwen4 FP8 layout: experts and MTP experts block-FP8, n-gram table per-tensor.
     path = os.environ.get("UNSLOTH_TEST_QWEN4_FP8_INDEX")
     if not path or not os.path.exists(path):
         pytest.skip(

@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The CUDA SM gate checks the GPUs a launch is PINNED to, not "any visible".
-
-RTX 4090 (sm_89, PCI 0) + GTX 1060 (sm_61, PCI 1) under a bundle whose oldest
-arch is sm_75: the 4090 passed the old any-visible check for a pick that also
-put work on the 1060, and the child aborted ("no kernel image"). Auto placement
-now leaves the 1060 out of the pool; an explicit pick naming it is refused up
-front. Homogeneous and single-GPU hosts see no change."""
-
 import json
 import subprocess
 import sys
@@ -91,9 +83,8 @@ class TestAutoPool:
         _smi(monkeypatch)
         binary = _binary(tmp_path)
         assert [g[0] for g in LlamaCppBackend._get_gpu_memory(binary, for_llama_server = True)] == [0]
-        # Off the llama-server path (embeddings via torch) every card stays.
         assert [g[0] for g in LlamaCppBackend._get_gpu_memory(binary)] == [0, 1]
-        # Every card too old: the pool stays, and the gate refuses with its message.
+        # If every card is too old, the pool stays so the gate can refuse.
         _smi(monkeypatch, caps = {0: 61, 1: 61}, free = {0: 5800, 1: 5800})
         assert [g[0] for g in LlamaCppBackend._get_gpu_memory(binary, for_llama_server = True)] == [
             0,
@@ -107,7 +98,6 @@ class TestAutoPool:
             0,
             1,
         ]
-        # A legacy sm_50-61 bundle JITs forward onto both: nothing is dropped.
         (tmp_path / "legacy").mkdir()
         legacy = _binary(tmp_path / "legacy", sms = ("50", "61"))
         _smi(monkeypatch)
@@ -125,7 +115,7 @@ def test_the_launch_gate_receives_the_pinned_ids():
     import core.inference.llama_cpp as mod
 
     src = Path(mod.__file__).read_text(encoding = "utf-8")
-    # Only nvidia-smi index ids get the caps check; a companion-widened mask is checked again.
+    # Only nvidia-smi index ids get the caps check; widened masks are re-checked.
     assert re.search(r"_sm_gate_ids_are_pci = not is_vulkan_backend and _p2p_ids_are_pci", src)
     assert re.search(
         r"self\._cuda_sm_gate_error\(\s*binary, gpu_indices if _sm_gate_ids_are_pci else None", src

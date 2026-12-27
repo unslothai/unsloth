@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# Checkpoint lookup, gold labels and calibration shared by FastDecisionModel's torch and MLX paths.
-# Imports torch only inside functions: the MLX path loads this file by path, without unsloth.models.
+# Import torch only inside functions: the MLX path loads this file by path, without unsloth.models.
 
 __all__ = [
     "TRAIN_MAX_LEN",
@@ -19,6 +18,8 @@ __all__ = [
     "_VENDORED_LAYA",
     "HEAD_TEMPERATURE_RANGE",
     "DecisionDataError",
+    "_TokenIds",
+    "_MemoTokenizer",
     "_laya",
     "is_decision_checkpoint",
     "is_clef_checkpoint",
@@ -138,8 +139,6 @@ def _is_clef_adapter(folder) -> bool:
 
 
 def _is_clef_repo(model_name, prefix, token, revision) -> Optional[bool]:
-    # Asked up front: Unsloth's download wrapper rejects a snapshot that lacks an exact file it was
-    # asked for, so a Laya pattern on a Clef repo (or the reverse) would fail as "incomplete".
     from huggingface_hub import HfApi, constants
 
     if constants.HF_HUB_OFFLINE:
@@ -342,6 +341,49 @@ def _row_images(row: dict) -> list:
         if image is not None:
             found.append(image)
     return found
+
+
+class _TokenIds(dict):
+    @property
+    def input_ids(self):
+        return self["input_ids"]
+
+
+class _MemoTokenizer:
+    """Tokenizes each text once. Shared token ints stop every stored id from holding its own int object."""
+
+    MAX_CACHED_CHARS = 512
+    MAX_ENTRIES = 16384
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.cache, self.ints = {}, {}
+        # The last text past MAX_CACHED_CHARS: the state of the row being read.
+        self.long = (None, ())
+
+    def __getattr__(self, name):
+        return getattr(self.tokenizer, name)
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+        **kwargs,
+    ):
+        if add_special_tokens or kwargs or not isinstance(text, str):
+            return self.tokenizer(text, add_special_tokens = add_special_tokens, **kwargs)
+        ids = self.long[1] if self.long[0] == text else self.cache.get(text)
+        if ids is None:
+            raw = self.tokenizer(text, add_special_tokens = False)["input_ids"]
+            ids = tuple(map(self.ints.setdefault, raw, raw))
+            if len(text) > self.MAX_CACHED_CHARS:
+                self.long = (text, ids)
+            else:
+                if len(self.cache) >= self.MAX_ENTRIES:
+                    self.cache.clear()
+                self.cache[text] = ids
+        # A fresh list every call: encode_record extends the first one it gets.
+        return _TokenIds(input_ids = list(ids))
 
 
 def _internal(question, name = "") -> dict:
@@ -582,8 +624,7 @@ HEAD_TEMPERATURE_RANGE = (0.05, 20.0)
 
 
 def _calibrate_clef(config: dict, logits, items) -> dict:
-    # Hard gold: Clef's confidence is the chance an answer is right; soft targets made it
-    # underconfident.
+    # Hard gold: soft targets made Clef's confidence underconfident.
     common = _laya().common
     hard = [
         {**item, "target": [float(j == item["label"]) for j in range(len(z))]}

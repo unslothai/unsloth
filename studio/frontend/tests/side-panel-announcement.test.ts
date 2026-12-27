@@ -14,3 +14,14 @@ test("only the X hides the side panel card, per account, and its last page opens
   assert.equal(source.match(/\bdismiss\b(?!ed)/g)?.length, 2);
   assert.match(source, /onCloseAutoFocus=\{\(event\) => \{[\s\S]*?openPanel\(\);/);
 });
+
+test("the card's artwork is a picture, not live blurs, which hold GPU memory in the Linux app", async () => {
+  const source = await readSrcAsync("components/assistant-ui/side-panel-announcement.tsx");
+  const artwork = source.slice(source.indexOf("const Backdrop"), source.indexOf("const Bar"));
+  assert.ok(artwork.includes("backgroundImage"));
+  assert.doesNotMatch(artwork, /blur/);
+  assert.match(artwork, /forced-colors:hidden/);
+  for (const name of ["card-dark", "card-light", "intro-dark", "intro-light"]) {
+    assert.ok(source.includes(`"@/assets/side-panel-${name}.webp?inline"`), name);
+  }
+});

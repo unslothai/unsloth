@@ -794,12 +794,14 @@ export function ConnectorsPage() {
       tools?: McpServerToolInfo[];
       enabled?: boolean;
       permissions?: Record<string, McpPermission>;
+      shared?: boolean;
     },
   ) {
     setServers((current) => current.map((row) => row.id !== server.id ? row : {
       ...row,
       is_enabled: edits.isEnabled ?? row.is_enabled,
       tool_permissions: { ...row.tool_permissions, ...edits.permissions },
+      shared_with_agents: edits.shared ?? row.shared_with_agents,
       disabled_tools: edits.tools
         ? setToolsEnabled(new Set(row.disabled_tools), edits.tools, Boolean(edits.enabled))
         : row.disabled_tools,
@@ -810,6 +812,7 @@ export function ConnectorsPage() {
         const updated = await updateMcpServer(server.id, {
           isEnabled: edits.isEnabled,
           toolPermissions: edits.permissions,
+          sharedWithAgents: edits.shared,
           ...(names ? (edits.enabled ? { enableTools: names } : { disableTools: names }) : {}),
         });
         applyServer(updated);
@@ -1301,6 +1304,7 @@ export function ConnectorsPage() {
           onAddAccount={entry ? () => navigate({ kind: "connect", entryId: entry.id, anotherOf: server.id }) : undefined}
           onAllSettings={() => navigate({ kind: "settings", serverId: server.id })}
           onPermissionChange={(name, choice) => void saveServer(server, { permissions: { [name]: choice } })}
+          onShareChange={(shared) => void saveServer(server, { shared })}
           onToolChoice={(tool, choice) => void saveServer(server, choice === "off"
             ? { tools: [tool], enabled: false }
             : { tools: [tool], enabled: true, permissions: { [tool.name]: choice } })}
@@ -1315,7 +1319,7 @@ export function ConnectorsPage() {
   }
   if (subpage) {
     return (
-      <div ref={topRef} className="max-sm:-mx-6">
+      <div ref={topRef}>
         {subpage}
         {dialogs}
       </div>
@@ -1422,7 +1426,7 @@ export function ConnectorsPage() {
   return (
     <div
       ref={topRef}
-      className="@container flex max-w-[calc(760px*var(--ui-space-scale,1))] shrink-0 flex-col gap-4 pb-8 max-sm:-mx-6"
+      className="@container flex max-w-[calc(760px*var(--ui-space-scale,1))] shrink-0 flex-col gap-4 pb-8"
       data-connectors-page=""
       onClickCapture={(event) => {
         const target = (event.target as HTMLElement).closest<HTMLElement>("[data-connector-tile], [data-connector-server]");
@@ -1437,7 +1441,7 @@ export function ConnectorsPage() {
     >
       <header
         data-settings-label={t("settings.tabs.connectors")}
-        className="flex items-center justify-between gap-4 @max-[640px]:pe-8"
+        className="flex items-center justify-between gap-4 @max-[640px]:pe-8 group-data-stacked/settings:pe-0"
       >
         <div className="flex min-w-0 flex-col gap-1.5">
           <h1 className="truncate font-heading text-[calc(1.5rem*var(--ui-font-scale,1))] leading-tight font-medium tracking-[-0.02em]">

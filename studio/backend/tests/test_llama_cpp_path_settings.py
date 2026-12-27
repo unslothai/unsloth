@@ -394,9 +394,7 @@ def test_the_status_payload_survives_an_unresolvable_override(settings_store, mo
 
 
 def test_discovery_continues_past_an_unresolvable_override(monkeypatch, tmp_path):
-    """The failure the item is actually about: _find_llama_server_binary threw instead
-    of falling through, and several callers have no exception boundary, so a model
-    operation reported the expansion error rather than using another runtime."""
+    """Must fall through, not raise: several callers have no exception boundary."""
     llama_cpp = pytest.importorskip("core.inference.llama_cpp")
     monkeypatch.setenv("UNSLOTH_LLAMA_CPP_PATH", _UNKNOWN_USER)
     monkeypatch.delenv("UNSLOTH_STUDIO_MANAGED_LLAMA_CPP_PATH", raising = False)

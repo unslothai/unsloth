@@ -36,13 +36,9 @@ const read = async (req) => {
   return Buffer.concat(chunks).toString("utf8");
 };
 const terminal = (status = "completed") => {
-  for (const job of Object.values(state.jobs))
-    Object.assign(job, {
-      status,
-      numChunks: 2,
-      error: status === "failed" ? "simulated indexing failure" : null,
-    });
-  for (const doc of state.docs) Object.assign(doc, { status, numChunks: 2 });
+  const error = status === "failed" ? "simulated indexing failure" : null;
+  for (const row of [...Object.values(state.jobs), ...state.docs])
+    Object.assign(row, { status, numChunks: 2, error });
 };
 const fixture = async (req, res, next) => {
   const url = new URL(req.url, "http://localhost").pathname;
@@ -56,6 +52,8 @@ const fixture = async (req, res, next) => {
       streams: state.streams.filter((r) => !r.destroyed).length,
       waiting: state.waiting.length,
     });
+  // Answered before its body is in, a POST can reach the test as an aborted connection.
+  if (url.startsWith("/__release")) await read(req);
   if (url === "/__release-one") {
     state.waiting.shift()?.();
     return json(res, { ok: true });
@@ -181,7 +179,8 @@ function App() {
 createRoot(document.getElementById('root')).render(React.createElement(React.StrictMode,null,React.createElement(App)));
 `;
 const stubs = {
-  "@/features/auth": "export const authFetch=(url,init)=>fetch(url,init);",
+  "@/features/auth":
+    "export const authFetch=(url,init)=>fetch(url,init);export const getAuthSessionEpoch=()=>0;",
   "@/lib/api-base": "export const apiUrl=url=>url;",
   "@/lib/toast":
     "export const toast={error:(message,details)=>window.errors.push({message,details}),info:message=>window.errors.push({message})};",

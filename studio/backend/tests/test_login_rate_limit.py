@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Login rate-limit buckets key on (client IP, lowercased username); a 429 body must not leak the IP."""
-
 import os
 import sys
 from pathlib import Path
@@ -16,7 +14,6 @@ if str(_BACKEND_ROOT) not in sys.path:
 
 @pytest.fixture(autouse = True)
 def _reset_buckets():
-    """Clear the in-memory bucket dicts between tests."""
     from routes import auth as auth_routes
 
     auth_routes._LOGIN_BUCKETS.clear()
@@ -68,7 +65,7 @@ class TestClientIp:
         assert _client_ip(req) == "127.0.0.1"
 
     def test_honours_rightmost_xff_when_trust_on(self, env_trust_proxy):
-        # The trusted proxy appends the real client; the entries left of it are the client's own.
+        # The trusted proxy appends the real client; entries to its left are the client's own.
         from routes.auth import _client_ip
         req = _FakeRequest(
             "127.0.0.1",
@@ -116,8 +113,7 @@ class TestClientIp:
         assert _client_ip(req) == "2001:db8::1"
 
     def test_forwarded_isolates_last_element(self, env_trust_proxy):
-        # The last Forwarded element is the trusted proxy's; earlier ones are client-controlled
-        # and would let a caller pick a fresh bucket per guess.
+        # Only the last Forwarded element is the trusted proxy's; earlier ones are client-controlled.
         from routes.auth import _client_ip
         req = _FakeRequest(
             "127.0.0.1",
@@ -169,7 +165,6 @@ class TestBucketKeyAndBlocking:
         assert _bucket_key(req, "ALICE") == _bucket_key(req, "alice")
 
     def test_rotating_usernames_hit_ip_aggregate_cap(self, env_no_proxy, monkeypatch):
-        """Spraying nonexistent usernames from one IP must still be throttled."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_IP_MAX_FAILS", 5)
@@ -179,7 +174,6 @@ class TestBucketKeyAndBlocking:
         assert auth_routes._login_blocked(auth_routes._unknown_user_key(req)) > 0
 
     def test_unknown_user_bucket_is_single_sentinel(self, env_no_proxy):
-        """Random unknown usernames from one IP collapse to one bucket."""
         from routes import auth as auth_routes
 
         req = _FakeRequest("203.0.113.11")
@@ -191,7 +185,6 @@ class TestBucketKeyAndBlocking:
         assert ip_keys[0][1].startswith("\x00")
 
     def test_account_bucket_cap_bounded(self, env_no_proxy, monkeypatch):
-        """The per-account bucket dict cannot grow without bound."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -201,8 +194,7 @@ class TestBucketKeyAndBlocking:
         assert len(auth_routes._LOGIN_BUCKETS) <= 10
 
     def test_ip_bucket_cap_bounds_without_disabling_throttling(self, env_no_proxy, monkeypatch):
-        """A full per-IP dict must not stop throttling: new IPs are still blocked via the overflow
-        counter."""
+        """A full per-IP dict must not stop throttling: new IPs use the overflow counter."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -217,7 +209,7 @@ class TestBucketKeyAndBlocking:
         assert auth_routes._login_blocked(victim) > 0
 
     def test_saturating_spray_cannot_reset_a_hot_ip_bucket(self, env_no_proxy, monkeypatch):
-        """A fresh-IP spray must not evict a blocked IP's bucket, or the attacker resets it."""
+        """A fresh-IP spray must not evict a blocked IP's bucket and so reset it."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -237,7 +229,7 @@ class TestBucketKeyAndBlocking:
     def test_overflow_is_sharded_so_a_hot_ip_does_not_block_unrelated_ips(
         self, env_no_proxy, monkeypatch
     ):
-        """A spray must not deny login globally: a hot overflow shard throttles only IPs hashing to it."""
+        """A hot overflow shard throttles only IPs hashing to it, never all logins."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -252,7 +244,6 @@ class TestBucketKeyAndBlocking:
             auth_routes._record_login_failure((attacker_ip, "admin"))
         assert auth_routes._login_blocked((attacker_ip, "admin")) > 0
 
-        # Sharded overflow keeps per-source isolation; a global counter would block it.
         attacker_shard = auth_routes._overflow_shard(attacker_ip)
         victim_ip = next(
             f"203.0.113.{i}"
@@ -262,7 +253,7 @@ class TestBucketKeyAndBlocking:
         assert auth_routes._login_blocked((victim_ip, "admin")) == 0
 
     def test_overflow_throttle_survives_capacity_freeing(self, env_no_proxy, monkeypatch):
-        """Overflow throttling persists when a bucket frees early; a fresh bucket must not reset it."""
+        """A bucket freeing early must not reset overflow throttling."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -286,9 +277,6 @@ class TestBucketKeyAndBlocking:
     def test_overflow_shard_is_memory_bounded_under_cardinality_spray(
         self, env_no_proxy, monkeypatch
     ):
-        """A high-cardinality spray must not grow overflow memory without bound:
-        each shard tracks at most _LOGIN_IP_OVERFLOW_MAX distinct IPs.
-        """
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -302,7 +290,7 @@ class TestBucketKeyAndBlocking:
         assert all(len(shard) <= 8 for shard in auth_routes._LOGIN_IP_OVERFLOW)
 
     def test_overflow_eviction_does_not_inherit_count_onto_new_ip(self, env_no_proxy, monkeypatch):
-        """Eviction must not hand a hot entry's failure count to a new IP; one attempt must not 429 it."""
+        """Eviction must not hand a hot entry's failure count to a new IP."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -325,7 +313,7 @@ class TestBucketKeyAndBlocking:
         assert auth_routes._login_blocked(new_ip) == 0
 
     def test_overflow_count_migrates_into_new_bucket(self, env_no_proxy, monkeypatch):
-        """Crossing overflow into a bucket must not double the limit: the overflow count carries over."""
+        """The overflow count carries into a new bucket, or the limit would double."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -346,7 +334,7 @@ class TestBucketKeyAndBlocking:
     def test_overflow_migration_is_bounded_not_one_entry_per_failure(
         self, env_no_proxy, monkeypatch
     ):
-        """Migration allocates at most the per-IP threshold of entries, not one per failure."""
+        """Migration allocates at most the per-IP threshold of entries."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)
@@ -369,7 +357,7 @@ class TestBucketKeyAndBlocking:
         assert auth_routes._login_blocked(attacker) > 0
 
     def test_successful_login_clears_overflow_throttle(self, env_no_proxy, monkeypatch):
-        """A successful login resets the throttle, overflow included, so one later typo is not blocked."""
+        """A successful login must clear the overflow throttle too."""
         from routes import auth as auth_routes
 
         monkeypatch.setattr(auth_routes, "_LOGIN_MAX_BUCKETS", 10)

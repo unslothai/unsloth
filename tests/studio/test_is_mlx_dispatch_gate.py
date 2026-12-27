@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Canaries that MLX support never hijacks CUDA, AMD or Intel users via _IS_MLX or detect_hardware."""
-
 import ast
 import importlib
 import sys
@@ -59,7 +57,6 @@ def test_is_mlx_gate_uses_three_required_predicates():
 
 
 def _evaluate_is_mlx_precheck(platform_module, importlib_util, os_module):
-    """Re-evaluate the local _is_mlx_available precheck with injected deps."""
     return (
         os_module.environ.get("UNSLOTH_FORCE_GPU_PATH", "0") != "1"
         and platform_module.system() == "Darwin"
@@ -108,7 +105,6 @@ def test_is_mlx_gate_false_when_mlx_missing(monkeypatch):
 
 
 def test_is_mlx_gate_false_on_non_apple_silicon():
-    """On the real Linux+CUDA / AMD / Intel test host, the gate stays False."""
     import platform
     import importlib.util
 
@@ -122,7 +118,6 @@ def test_is_mlx_gate_false_on_non_apple_silicon():
 
 
 def _import_studio_hardware():
-    """Lazy import of the Unsloth hardware module (studio/backend on sys.path)."""
     studio_backend = REPO_ROOT / "studio" / "backend"
     if str(studio_backend) not in sys.path:
         sys.path.insert(0, str(studio_backend))
@@ -159,7 +154,7 @@ def test_detect_hardware_picks_mlx_when_only_apple_silicon_available(monkeypatch
 
 
 def test_detect_hardware_picks_cuda_on_real_host():
-    """Canary: a real CUDA host must dispatch to CUDA even if mlx is importable."""
+    """A real CUDA host must dispatch to CUDA even if mlx is importable."""
     import torch
 
     if not torch.cuda.is_available():

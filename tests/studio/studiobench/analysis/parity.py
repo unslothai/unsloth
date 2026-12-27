@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two captures are MATCH, DIFFER or NOT COMPARABLE; the last is never folded into MATCH."""
-
 from __future__ import annotations
 
 import collections
@@ -13,16 +11,12 @@ MATCH = "match"
 DIFFER = "differ"
 NOT_COMPARABLE = "not_comparable"
 NOT_EXERCISED = "not_exercised"
-# NOT_APPLICABLE: the question is wrong for this pair (an arm meant to put less DOM on screen).
-# Distinct so `derive_unstable` counts neither as evidence.
+# derive_unstable counts neither NOT_EXERCISED nor NOT_APPLICABLE as evidence.
 NOT_APPLICABLE = "not_applicable"
 
-# A key on a NOT_COMPARABLE result, not a verdict: all agreed except a mid-tail reply. Only
-# `derive_unstable` reads it.
+# SETTLED_MATCH is a result key, not a verdict: all agreed except a mid-tail reply.
 SETTLED_MATCH = "settled_match"
 
-# Actions that legitimately differ between two runs of one build. The mechanism is the value so a
-# test can require one; `derive_unstable` cross-checks each.
 UNSTABLE_ACTIONS: dict[str, str] = {
     "stop_generation": "stops a live stream, so how many characters arrived before the stop is a race with the "
     "network and differs run to run on one build. NOT reproduced by the 100K fast-tier null "
@@ -34,7 +28,6 @@ UNSTABLE_ACTIONS: dict[str, str] = {
     "differing on 3 of 4 base-vs-base pairs",
     "scroll_after": "same gesture against a settled thread; the resting offset still depends on the observer. "
     "NOT reproduced by the 100K fast-tier null control (0 of 4); kept on the mechanism alone",
-    # These four were found by the null control.
     "keystroke": "types characters into the composer over wall clock, and the composer's text is in the "
     "DOM, so how many keystrokes had landed by the capture deadline is a race. Measured 4 of "
     "4 differing, by 8 signature characters, with assistant_chars identical",
@@ -76,7 +69,6 @@ RACY_EXECUTION: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 def racy_execution(action: str, reason: str) -> bool:
-    """Is THIS not-run a stream-timing race, rather than merely on a racy action?"""
     entry = RACY_EXECUTION.get(action)
     if entry is None:
         return False
@@ -88,7 +80,7 @@ def _messages(capture: dict) -> dict[int, dict]:
 
 
 def in_flight(base: Optional[dict], treat: Optional[dict]) -> set[int]:
-    """Union, not intersection: a message still being written on either arm has no moment to compare."""
+    """Union: a message mid-write on either arm cannot be compared."""
     out: set[int] = set()
     for side in (base, treat):
         if isinstance(side, dict):
@@ -99,7 +91,6 @@ def in_flight(base: Optional[dict], treat: Optional[dict]) -> set[int]:
 
 
 def _latched_fences(capture: dict) -> Optional[int]:
-    """How many code fences this capture found LATCHED, or None when it read no fences at all."""
     total: Optional[int] = None
     for m in capture.get("messages") or []:
         fences = m.get("fences") if isinstance(m, dict) else None
@@ -115,7 +106,6 @@ def fence_latch_residue(
     treat: Optional[dict],
     skip: Optional[set[int]] = None,
 ) -> list[int]:
-    """Excuses fence highlight differences from scroll history, unless one arm never upgraded any fence."""
     if not isinstance(base, dict) or not isinstance(treat, dict):
         return []
     bl, tl = _latched_fences(base), _latched_fences(treat)
@@ -156,7 +146,6 @@ def fence_latch_residue(
 
 
 def _scaffold(capture: dict) -> tuple[Optional[str], Optional[int]]:
-    """Thread digest with every message elided; falls back to the whole-thread digest for old captures."""
     if "digest_scaffold" in capture:
         return capture.get("digest_scaffold"), capture.get("chars_scaffold")
     return capture.get("digest"), capture.get("chars")
@@ -167,7 +156,6 @@ def _overlays(capture: dict) -> list[dict]:
 
 
 def overlays_moved(base: dict, treat: dict) -> list[str]:
-    """Overlays sit outside the thread root, so they are checked even when the stream is unplaced."""
     bo, to = _overlays(base), _overlays(treat)
     if len(bo) != len(to):
         return [f"overlays {len(bo)}->{len(to)}"]
@@ -179,7 +167,7 @@ def overlays_moved(base: dict, treat: dict) -> list[str]:
 
 
 def windowed_mount(capture: Optional[dict]) -> bool:
-    """Read from the capture's own counts, not a caller flag, so no arm is scored full by omission."""
+    """Read from the capture's counts, not a caller flag, so no arm is scored full by omission."""
     if not isinstance(capture, dict):
         return False
     mounted, total = capture.get("mounted_messages"), capture.get("thread_total")
@@ -189,7 +177,6 @@ def windowed_mount(capture: Optional[dict]) -> bool:
 
 
 def applicability(base: Optional[dict], treat: Optional[dict]) -> Optional[str]:
-    """Explains why the digest is the wrong question for a windowed arm; an answer, not a failure."""
     if not isinstance(base, dict) or not isinstance(treat, dict):
         return None
     bw, tw = windowed_mount(base), windowed_mount(treat)
@@ -207,7 +194,6 @@ def applicability(base: Optional[dict], treat: Optional[dict]) -> Optional[str]:
 
 
 def mount_count_mismatch(base: Optional[dict], treat: Optional[dict]) -> Optional[str]:
-    """Non-windowed arms with unequal mounted counts have lost messages: a difference, never a refusal."""
     if not isinstance(base, dict) or not isinstance(treat, dict):
         return None
     bm, tm = base.get("mounted_messages"), treat.get("mounted_messages")
@@ -223,7 +209,6 @@ def mount_count_mismatch(base: Optional[dict], treat: Optional[dict]) -> Optiona
 
 
 def comparability(base: Optional[dict], treat: Optional[dict]) -> Optional[str]:
-    """Why these two captures may NOT be compared, or None if they may be."""
     for label, side in (("base", base), ("treatment", treat)):
         if not isinstance(side, dict):
             return f"{label} recorded no parity capture at all"
@@ -248,7 +233,6 @@ def comparability(base: Optional[dict], treat: Optional[dict]) -> Optional[str]:
 
 
 def streaming_probe(base: dict, treat: dict) -> Optional[str]:
-    """Refuses the stream split when a reply ran but no message published a streaming state."""
     for label, side in (("base", base), ("treatment", treat)):
         if isinstance(side, dict) and side.get("in_flight_unplaced"):
             return (
@@ -265,7 +249,6 @@ def localise(
     treat: dict,
     skip: Optional[set[int]] = None,
 ) -> list[str]:
-    """Lists differences but skips in-flight messages: a mid-stream digest is a point, not a rendering."""
     skip = skip or set()
     moved: list[str] = []
     bm, tm = _messages(base), _messages(treat)
@@ -290,7 +273,6 @@ def localise(
 
 
 def compare_styles(base: dict, treat: dict) -> tuple[str, str]:
-    """Reported apart: it alone sees stylesheet changes, and is most likely caught mid-transition."""
     bs, ts = base.get("styles"), treat.get("styles")
     if not isinstance(bs, dict) or not isinstance(ts, dict):
         return NOT_COMPARABLE, "one or both arms carry no style probe"
@@ -299,7 +281,7 @@ def compare_styles(base: dict, treat: dict) -> tuple[str, str]:
             f"the probe hit its element cap "
             f"(base={bs.get('elements')}, treatment={ts.get('elements')})"
         )
-    # Positive control: two empty scans have equal counts and digests and would MATCH on nothing.
+    # Two empty scans have equal counts and digests and would MATCH on nothing.
     if not bs.get("elements") or not ts.get("elements"):
         return NOT_COMPARABLE, (
             f"the style probe matched no elements (base={bs.get('elements')}, "
@@ -307,7 +289,7 @@ def compare_styles(base: dict, treat: dict) -> tuple[str, str]:
             "selector list is written against Unsloth's markup and does not survive a rename; "
             "this is a probe that needs fixing, not two arms that agree"
         )
-    # Send/Stop run state moves the digest on identical threads, so NOT_COMPARABLE, not MATCH.
+    # Send/Stop run state moves the style digest on identical threads.
     if (bs.get("elements") != ts.get("elements") or bs.get("digest") != ts.get("digest")) and (
         generation_disagrees(base, treat) and _run_state_disagrees(base, treat)
     ):
@@ -331,7 +313,7 @@ def compare_styles(base: dict, treat: dict) -> tuple[str, str]:
 
 
 def generation_disagrees(base: dict, treat: dict) -> bool:
-    """Reads composer_control, since Stop and Queue both report isRunning yet render different controls."""
+    """Stop and Queue both report isRunning yet render different controls."""
     bc, tc = base.get("composer_control"), treat.get("composer_control")
     if bc is not None and tc is not None:
         return bc != tc
@@ -339,7 +321,6 @@ def generation_disagrees(base: dict, treat: dict) -> bool:
 
 
 def _run_state_disagrees(base: dict, treat: dict) -> bool:
-    """A second read via streaming and queued_idle; it cannot catch a wrong control."""
     return bool(base.get("streaming")) != bool(treat.get("streaming")) or bool(
         base.get("queued_idle")
     ) != bool(treat.get("queued_idle"))
@@ -350,7 +331,6 @@ def _messages_moved(
     treat: dict,
     skip: Optional[set[int]] = None,
 ) -> bool:
-    """The message half of `_any_moved`, on its own."""
     skip = skip or set()
     bm, tm = _messages(base), _messages(treat)
     # Mid-reply excuses a digest, never an absence.
@@ -360,15 +340,12 @@ def _messages_moved(
 
 
 def scaffold_moved(base: dict, treat: dict) -> bool:
-    """Did the thread scaffolding -- viewport, composer, empty state -- move?"""
     return _scaffold(base)[0] != _scaffold(treat)[0]
 
 
 def settled_messages_moved(base: dict, treat: dict) -> list[str]:
-    """Moved rows provably not the streamed reply: user rows both arms agree on, or role-changed rows."""
     bm, tm = _messages(base), _messages(treat)
     streaming = in_flight(base, treat)
-    # A fence scrolled past on one arm only is scroll history, not rendering; see fence_latch_residue.
     latched = set(fence_latch_residue(base, treat, streaming))
     out: list[str] = []
     for i in sorted(set(bm) & set(tm)):
@@ -380,7 +357,7 @@ def settled_messages_moved(base: dict, treat: dict) -> list[str]:
             continue
         if b.get("role") == "user" and b.get("digest") != t.get("digest"):
             out.append(f"msg{i}(user):{b.get('chars')}->{t.get('chars')}c")
-    # No assistant-row rule here: renaming the `data-status` hook moves every assistant digest too.
+    # No assistant-row rule: renaming the `data-status` hook moves every assistant digest too.
     return out
 
 
@@ -389,9 +366,8 @@ def _any_moved(
     treat: dict,
     skip: Optional[set[int]] = None,
 ) -> bool:
-    """Checks overlay digests too: a whole-thread digest alone let a changed menu still report MATCH."""
     skip = skip or set()
-    # The scaffold, not the whole-thread digest, which differs on essentially every in-flight pair.
+    # The whole-thread digest differs on nearly every in-flight pair; use the scaffold.
     if _scaffold(base)[0] != _scaffold(treat)[0]:
         return True
     bo, to = _overlays(base), _overlays(treat)
@@ -403,7 +379,6 @@ def _any_moved(
 
 
 def compare(base: Optional[dict], treat: Optional[dict]) -> dict:
-    """One base/treatment pair -> {verdict, reason, moved, style_verdict, style_reason}."""
     why = comparability(base, treat)
     if why is not None:
         return {
@@ -436,13 +411,10 @@ def compare(base: Optional[dict], treat: Optional[dict]) -> dict:
     style_verdict, style_reason = compare_styles(base, treat)
     blind = streaming_probe(base, treat)
     if blind is not None:
-        # Overlays are walked from `document`, so they are a finding regardless of the stream. The scaffold
-        # is not consulted here: the composer is inside it and Stop vs Send moves it.
+        # The composer is inside the scaffold, so a Stop vs Send move alone must not count.
         independent = overlays_moved(base, treat)
         # Settled user rows and role changes cannot be the reply being written.
         independent = independent + settled_messages_moved(base, treat)
-        # The scaffold only when both arms agree on running, corroborated off the run state:
-        # `generation_disagrees` reads the composer itself.
         if scaffold_moved(base, treat) and not (
             generation_disagrees(base, treat) and _run_state_disagrees(base, treat)
         ):
@@ -469,13 +441,11 @@ def compare(base: Optional[dict], treat: Optional[dict]) -> dict:
             "style_verdict": style_verdict,
             "style_reason": style_reason,
         }
-    # In-flight messages are refused, not normalised. Order matters: settled differ is DIFFER; all
-    # agree is MATCH; only in-flight differs is NOT COMPARABLE.
+    # Order matters: a settled difference is DIFFER; only in-flight ones are NOT_COMPARABLE.
     streaming = in_flight(base, treat)
-    # Not a refusal: these messages agreed on everything but the latch.
     latched = set(fence_latch_residue(base, treat, streaming))
     skip = streaming | latched
-    # Composer sits in .aui-thread-root, so Stop vs Send moves the scaffold; run state must corroborate.
+    # The composer is in .aui-thread-root, so Stop vs Send moves the scaffold.
     if (
         generation_disagrees(base, treat)
         and _run_state_disagrees(base, treat)
@@ -536,7 +506,6 @@ def compare(base: Optional[dict], treat: Optional[dict]) -> dict:
                 "style_reason": style_reason,
             }
             if roles_agree:
-                # The only refusal that also carries a positive reading (see `SETTLED_MATCH`).
                 out[SETTLED_MATCH] = True
             return out
         return {
@@ -560,7 +529,6 @@ def compare(base: Optional[dict], treat: Optional[dict]) -> dict:
 
 
 def execution_verdict(base_row: Optional[dict], treat_row: Optional[dict]) -> Optional[dict]:
-    """Verdict the digest can never give when one arm did not run; shared so the paths cannot drift."""
     ran: dict[str, bool] = {}
     for label, row in (("base", base_row), ("treatment", treat_row)):
         if not isinstance(row, dict):
@@ -581,7 +549,7 @@ def execution_verdict(base_row: Optional[dict], treat_row: Optional[dict]) -> Op
     row = base_row if label == "base" else treat_row
     assert isinstance(row, dict)
     reason = row.get("reason") or "no reason recorded"
-    # A missed slot is not a build difference, even on one arm; a precondition failure is.
+    # A missed slot is not a build difference, even on one arm.
     missed_slot = bool(row.get("slot_missed"))
     detail = (
         f"the action did not run on the {label} arm ({reason}), so any "
@@ -607,7 +575,6 @@ def execution_verdict(base_row: Optional[dict], treat_row: Optional[dict]) -> Op
 
 
 def expect_regression(base_row: Optional[dict], treat_row: Optional[dict]) -> tuple[str, str]:
-    """One arm failing its own expect_ok while the other passes; ran alone cannot see that."""
     rows_ = (("base", base_row), ("treatment", treat_row))
     if not all(isinstance(row, dict) for _label, row in rows_):
         return "", ""
@@ -626,7 +593,6 @@ def expect_regression(base_row: Optional[dict], treat_row: Optional[dict]) -> tu
 
 
 def compare_rows(base_row: Optional[dict], treat_row: Optional[dict]) -> dict:
-    """An action that ran on neither arm is not a pass; one arm unable to perform it is a difference."""
     idle = execution_verdict(base_row, treat_row)
     if idle is not None:
         return idle
@@ -639,7 +605,6 @@ def compare_rows(base_row: Optional[dict], treat_row: Optional[dict]) -> dict:
 def derive_unstable(
     pairs: Iterable[tuple[str, dict]], *, min_observations: int = 2
 ) -> dict[str, dict]:
-    """Derives empirical instability from a null control; min_observations stops a flake hiding a signal."""
     seen: dict[str, int] = collections.Counter()
     differ: dict[str, int] = collections.Counter()
     blind: dict[str, int] = collections.Counter()
@@ -648,11 +613,9 @@ def derive_unstable(
         verdict = result.get("verdict")
         if verdict not in (MATCH, DIFFER):
             if verdict == NOT_COMPARABLE and result.get(SETTLED_MATCH):
-                # An observation of non-difference, tallied separately.
                 seen[action] += 1
                 settled[action] += 1
                 continue
-            # Neither may count as an observation of stability.
             blind[action] += 1
             continue
         seen[action] += 1
@@ -668,14 +631,13 @@ def derive_unstable(
             SETTLED_MATCH: settled[action],
             # Complete comparisons only: a settled-match refusal must not mint an exemption.
             "unstable": bool(d and (n - settled[action]) >= min_observations),
-            # Same count `unstable` used, or one DIFFER beside one settled match reads as stable.
+            # Same count as `unstable`, or one DIFFER beside one settled match reads as stable.
             "undetermined": (n - settled[action] if d else n) < min_observations,
         }
     return out
 
 
 def cross_check(derived: dict[str, dict], declared: Iterable[str]) -> dict[str, list[str]]:
-    """Reports mismatches both ways, derived vs declared unstable lists; each is a finding."""
     declared = set(declared)
     unstable = {a for a, r in derived.items() if r["unstable"]}
     undetermined = {a for a, r in derived.items() if r["undetermined"]}
@@ -690,24 +652,18 @@ def cross_check(derived: dict[str, dict], declared: Iterable[str]) -> dict[str, 
 
 
 def mutation_detected(before: dict, after: dict) -> dict:
-    """Uses production compare(), so the mutation check tests the real comparison, not a copy."""
     result = compare(before, after)
     result["detected"] = result["verdict"] == DIFFER
     return result
 
 
 def summarise(results: Iterable[dict[str, Any]]) -> dict[str, int]:
-    """Tally of verdicts, with NOT_COMPARABLE counted as its own outcome rather than as a pass."""
     tally: dict[str, int] = collections.Counter()
     for r in results:
         tally[r.get("verdict", NOT_COMPARABLE)] += 1
     return dict(tally)
 
 
-# Policy: preserve UI/UX idempotency except for an on-the-record performance win, off-screen-only
-# differences, and select-all shortfalls when the copy stays complete.
-
-# The claim each verdict makes: the digest never covers sidebar, geometry or custom properties.
 CLAIM_STRUCTURAL = (
     "thread-structure parity: the thread root and the declared overlay selectors serialise "
     "identically on both arms, on screen and off. It does NOT cover the sidebar, computed layout "
@@ -726,8 +682,6 @@ CLAIM_BEHAVIOURAL = (
     "copied"
 )
 
-# Printed beside each verdict. Only `--mode behaviour` grants the copy exemption, scored by length
-# against the thread with the live coverage band.
 POLICY = (
     "UI and UX idempotency is required, with three exemptions: a deliberate difference accepted "
     "for a dramatic performance improvement, a difference that exists only OFF SCREEN, and a "
@@ -764,12 +718,10 @@ POLICY_BY_MODE = {
 
 
 def behaviour_policy(min_coverage: float, max_coverage: float) -> str:
-    """Interpolates the enforced coverage band, so the printed policy cannot drift from the gate."""
     return POLICY_BY_MODE["behaviour"].format(min = min_coverage, max = max_coverage)
 
 
 def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
-    """Scores the visible region only, naming moved ordinals by thread position, not mounted index."""
     for label, side in (("base", base), ("treatment", treat)):
         if not isinstance(side, dict) or not side.get("visible_attempted"):
             why = (side or {}).get("reason") or "no visible-region capture"
@@ -781,7 +733,7 @@ def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
             }
     assert base is not None and treat is not None
 
-    # Positive control: an empty visibility scan would otherwise return MATCH.
+    # An empty visibility scan would otherwise return MATCH.
     bn, tn = len(base.get("ever_visible") or []), len(treat.get("ever_visible") or [])
     if bn == 0 or tn == 0:
         return {
@@ -795,12 +747,11 @@ def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
             "claim": CLAIM_VISIBLE,
         }
 
-    # Before comparing: rows sharing an `aria-posinset` collapse into one digest.
     collisions = {
         label: int(side.get("ordinal_collisions") or 0)
         for label, side in (("base", base), ("treatment", treat))
     }
-    # One arm ending empty is not suppressible by a collision, which can merge but never empty a map.
+    # A collision can merge rows but never empty a map.
     lost_the_thread = (len(base.get("messages") or {}) == 0) != (
         len(treat.get("messages") or {}) == 0
     )
@@ -839,17 +790,14 @@ def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
         }
 
     bmsg, tmsg = base.get("messages") or {}, treat.get("messages") or {}
-    # Unmounted ordinals are reported, never counted as agreement.
     uncomparable = sorted(int(o) for o in map(str, sorted(bev)) if o not in bmsg or o not in tmsg)
     moved = []
-    # Rows that cannot be a point in a stream survive the blind-probe refusal.
     settled: list[str] = []
     for ordinal in sorted(bev):
         key = str(ordinal)
         b, t = bmsg.get(key), tmsg.get(key)
         if b is None or t is None:
             continue
-        # A role change is reported even in flight.
         if b.get("role") != t.get("role"):
             claim = f"ordinal {ordinal}:role {b.get('role')}->{t.get('role')}"
             moved.append(claim)
@@ -857,16 +805,13 @@ def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
             continue
         if b.get("digest") != t.get("digest"):
             if b.get("in_flight") or t.get("in_flight"):
-                # Still streaming on one arm: residue that refuses the verdict, as in `compare`.
                 uncomparable.append(ordinal)
                 continue
             claim = f"ordinal {ordinal}({b.get('role')}):{b.get('chars')}->{t.get('chars')}c"
             moved.append(claim)
-            # A user row is never the reply being written.
             if b.get("role") == "user":
                 settled.append(claim)
     uncomparable = sorted(set(uncomparable))
-    # One viewport ending empty is a real difference (seen on `model_change` at 100K).
     b_left, t_left = len(bmsg), len(tmsg)
     if (b_left == 0) != (t_left == 0):
         empty, full = ("treatment", "base") if t_left == 0 else ("base", "treatment")
@@ -880,13 +825,10 @@ def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
             ),
             "moved": [f"ordinal {o}" for o in sorted(bev)[:8]],
             "claim": CLAIM_VISIBLE,
-            # Not suppressible by the noise floor: losing the whole thread is a different statement.
             "severe": True,
         }
-    # A build that renames the `data-status` / `aria-busy` hooks reports every row settled.
     blind = streaming_probe(base, treat)
     if blind is not None:
-        # Same rule as `compare`: settled rows survive the refusal.
         if settled:
             return {
                 "verdict": DIFFER,
@@ -915,7 +857,7 @@ def compare_visible(base: Optional[dict], treat: Optional[dict]) -> dict:
             "not_digested": uncomparable,
         }
     if uncomparable:
-        # Any residue refuses the verdict: the claim quantifies over every message the viewport showed.
+        # Any residue refuses the verdict: the claim covers every message the viewport showed.
         digested = len(bev) - len(uncomparable)
         return {
             "verdict": NOT_COMPARABLE,

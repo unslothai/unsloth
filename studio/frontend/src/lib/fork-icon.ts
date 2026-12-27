@@ -6,7 +6,7 @@ import type { IconSvgElement } from "@hugeicons/react";
 const path = (d: string, key: string) =>
   ["path", { d, stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round", key }] as const;
 
-// Hugeicons split (MIT), turned 90° clockwise, at 1.05x and nudged left since its ink sits right.
+// Hugeicons split (MIT), modified
 export const ForkIcon = [
   path("M14.525 21.45H16.52C18.302 21.45 19.1929 21.45 19.7464 20.8964C20.3 20.3429 20.3 19.452 20.3 17.67V15.675M19.25 20.4L13.475 14.625", "0"),
   path(

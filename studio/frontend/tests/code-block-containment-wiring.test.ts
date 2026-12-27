@@ -136,7 +136,7 @@ test("startup arms the attribute and watches the console override, after the mat
   assert.ok(apply < MAIN.indexOf("function renderApp()"), "before renderApp");
   assert.ok(CONTAINMENT.includes('import { engineFindsSkippedContent } from "./math-block-containment";'), "the same engine gate as the maths blocks");
   assert.ok(CONTAINMENT.includes("import.meta.env.VITE_UNSLOTH_CODE_BLOCK_CONTAINMENT"));
-  assert.ok(CONTAINMENT.includes("root.removeAttribute(CODE_BLOCK_CONTAINMENT_ATTRIBUTE)"), "off presents the same DOM as an install that never heard of it");
+  assert.ok(CONTAINMENT.includes("bindContainmentFlag(\n  CODE_BLOCK_CONTAINMENT,"), "applied by the shared half, which containment-flag-apply.test.ts runs");
 });
 
 test("the widening anchor stops at a skipped subtree instead of forcing it to render", () => {

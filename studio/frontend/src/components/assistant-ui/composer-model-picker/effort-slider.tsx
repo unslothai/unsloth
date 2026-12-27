@@ -6,6 +6,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTouchSlide } from "@/hooks/use-touch-slide";
 import { cn } from "@/lib/utils";
 import {
   type KeyboardEvent,
@@ -91,6 +92,26 @@ export function EffortSlider({
     }
     setLive(null);
   };
+  const slide = useTouchSlide<HTMLDivElement>({
+    onPointerDown: (event) => {
+      if (disabled || event.button !== 0) {
+        return;
+      }
+      trackRef.current?.setPointerCapture(event.pointerId);
+      follow(event);
+    },
+    onPointerMove: (event) => {
+      if (disabled) {
+        return;
+      }
+      setHover(nearest(localX(event)));
+      if (trackRef.current?.hasPointerCapture(event.pointerId)) {
+        follow(event);
+      }
+    },
+    onPointerUp: release,
+    onPointerCancel: release,
+  });
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled) {
       return;
@@ -161,28 +182,11 @@ export function EffortSlider({
         aria-valuetext={levels[index]?.label}
         aria-disabled={disabled || undefined}
         className={cn(
-          "composer-effort-slider relative w-full shrink-0 cursor-pointer touch-none rounded-full outline-none",
+          "composer-effort-slider relative w-full shrink-0 cursor-pointer touch-pan-y rounded-full outline-none",
           disabled && "cursor-not-allowed opacity-50",
         )}
         style={{ height: KNOB }}
-        onPointerDown={(event) => {
-          if (disabled || event.button !== 0) {
-            return;
-          }
-          event.currentTarget.setPointerCapture(event.pointerId);
-          follow(event);
-        }}
-        onPointerMove={(event) => {
-          if (disabled) {
-            return;
-          }
-          setHover(nearest(localX(event)));
-          if (live !== null) {
-            follow(event);
-          }
-        }}
-        onPointerUp={release}
-        onPointerCancel={release}
+        {...slide}
         onPointerLeave={() => setHover(null)}
         onKeyDown={onKeyDown}
       >

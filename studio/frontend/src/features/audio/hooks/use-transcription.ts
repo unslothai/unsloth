@@ -205,8 +205,7 @@ export function useTranscription({
         ? { model: sttLoadedModel, engine: sttLoadedEngine }
         : null,
     );
-    // Nothing is busy during that read, so an Eject, a pick or leaving the page meanwhile wins; a
-    // status refresh that cleared the selection (nothing resident yet) does not.
+    // An Eject, pick or page leave during the status read wins; a refresh clearing the selection does not.
     if (sttLoadGeneration.current !== generation || !activeRef.current) return null;
     const current = selectedSttRepoRef.current;
     if (current !== null && current !== repo) return null;

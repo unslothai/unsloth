@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto's frozen fp8 base: picked on sm89+ from 0.9x dense free VRAM up to the bf16 band, and loaded host-first so
-the bf16 base is never whole on the device (the conversion streams Linear by Linear)."""
-
 from __future__ import annotations
 
 import types
@@ -42,7 +39,6 @@ def test_convert_frozen_fp8_streams_host_linears_to_the_device():
         b = model.blocks[i]
         assert isinstance(b.to_q, ff8.FrozenFp8Linear) and b.to_q.weight.device.type == "meta"
         assert b.ff.weight.dtype == torch.float8_e4m3fn and b.ff.bias.device.type == "meta"
-        # Untargeted modules are left where they were for the caller's final move.
         assert b.odd.weight.device.type == "cpu" and b.norm.weight.device.type == "cpu"
 
 
@@ -99,10 +95,10 @@ def test_fp8_without_a_hosted_file_loads_on_the_host(monkeypatch):
 @pytest.mark.parametrize(
     "free, cap, expected",
     [
-        (19.0, (8, 9), "bf16"),  # > 1.5x
-        (16.4, (8, 9), "fp8"),  # 1.33x
-        (11.5, (8, 9), "fp8"),  # 0.93x: streamed fp8, not nf4
-        (10.9, (8, 9), "nf4"),  # 0.89x
+        (19.0, (8, 9), "bf16"),
+        (16.4, (8, 9), "fp8"),
+        (11.5, (8, 9), "fp8"),
+        (10.9, (8, 9), "nf4"),
         (16.4, (8, 6), "int8"),
         (11.5, (8, 6), "nf4"),
     ],
@@ -176,7 +172,6 @@ def test_pick_auto_precision_per_family(family, ratio, expected):
         dit._pick_auto_precision(False, "cuda", 10.0 * ratio, 10.0, (8, 9), True, True, family)
         == expected
     )
-    # Below sm89 nothing changes.
     old = dit._pick_auto_precision(False, "cuda", 10.0 * ratio, 10.0, (8, 6), True, True, family)
     assert old == ("bf16" if ratio > 1.5 else "int8" if ratio > 1.15 else "nf4")
 
@@ -186,7 +181,7 @@ def test_fp8_over_bf16_needs_a_compiled_run(monkeypatch):
         dit._pick_auto_precision(False, "cuda", 16.0, 10.0, (8, 9), True, True, "z-image", False)
         == "bf16"
     )
-    # Eager fp8 lost to the eager picks it would replace (L4, Z-Image): an eager run keeps them in every band.
+    # Eager fp8 lost to the eager picks it would replace (L4, Z-Image).
     assert (
         dit._pick_auto_precision(False, "cuda", 13.0, 10.0, (8, 9), True, True, "z-image", False)
         == "int8"
@@ -208,9 +203,7 @@ def test_fp8_over_bf16_needs_a_compiled_run(monkeypatch):
 
 
 def _identity_with(tmp_path, effective):
-    """A resumable-looking bundle manifest recording ``effective`` as the trained base precision."""
     from core.training.diffusion_checkpoint import CheckpointIdentity
-
     ident = CheckpointIdentity(
         family = "z-image",
         base_model = "m",
@@ -234,7 +227,7 @@ def _identity_with(tmp_path, effective):
             True,
             "int8",
             False,
-        ),  # was refused after the full load: "resolved base precision (int8 vs fp8)"
+        ),
         (True, "bf16", False),
         (True, None, False),  # predates the record: trained before Auto picked fp8
     ],
@@ -264,7 +257,7 @@ def test_recorded_base_precision_reads_the_bundle(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("swap", ["auto", "4", 4])
 def test_auto_never_picks_fp8_with_a_block_swap(monkeypatch, swap):
-    """A requested block swap streams a bf16 base only; fp8 was then refused by the swap gate at load."""
+    """A requested block swap streams a bf16 base only, so the swap gate refuses fp8."""
     monkeypatch.delenv("UNSLOTH_DIT_BLOCK_SWAP", raising = False)
     cfg = types.SimpleNamespace(block_swap = swap, resume_from_checkpoint = None)
     assert dit._auto_fp8_run_ok(cfg) is False
@@ -314,22 +307,21 @@ def test_a_failing_fp8_probe_keeps_auto_off_fp8(monkeypatch):
     monkeypatch.setattr(dit, "_FP8_PROBE_OK", {})
     assert dit._auto_fp8_probe_ok("cuda:0") is False
     assert dit._auto_fp8_probe_ok("cuda:0") is False
-    assert calls == ["cuda:0"]  # cached per device
+    assert calls == ["cuda:0"]
 
 
 @pytest.mark.parametrize(
     "cap, compiles, probed, expected",
     [
-        ((8, 0), True, False, "int8"),  # A100: no fp8 GEMM, int8 as before
-        ((8, 9), False, False, "int8"),  # eager run: fp8 never picked
+        ((8, 0), True, False, "int8"),  # A100: no fp8 GEMM
+        ((8, 9), False, False, "int8"),
         ((8, 9), True, True, "fp8"),
     ],
 )
 def test_auto_runs_the_fp8_probe_only_when_fp8_could_be_picked(
     monkeypatch, cap, compiles, probed, expected
 ):
-    """The probe allocates, runs a GEMM and syncs (and logs a failure warning on sm80); the policy drops fp8 below
-    sm89 and for an eager run, so those runs must not pay for it. The pick itself is unchanged."""
+    """The probe allocates, runs a GEMM and syncs, so runs that cannot pick fp8 must skip it."""
 
     class _FakeCuda:
         @staticmethod
@@ -361,8 +353,7 @@ def test_auto_runs_the_fp8_probe_only_when_fp8_could_be_picked(
 
 
 def test_a_failed_conversion_that_cannot_fall_back_to_bf16_asks_for_nf4(monkeypatch):
-    """Below the bf16 fit the fp8 base streams host-first; a failed conversion must not move the bf16 rest onto a
-    card it never fit (main trained nf4 there), so the caller reloads nf4."""
+    """Below the bf16 fit, a failed fp8 conversion must not move bf16 to the card; reload nf4."""
     model = _Tiny()
 
     def boom(*a, **k):
@@ -372,7 +363,6 @@ def test_a_failed_conversion_that_cannot_fall_back_to_bf16_asks_for_nf4(monkeypa
     monkeypatch.setattr(dit, "_bf16_fallback_fits", lambda transformer, device: False)
     with pytest.raises(dit.Fp8FallbackDoesNotFit, match = "no fp8 here"):
         dit._apply_fp8_training(model, [].append, None, device = "meta")
-    # Nothing moved: the caller frees the host copy and loads nf4.
     assert all(p.device.type == "cpu" for p in model.parameters())
 
 
@@ -399,8 +389,6 @@ def test_the_bf16_fallback_fit_counts_only_host_bytes(monkeypatch):
 
 
 def _resolve_auto(monkeypatch, family, ratio, host_avail_gb):
-    """_resolve_base_precision for Auto with free VRAM at ``ratio`` x the family's dense size and ``host_avail_gb``
-    of available host RAM (None: unreadable)."""
     import core.inference.diffusion_prequant_cache as pc
 
     dense = dit._SPECS[family].dense_bf16_gb
@@ -430,13 +418,13 @@ def _resolve_auto(monkeypatch, family, ratio, host_avail_gb):
 
 @pytest.mark.parametrize("host_avail_gb", [8.0, None])
 def test_auto_fp8_below_1_15x_needs_host_ram_for_the_bf16_load(monkeypatch, host_avail_gb):
-    # The fp8 base loads the dense bf16 base on the host; the nf4 load it replaces streams to the card.
+    # The fp8 base loads the dense bf16 base on the host; nf4 streams to the card.
     assert _resolve_auto(monkeypatch, "z-image", 1.0, host_avail_gb) == "nf4"
 
 
 def test_auto_fp8_below_1_15x_with_host_ram_still_picks_fp8(monkeypatch):
     assert _resolve_auto(monkeypatch, "z-image", 1.0, 512.0) == "fp8"
-    # The 1.15x-1.5x band replaced int8, which already loaded host-first: no new host-RAM gate there.
+    # The 1.15x-1.5x band replaced int8, which already loaded host-first: no new host-RAM gate.
     assert _resolve_auto(monkeypatch, "z-image", 1.3, 8.0) == "fp8"
 
 
@@ -452,5 +440,5 @@ def test_pick_auto_precision_fp8_host_ok_gates_only_the_low_band():
 )
 @pytest.mark.parametrize("ratio, previous", [(1.3, "int8"), (1.0, "nf4")])
 def test_auto_fp8_unmeasured_families_keep_the_previous_pick(monkeypatch, family, ratio, previous):
-    # Auto fp8 below 1.5x was measured only on Z-Image, FLUX.2 klein and Wan; other families keep int8 / nf4.
+    # Auto fp8 below 1.5x was measured only on Z-Image, FLUX.2 klein and Wan.
     assert _resolve_auto(monkeypatch, family, ratio, 512.0) == previous

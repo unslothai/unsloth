@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No imports: vite-plugin-locale-preload.ts ships matchLocaleTag's source in its boot script.
+// No imports: the Vite boot script ships matchLocaleTag's source.
 
 export const LOCALES = {
   en: { label: "English", nativeLabel: "English" },
@@ -37,7 +37,7 @@ export const LOCALES = {
   nl: { label: "Dutch", nativeLabel: "Nederlands" },
 } as const;
 
-/** Must not reference anything outside its own body: the boot script runs a copy. */
+/** Must be self-contained: the boot script runs a copy. */
 export function matchLocaleTag(
   tag: string,
   locales: readonly string[],

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS SDPA vs a CPU reference at each image family's attention shape.
-
-torch <2.13 MPSGraph SDPA is wrong past a size (pytorch#179352); 2.13+ uses a fused prefill kernel.
-Large cells run on CI or with UNSLOTH_MPS_LARGE_ATTENTION=1 (0 disables).
-"""
-
 from __future__ import annotations
 
 import math
@@ -34,7 +28,7 @@ LARGE = (
     os.environ.get("UNSLOTH_MPS_LARGE_ATTENTION")
     or ("1" if os.environ.get("GITHUB_ACTIONS") == "true" else "0")
 ) == "1"
-# Elements Studio measured wrong on macOS 15 / torch 2.11 (diffusion_qwenimage21_math.MPS_SCORE_ELEMENTS doc).
+# Elements Studio measured wrong on macOS 15 / torch 2.11.
 STUDIO_WRONG_FROM = int(0.9 * 2**29)
 # pytorch#179352: head h of a B=1 call is wrong once h * T * T reaches this.
 UPSTREAM_WRONG_FROM = 2**32
@@ -154,7 +148,6 @@ def test_small_sizes_match_cpu(family, px, dtype):
 
 @mps
 def test_key_padding_mask_matches_cpu():
-    """Z-Image pads its caption and masks the padding with a bool key mask."""
     heads, head_dim, text = FAMILIES["z-image"]
     tokens = _tokens(512, text)
     q, k, v = _qkv(heads, tokens, head_dim, torch.bfloat16)
@@ -208,14 +201,12 @@ def _large_cell(family, target_elements):
 )
 @pytest.mark.parametrize("family", ("z-image", "flux2-klein-4b", "qwen-image-2.1", "sd3.5-large"))
 def test_past_the_studio_measured_threshold(family):
-    """Just past where Studio saw wrong values on macOS 15 / torch 2.11: does every family hit it?"""
     assert _large_cell(family, int(1.15 * STUDIO_WRONG_FROM)) >= TOL[torch.bfloat16]
 
 
 @mps
 @pytest.mark.skipif(not LARGE, reason = "UNSLOTH_MPS_LARGE_ATTENTION=1 or CI")
 def test_past_the_upstream_threshold_on_the_prefill_kernel():
-    """Above 2^32 elements only the prefill kernel fits a CI runner: it never builds the scores."""
     heads, head_dim, _ = FAMILIES["qwen-image-2.1"]
     probe = _dev(*_qkv(heads, 16, head_dim, torch.bfloat16))
     if not attention.mps_prefill_attention(*probe):
@@ -231,7 +222,6 @@ def test_past_the_upstream_threshold_on_the_prefill_kernel():
 )
 @pytest.mark.parametrize("family", ("z-image", "flux2-klein-4b", "qwen-image-2.1", "sd3.5-large"))
 def test_the_guard_fixes_the_studio_measured_threshold(family, monkeypatch):
-    """The same cells with Studio's MPS large-attention guard installed: right on every torch."""
     from core import _mps_sdpa_guard as guard
 
     monkeypatch.setattr(
@@ -248,8 +238,6 @@ def test_the_guard_fixes_the_studio_measured_threshold(family, monkeypatch):
         f"MPS-GUARD torch={torch.__version__} family={family} chunked_calls={guard.stats['chunked_calls']} "
         f"matmul_calls={guard.stats['matmul_calls']}"
     )
-    # torch 2.13+ takes the prefill kernel, so nothing is split; below it the bf16 inference call runs as chunked
-    # matmul attention.
     assert guard.stats["chunked_calls"] == 0
     assert (guard.stats["matmul_calls"] == 0) == prefill
 
@@ -260,7 +248,6 @@ def test_the_guard_fixes_the_studio_measured_threshold(family, monkeypatch):
 )
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16), ids = str)
 def test_matmul_route_matches_cpu_at_1024(family, dtype):
-    """The guard's matmul route on the real kernel, every torch: as close to the reference as MPS SDPA."""
     from core import _mps_sdpa_guard as guard
 
     heads, head_dim, text = FAMILIES[family]

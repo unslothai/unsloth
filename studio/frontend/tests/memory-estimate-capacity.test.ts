@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Whether RAM is a separate pool depends on the pinned devices, not the host.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { resolveMemoryCapacityGb, usableFreeVramGb } from "../src/hooks/gpu-vram.ts";
 
-// Mirrors studio/backend/tests/test_system_vulkan_gpu_info.py: a 16 GB dGPU and an iGPU
-// whose 91 GiB raw total is reported as a 12 GB capped budget.
+// Mirrors studio/backend/tests/test_system_vulkan_gpu_info.py; the iGPU's 91 GiB is capped at 12.
 const DGPU = { memoryTotalGb: 16, sharedMemory: false };
 const IGPU = { memoryTotalGb: 12, sharedMemory: true };
 const HOST = {
@@ -20,7 +17,6 @@ const HOST = {
 };
 
 test("a pin on the discrete card keeps system RAM as a pool beside it", () => {
-  // The unpinned iGPU shares nothing with the dGPU, so RAM is a separate pool.
   const capacity = resolveMemoryCapacityGb({ ...HOST, pinnedDevices: [DGPU] });
   assert.equal(capacity.gpuCapacityGb, 16);
   assert.equal(capacity.totalCapacityGb, 112);
@@ -64,7 +60,6 @@ test("a shared pool smaller than the GPU budget keeps the GPU budget", () => {
 });
 
 test("Apple's unified pool is still reported as the GPU budget alone", () => {
-  // Unified memory: the GPU budget is the pool, so do not prefer a separate RAM figure.
   const capacity = resolveMemoryCapacityGb({
     hostGpuTotalGb: 36,
     hostSharesSystemRam: false,
@@ -162,7 +157,6 @@ test("an absent or nonsensical budget leaves the capacity alone", () => {
   assert.equal(resolveMemoryCapacityGb({ ...base, gpuBudgetFraction: -1 }).gpuCapacityGb, 24);
 });
 
-// The loader subtracts an absolute reserve, not a fraction of free memory.
 test("the budget is an absolute reserve, not a multiplier, on a busy card", () => {
   // _select_gpus example: 10 - (1 - 0.8) * 24 = 5.2.
   assert.ok(Math.abs(usableFreeVramGb(10, 24, 0.8) - 5.2) < 1e-9);

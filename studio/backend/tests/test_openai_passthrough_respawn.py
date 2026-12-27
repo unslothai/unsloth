@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The OpenAI passthrough must respawn and retry after llama-server relaunches on a new port."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,8 +30,6 @@ _FRESH = "http://127.0.0.1:62933"
 
 
 class _Backend:
-    """Stub llama backend whose base_url moves to a new port once respawned."""
-
     def __init__(
         self,
         *,
@@ -74,7 +70,7 @@ class _Request:
 
 
 class _Lease:
-    """Repeat release is safe: the real lease is idempotent and nested handlers both release."""
+    """The real lease is idempotent and nested handlers both release."""
 
     def __init__(self):
         self.released = False
@@ -169,9 +165,6 @@ async def _run_stream(backend, lease = None):
     return "".join(chunks)
 
 
-# ── Non-streaming ─────────────────────────────────────────────
-
-
 def test_non_streaming_retries_against_the_new_port(monkeypatch):
     client = _FakeNonStreamingClient()
     monkeypatch.setattr(inf_mod, "_cancelable_nonstreaming_client", lambda: client)
@@ -209,7 +202,7 @@ def test_non_streaming_does_not_retry_an_mtp_crash(monkeypatch):
 
 
 def test_non_streaming_respawns_at_most_once(monkeypatch):
-    """A relaunch reporting success but not serving must end in a 502 after one respawn."""
+    """A relaunch that reports success but is not serving must 502 after one respawn."""
     client = _FakeNonStreamingClient()
     monkeypatch.setattr(inf_mod, "_cancelable_nonstreaming_client", lambda: client)
     backend = _Backend(stays_dead = True)
@@ -307,13 +300,11 @@ def test_a_backend_without_respawn_hooks_is_untouched(monkeypatch):
     ],
 )
 def test_only_lost_connections_are_replayable(exc, retryable):
-    """A ReadTimeout means a slow server still decoding, so only lost connections may be replayed."""
+    """A ReadTimeout means a slow server still decoding, so only lost connections are replayed."""
     assert _is_lost_upstream_connection(exc) is retryable
 
 
 class _TimingOutClient:
-    """Healthy but slow: every post exceeds the first-token budget."""
-
     def __init__(self):
         self.urls = []
 
@@ -423,7 +414,7 @@ def test_streaming_retry_uses_the_respawned_api_key(monkeypatch):
 
 
 class _SlowDeadTransport(httpx.AsyncBaseTransport):
-    """A dead port can fail after the 100 ms pre-header window, so the failure surfaces inside _stream."""
+    """A dead port can fail after the 100 ms pre-header window, surfacing inside _stream."""
 
     def __init__(
         self,
@@ -492,7 +483,7 @@ def test_streaming_does_not_replay_a_slow_generation_after_the_status_window(mon
 
 
 class _SlowRespawnBackend(_Backend):
-    """The fake reload blocks until the consumer sees a keep-alive sent after the reload began."""
+    """The fake reload blocks until a keep-alive sent after it began is seen."""
 
     def __init__(self):
         super().__init__()
@@ -510,7 +501,7 @@ class _SlowRespawnBackend(_Backend):
 
 @pytest.mark.parametrize("failure_delay", [0, 0.3])
 def test_streaming_keeps_the_stream_alive_while_the_server_respawns(monkeypatch, failure_delay):
-    """Keepalives must continue during a respawn, or a proxy drops the stream before the retry."""
+    """Without keepalives during a respawn, a proxy drops the stream before the retry."""
     monkeypatch.setattr(inf_mod, "_OPENAI_PASSTHROUGH_PENDING_RESPONSE_KEEPALIVE_S", 0.05)
     calls = []
     transport = _SlowDeadTransport(calls, delay = failure_delay)

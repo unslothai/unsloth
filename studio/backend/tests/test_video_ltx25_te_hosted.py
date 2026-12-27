@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5's hosted int8 ConvRot Gemma 4 encoder: when a load takes it, its planning, its load and its fallback."""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,8 +44,6 @@ class _Layer(nn.Module):
 
 
 class _TinyGemma(nn.Module):
-    """The shape of Gemma4UnifiedForConditionalGeneration the worker walks: model.language_model.layers."""
-
     def __init__(
         self,
         d = 256,
@@ -77,7 +73,6 @@ def _confirmed(monkeypatch, value):
 
 
 def test_unset_request_takes_the_hosted_file_only_when_confirmed(monkeypatch):
-    # Auto takes the hosted int8 file when it is on disk or listed by the Hub, else keeps the dense shards (bf16).
     monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
     calls = _confirmed(monkeypatch, True)
     for mode in (None, "auto", ""):
@@ -88,17 +83,15 @@ def test_unset_request_takes_the_hosted_file_only_when_confirmed(monkeypatch):
     _confirmed(monkeypatch, False)
     for mode in (None, "auto", ""):
         assert v25.ltx25_te_prequant_sources(mode, BASE) == {}
-    # An explicit int8 never needs the confirmation: a miss falls back to the at-load quantization.
+    # An explicit int8 needs no confirmation: a miss falls back to at-load quantization.
     assert v25.ltx25_te_prequant_sources("int8", BASE)["text_encoder"].filename == (
         v25.LTX25_TE_HOSTED_FILE
     )
-    # Kill switch: the bf16 auto from before the hosted file, confirmed or not.
     calls = _confirmed(monkeypatch, True)
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")
     assert v25.ltx25_te_prequant_sources(None, BASE) == {}
     assert v25.ltx25_te_prequant_sources("auto", BASE) == {}
     assert calls == []
-    # Auto on a custom pack / the single-file release never takes it either.
     monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
     assert v25.ltx25_te_prequant_sources(None, "someone/LTX-2.5-Diffusers") == {}
     assert v25.ltx25_te_prequant_sources(None, v25.LTX25_SINGLE_FILE_REPO) == {}
@@ -111,14 +104,13 @@ def test_resolve_settles_the_automatic_pick_per_load(monkeypatch):
         resolved = v25.ltx25_resolve_te_request(mode, BASE)
         assert resolved == "int8"
         assert v25.ltx25_te_quant_scheme(resolved) == "int8"
-    # A pre-fetch that could not get the file keeps bf16, never the at-load quantization.
+    # A failed pre-fetch of an automatic pick keeps bf16, never at-load quantization.
     failed = v25.ltx25_resolve_te_request(None, BASE, {"text_encoder": "EntryNotFoundError: 404"})
     assert failed == "none" and v25.ltx25_te_quant_scheme(failed) is None
     assert v25.ltx25_resolve_te_request(None, BASE, {"text_encoder_2": "x"}) == "int8"
     _confirmed(monkeypatch, False)
     assert v25.ltx25_resolve_te_request(None, BASE) == "none"
     assert v25.ltx25_resolve_te_request("auto", "someone/ltx25-pack") == "none"
-    # Explicit requests are untouched: int8 keeps its hosted-else-at-load path, off / none keep bf16.
     for mode in ("int8", "none", "off", "fp8"):
         assert v25.ltx25_resolve_te_request(mode, BASE, {"text_encoder": "x"}) == mode
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")
@@ -143,12 +135,11 @@ def test_int8_request_resolves_to_the_hosted_file(monkeypatch):
             == v25.LTX25_TE_HOSTED_FILE
         )
     monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
-    # none / off pin the bf16 encoder: no hosted file, the dense shards stay in the plan.
     assert v25.ltx25_te_prequant_sources("none", BASE) == {}
     assert v25.ltx25_te_prequant_sources("off", BASE) == {}
-    # Only the base it was cut from, and never the single-file release (its encoder file carries the projections).
+    # The single-file release never takes it: its encoder file carries the projections.
     assert v25.ltx25_te_prequant_sources("int8", "someone/ltx-2.5-finetune") == {}
-    # Exact identity: a custom pack that only shares the folder name keeps its own encoder weights.
+    # Exact identity: a custom pack sharing the folder name keeps its own encoder weights.
     assert v25.ltx25_te_prequant_sources("int8", "/packs/custom/LTX-2.5-Diffusers") == {}
     assert v25.ltx25_te_prequant_sources("int8", "someone/LTX-2.5-Diffusers") == {}
     cached = "/hf/hub/models--Lightricks--LTX-2.5-Diffusers/snapshots/abc123"
@@ -171,7 +162,6 @@ def test_the_video_planner_stages_the_hosted_file(monkeypatch):
     assert sources["text_encoder"].filename == v25.LTX25_TE_HOSTED_FILE
     assert VideoBackend._te_prequant_sources(fam, None, base = BASE) == {}
     assert VideoBackend._te_prequant_sources(fam, "none", base = BASE) == {}
-    # Confirmed, the unset request stages the hosted file too (and so drops the dense text_encoder/ shards).
     _confirmed(monkeypatch, True)
     assert VideoBackend._te_prequant_sources(fam, None, base = BASE)["text_encoder"].filename == (
         v25.LTX25_TE_HOSTED_FILE
@@ -200,7 +190,6 @@ def test_client_hands_the_worker_the_hosted_file(monkeypatch):
     # The scoped snapshot may have skipped the dense shards, so the fallback knows the Hub id.
     assert client.config["hub_repo"] == BASE
     assert v25.start_text_encoder(repo = BASE, te_quant = None, **common).config["te_prequant"] is None
-    # The dense fallback's peak travels with the hosted file, so the worker can refuse it on a short host.
     assert client.config["dense_te_gb"] == v25.LTX25_TE_BF16_GB
 
 
@@ -224,7 +213,6 @@ def _write_tiny_encoder(folder: Path) -> _TinyGemma:
 
 
 def _build(pack: Path, out: Path) -> dict:
-    """The builder runs the worker's own at-load path (here against the stand-in transformers) and saves it."""
     import build_ltx25_te_int8_convrot as builder
     return builder.build(str(pack), out, base = BASE, device = "cpu")
 
@@ -269,7 +257,6 @@ def test_hosted_load_equals_the_at_load_build(tmp_path, monkeypatch):
     out = tmp_path / "hosted.safetensors"
     first = _build(tmp_path / "pack", out)
     assert first["quantized_linears"] == 12
-    # Deterministic: a rebuild is byte-identical.
     again = _build(tmp_path / "pack", tmp_path / "again.safetensors")
     assert again["sha256"] == first["sha256"]
     assert hashlib.sha256(out.read_bytes()).hexdigest() == first["sha256"]
@@ -319,7 +306,6 @@ def test_missing_or_foreign_hosted_file_falls_back_to_the_at_load_build(tmp_path
     _tok, model = worker._load(config)
     assert config["_te_source"] == "quantized_at_load"
     assert type(model.model.language_model.layers[0].mlp.gate_proj).__name__ == "Int8ConvRotLinear"
-    # Built from another base: refused, the dense encoder is quantized instead.
     out = tmp_path / "hosted.safetensors"
     _build(tmp_path / "pack", out)
     config = dict(base, te_prequant = dict(missing, mirror_path = str(out), base = "someone/else"))
@@ -345,7 +331,7 @@ def test_a_rejected_hosted_file_refuses_the_dense_fallback_without_room(tmp_path
             "base": BASE,
         },
     }
-    # One decimal on both sides (#17948), so the need can never read as no more than what is free.
+    # One decimal on both sides (#17948), so the need never reads as no more than what is free.
     with pytest.raises(RuntimeError, match = r"needs about 23\.9 GB of free memory \(8\.0 GB free\)"):
         worker._load(config)
     monkeypatch.setattr(worker, "_available_host_bytes", lambda: 64 * 1000**3)
@@ -394,7 +380,6 @@ def test_offline_dense_fallback_still_tries_the_cached_hub_id(tmp_path, monkeypa
 def test_none_keeps_bf16_and_dense_fallback_reads_the_hub_id(tmp_path, monkeypatch):
     _write_tiny_encoder(tmp_path / "hub")
     _fake_transformers(monkeypatch, tmp_path / "hub")
-    # A scoped snapshot without the encoder shards: the dense read retries the pack's Hub id.
     (tmp_path / "snap").mkdir()
     config = {
         "repo": str(tmp_path / "snap"),
@@ -420,8 +405,7 @@ def _hf_cache_entry(root: Path, repo: str, filename: str, payload: bytes) -> Pat
 
 
 def test_hosted_path_resolves_a_copy_under_the_other_cache_root(tmp_path, monkeypatch):
-    # The server stages with reuse_other_cache_root, so a copy cached only under huggingface_hub's own root counts as
-    # staged (and the dense shards are dropped). The worker must find it too, offline.
+    # A copy only under huggingface_hub's own cache root counts as staged; the worker must find it.
     import huggingface_hub.constants as hub_constants
 
     repo, filename = "unsloth/LTX-2.5-FP8", "LTX-2.5-text_encoder-INT8-ConvRot.safetensors"
@@ -433,7 +417,6 @@ def test_hosted_path_resolves_a_copy_under_the_other_cache_root(tmp_path, monkey
     spec = {"repo": repo, "filename": filename, "mirror_path": None}
     common = {"token": None, "cache_dir": str(configured), "local_files_only": True}
     assert Path(worker._hosted_path(spec, common)).read_bytes() == staged.read_bytes()
-    # A copy under the configured root still wins.
     mine = _hf_cache_entry(configured, repo, filename, b"configured")
     assert Path(worker._hosted_path(spec, common)) == mine
 
@@ -507,8 +490,7 @@ def test_hosted_encoder_keeps_the_servers_fallback_cache_after_spawn(tmp_path, m
 
 
 def test_hosted_path_ignores_the_base_revision(tmp_path, monkeypatch):
-    # ``common`` carries the BASE repo's planned commit; the hosted file lives in unsloth/LTX-2.5-FP8, where that
-    # commit does not exist, so it must be read at the hosted repo's own ref.
+    # common carries the BASE repo's commit, so the hosted file is read at its own repo's ref.
     import huggingface_hub.constants as hub_constants
 
     repo, filename = "unsloth/LTX-2.5-FP8", "LTX-2.5-text_encoder-INT8-ConvRot.safetensors"
@@ -568,7 +550,7 @@ def test_builder_builds_on_the_cpu_when_the_card_is_absent(tmp_path, monkeypatch
 
 
 def _offline_tokenizer_transformers(monkeypatch, folder: Path) -> list:
-    """Fake transformers 5.13: a Hub id with local_files_only raises even on a warm cache; a local folder loads."""
+    """Fake transformers 5.13: a Hub id with local_files_only raises even on a warm cache."""
     _fake_transformers(monkeypatch, folder)
     calls = []
 

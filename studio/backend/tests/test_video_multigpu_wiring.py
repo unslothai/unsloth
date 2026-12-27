@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video backend's multi-GPU call sites, on the fake runtime of test_video_backend, CPU only.
-
-The helpers are unit-tested in test_diffusion_multigpu.py; these pin that a real load / generate / status reaches them:
-the plan refinement, the CFG-parallel arming and the per-card floors of a split in load_pipeline, the CFG render
-release in generate, and the ``multi_gpu`` status key."""
-
 from __future__ import annotations
 
 import sys
@@ -40,7 +34,7 @@ def test_video_load_generate_and_status_reach_the_multi_gpu_layer(
     monkeypatch.setattr(
         V,
         "install_cfg_parallel",
-        lambda pipe, offload_policy = None, logger = None: calls.append("cfg"),
+        lambda pipe, offload_policy = None, logger = None, modality = None: calls.append(modality),
     )
     monkeypatch.setattr(V, "end_cfg_render", lambda pipe: calls.append(("end", pipe)))
     monkeypatch.setattr(V, "multigpu_placement_status", lambda pipe: report)
@@ -60,7 +54,7 @@ def test_video_load_generate_and_status_reach_the_multi_gpu_layer(
 
     backend = V.VideoBackend()
     status = _load_gguf(backend, tmp_path)
-    assert calls == ["refine", "cfg"]
+    assert calls == ["refine", "video"]
     assert sidecar_checked == ["ltx-2", "ltx-2"]
     assert status["multi_gpu"] == report
     assert backend._state.vram_split_cards == floors

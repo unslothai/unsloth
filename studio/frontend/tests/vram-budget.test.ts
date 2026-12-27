@@ -28,7 +28,7 @@ const {
 const VRAM_BUDGET = readSrc("features/settings/api/vram-budget.ts");
 
 test("percent and fraction round-trip exactly across the whole range", () => {
-  // A value that does not survive the round trip reads as changed and re-saves on every remount.
+  // A failed round trip reads as changed and re-saves on every remount.
   const steps = Math.round(
     (VRAM_BUDGET_PERCENT_MAX - VRAM_BUDGET_PERCENT_MIN) /
       VRAM_BUDGET_PERCENT_STEP,
@@ -57,7 +57,7 @@ test("the default fraction is exactly 0.97, not a float-drifted neighbour", () =
 });
 
 test("the bounds mirror the backend range", () => {
-  // vram_budget_settings.py: VRAM_FRACTION_MIN 0.10, MAX 1.00, DEFAULT 0.97.
+  // Mirrors vram_budget_settings.py.
   assert.equal(vramPercentToFraction(VRAM_BUDGET_PERCENT_MIN), 0.1);
   assert.equal(vramPercentToFraction(VRAM_BUDGET_PERCENT_MAX), 1);
   assert.equal(VRAM_BUDGET_PERCENT_DEFAULT, 97);
@@ -73,8 +73,6 @@ test("percentToFraction tolerates an off-grid slider value", () => {
   assert.equal(vramPercentToFraction(90.46), 0.905);
 });
 
-// Source-level (no DOM). Unmount must flush the pending fraction, not just clear the timer:
-// the server-wide budget lives nowhere else.
 const pageSource = readSrc(
   "features/model-picker/components/model-config-page.tsx",
 );
@@ -93,7 +91,6 @@ test("unmount flushes the pending budget save instead of dropping it", () => {
   );
   assert.match(cleanup, /clearTimeout\(saveTimer\.current\)/);
   assert.match(cleanup, /flushVramBudgetSave\(\)/);
-  // Fire-and-forget: the component is gone, so no response may reach its state.
   assert.doesNotMatch(cleanup, /\.then\(setSettings\)/);
 });
 
@@ -107,14 +104,12 @@ test("commit stages the fraction before arming the debounce", () => {
       commit.indexOf("setTimeout("),
     "the fraction must be staged before the debounce is armed",
   );
-  // The flush clears the staged value as it sends, so unmount cannot re-send it.
   const timer = commit.slice(commit.indexOf("setTimeout("));
   assert.match(timer, /flushVramBudgetSave\(\)/);
   assert.doesNotMatch(timer, /updateVramBudgetSettings\(/);
 });
 
 test("the staged fraction is held outside the component that unmounts", () => {
-  // The row unmounts on Run, so a ref inside it cannot be read by the load.
   assert.match(VRAM_BUDGET, /export function stageVramBudgetSave/);
   assert.match(VRAM_BUDGET, /export function flushVramBudgetSave/);
   const flush = VRAM_BUDGET.slice(
@@ -129,7 +124,6 @@ test("the staged fraction is held outside the component that unmounts", () => {
 });
 
 test("Run waits for a staged budget save before starting the load", () => {
-  // If Run stages the load while the PUT is open, the load uses the old fraction.
   const handlerStart = pageSource.indexOf("const handleRun = () => {");
   assert.ok(handlerStart >= 0, "handleRun is gone");
   const handler = pageSource.slice(
@@ -148,7 +142,6 @@ test("Run waits for a staged budget save before starting the load", () => {
 test("the row adopts published settings instead of only its own read", () => {
   const row = vramBudgetRowSource();
   assert.match(row, /subscribeVramBudgetSettings\(/);
-  // A staged edit outranks the publish; a dropped one must not keep the slider on a value no load uses.
   const subscribeAt = row.indexOf("subscribeVramBudgetSettings(");
   const guard = row.slice(subscribeAt, subscribeAt + 260);
   assert.match(guard, /if \(hasStagedVramBudgetSave\(\)\) \{\s*return;/);
@@ -161,7 +154,6 @@ test("Run reports a rejected budget flush instead of voiding it", () => {
     pageSource.indexOf("\n  };", handlerStart),
   );
   const flush = handler.slice(handler.indexOf("settleVramBudgetSave()"));
-  // finally alone re-rejects into an unhandled rejection.
   assert.ok(
     flush.indexOf(".catch(") < flush.indexOf(".finally("),
     "the rejection must be handled before finally starts the load",
@@ -171,7 +163,6 @@ test("Run reports a rejected budget flush instead of voiding it", () => {
 });
 
 test("budget writes are serialised and only the newest publishes", () => {
-  // Overlapping saves could resolve out of order and let the older edit win.
   assert.match(VRAM_BUDGET, /vramBudgetWriteChain/);
   assert.match(VRAM_BUDGET, /vramBudgetWriteGeneration/);
   const update = VRAM_BUDGET.slice(
@@ -185,7 +176,6 @@ test("budget writes are serialised and only the newest publishes", () => {
 });
 
 test("Run also waits for a save the debounce already sent", () => {
-  // After the debounce nothing is staged but the PUT may still be open.
   const settle = VRAM_BUDGET.slice(
     VRAM_BUDGET.indexOf("export function settleVramBudgetSave"),
   );
@@ -215,8 +205,6 @@ test("a read waits behind an open write", () => {
 
 test("the budget reads as a percentage and steps in tenths", () => {
   const row = vramBudgetRowSource();
-  // Without the suffix, 97 sits between controls measured in layers and tokens
-  // and reads as neither.
   assert.match(row, /format=\{\(v\) => `\$\{v\}%`\}/);
   assert.match(row, /step=\{VRAM_BUDGET_PERCENT_STEP\}/);
   const slider = readSrc("features/model-picker/components/advanced-gpu-slider.tsx");
@@ -224,11 +212,9 @@ test("the budget reads as a percentage and steps in tenths", () => {
 });
 
 test("a failed save is re-staged, but never over a newer edit", () => {
-  // The flush cleared the staged value, so a failure restores it while it is still the newest intent.
   const update = VRAM_BUDGET.slice(
     VRAM_BUDGET.indexOf("export function updateVramBudgetSettings"),
   );
-  // Whitespace-collapsed: the formatter wraps this condition across lines.
   const rejection = update
     .slice(update.indexOf("(error: unknown) =>"))
     .replace(/\s+/g, " ");
@@ -242,12 +228,11 @@ test("a failed save is re-staged, but never over a newer edit", () => {
 
 test("the reload notice is refreshed once a load finishes", () => {
   const row = vramBudgetRowSource().replace(/\s+/g, " ");
-  // Nothing remounts this row on a reload in the sidebar editor, so it must refetch.
   assert.match(
     pageSource,
     /const modelLoading = useChatRuntimeStore\(\(s\) => s\.modelLoading\)/,
   );
-  // Falling edge only: a read during the load describes the child being replaced.
+  // Falling edge only: a read during load describes the child being replaced.
   assert.match(
     row,
     /const finished = wasModelLoading\.current && !modelLoading; wasModelLoading\.current = modelLoading;/,
@@ -258,7 +243,6 @@ test("the reload notice is refreshed once a load finishes", () => {
 test("Run waits out the budget save without starting two loads", () => {
   const run = pageSource.slice(pageSource.indexOf("const handleRun = () => {"));
   const body = run.slice(0, run.indexOf("\n  return (")).replace(/\s+/g, " ");
-  // A second click during the PUT would settle the chain again and call onRun twice.
   assert.match(body, /if \(budgetSettling\) \{ return; \}/);
   assert.match(body, /setBudgetSettling\(true\);/);
   assert.match(body, /setBudgetSettling\(false\); onRun\(/);
@@ -273,13 +257,12 @@ test("a save that fails during Run is dropped, not left to race the load", () =>
   const rejection = run
     .slice(run.indexOf("void stagedBudget"))
     .replace(/\s+/g, " ");
-  // onRun's teardown flushes staged values, so a re-staged retry would race the load request.
+  // onRun's teardown flushes staged values, so a re-staged retry would race the load.
   assert.match(rejection, /dropVramBudgetRetry\(\); toast\.error\(/);
 });
 
 test("only the retry is dropped, never a newer edit staged over it", () => {
   const flat = VRAM_BUDGET.replace(/\s+/g, " ");
-  // A drag landing during that PUT stages a newer value that must not be dropped.
   assert.match(flat, /stagedVramBudgetSequence \+= 1;/);
   assert.match(
     flat,
@@ -293,7 +276,7 @@ test("only the retry is dropped, never a newer edit staged over it", () => {
 
 test("a post-load read is not answered by one taken before the load finished", () => {
   const flat = VRAM_BUDGET.replace(/\s+/g, " ");
-  // An in-flight GET describes the child being replaced, so a forced read must not share it.
+  // An in-flight GET describes the old child; a forced read must not share it.
   assert.match(flat, /if \(options\.force\) \{[^}]*inFlightVramBudget = null;/);
   assert.match(
     flat,
@@ -306,7 +289,7 @@ test("a post-load read is not answered by one taken before the load finished", (
 test("the budget closes while Run settles it, instead of racing the load", () => {
   const run = pageSource.slice(pageSource.indexOf("const handleRun = () => {"));
   const body = run.slice(0, run.indexOf("\n  return (")).replace(/\s+/g, " ");
-  // Looping the settle only shrinks the race window; locking the control closes it.
+  // Looping the settle only narrows the race; locking the control closes it.
   assert.match(
     body,
     /setVramBudgetLocked\(true\); const stagedBudget = settleVramBudgetSave\(\);/,
@@ -326,10 +309,9 @@ test("the budget closes while Run settles it, instead of racing the load", () =>
 
 test("a stored budget can be cleared back to the inherited one", () => {
   const row = vramBudgetRowSource().replace(/\s+/g, " ");
-  // Stored beats UNSLOTH_VRAM_FRACTION, so a reset is the only way back to the env value.
+  // Stored beats UNSLOTH_VRAM_FRACTION, so only a reset restores the env value.
   assert.match(row, /\{settings\.isStored && \( <button/);
   assert.match(row, /updateVramBudgetSettings\(null\)/);
-  // A queued drag would otherwise store back what the reset just cleared.
   assert.match(
     row,
     /stageVramBudgetSave\(null\); updateVramBudgetSettings\(null\)/,
@@ -337,7 +319,6 @@ test("a stored budget can be cleared back to the inherited one", () => {
 });
 
 test("Reload is reachable when only the server-wide budget changed", () => {
-  // The budget is on no per-model field, so the page baseline never changes.
   assert.match(
     pageSource.replace(/\s+/g, " "),
     /isActiveModel && atBaseline && !budgetReloadRequired/,
@@ -349,7 +330,6 @@ test("Reload is reachable when only the server-wide budget changed", () => {
 });
 
 test("a read displaced by a forced one does not publish", () => {
-  // The displaced GET still resolves for the old child, so it must not publish.
   assert.match(
     VRAM_BUDGET.replace(/\s+/g, " "),
     /if \( inFlightVramBudget !== read \|\|/,
@@ -371,7 +351,6 @@ test("settling before a load hears about the write that failed", () => {
 
 test("a read does not repaint over a write issued while it was in the air", () => {
   const flat = VRAM_BUDGET.replace(/\s+/g, " ");
-  // A PUT made while the GET is in the air can publish first; the generation detects it.
   assert.match(flat, /const generationAtRead = vramBudgetWriteGeneration;/);
   assert.match(
     flat,
@@ -380,7 +359,6 @@ test("a read does not repaint over a write issued while it was in the air", () =
 });
 
 test("Manual with automatic layers still shows the budget", () => {
-  // --fit-target carries the budget into that mode, so the row must stay visible there.
   assert.match(
     pageSource.replace(/\s+/g, " "),
     /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow showMoeReserve=\{!isManual\} \/> \)\}/,
@@ -388,10 +366,8 @@ test("Manual with automatic layers still shows the budget", () => {
 });
 
 test("a superseded read is refused, not handed back to the caller", () => {
-  // The row applies the return value, so an overtaken read must return null, not stale settings.
   const flat = VRAM_BUDGET.replace(/\s+/g, " ");
   assert.match(flat, /throw new Error\("superseded"\); \}/);
-  // One caller inspects the error to tell an absent route from a failed read.
   assert.match(
     flat,
     /try \{ return await inFlightVramBudget; \} catch( \(error\))? \{/,
