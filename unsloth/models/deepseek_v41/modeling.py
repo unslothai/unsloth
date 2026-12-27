@@ -1010,22 +1010,34 @@ class _DeepseekV41Experts(nn.Module):
         """Raw MXFP4 blocks / scales -> Mxfp4ExpertParam gate_up_proj / down_proj (idempotent)."""
         if "gate_up_blocks" not in self._parameters:
             return self
-        if any(
-            self._parameters[n].is_meta
-            for n in ("gate_up_blocks", "gate_up_scales", "down_blocks", "down_scales")
-        ):
+        raw = ("gate_up_blocks", "gate_up_scales", "down_blocks", "down_scales")
+        if any(self._parameters[n].is_meta for n in raw):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        # offload_layers' disk tier may have spilled these while loading: each is then a placeholder
+        # and `_unsloth_disk` says where its bytes are. disk_ref() raises before anything changes.
+        spilled = {}
+        if any(getattr(self._parameters[n], "_unsloth_disk", None) is not None for n in raw):
+            from unsloth_zoo import block_swap_disk
+            spilled = {n: block_swap_disk.disk_ref(self._parameters[n]) for n in raw}
         for name in ("gate_up", "down"):
             blocks = self._parameters.pop(f"{name}_blocks")
-            scales = self._parameters.pop(f"{name}_scales")
+            scales = self._parameters.pop(f"{name}_scales").data
+            ref = spilled.get(f"{name}_scales")
+            if ref is not None:
+                # Block swap keeps the scales beside the layer on the GPU: read them back.
+                data, _owner = block_swap_disk.read_bytes(ref.store, ref.offset, ref.nbytes)
+                scales = data.view(ref.dtype).view(ref.shape).clone()
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if spilled.get(f"{name}_blocks") is not None:
+                # The blocks stay on disk: BlockSwap refuses the layer without this reference.
+                param._unsloth_disk = spilled[f"{name}_blocks"]
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             # built mid-load by the EP cut: transformers must not re-initialize it
