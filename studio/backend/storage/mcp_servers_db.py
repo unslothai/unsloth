@@ -93,6 +93,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "slack_permissions",
         "tool_permissions_json",
         "sign_in_unchecked",
+        "shared_with_agents",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
