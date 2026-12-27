@@ -106,7 +106,8 @@ async function poll(intervalMs: number): Promise<void> {
     if (!(system || counters || api)) {
       return { failures: state.failures + 1, systemFailures };
     }
-    const rates = throughputAt(api, state.api);
+    // Replies that finished during a gap did not all run at once.
+    const rates = throughputAt(api, gap ? null : state.api);
     const memory = system?.memory;
     const sample: MonitorSample = {
       t: Date.now(),

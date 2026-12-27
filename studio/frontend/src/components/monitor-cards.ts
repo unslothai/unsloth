@@ -100,7 +100,16 @@ export function ggufOnlyCards(system: GpuInventories | null | undefined): GpuDev
   }
   const backends = inference.backend?.split("+") ?? [];
   if (backends.length > 1) {
-    return inference.devices.filter((device) => device.index_kind === "vulkan");
+    if (backends.includes(gpu.backend ?? "")) {
+      return inference.devices.filter((device) => device.index_kind === "vulkan");
+    }
+    // ROCm or XPU training: the CUDA card is the extra one, and Vulkan repeats the training card.
+    const shown = gpu.devices.map((device) => shortCardName(device.name));
+    return inference.devices.filter((device) => {
+      const at = device.index_kind === "vulkan" ? shown.indexOf(shortCardName(device.name)) : -1;
+      if (at >= 0) shown.splice(at, 1);
+      return at < 0;
+    });
   }
   if (backends[0] === "vulkan") {
     return inference.devices.filter(
@@ -143,7 +152,7 @@ export function monitorGpus(system: GpuInventories | null | undefined): MonitorG
       };
     }),
     ...extra.map((device, position) => ({
-      key: `gguf-${device.index ?? position}`,
+      key: `gguf-${device.index_kind === "vulkan" ? "" : "native-"}${device.index ?? position}`,
       device,
       name: shortCardName(device.name),
       label: null,

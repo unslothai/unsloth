@@ -197,6 +197,18 @@ test("a card only llama.cpp can use gets its own entry, once", () => {
   assert.deepEqual([vulkan(true), vulkan(null), vulkan(false)], [1, 1, 2]);
 });
 
+test("beside ROCm training the CUDA card is the extra one, and the Radeon shows once", () => {
+  const trained = { ...radeon, index: 0, index_kind: "physical", name: "AMD Radeon RX 7900 XTX" } as GpuDevice;
+  const gpus = monitorGpus({
+    gpu: gpuInfo("rocm", [trained]),
+    inference_gpu: gpuInfo("cuda+vulkan", [rtx, radeon]),
+  });
+  assert.deepEqual(gpus.map(({ name, ggufOnly }) => [name, ggufOnly]), [
+    ["RX 7900 XTX", false],
+    ["RTX 4090", true],
+  ]);
+});
+
 test("memory an iGPU borrows from the system is never called VRAM", () => {
   const pooled = { ...igpu, shared_memory_host_backed_gb: 36.23 };
   const gpus = monitorGpus({ gpu: gpuInfo("rocm", [r9700(0, 14.6), pooled]) });

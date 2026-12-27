@@ -10,6 +10,9 @@ import pytest
 import routes.system_live as system_live
 from utils.hardware import gpu_sensors, hardware as hw, nvidia
 
+# sysfs names like 0000:03:00.0 are not valid Windows paths.
+posix_only = pytest.mark.skipif(os.name == "nt", reason = "simulates Linux sysfs")
+
 
 def _card(root, bdf, driver, files, hwmon):
     device = root / bdf
@@ -38,6 +41,7 @@ def _vulkan(name, pci_id, **extra):
     return {"index": 0, "index_kind": "vulkan", "name": name, "pci_id": pci_id, **extra}
 
 
+@posix_only
 def test_a_vulkan_amd_card_gets_its_own_sensors(linux):
     _card(
         linux,
@@ -60,6 +64,7 @@ def test_a_vulkan_amd_card_gets_its_own_sensors(linux):
     assert device["vram_used_gb"] == 18.2
 
 
+@posix_only
 def test_intel_reads_the_package_sensor_and_derives_watts_from_energy(linux, monkeypatch):
     clock = {"now": 100.0}
     monkeypatch.setattr(gpu_sensors.time, "monotonic", lambda: clock["now"])
@@ -74,8 +79,11 @@ def test_intel_reads_the_package_sensor_and_derives_watts_from_energy(linux, mon
     clock["now"] += 2.0
     (linux / "0000:03:00.0" / "hwmon" / "hwmon1" / "energy1_input").write_text("241000000")
     assert gpu_sensors.linux_card("0000:03:00.0") == {"temperature_c": 58.0, "power_draw_w": 120.0}
+    clock["now"] += 3600.0
+    assert gpu_sensors.linux_card("0000:03:00.0") == {"temperature_c": 58.0}
 
 
+@posix_only
 def test_an_unknown_card_or_driver_reads_nothing(linux):
     _card(linux, "0000:01:00.0", "nouveau", {"gpu_busy_percent": 5}, [])
     assert gpu_sensors.linux_card("0000:01:00.0") == {}
@@ -159,6 +167,7 @@ def test_mig_slices_share_their_cards_temperature(monkeypatch):
         assert hw._mig_parent_temperatures(rows) == {"0": 61.0}
 
 
+@posix_only
 def test_disk_rate_counts_a_write_once_under_luks_and_lvm(monkeypatch):
     counted = SimpleNamespace(read_bytes = 10, write_bytes = 100)
     names = ("nvme0n1", "nvme0n1p3", "dm-0", "dm-1", "loop0")
@@ -174,7 +183,9 @@ def test_disk_rate_counts_a_write_once_under_luks_and_lvm(monkeypatch):
 @pytest.mark.parametrize(
     ("platform", "nics", "real"),
     [
-        ("linux", ("lo", "eth0", "docker0", "veth12", "tun0"), "eth0"),
+        pytest.param(
+            "linux", ("lo", "eth0", "docker0", "veth12", "tun0"), "eth0", marks = posix_only
+        ),
         ("darwin", ("lo0", "en0", "utun3", "bridge0"), None),
     ],
 )

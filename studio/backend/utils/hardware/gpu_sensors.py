@@ -21,6 +21,7 @@ _PCI_ROOT = "/sys/bus/pci/devices"
 _TEMPERATURE_FILE = {"amdgpu": "temp1_input", "i915": "temp1_input", "xe": "temp2_input"}
 _POWER_LIMIT_FILE = {"amdgpu": "power1_cap", "i915": "power1_max", "xe": "power1_max"}
 _ENERGY_MIN_WINDOW_S = 0.5
+_ENERGY_MAX_WINDOW_S = 30.0
 
 _wanted: contextvars.ContextVar[bool] = contextvars.ContextVar("unsloth_gpu_sensors", default = False)
 _energy_lock = threading.Lock()
@@ -88,7 +89,9 @@ def _energy_watts(path: str) -> Optional[float]:
         if before is not None and now - before[0] < _ENERGY_MIN_WINDOW_S:
             return before[2]
         watts = None
-        if before is not None and joules >= before[1]:
+        # Older than this it is an average over a pause, not the draw now.
+        recent = before is not None and now - before[0] <= _ENERGY_MAX_WINDOW_S
+        if recent and joules >= before[1]:
             watts = round((joules - before[1]) / 1e6 / (now - before[0]), 1)
         _energy[path] = (now, joules, watts)
         return watts
