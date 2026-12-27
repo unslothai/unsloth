@@ -750,7 +750,6 @@ def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_
         if (quant, card) in plain:
             assert flags["vknodraft"][0] == plain[quant, card], (quant, card)
             assert none["env_added"].get(plans_env) == "1", (quant, card)
-            # A Ryzen APU beside ROCm torch: no --fit-target, so llama.cpp keeps its 1024 MiB.
             assert flags["vkapu"] == (None, drafter), (quant, card)
         for arm in ("vkown", "vkneutral"):
             assert flags[arm] == flags["vkroom"], (quant, card, arm)

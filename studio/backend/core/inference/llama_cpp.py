@@ -18183,8 +18183,7 @@ class _Qwen4VulkanRoom(NamedTuple):
     draft_fit_target: Optional[int] = None
 
 
-# Measured on a 9.6 GiB Radeon: a full context at 512 left 110 MiB free. Flash attention's f16 K/V copy is counted
-# twice for 30 ms (up to 240 MiB). Only with kept buffer plans: without them the compute buffer is counted twice too.
+# Measured on a 9.6 GiB Radeon; holds only with kept buffer plans.
 _QWEN4_VULKAN_ROOMS = (
     _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_10, _QWEN4_LONG_CTX_QUANTS[0], 896, 1024),
     _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_8, _QWEN4_LONG_CTX_QUANTS[0], 896, 960),
@@ -18228,7 +18227,6 @@ def _qwen4_vulkan_fit_target_argv(
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
     flags = ("--fit-target", "-fitt")
-    # Beside an APU Studio may leave the flag out: llama.cpp's own 1024 MiB is enough room.
     if _last_flag_value(cmd, frozenset(flags)) is None:
         return None
     room = _qwen4_vulkan_room(_last_flag_value(cmd, frozenset({"-m", "--model"})), free_mib)

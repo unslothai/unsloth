@@ -25,7 +25,6 @@ ALLOWED: dict[tuple[str, str, int, int], str] = {
         8,
         32,
     ): "MTP with a small expert cache: Radeon run due 2026-12-31",
-    # With ROCm, 2 drafts write 4% slower at this size; Vulkan gains there.
     (
         "rocm-linux",
         "qwen4_35b_a3b_q4kxl",
