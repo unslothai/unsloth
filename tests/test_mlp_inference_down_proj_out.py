@@ -47,3 +47,19 @@ def test_down_proj_out_matches_its_output(monkeypatch, module, fn, hidden, inter
         ref = mlp.down_proj(act(mlp.gate_proj(X)) * mlp.up_proj(X))
     torch.testing.assert_close(y, ref)
     assert (outs[-1] is not None) == (intermediate >= hidden)
+
+
+@pytest.mark.parametrize("activation", [torch.nn.ReLU, torch.nn.GELU])
+def test_cached_mlp_uses_the_same_activation_as_prefill(activation):
+    torch.manual_seed(0)
+    mlp = types.SimpleNamespace(
+        gate_proj = torch.nn.Linear(16, 32, bias = False),
+        up_proj = torch.nn.Linear(16, 32, bias = False),
+        down_proj = torch.nn.Linear(32, 16, bias = False),
+        act_fn = activation(),
+    )
+    X = torch.randn(1, 4, 16)
+    with torch.no_grad():
+        prefill = mlp.down_proj(mlp.act_fn(mlp.gate_proj(X)) * mlp.up_proj(X))
+        cached = llama.fast_swiglu_inference(mlp, X[:, -1:])
+    torch.testing.assert_close(cached, prefill[:, -1:])

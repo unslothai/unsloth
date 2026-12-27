@@ -1237,7 +1237,10 @@ def fast_swiglu_inference(
 
     up = fast_linear_forward(self.up_proj, X, out = temp_up)
 
-    gate = torch_nn_functional_silu(gate, inplace = True)
+    if _fast_lora.has_silu_activation(self) or getattr(self, "act_fn", None) is None:
+        gate = torch_nn_functional_silu(gate, inplace = True)
+    else:
+        gate = self.act_fn(gate)
     gate *= up
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).

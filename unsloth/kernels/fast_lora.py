@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import torch
+from transformers.activations import ACT2FN
 from unsloth_zoo.utils import Version
 from .utils import (
     _LORA_DTENSOR,
@@ -135,12 +136,14 @@ def _lora_dropout_p(
     return p if p < 1 else None
 
 
+# ACT2FN constructs a module on lookup. Decode checks the activation once per layer and token.
+_SILU_TYPES = (type(ACT2FN["silu"]), torch.nn.SiLU)
+
+
 def has_silu_activation(mlp):
     """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
-    from transformers.activations import ACT2FN
-
     activation = getattr(mlp, "act_fn", None)
-    return type(activation) in (type(ACT2FN["silu"]), torch.nn.SiLU) and (
+    return type(activation) in _SILU_TYPES and (
         getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
     )
 
