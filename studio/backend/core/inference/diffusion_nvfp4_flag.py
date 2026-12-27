@@ -80,12 +80,15 @@ def nvfp4_checkpoint_disabled_message() -> str:
     )
 
 
-def refuse_disabled_nvfp4_checkpoint(*model_paths: Optional[str]) -> None:
+def refuse_disabled_nvfp4_checkpoint(
+    model_path: Optional[str],
+    base_repo: Optional[str] = None,
+    filename: Optional[str] = None,
+) -> None:
     """An NVFP4 checkpoint path bypasses the scheme gates."""
     if nvfp4_diffusion_enabled():
         return
     from .diffusion_prequant import declares_nvfp4_checkpoint
 
-    for path in model_paths:
-        if path and declares_nvfp4_checkpoint(path):
-            raise ValueError(nvfp4_checkpoint_disabled_message())
+    if declares_nvfp4_checkpoint(model_path, filename) or declares_nvfp4_checkpoint(base_repo):
+        raise ValueError(nvfp4_checkpoint_disabled_message())

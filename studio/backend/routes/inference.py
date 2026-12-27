@@ -57414,6 +57414,7 @@ async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
             refuse_disabled_nvfp4_checkpoint,
             getattr(request, "model_path", None),
             getattr(request, "base_repo", None),
+            getattr(request, "gguf_filename", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
