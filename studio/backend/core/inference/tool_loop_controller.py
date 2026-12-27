@@ -1617,6 +1617,7 @@ class ToolLoopController:
         self._refused_batch = self._ended_by_refusal = False
         self._declined: Counter[str] = Counter()
         self._batch_names_a_tool = False
+        self._pictures: Any = None
         self._force_final_answer = False
         # Hashed: a result can hold images.
         self._outcomes: set[tuple[str, int]] = set()
@@ -1663,6 +1664,32 @@ class ToolLoopController:
             in self._allowed_tool_names
             for call in tool_calls or ()
         )
+        pictures = sum(
+            self.resolved_tool_name((call.get("function") or {}).get("name")) in PICTURE_CHAT_TOOLS
+            for call in tool_calls or ()
+        )
+        self._pictures = None
+        if pictures > 1:
+            from .chat_media_swap import PictureBatch
+            self._pictures = PictureBatch()
+
+    def before_tool(self, decision: ToolCallDecision) -> None:
+        if self._pictures is None:
+            return
+        if decision.tool_name in PICTURE_CHAT_TOOLS:
+            from .chat_media_swap import picture_batch
+            picture_batch.set(self._pictures)
+        else:
+            self._pictures.close(None)
+
+    def end_batch(self, timeout: float = 1.0) -> bool:
+        if self._pictures is None:
+            return True
+        if not self._pictures.close(timeout):
+            return False
+        pictures, self._pictures = self._pictures, None
+        pictures.check_chat()
+        return True
 
     def is_answer_sign(self, name: Any) -> bool:
         return (
