@@ -443,19 +443,37 @@ def test_prewarm_keeps_all_shards_when_index_matches(monkeypatch, tmp_path):
     assert "model-00002-of-00002.safetensors" in allow
 
 
+_MXFP4 = (True, "mxfp4")
+
+
 @pytest.mark.parametrize(
-    "free, other_disk, push, cached",
-    [(50, False, False, 0), (70, False, False, 1), (50, True, False, 1), (50, False, True, 1)],
+    "free, kind, dtype, other_disk, push, cached",
+    [
+        (50, _MXFP4, None, False, False, 0),
+        # Fits only when the zoo reads the packed files from the cache.
+        (60, _MXFP4, None, False, False, 0),
+        (70, _MXFP4, None, False, False, 1),
+        (50, _MXFP4, None, True, False, 1),
+        (50, _MXFP4, None, False, True, 1),
+        # GPTQ, AWQ and INT4 report as not quantized.
+        (50, (False, None), None, False, False, 0),
+        (70, (False, None), None, False, False, 1),
+        # A scale in another shard makes the zoo write an FP8 shard twice.
+        (70, (True, "fp8"), None, False, False, 0),
+        (80, (True, "fp8"), None, False, False, 1),
+        (100, _MXFP4, "float32", False, False, 0),
+        (140, _MXFP4, "float32", False, False, 1),
+    ],
 )
 def test_the_export_gets_the_disk_before_the_cache(
-    monkeypatch, tmp_path, free, other_disk, push, cached
+    monkeypatch, tmp_path, free, kind, dtype, other_disk, push, cached
 ):
     fn, stubs = _build_env(
         monkeypatch,
         tmp_path,
         shards = [(f"model-{i:05}-of-00003.safetensors", 4_600_000_000) for i in (1, 2, 3)],
         free_bytes = free * 10**9,
-        base_source = ("unsloth/gpt-oss-20b", False, None, True, "mxfp4"),
+        base_source = ("unsloth/gpt-oss-20b", False, None, *kind),
     )
     fn.__globals__["_shares_filesystem"] = lambda cache, export: not other_disk
     # The call as unsloth_generic_save makes it.
@@ -466,7 +484,19 @@ def test_the_export_gets_the_disk_before_the_cache(
         and getattr(node.func, "id", None) == "_prewarm_base_model_hub_cache"
     )
     names = dict(model = _FakePeftModel(), token = None, save_method = "merged_16bit")
-    names.update(save_directory = str(tmp_path / "export"), push_to_hub = push)
+    names.update(save_directory = str(tmp_path / "export"), push_to_hub = push, dtype = dtype)
+    names["_requests_float32"] = lambda dtype: dtype == "float32"
     names["_prewarm_base_model_hub_cache"] = fn
     eval(compile(ast.Expression(call), str(_SAVE_PY), "eval"), names)
     assert len(stubs.snapshot_download.calls) == cached
+
+
+def test_a_16bit_original_keeps_the_old_rule(monkeypatch, tmp_path):
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        shards = [("model.safetensors", 41 * 10**9)],
+        free_bytes = 83 * 10**9,
+    )
+    fn(_FakePeftModel(), save_method = "merged_16bit", save_directory = str(tmp_path / "export"))
+    assert len(stubs.snapshot_download.calls) == 1
