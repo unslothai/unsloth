@@ -668,3 +668,29 @@ def test_the_page_counts_the_prompt_that_goes_on(chat, monkeypatch):
     before = _tokens(chat.payloads[-1]["messages"])
     done = [{"role": "assistant", "content": "Done."}, asked[-1]]
     assert counted == before + _tokens(done)
+
+
+@pytest.mark.parametrize("differs", ["the call", "what it printed", "an earlier turn"])
+def test_two_temporary_chats_that_open_the_same_way(chat, monkeypatch, differs):
+    chat = chat(saved = False, ids = "call_0")
+    chat.say("Look.", calls = 1)
+    chat.say("Read all files.", calls = CALLS)
+    record = dict(turn_record._SENT)
+    cut = next(iter(record.values())).cut["function"]["arguments"]
+    other = [dict(message) for message in chat.history]
+    asked = max(i for i, m in enumerate(other) if m["role"] == "user")
+    call = {"id": "call_0", "type": "function", "function": {"name": "terminal", "arguments": cut}}
+    if differs == "the call":
+        call["function"] = {"name": "terminal", "arguments": '{"command": "ls"}'}
+    printed = "x" if differs == "what it printed" else chat.output(json.loads(cut)["command"])
+    if differs == "an earlier turn":
+        other[2]["content"] = "x"
+    other[asked + 1 :] = [
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_0", "name": "terminal", "content": printed},
+        {"role": "assistant", "content": "Done."},
+    ]
+    chat.history = list(other)
+    sent, report = chat.say("Make a commit.")
+    assert sent[0] == [*map(_plain, other), ("user", "Make a commit.", [])] and not report
+    assert turn_record._SENT == record

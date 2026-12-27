@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from heapq import heapify, heappop, heappush, heapreplace
-from itertools import accumulate, chain, groupby, islice, zip_longest
+from itertools import accumulate, chain, groupby, islice, takewhile, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin, task_list
@@ -1156,15 +1156,30 @@ def rows_after_cut(rows: list[dict], cut: Optional[dict]) -> Optional[list[dict]
     return rows[at:] or None
 
 
-def _said(messages: list[dict]) -> list[tuple]:
-    rows = ((m.get("role"), _text_of(m).strip()) for m in messages if m.get("role") != "tool")
-    return [row for row in rows if row[1]]
+def _said(messages: list[dict], calls: bool) -> list[tuple]:
+    rows = (
+        (
+            m.get("role"),
+            _text_of(m).strip(),
+            [_named(c) for c in m.get("tool_calls") or () if calls],
+        )
+        for m in messages
+        if calls or m.get("role") != "tool"
+    )
+    return [row for row in rows if row[1] or row[2]]
+
+
+def _printed_by(call: dict, rows: list[dict]) -> Optional[str]:
+    """How the newest result of ``call`` in ``rows`` begins."""
+    own = (source_of(m) for m in reversed(rows) if m.get("tool_call_id") == call.get("id"))
+    return next((_text_of(m)[:200] for m in own), None)
 
 
 class _Sent(NamedTuple):
     """How the prompt of a run began after its newest cut; ``cut`` is the last call that went, if the run lost one."""
 
     cut: Optional[dict]
+    printed: Optional[str]
     said: list[tuple]
     before: list[dict]
     request: dict
@@ -1195,6 +1210,8 @@ class TurnRecord:
         self._chat = chat
         self._extends = extends
         self._thinking = thinking
+        # Only its opening tells a chat that is not saved from another: its calls have to be the same too.
+        self._unsaved = chat is not None and chat[1] == ""
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
         self.boundary: dict = {}
@@ -1231,18 +1248,21 @@ class TurnRecord:
         self._sent = None
         asked, start = _followup_index(messages, source), _followup_index(sent, source)
         alive = {id(message) for message in kept}
-        cut, left = None, set()
-        for message in messages[len(messages) if asked is None else asked + 1 :]:
+        cut, place, left = None, 0, set()
+        turn = messages[len(messages) if asked is None else asked + 1 :]
+        for at, message in enumerate(turn):
             if message.get("tool_calls") and id(message) in alive:
                 left.add(id(message))
             elif message.get("tool_calls"):
-                cut, left = message["tool_calls"][-1], set()
+                cut, place, left = source_of(message)["tool_calls"][-1], at + 1, set()
         end = next((i for i, message in enumerate(sent) if id(message) in left), len(sent))
         if source and (start or end > 1) and (cut.get("id") if cut else left):
             self._request = sent[start]
+            results = list(takewhile(lambda m: m.get("role") == "tool", turn[place:]))
             self._sent = _Sent(
                 cut,
-                _said(source),
+                _printed_by(cut, results) if cut else None,
+                _said(source, self._unsaved),
                 sent[:start],
                 sent[start],
                 sent[start + 1 : end],
@@ -1304,7 +1324,7 @@ class TurnRecord:
             return None
         said: list[tuple] = []
         for asked, message in enumerate(messages):
-            said += _said([message])
+            said += _said([message], self._unsaved)
             if message.get("role") == "user" and said == sent.said:
                 break
             if len(said) > len(sent.said):
@@ -1317,7 +1337,13 @@ class TurnRecord:
                 if _SENT.get(self._chat) is sent:
                     del _SENT[self._chat]
             return None
-        run = rows_after_cut(messages[asked + 1 :], sent.cut)
+        rows = messages[asked + 1 :]
+        run = rows_after_cut(rows, sent.cut)
+        if run and self._unsaved and sent.cut:
+            gone = rows[: len(rows) - len(run)]
+            call = next(c for m in reversed(gone) for c in reversed(m.get("tool_calls") or ()))
+            if (_named(call), _printed_by(call, gone)) != (_named(sent.cut), sent.printed):
+                return None
         return (sent, asked, run) if run and self._stays(run, sent.thinking) else None
 
     def request_of_run(self, messages: list[dict]) -> Optional[int]:
