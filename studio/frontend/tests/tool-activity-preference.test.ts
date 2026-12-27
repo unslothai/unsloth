@@ -67,7 +67,6 @@ test("a saved copy of the old thinking default moves to collapsed once", async (
   };
   assert.equal(await load("auto", 1), "collapsed");
   assert.equal(await load("expanded", 1), "expanded");
-  // Picked after the change, so it is a choice.
   assert.equal(await load("auto", 2), "auto");
   await rehydrateFrom(LEGACY_STATE);
 });
