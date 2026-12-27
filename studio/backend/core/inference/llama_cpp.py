@@ -12071,6 +12071,8 @@ def _gemma_shared_assistant(path, caps, args, env) -> bool:
 _GEMMA_SHARED_MTP_UBATCH_ENV = "UNSLOTH_GEMMA_SHARED_MTP_UBATCH"
 # Resident Gemma 4 shared-KV MTP plans price the assistant buffer at max(1, slots) rows, not target ubatch.
 _GEMMA_SHARED_MTP_RESIDENT_CTX_ENV = "UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX"
+# Parked chats may take a little more RAM where parking would just miss a full context for each of them.
+_PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
 
 
 def _gemma_shared_mtp_n_ubatch(
@@ -35264,6 +35266,7 @@ class LlamaCppBackend:
         draft_bytes: Optional[int] = None,
         draft_kv_bytes: Optional[int] = None,
         every_slot: bool = False,
+        wide: bool = False,
     ) -> int:
         """--preempt-ram MiB within spare host RAM; prompt_cache_bytes None = one full context; draft_bytes has its KV."""
         target = draft = 0
@@ -35309,6 +35312,7 @@ class LlamaCppBackend:
             expert_host_bytes = expert_host,
             draft_kv_bytes = draft_kv_bytes,
             every_slot = every_slot,
+            wide = wide,
         )
 
     def _parking_measured(self, binary: Optional[str]) -> bool:
@@ -57151,6 +57155,7 @@ class LlamaCppBackend:
                             draft_bytes = _preempt_draft_bytes(ctx),
                             draft_kv_bytes = _preempt_draft_kv_bytes(ctx),
                             every_slot = not _preempt.preempt_switch_forced(),
+                            wide = _moe_switch(_PARK_WIDE_ENV) != "off",
                         )
 
                     def _preempt_draft_kv_bytes(ctx: int) -> Optional[int]:
