@@ -199,7 +199,7 @@ def test_a_full_run_writes_images_that_dataset_pages_show(tmp_path, provider, mo
         zip_path.unlink()
         assert filename.endswith(".zip")
         assert sorted(n for n in names if n.startswith("images/")) == [
-            str(p.relative_to(dataset_dir)) for p in images
+            p.relative_to(dataset_dir).as_posix() for p in images
         ]
 
 
