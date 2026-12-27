@@ -57687,7 +57687,7 @@ def _refuse_disabled_nvfp4_request(request: Any) -> None:
         raise HTTPException(status_code = 400, detail = str(exc))
 
 
-async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
+async def _refuse_disabled_nvfp4_checkpoint(request: Any, allow_network: bool = True) -> None:
     """Must run after account checks."""
     from core.inference.diffusion_nvfp4_flag import (
         nvfp4_diffusion_enabled,
@@ -57701,6 +57701,9 @@ async def _refuse_disabled_nvfp4_checkpoint(request: Any) -> None:
             refuse_disabled_nvfp4_checkpoint,
             getattr(request, "model_path", None),
             getattr(request, "base_repo", None),
+            getattr(request, "gguf_filename", None),
+            getattr(request, "hf_token", None),
+            allow_network,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
@@ -58198,7 +58201,7 @@ async def load_diffusion_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request)
+    await _refuse_disabled_nvfp4_checkpoint(request, allow_network)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "image", user_initiated = user_initiated
