@@ -15108,12 +15108,11 @@ class VideoBackend:
             and not _ltx_dev_gguf(fam, gguf_filename, repo_id, display_repo_id, variant_id)
         ):
             from . import diffusion_gguf_w8a8
-            if diffusion_gguf_w8a8.takes_file(fam, gguf_filename):
-                self._start_int8_check_builds(
-                    diffusion_gguf_w8a8.early_build_spec(fam, target, transformer_quant_requested),
-                    target,
-                    _load_token,
-                )
+            self._start_int8_check_builds(
+                diffusion_gguf_w8a8.early_build_spec(fam, target, transformer_quant_requested),
+                target,
+                _load_token,
+            )
 
         ltx25_client = None
         ltx25_dev = False
@@ -16649,23 +16648,17 @@ class VideoBackend:
         ):
             from . import diffusion_gguf_w8a8
 
-            int8_linears = 0
-            if diffusion_gguf_w8a8.takes_file(fam, gguf_filename):
-                denoisers = [getattr(pipe, "transformer", None)]
-                # Wan 2.2 A14B has a second one for the low-noise steps.
-                if getattr(pipe, "transformer_2", None) is not None:
-                    denoisers.append(pipe.transformer_2)
-                int8_linears = sum(
-                    diffusion_gguf_w8a8.install(
-                        denoiser,
-                        fam,
-                        target,
-                        requested = transformer_quant_requested,
-                        logger = logger,
-                    )
-                    for denoiser in denoisers
-                )
-            if int8_linears:
+            denoisers = [getattr(pipe, "transformer", None)]
+            # Wan 2.2 A14B has a second one for the low-noise steps.
+            if getattr(pipe, "transformer_2", None) is not None:
+                denoisers.append(pipe.transformer_2)
+            if diffusion_gguf_w8a8.install_all(
+                denoisers,
+                fam,
+                target,
+                requested = transformer_quant_requested,
+                logger = logger,
+            ):
                 speed_optims += (diffusion_gguf_w8a8.SPEED_OPTIM,)
                 from .diffusion_attention import _auto_request
                 from .diffusion_int8_attention import BACKEND as INT8_ATTENTION

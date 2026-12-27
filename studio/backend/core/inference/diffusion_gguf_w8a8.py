@@ -15,9 +15,10 @@ from typing import Any, Optional
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
-# Ryzen AI Max only, with 4-bit files as for pictures: wider files were picked for their precision.
+# Ryzen AI Max only, with files of up to 4 bits: wider ones were picked for their precision.
 WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b"})
 WAN_ARCHS = frozenset({"gfx1151"})
+_WAN_MAX_BITS = 5.4  # mean per weight: Q4_K_M has 5.3, Q5_K_S 5.5
 VIDEO_FAMILIES = FAMILIES | WAN_FAMILIES
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 # gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
@@ -41,13 +42,6 @@ def enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
-def takes_file(family: Any, gguf_filename: Optional[str]) -> bool:
-    if getattr(family, "name", None) not in WAN_FAMILIES:
-        return True
-    from .diffusion_gguf_int8 import narrow_enough
-    return narrow_enough(gguf_filename)
-
-
 def _card_index(target: Any) -> int:
     import torch
     device = torch.device(getattr(target, "torch_device", None) or "cuda")
@@ -58,7 +52,7 @@ def early_build_spec(
     family: Any,
     target: Any,
     requested: Optional[str] = None,
-    families: Any = VIDEO_FAMILIES,
+    families: Any = FAMILIES,
 ) -> Optional[dict]:
     try:
         if getattr(family, "name", None) not in families:
@@ -172,6 +166,8 @@ def install(
     start = checked = time.perf_counter()
     try:
         why = _refusal(family, target, requested)
+        if not why and name in WAN_FAMILIES and _mean_bits(transformer) > _WAN_MAX_BITS:
+            why = "the file has over 4 bits"
         marked = 0 if why else mark(transformer, name, types = types, min_rows = min_rows)
         if marked:
             from . import diffusion_gguf_rotq_triton as gguf_rotq
@@ -210,6 +206,26 @@ def install(
         else:
             logger.info("diffusion.gguf_w8a8: bf16 multiply kept (%s)", why or "no matching linear")
     return marked
+
+
+def install_all(
+    denoisers: list,
+    family: Any,
+    target: Any,
+    *,
+    logger: Any = None,
+    **kwargs: Any,
+) -> int:
+    """Every denoiser multiplies in INT8, or none does."""
+    counts = [install(dit, family, target, logger = logger, **kwargs) for dit in denoisers]
+    if all(counts):
+        return sum(counts)
+    for dit, count in zip(denoisers, counts):
+        if count:
+            unmark(dit)
+            if logger is not None:
+                logger.info("diffusion.gguf_w8a8: bf16 multiply kept in both denoisers")
+    return 0
 
 
 def _multiply_name(target: Any) -> str:
@@ -280,8 +296,22 @@ def mark(
     for module in transformer.modules():
         _mark_shared(module)
         _fold_gelu(module)
-    setattr(transformer, _WHOLE, bool(count) and not left)
+    # Only LTX gains INT8 attention from being whole.
+    setattr(transformer, _WHOLE, bool(count) and not left and family not in WAN_FAMILIES)
     return count
+
+
+def _mean_bits(transformer: Any) -> float:
+    """Bits per block weight as loaded: a renamed file's name can be wrong or name no type."""
+    from diffusers.quantizers.gguf.utils import GGUFLinear
+
+    linears = [
+        m
+        for n, m in transformer.named_modules()
+        if n.startswith("blocks.") and isinstance(m, GGUFLinear)
+    ]
+    stored = sum(m.weight.numel() * m.weight.element_size() for m in linears)
+    return 8 * stored / max(1, sum(m.in_features * m.out_features for m in linears))
 
 
 def _packed(module: Any, types: Any) -> bool:

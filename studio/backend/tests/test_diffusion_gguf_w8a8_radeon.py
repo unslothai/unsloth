@@ -152,6 +152,33 @@ def _wan_dit():
     ).eval()
 
 
+def _pack_wan(
+    dit,
+    kind = "Q4_0",
+    wide = (),
+):
+    import gguf
+    from diffusers.quantizers.gguf import utils as gguf_utils
+    from .test_video_gguf_lora import _pack
+
+    dense = {
+        n: m.weight.detach().float().numpy()
+        for n, m in dit.named_modules()
+        if n and type(m) is torch.nn.Linear
+    }
+    _pack(dit, torch.bfloat16)
+    for name, weight in dense.items():
+        if weight.shape[1] % 256:
+            continue
+        quant = gguf.GGMLQuantizationType["Q8_0" if name.endswith(tuple(wide) or ("-",)) else kind]
+        dit.get_submodule(name).weight = gguf_utils.GGUFParameter(
+            torch.from_numpy(gguf.quants.quantize(weight, quant).copy()),
+            requires_grad = False,
+            quant_type = quant,
+        )
+    return dit
+
+
 @pytest.mark.parametrize("name", ["wan2.2-ti2v-5b", "wan2.2-t2v-a14b"])
 @pytest.mark.parametrize(
     "backend, arch, taken",
@@ -165,23 +192,60 @@ def _wan_dit():
 def test_a_wan_gguf_takes_it_on_ryzen_ai_max_only(w8, radeon, name, backend, arch, taken):  # noqa: F811
     radeon.arch, radeon.target.backend = arch, backend
     family = types.SimpleNamespace(name = name)
-    assert (w8.early_build_spec(family, radeon.target) is not None) is taken
+    assert w8.early_build_spec(family, radeon.target) is None
     pytest.importorskip("peft")
-    from .test_video_gguf_lora import _pack
-
-    dit = _pack(_wan_dit(), torch.bfloat16)
+    dit = _pack_wan(_wan_dit())
     # Q, K, V and out of both attentions, two feed-forward layers, in each of two blocks
     assert w8.install(dit, family, radeon.target) == (20 if taken else 0)
     assert len(w8._marked(dit)) == (20 if taken else 0)
 
 
-def test_only_four_bit_wan_files_take_it(w8):  # noqa: F811
-    wan = types.SimpleNamespace(name = "wan2.2-t2v-a14b")
-    for token, taken in (("Q4_K_M", True), ("Q2_K", True), ("Q5_K_M", False), ("Q8_0", False)):
-        file = f"HighNoise/Wan2.2-T2V-A14B-HighNoise-{token}.gguf"
-        assert w8.takes_file(wan, file) is taken
-        assert w8.takes_file(LTX, file)
-    assert not w8.takes_file(wan, None)
+@pytest.mark.parametrize(
+    "kind, wide, taken",
+    [
+        ("Q4_0", (), 20),
+        ("Q4_0", ("to_v",), 20),  # as Q4_K_M: some layers are wider
+        ("Q5_0", (), 0),
+        ("Q8_0", (), 0),
+    ],
+)
+def test_the_weights_of_a_wan_file_decide_not_its_name(w8, radeon, kind, wide, taken):  # noqa: F811
+    pytest.importorskip("peft")
+    radeon.arch = "gfx1151"
+    dit = _pack_wan(_wan_dit(), kind, wide)
+    family = types.SimpleNamespace(name = "wan2.2-ti2v-5b")
+    assert w8.install(dit, family, radeon.target) == taken == len(w8._marked(dit))
+
+
+@pytest.mark.parametrize("fault", ["wide", "raises"])
+@pytest.mark.parametrize("bad", [0, 1])
+def test_two_denoisers_multiply_in_int8_together_or_not_at_all(
+    w8,  # noqa: F811
+    radeon,
+    monkeypatch,
+    fault,
+    bad,
+):
+    pytest.importorskip("peft")
+    radeon.arch = "gfx1151"
+    family = types.SimpleNamespace(name = "wan2.2-t2v-a14b")
+    pair = [_pack_wan(_wan_dit()) for _ in range(2)]
+    assert w8.install_all(pair, family, radeon.target) == 40
+    pair = [
+        _pack_wan(_wan_dit(), "Q8_0" if fault == "wide" and i == bad else "Q4_0") for i in range(2)
+    ]
+    if fault == "raises":
+        real = w8.mark
+
+        def mark(dit, *args, **kwargs):
+            count = real(dit, *args, **kwargs)
+            if dit is pair[bad]:
+                raise RuntimeError("half way")
+            return count
+
+        monkeypatch.setattr(w8, "mark", mark)
+    assert w8.install_all(pair, family, radeon.target) == 0
+    assert not any(w8._marked(dit) for dit in pair)
 
 
 @pytest.mark.parametrize("arch", ["gfx1101", "gfx1100"])
@@ -289,6 +353,32 @@ def test_a_small_ltx25_clip_rendered_by_the_backend_multiplies_in_int8(
     assert before.shape == after.shape and apart.max() > 0 and apart.mean() < 3
 
 
+_WAN_CLIP = dict(width = 32, height = 32, num_frames = 5, steps = 3, guidance = 1.0, fps = 24)
+
+
+def _wan_clip(backend, saved, name):  # noqa: F811
+    import numpy as np
+
+    backend.begin_generate(prompt = "a red fox in snow", seed = 7, video_id = name, **_WAN_CLIP)
+    ltx._wait_idle(backend)
+    return np.asarray(saved[name][0][0], dtype = np.int16)
+
+
+def _wan_backend(monkeypatch):
+    from . import test_video_gguf_lora as wan
+
+    monkeypatch.setattr(wan, "_tiny_wan_dit", _wan_dit)
+    backend = wan._tiny_wan_backend(monkeypatch)
+    dit = backend._state.pipe.transformer.to(torch.bfloat16)
+    half = lambda v: v.to(torch.bfloat16) if torch.is_tensor(v) and v.is_floating_point() else v  # noqa: E731
+    dit.register_forward_pre_hook(
+        lambda _m, args, kwargs: (args, {k: half(v) for k, v in kwargs.items()}),
+        with_kwargs = True,
+    )
+    _pack_wan(dit.blocks)
+    return backend, dit
+
+
 def test_a_small_wan_clip_rendered_by_the_backend_multiplies_in_int8(
     w8,  # noqa: F811
     radeon,
@@ -298,28 +388,59 @@ def test_a_small_wan_clip_rendered_by_the_backend_multiplies_in_int8(
     import numpy as np
 
     pytest.importorskip("peft")
+    radeon.arch = "gfx1151"
+    backend, dit = _wan_backend(monkeypatch)
+    before = _wan_clip(backend, saved, "stored")
+    assert w8.call_count() == 0
+    assert w8.install(dit, backend._state.family, radeon.target, min_rows = 1) == 20
+    after = _wan_clip(backend, saved, "int8")
+    assert w8.call_count() == 20 * 3
+    apart = np.abs(before - after)
+    assert before.shape == after.shape and apart.max() > 0 and apart.mean() < 3
+    w8.unmark(dit)
+    assert np.array_equal(_wan_clip(backend, saved, "again"), before)
+
+
+def test_a_wan_lora_changes_strength_beside_the_int8_multiply(
+    w8,  # noqa: F811
+    radeon,
+    monkeypatch,
+    saved,  # noqa: F811
+    tmp_path,
+):
+    import numpy as np
+
+    pytest.importorskip("peft")
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+    from core.inference import video_lora
     from . import test_video_gguf_lora as wan
 
     radeon.arch = "gfx1151"
+    monkeypatch.setattr(dispatch, "_ltx2_gguf_card", lambda index: True)
+    path = wan._wan_file(tmp_path, _wan_dit(), "style", 9)
 
-    monkeypatch.setattr(wan, "_tiny_wan_dit", _wan_dit)
-    backend = wan._tiny_wan_backend(monkeypatch)
-    pipe = backend._state.pipe
-    dit = pipe.transformer.to(torch.bfloat16)
-    half = lambda v: v.to(torch.bfloat16) if torch.is_tensor(v) and v.is_floating_point() else v  # noqa: E731
-    dit.register_forward_pre_hook(
-        lambda _m, args, kwargs: (args, {k: half(v) for k, v in kwargs.items()}),
-        with_kwargs = True,
-    )
-    wan._pack(dit.blocks, torch.bfloat16)
-    shape = dict(width = 32, height = 32, num_frames = 5, steps = 3, guidance = 1.0, fps = 24)
-    backend.begin_generate(prompt = "a red fox in snow", seed = 7, video_id = "stored", **shape)
-    ltx._wait_idle(backend)
-    assert w8.call_count() == 0
-    assert w8.install(dit, backend._state.family, radeon.target, min_rows = 1) == 20
-    backend.begin_generate(prompt = "a red fox in snow", seed = 7, video_id = "int8", **shape)
-    ltx._wait_idle(backend)
-    assert w8.call_count() == 20 * 3
-    before, after = (np.asarray(saved[k][0][0], dtype = np.int16) for k in ("stored", "int8"))
-    apart = np.abs(before - after)
-    assert before.shape == after.shape and apart.max() > 0 and apart.mean() < 3
+    def loaded(strength):
+        backend, dit = _wan_backend(monkeypatch)
+        if strength:
+            specs, baked = wan._asked([(path, strength)])
+            fam = backend._state.family
+            backend._bake_video_loras(backend._state.pipe, baked, specs, fam = fam, packed = True)
+            assert w8._mean_bits(dit) == 4.5  # the LoRA's own weights do not count
+        assert w8.install(dit, backend._state.family, radeon.target, min_rows = 1) == 20
+        if strength:
+            assert video_lora.record_packed_source(
+                backend._state.pipe, wan.REQUEST, specs, [path], target = radeon.target
+            )
+        return backend
+
+    backend = loaded(1.0)
+    first = _wan_clip(backend, saved, "first")
+    for strength in (0.4, 0.0):
+        assert wan._change(monkeypatch, backend, [(path, strength)])
+        calls = w8.call_count()
+        got = _wan_clip(backend, saved, f"changed{strength}")
+        assert w8.call_count() == calls + 20 * 3
+        assert np.array_equal(got, _wan_clip(loaded(strength), saved, f"fresh{strength}"))
+        assert not np.array_equal(got, first)
+    # Off again without a new load: Wan gains no INT8 attention from that, unlike LTX.
+    assert wan._change(monkeypatch, backend, [])

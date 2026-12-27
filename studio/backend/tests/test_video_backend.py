@@ -15735,7 +15735,6 @@ def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
     "family, name, base, denoisers",
     [
         ("wan2.2-ti2v-5b", "Wan2.2-TI2V-5B-Q4_K_M.gguf", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", 1),
-        ("wan2.2-ti2v-5b", "Wan2.2-TI2V-5B-Q8_0.gguf", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", 0),
         (
             "wan2.2-t2v-a14b",
             "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
@@ -15751,13 +15750,9 @@ def test_a_wan_gguf_load_offers_every_denoiser_the_int8_multiply(
     from core.inference import diffusion_gguf_w8a8
 
     seen: list = []
-    early: list = []
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     monkeypatch.setattr(
         diffusion_gguf_w8a8, "install", lambda dit, fam, *_a, **_kw: seen.append((dit, fam)) or 300
-    )
-    monkeypatch.setattr(
-        diffusion_gguf_w8a8, "early_build_spec", lambda fam, *_a: early.append(fam.name)
     )
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
     files = [name, name.replace("LowNoise", "HighNoise")] if "LowNoise" in name else [name]
@@ -15776,5 +15771,4 @@ def test_a_wan_gguf_load_offers_every_denoiser_the_int8_multiply(
     both = [pipe.transformer, getattr(pipe, "transformer_2", None)]
     assert status["loaded"] is True
     assert [id(dit) for dit, _fam in seen] == [id(dit) for dit in both[:denoisers]]
-    assert early == ([family] if denoisers else [])
-    assert ("gguf_int8_matmul" in status["speed_optims"]) is bool(denoisers)
+    assert "gguf_int8_matmul" in status["speed_optims"]
