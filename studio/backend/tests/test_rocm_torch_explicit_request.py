@@ -763,7 +763,7 @@ def _mixed_host(stack, monkeypatch, **over):
     monkeypatch.setattr(stack, "IS_MACOS", o["macos"])
     monkeypatch.setattr(stack, "NO_TORCH", False)
     monkeypatch.setattr(stack, "_TORCH_BACKEND", o["backend"])
-    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: o["nvidia"])
+    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda **kw: o["nvidia"])
     monkeypatch.setattr(stack, "_has_rocm_gpu", lambda: o["rocm_gpu"])
     monkeypatch.setattr(stack, "_kfd_gfx_targets", lambda *a, **k: list(o["kfd"]))
     monkeypatch.setattr(stack, "_is_wsl", lambda: o["wsl"])
@@ -2356,6 +2356,36 @@ def test_update_does_not_start_the_unnamed_igpu_swap(stack, monkeypatch):
     _mixed_host(stack, monkeypatch, archs = ["gfx1036"])
     assert not _reaches_the_version_probe(stack, monkeypatch)
     assert not stack._amd_torch_needs_dependency_pass()
+
+
+@pytest.mark.parametrize("driver", [False, True])
+def test_host_proc_inventory_alone_cannot_veto_container_amd(stack, monkeypatch, driver):
+    probe = stack._has_usable_nvidia_gpu
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"], torch = "")
+    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", probe)
+    monkeypatch.setattr(stack, "_nvidia_smi_candidates", lambda: [])
+    inventory = types.SimpleNamespace(source = "cuda", devices = [{}]) if driver else None
+    monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: inventory)
+    with monkeypatch.context() as proc:
+        proc.setattr(stack.sys, "platform", "linux")
+        proc.setattr(stack.os.path, "isdir", lambda path: path == "/proc/driver/nvidia/gpus")
+        proc.setattr(stack.os, "listdir", lambda path: ["0000:01:00.0"])
+        assert probe()
+        python_amd = stack._forced_rocm_route_is_viable()
+
+    stubs = "\n".join(
+        [
+            _igpu_host(["gfx1036"]),
+            _shell_function("_cvd_hides_nvidia"),
+            _shell_function("_has_usable_nvidia_gpu").replace("/proc/driver/nvidia/gpus", "."),
+            '_run_bounded() { [ "$2" != -L ] && "$@"; }',
+            f"_nvidia_library_inventory() {{ return {0 if driver else 1}; }}",
+        ]
+    )
+    setup = "export UNSLOTH_FORCE_ROCM_TORCH=1;"
+    shell_cuda = _nvidia_wins(setup, stubs)
+    index = _index_url(setup, stubs).strip().rsplit("/", 1)[-1]
+    assert (python_amd, shell_cuda, index) == (not driver, driver, "cu130" if driver else "rocm7.0")
 
 
 def test_an_update_repairs_a_rocm_torch_that_cannot_import(stack, monkeypatch):

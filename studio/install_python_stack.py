@@ -2401,7 +2401,7 @@ def _has_rocm_gpu() -> bool:
     return False
 
 
-def _has_usable_nvidia_gpu() -> bool:
+def _has_usable_nvidia_gpu(*, allow_proc: bool = True) -> bool:
     """Probes nvidia-smi -L first; CUDA_VISIBLE_DEVICES "" or "-1" means unusable."""
     cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
     if cvd is not None and cvd.strip() in ("", "-1"):
@@ -2414,7 +2414,7 @@ def _has_usable_nvidia_gpu() -> bool:
             continue
         if _nvidia_smi_lists_a_gpu(_candidate):
             return True
-    if sys.platform != "win32":
+    if allow_proc and sys.platform != "win32":
         try:
             gpu_dir = "/proc/driver/nvidia/gpus"
             if os.path.isdir(gpu_dir) and os.listdir(gpu_dir):
@@ -2571,7 +2571,10 @@ def _keep_cuda_for_igpu(target: str) -> bool:
     if target not in _SHADOWING_INTEGRATED_GFX or not _rocm_torch_explicitly_requested():
         return False
     names = ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
-    if any(os.environ.get(name, "").strip() for name in names) or not _has_usable_nvidia_gpu():
+    # An AMD-only container can still see the host's NVIDIA cards in /proc.
+    if any(os.environ.get(name, "").strip() for name in names) or not _has_usable_nvidia_gpu(
+        allow_proc = False
+    ):
         return False
     # Off disk: a ROCm torch that cannot import still needs the ROCm repair.
     if _torch_hip_version_on_disk() or re.search(

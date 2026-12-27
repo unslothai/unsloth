@@ -2842,6 +2842,7 @@ print(f"{v.value // 1000}.{v.value % 1000 // 10}")
 
 _has_usable_nvidia_gpu() {
     _nv_smi_wedged=""
+    _nv_proc_only=""
     if _cvd_hides_nvidia; then
         return 1
     fi
@@ -2864,6 +2865,7 @@ _has_usable_nvidia_gpu() {
     fi
     if [ -d /proc/driver/nvidia/gpus ] && \
        [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ]; then
+        _nv_proc_only=1
         return 0
     fi
     _nvidia_library_inventory >/dev/null 2>&1 && return 0
@@ -4833,7 +4835,8 @@ _amd_request_has_a_wheel_route() {
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
     # CUDA_VISIBLE_DEVICES also masks HIP, but doesn't mean the user chose AMD.
     if [ "${1:-}" = nvidia ] && _amd_gfx_is_shadowing_integrated "$_arwr_sel" && \
-       [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ]; then
+       [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ] && \
+       { [ -z "${_nv_proc_only:-}" ] || _nvidia_library_inventory >/dev/null 2>&1; }; then
         case "${_PREV_TORCH_VER:-}" in
             *+rocm*|*+gfx*) ;;
             *) _AMD_REFUSED_IGPU="$_arwr_sel"; return 1 ;;
