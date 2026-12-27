@@ -89,12 +89,13 @@ function FolderField({ id, hint, focus, value, onChange }: {
   );
 }
 
-export function DraftCard({ draft, suggested, pick, app, project, onFill, onRecheck, onAdded, onSignIn, onDismiss }: {
+export function DraftCard({ draft, suggested, pick, app, project, skipped = [], onFill, onRecheck, onAdded, onSignIn, onDismiss }: {
   draft: McpPasteServer;
   suggested?: boolean;
   pick?: ServerPick | null;
   app?: { name: string; id: string; open: () => void } | null;
   project?: string | null;
+  skipped?: readonly string[];
   onFill?: (values: Record<string, string>) => Promise<McpPasteServer>;
   onRecheck?: () => void;
   onAdded: (added: Added) => void;
@@ -287,6 +288,7 @@ export function DraftCard({ draft, suggested, pick, app, project, onFill, onRech
         </FieldRow>
       )}
       {!failure && !askedWhy && facts}
+      {skipped.length > 0 && <p className="text-xs whitespace-pre-line text-muted-foreground" data-draft-skipped="">{skipped.join("\n")}</p>}
       <FlowDetails label={t("common.technicalDetails")}>
         {(failure ?? askedWhy)?.log && <Command>{(failure ?? askedWhy)?.log ?? ""}</Command>}
         <FieldRow stacked id={`${formId}-name`} label={t("settings.apiKeys.columnName")}>

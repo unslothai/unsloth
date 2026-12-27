@@ -9,6 +9,7 @@ import shutil
 from typing import Mapping, Optional
 
 from core.inference import mcp_client, mcp_paste
+from utils.node_runtime import managed_node_bin_dir
 
 _NODE = ("Node.js", "https://nodejs.org/en/download")
 _UV = ("uv", "https://docs.astral.sh/uv/getting-started/installation/")
@@ -67,9 +68,13 @@ def cannot_start(
         return mcp_client.stdio_mcp_disabled_reason(), None
     try:
         command = mcp_client.parse_stdio_command(url)[0]
-        changed = mcp_client._stdio_env(dict(env or {}), command) or {}
-        path = changed.get(mcp_client._path_key(changed), os.environ.get("PATH", ""))
+        # Nobody has agreed to run anything yet, so look for the file and never start it:
+        # _stdio_env would run the `node` on a PATH the config chose.
+        env = dict(env or {})
+        path = env.get(mcp_client._path_key(env), os.environ.get("PATH", ""))
         found = shutil.which(command, path = path)
+        if not found and path and mcp_client._is_node_command(command):
+            found = (managed := managed_node_bin_dir()) and shutil.which(command, path = str(managed))
     except (ValueError, IndexError, OSError):
         return None, None
     name, link = _INSTALLERS.get(mcp_client._launcher_name(command), (None, None))

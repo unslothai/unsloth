@@ -72,6 +72,22 @@ def test_a_missing_program_is_named_before_anything_runs(monkeypatch, tmp_path):
     assert cannot_start("npx x") == ("Off here.", None)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "a shell script stands in for node")
+def test_looking_for_a_program_never_runs_one(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
+    managed = tmp_path / "managed"
+    for folder, names in ((tmp_path / "bin", ("node", "npm")), (managed, ("node", "npm", "npx"))):
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\necho v22.0.0\n")
+            (folder / name).chmod(0o755)
+    monkeypatch.setattr(mcp_start_help, "managed_node_bin_dir", lambda: managed)
+    assert cannot_start("npx a", {"PATH": str(tmp_path / "bin")}) == (None, None)
+    monkeypatch.setattr(mcp_start_help, "managed_node_bin_dir", lambda: None)
+    assert "Node.js" in cannot_start("npx a", {"PATH": str(tmp_path / "bin")})[0]
+    assert not (tmp_path / "ran").exists()
+
+
 def test_the_review_card_learns_it_but_an_api_key_does_not(monkeypatch):
     from routes import mcp_servers as routes_mcp
 

@@ -402,6 +402,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
         pick={pick}
         app={app && { name: app.name, id: app.id, open: () => lists.apps.onPick(app) }}
         project={found.project}
+        skipped={several ? [] : found.errors}
         onFill={async (values) => {
           // A project's own text must not be filled in from this computer's variables.
           const { servers, errors } = await parseMcpPaste(found.text, Boolean(found.project), values);
