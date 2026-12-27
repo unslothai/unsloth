@@ -3819,8 +3819,8 @@ def replaceable_ram_mib(memory: Any) -> Optional[int]:
 
         used = max(0, int(memory.total_mib) - int(memory.free_mib))
         # File pages already count as available, except mapped ones under a container's memory limit.
-        # RssShmem has the weights the driver page-locked.
-        kinds = ("RssAnon:", "RssShmem:")
+        # RssShmem has the weights the driver page-locked, VmLck a chat model kept in memory.
+        kinds = ("RssAnon:", "RssShmem:", "VmLck:")
         if _cgroup_memory_limit_mib() is not None:
             kinds += ("RssFile:",)
         me = psutil.Process()
