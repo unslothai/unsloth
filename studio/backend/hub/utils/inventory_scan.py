@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
+from typing import TYPE_CHECKING, Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
 
 from loggers import get_logger
 from utils.checkpoint_config import (
@@ -67,6 +67,9 @@ from utils.paths.path_utils import (
     is_appledouble_metadata,
     is_network_or_device_path,
 )
+
+if TYPE_CHECKING:
+    from hub.utils.download_manifest import Manifest
 
 # App cache mutations invalidate explicitly, so the TTL only bounds staleness from outside edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -1769,8 +1772,8 @@ def whole_recorded_copy(
     repo_cache_dir: Optional[Path],
     snapshot_dir: Optional[Path] = None,
     variant_state = None,
-) -> tuple:
-    """The recorded files of the newest complete copy that matches its own revision's record, else ().
+) -> Optional["Manifest"]:
+    """The record of the newest complete copy that matches what its own revision's download saved.
 
     Partial signals describe the latest download attempt, so they say nothing about such a copy.
     Looks only at snapshot_dir when given.
@@ -1785,7 +1788,7 @@ def whole_recorded_copy(
         )
     )
     if manifest is None or manifest.commit_hash is None:
-        return ()
+        return None
     snapshots = (
         [snapshot_dir]
         if snapshot_dir is not None
@@ -1793,7 +1796,7 @@ def whole_recorded_copy(
     )
     recorded = {**manifest.older_copies, manifest.commit_hash: manifest.expected_files}
     for commit, files in reversed(recorded.items()):
-        own = replace(manifest, expected_files = files)
+        own = replace(manifest, commit_hash = commit, expected_files = files)
         for snapshot in snapshots:
             if (
                 snapshot.name == commit
@@ -1801,8 +1804,8 @@ def whole_recorded_copy(
                 # A revision published without all of its shards has a record that is short too.
                 and variant.lower() in map(str.lower, complete_snapshot_variants(str(snapshot)))
             ):
-                return files
-    return ()
+                return own
+    return None
 
 
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:

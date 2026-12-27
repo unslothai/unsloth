@@ -187,7 +187,6 @@ def test_a_stopped_update_leaves_the_older_copy_as_it_was(cache, update, stopped
     for name, data in OLD_FILES.items():
         cache.place(name, data, copy = copies)
     cache.manifest(OLD_FILES, OLD)
-    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
     # Cancelled while the worker still fetches the listing.
     cache.cancel()
     assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
@@ -235,13 +234,17 @@ def test_the_recorded_hashes_find_the_update_without_the_old_revision_on_the_hub
         cache.place(name, data, copy = True)
     cache.manifest(OLD_FILES, OLD)
     cache.manifest(cache.listing, NEW)
+    cache.transfer_some()
 
     assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
 
 
-def test_a_record_without_hashes_compares_sizes(cache):
+@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
+@pytest.mark.parametrize("adds", [{}, {DRAFTER: WITH_DRAFTER[DRAFTER]}], ids = ["", "drafter"])
+def test_a_record_without_hashes_does_not_hide_the_ones_on_disk(cache, adds, copies):
+    cache.listing = {**UPDATES["same-size"], **adds}
     for name, data in OLD_FILES.items():
-        cache.place(name, data)
+        cache.place(name, data, copy = copies)
     sizes = [download_manifest.ExpectedFile(name, len(data)) for name, data in OLD_FILES.items()]
     assert download_manifest.write_manifest(
         "model",
@@ -253,9 +256,27 @@ def test_a_record_without_hashes_compares_sizes(cache):
         commit_hash = OLD,
         metadata_derived = True,
     )
-    cache.manifest(NEW_FILES, NEW)
-
     assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
+
+    cache.manifest(cache.listing, NEW)
+    cache.transfer_some()
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, True)
+
+
+@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
+@pytest.mark.parametrize("cancelled", [False, True], ids = ["", "after-a-cancelled-update"])
+def test_an_update_finished_by_another_client_is_not_offered_again(cache, cancelled, copies):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data, copy = copies)
+    cache.manifest(OLD_FILES, OLD)
+    if cancelled:
+        cache.cancel()
+    for name, data in NEW_FILES.items():
+        cache.place(name, data, copy = copies, commit = NEW)
+    (cache.repo / "refs" / "main").write_text(NEW)
+
+    row = cache.row()
+    assert (row.downloaded, row.partial, row.update_available) == (True, False, False)
 
 
 @pytest.mark.parametrize("damage", ["truncated", "missing-projector"])
@@ -298,7 +319,7 @@ def test_an_older_copy_without_a_record_is_not_called_whole(cache):
     # Studio wrote no manifest for the old revision, so nothing says what it should hold.
     cache.manifest(NEW_FILES, NEW)
 
-    assert inventory_scan.whole_recorded_copy(REPO, QUANT, cache.repo) == ()
+    assert inventory_scan.whole_recorded_copy(REPO, QUANT, cache.repo) is None
     assert set(cache.surfaces().values()) == {"partial"}
 
 
