@@ -326,6 +326,7 @@ test("a history read that did not ask to share always makes its own request", as
 test("a missing thread is empty and a failed read rejects, for every reader sharing it", async () => {
   const { module, pending } = harness();
   const missing = [module.listChatMessages("t1", share), module.listChatMessages("t1", share)];
+  assert.equal(historyReads(pending).length, 1);
   historyReads(pending)[0].resolve(404, { detail: "Not found" });
   assert.deepEqual(await Promise.all(missing), [[], []]);
   const failed = [module.listChatMessages("t1", share), module.listChatMessages("t1", share)];

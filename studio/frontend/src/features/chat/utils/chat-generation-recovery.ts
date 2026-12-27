@@ -193,10 +193,15 @@ export async function loadGenerationOverlaySnapshot<
   });
   let messages = await listMessages(threadId);
   // A shared message read can predate the runs read, so it can miss a new run's reply.
-  const ids = new Set(messages.map(({ id }) => id));
-  if (activeRuns.some((run) => !ids.has(run.assistantMessageId))) {
-    forgetSharedRead(threadId);
-    messages = await listMessages(threadId);
+  if (activeRuns.length) {
+    const missing = new Set(activeRuns.map((run) => run.assistantMessageId));
+    for (const { id } of messages) {
+      if (missing.delete(id) && !missing.size) break;
+    }
+    if (missing.size) {
+      forgetSharedRead(threadId);
+      messages = await listMessages(threadId);
+    }
   }
   return { messages, activeRuns, activeRunsLoaded };
 }
