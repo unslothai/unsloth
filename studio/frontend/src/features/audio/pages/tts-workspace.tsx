@@ -7,6 +7,7 @@ import {
   GalleryItemMenu,
   GalleryPinBadge,
 } from "@/components/gallery-item-menu";
+import { GalleryItemMetadata } from "@/components/gallery-item-metadata";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +20,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
-import { formatRelativeShort } from "@/features/hub/lib/format";
+import { useLibrarySettingsStore } from "@/features/library";
 import { useSteadyActions } from "@/hooks/use-steady-actions";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import { toast } from "@/lib/toast";
@@ -543,23 +544,26 @@ export function TtsFooter({
 }
 
 function HistoryRowMeta({
-  model,
-  time,
+  clip,
   badge,
+  showMetadata,
 }: {
-  model: string;
-  time: string;
+  clip: AudioGalleryClip;
   badge: string | null | undefined;
+  showMetadata: boolean;
 }) {
-  const extra = badge && badge !== model ? badge : null;
+  const label = audioModelLabel(clip.model);
+  const extra = badge && badge !== label ? badge : null;
   // Only model · time shows; anything extra (Clone's reference clip) is in the tooltip.
   return (
-    <span
-      className="truncate text-ui-11p5 text-muted-foreground"
-      title={extra ?? undefined}
-    >
-      {model} · {time}
-    </span>
+    <GalleryItemMetadata
+      layout="inline"
+      model={clip.model}
+      modelLabel={label}
+      createdAt={clip.created_at}
+      extraTitle={extra}
+      visible={showMetadata}
+    />
   );
 }
 
@@ -675,8 +679,8 @@ const HistoryClipRow = memo(function HistoryClipRow({
   playing,
   dragging,
   dropEdge,
-  time,
   badge,
+  showMetadata,
   ...menuProps
 }: ClipMenuProps & {
   nested: boolean | undefined;
@@ -684,8 +688,8 @@ const HistoryClipRow = memo(function HistoryClipRow({
   playing: boolean;
   dragging: boolean;
   dropEdge: "before" | "after" | null;
-  time: string;
   badge: string | null | undefined;
+  showMetadata: boolean;
 }) {
   const { clip, actions } = menuProps;
   return (
@@ -753,9 +757,9 @@ const HistoryClipRow = memo(function HistoryClipRow({
             {clip.prompt}
           </span>
           <HistoryRowMeta
-            model={audioModelLabel(clip.model)}
-            time={time}
+            clip={clip}
             badge={badge}
+            showMetadata={showMetadata}
           />
         </span>
         <span className={CLIP_ROW_DURATION}>
@@ -892,6 +896,7 @@ export function TtsOutput({
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const showGalleryMetadata = useLibrarySettingsStore((state) => state.showGalleryMetadata);
   const toggleGroup = (groupId: string) =>
     setOpenGroups((open) => {
       const next = new Set(open);
@@ -993,6 +998,7 @@ export function TtsOutput({
                   : undefined)
               }
               status={clipBadge?.(selectedClip, "selected") ?? undefined}
+              showMetadata={showGalleryMetadata}
               focusOnMount={selectedClip.id === freshClipId}
               onFocused={onFreshClipFocused}
             />
@@ -1005,6 +1011,7 @@ export function TtsOutput({
             src={fallbackClip.url}
             peaks={null}
             onDownload={handleDownloadFallbackClip}
+            showMetadata={showGalleryMetadata}
             status={
               fallbackClip.saved
                 ? "saved, waiting for the gallery"
@@ -1040,6 +1047,7 @@ export function TtsOutput({
                   clips={header.clips}
                   open={header.open}
                   selected={header.clips.some((item) => item.id === selectedId)}
+                  showMetadata={showGalleryMetadata}
                   onToggle={() => toggleGroup(header.groupId)}
                 />
               ) : (
@@ -1051,8 +1059,8 @@ export function TtsOutput({
                   playing={rowPreview.playingId === clip.id}
                   dragging={historyReorder.draggingId === clip.id}
                   dropEdge={historyReorder.cue?.id === clip.id ? historyReorder.cue.edge : null}
-                  time={formatRelativeShort(clip.created_at)}
                   badge={clipBadge?.(clip, "history")}
+                  showMetadata={showGalleryMetadata}
                   {...menuProps}
                 />
               ),

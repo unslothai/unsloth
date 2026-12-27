@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { savedSystemLanguages } from "../i18n/system-languages.ts";
+import { visibleInterval } from "./visible-interval.ts";
 
 export const TIME_FORMAT_STORAGE_KEY = "unsloth_time_format";
 export const TIME_ZONE_STORAGE_KEY = "unsloth_time_zone";
@@ -83,6 +84,62 @@ function notify(): void {
   for (const listener of listeners) {
     listener();
   }
+  if (dayListeners.size > 0) {
+    checkDayRollover();
+  }
+}
+
+const DAY_ROLLOVER_POLL_MS = 30_000;
+const dayListeners = new Set<() => void>();
+let trackedDay = "";
+let stopDayWatcher: (() => void) | undefined;
+
+/** Changes when a card's date may read differently: at midnight or in another time zone. */
+export function currentDay(now: number = Date.now()): string {
+  return `${displayDay(now).toDateString()} ${new Date(now).getTimezoneOffset()}`;
+}
+
+function getCurrentDay(): string {
+  return currentDay();
+}
+
+function checkDayRollover(): void {
+  const next = currentDay();
+  if (next === trackedDay) {
+    return;
+  }
+  trackedDay = next;
+  for (const listener of dayListeners) {
+    listener();
+  }
+}
+
+export function subscribeCurrentDay(listener: () => void): () => void {
+  if (dayListeners.size === 0) {
+    trackedDay = currentDay();
+    if (typeof window !== "undefined" && typeof document !== "undefined") {
+      stopDayWatcher = visibleInterval(checkDayRollover, DAY_ROLLOVER_POLL_MS);
+    }
+  }
+  dayListeners.add(listener);
+  return () => {
+    dayListeners.delete(listener);
+    if (dayListeners.size === 0) {
+      stopDayWatcher?.();
+      stopDayWatcher = undefined;
+    }
+  };
+}
+
+const subscribeNever = () => () => {};
+const emptyDay = () => "";
+
+export function useCurrentDay(enabled = true): string {
+  return useSyncExternalStore(
+    enabled ? subscribeCurrentDay : subscribeNever,
+    enabled ? getCurrentDay : emptyDay,
+    enabled ? getCurrentDay : emptyDay,
+  );
 }
 
 export function subscribeTimeFormat(listener: () => void): () => void {
