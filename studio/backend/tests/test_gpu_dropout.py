@@ -30,7 +30,12 @@ def poll(monkeypatch):
         SimpleNamespace(monotonic = lambda: clock["now"], time = lambda: clock["now"]),
     )
 
-    def read(*rows, code = 0, stderr = "", wait = 30.0):
+    def read(
+        *rows,
+        code = 0,
+        stderr = "",
+        wait = 30.0,
+    ):
         def run_smi(*args, **kwargs):
             calls.append(args)
             return SimpleNamespace(returncode = code, stdout = "\n".join(rows), stderr = stderr)
@@ -106,7 +111,11 @@ def test_a_mask_nvidia_smi_cannot_match_watches_every_card(poll, monkeypatch, ma
     assert [card["pci_id"] for card in poll(A, B)] == [C_CARD["pci_id"]]
 
 
-def _watch_reads(poll, monkeypatch, rounds = 3):
+def _watch_reads(
+    poll,
+    monkeypatch,
+    rounds = 3,
+):
     poll.calls.clear()
 
     def wait(timeout):
