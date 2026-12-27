@@ -12,6 +12,7 @@ NAMES = (
     "_check_block_swap",
     "_new_block_swap",
     "refuse_block_swap_load",
+    "_kept_decoded_bytes",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",
@@ -68,6 +69,8 @@ def _load(
         "auto_swap_indices": lambda layers, reserve, depth: auto_pick,
         "_offload_embedding_for_room": lambda model: False,
         "training_step_bytes": None,
+        "decoded_layer_bytes": None,
+        "plan_margin": lambda device = None: 0,
         "estimate_training_reserve_bytes": lambda config, seq_len, batch_size = 1, extra_bytes = 0: 2
         ** 30,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,

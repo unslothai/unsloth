@@ -688,6 +688,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;
   studio_tool_history?: boolean;
@@ -782,7 +783,7 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;
-    summary_source?: "unsloth";
+    summary_source?: "unsloth" | "provider";
     summary_failed?: boolean;
     summary_covered?: number;
     boundary_anchor?: string;

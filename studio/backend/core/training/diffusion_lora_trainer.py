@@ -101,11 +101,12 @@ def _canvas(resolution: Any) -> tuple[int, int]:
 
 
 def _open_resized(path: str, resolution: Any) -> tuple[Any, tuple[int, int]]:
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     from core.inference.mcp_images import flattened_rgb
+    from utils.upright import open_upright
 
-    img = flattened_rgb(ImageOps.exif_transpose(Image.open(path)), background = (255, 255, 255))
+    img = flattened_rgb(open_upright(path), background = (255, 255, 255))
     size = cover_resize_dims(*img.size, *_canvas(resolution))
     return img.resize(size, Image.LANCZOS), img.size
 

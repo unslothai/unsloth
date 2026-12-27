@@ -7844,6 +7844,109 @@ def _video_offload_vram_floor_mib(
         return None
 
 
+GROUP_STREAM_ENCODER_ENV = "UNSLOTH_VIDEO_GROUP_STREAM_ENCODER"
+_ENCODER_STREAMED_ATTR = "_unsloth_video_encoder_streamed"
+
+
+def _group_stream_encoder_enabled() -> bool:
+    return (os.environ.get(GROUP_STREAM_ENCODER_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _stream_encoder_plan(
+    pipe: Any, plan: Any, device: Any, refused: Callable[[Optional[int]], Optional[str]]
+) -> Any:
+    """Balanced keeps the text encoder on the card; where that is refused, stream it as Automatic does, if it then fits."""
+    if (
+        not _group_stream_encoder_enabled()
+        or getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or not bool(getattr(plan, "stream_transformer", True))
+        or bool(getattr(plan, "stream_text_encoders", False))
+        or getattr(plan, "secondary_ordinal", None) is not None
+        or getattr(plan, "layer_split", None) is not None
+    ):
+        return plan
+    from .host_pinning import device_is_integrated
+
+    if device_is_integrated(device):
+        return plan
+    streamed = dataclasses.replace(plan, stream_text_encoders = True)
+    floor = _video_offload_vram_floor_mib(pipe, streamed)
+    if floor is None or refused(floor) is not None:
+        return plan
+    reason = f"the text encoder streams too: with it on the card the weights do not fit ({floor} MiB without it)"
+    return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+
+
+def _stream_encoder_for_clip(
+    state: Any,
+    device: Any,
+    fits: Callable[[int, int], bool],
+    logger: Any = None,
+) -> bool:
+    """Stream the resident text encoder from RAM from here on, if the clip then fits; ``fits`` takes the peak and decode
+    floors. True when the state's floors dropped."""
+    if (
+        not _group_stream_encoder_enabled()
+        or state.offload_policy != OFFLOAD_GROUP
+        or getattr(state, "vram_split_cards", None)
+    ):
+        return False
+    try:
+        from . import diffusion_te_residency as te_residency
+        from .diffusion_multigpu import current_selection, parked_components
+        from .host_pinning import device_is_integrated
+
+        pipe = state.pipe
+        if current_selection() is not None or parked_components(pipe):
+            return False
+        # shared memory: a copy in RAM frees nothing
+        if device_is_integrated(device):
+            return False
+        if te_residency._placement_kind(pipe, device) != te_residency.KIND_PLAIN:
+            return False
+        placed = types.SimpleNamespace(
+            offload_policy = OFFLOAD_GROUP,
+            stream_transformer = True,
+            stream_text_encoders = True,
+            device_memory = types.SimpleNamespace(backend = "cuda"),
+        )
+
+        def _floors(applied: bool) -> Optional[tuple[int, int]]:
+            peak, decode = (
+                _video_offload_vram_floor_mib(pipe, placed, applied = applied, phase = phase)
+                for phase in ("peak", "decode")
+            )
+            if peak is None or decode is None or peak >= int(state.vram_floor_mib):
+                return None
+            return peak, decode
+
+        planned = _floors(False)
+        if planned is None or not fits(*planned):
+            return False
+        residency = te_residency.EncoderResidency(pipe, device, te_residency.KIND_PLAIN, logger)
+        if residency.release("a clip that does not fit beside them") <= 0:
+            return False
+        landed = _floors(True)
+        if landed is None:
+            residency.restore("a move that freed nothing")
+            return False
+        floor, decode_floor = landed
+        setattr(pipe, _ENCODER_STREAMED_ATTR, True)
+        object.__setattr__(state, "vram_floor_mib", floor)
+        if state.vram_decode_floor_mib is not None:
+            object.__setattr__(state, "vram_decode_floor_mib", decode_floor)
+        return True
+    except Exception as exc:  # noqa: BLE001 - the refusal stands
+        if logger is not None:
+            logger.warning("video.memory: the text encoder stays on the card (%s)", exc)
+        return False
+
+
 # Text encoder runs in a sidecar worker outside ``pipe.components``: a split cannot move it.
 _VIDEO_SIDECAR_ENCODER_FAMILIES = frozenset({"ltx-2.5"})
 LTX25_MULTI_GPU_ENV = "UNSLOTH_LTX25_MULTI_GPU"
@@ -8199,8 +8302,9 @@ def _video_tiled_decode_mib(
     available_mib: int,
     device: Any = None,
     decode_floor_mib: Optional[int] = None,
+    freed_mib: int = 0,
 ) -> Optional[int]:
-    """Decode price above the decode-phase weights; None = flat estimate."""
+    """Decode price above the decode-phase weights; None = flat estimate. ``freed_mib``: weights about to leave the card."""
     if (os.environ.get(VIDEO_TILED_DECODE_PRICE_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -8224,7 +8328,7 @@ def _video_tiled_decode_mib(
         free = _free_bytes(device)
         if free is None:
             return None
-        room = int(free) >> 20
+        room = (int(free) >> 20) + int(freed_mib)
         price = admission_decode_mib(
             getattr(getattr(state, "pipe", None), "vae", None),
             width = int(width),
@@ -9825,8 +9929,13 @@ class VideoBackend:
                 )
                 if lora_refusal:
                     raise ValueError(lora_refusal)
+                lora_task = _lora_task(
+                    fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")
+                )
                 if not local_files_only:
-                    video_lora.refuse_other_model(fam, kwargs.get("loras"), kwargs.get("hf_token"))
+                    video_lora.refuse_unusable_loras(
+                        fam, kwargs.get("loras"), kwargs.get("hf_token"), lora_task
+                    )
                 kwargs["transformer_quant"] = video_lora.dense_transformer_quant(
                     fam, kwargs.get("transformer_quant"), kwargs.get("loras")
                 )
@@ -9839,7 +9948,7 @@ class VideoBackend:
                     hf_token = kwargs.get("hf_token"),
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
-                    task = _lora_task(fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")),
+                    task = lora_task,
                 )
                 if kwargs["transformer_quant"] != asked_quant:
                     _h3_refuse_host_short_load(
@@ -12852,7 +12961,8 @@ class VideoBackend:
             lora_refusal = video_lora.load_refusal(fam, kind, transformer_quant, loras)
             if lora_refusal:
                 raise ValueError(lora_refusal)
-            video_lora.refuse_other_model(fam, loras, hf_token)
+            lora_task = _lora_task(fam, kind, gguf_filename, h3_task)
+            headers = video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
@@ -12860,7 +12970,8 @@ class VideoBackend:
                 transformer_quant,
                 loras,
                 hf_token = hf_token,
-                task = _lora_task(fam, kind, gguf_filename, h3_task),
+                task = lora_task,
+                headers = headers,
             )
             if (
                 transformer_quant != asked_quant
@@ -16590,12 +16701,23 @@ class VideoBackend:
             if free_mib is not None:
                 free_mib += other_programs_mib(target.torch_device)
             if vram_floor_mib is not None and free_mib is not None:
-                shortfall = video_offload_shortfall_message(
-                    family = fam.name,
-                    floor_mib = vram_floor_mib,
-                    available_mib = int(free_mib),
-                    placement = _video_plan_label(plan),
-                )
+
+                def _load_refusal(floor: int) -> Optional[str]:
+                    return video_offload_shortfall_message(
+                        family = fam.name,
+                        floor_mib = floor,
+                        available_mib = int(free_mib),
+                        placement = _video_plan_label(plan),
+                    )
+
+                shortfall = _load_refusal(vram_floor_mib)
+                if shortfall is not None:
+                    streamed = _stream_encoder_plan(pipe, plan, target.torch_device, _load_refusal)
+                    if streamed is not plan:
+                        logger.info("video.memory: %s", streamed.reasons[-1])
+                        plan, shortfall = streamed, None
+                        setattr(pipe, _ENCODER_STREAMED_ATTR, True)
+                        vram_floor_mib = _video_offload_vram_floor_mib(pipe, plan)
                 if shortfall is not None:
                     del pipe
                     clear_gpu_cache()
@@ -20917,6 +21039,10 @@ class VideoBackend:
                         # only when engaged, so a lever-off load keeps the key (and the peaks) it had before
                         **_memory_levers_key(state),
                     )
+                    if getattr(state.pipe, _ENCODER_STREAMED_ATTR, False):
+                        calibration = video_stream_residency.with_extra(
+                            calibration, "encoder", "streamed"
+                        )
                     single_calibration = calibration
                     denoise_frames = int(frames) * batch_rows
                     if batch_rows > 1:
@@ -21057,9 +21183,79 @@ class VideoBackend:
                         decode_mib = _decode_mib(int(frames), available_mib)
                         return available, decode_mib, _refusal(available_mib, decode_mib)
 
-                    available_bytes, request_decode_mib, _ = ask_again(
+                    available_bytes, request_decode_mib, refused = ask_again(
                         device_obj, _reading(), _reading, lambda reading: reading[2] is not None
                     )
+
+                    def _fits_with_encoder_streamed(floor: int, decode_floor: int) -> bool:
+                        available_mib = int(available_bytes // (1024 * 1024))
+                        if request_decode_floor_mib is None:
+                            decode_floor = floor
+                        decode_floor += encoder_mib
+                        held = (
+                            request_floor_mib
+                            if request_decode_floor_mib is None
+                            else request_decode_floor_mib
+                        )
+                        shortfall = video_offload_shortfall_message(
+                            family = fam.name,
+                            floor_mib = floor + encoder_mib,
+                            available_mib = available_mib,
+                            placement = f"'{state.offload_policy}' offload",
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            decode_floor_mib = decode_floor,
+                            measured_extra_mib = video_stream_residency.measured_extra_mib(
+                                video_stream_residency.with_extra(
+                                    calibration, "encoder", "streamed"
+                                ),
+                                int(width) * int(height) * int(frames),
+                            ),
+                            decode_mib = _video_tiled_decode_mib(
+                                state,
+                                width = width,
+                                height = height,
+                                frames = int(frames),
+                                available_mib = available_mib,
+                                device = device_obj,
+                                decode_floor_mib = decode_floor,
+                                freed_mib = max(0, held - decode_floor),
+                            ),
+                            denoise_mib = request_denoise_mib,
+                        )
+                        return shortfall is None
+
+                    if (
+                        refused is not None
+                        and batch_rows == 1
+                        and _stream_encoder_for_clip(
+                            state, device_obj, _fits_with_encoder_streamed, logger
+                        )
+                    ):
+                        request_floor_mib = int(state.vram_floor_mib) + encoder_mib
+                        if request_decode_floor_mib is not None:
+                            request_decode_floor_mib = (
+                                int(state.vram_decode_floor_mib) + encoder_mib
+                            )
+                        # peaks beside a streamed encoder never mix with those beside a resident one
+                        calibration = single_calibration = unfused_calibration = (
+                            video_stream_residency.with_extra(calibration, "encoder", "streamed")
+                        )
+                        video_stream_residency.arm_request(
+                            state.pipe,
+                            key = calibration,
+                            width = width,
+                            height = height,
+                            frames = denoise_frames,
+                            device = device_obj,
+                        )
+                        request_measured_mib = video_stream_residency.measured_extra_mib(
+                            calibration, int(width) * int(height) * int(frames)
+                        )
+                        available_bytes, request_decode_mib, _ = ask_again(
+                            device_obj, _reading(), _reading, lambda reading: reading[2] is not None
+                        )
                     if ltx25_fused is not None and ltx25_fused.get("on"):
                         ltx25_fused_priced = True
                         ltx25_fused, fused_denoise_mib = _ltx25_fused_budget(
@@ -23098,7 +23294,8 @@ class VideoBackend:
             uninstall_cfg_batch(getattr(state, "pipe", None))
             # Before clear_gpu_cache(), or the graph pool stays reserved.
             diffusion_cuda_graph.uninstall_all(
-                getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or ()
+                getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or (),
+                flush = False,
             )
             uninstall_static_step_skip(_skip_pipe(state))
             try:
@@ -23121,7 +23318,8 @@ class VideoBackend:
 
             wait_for_sizing()
             try:
-                clear_gpu_cache()
+                with diffusion_cuda_graph.flush_after_collect():
+                    clear_gpu_cache()
             finally:
                 # A sticky CUDA fault must not keep the pinned chunks locked.
                 release_pinned_host_memory()

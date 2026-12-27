@@ -69,9 +69,14 @@ def amd_windows(monkeypatch):
     return state
 
 
-def _net(rows, *, vulkan = True):
+def _net(
+    rows,
+    *,
+    vulkan = True,
+    moe_mib = 0,
+):
     backend = B.__new__(B)
-    return backend._net_of_windows_amd_others(rows, None, vulkan)
+    return backend._net_of_windows_amd_others(rows, None, vulkan, moe_gpu_bytes = moe_mib * MIB)
 
 
 def test_strix_halo_counts_two_idle_servers(amd_windows):
@@ -228,6 +233,25 @@ def test_a_small_reading_counts_only_beside_a_model_of_ours(
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
     monkeypatch.setattr(B, "_installed_ggml_backends", staticmethod(lambda binary = None: {"hip"}))
     assert _net([(0, 16200, 16304)], vulkan = False)[1] == taken
+
+
+@pytest.mark.parametrize("held, moe_mib, taken", [(1638, 22800, 1509), (2560, 22800, 2431)])
+def test_a_spilling_moe_counts_the_desktop(amd_windows, monkeypatch, held, moe_mib, taken):
+    amd_windows["records"] = {0xB: {"dedicated_memory_bytes": 16368 * MIB}}
+    amd_windows["read"] = {"Dedicated Usage": held, "Shared Usage": 0, "Total Committed": held}
+    amd_windows["commit"] = (6000, 0)
+    monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
+    monkeypatch.setattr(B, "_installed_ggml_backends", staticmethod(lambda binary = None: {"hip"}))
+    row = (0, 16239, 16368)
+    got = _net([row], vulkan = False, moe_mib = moe_mib)
+    assert got == ([(0, 16368 - held, 16368)], taken)
+    fits = 16368 - held - 1024
+    assert _net([row], vulkan = False, moe_mib = fits) == ([row], 0)
+    assert _net([row], vulkan = False) == ([row], 0)
+
+
+def test_a_moe_on_an_integrated_gpu_ignores_the_desktop(amd_windows):
+    assert _net([(0, VK_ROW, 0)], moe_mib = 200000) == ([(0, VK_ROW, 0)], 0)
 
 
 # Windowed programs on the shared part: nothing left the GPU, so its own memory reads as before.

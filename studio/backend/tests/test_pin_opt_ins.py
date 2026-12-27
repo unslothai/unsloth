@@ -30,6 +30,7 @@ ALL = (
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
+    "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
     "LLAMA_LOGITS_BSUM",
@@ -74,6 +75,8 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "GGML_CUDA_HC_UPMIX",
@@ -617,6 +620,76 @@ def test_fp4_spawn_env(tmp_path, x86):
     # Spilled experts also take the AMD-only MMID row.
     out = backend._pin_opt_in_spawn_env(cmd + ["--cpu-moe"], base, (0,))
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
+
+
+def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    tree, compact = "LLAMA_SPEC_TREE_N", "LLAMA_Q4U"
+    model = ("libllama.so.1.1.1", (tree, compact))
+    common = ("libllama-common.so.1.1.1", (tree, "draft trees of up to"))
+    cuda = ("libggml-cuda.so", ("GGML_CUDA_U4_FORCE",))
+    args = [
+        "-m",
+        "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "--model-draft",
+        "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "--spec-type",
+        "ngram-mod,draft-dflash",
+        "--spec-draft-n-max",
+        "7",
+        "--spec-draft-sampling",
+        "probabilistic",
+        "--spec-draft-n-ubatch",
+        "68",
+        "--parallel",
+        "4",
+        "--kv-unified",
+        "--flash-attn",
+        "on",
+        "-ngl",
+        "-1",
+        "--fit",
+        "off",
+    ]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86, gpu_free_mib = [23851])
+    binary = _build(tmp_path, dict([model, common, cuda]))
+    off = ([], {})
+    assert _run(binary, args, **card) == ([tree], {tree: "32", compact: "1"})
+    for change in (
+        dict(cuda_sm = 89),
+        dict(gpu_free_mib = [22000]),
+        dict(n_gpus = 2),
+        dict(backend = "rocm"),
+        dict(weights_on_cpu = True),
+    ):
+        assert _run(binary, args, **{**card, **change}) == off
+    for extra in (
+        ["--draft-max", "15"],
+        ["--model-draft", "other.gguf"],
+        ["-m", "other.gguf"],
+        ["--cache-type-k", "q8_0"],
+        ["--fit", "on"],
+        ["--parallel", "1"],
+        ["--spec-draft-n-ubatch", "16"],
+        ["--spec-draft-sampling", "greedy"],
+    ):
+        assert _run(binary, args + extra, **card) == off
+    for key in (tree, compact, "LLAMA_SPEC_TREE_DEPTH", "GGML_CUDA_U4_BITS"):
+        assert _run(binary, args, env = {key: "0"}, **card) == ([], {key: "0"})
+    incomplete = (
+        [model, common],
+        [model, cuda],
+        [common, cuda],
+        [(model[0], (tree,)), common, cuda],
+        [(model[0], (compact,)), common, cuda],
+        [model, (common[0], (tree,)), cuda],
+    )
+    for i, libs in enumerate(incomplete):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        assert _run(_build(folder, dict(libs)), args, **card) == off
+    monkeypatch.setenv("UNSLOTH_MUSE_DFLASH_TREE", "off")
+    assert _run(binary, args, **card) == off
 
 
 def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
@@ -3077,6 +3150,80 @@ def test_a_kept_expert_cache_is_read_in_place_only_if_llama_cpp_places_it(
     args = _from_ram("1536", IQ3_GGUF)
     got = _prompt_switches(tmp_path, args, free = (11916,), env = env, reads = reads)
     assert got == ({CHAIN: "1", EXPERTS_AT: "1"} if second else {CHAIN: "1"})
+
+
+RADEON_PROMPTS = (CHAIN, "LLAMA_MOE_PROMPT_IDS_ONCE", "LLAMA_MOE_PROMPT_CHAIN_LAYER")
+ROOM_RADEON = {POOL: "544", GRAPHS: "384"}
+
+
+def _radeon_prompts(
+    tmp_path,
+    args = _from_ram("1024"),
+    reads = RADEON_PROMPTS,
+    env = None,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "backend": "rocm",
+        "hip_arch": "gfx1201",
+        "gpu_free_mib": (15940,),
+        **kw,
+    }
+    env = {**(ROOM_RADEON if env is None else env)}
+    env = _run(_build(at, {"libllama.so.1.1.1": reads}), args, env, **kw)[1]
+    return {k: env[k] for k in RADEON_PROMPTS if k in env}
+
+
+@pytest.mark.parametrize("free", [15400, 15940, 17 * 1024])
+def test_qwen4_q4_k_xl_on_a_16_gb_r9700_uploads_beside_the_kernels(tmp_path, linux, free):
+    args = _from_ram("1024", "/models/" + Q4_GGUF)
+    assert _radeon_prompts(tmp_path, args, gpu_free_mib = (free,)) == dict.fromkeys(
+        RADEON_PROMPTS, "1"
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": _from_ram("1024", IQ3_GGUF)},
+        {"args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1024"]},
+        {"env": {}},
+        {"env": {POOL: "544"}},
+        {"env": {POOL: "416", GRAPHS: "416"}},
+        {"gpu_free_mib": (11704,)},
+        {"gpu_free_mib": (32554,)},
+        {"gpu_free_mib": None},
+        {"n_gpus": 2},
+        {"hip_arch": "gfx1200"},
+        {"hip_arch": "gfx1101"},
+        {"hip_arch": None},
+        {"backend": "vulkan"},
+        {"arch": "gemma4"},
+        *({"reads": tuple(x for x in RADEON_PROMPTS if x != gone)} for gone in RADEON_PROMPTS),
+    ],
+)
+def test_radeon_prompt_switches_stay_off_where_they_were_not_timed(tmp_path, linux, case):
+    assert _radeon_prompts(tmp_path, **case) == {}
+
+
+def test_radeon_prompt_switches_can_be_turned_off(tmp_path, linux, monkeypatch):
+    chain, ids_once, layer = RADEON_PROMPTS
+    for own, got in (
+        ({chain: "0"}, {}),
+        ({ids_once: "0"}, {chain: "1"}),
+        ({layer: "0"}, {chain: "1", ids_once: "1"}),
+    ):
+        assert _radeon_prompts(tmp_path, env = {**ROOM_RADEON, **own}) == {**got, **own}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", "off")
+        assert _radeon_prompts(tmp_path) == {chain: "1", ids_once: "1"}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+        assert _radeon_prompts(tmp_path) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _radeon_prompts(tmp_path) == {}
 
 
 LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"
