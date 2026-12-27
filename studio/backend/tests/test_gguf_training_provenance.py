@@ -376,6 +376,9 @@ def test_a_split_dynamic_quant_in_a_custom_cache_on_another_drive_resumes(
             _symlink_to_blobs(Path(stored["gguf_file"]).parents[1])
         monkeypatch.setattr(hf_cache_state, "hf_cache_roots", _real_cache_roots)
         monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [hub])
+        # An API start may leave the format out, and the resume may be offline.
+        stored["model_format"] = None
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
         if os.name == "nt":
             stored["gguf_file"] = stored["gguf_file"][0].lower() + stored["gguf_file"][1:]
 
