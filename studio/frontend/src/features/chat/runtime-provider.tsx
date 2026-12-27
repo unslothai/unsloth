@@ -26,6 +26,7 @@ import {
   type PendingAttachment,
   type ThreadHistoryAdapter,
   type ThreadMessage,
+  type ThreadRuntime,
   type unstable_RemoteThreadListAdapter,
   useAui,
   useAuiEvent,
@@ -255,6 +256,7 @@ import {
   compactionAnchorToolCallId,
   mergeContextTruncation,
 } from "./utils/context-truncation";
+import { retainSavedDraft } from "./stores/chat-split-store";
 import { registerLiveThreadView } from "./utils/live-thread-head";
 import {
   cancelReplyFinishedNotification,
@@ -3846,6 +3848,16 @@ function ActiveThreadSync({
   return null;
 }
 
+function PassiveDraft(): null {
+  const saved = useAuiState(({ threadListItem, threads }) =>
+    threadListItem.id === threads.mainThreadId ? threadListItem.remoteId : undefined,
+  );
+  useEffect(() => {
+    if (saved) retainSavedDraft(useChatRuntimeStore.getState().activeThreadId, saved);
+  }, [saved]);
+  return null;
+}
+
 function NonceThreadResumeRestore({
   enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
@@ -4459,15 +4471,18 @@ function ThreadContextUsageRecount({
   return null;
 }
 
-function CancelRegistrar(): ReactElement | null {
+const backgroundRuns = new Map<string, ThreadRuntime>();
+
+function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | null {
   const aui = useAui();
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const remoteThreadId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
   );
 
+  const loading = useAuiState(({ thread }) => splitPane && thread.isLoading);
   useEffect(() => {
-    if (!mainThreadId) return;
+    if (!mainThreadId || loading) return;
     const runtime = aui.threads().__internal_getAssistantRuntime?.();
     const threadIds = Array.from(
       new Set(
@@ -4486,10 +4501,27 @@ function CancelRegistrar(): ReactElement | null {
         }
       }
     };
-    for (const threadId of threadIds) {
-      useChatRuntimeStore.getState().registerThreadCancel(threadId, cancel);
+    const register = () => {
+      for (const id of threadIds) useChatRuntimeStore.getState().registerThreadCancel(id, cancel);
+    };
+    const source = splitPane && backgroundRuns.get(remoteThreadId ?? mainThreadId);
+    let unsubscribeMirror: (() => void) | undefined;
+    if (source) {
+      // Local live runs are excluded from backend history recovery.
+      const mirror = () => {
+        aui.thread().import(source.export());
+        if (!source.getState().isRunning) {
+          unsubscribeMirror?.();
+          register();
+        }
+      };
+      unsubscribeMirror = source.subscribe(mirror);
+      mirror();
+    } else {
+      register();
     }
     return () => {
+      unsubscribeMirror?.();
       const store = useChatRuntimeStore.getState();
       let thread = null;
       for (const threadId of threadIds) {
@@ -4507,18 +4539,22 @@ function CancelRegistrar(): ReactElement | null {
         return;
       }
       // assistant-ui runs before preflight sets runningByThreadId: keep cancel handle.
+      if (!splitPane) {
+        for (const id of threadIds) backgroundRuns.set(id, thread);
+      }
       let unsubscribe = () => {};
       unsubscribe = thread.subscribe(() => {
         if (thread.getState().isRunning) {
           return;
         }
         for (const threadId of threadIds) {
+          if (backgroundRuns.get(threadId) === thread) backgroundRuns.delete(threadId);
           useChatRuntimeStore.getState().clearThreadCancel(threadId, cancel);
         }
         unsubscribe();
       });
     };
-  }, [aui, mainThreadId, remoteThreadId]);
+  }, [aui, loading, mainThreadId, remoteThreadId, splitPane]);
 
   return null;
 }
@@ -4865,7 +4901,7 @@ export function ChatRuntimeProvider({
           <>
             {detached ? null : <NewThreadIdRegistrar />}
             <ActiveThreadSync enabled={ownsActiveChat && syncActiveThreadId && !newThreadNonce && !initialThreadId} />
-            {/* Compare clears activeThreadId; only this restores it for nonce chats. */}
+            {ownsActiveChat && !syncActiveThreadId && !!newThreadNonce && !initialThreadId && <PassiveDraft />}
             <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
             {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
             {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
@@ -4882,7 +4918,7 @@ export function ChatRuntimeProvider({
           backgrounded={passive}
           newThreadSwitchStateRef={newThreadSwitchStateRef}
         />
-        <CancelRegistrar />
+        <CancelRegistrar splitPane={splitPane} />
         <BranchHeadRecorder />
         {initialThreadId && (
           <ThreadAutoSwitch

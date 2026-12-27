@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
+import { useAui } from "@assistant-ui/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -8,24 +10,26 @@ import { type ReactElement, useEffect } from "react";
 
 import { Thread } from "@/components/assistant-ui/thread";
 import { Spinner } from "@/components/ui/spinner";
-import { TooltipContent, Tooltip } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
+import { subscribeChatHistoryUpdated } from "./api/chat-api";
 import { ChatRuntimeProvider } from "./runtime-provider";
+import type { SplitPaneStatus } from "./split-pane-status";
+import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
+  CHAT_SPLIT_DROP_ATTR,
   type ChatSplit,
   changeSplit,
-  CHAT_SPLIT_DROP_ATTR,
   useChatSplitStore,
 } from "./stores/chat-split-store";
-import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import type { SplitPaneStatus } from "./split-pane-status";
 import { trackThreadScroll } from "./thread-scroll-flag";
-import { subscribeChatHistoryUpdated } from "./api/chat-api";
 import { onChatThreadsDeleted } from "./utils/chat-thread-tombstones";
 
-function SplitPaneStatusChip({ status }: { status: SplitPaneStatus }): ReactElement | null {
+function SplitPaneStatusChip({
+  status,
+}: { status: SplitPaneStatus }): ReactElement | null {
   const t = useT();
   if (status === "idle") return null;
   const label =
@@ -46,22 +50,47 @@ function SplitPaneStatusChip({ status }: { status: SplitPaneStatus }): ReactElem
       {status === "generating" ? (
         <Spinner label={label} className="size-3" />
       ) : (
-        <span aria-hidden className="size-2 rounded-full bg-amber-600 dark:bg-amber-400" />
+        <span
+          aria-hidden={true}
+          className="size-2 rounded-full bg-amber-600 dark:bg-amber-400"
+        />
       )}
       <span>{label}</span>
     </span>
   );
 }
 
-export function SplitChatPane({
-  split,
-  focused,
-  status,
-}: {
+type PaneProps = {
   split: ChatSplit;
   focused: boolean;
   status: SplitPaneStatus;
-}): ReactElement {
+};
+
+export function SplitChatPane(props: PaneProps): ReactElement {
+  const { split } = props;
+  return (
+    <ChatRuntimeProvider
+      modelType="base"
+      projectId={split.projectId}
+      initialThreadId={split.threadId}
+      syncActiveThreadId={false}
+      listThreads={false}
+      splitPane={true}
+    >
+      <SplitContent {...props} />
+    </ChatRuntimeProvider>
+  );
+}
+
+function SplitContent({ split, focused, status }: PaneProps): ReactElement {
+  const aui = useAui();
+  const { ref } = useNativeFileDrop({
+    onFiles: async (files) => {
+      await Promise.all(
+        files.map((file) => aui.composer().addAttachment(file)),
+      );
+    },
+  });
   const t = useT();
   const { title, threadId } = split;
   useEffect(() => {
@@ -69,14 +98,27 @@ export function SplitChatPane({
       if (thread?.id !== threadId) return;
       if (thread.archived) {
         changeSplit(useChatRuntimeStore.getState(), null);
-      } else if (thread.title !== title || (thread.projectId ?? null) !== split.projectId) {
-        useChatSplitStore.setState({ split: { threadId, title: thread.title, projectId: thread.projectId ?? null } });
+      } else if (
+        thread.title !== title ||
+        (thread.projectId ?? null) !== split.projectId
+      ) {
+        useChatSplitStore.setState({
+          split: {
+            threadId,
+            title: thread.title,
+            projectId: thread.projectId ?? null,
+          },
+        });
       }
     });
     const unwatch = onChatThreadsDeleted((ids) => {
-      if (ids.includes(threadId)) changeSplit(useChatRuntimeStore.getState(), null);
+      if (ids.includes(threadId))
+        changeSplit(useChatRuntimeStore.getState(), null);
     });
-    return () => { stop(); unwatch(); };
+    return () => {
+      stop();
+      unwatch();
+    };
   }, [threadId, title, split.projectId]);
   const closeBlocked = status !== "idle";
   const closeLabel = closeBlocked
@@ -84,6 +126,7 @@ export function SplitChatPane({
     : t("shell.splitView.close");
   return (
     <section
+      ref={ref}
       data-split-chat-pane=""
       data-focused={focused ? "true" : undefined}
       aria-label={title ?? t("shell.splitView.paneLabel")}
@@ -91,7 +134,7 @@ export function SplitChatPane({
     >
       <div className="flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-center gap-2 pl-4 pr-2">
         <span
-          aria-hidden
+          aria-hidden={true}
           className={cn(
             "size-1.5 shrink-0 rounded-full transition-colors",
             focused ? "bg-primary" : "bg-transparent",
@@ -113,7 +156,8 @@ export function SplitChatPane({
               aria-label={closeLabel}
               aria-disabled={closeBlocked || undefined}
               onClick={() => {
-                if (!closeBlocked) changeSplit(useChatRuntimeStore.getState(), null);
+                if (!closeBlocked)
+                  changeSplit(useChatRuntimeStore.getState(), null);
               }}
               className={cn(
                 "flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center justify-center rounded-[10px] text-nav-fg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -122,10 +166,18 @@ export function SplitChatPane({
                   : "cursor-pointer hover:bg-nav-surface-hover hover:text-black dark:hover:text-white",
               )}
             >
-              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-icon" />
+              <HugeiconsIcon
+                icon={Cancel01Icon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
             </button>
           </TooltipPrimitive.Trigger>
-          <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+          <TooltipContent
+            side="bottom"
+            sideOffset={6}
+            className="tooltip-compact"
+          >
             {closeLabel}
           </TooltipContent>
         </Tooltip>
@@ -135,16 +187,7 @@ export function SplitChatPane({
         data-thread-scroll-host=""
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
-        <ChatRuntimeProvider
-          modelType="base"
-          projectId={split.projectId}
-          initialThreadId={split.threadId}
-          syncActiveThreadId={false}
-          listThreads={false}
-          splitPane={true}
-        >
-          <Thread hideWelcome={true} targetThreadId={split.threadId} />
-        </ChatRuntimeProvider>
+        <Thread hideWelcome={true} targetThreadId={split.threadId} />
       </div>
     </section>
   );

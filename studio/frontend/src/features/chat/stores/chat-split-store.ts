@@ -29,8 +29,20 @@ export const useChatSplitStore = create<ChatSplitState>(() => ({
   dragging: false,
 }));
 
-export function mainThreadId(active: string | null, { split, returnTo }: ChatSplitState) {
-  return split?.threadId === active && returnTo !== undefined ? returnTo : active;
+export function mainThreadId(
+  active: string | null,
+  { split, returnTo }: ChatSplitState,
+) {
+  return split?.threadId === active && returnTo !== undefined
+    ? returnTo
+    : active;
+}
+
+export function retainSavedDraft(active: string | null, saved: string) {
+  const { split, returnTo } = useChatSplitStore.getState();
+  if (returnTo === null && split?.threadId === active && saved !== active) {
+    useChatSplitStore.setState({ returnTo: saved });
+  }
 }
 
 export function focusPane(runtime: Runtime, right: boolean) {
@@ -49,8 +61,14 @@ export function focusPane(runtime: Runtime, right: boolean) {
 export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
   const state = useChatSplitStore.getState();
   const id = state.split?.threadId;
-  if (id && (runtime.runningByThreadId[id] || hasPreStreamRunReservation([id]))) return false;
-  if (next && (next.threadId === id || next.threadId === mainThreadId(runtime.activeThreadId, state))) return false;
+  if (id && (runtime.runningByThreadId[id] || hasPreStreamRunReservation([id])))
+    return false;
+  if (
+    next &&
+    (next.threadId === id ||
+      next.threadId === mainThreadId(runtime.activeThreadId, state))
+  )
+    return false;
   focusPane(runtime, false);
   useChatSplitStore.setState({ split: next });
   return true;

@@ -4,18 +4,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { changeSplit, focusPane, mainThreadId, useChatSplitStore } from "../src/features/chat/stores/chat-split-store.ts";
-import { reservePreStreamRun, releasePreStreamRunReservation } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
+import {
+  changeSplit,
+  focusPane,
+  mainThreadId,
+  retainSavedDraft,
+  useChatSplitStore,
+} from "../src/features/chat/stores/chat-split-store.ts";
+import {
+  releasePreStreamRunReservation,
+  reservePreStreamRun,
+} from "../src/features/chat/utils/pre-stream-run-reservation.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-const chat = (threadId: string) => ({ threadId, projectId: null, title: threadId });
+const chat = (threadId: string) => ({
+  threadId,
+  projectId: null,
+  title: threadId,
+});
 
 function runtime(active: string | null) {
   useChatSplitStore.setState(useChatSplitStore.getInitialState());
   return {
     activeThreadId: active,
     runningByThreadId: {} as Record<string, boolean>,
-    setActiveThreadId(id: string | null) { this.activeThreadId = id; },
+    setActiveThreadId(id: string | null) {
+      this.activeThreadId = id;
+    },
   };
 }
 
@@ -27,7 +42,10 @@ test("focus changes the settings owner but not the route or a materialized draft
     focusPane(store, true);
     focusPane(store, true);
     assert.equal(store.activeThreadId, "B");
-    assert.equal(mainThreadId(store.activeThreadId, useChatSplitStore.getState()), id);
+    assert.equal(
+      mainThreadId(store.activeThreadId, useChatSplitStore.getState()),
+      id,
+    );
     if (id) assert.equal(changeSplit(store, chat(id)), false);
     assert.ok(changeSplit(store, chat("C")));
     assert.equal(store.activeThreadId, id);
@@ -35,6 +53,18 @@ test("focus changes the settings owner but not the route or a materialized draft
     assert.ok(changeSplit(store, null));
     assert.equal(store.activeThreadId, id);
   }
+});
+
+test("saving a draft while the split owns focus updates only the return address", () => {
+  const store = runtime(null);
+  changeSplit(store, chat("B"));
+  focusPane(store, true);
+  retainSavedDraft(store.activeThreadId, "A");
+  retainSavedDraft(store.activeThreadId, "late");
+  assert.equal(store.activeThreadId, "B");
+  assert.equal(mainThreadId("B", useChatSplitStore.getState()), "A");
+  focusPane(store, false);
+  assert.equal(store.activeThreadId, "A");
 });
 
 test("leaving the split does not undo a newer navigation", () => {
@@ -53,12 +83,14 @@ test("a pending send or live reply blocks both close and replacement", () => {
   const token = reservePreStreamRun(["B"]);
   assert.ok(token);
   try {
-    for (const next of [null, chat("C")]) assert.equal(changeSplit(store, next), false);
+    for (const next of [null, chat("C")])
+      assert.equal(changeSplit(store, next), false);
   } finally {
     releasePreStreamRunReservation(token);
   }
   store.runningByThreadId.B = true;
-  for (const next of [null, chat("C")]) assert.equal(changeSplit(store, next), false);
+  for (const next of [null, chat("C")])
+    assert.equal(changeSplit(store, next), false);
   assert.equal(useChatSplitStore.getState().split?.threadId, "B");
   store.runningByThreadId.B = false;
   assert.ok(changeSplit(store, null));
@@ -66,8 +98,19 @@ test("a pending send or live reply blocks both close and replacement", () => {
 
 test("the split uses its own thread and leaves global syncs to the main runtime", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
-  assert.match(provider, /!splitPane && \(\s*<>[\s\S]*?<ThreadScopedSettingsSync[\s\S]*?<ThreadContextUsageRecount[\s\S]*?<\/>/);
+  assert.match(
+    provider,
+    /!splitPane && \(\s*<>[\s\S]*?<ThreadScopedSettingsSync[\s\S]*?<ThreadContextUsageRecount[\s\S]*?<\/>/,
+  );
   const pane = readSrc("features/chat/split-chat-pane.tsx");
+  assert.match(
+    pane,
+    /useNativeFileDrop\([\s\S]*?aui\.composer\(\)\.addAttachment\(file\)[\s\S]*?<section\s+ref=\{ref\}/,
+  );
+  assert.match(
+    provider,
+    /splitPane && backgroundRuns\.get[\s\S]*?aui\.thread\(\)\.import\(source\.export\(\)\)[\s\S]*?source\.subscribe\(mirror\)/,
+  );
   assert.match(pane, /splitPane=\{true\}/);
   assert.match(pane, /targetThreadId=\{split.threadId\}/);
   assert.match(pane, /syncActiveThreadId=\{false\}/);
@@ -78,5 +121,8 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
 test("opening the second pane never replaces the base wrapper", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /data-chat-split-root=""[\s\S]{0,200}: "contents"/);
-  assert.doesNotMatch(page, /\{splitShown \? \(\s*<div[^>]*data-chat-split-root/);
+  assert.doesNotMatch(
+    page,
+    /\{splitShown \? \(\s*<div[^>]*data-chat-split-root/,
+  );
 });

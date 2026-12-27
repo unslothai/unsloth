@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useSyncExternalStore } from "react";
 import { COMPOSER_SURFACE } from "@/lib/surface-registry";
+import { useSyncExternalStore } from "react";
 
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { useApprovalWaitingStore } from "./utils/approval-waiting";
 import { mainThreadId, useChatSplitStore } from "./stores/chat-split-store";
-import { hasPreStreamRunReservation, subscribePreStreamRunReservations } from "./utils/pre-stream-run-reservation";
+import { useApprovalWaitingStore } from "./utils/approval-waiting";
+import {
+  hasPreStreamRunReservation,
+  subscribePreStreamRunReservations,
+} from "./utils/pre-stream-run-reservation";
 
 export function useMainThreadId() {
   const active = useChatRuntimeStore((s) => s.activeThreadId);
@@ -16,13 +19,14 @@ export function useMainThreadId() {
 
 export type SplitPaneStatus = "generating" | "approval" | "idle";
 
-export function useSplitPaneStatus(threadId: string | null | undefined): SplitPaneStatus {
+export function useSplitPaneStatus(
+  threadId: string | null | undefined,
+): SplitPaneStatus {
   const generating = useChatRuntimeStore((state) =>
     threadId ? Boolean(state.runningByThreadId[threadId]) : false,
   );
-  const starting = useSyncExternalStore(
-    subscribePreStreamRunReservations,
-    () => Boolean(threadId && hasPreStreamRunReservation([threadId])),
+  const starting = useSyncExternalStore(subscribePreStreamRunReservations, () =>
+    Boolean(threadId && hasPreStreamRunReservation([threadId])),
   );
   const approval = useApprovalWaitingStore((state) =>
     threadId ? state.threadIds.has(threadId) : false,
@@ -35,7 +39,10 @@ export function focusSplitComposer(): boolean {
   const input = document.querySelector<HTMLElement>(
     `[data-split-chat-pane] ${COMPOSER_SURFACE}`,
   );
-  if (!input || input.closest("[inert]") || !input.getClientRects().length) return false;
+  if (!input || input.closest("[inert]") || !input.getClientRects().length)
+    return false;
   input.focus();
-  return input === document.activeElement || input.contains(document.activeElement);
+  return (
+    input === document.activeElement || input.contains(document.activeElement)
+  );
 }
