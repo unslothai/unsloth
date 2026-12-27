@@ -1322,9 +1322,14 @@ def _check_native_lora(
         raise LoraSelectionError(
             f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
         )
+    if family == "flux.2-dev":
+        flux2_inner_dim = 6144
     if flux2_inner_dim and _native_lora_family(family) == "flux.2":
         _check_flux2_size(header, family, name, flux2_inner_dim)
-    if any("norm_out.linear.lokr_" in key or "norm_out.linear.hada_" in key for key in stems):
+    # Qwen-Image-2.1's norm_out holds one half only, so nothing has to change order there.
+    if family != "qwen-image-2.1" and any(
+        re.search(r"norm_out[._]linear\.(?:lokr|hada)_", key) for key in stems
+    ):
         raise LoraSelectionError(
             f"{name} adapts norm_out with a LoKr / LoHa, which the native sd.cpp engine cannot apply to {family}."
         )

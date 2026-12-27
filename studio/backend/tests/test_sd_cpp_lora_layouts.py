@@ -170,7 +170,7 @@ def test_the_native_engine_offers_loras(family):
             "transformer.single_stream_modulation.lin",
         ),
         (
-            "flux.2-dev",
+            "flux.2-klein",
             "lycoris_single_transformer_blocks_9_attn_to_qkv_mlp_proj",
             "transformer.single_blocks.9.linear1",
         ),
@@ -828,6 +828,23 @@ def test_a_flux2_lokr_of_another_size_is_refused_too():
     with pytest.raises(dl.LoraSelectionError, match = "made for FLUX.2-klein-9B"):
         dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 3072)
     dl._check_native_lora(header, "flux.2-klein", "a.safetensors", 4096)
+
+
+@pytest.mark.parametrize("key", FLUX2_KEYS)
+def test_a_klein_lora_is_refused_on_dev_without_a_known_size(key):
+    for width in (3072, 4096):
+        header = {f"{key}.lora_A.weight": {"shape": [4, width]}}
+        with pytest.raises(dl.LoraSelectionError, match = "made for .*klein.*not for FLUX.2-dev"):
+            dl._check_native_lora(header, "flux.2-dev", "a.safetensors")
+    dl._check_native_lora({f"{key}.lora_A.weight": {"shape": [4, 6144]}}, "flux.2-dev", "a")
+
+
+@pytest.mark.parametrize("key", ["transformer.norm_out.linear", "lycoris_norm_out_linear"])
+def test_a_lokr_on_norm_out_is_refused_only_where_its_halves_must_swap(key):
+    header = {f"{key}.lokr_w1": {"shape": [4, 4]}, f"{key}.lokr_w2": {"shape": [9, 9]}}
+    with pytest.raises(dl.LoraSelectionError, match = "adapts norm_out"):
+        dl._check_native_lora(header, "flux.2-klein", "a.safetensors")
+    dl._check_native_lora(header, "qwen-image-2.1", "a.safetensors")
 
 
 def test_the_size_of_the_loaded_model_reaches_the_check(tmp_path):
