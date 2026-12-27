@@ -17884,6 +17884,11 @@ _MOE_CACHE_PLACED_MARKER = (
 # Reading a long prompt takes memory that fit does not count.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+_PROMPT_ROOM_ENVS = (
+    _LM_GROW_FLOOR_ENV,
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "GGML_CUDA_GRAPH_RESERVE_MIB",
+)
 _LM_LEND_RETRY_ENV = "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY"
 _LM_POOL_ENV = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB"
 # llama.cpp's own floor on cards of 15 GiB and more; smaller ones have none.
@@ -28312,6 +28317,7 @@ class LlamaCppBackend:
         detected_gpus,
         launch: tuple,
         fit_target: Optional[str],
+        pinned: bool,
     ) -> bool:
         if (
             _moe_switch(_QWEN4_MTP_ROCM_ENV) == "off"
@@ -28319,6 +28325,8 @@ class LlamaCppBackend:
             or not _x86_64_linux()
             or len(detected_gpus or ()) != 1
             or not binary
+            # Set by the user, these leave the launch without the room.
+            or any(name in os.environ for name in _PROMPT_ROOM_ENVS)
         ):
             return False
         name = os.path.basename(model_path or "").lower()
@@ -28328,6 +28336,7 @@ class LlamaCppBackend:
             row
             for row in _PROMPT_FREE_FLOORS
             if row.draft_min_link_gbps
+            and (pinned or not row.pinned)
             and name.startswith(row.name)
             and row.free_mib[0] < (free or 0) <= row.free_mib[1]
             and _launch_in_row(launch, row)
@@ -59091,6 +59100,15 @@ class LlamaCppBackend:
                         _detected_gpus,
                         (effective_ctx, n_ubatch, _scratch_cache_type_kv),
                         _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})),
+                        # Both Model Memory settings replace the pinned load.
+                        pinned = not any(_mem_settings)
+                        and _argv_loads_pinned(
+                            [
+                                *("--load-mode", load_mode or _fit_load_mode or "auto"),
+                                *(extra_args or ()),
+                            ],
+                            os.environ,
+                        ),
                     )
                 )
                 if _rocm_room_mtp:

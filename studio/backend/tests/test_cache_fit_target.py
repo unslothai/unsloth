@@ -852,6 +852,30 @@ def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
             assert H.flag(new["argv"], flag) == H.flag(row["smalloff"]["argv"], flag), (key, flag)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_on_small_radeons_drafts_only_with_the_room(tmp_path):
+    card = {"card": "AMD Radeon AI PRO R9700"}
+    floor, grow = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+    arms = {
+        "own": card,
+        "ownnone": {**card, "load_mode": "none"},
+        **{"own" + mode: {**card, "load_mode": mode} for mode in ("mmap", "mlock", "dio")},
+        "owngrow": {**card, "env": {grow: "256"}},
+        "ownfloor": {**card, "env": {floor: "128"}},
+        "owngraphs": {**card, "env": {"GGML_CUDA_GRAPH_RESERVE_MIB": "64"}},
+    }
+    cell = "rocm-linux|qwen4_35b_a3b_q4kxl|v10|g4|r64|{}".format
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell(arm) for arm in arms]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for arm in arms:
+        argv = plans[cell(arm)][0]["argv"]
+        drafts = H.flag(argv, "--spec-type") == "draft-mtp"
+        assert drafts == (arm in ("own", "ownnone")), arm
+        if drafts:
+            assert H.flag(argv, "--fit-target") == "864", arm
+
+
 def test_radeon_link_counts_the_slowest_bridge(tmp_path):
     def device(path, **files):
         path.mkdir(parents = True, exist_ok = True)
