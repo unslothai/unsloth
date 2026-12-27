@@ -3557,6 +3557,13 @@ class ChatCompletionRequest(BaseModel):
             "composer has Deep Research armed; the model decides whether to use it."
         ),
     )
+    no_questions: Optional[Literal["skipped", "queued"]] = Field(
+        None,
+        description = (
+            "[x-unsloth] ask_user stays in the tool list, so the prompt keeps its start, but shows "
+            "no question in this turn: the user skipped the last one, or queued this message."
+        ),
+    )
     confirm_tool_calls: Optional[bool] = Field(
         None,
         description = "[x-unsloth] When true, pause before each tool call and wait for the user to allow/deny it via POST /api/inference/tool-confirm.",
@@ -7257,6 +7264,11 @@ class DiffusionStatusResponse(BaseModel):
         default_factory = list,
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none. The "
         "Images page compares a LoRA selection against it to tell whether Generate needs a reload first",
+    )
+    lora_slots: int = Field(
+        0,
+        description = "How many other LoRAs a request can put in the place of the baked ones without a reload, "
+        "where they fit; 0 when any other LoRA needs one",
     )
     lora_fuse: Optional[str] = Field(
         None,

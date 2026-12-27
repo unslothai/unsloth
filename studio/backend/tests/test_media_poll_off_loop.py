@@ -19,9 +19,7 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from routes.inference import studio_router
 from routes.video import router as video_router
 
-_BLOCK_S = 1.0
-# A loop-blocked server answers after about _BLOCK_S; an unblocked one at once.
-_PING_BUDGET_S = 0.3
+from ._loop_probe import LoopProbe
 
 
 class _SlowEngine:
@@ -30,15 +28,14 @@ class _SlowEngine:
 
     def __init__(self, block_load_progress: bool = True) -> None:
         self.block_load_progress = block_load_progress
-        self.entered = threading.Event()
+        self.probe = LoopProbe()
 
     def status(self):
         return {"loaded": False, "repo_id": None, "family": None, "cpu_offload": False}
 
     def load_progress(self):
-        self.entered.set()
         if self.block_load_progress:
-            time.sleep(_BLOCK_S)
+            self.probe.block()
         # Image progress uses bytes_downloaded / bytes_total, video downloaded_bytes / expected_bytes.
         return {
             "phase": "downloading",
@@ -88,7 +85,7 @@ def _served(app: FastAPI):
         thread.join(timeout = 10)
 
 
-def _ping_while(path: str, started: threading.Event) -> tuple[float, int]:
+def _ping_while(path: str, probe: LoopProbe) -> int:
     with _served(_app()) as base:
         result: dict = {}
 
@@ -97,13 +94,12 @@ def _ping_while(path: str, started: threading.Event) -> tuple[float, int]:
 
         slow = threading.Thread(target = _slow)
         slow.start()
-        assert started.wait(10), f"{path} never reached the blocking call"
-        t0 = time.perf_counter()
+        assert probe.entered.wait(10), f"{path} never reached the blocking call"
         ping = httpx.get(base + "/ping", timeout = 30)
-        elapsed = time.perf_counter() - t0
+        probe.loop_ran.set()
         slow.join(timeout = 30)
         assert ping.status_code == 200
-        return elapsed, result.get("code")
+        return result.get("code")
 
 
 @pytest.fixture
@@ -123,48 +119,46 @@ def video_engine(monkeypatch):
 
 
 def test_image_load_progress_does_not_block_the_loop(image_engine):
-    elapsed, code = _ping_while("/api/inference/images/load-progress", image_engine.entered)
+    code = _ping_while("/api/inference/images/load-progress", image_engine.probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind images/load-progress"
+    assert image_engine.probe.loop_stayed_free, "/ping waited behind images/load-progress"
 
 
 def test_video_load_progress_does_not_block_the_loop(video_engine):
-    elapsed, code = _ping_while("/api/inference/video/load-progress", video_engine.entered)
+    code = _ping_while("/api/inference/video/load-progress", video_engine.probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind video/load-progress"
+    assert video_engine.probe.loop_stayed_free, "/ping waited behind video/load-progress"
 
 
 def test_image_status_first_engine_lookup_does_not_block_the_loop(monkeypatch):
     engine = _SlowEngine(block_load_progress = False)
-    entered = threading.Event()
+    probe = LoopProbe()
 
     def _cold_lookup():
-        entered.set()
-        time.sleep(_BLOCK_S)
+        probe.block()
         return engine
 
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", _cold_lookup)
     monkeypatch.setattr(engine_router, "_active_engine_name", "diffusers")
     monkeypatch.setattr(engine_router, "_fallback_reason", None)
-    elapsed, code = _ping_while("/api/inference/images/status", entered)
+    code = _ping_while("/api/inference/images/status", probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind images/status"
+    assert probe.loop_stayed_free, "/ping waited behind images/status"
 
 
 def test_image_load_progress_first_engine_lookup_does_not_block_the_loop(monkeypatch):
     engine = _SlowEngine(block_load_progress = False)
-    entered = threading.Event()
+    probe = LoopProbe()
 
     def _cold_lookup():
-        entered.set()
-        time.sleep(_BLOCK_S)
+        probe.block()
         return engine
 
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", _cold_lookup)
     monkeypatch.setattr(engine_router, "_active_engine_name", "diffusers")
-    elapsed, code = _ping_while("/api/inference/images/load-progress", entered)
+    code = _ping_while("/api/inference/images/load-progress", probe)
     assert code == 200
-    assert elapsed < _PING_BUDGET_S, f"/ping waited {elapsed:.2f}s behind images/load-progress"
+    assert probe.loop_stayed_free, "/ping waited behind images/load-progress"
 
 
 def test_load_progress_body_unchanged(image_engine, video_engine):
