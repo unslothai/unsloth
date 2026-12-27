@@ -892,8 +892,11 @@ def test_the_windows_mxc_workload_starts_with_the_checkpoint_in_its_environment(
         workload_env = dict(plan.env)
 
         def launch(_prepared, popen_kwargs):
+            # Only launch planning is Windows-specific. Supervise the real child on its host.
+            monkeypatch.setattr(tools, "sys", sys)
             popen_kwargs["env"] = workload_env
             popen_kwargs.pop("creationflags", None)
+            popen_kwargs["start_new_session"] = sys.platform != "win32"
             return subprocess.Popen(
                 [
                     sys.executable,
@@ -913,10 +916,10 @@ def test_the_windows_mxc_workload_starts_with_the_checkpoint_in_its_environment(
         prepared.spawn_callback = launch
         return prepared
 
-    monkeypatch.setattr(tools, "sys", _WindowsSys())
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising = False)
     monkeypatch.setattr(tools, "_prepare_tool_launch", prepare)
     for run, source in ((tools._python_exec, "print(1)"), (tools._bash_exec, "echo 1")):
+        monkeypatch.setattr(tools, "sys", _WindowsSys())
         out = run(source, None, 30, _SESSION, tool_execution_mode = "auto")
         assert "EGRESS 127.0.0.1:" in out, out
     assert [plan.egress_proxy for plan in plans] == [False, False]
