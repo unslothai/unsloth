@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A prompt cache size typed by the user must not turn parking off when Auto parks with the same size."""
 
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
 
 import _launch_plan_harness as H  # noqa: E402
 
-# Other programs use 24 GB of the 64 GB.
 _BUSY = {
     "preempt_lib": True,
     "kvres_lib": True,
@@ -47,7 +45,6 @@ def test_the_same_prompt_cache_typed_or_automatic_parks_alike(tmp_path):
         parked = int(H.flag(auto, "--preempt-ram") or 0)
         assert parked > 0, auto
         assert int(H.flag(typed, "--preempt-ram") or 0) == parked, typed
-        # Only the budget changes, and only for the typed size.
         assert off[card + "auto_40g"][2] == auto
         old = off[card + "typed_40g"][2]
         assert H.flag(old, "--preempt-ram") is None, old
@@ -57,7 +54,6 @@ def test_the_same_prompt_cache_typed_or_automatic_parks_alike(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_parking_leaves_room_for_the_copy_of_the_experts(tmp_path):
-    # RAM is too small to load without mmap, so the server copies the experts into RAM. Parking was priced before that copy.
     cell = "cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g5|r32|typed_28g"
     profiles = {"typed_28g": {**_BUSY, "avail_mib": 28500, "cache_ram": 8192}}
     on, off = H.plan_variants(

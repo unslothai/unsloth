@@ -59606,7 +59606,6 @@ class LlamaCppBackend:
                             "of the routed experts if the GPU driver cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
-                        # Parking was priced before this copy; -c grown for resident windows needs it.
                         if (
                             self._preempt_ram_studio
                             and self._kv_resident_plan is None
