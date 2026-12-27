@@ -5400,8 +5400,9 @@ def _reference_hash_in_pieces(state):
         digest.update(str(tensor.dtype).encode())
         widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
         for piece in tensor.detach().reshape(-1).split(1 << 22):
-            piece = piece.cpu()
-            digest.update((piece.float() if widen else piece).numpy())
+            piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
+            if piece.numel():
+                digest.update(piece.numpy())
     return digest.hexdigest()
 
 
