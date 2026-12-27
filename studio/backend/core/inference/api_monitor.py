@@ -788,6 +788,7 @@ class ApiMonitor:
         entry_id: Optional[str],
         *,
         decoded: bool = True,
+        reasoning_chars: int = 0,
     ) -> None:
         """decoded=False is output the model didn't generate: starts TTFT, not the token-rate clock."""
         if not entry_id:
@@ -804,6 +805,8 @@ class ApiMonitor:
             # Reasoning deltas skip append_reply.
             if decoded and entry.status == "running":
                 entry.stream_deltas += 1
+                if entry.prompt_chars is not None:
+                    entry.hidden_chars += reasoning_chars
             entry.running_phase = "token_generation" if decoded else None
 
     def set_reply(self, entry_id: Optional[str], text: str) -> None:

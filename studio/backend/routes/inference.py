@@ -9197,6 +9197,20 @@ def _flush_monitor_stream_tool_calls(
     api_monitor.append_reply(monitor_id, prefix + "\n".join(parts), stamp_first_token = False)
 
 
+def _monitor_reasoning_chars(part: dict) -> int:
+    reasoning = delta_reasoning_text(part) or _delta_text(part.get("reasoning"))
+    if reasoning:
+        return len(reasoning)
+    blocks = part.get("content")
+    if not isinstance(blocks, list):
+        return 0
+    return sum(
+        len(_delta_text(block.get("thinking")))
+        for block in blocks
+        if isinstance(block, dict) and block.get("type") == "thinking"
+    )
+
+
 def _monitor_openai_chunk(
     monitor_id: Optional[str],
     data: dict,
@@ -9239,20 +9253,10 @@ def _monitor_openai_chunk(
         delta = choice.get("delta") or {}
         message = choice.get("message") or {}
         raw_content = delta.get("content") if isinstance(delta, dict) else None
-        if isinstance(delta, dict) and (
-            delta.get("reasoning_content")
-            or delta_reasoning_text(delta)
-            or (
-                isinstance(raw_content, list)
-                and any(
-                    isinstance(part, dict)
-                    and part.get("type") == "thinking"
-                    and _delta_text(part.get("thinking"))
-                    for part in raw_content
-                )
-            )
-        ):
-            api_monitor.mark_first_token(monitor_id)
+        if isinstance(delta, dict) and (chars := _monitor_reasoning_chars(delta)):
+            api_monitor.mark_first_token(monitor_id, reasoning_chars = chars)
+        elif message and isinstance(message, dict) and (chars := _monitor_reasoning_chars(message)):
+            api_monitor.note_hidden_output(monitor_id, chars)
 
         streamed_tool_delta = False
         if streaming and isinstance(delta, dict):
@@ -9471,7 +9475,9 @@ def _monitor_anthropic_payload(
         delta = data.get("delta") or {}
         text = delta.get("text") if isinstance(delta, dict) else None
         if isinstance(delta, dict) and delta.get("type") == "thinking_delta":
-            api_monitor.mark_first_token(monitor_id)
+            api_monitor.mark_first_token(
+                monitor_id, reasoning_chars = len(_delta_text(delta.get("thinking")))
+            )
         if isinstance(text, str) and text:
             api_monitor.append_reply(monitor_id, text)
         elif isinstance(delta, dict) and delta.get("type") == "input_json_delta":
@@ -9534,6 +9540,8 @@ def _monitor_anthropic_content_blocks(content: Any, monitor_id = None) -> str:
             continue
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             parts.append(block["text"])
+        elif monitor_id and block.get("type") == "thinking":
+            api_monitor.note_hidden_output(monitor_id, len(_delta_text(block.get("thinking"))))
         elif block.get("type") in ("tool_use", "server_tool_use"):
             parts.append(_monitor_call_text(block.get("name"), block.get("input"), monitor_id))
     return "".join(parts)
@@ -39138,7 +39146,9 @@ async def produce_openai_chat_completions(
                         def _reply_lines(reasoning, visible):
                             lines = []
                             if reasoning:
-                                api_monitor.mark_first_token(monitor_id)
+                                api_monitor.mark_first_token(
+                                    monitor_id, reasoning_chars = len(reasoning)
+                                )
                                 lines.append(
                                     _chat_reasoning_chunk(
                                         completion_id, created, model_name, reasoning
@@ -40236,7 +40246,9 @@ async def produce_openai_chat_completions(
                             return chunks
                         reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                         if reasoning_delta:
-                            api_monitor.mark_first_token(monitor_id)
+                            api_monitor.mark_first_token(
+                                monitor_id, reasoning_chars = len(reasoning_delta)
+                            )
                             chunks.append(
                                 _chat_reasoning_chunk(
                                     completion_id, created, model_name, reasoning_delta
@@ -40257,7 +40269,9 @@ async def produce_openai_chat_completions(
                         chunks = []
                         if final_reasoning:
                             # Held-back markers can make this the FIRST output of all.
-                            api_monitor.mark_first_token(monitor_id)
+                            api_monitor.mark_first_token(
+                                monitor_id, reasoning_chars = len(final_reasoning)
+                            )
                             chunks.append(
                                 _chat_reasoning_chunk(
                                     completion_id, created, model_name, final_reasoning
@@ -40458,7 +40472,9 @@ async def produce_openai_chat_completions(
                             continue
                         reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                         if reasoning_delta:
-                            api_monitor.mark_first_token(monitor_id)
+                            api_monitor.mark_first_token(
+                                monitor_id, reasoning_chars = len(reasoning_delta)
+                            )
                             yield _chat_reasoning_chunk(
                                 completion_id, created, model_name, reasoning_delta
                             )
@@ -41126,7 +41142,9 @@ async def produce_openai_chat_completions(
                             continue
                         reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                         if reasoning_delta:
-                            api_monitor.mark_first_token(monitor_id)
+                            api_monitor.mark_first_token(
+                                monitor_id, reasoning_chars = len(reasoning_delta)
+                            )
                             yield _chat_reasoning_chunk(
                                 completion_id, created, model_name, reasoning_delta
                             )
@@ -41139,7 +41157,9 @@ async def produce_openai_chat_completions(
                     final_reasoning, final_visible = reasoning_extractor.finish()
                     if final_reasoning:
                         # Held-back markers can make this the FIRST output of all.
-                        api_monitor.mark_first_token(monitor_id)
+                        api_monitor.mark_first_token(
+                            monitor_id, reasoning_chars = len(final_reasoning)
+                        )
                         yield _chat_reasoning_chunk(
                             completion_id, created, model_name, final_reasoning
                         )
@@ -42380,7 +42400,9 @@ async def produce_openai_chat_completions(
                         return out
                     reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                     if reasoning_delta:
-                        api_monitor.mark_first_token(monitor_id)
+                        api_monitor.mark_first_token(
+                            monitor_id, reasoning_chars = len(reasoning_delta)
+                        )
                         out.append(
                             _chat_reasoning_chunk(
                                 completion_id, created, model_name, reasoning_delta
@@ -42399,7 +42421,7 @@ async def produce_openai_chat_completions(
                     out = []
                     if fr:
                         # Held-back markers can make this the FIRST output of all.
-                        api_monitor.mark_first_token(monitor_id)
+                        api_monitor.mark_first_token(monitor_id, reasoning_chars = len(fr))
                         out.append(_chat_reasoning_chunk(completion_id, created, model_name, fr))
                     if fv:
                         fv = text_break.before(fv)
@@ -42541,7 +42563,9 @@ async def produce_openai_chat_completions(
                         continue
                     reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                     if reasoning_delta:
-                        api_monitor.mark_first_token(monitor_id)
+                        api_monitor.mark_first_token(
+                            monitor_id, reasoning_chars = len(reasoning_delta)
+                        )
                         yield _chat_reasoning_chunk(
                             completion_id, created, model_name, reasoning_delta
                         )
@@ -43274,7 +43298,9 @@ async def produce_openai_chat_completions(
                     # Split reasoning first so tool markup inside a reasoning block is never healed.
                     reasoning_delta, visible_delta = reasoning_extractor.feed(new_text)
                     if reasoning_delta:
-                        api_monitor.mark_first_token(monitor_id)
+                        api_monitor.mark_first_token(
+                            monitor_id, reasoning_chars = len(reasoning_delta)
+                        )
                         yield _chat_reasoning_chunk(
                             completion_id, created, model_name, reasoning_delta
                         )
@@ -43298,7 +43324,7 @@ async def produce_openai_chat_completions(
 
                 final_reasoning, final_visible = reasoning_extractor.finish()
                 if final_reasoning:
-                    api_monitor.mark_first_token(monitor_id)
+                    api_monitor.mark_first_token(monitor_id, reasoning_chars = len(final_reasoning))
                     yield _chat_reasoning_chunk(completion_id, created, model_name, final_reasoning)
                 if final_visible:
                     if healer is None:
@@ -49050,7 +49076,7 @@ class _ResponsesStreamTranslator:
             visible_delta += self.extractor.release()
         if reasoning_delta:
             # Stamp here, not on visible text, which would time from the end of thinking.
-            api_monitor.mark_first_token(monitor_id)
+            api_monitor.mark_first_token(monitor_id, reasoning_chars = len(reasoning_delta))
             yield from self._reasoning_text_events(reasoning_delta)
         # Visible text only, never reasoning. Healer events keep their order so text after a
         # healed call never jumps ahead of its function_call item.
@@ -49094,7 +49120,7 @@ class _ResponsesStreamTranslator:
         final_reasoning, final_visible = self.extractor.finish()
         if final_reasoning:
             # Held-back markers can make this the FIRST output of all.
-            api_monitor.mark_first_token(monitor_id)
+            api_monitor.mark_first_token(monitor_id, reasoning_chars = len(final_reasoning))
             yield from self._reasoning_text_events(final_reasoning)
         # Heal held residue (an unclosed tool block) before the trailing text, keeping healer order.
         healer = self.healer

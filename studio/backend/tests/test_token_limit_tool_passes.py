@@ -140,6 +140,43 @@ def test_output_without_visible_text_still_counts(receipts, delta):
     assert row.total_tokens == row.completion_tokens + 1
 
 
+@pytest.mark.parametrize("mode", ["stream", "message", "blocks", "anthropic", "anthropic-stream"])
+def test_reasoning_counts_without_entering_the_reply_preview(receipts, mode):
+    monitor = inference.api_monitor
+    entry = monitor.start(
+        endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "test", subject = "owner"
+    )
+    thought = "x" * 48000
+    if mode == "anthropic":
+        blocks = [{"type": "thinking", "thinking": thought}, {"type": "text", "text": "Done"}]
+        inference._monitor_anthropic_json_response(
+            SimpleNamespace(body = json.dumps({"content": blocks})), entry
+        )
+    elif mode == "anthropic-stream":
+        for delta in [
+            {"type": "thinking_delta", "thinking": thought},
+            {"type": "text_delta", "text": "Done"},
+        ]:
+            inference._monitor_anthropic_payload(
+                entry, {"type": "content_block_delta", "delta": delta}
+            )
+    else:
+        chunks = [{"reasoning_content": thought}, {"content": "Done"}]
+        if mode == "message":
+            chunks = [{"reasoning": thought, "content": "Done"}]
+        elif mode == "blocks":
+            chunks[0] = {"content": [{"type": "thinking", "thinking": thought}]}
+        for chunk in chunks:
+            choice = {"message" if mode == "message" else "delta": chunk}
+            inference._monitor_openai_chunk(
+                entry, {"choices": [choice]}, streaming = mode != "message"
+            )
+    monitor.finish(entry)
+    [row] = receipts
+    assert monitor._entries[0].reply == "Done"
+    assert row.completion_tokens == 12001
+
+
 @pytest.mark.parametrize("mode", ["stream", "flush", "message", "anthropic"])
 def test_tool_estimate_uses_full_arguments_but_keeps_a_short_preview(receipts, mode):
     monitor = inference.api_monitor
