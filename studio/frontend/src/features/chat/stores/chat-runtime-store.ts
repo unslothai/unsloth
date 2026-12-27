@@ -2531,14 +2531,17 @@ const pairingSettledByThreadId = new Map<
   { promise: Promise<void>; resolve: () => void }
 >();
 
-export function deferWhileThreadSettingsLoad(apply: () => void): boolean {
+export function deferWhileThreadSettingsLoad(
+  apply: () => void,
+  options?: { allowDefaults: boolean },
+): boolean {
   const { activeThreadId } = useChatRuntimeStore.getState();
   if (activeThreadId === null || activeThreadId !== pendingPairingThreadId) return false;
   const gate = pairingSettledByThreadId.get(activeThreadId);
   if (!gate) return false;
   void gate.promise.then(() => {
     if (
-      threadScopedSettingsThreadId === activeThreadId &&
+      (options?.allowDefaults || threadScopedSettingsThreadId === activeThreadId) &&
       pendingPairingThreadId !== activeThreadId &&
       useChatRuntimeStore.getState().activeThreadId === activeThreadId
     ) {

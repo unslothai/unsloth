@@ -116,7 +116,7 @@ function harness(
     getState: () => nativeState,
   });
   const { ThreadDocumentsBar } = loadWithStubs<{
-    ThreadDocumentsBar: (props: { threadId: string | null }) => StubElement;
+    ThreadDocumentsBar: (props: { threadId: string | null; focused: boolean }) => StubElement;
   }>(
     new URL(
       "../src/features/rag/components/thread-documents-bar.tsx",
@@ -299,9 +299,10 @@ function harness(
     },
   );
   let tree: StubElement;
-  function render() {
+  function render(focused = true) {
     cursor = 0;
     tree = ThreadDocumentsBar({
+      focused,
       threadId: options.propId === undefined ? ID : options.propId,
     });
     effects.splice(0).forEach((effect) => {
@@ -556,6 +557,16 @@ function manageFiles(tree: StubElement): StubElement {
 function kbDialog(tree: StubElement): StubElement | undefined {
   return findElement(tree, "KnowledgeBaseDialog");
 }
+
+test("a pane never displays another chat's knowledge base before first focus", () => {
+  const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });
+  app.render(false);
+  assert.equal(findComponent(app.tree, "ChatFilesPanel"), undefined);
+  app.render();
+  assert.ok(findComponent(app.tree, "ChatFilesPanel"));
+  app.render(false);
+  assert.ok(findComponent(app.tree, "ChatFilesPanel"));
+});
 
 test("a native drop into a knowledge base chat offers to add the files to that knowledge base", async () => {
   const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });

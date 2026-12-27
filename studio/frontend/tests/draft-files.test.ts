@@ -98,6 +98,43 @@ test("reopening a cached composer drops files removed in the other pane, not new
   assert.deepEqual(await draftFiles("cached"), [fresh]);
 });
 
+function draftHook(composer: object) {
+  const refs: { current: unknown }[] = [];
+  let at = 0;
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
+    "../utils/draft-files": store,
+    "../utils/composer-draft": { saveDraftFiles },
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  return (...args: Parameters<typeof useDraftFiles>) => {
+    at = 0;
+    return useDraftFiles(...args);
+  };
+}
+
+test("focus restores the latest shared files instead of saving an idle composer", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const shared = file("B.txt");
+  const attachments: { file: File }[] = [];
+  const composer = {
+    getState: () => ({ isEditing: true, attachments }),
+    addAttachment: async (file: File) => { attachments.push({ file }); },
+  };
+  const renderDraft = draftHook(composer);
+  const render = async (paused: boolean) => {
+    renderDraft("shared", "A", "", () => {}, () => {}, false, paused, true);
+    await new Promise(setImmediate);
+  };
+  await render(false);
+  await render(true);
+  await keepDraftFiles("shared", [shared]);
+  await render(false);
+  assert.deepEqual(await draftFiles("shared"), [shared]);
+  assert.deepEqual(attachments, [{ file: shared }]);
+});
+
 test("files the composer refuses when two messages are put back stay in the draft", async () => {
   (globalThis as { window?: unknown }).window = globalThis;
   const [photo, dog, lease] = [file("cat.jpg"), file("dog.jpg"), file("lease.pdf")];
@@ -109,19 +146,9 @@ test("files the composer refuses when two messages are put back stay in the draf
       attachments.push({ file: added });
     },
   };
-  const refs: { current: unknown }[] = [];
-  let at = 0;
-  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
-    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
-    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
-    "../utils/draft-files": store,
-    "../utils/composer-draft": { saveDraftFiles },
-    "../utils/pasted-text": { draftPasteOf },
-  });
-  const render = (key: string | null) => {
-    at = 0;
-    return useDraftFiles(key, "scope", String(attachments.length), () => {}, () => {});
-  };
+  const renderDraft = draftHook(composer);
+  const render = (key: string | null) =>
+    renderDraft(key, "scope", String(attachments.length), () => {}, () => {});
   const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
   const putBack = render("new chat");
   await settled();

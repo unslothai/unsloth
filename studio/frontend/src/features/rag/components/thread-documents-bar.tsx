@@ -981,16 +981,19 @@ export function ThreadDocumentsBar({
   const source = useChatRuntimeStore((s) => s.ragSource);
   const paired = useChatRuntimeStore((s) => !s.threadScopedSettingsPending);
   const hidden = useChatRuntimeStore((s) => s.ragPanelHidden);
-  const previous = useRef({ threadId, enabled, source, hidden: false });
+  const current = focused && paired;
+  const previous = useRef<{
+    threadId: string | null; enabled: boolean; source: typeof source; hidden: boolean;
+  } | null>(null);
   useEffect(() => {
-    if (focused && paired) previous.current = { threadId, enabled, source, hidden };
-  }, [focused, paired, threadId, enabled, source, hidden]);
-  const saved = !focused && previous.current.threadId === threadId ? previous.current : null;
-  const ragEnabled = saved?.enabled ?? enabled;
-  const ragSource = saved?.source ?? source;
+    if (current) previous.current = { threadId, enabled, source, hidden };
+  }, [current, threadId, enabled, source, hidden]);
+  const saved = previous.current?.threadId === threadId ? previous.current : null;
+  const ragEnabled = current ? enabled : saved?.enabled ?? false;
+  const ragSource = current ? source : saved?.source ?? { type: "thread" as const };
   const setRagSource = useChatRuntimeStore((s) => s.setRagSource);
   const setRagEnabled = useChatRuntimeStore((s) => s.setRagEnabled);
-  const ragPanelHidden = focused ? hidden : saved?.hidden ?? false;
+  const ragPanelHidden = current ? hidden : saved?.hidden ?? false;
   const setRagPanelHidden = useChatRuntimeStore((s) => s.setRagPanelHidden);
   const ragToolDisabled = useRagToolDisabled();
   const projectAttachmentDefault = useChatRuntimeStore(

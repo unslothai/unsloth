@@ -10,7 +10,7 @@ import { draftPasteOf } from "../utils/pasted-text";
 const MAX_WAIT_MS = 3000;
 const draftOwners = new WeakMap<File, string>();
 
-export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false, paused = false): (files: readonly File[]) => void {
+export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void, onRefused: () => void, queryChat = false, paused = false, shared = false): (files: readonly File[]) => void {
   const aui = useAui();
   const latestScope = useRef(scope);
   latestScope.current = scope;
@@ -75,6 +75,10 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     if (adding.current.scope !== scope) adding.current = { scope, files: [] };
     if (restoring.current?.scope !== scope || key === null) reading.current = false;
     const here = shown();
+    if (paused && shared) {
+      restored.current = null;
+      restoring.current = null;
+    }
     if (paused && key && restored.current !== scope && !restoring.current?.adding) reading.current = true;
     waitFor(adding.current.files.filter((file) => !here.some((other) => sameFile(other, file))));
     if (key === null) {
@@ -135,7 +139,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         restored.current = scope;
         save(key);
       });
-  }, [key, scope, paused, attachmentIds, aui, shown, save, add, waitFor]);
+  }, [key, scope, paused, shared, attachmentIds, aui, shown, save, add, waitFor]);
   return useCallback(
     (files) => {
       const key = latestKey.current;

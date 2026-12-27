@@ -27,7 +27,8 @@ test("turning RAG on, picking a source or switching chats shows the panel again"
   assert.match(store, /ragSource,\n\s*ragPanelHidden: false,/);
   assert.match(thread, /const filesPanel = useMemo\(.*\[runtimeThreadId\]\)/);
   assert.match(thread, /setRagPanelHidden\(filesPanel\.hidden\)/);
-  assert.match(bar, /const ragPanelHidden = focused \? hidden : saved\?\.hidden/);
+  assert.match(bar, /const current = focused && paired;/);
+  assert.match(bar, /const ragPanelHidden = current \? hidden : saved\?\.hidden/);
   assert.match(thread, /if \(ragEnabled && ragPanelHidden\) \{\n\s*setRagPanelHidden\(false\);\n\s*return;/);
   // Compare's + menu too: the regular view stays mounted behind it.
   assert.match(

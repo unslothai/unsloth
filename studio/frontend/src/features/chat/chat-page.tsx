@@ -5716,7 +5716,8 @@ export function ChatPage({
         return;
       }
       stop?.();
-      if (!deferWhileThreadSettingsLoad(apply)) focusPane(runtime, right);
+      stop = undefined;
+      if (!deferWhileThreadSettingsLoad(apply, { allowDefaults: true })) focusPane(runtime, right);
     };
     apply();
   };
