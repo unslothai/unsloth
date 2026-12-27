@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The printed reset-password command must run; a wrong executable strands a locked-out user."""
-
 from __future__ import annotations
 
 import ast
@@ -20,7 +18,7 @@ if str(_BACKEND) not in sys.path:
 
 @pytest.fixture(scope = "module")
 def auth():
-    """Load routes/auth.py by path so tests run without the full router stack, which pulls in structlog."""
+    """Loaded by path: the router stack pulls in structlog."""
     route_path = _BACKEND / "routes" / "auth.py"
     spec = importlib.util.spec_from_file_location("_reset_command_auth_route", route_path)
     assert spec is not None and spec.loader is not None
@@ -35,7 +33,7 @@ def windows(monkeypatch, auth):
 
 
 def test_a_venv_install_gets_the_isolated_module_route(auth, monkeypatch, windows):
-    """-I only inside the interpreter prefix: it drops the cwd so a local unsloth_cli cannot shadow it."""
+    """-I drops the cwd, so a local unsloth_cli cannot shadow ours."""
     monkeypatch.setattr(
         auth.sys, "executable", r"C:\Users\dan\.unsloth\studio\unsloth_studio\Scripts\python.exe"
     )
@@ -48,7 +46,7 @@ def test_a_venv_install_gets_the_isolated_module_route(auth, monkeypatch, window
 
 
 def test_a_user_site_install_is_not_told_to_isolate_itself(auth, monkeypatch, windows):
-    """-I implies -s, which hides the user site; a --user install must not be told to run with -I."""
+    """-I implies -s, which hides the user site."""
     monkeypatch.setattr(auth.sys, "executable", r"C:\Python313\python.exe")
     monkeypatch.setattr(auth, "_cli_is_inside", lambda _prefix: False)
 
@@ -58,14 +56,13 @@ def test_a_user_site_install_is_not_told_to_isolate_itself(auth, monkeypatch, wi
     assert "-m unsloth_cli" not in command
     assert auth._CLI_BOOTSTRAP in command
     assert command.endswith(" studio reset-password")
-    # One pair of double quotes wraps it for cmd and PowerShell, so the bootstrap must have none.
+    # cmd and PowerShell need the bootstrap free of double quotes.
     assert '"' not in auth._CLI_BOOTSTRAP
     assert command.count('"') == 2
     assert "unsloth.exe" not in command
 
 
 def test_the_bootstrap_matches_the_one_the_cli_uses(auth):
-    """The bootstrap string must match the CLI's copy; a drift would change argv[0] handling."""
     repo_root = _BACKEND.parents[1]
     studio_py = (repo_root / "unsloth_cli" / "commands" / "studio.py").read_text(encoding = "utf-8")
     canonical = None
@@ -80,7 +77,6 @@ def test_the_bootstrap_matches_the_one_the_cli_uses(auth):
 
 
 def test_a_spaced_interpreter_path_still_falls_through_to_the_cmd_shim(auth, monkeypatch, windows):
-    """Unchanged: a quoted path is written differently in cmd and PowerShell."""
     monkeypatch.setattr(auth.sys, "executable", r"C:\Program Files\Python313\python.exe")
     monkeypatch.setattr(auth, "_cli_is_inside", lambda _prefix: True)
 
@@ -88,7 +84,6 @@ def test_a_spaced_interpreter_path_still_falls_through_to_the_cmd_shim(auth, mon
 
 
 def test_the_prefix_check_locates_rather_than_imports(auth, tmp_path, monkeypatch):
-    """A package outside the prefix must answer False, and a missing one too."""
     inside = tmp_path / "venv" / "Lib" / "site-packages" / "unsloth_cli"
     inside.mkdir(parents = True)
     (inside / "__init__.py").write_text("", encoding = "utf-8")
@@ -103,7 +98,6 @@ def test_the_prefix_check_locates_rather_than_imports(auth, tmp_path, monkeypatc
     assert auth._cli_is_inside(str(tmp_path / "venv"))
     assert not auth._cli_is_inside(str(tmp_path / "elsewhere"))
 
-    # A namespace package has no origin and a missing spec is None; neither shows isolation.
     monkeypatch.setattr(auth.importlib.util, "find_spec", lambda _name: _Spec(None))
     assert not auth._cli_is_inside(str(tmp_path / "venv"))
     monkeypatch.setattr(auth.importlib.util, "find_spec", lambda _name: None)
@@ -116,7 +110,6 @@ def test_the_prefix_check_locates_rather_than_imports(auth, tmp_path, monkeypatc
     "escapes its backslashes, so the assertion compares POSIX quoting against a Windows path",
 )
 def test_posix_is_untouched(auth, monkeypatch, tmp_path):
-    """The console script is what a POSIX user should run; nothing here changes."""
     monkeypatch.setattr(auth.os, "name", "posix")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -127,7 +120,6 @@ def test_posix_is_untouched(auth, monkeypatch, tmp_path):
 
 
 def test_the_console_warnings_name_the_absolute_command(monkeypatch, tmp_path):
-    """Console warnings must print the absolute command, since a user's shell may lack unsloth on PATH."""
     run_py = (Path(__file__).resolve().parents[1] / "run.py").read_text(encoding = "utf-8")
 
     tree = ast.parse(run_py)
@@ -148,7 +140,7 @@ def test_the_console_warnings_name_the_absolute_command(monkeypatch, tmp_path):
 
 
 def test_the_unauthenticated_401_body_names_no_host_path(auth, monkeypatch, tmp_path):
-    """The 401 login body names no host path, since any open page can read it under wildcard CORS."""
+    """Any open page can read the 401 body under wildcard CORS."""
     monkeypatch.setattr(auth.os, "name", "posix")
     bin_dir = tmp_path / "home" / "alice" / "unsloth" / ".venv" / "bin"
     bin_dir.mkdir(parents = True)

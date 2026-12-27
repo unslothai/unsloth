@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A pinned page's sidebar row: icon, name, unpin and the tab's menu. Clicking shows its tab,
-// opening one if needed. The sidebar places and drags it like a chat (`rowProps`).
-
 import {
   ContextMenu,
   ContextMenuContent,
@@ -35,11 +32,9 @@ import {
 
 const SURFACE = "unsloth-plus-menu sidebar-row-menu sidebar-menu";
 const MENU = `${SURFACE} w-60`;
-// As a chat row's: the pin and the kebab show on hover, and while the menu is open.
 const ACTION =
   "sidebar-row-action sidebar-touch-reveal group-hover/recent-item:opacity-100 group-hover/recent-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto [&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 
-/** Every pinned page, in pin order. */
 export function usePinnedPages(): PinnedPage[] {
   return usePinnedPagesStore((state) => state.pages);
 }
@@ -51,7 +46,6 @@ export function PinnedPageRow({
 }: {
   page: PinnedPage;
   className?: string;
-  /** Sidebar drag and drop props, as on a chat row. */
   rowProps?: HTMLAttributes<HTMLLIElement> & Record<`data-${string}`, string>;
 }) {
   const t = useT();
@@ -60,7 +54,7 @@ export function PinnedPageRow({
   const tab = usePinnedTab(page.id);
   const active = useBrowserStore((state) => state.open && tab !== undefined && state.activeTabId === tab.id);
   const [renaming, setRenaming] = useState(false);
-  // Rename moves focus to the field; the closing menu mustn't take it back to its trigger.
+  // Rename focuses the field; the closing menu mustn't take focus back to its trigger.
   const keepFocus = useRef(false);
   const title = tab?.customTitle || page.title || page.url;
 

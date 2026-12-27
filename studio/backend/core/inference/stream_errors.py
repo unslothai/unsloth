@@ -1,25 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Maps mid-stream llama-server errors to KV-cache exhaustion from parallel slots, not a long prompt."""
-
 from typing import Any, Optional
 
-# KV starvation: concurrent generations exhausted the shared cache; this request is not too big.
 _STARVATION_MARKERS = (
     "context size has been exceeded",
     "failed to find free space in the kv cache",
     "failed to find a memory slot",
 )
 
-# Oversize text is kept verbatim, with both token counts; only the remedy is added.
 _OVERSIZE_MARKERS = (
     "exceeds the available context size",
     "exceeds the context size",
 )
 
-# Must avoid the client's isContextLimitError substrings (e.g. "context window") in
-# chat-adapter.ts, which would wrongly tell the user to start a new chat.
+# Must avoid the isContextLimitError substrings in chat-adapter.ts, such as "context window".
 KV_STARVATION_MESSAGE = (
     "The model ran out of context space while generating. This happens when several "
     "chats or research runs generate at the same time, because they all draw on one "
@@ -27,20 +22,20 @@ KV_STARVATION_MESSAGE = (
     "Context Length in Model settings."
 )
 
-# llama-server's tool-call parser rejecting a reply (b11000+ PEG, older parser, non-JSON args); the text is dropped.
+# llama-server's tool-call parser messages.
 _TOOL_PARSE_REJECTIONS = (
     "the model produced output that does not match the expected",
     "failed to parse input at pos",
     "failed to parse tool call arguments as json",
+    "invalid diff: now finding less tool calls",
 )
 
-# llama-server failing on an attached image or audio clip.
 _MEDIA_FAILURE_MARKERS = (
     "failed to process mtmd chunk",
     "failed to load image or audio file",
 )
 
-# Same constraint as KV_STARVATION_MESSAGE: none of isContextLimitError's substrings.
+# Must avoid isContextLimitError's substrings.
 _MEDIA_FAILURE_HINT = (
     "The model server could not process an attached image or audio clip. This usually means "
     "there was not enough free GPU memory or KV cache for it while other chats were generating. "
@@ -51,8 +46,7 @@ _OVERSIZE_HINT = "Raise the Context Length in Model settings, or shorten the req
 
 _GENERIC_MESSAGE = "The model stopped generating early."
 
-# Sampling from NaN logits streams one token forever (Qwen4-35B-A3B: "/" every step), and llama-server keeps the
-# poisoned state in the slot for the next turn; also llama-server's own guard for it ("non-finite logits").
+# NaN logits stream one token forever, and llama-server keeps the poisoned state in the slot.
 DEGENERATE_OUTPUT_MESSAGE = (
     "The model produced corrupted output; its cache was reset. Please retry."
 )
@@ -61,21 +55,8 @@ _NONFINITE_MARKERS = ("non-finite logits",)
 
 
 class LlamaStreamError(RuntimeError):
-    """A mid-stream llama-server failure, carrying a message already fit to show.
-
-    Typed rather than a bare ``RuntimeError`` for two reasons, both in
-    ``routes/inference.py``:
-
-    - ``_friendly_error`` ends with ``return "An internal error occurred"`` for any
-      exception it does not recognise. A bare RuntimeError would have that message
-      swapped out on the chat path, so the cause would still never reach the user
-      even though it now survives the stream loop.
-    - ``_classify_llama_generation_error`` flags an overflow by substring, matching
-      "context" beside "length"/"window". The starvation text above says "context"
-      while explaining that the context is shared, and names the Context Length
-      setting as the remedy, so it would be classified as ``context_length_exceeded``
-      and set the client compacting a conversation that was never too long.
-      ``kv_starvation`` lets that path opt out explicitly.
+    """Typed so routes/inference.py's _friendly_error shows the message; kv_starvation opts out of
+    its context_length_exceeded substring match.
     """
 
     def __init__(
@@ -86,7 +67,7 @@ class LlamaStreamError(RuntimeError):
         kv_starvation: bool = False,
         context_oversize: bool = False,
     ):
-        # Keep the server text so _friendly_error's token-count regex still matches oversize refusals.
+        # _friendly_error's token-count regex must match the server text.
         super().__init__(server_message or friendly)
         self.friendly = friendly
         self.server_message = server_message
@@ -125,7 +106,7 @@ def stopping_word_from_chunk(chunk: Any) -> Optional[str]:
 
 
 def error_message_from_chunk(chunk: Any) -> Optional[str]:
-    """An error key of any other shape returns the empty string, not None, since it is still an error."""
+    """An error of any other shape returns "", not None."""
     if not isinstance(chunk, dict) or "error" not in chunk:
         return None
     error = chunk["error"]
@@ -139,7 +120,6 @@ def error_message_from_chunk(chunk: Any) -> Optional[str]:
 
 
 def is_kv_starvation(message: Optional[str]) -> bool:
-    """Whether the error is the shared-KV starvation case rather than an oversize request."""
     if not message:
         return False
     lowered = message.lower()
@@ -147,7 +127,6 @@ def is_kv_starvation(message: Optional[str]) -> bool:
 
 
 def is_context_oversize(message: Optional[str]) -> bool:
-    """Whether the server refused the request because it alone did not fit."""
     if not message:
         return False
     lowered = message.lower()
@@ -155,7 +134,6 @@ def is_context_oversize(message: Optional[str]) -> bool:
 
 
 def is_media_failure(message: Optional[str]) -> bool:
-    """Whether llama-server failed on the request's image or audio rather than on its text."""
     if not message:
         return False
     lowered = message.lower()
@@ -163,7 +141,6 @@ def is_media_failure(message: Optional[str]) -> bool:
 
 
 def is_nonfinite_output(message: Optional[str]) -> bool:
-    """Whether llama-server ended the task because the model produced NaN logits (it reset the slot already)."""
     if not message:
         return False
     lowered = message.lower()
@@ -171,11 +148,7 @@ def is_nonfinite_output(message: Optional[str]) -> bool:
 
 
 class DegenerateRunDetector:
-    """Spots a stream that is one character repeated with nothing else, fed the reasoning and content deltas in order.
-
-    Trips on slash_deltas deltas in a row that are only "/" (one token each when NaN logits pick "/"; a "////"
-    comment banner is a few multi-slash tokens), or on any one non-whitespace character repeated generic_chars times.
-    """
+    """Trips on slash_deltas "/"-only deltas in a row (NaN logits), or one non-space char generic_chars times."""
 
     def __init__(
         self,
@@ -214,7 +187,6 @@ def is_tool_parse_rejection(chunk: Any) -> bool:
 
 
 def describe_stream_error(message: Optional[str], *, prefix: str = "") -> str:
-    """Starvation gets its own text; oversize keeps server token counts; other errors pass through unchanged, since a fixed string made them undiagnosable."""
     if is_kv_starvation(message):
         body = KV_STARVATION_MESSAGE
     elif is_nonfinite_output(message):
@@ -222,7 +194,6 @@ def describe_stream_error(message: Optional[str], *, prefix: str = "") -> str:
     elif is_context_oversize(message):
         body = f"{message.rstrip('. ')}. {_OVERSIZE_HINT}"
     elif is_media_failure(message):
-        # Server text kept for bug reports, after the remedy.
         body = f"{_MEDIA_FAILURE_HINT} (llama-server: {message.rstrip('. ')})"
     elif message:
         body = message

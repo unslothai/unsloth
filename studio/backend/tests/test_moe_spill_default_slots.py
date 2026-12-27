@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default serving slots for a MoE whose weights do not fit the discrete GPUs, so its experts spill to
-host RAM.
-
-Measured with Qwen4-35B-A3B UD-Q4_K_XL (MTP, DFlash2, no drafter) and gemma-4-26B-A4B (MTP) on an RTX
-5060 Ti 16 GB and an RTX 4090 24 GB, Studio's own argv per slot count, prebuilt b13075: one chat decodes
-and prefills as fast at 2 slots as at 4, Qwen4 gets 12-19% more context, and 1 slot lost 4-32% on two
-concurrent chats. So a default count above 2 drops to 2, before the context is sized, and the launch is
-the one Studio plans for 2 slots; a count the user chose is never cut. "Does not fit" is the placement's
-own verdict: weights that fit with no useful context beside them spill as well."""
-
 from __future__ import annotations
 
 import sys
@@ -34,16 +24,12 @@ ENV = lc._MOE_SPILL_SLOTS_ENV
     [
         (4, 0.4, True, {}, 2),
         (8, 0.9, True, {}, 2),
-        # Everything resident: the slots stay.
         (4, 1.0, True, {}, None),
-        # Unpriceable share keeps the slots unless the switch is on.
         (4, None, True, {}, None),
         (4, None, True, {ENV: "on"}, 2),
-        # A chosen count, or one already at or below the target.
         (4, 0.4, False, {}, None),
         (2, 0.4, True, {}, None),
         (1, 0.4, True, {}, None),
-        # The switch: off keeps, a number sets the count.
         (4, 0.4, True, {ENV: "off"}, None),
         (4, 0.4, True, {ENV: "0"}, None),
         (4, 0.4, True, {ENV: "1"}, 1),
@@ -150,7 +136,6 @@ def test_unified_memory_keeps_its_slots(tmp_path, monkeypatch):
 
 
 def test_a_small_card_keeps_its_single_slot(tmp_path, monkeypatch):
-    # The 12 GB small-card rule already serves one slot; this rule never raises it.
     backend, gguf = _spilled(tmp_path, monkeypatch, card_gb = 10)
     result = placement._launch_default_slots(backend, gguf)
     assert _slots(result) == "1"
@@ -199,7 +184,6 @@ def test_more_free_vram_never_gives_a_spilled_moe_a_worse_plan(tmp_path):
         for kv in {p["kv"] for p in got}:
             ctx = [p["ctx"] for p in got if p["kv"] == kv]
             assert ctx == sorted(ctx), (model, got)
-    # A stepped KV cache that keeps a useful context on the GPU still wins, at every slot.
     for cid in resident.values():
         p = _plan(plans[cid][2])
         assert (p["fit"], p["np"]) == ("off", 4), (cid, p)

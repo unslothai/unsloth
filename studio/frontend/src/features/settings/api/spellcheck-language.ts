@@ -4,14 +4,14 @@
 import { setSystemLanguages } from "../../../i18n/system-languages.ts";
 
 export interface SpellCheckLanguageStatus {
-  /** null follows the system language. */
+  /** null follows system language. */
   language: string | null;
   configurable: boolean;
   restartRequired: boolean;
   systemLanguages?: string[];
 }
 
-/** Until the restart the web view still runs with the launch-time language. */
+/** Web view keeps the launch-time language until restart. */
 export function rememberSystemLanguages(
   status: SpellCheckLanguageStatus,
 ): SpellCheckLanguageStatus {
@@ -49,7 +49,6 @@ export const SPELLCHECK_LANGUAGES = [
   "vi-VN",
 ] as const;
 
-/** Named in the display language and sorted by name; a stored tag outside the list stays pickable. */
 export function spellCheckLanguageOptions(
   displayLocale: string,
   stored: string | null,

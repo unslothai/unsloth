@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image input is reported only when the mmproj has a vision tower; audio-only projectors attach too."""
-
 from __future__ import annotations
 
 import inspect
@@ -19,7 +17,6 @@ if _BACKEND_DIR not in sys.path:
 
 
 def _stub_modules_ctx():
-    """Stub only the heavy deps llama_cpp imports that are not already available."""
     from unittest.mock import patch
 
     _loggers_stub = _types.ModuleType("loggers")
@@ -76,7 +73,7 @@ def test_a_model_without_a_projector_takes_no_image():
 
 
 def test_the_load_reads_both_capabilities_from_the_projector_it_attaches():
-    """Reaching the read needs llama-server, so pin it in source: both flags must share one probed path."""
+    """Reaching the read needs llama-server, so the source is inspected."""
     with _stub_modules_ctx():
         from core.inference.llama_cpp import LlamaCppBackend
     src = inspect.getsource(LlamaCppBackend.load_model)

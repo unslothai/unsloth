@@ -5,7 +5,6 @@ import type { SidebarDragItem } from "../lib/sidebar-drag.ts";
 
 export type { SidebarDragItem as SidebarDragSource } from "../lib/sidebar-drag.ts";
 
-// dragover can fire before React state commits, so the dragged row is held here synchronously.
 let source: SidebarDragItem | null = null;
 
 export function setSidebarDragSource(next: SidebarDragItem | null): void {

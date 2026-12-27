@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Read after the model load: the other kernels resolve late, so an early read reports them absent."""
+"""Read after load: kernels may resolve late."""
 
 from __future__ import annotations
 
-# Not all must be present: two are absent on this path by design. See vision_kernel_failures.
 _KERNELS = ("fla", "causal_conv1d", "mamba_ssm", "flash_attn", "triton", "xformers")
 
 
 def probe_kernels() -> dict:
-    """Import each kernel and record where it resolved from."""
     out: dict = {}
     for name in _KERNELS:
         entry: dict = {"importable": False}
@@ -24,7 +22,6 @@ def probe_kernels() -> dict:
             entry["error"] = f"{type(exc).__name__}: {exc}"[:200]
         out[name] = entry
 
-    # A package can be installed but not importable (wrong CUDA ABI).
     try:
         from importlib import metadata
 
@@ -47,7 +44,6 @@ def probe_kernels() -> dict:
 
 
 def attention_choice(model) -> dict:
-    """Reads attention from the config, since a module walk on the recon probe returned an empty set."""
     record: dict = {}
     try:
         config = getattr(model, "config", None)
@@ -61,7 +57,6 @@ def attention_choice(model) -> dict:
 
 
 def _is_turing(capability) -> bool:
-    """True for compute capability 7.x, whichever way it was spelled."""
     text = str(capability or "").strip().lower().replace("sm_", "").replace("sm", "")
     if not text:
         return False
@@ -74,7 +69,7 @@ def _is_turing(capability) -> bool:
 def vision_kernel_failures(
     kernels: dict | None, attention: dict | None, *, capability: str
 ) -> list:
-    """Attention is asserted as sdpa, not flash_attention_2, since FA2 cannot execute on sm_75."""
+    """FA2 cannot run on sm_75, so sdpa is expected."""
     if not kernels:
         return ["no kernel provenance was collected at all"]
 
@@ -93,7 +88,6 @@ def vision_kernel_failures(
             f"kernels; a pip-installed fla is a different thing"
         )
 
-    # Normalised: "sm_75" and "7.5" are both live spellings.
     turing = _is_turing(capability)
     if turing:
         chosen = (attention or {}).get("config")

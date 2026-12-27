@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip planned on a stack the forward does not run: training only the top vision block
-(and an untied head) of a VLM, a text-only batch never enters the vision tower. That forward skipped
-nothing, so it must train exactly as with the skip off instead of raising. CPU, tiny random Qwen2-VL."""
-
 import importlib.util
 import pathlib
 
@@ -75,7 +71,7 @@ def test_text_only_batch_with_vision_stack_planned(monkeypatch):
         loss, grad = _step(model)
         assert torch.equal(loss, ref_loss)
         assert torch.equal(grad, ref_grad)
-    assert fp.FROZEN_PREFIX_STATS == before  # nothing was skipped
+    assert fp.FROZEN_PREFIX_STATS == before
     blocks = model.model.visual.blocks
     assert all(block.gradient_checkpointing for block in blocks)
     assert not any(block._forward_pre_hooks or block._forward_hooks for block in blocks)

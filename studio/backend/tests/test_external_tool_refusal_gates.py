@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse calls under tool_choice none, and on length or content_filter finishes; stop is allowed."""
-
 from __future__ import annotations
 
 import asyncio
@@ -146,11 +144,7 @@ def _events(lines, kind):
     return events
 
 
-# ── tool_choice: "none" is enforced, not just advertised ─────────────
-
-
 def test_tool_choice_none_refuses_a_call_the_provider_sent_anyway(executed):
-    """Deep Research hops carry scraped text, so a tool_choice none call must never execute."""
     transport = FakeTransport([[_call_line(), _finish("tool_calls")], [_DONE]])
     lines = _run(transport, tool_choice = "none")
 
@@ -167,7 +161,6 @@ def test_tool_choice_none_refuses_a_call_the_provider_sent_anyway(executed):
 
 
 def test_a_truncated_call_under_tool_choice_none_closes_once_as_truncated(executed):
-    """A turn that is both keeps the truncation reason and closes its call a single time."""
     transport = FakeTransport([[_call_line(), _finish("length")], [_DONE]])
     lines = _run(transport, tool_choice = "none")
 
@@ -182,7 +175,6 @@ def test_a_truncated_call_under_tool_choice_none_closes_once_as_truncated(execut
 
 
 def test_tool_choice_none_closes_every_refused_card_by_the_id_the_client_drew(executed):
-    """Each refused call closes its own card, an id-less one under the minted ``tool_call_<index>``."""
     named = json.loads(_call_line()[6:])
     idless = json.loads(_call_line()[6:])
     idless["choices"][0]["delta"]["tool_calls"][0].update(index = 1)
@@ -208,14 +200,12 @@ def test_tool_choice_none_closes_every_refused_card_by_the_id_the_client_drew(ex
 
 
 def test_tool_choice_none_still_withdraws_the_catalog(executed):
-    """The outbound half of the same contract must not have regressed."""
     transport = FakeTransport([[_call_line(), _finish("tool_calls")], [_DONE]])
     _run(transport, tool_choice = "none")
     assert transport.requests[0]["tool_choice"] == "none"
 
 
 def test_tool_choice_auto_still_executes(executed):
-    """The refusal must be specific to "none"."""
     transport = FakeTransport([[_call_line(), _finish("tool_calls")], [_DONE]])
     _run(transport, tool_choice = "auto")
     assert executed == ["web_search"]
@@ -223,7 +213,6 @@ def test_tool_choice_auto_still_executes(executed):
 
 @pytest.mark.parametrize("reason", ["length", "content_filter"])
 def test_a_turn_cut_short_does_not_execute_its_call(executed, reason):
-    """Both endings mean the model never finished saying what it wanted."""
     transport = FakeTransport([[_call_line(), _finish(reason)], [_DONE]])
     _run(transport, tool_choice = "auto")
     assert executed == []
@@ -231,7 +220,7 @@ def test_a_turn_cut_short_does_not_execute_its_call(executed, reason):
 
 @pytest.mark.parametrize("reason", ["tool_calls", "stop"])
 def test_a_completed_turn_still_executes(executed, reason):
-    """Turns ending in stop must execute: llama.cpp and vLLM commonly finish good tool calls that way."""
+    """llama.cpp and vLLM commonly finish good tool calls with stop."""
     transport = FakeTransport([[_call_line(), _finish(reason)], [_DONE]])
     _run(transport, tool_choice = "auto")
     assert executed == ["web_search"]

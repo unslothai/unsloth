@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""max_unorm / percentile_clipping follow-ups, CPU, fresh interpreter loading the stand-in by path:
-percentile_clipping=0 (clip at the history's minimum) counts as clipping in the optimizer-state offload and fused
-bf16 eligibility checks; turning clipping on when resuming a checkpoint saved without it seeds the history from the
-first gradient instead of clipping against 99 zeros; with percentile_clipping the weight decays after the step, as
-in bitsandbytes < 0.50 (the releases with the option); the clipping scales stay on the device; an invalid per-weight
-percentile override is refused before any weight moves; Unsloth's 32-bit route never compares a tensor scale on the
-host."""
+"""percentile_clipping=0 still counts as clipping; with the option, decay is applied after the step."""
 
 import json
 import os

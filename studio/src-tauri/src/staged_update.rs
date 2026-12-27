@@ -1,6 +1,3 @@
-//! Cleans up what the 805-807 background update left on disk. Nothing here activates a stage.
-//! Every step is a rename or a delete, so it is idempotent.
-
 use crate::process_identity::ProcessOrigin;
 use log::{info, warn};
 use serde::Deserialize;
@@ -48,16 +45,14 @@ fn read_journal(path: &Path) -> Option<ActivationJournal> {
 pub(crate) fn reconcile_legacy_at_launch(home: &Path) {
     remove_stale_trash(home);
     let _ = fs::remove_file(home.join(FAILED_MARKER));
-    // Before the rollback: a READY stage must never be activated, and a rollback that saw one
-    // would leave unrestored entries live.
+    // Discard first: a rollback that saw a READY stage would leave unrestored entries live.
     discard_stage(home);
     if let Err(error) = roll_back_unconfirmed(home) {
         warn!("[staged-update] could not restore the previous runtime: {error}");
     }
 }
 
-/// Settle a deferred legacy rollback before an update mutates the live runtime, or the next idle
-/// launch would restore the pre-update trees over it.
+/// Settle a deferred rollback before an update, or a later launch restores old trees over the update.
 pub(crate) fn reconcile_before_update(home: &Path) -> Result<(), String> {
     if !home.join(PREV_DIR).is_dir() && !home.join(STAGE_DIR).exists() {
         return Ok(());
@@ -81,8 +76,6 @@ fn reconcile_before_update_with(home: &Path, in_use: bool) -> Result<(), String>
     Ok(())
 }
 
-/// A rename, not a delete: unlinking a torch-sized tree here would hold the runtime gate through
-/// all of setup.
 fn discard_stage(home: &Path) {
     discard_stage_with(home, |from, to| fs::rename(from, to));
 }
@@ -99,8 +92,6 @@ fn discard_stage_with(home: &Path, rename: impl Fn(&Path, &Path) -> std::io::Res
         });
         return;
     }
-    // Off the launch path: on Windows the rename fails when a file inside is open. A stage that
-    // survives is inert.
     std::thread::spawn(move || {
         let _ = fs::remove_dir_all(stage);
     });
@@ -144,8 +135,7 @@ fn remove_stale_trash(home: &Path) {
     });
 }
 
-/// Quarantine the confirmed backup by atomic rename, then unlink it. A delete in place could leave
-/// a `.update-prev` the next launch rolls back to.
+/// Rename first: a partial delete could leave a `.update-prev` that gets rolled back to.
 fn quarantine_confirmed_previous(home: &Path, prev: PathBuf) {
     let trash = trash_path(home, "confirmed");
     if fs::rename(&prev, &trash).is_err() {
@@ -208,8 +198,6 @@ fn roll_back_unconfirmed_with(home: &Path, in_use: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Entries the previous runtime lacked are moved aside, so the restored backend does not import
-/// from unconfirmed sidecars.
 fn restore_previous_runtime(
     home: &Path,
     previous: &Path,
@@ -254,9 +242,7 @@ fn rename_tracked(
     Ok(())
 }
 
-/// Pids claiming to be a backend of this install. Mirrors `live_sibling_backend` in run.py and
-/// reads startup markers, per-port records and `studio.pid`; a backend may have only one. Markers
-/// matter most: a backend keeps its marker after dropping its pid records.
+/// Mirrors `live_sibling_backend` in run.py.
 fn recorded_pids(home: &Path) -> Vec<u32> {
     let mut pids = Vec::new();
     let mut timed = Vec::new();

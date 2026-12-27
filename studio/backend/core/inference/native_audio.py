@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """No ML imports at load; torch/transformers load only after version and remote-code security gates."""
 
@@ -52,6 +39,7 @@ NATIVE_AUDIO_MODEL_TYPES = {
 
 # audio.cpp speech and music models ride the same worker path; their weights run in audiocpp_server.
 from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES  # noqa: E402
+from core.inference.stop_pacing import StopRequested, quiet_modular_stop  # noqa: E402
 
 NATIVE_AUDIO_TYPES = frozenset(NATIVE_AUDIO_MODEL_TYPES.values()) | AUDIO_CPP_AUDIO_TYPES
 REMOTE_CODE_AUDIO_TYPES = frozenset(("moss_tts_local", "moss_tts_nano", "higgs_tts3"))
@@ -799,8 +787,7 @@ def native_audio_download_plan(model_name: str, hf_token: Optional[str] = None) 
         )
         if not siblings:
             raise ValueError(f"{repo_id} does not publish files required by its audio loader.")
-        # No audio loader names this repo, so its plan is every file: for a multi-quant GGUF repo, every quant.
-        # Refused even beside a checkpoint: ModelConfig.from_identifier loads a GGUF from such a repo, not the checkpoint.
+        # No audio loader means every file, so every quant; refused even beside a checkpoint, as a GGUF would load.
         if audio_type is None and any(
             len(quants) > 1 for quants in _gguf_quants(siblings).values()
         ):
@@ -867,7 +854,7 @@ def _stopping_criteria(cancel_event):
 
 def _raise_if_cancelled(cancel_event) -> None:
     if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("Audio generation cancelled")
+        raise StopRequested("Audio generation cancelled")
 
 
 def _as_wav_bytes(audio, sample_rate: int) -> bytes:
@@ -1208,6 +1195,7 @@ class NativeAudioBackend:
     ) -> None:
         from diffusers import ModularPipeline
 
+        quiet_modular_stop()
         token_kwargs = self._token_kwargs(hf_token)
         pipeline = ModularPipeline.from_pretrained(source, trust_remote_code = False, **token_kwargs)
         from .diffusion_component_fetch import load_components_strict

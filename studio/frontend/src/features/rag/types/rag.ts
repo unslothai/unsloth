@@ -7,9 +7,10 @@ export interface KnowledgeBase {
   description?: string | null;
   createdAt?: string | null;
   documentCount?: number;
-  /** Both absent from servers older than the fields. */
+  /** Older servers omit both counts. */
   indexedCount?: number;
   indexingCount?: number;
+  failedCount?: number;
 }
 
 export type DocumentStatus = "pending" | "running" | "completed" | "failed";
@@ -19,6 +20,7 @@ export interface RagDocument {
   filename: string;
   status: DocumentStatus;
   error?: string | null;
+  unreadPages?: number[];
   numChunks?: number | null;
   kbId?: string | null;
   threadId?: string | null;
@@ -42,6 +44,23 @@ export interface DocumentUploadResult {
   documentId: string;
   jobId: string;
   filename: string;
+}
+
+export interface TriedPassage {
+  chunkId: string;
+  documentId: string;
+  filename: string;
+  page: number | null;
+  text: string;
+  meaning: number | null;
+  keywords: boolean;
+  used: boolean;
+}
+
+export interface TriedSearch {
+  results: TriedPassage[];
+  bestMatch: number | null;
+  clearsCutoff: boolean;
 }
 
 export type JobStatus =
@@ -70,6 +89,7 @@ export interface IndexJob {
   progress?: number | null;
   error?: string | null;
   numChunks?: number | null;
+  unreadPages?: number[];
 }
 
 export interface JobEvent {
@@ -78,6 +98,7 @@ export interface JobEvent {
   progress?: number | null;
   error?: string | null;
   num_chunks?: number | null;
+  unread_pages?: number[];
 }
 
 export type LinkedFolderScopeType = "knowledge_base" | "project";
@@ -130,7 +151,7 @@ export function linkedFolderSourcesChanged(
     return (
       prior !== undefined &&
       (prior.documentCount !== folder.documentCount ||
-        // lastSyncedAt moves every pass; older backends without lastChangedAt fall back to it.
+        // lastSyncedAt moves every pass; older backends lack lastChangedAt.
         (prior.lastChangedAt ?? prior.lastSyncedAt) !==
           (folder.lastChangedAt ?? folder.lastSyncedAt))
     );
@@ -143,6 +164,7 @@ export interface FolderSyncJob {
   id: string;
   linkedFolderId: string;
   mode: FolderSyncMode;
+  background?: boolean;
   status: JobStatus;
   stage?: string | null;
   progress?: number | null;
@@ -189,7 +211,11 @@ export function jobChangedSources(job: FolderSyncJob): boolean {
   );
 }
 
-/** One SSE frame from /linked-folder-jobs/{jobId}/events. */
+export function folderJobHasWorkLeft(job: FolderSyncJob): boolean {
+  if (job.discoveredFiles === undefined || job.syncedFiles === undefined) return true;
+  return job.syncedFiles < job.discoveredFiles;
+}
+
 export interface FolderSyncJobEvent extends Partial<FolderSyncJob> {
   type: "progress" | "complete" | "error" | "cancelled";
 }
@@ -206,7 +232,6 @@ export function retainActiveFolderJobs(
   return retained;
 }
 
-/** Coords 0..1, top-left origin. */
 export const RAG_UPLOAD_ACCEPT = ".pdf,.txt,.md,.markdown,.docx,.html,.htm";
 
 /** Mirrors backend `DOCUMENT_UPLOAD_EXTS`. */

@@ -174,6 +174,7 @@ export function buildRecipePayload(
   const modelProviderConfigs: ModelProviderConfig[] = [];
   const modelConfigConfigs: ModelConfig[] = [];
   const llmToolAliasesUsed = new Set<string>();
+  const importedMcpProviders = new Set<string>();
   const mcpProviderJsonByName = new Map<string, string>();
   const toolConfigJsonByAlias = new Map<string, string>();
   const nameSet = new Set<string>();
@@ -280,7 +281,8 @@ export function buildRecipePayload(
     }
     if (config.kind === "tool_config") {
       const built = buildToolProfilePayload(config, errors);
-      for (const provider of built.mcp_providers) {
+      for (const { imported, ...provider } of built.mcp_providers) {
+        if (imported) importedMcpProviders.add(String(provider.name));
         pushUniqueJson(
           "MCP provider",
           String(provider.name),
@@ -497,7 +499,11 @@ export function buildRecipePayload(
         // biome-ignore lint/style/useNamingConvention: api schema
         model_providers: modelProviders,
         // biome-ignore lint/style/useNamingConvention: api schema
-        mcp_providers: mcpProviders,
+        mcp_providers: mcpProviders.map((provider) =>
+          importedMcpProviders.has(String(provider.name))
+            ? { ...provider, imported: true }
+            : provider,
+        ),
         // biome-ignore lint/style/useNamingConvention: api schema
         model_configs: modelConfigs,
         // biome-ignore lint/style/useNamingConvention: api schema

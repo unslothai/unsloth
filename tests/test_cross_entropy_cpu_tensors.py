@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU logits take the torch loss path (Triton cannot read host tensors) with the kernel's semantics."""
-
 import pytest
 import torch
 
@@ -46,8 +44,7 @@ def test_patched_causal_lm_loss_runs_on_cpu_logits(monkeypatch):
 
     from unsloth.kernels.cross_entropy_loss import patch_loss_functions
 
-    # The patch rewrites LOSS_MAPPING and PreTrainedModel.loss_function for the whole process; undo both after
-    # this test, or every later test in the worker trains with Unsloth's loss (0, not NaN, on no labelled tokens).
+    # The patch is process-wide; undo it, or later tests in the worker train with Unsloth's loss.
     for key, fn in list(lu.LOSS_MAPPING.items()):
         monkeypatch.setitem(lu.LOSS_MAPPING, key, fn)
     monkeypatch.setattr(mu.PreTrainedModel, "loss_function", mu.PreTrainedModel.loss_function)

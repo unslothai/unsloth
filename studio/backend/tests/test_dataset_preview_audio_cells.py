@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decoded Audio cells must be summarised; the soundfile fallback's waveform list crashed the client."""
+"""Decoded audio is summarised: a raw waveform list crashed the client."""
 
 from __future__ import annotations
 
