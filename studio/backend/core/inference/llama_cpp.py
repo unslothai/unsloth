@@ -6587,6 +6587,7 @@ class _AsAutoTry(NamedTuple):
     auto_batch: bool = False
     blank_batch: bool = False
     blank_ubatch: bool = False
+    ubatch_cap: int = 0
     auto_draft: bool = False
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
@@ -6672,6 +6673,15 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
+        named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _extra_args_n_ubatch(
+            self.now.extra_args, {}
+        )
+        if (
+            named_ubatch
+            and not self.now.ubatch_cap
+            and _DEFAULT_LLAMA_N_UBATCH < own.ubatch < auto.ubatch
+        ):
+            raise self.again(tries = (self.now._replace(ubatch_cap = own.ubatch), *rest))
         if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
@@ -13511,6 +13521,15 @@ _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
 _QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
+
+
+def _raise_up_to(
+    cap: int, raised: tuple[Optional[int], Optional[int]], held: tuple[Optional[int], Optional[int]]
+) -> tuple[Optional[int], Optional[int]]:
+    """``raised`` with micro-batch at most ``cap`` (0: no cap), or ``held`` if the cap does not beat it."""
+    if not 0 < cap < (raised[1] or _DEFAULT_LLAMA_N_UBATCH):
+        return raised
+    return (raised[0], cap) if cap > (held[1] or _DEFAULT_LLAMA_N_UBATCH) else held
 
 
 def _moe_spill_batch_ubatch(
@@ -45246,6 +45265,7 @@ class LlamaCppBackend:
         # Only worked out: nothing is started, written or fetched.
         _as_auto_silent = _as_auto_trial and _AS_AUTO_PLAN.silent
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
+        _as_auto_ubatch_cap = _as_auto_try.ubatch_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
         _slots_from_default = intent.n_parallel_from_default
         if _as_auto_trial and not _as_auto_try.own_settings:
@@ -52806,6 +52826,9 @@ class LlamaCppBackend:
                                 experts_resident = True,
                                 user_named_batch = False,
                             )
+                            n_batch, n_ubatch = _raise_up_to(
+                                _as_auto_ubatch_cap, (n_batch, n_ubatch), _metal_ub_held[:2]
+                            )
                             _effective_ubatch = _ubatch_for_slots(n_parallel)
                             if mtp_overhead_fn is not None:
                                 mtp_overhead_fn = functools.partial(
@@ -53887,6 +53910,10 @@ class LlamaCppBackend:
                     # Keep the Auto DSpark micro-batch ceiling: 2048 after dropping the draft can cut context below Auto.
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
                         _spill_n_ubatch = 1024
+                    _spill_n_batch, _spill_n_ubatch = _raise_up_to(
+                        _as_auto_ubatch_cap, (_spill_n_batch, _spill_n_ubatch), (n_batch, n_ubatch)
+                    )
+                    _spill_capped = 0 < _as_auto_ubatch_cap == _spill_n_ubatch
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
                     if (
                         _win_all_moe_mtp_dropped
@@ -54221,6 +54248,9 @@ class LlamaCppBackend:
                                 )
                             ):
                                 widths += (896,)
+                            if _spill_capped:
+                                # Again as a partial step, which counts the cache's borrowed room.
+                                widths = (_spill_n_ubatch,)
                             _skip_10gb = self._qwen4_10gb_keeps_ubatch_1024(
                                 architecture = self._architecture,
                                 model_path = model_path,
@@ -54236,7 +54266,7 @@ class LlamaCppBackend:
                                 and self._mtp_draft_gpu_backend(binary) == "rocm"
                             )
                             for _ub in widths:
-                                if not _default_ub < _ub < _spill_n_ubatch:
+                                if not _default_ub < _ub < _spill_n_ubatch + _spill_capped:
                                     continue
                                 if _skip_rocm and 2048 % _ub:
                                     continue
@@ -54759,6 +54789,9 @@ class LlamaCppBackend:
                         user_named_batch = _user_named_batch,
                         n_experts = _res_n_experts,
                         ext_default = _res_ext_default,
+                    )
+                    _res_n_batch, _res_n_ubatch = _raise_up_to(
+                        _as_auto_ubatch_cap, (_res_n_batch, _res_n_ubatch), (n_batch, n_ubatch)
                     )
                     if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
