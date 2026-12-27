@@ -4441,7 +4441,6 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
-# Shortest time limit for a save that competes with reading the chat again.
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
 
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
@@ -8021,7 +8020,6 @@ def _llama_lib_has_nemochonk_rollback(binary: Optional[str]) -> bool:
         return False
 
 
-# "id  0 | task 57 | created context checkpoint 5 of 32 (pos_min = ..., size = 7.506 MiB)"
 _CHECKPOINT_LINE_RE = re.compile(
     r"\bid\s+(\d+) \| task -?\d+ \| created context checkpoint (\d+) of \d+ \(.*size = ([\d.]+) MiB\)$"
 )
@@ -8041,7 +8039,6 @@ _LLAMA_SERVER_GLOBS = (
 def _slot_files_keep_checkpoints(binary: str, build: Optional[int]) -> bool:
     if build is not None:
         return build >= _SLOT_FILE_CHECKPOINTS_BUILD
-    # A build without a number: ask the program itself.
     try:
         return _lib_dir_matches(
             _llama_lib_dir(binary), _LLAMA_SERVER_GLOBS, _SLOT_FILE_CHECKPOINTS_RE
@@ -22025,7 +22022,6 @@ class LlamaCppBackend:
         # Lets a slot save detect swapped model files.
         self._slot_loaded_identity: Optional[tuple] = None
         self._slot_ctx_checkpoints: int = 0
-        # (process, {slot: bytes its context checkpoints hold}), from the server's log.
         self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
         # Saves that got no answer: the server may still write them until it exits.
         self._unfinished_slot_files: list[Path] = []
@@ -66728,7 +66724,6 @@ class LlamaCppBackend:
         return env in _LLAMA_ARG_FALSE_VALUES
 
     def _slot_tokens(self) -> Optional[dict[int, int]]:
-        """Tokens GET /slots reports for each slot, or None; a restored slot counts 0 until it runs a task."""
         try:
             resp = httpx.get(
                 f"{self.base_url}/slots",
@@ -66748,7 +66743,6 @@ class LlamaCppBackend:
             return None
 
     def _prompt_tokens_per_s(self) -> Optional[float]:
-        """How fast this server has read prompts so far, or None."""
         from core.inference.llama_stats import _METRIC_RE
         try:
             resp = httpx.get(
@@ -66793,7 +66787,6 @@ class LlamaCppBackend:
     def _slots_quicker_to_read_again(
         self, slot_tokens: Mapping[int, int], rate: Optional[float]
     ) -> set[int]:
-        """Slots whose file, with its checkpoints, takes longer to write and read back than their prompt."""
         if not rate:
             return set()
         cache_type = max(self._effective_cache_types, key = _kv_bytes_per_elem)
@@ -66804,7 +66797,6 @@ class LlamaCppBackend:
             kv = self._estimate_kv_cache_bytes(tokens, cache_type, n_ubatch = self._n_ubatch, **shape)
             if held is not None:
                 return kv + held.get(slot, 0)
-            # No such log line: as many as the slot may hold.
             most = self._slot_ctx_checkpoints * self._ctx_checkpoint_bytes(cache_type, **shape)
             return kv + most * min(1.0, tokens / self._sliding_window)
 

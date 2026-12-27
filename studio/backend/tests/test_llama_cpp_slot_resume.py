@@ -548,7 +548,6 @@ def _compact_swa_backend(
     checkpoints = 5,
     n_slots = 1,
 ):
-    # Gemma 3 / Gemma 4 / gpt-oss: a sliding window without --swa-full.
     backend = _resume_backend(tmp_path, n_slots = n_slots)
     backend._sliding_window = 1024
     backend._kv_key_length = 256
@@ -605,8 +604,8 @@ _LOG = (
 @pytest.mark.parametrize(
     ("tokens", "tokens_per_s", "mib", "saves"),
     [
-        (8000, 400, 200, True),  # 20 s to read, a file of 1 GB
-        (1000, 3000, 800, False),  # a third of a second to read, a file of 3 GB
+        (8000, 400, 200, True),
+        (1000, 3000, 800, False),
         (1000, 3000, 20, True),
         (30000, 3000, 800, True),
     ],
@@ -617,7 +616,6 @@ def test_compact_swa_slot_is_not_saved_when_reading_it_again_is_quicker(
     _fake_disk(monkeypatch)
     backend = _compact_swa_backend(tmp_path)
     backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **k: n_ctx * 10_000
-    # The last server's log may still be read after the new one started.
     backend._note_slot_checkpoint(object(), _LOG.format(slot = 0, count = 1, mib = 1))
     backend._note_slot_checkpoint(backend._process, _LOG.format(slot = 0, count = 4, mib = mib))
 
@@ -640,7 +638,6 @@ def test_only_the_slot_that_is_quicker_to_read_again_is_left_out(monkeypatch, tm
     backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **k: 0
     for slot in (0, 1):
         backend._note_slot_checkpoint(backend._process, _LOG.format(slot = slot, count = 2, mib = 800))
-    # Slot 2 was restored and has run nothing yet, so GET /slots does not say what it holds.
     slots = [{"id": i, "id_task": 7, "n_prompt_tokens": n} for i, n in enumerate((900, 20000))]
     _fake_slots(monkeypatch, [*slots, {"id": 2}])
     posted = _fake_saves(monkeypatch, tmp_path)
