@@ -1184,9 +1184,8 @@ class TurnRecord:
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
         self.exchanges = self.over = 0
-        self._first_after = False
-        # Goes on from a run that lost calls: what its first message asks for may stand in them.
-        self.looks_back = False
+        # The first message after a run that lost calls, and whether it goes on from the run.
+        self.first_after = self.looks_back = False
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction goes through all the removed results again: what a passage says stays.
@@ -1298,7 +1297,7 @@ class TurnRecord:
             return None
         sent, asked, run = found
         self.exchanges, self.over = sent.exchanges, sent.over
-        self._first_after = bool(sent.cut) and sum(m.get("role") == "user" for m in run) == 1
+        self.first_after = bool(sent.cut) and sum(m.get("role") == "user" for m in run) == 1
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
         )
@@ -1534,6 +1533,7 @@ def fit_as_sent(
     count_tokens: Callable[[list[dict]], int],
     estimate_message: Callable[[dict], int],
     checkpoint: bool,
+    reserve_tokens: int = 0,
     **_other_fits,
 ) -> Optional[tuple[list[dict], dict]]:
     """A message after a run that was compacted while it worked: its prompt goes on while it fits."""
@@ -1541,14 +1541,18 @@ def fit_as_sent(
         return None  # A later step of the same message.
     prompt = turn_record.goes_on(messages)
     target = prompt_budget(context_length, max_tokens)
-    if prompt is None or (after := count_tokens(prompt)) > target:
+    if prompt is None:
+        return None
+    # What its first message asks for may stand in the calls the run lost: it needs the room to look that up.
+    looks_back = turn_record.first_after
+    if (after := count_tokens(prompt)) > target - (reserve_tokens if looks_back else 0):
         return None
     before = max(target + 1, sum(map(estimate_message, messages)))
     if turn_record.over < target:
         before = count_tokens(list(messages))
         if before <= target:
             return None
-    turn_record.looks_back = turn_record._first_after
+    turn_record.looks_back = looks_back
     alive = {id(message) for message in prompt}
     dropped = sum(
         id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages

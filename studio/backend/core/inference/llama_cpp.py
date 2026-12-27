@@ -2847,10 +2847,8 @@ def _archive_and_recall(
     turn_record: Optional[TurnRecord] = None,
     first_step: bool = False,
     stays_within: Optional[int] = None,
-    looks_back: bool = False,
 ) -> dict:
     """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks."""
-    force_recall = force_recall or looks_back
     result = {
         "conversation": conversation,
         "events": [],
@@ -2917,7 +2915,7 @@ def _archive_and_recall(
         budget = max(0, int(recall_budget_tokens or 0))
         later = False
 
-        def search(room: int):
+        def lookup(room: int):
             return _search_recall(
                 conversation,
                 thread_id,
@@ -2928,12 +2926,6 @@ def _archive_and_recall(
                 query_messages = query_messages,
                 later = later,
             )
-
-        def lookup(room: int):
-            # The run fills most of the prompt already: half of the rest stays free for what this message does.
-            if looks_back and (found := search(room // 2)) is not None:
-                return found
-            return search(room)
 
         def assemble(blocks: dict[str, dict]):
             retained_room = _kept_recall_cap()
@@ -67899,8 +67891,8 @@ class LlamaCppBackend:
                         thread_id = thread_id,
                         style = "inline",
                         # Checkpoint mode recalls once; rolling recalls every turn that evicted.
-                        force_recall = bool(truncation.get("checkpoint_started", True)),
-                        looks_back = _record.looks_back,
+                        force_recall = bool(truncation.get("checkpoint_started", True))
+                        or _record.looks_back,
                         # A rescued refusal may evict messages; archive them without recall.
                         recall_done = not truncation["fits"]
                         or bool(truncation.get("continuation_trimmed")),
@@ -70052,8 +70044,8 @@ class LlamaCppBackend:
                                 if "search_conversation" in _enabled_tool_names and not _open_reply
                                 else "inline"
                             ),
-                            force_recall = bool(truncation.get("checkpoint_started", True)),
-                            looks_back = _turn_record.looks_back,
+                            force_recall = bool(truncation.get("checkpoint_started", True))
+                            or _turn_record.looks_back,
                             first_step = iteration == 0
                             and not _open_reply
                             and "search_conversation" in _enabled_tool_names,

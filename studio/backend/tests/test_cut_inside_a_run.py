@@ -11,6 +11,7 @@ import test_llama_cpp_tool_loop as loop
 
 from core.inference import llama_cpp, turn_record
 from core.inference.context_window import counted_without_thoughts
+from core.rag import config as rag_config
 
 CHAT = "run"
 WINDOW = 8192
@@ -66,7 +67,9 @@ class Chat:
         template = KEEPS,
         thought = "",
         ids = "call-{}",
+        reserve = 0,
     ):
+        monkeypatch.setattr(rag_config, "CONVERSATION_RECALL_RESERVE_TOKENS", reserve)
         monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
         monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", collections.OrderedDict())
         monkeypatch.setattr(turn_record, "_SENT", collections.OrderedDict())
@@ -454,6 +457,17 @@ def test_the_first_message_looks_up_what_the_run_lost(chat, tools):
     assert sent[0][-1] == ("user", "Thanks.", [])
 
 
+@pytest.mark.parametrize("reserve", [500, 3000])
+def test_the_first_message_goes_on_only_with_room_for_the_look_up(chat, reserve):
+    chat = chat(reserve = reserve)
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    room = WINDOW * 3 // 4 - _tokens(chat.payloads[-1]["messages"])
+    assert 500 < room - 100 < 3000
+    _, report = chat.say("What did step 0-3 print?")
+    assert report["checkpoint_started"] == (reserve > room)
+    assert _look_ups(chat.payloads[-1]["messages"])
+
+
 @pytest.mark.parametrize("calls", [CALLS, CALLS - 4])
 def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls):
     chat = chat()
@@ -464,7 +478,7 @@ def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls)
     run = found = _look_ups(chat.payloads[-1]["messages"])
     assert run
     left, seen = set(), set()
-    # The second asks for what was said before the run: Studio looks it up behind the question.
+    # The first is looked up, the second asks for what was said before the run.
     for text in (
         "Make a commit.",
         "Where does the allotment key hang?",
@@ -483,7 +497,7 @@ def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls)
         assert not left.intersection(now)
         left |= set(found) - set(now)
         found, seen = now, seen | set(now)
-    assert [i for i in seen if "later" in i]
+    assert seen - set(run)
 
 
 def test_after_a_restart_the_chat_compacts_as_before(chat):
