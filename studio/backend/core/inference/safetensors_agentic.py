@@ -59,7 +59,13 @@ from core.inference.mcp_images import (
     picture_not_shown_text,
     trim_image_turns,
 )
-from core.inference.context_window import _last_index_with_call, _reply_floor, source_of
+from core.inference.context_window import (
+    LoopNotice,
+    _last_index_with_call,
+    _reply_floor,
+    source_of,
+    with_content,
+)
 from core.inference.cut_replies import CutReplies
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
@@ -1493,10 +1499,7 @@ def run_safetensors_tool_loop(
                     )
                     tool_hint = " or ".join(_active_tool_names(active_tools)) or "an available tool"
                     conversation.append(
-                        {
-                            "role": "user",
-                            "content": reprompt_to_act_message(tool_hint),
-                        }
+                        LoopNotice(role = "user", content = reprompt_to_act_message(tool_hint))
                     )
                     # Blank first: it clears the badge and resets the route's per-turn text cursor.
                     yield {"type": "status", "text": ""}
@@ -2313,13 +2316,13 @@ def run_safetensors_tool_loop(
         ) and not final_attempt_done:
             final_attempt_done = _limit_reached = True
             if over_cap or conversation[-1].get("role") == "user":
-                conversation[-1] = {
-                    **conversation[-1],
-                    "content": with_appended_text(
+                conversation[-1] = with_content(
+                    conversation[-1],
+                    with_appended_text(
                         conversation[-1]["content"], f"\n\n{BUDGET_EXHAUSTED_NUDGE}"
                     ),
-                }
+                )
             else:
-                conversation.append({"role": "user", "content": BUDGET_EXHAUSTED_NUDGE})
+                conversation.append(LoopNotice(role = "user", content = BUDGET_EXHAUSTED_NUDGE))
 
     yield {"type": "status", "text": ""}
