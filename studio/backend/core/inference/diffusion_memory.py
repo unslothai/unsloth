@@ -2369,8 +2369,10 @@ def flux3_conditioned_denoise_mib(
     capability: Optional[tuple],
     rocm: bool = False,
     text_tokens: Optional[int] = None,
+    photo_pixels: Optional[int] = None,
 ) -> Optional[int]:
-    """None keeps the flat estimate: the rate was measured on L4 / A100-40 only."""
+    """None keeps the flat estimate: the rate was measured on L4 / A100-40 only.
+    photo_pixels: the area the first picture is read at; the others are read at 1 MP."""
     try:
         refs = int(references or 0)
         if refs <= 0 or rocm or _env_off(FLUX3_TOKEN_PRICED_ENV):
@@ -2384,7 +2386,8 @@ def flux3_conditioned_denoise_mib(
         h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
         tokens = (
             (w // _FLUX3_PATCH_PIXELS) * (h // _FLUX3_PATCH_PIXELS)
-            + refs * _FLUX3_REFERENCE_TOKENS
+            + (refs - 1) * _FLUX3_REFERENCE_TOKENS
+            + max(_FLUX3_REFERENCE_TOKENS, int(photo_pixels or 0) // _FLUX3_PATCH_PIXELS**2)
             + max(_FLUX3_TEXT_TOKENS, int(text_tokens or 0))
         )
         batch = max(1, int(batch_size or 1))

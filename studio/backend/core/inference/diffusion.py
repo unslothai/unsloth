@@ -4128,6 +4128,13 @@ def _measured_target(target: Any) -> bool:
         return False
 
 
+def _flux3_photo_area(source_and_output: Optional[tuple]) -> int:
+    """The area FLUX.3 reads the first picture at: the output's when both have one shape, never priced below 1 MP."""
+    if source_and_output is None or not flux3_reference_matches(*source_and_output):
+        return FLUX3_REFERENCE_AREA
+    return max(FLUX3_REFERENCE_AREA, int(source_and_output[1]) * int(source_and_output[2]))
+
+
 def _guard_condition_pixels(
     fam: Any,
     has_source: bool,
@@ -4152,9 +4159,7 @@ def _guard_condition_pixels(
     if ref_resolution is not None:
         return int((1 + extra) * ref_resolution * ref_resolution * weight)
     if is_flux3_family(fam) and has_source:
-        first = FLUX3_REFERENCE_AREA
-        if source_and_output is not None and flux3_reference_matches(*source_and_output):
-            first = source_and_output[1] * source_and_output[2]
+        first = _flux3_photo_area(source_and_output)
         return int((first + extra * FLUX3_REFERENCE_AREA) * weight)
     area = int(getattr(fam, "reference_area", 0) or 0)
     if area and has_source:
@@ -4231,6 +4236,7 @@ def _flux3_guard_denoise_mib(
     height: Any,
     batch: int,
     prompt_bytes: int = 0,
+    source_size: Optional[tuple] = None,
 ) -> Optional[int]:
     if not is_flux3_family(fam) or not has_source or getattr(state, "kind", None) == "gguf":
         return None
@@ -4261,6 +4267,7 @@ def _flux3_guard_denoise_mib(
         capability = capability,
         rocm = rocm,
         text_tokens = flux3_prompt_tokens(prompt_bytes),
+        photo_pixels = _flux3_photo_area(source_size and (source_size, width, height)),
     )
 
 
@@ -21904,6 +21911,7 @@ class DiffusionBackend:
                             prompt_bytes = max(
                                 (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
                             ),
+                            source_size = init_pil.size if init_pil is not None else None,
                         )
 
                     guard_flux3_denoise = _flux3_denoise_mib(guard_batch)

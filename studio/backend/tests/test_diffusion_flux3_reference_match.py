@@ -142,13 +142,13 @@ def test_at_every_resolution_the_photo_is_read_at_the_size_of_the_output(source,
 @pytest.mark.parametrize(
     "size, area",
     [
-        ((1184, 880), 1184 * 880),
+        ((1184, 880), 1 << 20),
         ((2016, 1520), 2016 * 1520),
-        ((592, 448), 592 * 448),
+        ((592, 448), 1 << 20),
         ((1024, 1024), 1 << 20),
     ],
 )
-def test_the_memory_check_prices_the_photo_at_the_size_it_is_read(size, area):
+def test_the_memory_check_prices_a_photo_read_above_one_megapixel(size, area):
     weight = KLEIN.condition_pixel_weight
     price = lambda extra: diffusion._guard_condition_pixels(  # noqa: E731
         KLEIN, True, extra, None, None, ((4032, 3024), *size)

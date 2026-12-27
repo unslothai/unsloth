@@ -212,6 +212,64 @@ def test_call_site_prices_flux3_only(ada):
             assert diff._flux3_guard_denoise_mib(_FAM[name], _state("int8"), *args) is None
 
 
+@pytest.mark.parametrize("name,quant", [("flux.3-klein", "int8"), ("flux.3-klein-base", None)])
+def test_a_photo_read_at_the_output_size_is_priced_by_its_own_tokens(ada, name, quant):
+    def price(
+        size,
+        width,
+        height,
+        extra = 0,
+    ):
+        return diff._flux3_guard_denoise_mib(
+            _FAM[name],
+            _state(quant),
+            _Target(),
+            True,
+            extra,
+            width,
+            height,
+            1,
+            source_size = size,
+        )
+
+    rate = (76 if quant else 116) * 1.25 / 1024
+    for width, height in ((1776, 1328), (2016, 1520)):
+        tokens = width * height // 256
+        assert price((4032, 3024), width, height) == pytest.approx((2 * tokens + 512) * rate, abs = 1)
+        assert price((4032, 3024), width, height, 2) == pytest.approx(
+            (2 * tokens + 2 * 4096 + 512) * rate, abs = 1
+        )
+        # another shape is still read at 1 MP
+        assert price((3024, 4032), width, height) == price(None, width, height)
+        assert price(None, width, height) == pytest.approx((tokens + 4096 + 512) * rate, abs = 1)
+    assert price((4032, 3024), 592, 448) == price(None, 592, 448)
+
+
+@pytest.mark.parametrize("free,action", [(9_000, "tile"), (4_500, "refuse")])
+def test_a_2k_edit_on_a_small_card_tiles_or_is_refused(ada, free, action):
+    denoise = diff._flux3_guard_denoise_mib(
+        _FAM["flux.3-klein-base"],
+        _state(None),
+        _Target(),
+        True,
+        0,
+        2016,
+        1520,
+        1,
+        source_size = (4032, 3024),
+    )
+    verdict = _verdict(
+        free = free,
+        family = "flux.3-klein-base",
+        refs = 2016 * 1520 / MP,
+        denoise = denoise,
+        width = 2016,
+        height = 1520,
+        total = 12_282,
+    )
+    assert verdict.action == action
+
+
 def test_call_site_unmeasured_tiers_keep_the_flat_estimate(ada):
     fam = _FAM["flux.3-klein"]
     args = (_Target(), True, 3, 2048, 2048, 1)
