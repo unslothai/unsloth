@@ -502,3 +502,55 @@ def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
     with contextlib.ExitStack() as stack:
         diffusion_ideogram4._open_shards(stack, [str(path)], lambda: None)
     assert (seen.pop()[1] or "mmap") == want
+
+
+@requires_backend
+@pytest.mark.parametrize("integrated", [True, False])
+def test_a_lora_loaded_by_path_leaves_its_mapped_file_on_a_shared_memory_chip(
+    monkeypatch, tmp_path, integrated
+):
+    from core.inference import diffusion_lora_files as lora_files
+
+    _stub_cuda(monkeypatch, integrated = (integrated,))
+    path = tmp_path / "plain.safetensors"
+    stem = "transformer.blocks.0.to_q.lora_"
+    save_file({f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}, str(path))
+
+    class Pipe:
+        def lora_state_dict(self, source, **_kwargs):
+            self.mapped = safetensors.torch.load_file(source)
+            return dict(self.mapped), {"r": 2}
+
+        def load_lora_weights(self, source, adapter_name):
+            self.state, self.metadata = self.lora_state_dict(source)
+
+    pipe = Pipe()
+    lora_files._load_lora_weights(pipe, str(path), "a")
+    assert pipe.metadata == {"r": 2} and "lora_state_dict" not in vars(pipe)
+    for key, tensor in pipe.mapped.items():
+        assert torch.equal(pipe.state[key], tensor)
+        assert (pipe.state[key].data_ptr() != tensor.data_ptr()) is integrated
+
+
+def test_audio_models_and_assembled_pipelines_use_the_mapped_upload(monkeypatch):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference.native_audio import NativeAudioBackend
+
+    seen = []
+
+    def upload(
+        modules,
+        device,
+        logger = None,
+    ):
+        seen.append((list(modules), device))
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(fast_load, "mapped_upload", upload)
+    model = torch.nn.Linear(2, 2)
+    backend = types.SimpleNamespace(device = "cpu")
+    backend._to_device = functools.partial(NativeAudioBackend._to_device, backend)
+    assert NativeAudioBackend._move(backend, model) is model
+    pipe = types.SimpleNamespace(components = {"vae": model, "x": None}, to = lambda device: None)
+    fast_load.move_pipeline(pipe, "cpu")
+    assert seen == [([model], "cpu"), ([model, None], "cpu")]

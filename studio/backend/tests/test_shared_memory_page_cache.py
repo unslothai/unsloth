@@ -135,9 +135,14 @@ RAW_READINGS = {
 def test_no_loader_or_trainer_reads_the_driver_directly():
     folder = Path(dm.__file__).parent
     found = {}
-    for path in sorted([*folder.glob("*.py"), *(folder.parent / "training").glob("diffusion*.py")]):
-        if not path.name.startswith(("diffusion", "video", "rocm_card_room", "same_media")):
-            continue
+    media = ("diffusion", "video", "rocm_card_room", "same_media")
+    for path in sorted(
+        [
+            *(p for p in folder.glob("*.py") if p.name.startswith(media)),
+            *(folder.parent / "training").glob("diffusion*.py"),
+            *(folder.parent / "systemone").glob("*.py"),
+        ]
+    ):
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
             if (
                 isinstance(node, ast.Call)
