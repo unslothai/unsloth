@@ -395,3 +395,30 @@ def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
         assert torch.equal(a[:3], layer.lora_A["a"].weight) and not a[3:].any()
         assert torch.equal(b[:, :3], layer.lora_B["a"].weight) and not b[:, 3:].any()
         assert found[name].lora_alpha["a"] / 4 == layer.scaling["a"]
+
+
+@pytest.mark.parametrize("who", ["the new one", "the loaded one"])
+def test_a_lora_that_also_changes_norms_or_biases_asks_for_the_reload(tmp_path, who):
+    """Those changes are written into the model at its load, so a trade would miss or keep them."""
+    paths = {}
+    for name in ("plain", "norms"):
+        torch.manual_seed(5)
+        net = _family("krea-2")[0].transformer
+        layer = net.get_submodule("transformer_blocks.0.attn.to_q")
+        tensors = {
+            "diffusion_model.blocks.0.attn.wq.lora_down.weight": torch.randn(4, layer.in_features),
+            "diffusion_model.blocks.0.attn.wq.lora_up.weight": torch.randn(layer.out_features, 4),
+        }
+        if name == "norms":
+            bias = net.get_submodule("time_embed.linear_1").bias
+            tensors["diffusion_model.tmlp.0.diff_b"] = torch.ones_like(bias)
+        paths[name] = str(tmp_path / f"{name}.safetensors")
+        save_file(tensors, paths[name])
+    old, new = ("plain", "norms") if who == "the new one" else ("norms", "plain")
+    pipe = _family("krea-2")[0]
+    lf.load_adapter(pipe, paths[old], "a", "krea-2")
+    assert bool(vars(pipe).get(slot._CHANGES_ATTR)) == (old == "norms")
+    before = {n: p.clone() for n, p in pipe.transformer.named_parameters()}
+    with pytest.raises((slot.NoFit, RuntimeError)):
+        slot.plan(pipe, [paths[new]], ["a"], "krea-2", lambda: None)
+    assert all(torch.equal(p, before[n]) for n, p in pipe.transformer.named_parameters())
