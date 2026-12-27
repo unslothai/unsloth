@@ -1287,11 +1287,13 @@ _load_heap_trim_warning_logged = False
 
 
 def _rss_anon_mib() -> Optional[int]:
+    """Without the page-locked weights: private pages count here, shared ones as RssShmem."""
     try:
         with open("/proc/self/status", encoding = "utf-8") as status:
             for line in status:
                 if line.startswith("RssAnon:"):
-                    return int(line.split()[1]) >> 10
+                    locked = sum(list(_PRIVATE_LOCKED_BYTES.values()))
+                    return max(0, (int(line.split()[1]) << 10) - locked) >> 20
     except Exception:  # noqa: BLE001 - not Linux, or no procfs
         return None
     return None
@@ -11518,8 +11520,8 @@ def request_fast_pins(pipe: Any) -> None:
 PRIVATE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES"
 
 
-def _host_mapping(nbytes: int) -> Any:
-    """Linux: private pages are set up and freed twice as fast as shared ones, 2 MiB pages many times faster."""
+def _host_mapping(nbytes: int) -> tuple[Any, bool]:
+    """(mapping, private). Linux sets up and frees private pages twice as fast, 2 MiB pages many times faster."""
     import mmap
 
     from utils.host_memory import free_mib
@@ -11530,13 +11532,13 @@ def _host_mapping(nbytes: int) -> Any:
             room.madvise(mmap.MADV_DONTFORK)  # a forked child would copy private locked pages
         except OSError:
             room.close()
-            return mmap.mmap(-1, nbytes)
+            return mmap.mmap(-1, nbytes), False
         # With files filling the RAM, the search for 2 MiB pages can stall for seconds.
-        if (free_mib() or 0) >= 2 * nbytes >> 20:
+        if nbytes >= 2 << 20 and (free_mib() or 0) >= 2 * nbytes >> 20:
             with contextlib.suppress(OSError, AttributeError):  # a kernel without large pages
                 room.madvise(mmap.MADV_HUGEPAGE)
-        return room
-    return mmap.mmap(-1, nbytes)
+        return room, True
+    return mmap.mmap(-1, nbytes), False
 
 
 def _fast_pin_supported(device: Any = None) -> bool:
@@ -11562,6 +11564,7 @@ def _fast_pin_supported(device: Any = None) -> bool:
 
 # address -> bytes; a dict because ``__del__`` can run inside any other update of a counter
 _REGISTERED_HOST_BYTES: dict[int, int] = {}
+_PRIVATE_LOCKED_BYTES: dict[int, int] = {}
 
 
 def _locked_host_mib() -> int:
@@ -11584,7 +11587,7 @@ class _RegisteredHostBuffer:
 
         self._cudart = torch.cuda.cudart()
         self._size = max(int(nbytes), 1)
-        self._map = _host_mapping(self._size)
+        self._map, self._private = _host_mapping(self._size)
         self._anchor = ctypes.c_char.from_buffer(self._map)
         self.ptr = ctypes.addressof(self._anchor)
         self._registered = False
@@ -11608,6 +11611,8 @@ class _RegisteredHostBuffer:
         self._device = torch.cuda.current_device()
         self._registered = True
         _REGISTERED_HOST_BYTES[self.ptr] = self._size
+        if self._private:
+            _PRIVATE_LOCKED_BYTES[self.ptr] = self._size
 
     def __del__(self) -> None:
         try:
@@ -11623,6 +11628,7 @@ class _RegisteredHostBuffer:
             pass
         try:
             _REGISTERED_HOST_BYTES.pop(self.ptr, None)
+            _PRIVATE_LOCKED_BYTES.pop(self.ptr, None)
             del self._anchor
             self._map.close()
         except Exception:

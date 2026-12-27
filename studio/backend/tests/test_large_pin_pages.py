@@ -70,10 +70,11 @@ def test_no_large_pages_where_the_search_for_them_can_stall(driver, monkeypatch,
     else:
         free = 63 if why == "RAM full of files" else None
         monkeypatch.setattr(host_memory, "_meminfo_mib", lambda _key: free)
-    slab = dm.registered_pinned_empty(32 * MIB)
-    flags = _flags(slab.data_ptr() + 16 * MIB)
-    assert "hg" not in flags and "sh" not in flags and "dc" in flags
-    assert not slab.any()
+    for size in (32 * MIB, 256 << 10):
+        slab = dm.registered_pinned_empty(size)
+        flags = _flags(slab.data_ptr() + size // 2)
+        assert "hg" not in flags and "sh" not in flags and "dc" in flags
+        assert not slab.any()
 
 
 @linux
@@ -93,3 +94,43 @@ def test_every_system_gets_a_buffer(driver, monkeypatch, attribute):
     view = torch.from_numpy(np.asarray(holder))
     view.fill_(5)
     assert int(view[-1]) == 5
+
+
+@linux
+@pytest.mark.parametrize("private", ["1", "0"])
+def test_locked_weights_never_count_as_the_servers_ordinary_ram(driver, monkeypatch, private):
+    """LTX-2.5 keeps less of its encoder in RAM beside a server that looks full of ordinary memory."""
+    from core.inference import video_ltx25
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES", private)
+    before = video_ltx25._server_anon_mib()
+    slab = dm.registered_pinned_empty(256 * MIB)
+    assert abs(video_ltx25._server_anon_mib() - before) < 64
+    del slab
+    assert abs(video_ltx25._server_anon_mib() - before) < 64
+
+
+def _held_mib() -> int:
+    rows = [ln.split() for ln in open("/proc/self/status", encoding = "utf-8")]
+    return sum(int(r[1]) for r in rows if r[0] in ("RssAnon:", "RssShmem:")) >> 10
+
+
+@linux
+def test_five_loads_a_refused_lock_and_a_stop_give_the_ram_back(driver, monkeypatch):
+    before = _held_mib()
+    for _ in range(5):
+        slabs = [dm.registered_pinned_empty(20 * MIB + 4096 * i) for i in range(8)]
+        assert _held_mib() - before > 128
+        del slabs
+    assert _held_mib() - before < 32
+
+    def stopped(buf):
+        buf.zero_()
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        dm.registered_pinned_empty(128 * MIB, stopped)
+    torch.cuda.cudart().cudaHostRegister = lambda *_a: 2
+    monkeypatch.setattr(dm, "consume_cuda_error", lambda: None)
+    assert dm.registered_pinned_empty(128 * MIB) is None
+    assert _held_mib() - before < 32
