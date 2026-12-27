@@ -40,7 +40,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 9,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 12,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -74,6 +74,9 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -170,6 +173,7 @@ ALL = (
     "LLAMA_MOE_CACHE_IDS_IN_PLACE",
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
     "LLAMA_SHARE_ENCODER_BUFFERS",
+    "LLAMA_MMPROJ_VISIT",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -3075,6 +3079,98 @@ def test_a_kept_expert_cache_is_read_in_place_only_if_llama_cpp_places_it(
     assert got == ({CHAIN: "1", EXPERTS_AT: "1"} if second else {CHAIN: "1"})
 
 
+LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"
+HC_FUSE = "GGML_CUDA_HC_PROMPT_FUSE"
+BOTH_16 = {LAYER: "1", UPMIX: "3"}
+
+
+def _switches_16(
+    tmp_path,
+    args = _from_ram("1024"),
+    *,
+    llama = (LAYER,),
+    cuda = (UPMIX,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *llama), "libggml-cuda.so.1.2.0": cuda}
+    kw = {"arch": "qwen4exp", "cuda_sm": 89, "gpu_free_mib": (15754,), **kw}
+    kw["env"] = dict(kw.get("env") or {**ROOM_16, HC_FUSE: "1"})
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: env[k] for k in BOTH_16 if k in env}
+
+
+@pytest.mark.parametrize("free", [15000, 15300, 15754, 16100, 17 * 1024])
+def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, linux, free):
+    args = _from_ram("1024", "/models/" + Q4_GGUF)
+    assert _switches_16(tmp_path, args, gpu_free_mib = (free,)) == BOTH_16
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": _from_ram("1024", IQ3_GGUF), "env": {**ROOM_16_IQ3, HC_FUSE: "1"}},
+        {"args": _from_ram("1024", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
+        {"args": _from_ram("1536"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
+        {"args": _from_ram("1536"), "gpu_free_mib": (15754,), "env": {**ROOM, HC_FUSE: "1"}},
+        {
+            "args": _from_ram("1536", IQ3_GGUF),
+            "gpu_free_mib": (11916,),
+            "env": {**ROOM, HC_FUSE: "1"},
+        },
+        {"args": _from_ram("1024"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
+        {"args": _from_ram("2048"), "gpu_free_mib": (24100,)},
+        {"gpu_free_mib": (14800,)},
+        {"gpu_free_mib": None},
+        {"cuda_sm": 86},
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"arch": "gemma4"},
+        {"env": {HC_FUSE: "1"}},
+        {
+            "env": {**ROOM_16, HC_FUSE: "1", "LLAMA_KV_LEND": "20480", "LLAMA_KV_LEND_KEEP": "2"},
+            "llama": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),
+        },
+        {"llama": (), "cuda": ()},
+    ],
+)
+def test_the_layer_and_tile_switches_stay_off_where_they_were_not_timed(tmp_path, linux, case):
+    assert _switches_16(tmp_path, **case) == {}
+
+
+def test_qwen4_q4_k_xl_on_a_12_gb_rtx_40_gets_the_layer_switch_only(tmp_path, linux):
+    kw = {"gpu_free_mib": (11916,), "env": {**ROOM, HC_FUSE: "1", "LLAMA_KV_LEND": "20480"}}
+    assert _switches_16(tmp_path, _from_ram("1536"), **kw) == {LAYER: "1"}
+    for args in (_from_ram("1024"), _from_ram("2048")):
+        assert _switches_16(tmp_path, args, **kw) == {}
+
+
+def test_the_layer_and_tile_switches_one_by_one(tmp_path, linux, monkeypatch):
+    env = {**ROOM_16, HC_FUSE: "1"}
+    layer, upmix = {LAYER: "1"}, {UPMIX: "3"}
+    assert _switches_16(tmp_path, llama = ()) == upmix
+    assert _switches_16(tmp_path, cuda = ()) == layer
+    assert _switches_16(tmp_path, env = dict(ROOM_16)) == layer
+    assert _switches_16(tmp_path, env = {**env, EXPERTS_AT: "0"}) == upmix
+    assert _switches_16(tmp_path, env = {**env, UPMIX: "1"}) == {**layer, UPMIX: "1"}
+    assert _switches_16(tmp_path, env = {**env, LAYER: "0"}) == {**upmix, LAYER: "0"}
+    for off, left in (
+        ("UNSLOTH_MOE_PROMPT_CHAIN", upmix),
+        ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", upmix),
+        ("UNSLOTH_CUDA_HC_UPMIX", layer),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(off, "off")
+            assert _switches_16(tmp_path) == left, off
+
+
+def test_the_layer_and_tile_switches_not_on_windows(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _switches_16(tmp_path) == {}
+
+
 def test_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert _prompt_switches(tmp_path) == {}
@@ -3676,3 +3772,56 @@ def test_inkling_on_an_rtx_spark_in_windows_skips_the_cells_of_idle_chats(tmp_pa
     monkeypatch.setattr(lc.platform, "machine", lambda: "aarch64")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run() == (False, None)
+
+
+def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
+    env, gpu, cpu = "LLAMA_MMPROJ_VISIT", "--mmproj-offload", "--no-mmproj-offload"
+    binary = _build(tmp_path, {"libmtmd.so.0": (env,)})
+    on = ([env], {env: "1"})
+    for arch in ("qwen4exp", "gemma4", "muse-glimmer"):
+        assert _run(binary, [*PICTURES, cpu], arch = arch) == on
+    assert _run(binary, [*PICTURES, gpu, cpu]) == on
+    assert _run(binary, [*PICTURES, cpu], backend = "rocm", hip_arch = "gfx1201") == on
+    by_env = {"LLAMA_ARG_MMPROJ": PICTURES[1], "LLAMA_ARG_NO_MMPROJ_OFFLOAD": ""}
+    assert _run(binary, [], env = dict(by_env)) == ([env], {**by_env, env: "1"})
+    for args in (PICTURES, [*PICTURES, cpu, gpu], [cpu], []):
+        assert _run(binary, args) == ([], {})
+    assert _run(binary, [*PICTURES, cpu], n_gpus = 2) == ([], {})
+    for backend in ("vulkan", "metal", "cpu"):
+        assert _run(binary, [*PICTURES, cpu], backend = backend) == ([], {})
+    assert _run(binary, [*PICTURES, cpu], env = {env: "0"}) == ([], {env: "0"})
+    monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT", "off")
+    assert _run(binary, [*PICTURES, cpu]) == ([], {})
+    monkeypatch.delenv("UNSLOTH_MMPROJ_VISIT")
+    (tmp_path / "old").mkdir()
+    assert _run(_build(tmp_path / "old", {"libmtmd.so.0": ()}), [*PICTURES, cpu]) == ([], {})
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "win").mkdir()
+    assert _run(_build(tmp_path / "win", {"mtmd.dll": (env,)}), [*PICTURES, cpu]) == on
+
+
+@pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])
+def test_two_cards_on_auto_leave_the_projector_to_the_processor(
+    tmp_path, linux, monkeypatch, gpu_backend
+):
+    env = "LLAMA_MMPROJ_VISIT"
+    monkeypatch.setattr(lc.LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, b: gpu_backend)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "gemma4"
+    cmd = [_build(tmp_path, {"libmtmd.so.0": (env,)}), *PICTURES, "--no-mmproj-offload"]
+
+    def value(
+        detected,
+        ids = None,
+        **base,
+    ):
+        backend._detected_gpu_count = detected
+        out = backend._pin_opt_in_spawn_env(cmd, base, ids, cpu_only = False)
+        return (base if out is None else out).get(env)
+
+    assert value(2) is None
+    assert value(2, (0, 1)) is None
+    assert value(1) == value(2, (0,)) == "1"
+    assert value(2, **{env: "1"}) == "1"
+    monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT", "on")
+    assert value(2) == "1"

@@ -7517,22 +7517,55 @@ def _refuse_densify_offloaded(model):
         )
 
 
-def _base_state_items(model, dtype):
+def _base_state_items(
+    model,
+    dtype,
+    stream_to = None,
+):
     """(checkpoint name, tensor) of every base weight: LoRA wrappers stripped, GGUF blocks dequantized."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     resident = _ResidentLayers(base)
     try:
-        yield from _base_state_items_of(base, dtype, resident)
+        yield from _base_state_items_of(base, dtype, resident, stream_to)
     finally:
         resident.close()
 
 
 _FROZEN_EXPORT_TILE_BYTES = 4 << 20
+_FROZEN_STREAM_BYTES = 256 << 20
+_STREAM_DTYPES = {torch.bfloat16: "BF16", torch.float16: "F16", torch.float32: "F32"}
 
 
-def _base_state_items_of(base, dtype, resident):
+def _frozen_tiles(module, dtype, row_bytes, start, stop):
+    chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
+    for lo in range(start, stop, chunk):
+        ids = torch.arange(lo, min(lo + chunk, stop))
+        yield lo, module.frozen_table_store.gather(ids, dtype = dtype).detach().cpu()
+
+
+def _base_state_items_of(
+    base,
+    dtype,
+    resident,
+    stream_to = None,
+):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
+    direct, buffered = set(), []
+    for name, module, out_dtype, nbytes in tables:
+        if stream_to is not None and nbytes > _FROZEN_STREAM_BYTES and out_dtype in _STREAM_DTYPES:
+            direct.add(name)
+        else:
+            _check_host_room(name, out_dtype, nbytes)
+            buffered.append(nbytes)
+    if direct:
+        need, free = sum(nbytes for *_, nbytes in tables), shutil.disk_usage(stream_to[0]).free
+        if free < need:
+            raise RuntimeError(
+                f"Unsloth: the decoded lookup tables of the 16-bit base need {need / 2**30:.1f} GiB of free disk space in "
+                f"{stream_to[0]}, and {free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
+            )
+    _check_disk_room(buffered)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
@@ -7609,15 +7642,15 @@ def _base_state_items_of(base, dtype, resident):
         if name in seen:
             continue
         seen.add(name)
+        if name in direct:
+            stream_to[1].append((name, module, out_dtype, nbytes))
+            continue
         _check_host_room(name, out_dtype, nbytes)
         value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
         row_bytes = math.prod(module.row_shape) * value.element_size()
-        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
-        for lo in range(0, module.num_embeddings, chunk):
-            ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
-            value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
-                ids, dtype = out_dtype
-            ).cpu()
+        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
+            value[lo : lo + len(tile)] = tile
+            del tile
         # A tensor over a mapped file cannot be resized, one in RAM can.
         value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
@@ -7646,9 +7679,7 @@ def _frozen_tables(base, dtype):
             * math.prod(module.row_shape)
             * torch.empty((), dtype = out_dtype).element_size()
         )
-        _check_host_room(name, out_dtype, nbytes)
         tables.append((name, module, out_dtype, nbytes))
-    _check_disk_room([nbytes for *_, nbytes in tables])
     return tables
 
 
@@ -7781,6 +7812,52 @@ _CHECKPOINT_FILES = (
 )
 
 
+def _write_frozen_shards(directory, shards, weight_map, name, module, dtype, nbytes, parts, limit):
+    import json
+
+    rows = module.num_embeddings
+    row_bytes = nbytes // rows
+    split = name.endswith(_NGRAM_TABLE_SUFFIX)
+    prefix = name.removesuffix("weight")
+    # torch.chunk uses ceil division and can return fewer than the requested number of pieces.
+    count = max(1, int(parts)) if split else 1
+    step = (rows + count - 1) // count
+    part = row = 0
+    while row < rows:
+        start, offset, entries = row, 0, {}
+        while row < rows:
+            length = min(step, rows - row)
+            size = length * row_bytes
+            if offset and offset + size > limit:
+                break
+            key = f"{prefix}shard_{part}.weight" if split else name
+            entries[key] = dict(
+                dtype = _STREAM_DTYPES[dtype],
+                shape = [length, *module.row_shape],
+                data_offsets = [offset, offset + size],
+            )
+            offset += size
+            row += length
+            part += 1
+        header = json.dumps(
+            {"__metadata__": {"format": "pt"}, **entries}, separators = (",", ":")
+        ).encode()
+        header += b" " * (-len(header) % 8)
+        file = f"model-{len(shards) + 1:05d}.safetensors"
+        path = os.path.join(directory, file)
+        with open(path, "xb") as out:
+            out.write(len(header).to_bytes(8, "little"))
+            out.write(header)
+            for _, tile in _frozen_tiles(module, dtype, row_bytes, start, row):
+                out.write(memoryview(tile.contiguous().view(torch.uint8).numpy()).cast("B"))
+                del tile
+            if out.tell() != 8 + len(header) + offset:
+                raise RuntimeError(f"Unsloth: decoded size mismatch for {name}")
+        shards.append(file)
+        weight_map.update(dict.fromkeys(entries, file))
+    return part
+
+
 def write_gguf_dense_base(
     model,
     directory,
@@ -7854,7 +7931,15 @@ def _write_gguf_dense_base(
                 weight_map[name] = file
         shard, size = {}, 0
 
-    for name, value in _base_state_items(model, dtype):
+    deferred = []
+    stream_to = None
+    if (
+        not release_dtypes
+        and sys.byteorder == "little"
+        and os.environ.get("UNSLOTH_GGUF_STREAM_TABLES", "1") != "0"
+    ):
+        stream_to = (directory, deferred)
+    for name, value in _base_state_items(model, dtype, stream_to):
         if tied and name == "lm_head.weight":
             continue
         if release_dtypes and value.is_floating_point():
@@ -7881,6 +7966,21 @@ def _write_gguf_dense_base(
         if piece != name:
             ngram_written = written
     flush()
+    for name, module, out_dtype, nbytes in deferred:
+        written = _write_frozen_shards(
+            directory,
+            shards,
+            weight_map,
+            name,
+            module,
+            out_dtype,
+            nbytes,
+            ngram_parts,
+            max_shard_bytes,
+        )
+        if name.endswith(_NGRAM_TABLE_SUFFIX):
+            ngram_written = written
+        total += nbytes
     count = len(shards)
     renamed = {}
     for index, _ in enumerate(shards, start = 1):

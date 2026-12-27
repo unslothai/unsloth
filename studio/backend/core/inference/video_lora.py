@@ -937,14 +937,14 @@ def read_deltas(
     keep_zero: bool = False,
 ) -> dict:
     """{module path: [(A, B, scale * weight), ...]}"""
-    from safetensors.torch import load_file
+    from .diffusion_lora_files import read_lora_file
 
     out: dict = {}
     ltx2 = ltx2_lora_keys_enabled(family)
     for path, weight in files:
         if not float(weight) and not keep_zero:
             continue
-        state = load_file(str(path))
+        state = read_lora_file(path)
         meta = _file_metadata(str(path))
         sidecar = None if meta else _studio_sidecar_alpha(str(path))
         header = None
@@ -1457,8 +1457,6 @@ def rescale_side_branch_(
     import torch
 
     from . import diffusion_gguf_dense_cache, video_lora_diffs
-    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
-    from .diffusion_offload_prefetch import module_prefetcher
 
     files = list(files)
     deltas = _side_branch_deltas(
@@ -1479,34 +1477,7 @@ def rescale_side_branch_(
             raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
         writes.append((modules[m], weight, terms))
     changed = video_lora_diffs.rewrites(module, files)
-    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
-    pinner = kept.get("pinner") and kept["pinner"]()
-    if pinner is not None:
-        pinner.wait(module)
-    groups = _offload_groups(module)
-    for group in groups:
-        # A pin in progress copies the old values: let it finish.
-        wait = getattr(getattr(group, _BG_PIN_ATTR, None), "wait", None)
-        if callable(wait):
-            wait(group)
-    prefetcher = module_prefetcher(module)
-    if prefetcher is not None:
-        prefetcher.drop_carried()
-    held = [
-        getattr(group, name, None) or {}
-        for group in groups
-        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
-    ]
-    # Whole-module offload restores these unless it sees the card's copy change, which a write below hides.
-    whole = kept.get("host") or {}
-    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
-    swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
-
-    def write(param: Any, value: Any) -> None:
-        copies = [param.data, swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
-        for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
-            copy.copy_(value)
-
+    write = video_lora_diffs.every_copy(module)
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():

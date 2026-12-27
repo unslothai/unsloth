@@ -1620,6 +1620,7 @@ async def _stream_with_studio_tools(
 
     round_id = 0
     executed_any = False
+    structured_server = False
     model_name = run.model or "external"
     usage_totals: dict[str, Any] = {}
     last_timings: dict[str, Any] | None = None
@@ -1757,6 +1758,7 @@ async def _stream_with_studio_tools(
                         prefilled_thought_closers = getattr(
                             transport, "prefilled_thought_closers", ()
                         ),
+                        only_at_end = structured_server,
                     )
 
                 delta = choice.get("delta")
@@ -1793,6 +1795,9 @@ async def _stream_with_studio_tools(
                             if kind == "text" and value:
                                 turn.text.append(value)
                                 yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                            elif kind == "tool_call":
+                                turn.healed.append(value)
+                    structured_server = True
                     turn.merge_structured(raw_calls)
                     stamps = _mcp_provenance_by_id(turn, allowed_tool_names, mcp_stamped_ids)
                     if stamps:

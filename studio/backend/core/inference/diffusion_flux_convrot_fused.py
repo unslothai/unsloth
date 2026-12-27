@@ -1234,6 +1234,12 @@ def _arm_cards(transformer: Any, logger: Any = None) -> list:
     return cards
 
 
+def arm_after_placement(transformer: Any, logger: Any = None) -> list:
+    if not (producer_probe_expected(transformer) or gelu_probe_expected(transformer)):
+        return []
+    return _arm_cards(transformer, logger) if _rotated_count(transformer) else []
+
+
 def producer_probe_expected(transformer: Any) -> bool:
     return not flux_convrot_fused_disabled() and type(transformer).__name__ in (
         "Flux2Transformer2DModel",

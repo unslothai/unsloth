@@ -9437,7 +9437,8 @@ def test_exact_tool_replay_reaches_back_past_a_later_turn(monkeypatch):
 
     assert payloads[-1]["messages"][: len(live)] == live
     # Only the newest turn holds a whole prompt; older ones keep just their tail.
-    turns = list(llama_cpp._LIVE_TOOL_TURNS["exact-replay-two-turns"].values())
+    (turns,) = llama_cpp._LIVE_TOOL_TURNS.values()
+    turns = list(turns.values())
     assert ["sent" in turn for turn in turns] == [False, True]
 
 

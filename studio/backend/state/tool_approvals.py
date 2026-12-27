@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from typing import Optional
 
-from state import run_subscribers
+from state import resumable_streams, run_subscribers
 
 _DECISION_TIMEOUT = 3600.0
 
@@ -290,7 +290,8 @@ def wait_tool_decision(
             waited += 0.5
             total += 0.5
             if not park:
-                if total >= timeout:
+                # Only the page that shows the card can answer it. Time away before the question is not counted.
+                if total >= timeout or min(total, resumable_streams.unread_s()) > _PARK_TIMEOUT_S:
                     return _settle("deny", DECISION_EXPIRED)
                 if attended_s is not None and renew_lease is not None:
                     renew_lease()
