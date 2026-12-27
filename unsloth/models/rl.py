@@ -5294,18 +5294,6 @@ def _skip_rl_ref_adapter(init):
     return "\n".join(lines)
 
 
-_RL_REF_ADAPTER_CHOICE = re.compile(
-    r"([\"']ref[\"'] if [\"']ref[\"'] in ([\w.]+)\.peft_config)(?= else None\b)"
-)
-
-
-def _score_base_not_trainer_ref(source):
-    """DPO / KTO leave their "ref" copy on the model: GRPO / RLOO take the base, or a "ref" the user added."""
-    return _RL_REF_ADAPTER_CHOICE.sub(
-        r"\1 and not getattr(\2, '_unsloth_trainer_ref', False)", source
-    )
-
-
 def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
     def _guard(match):
         indent = match.group("indent")
@@ -5797,8 +5785,6 @@ def patch_functions(
 
         for edit_function in edit_functions:
             source = edit_function(function, source)
-        if trainer_file in ("grpo_trainer", "rloo_trainer"):
-            source = _score_base_not_trainer_ref(source)
         source = _allow_list_train_dataset(function, source, trainer_file)
 
         """

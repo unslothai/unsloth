@@ -1257,7 +1257,17 @@ def _unsloth_complete_reference_adapter(model):
                 continue
             if ref is not param and ref.shape == param.shape:
                 ref.copy_(param)
-    model._unsloth_trainer_ref = True  # GRPO / RLOO pass over it
+    model._unsloth_trainer_ref = True
+
+
+def _unsloth_drop_trainer_reference(model):
+    # Their reference is the base model; a DPO / KTO copy would also enter the checkpoints and come back on resume.
+    if getattr(model, "_unsloth_trainer_ref", False) and "ref" in model.peft_config:
+        model.delete_adapter("ref")
+
+
+def rl_trainer_drop_trainer_reference(call_args, extra_args):
+    return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
 
 
 def preference_trainer_complete_reference_adapter(function_name, function):
@@ -1370,6 +1380,9 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
+for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
+    RL_PRE_ITEMS[_rl_trainer].append(inspect.getsource(_unsloth_drop_trainer_reference))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
