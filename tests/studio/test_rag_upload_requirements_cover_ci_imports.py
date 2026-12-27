@@ -161,6 +161,7 @@ def test_every_backend_import_the_harness_runs_is_installed():
 
 
 def _import_time_nodes(tree):
+    """Imports that run when the module loads: none inside a function, for type checkers, or optional."""
     todo = list(tree.body)
     while todo:
         node = todo.pop()
@@ -185,6 +186,7 @@ def _local_module(name):
 
 
 def _import_chain(starts):
+    """Each third-party module that loading ``starts`` needs, with the first file that asks for it."""
     needed, seen, todo = {}, set(), [(path, "") for path in starts]
     while todo:
         path, package = todo.pop()
