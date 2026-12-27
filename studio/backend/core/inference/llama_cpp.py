@@ -3494,7 +3494,6 @@ def _oom_respawn_per_device_enabled(env: Optional[Mapping[str, str]] = None) -> 
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
-# 0: a CUDA launch that hung is restarted with the same settings.
 _CUDA_HANG_RETRY_ENV = "UNSLOTH_CUDA_HANG_RETRY"
 
 
@@ -22322,9 +22321,7 @@ class LlamaCppBackend:
         self._crash_reload_done.set()
         # Windows HIP build dirs whose children crashed in HIP graphs; launches disable graphs (#20432).
         self._hip_graphs_off_dirs: set[str] = set()
-        # Build dir and card of a CUDA launch that hung; automatic reloads there disable graphs until a user load.
         self._cuda_graphs_off: Optional[tuple[str, Optional[int]]] = None
-        # Set when it hung again with graphs off: no more automatic reloads until a user load.
         self.cuda_hang_stopped: Optional[str] = None
         # (binary, model) pairs whose Windows Vulkan AMD child hit an access violation with checkpoints on.
         self._ctx_checkpoints_off_keys: set[tuple[str, str]] = set()
@@ -42697,7 +42694,7 @@ class LlamaCppBackend:
             return None
         return os.path.normcase(str(lib_dir))
 
-    # cudaErrorLaunchTimeout: the driver's watchdog got no answer. Mostly RTX 50 with recorded graphs (ggml-org/llama.cpp#27330).
+    # cudaErrorLaunchTimeout, mostly RTX 50 with recorded graphs (ggml-org/llama.cpp#27330).
     _CUDA_HANG_RE = re.compile(r"\bCUDA error: the launch timed out and was terminated\s*$", re.I)
     _CUDA_ERROR_DEVICE_RE = re.compile(r"\bcurrent device: (\d+)")
     _CUDA_HANG_NOTICE = (
@@ -42713,7 +42710,6 @@ class LlamaCppBackend:
     )
 
     def _cuda_hang_of(self, proc) -> Optional[tuple[str, Optional[int]]]:
-        """Build dir and card (None = unknown) if a hung CUDA launch ended this child."""
         launched = getattr(self, "_process_env", None)
         env = launched[1] if launched and launched[0] is proc else None
         if (
@@ -42727,7 +42723,6 @@ class LlamaCppBackend:
         drain = getattr(self, "_stdout_thread", None)
         if drain is not None and drain is not threading.current_thread():
             drain.join(timeout = 2)
-        # A long backtrace can follow the error.
         lines = list(self._stdout_lines)[-2000:]
         at = next(
             (i for i in range(len(lines) - 1, -1, -1) if self._CUDA_HANG_RE.search(lines[i])), None
@@ -42750,13 +42745,12 @@ class LlamaCppBackend:
         if self.cuda_hang_stopped is None:
             logger.error(self._CUDA_HANG_AGAIN)
         self.cuda_hang_stopped = self._CUDA_HANG_AGAIN
-        # As after a failed restart: a dead child kept here reads as a load in progress.
+        # A dead child left as self._process would read as a load in progress.
         self._kill_process()
         self._healthy = False
         return True
 
     def _cuda_graphs_off_for(self, binary, gpu_ids: Optional[Sequence[int]]) -> bool:
-        """True for the automatic reload of a launch that hung, if it uses that card again."""
         if self._cuda_graphs_off is None or not getattr(_AUTO_RECOVERY_LOAD, "active", False):
             return False
         lib_dir, card = self._cuda_graphs_off

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CUDA launch that hung (ggml-org/llama.cpp#27330) is restarted with GGML_CUDA_DISABLE_GRAPHS=1, once and only there."""
-
 from __future__ import annotations
 
 import subprocess
@@ -32,7 +30,6 @@ def _hang(src, device = 0):
     ]
 
 
-# ggml's abort: SIGABRT with a backtrace on Linux, 0xC0000409 on Windows.
 LINUX = (
     -6,
     _hang("/home/runner/work/ggml-cuda.cu") + ["libggml-base.so.1(ggml_abort+0x152)"] * 300,
@@ -45,8 +42,6 @@ OTHER_ERROR = [
 
 
 class _Server:
-    """Stand-in llama-server: runs until crash() gives it an exit code and its last lines."""
-
     pid = 2**31 - 1
     stdout = ()
 
@@ -68,7 +63,6 @@ class _Server:
 
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
-    """A loaded backend and the environment of each llama-server it started."""
     for name in (OFF, "UNSLOTH_CUDA_HANG_RETRY"):
         monkeypatch.delenv(name, raising = False)
     backend, gguf = h.cards(tmp_path)
@@ -100,22 +94,18 @@ def test_a_hung_launch_restarts_without_graphs_until_the_user_loads_again(studio
     assert changed == {OFF}
     warning = backend.last_load_warning
     assert "without recorded CUDA graphs" in warning and "UNSLOTH_CUDA_HANG_RETRY=0" in warning
-    # Hangs again with graphs off: no loop, and the chat says why.
     backend._process.crash(backend, end)
     assert not backend._respawn_if_dead() and not backend._respawn_if_dead()
     assert len(envs) == 2 and not backend.is_loaded
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     lost = RuntimeError("Lost connection to llama-server")
     assert inference_route._friendly_error(lost) == backend._CUDA_HANG_AGAIN
-    # So does the next message, and nothing reads the dead server as a load in progress.
     assert inference_route._no_model_loaded_detail("No model") == backend._CUDA_HANG_AGAIN
     assert not backend.is_active
-    # The user loads the same model again: a new server, graphs on.
     assert backend.load_model(intent)
     assert len(envs) == 3 and OFF not in envs[-1]
     assert inference_route._friendly_error(lost) == inference_route._LOST_CONNECTION_MSG
     assert inference_route._no_model_loaded_detail("No model").startswith("No model")
-    # A later crash of another kind keeps graphs on.
     backend._process.crash(backend, (-11, ["segmentation fault"]))
     assert backend._respawn_if_dead()
     assert OFF not in envs[-1]
