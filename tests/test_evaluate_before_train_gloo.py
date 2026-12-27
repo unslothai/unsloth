@@ -47,6 +47,7 @@ def test_an_evaluation_before_training_changes_nothing(tmp_path, name):
         train_evaluate_train = "train_train",
         evaluate_train_train = "train_train",
         bf16_evaluate_train = "bf16",
+        bf16_own_forward = "bf16",
     )
     if name == "GRPO":
         del same["eval_on_start"]  # its answers take the random numbers of the first step
@@ -66,5 +67,6 @@ def test_an_evaluation_before_training_changes_nothing(tmp_path, name):
             faults.append(
                 f"{case}: prepared twice {got['depth'], got['prepared']}, not {want['depth'], want['prepared']}"
             )
+    assert (ranks[0]["train"]["depth"], ranks[0]["bf16"]["depth"]) == (0, 1)
     assert ranks[0]["train"]["weights"] != ranks[0]["train_train"]["weights"]
     assert not faults, "\n".join(faults)

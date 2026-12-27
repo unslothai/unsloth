@@ -854,18 +854,11 @@ def _undo_evaluation_prepare(trainer):
         )
     ):
         return
-    from accelerate.utils.operations import ConvertOutputsToFp32
+    from .._accelerate_amp_scope import _STASH, strip_accelerate_amp_forward
 
-    forward = vars(model).get("forward")
-    if "_original_forward" in vars(model) and isinstance(
-        getattr(getattr(forward, "__func__", None), "__wrapped__", None), ConvertOutputsToFp32
-    ):
-        # Take autocast off again: the prepare for training puts it on.
-        original = vars(model).pop("_original_forward")
-        if getattr(original, "__func__", None) is type(model).forward:
-            del model.forward
-        else:
-            model.forward = original
+    # The prepare for training puts autocast on again.
+    if strip_accelerate_amp_forward(model):
+        del vars(model)[_STASH]
     model._is_accelerate_prepared = False
     models = accelerator._models
     models[:] = [m for m in models if m is not model and m is not wrapped]

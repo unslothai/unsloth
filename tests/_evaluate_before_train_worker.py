@@ -80,13 +80,29 @@ def build(case, model, tok, **more):
     )
 
 
-def run(case, *order, **more):
+def run(
+    case,
+    *order,
+    own_forward = False,
+    **more,
+):
     model, tok = lora()
+    if own_forward:
+        bound = model.forward
+        model.forward = lambda *args, **kwargs: bound(*args, **kwargs)
     trainer = build(case, model, tok, **more)
-    wrapped, forwards = [], []
-    step = trainer.training_step
+    wrapped, depths = [], []
+    step, raw = trainer.training_step, model
 
     def training_step(model, *args, **kwargs):
+        # Here, as Unsloth takes autocast off again when train() returns.
+        forward, depth = raw.forward, 0
+        while forward is not None:
+            forward = getattr(forward, "__func__", forward)
+            depth += "convert_outputs_to_fp32" in forward.__qualname__
+            forward = getattr(forward, "__wrapped__", None)
+            forward = getattr(forward, "model_forward", forward)
+        depths.append(depth)
         wrapped.append(
             any(isinstance(m, torch.nn.parallel.DistributedDataParallel) for m in model.modules())
         )
@@ -101,14 +117,15 @@ def run(case, *order, **more):
             trainer.predict(trainer.eval_dataset)
         else:
             getattr(trainer, call)()
-    forward, depth = getattr(model, "forward"), 0
-    while hasattr(forward, "__wrapped__"):
-        forward, depth = forward.__wrapped__, depth + 1
     weights = torch.cat([p.detach().flatten() for p in model.parameters() if p.requires_grad])
     prepared = sum(m is model for m in trainer.accelerator._models)
     compiled = hasattr(trainer.model_wrapped, "_orig_mod")
     return dict(
-        weights = weights.tolist(), ddp = wrapped, depth = depth, prepared = prepared, compiled = compiled
+        weights = weights.tolist(),
+        ddp = wrapped,
+        depth = max(depths),
+        prepared = prepared,
+        compiled = compiled,
     )
 
 
@@ -122,6 +139,7 @@ results = {
     "other_trainer": run("other_trainer", "other", "train"),
     "bf16": run("bf16", "train", bf16 = True),
     "bf16_evaluate_train": run("bf16_evaluate_train", "evaluate", "train", bf16 = True),
+    "bf16_own_forward": run("bf16_own_forward", "evaluate", "train", own_forward = True, bf16 = True),
 }
 if name == "SFT":
     results["predict_train"] = run("predict_train", "predict", "train")
