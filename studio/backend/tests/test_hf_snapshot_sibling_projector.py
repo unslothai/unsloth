@@ -62,7 +62,10 @@ def test_probe_sees_the_projector_the_loader_reuses(tmp_path):
         snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", _WEIGHT
     )
     _gguf(snap / "unsloth" / "UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", _WEIGHT)
-    projector = _gguf(snap / "vendor" / "mmproj-Qwen4-35B-A3B-BF16.gguf", _PROJECTOR)
+    projector = _gguf(
+        snap / "ukisai-Swift" / "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        {**_PROJECTOR, "general.name": "Qwen4 Vision"},
+    )
 
     reused = _companion_snapshot_sibling(str(weight), _mmproj_picker("org/repo", str(weight)))
     assert reused == str(projector)
@@ -181,6 +184,7 @@ def test_smolvlm_projectors_are_not_interchangeable(tmp_path):
     )
     proj = {**shared, "general.type": "mmproj", "general.architecture": "clip"}
     _cached(snap, "500M/mmproj-SmolVLM-500M-Instruct-F16.gguf", proj)
+    _cached(snap, "500M/mmproj-F16.gguf", proj)
     _cached(snap, "other/mmproj-F16.gguf", {**proj, "general.name": "SmolVLM 500M Instruct"})
     assert not is_vision_model(str(weight))
     own = _cached(snap, "vendor/mmproj-SmolVLM-256M-Instruct-F16.gguf", proj)

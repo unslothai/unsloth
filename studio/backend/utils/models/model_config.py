@@ -2601,19 +2601,19 @@ def _select_local_mmproj(
     model_stem = p.stem.lower()
     model_family = _detect_family_token(p.name)
     weight_meta = read_gguf_general_metadata(str(p))
-    snapshot = snapshot_only or _hf_cache_snapshot(str(p)) is not None
+    snapshot = recursive_root if snapshot_only else _hf_cache_snapshot(str(p))
     weight_name = _gguf_identity_name(weight_meta) if snapshot else None
     order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
-    prefer_safe = snapshot and order == MMPROJ_ORDER_NO_F16
+    prefer_safe = snapshot is not None and order == MMPROJ_ORDER_NO_F16
     weight_sizes = (
-        _model_size_tokens(str(p), include_millions = True) if snapshot_only or prefer_safe else None
+        _model_size_tokens(str(p), snapshot = snapshot) if snapshot_only or prefer_safe else None
     )
     scored: list[tuple[int, Path, Path]] = []
     for resolved, c in candidates.items():
         cand_meta = read_gguf_general_metadata(str(c))
         meta_score = pairing_score(weight_meta, cand_meta)
         if weight_sizes and meta_score != 100:
-            sizes = _model_size_tokens(str(c), include_millions = True)
+            sizes = _model_size_tokens(str(c), snapshot = snapshot)
             if sizes and weight_sizes.isdisjoint(sizes):
                 continue
         functional_match, mismatch = mmproj_functional_match(str(p), str(c))
@@ -2644,13 +2644,13 @@ def _select_local_mmproj(
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
-        if snapshot and meta_score == 0:
-            if weight_name and weight_name == _gguf_identity_name(cand_meta):
-                meta_score = 1
-            elif snapshot_only:
-                stem = _GGUF_KNOWN_QUANT_RE.sub("", _gguf_variant_stem(p.name)).strip(_NAME_DELIMS)
-                if not stem or stem.lower() != _re.sub(r"[-_.]mmproj$", "", _pairing_stem(c.name)):
-                    continue
+        if weight_name and weight_name == _gguf_identity_name(cand_meta):
+            meta_score = max(meta_score, 1)
+        elif snapshot_only and meta_score < 90 and functional_match is not True:
+            # Basename and organization can be shared by an entire model family.
+            stem = _GGUF_KNOWN_QUANT_RE.sub("", _gguf_variant_stem(p.name)).strip(_NAME_DELIMS)
+            if not stem or stem.lower() != _re.sub(r"[-_.]mmproj$", "", _pairing_stem(c.name)):
+                continue
         scored.append((meta_score, c, resolved))
 
     if not scored:
