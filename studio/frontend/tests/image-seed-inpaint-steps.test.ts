@@ -143,7 +143,7 @@ test("inpaint mask options send nothing at their defaults", () => {
     /condStrength = strength;\n\s+condInpaint = inpaintMaskRequestFields\(/,
   );
   assert.match(page, /\.\.\.condInpaint,/);
-  assert.match(page, /\{status\?\.supports_inpaint_only_masked && \(/);
+  assert.match(page, /\{onlyMaskedSupported && \(/);
 });
 
 test("restoring an inpaint record resets mask options it omitted at their defaults", () => {
@@ -176,7 +176,7 @@ test("a run whose response was lost still becomes the seed Reuse last seed picks
   assert.match(page, /seed: runBaseSeed,/);
   assert.match(
     page,
-    /if \(!\(err instanceof GenerateResponseLostError\)\) throw err;[\s\S]*?if \(!external && gainedAt >= sessionSeedAt\.current\) \{[\s\S]{0,120}setSessionSeed\(compare\?\.sentSeed\(i\) \?\? runBaseSeed\);\n\s+\}\n\s+setGenDone\(i \+ 1\);\n\s+continue;/,
+    /if \(!\(err instanceof GenerateResponseLostError\)\) throw err;[\s\S]*?if \(!cloud && gainedAt >= sessionSeedAt\.current\) \{[\s\S]{0,120}setSessionSeed\(compare\?\.sentSeed\(i\) \?\? runBaseSeed\);\n\s+\}\n\s+setGenDone\(i \+ 1\);\n\s+continue;/,
   );
 });
 
@@ -229,7 +229,7 @@ test("Only masked on with a model that cannot crop is reported once per model, h
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /const key =\n\s+status\?\.loaded && inpaintOnlyMasked && status\.supports_inpaint_only_masked !== true\n\s+\? onlyMaskedKeyOf\(status\)\n\s+: null;\n\s+if \(key === null\) \{\n\s+onlyMaskedNotified\.current = null;\n\s+return;\n\s+\}\n\s+if \(onlyMaskedNotified\.current === key\) return;\n\s+onlyMaskedNotified\.current = key;/,
+    /const key =\n\s+!external && status\?\.loaded && inpaintOnlyMasked && status\.supports_inpaint_only_masked !== true\n\s+\? onlyMaskedKeyOf\(status\)\n\s+: null;\n\s+if \(key === null\) \{\n\s+onlyMaskedNotified\.current = null;\n\s+return;\n\s+\}\n\s+if \(onlyMaskedNotified\.current === key\) return;\n\s+onlyMaskedNotified\.current = key;/,
   );
   assert.match(page, /\}, \[status, inpaintOnlyMasked, inpaintPadding\]\);/);
   assert.match(

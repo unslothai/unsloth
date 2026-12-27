@@ -110,6 +110,17 @@ export const it = {
     openFailed: "Impossibile aprire {name}.",
     revealFailed: "Impossibile mostrare {name} nella sua cartella.",
   },
+  paidPicture: {
+    ask: "Creare immagini con {model}? {provider} ti addebita ogni immagine. La tua scelta vale per tutta questa risposta (al massimo {count} immagini).",
+    setting: "Chiedi prima delle immagini a pagamento",
+    settingDescription: "Una chat chiede prima di ordinare immagini a un fornitore che le fa pagare.",
+  },
+  imageStop: {
+    oneOrdered: "Interrotto. Un'immagine era già stata ordinata e verrà comunque salvata.",
+    manyOrdered: "Interrotto. {count} immagini erano già state ordinate e verranno comunque salvate.",
+    temporaryOrdered: "Interrotto. Un'immagine era già stata ordinata. Viene conservata solo se salvi questa chat.",
+    failed: "Non è stato possibile creare l'immagine interrotta: {reason}",
+  },
   imageViewer: {
     title: "Immagine",
     description: "Usa le frecce per spostarti tra le immagini e più o meno per lo zoom.",

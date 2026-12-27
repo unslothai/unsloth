@@ -113,6 +113,17 @@ export const ptBR = {
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },
+  paidPicture: {
+    ask: "Criar imagens com {model}? {provider} cobra de você por cada uma. Sua escolha vale para toda esta resposta (no máximo {count} imagens).",
+    setting: "Perguntar antes de imagens pagas",
+    settingDescription: "Um chat pergunta antes de pedir imagens a um provedor que cobra por elas.",
+  },
+  imageStop: {
+    oneOrdered: "Interrompido. Uma imagem já tinha sido pedida e ainda será salva.",
+    manyOrdered: "Interrompido. {count} imagens já tinham sido pedidas e ainda serão salvas.",
+    temporaryOrdered: "Interrompido. Uma imagem já tinha sido pedida. Ela só é mantida se você salvar este chat.",
+    failed: "Não foi possível criar a imagem interrompida: {reason}",
+  },
   imageViewer: {
     title: "Imagem",
     description: "Use as setas para navegar entre as imagens e mais ou menos para o zoom.",

@@ -1419,7 +1419,7 @@ function scheduleGenerationRecovery(
     const carried = stored.carried;
     // Keyed exactly as the live stream (toolConfirmationScopeId) so cards are the same.
     const toolRecovery = createGenerationToolRecovery(carried, runId, cursor, {
-      register: (partId, approvalId, sessionId, toolName, mcpConnection, quoted) =>
+      register: (partId, approvalId, sessionId, toolName, mcpConnection, quoted, paidPicture) =>
         useChatRuntimeStore
           .getState()
           .setToolConfirmation(
@@ -1435,6 +1435,7 @@ function scheduleGenerationRecovery(
             undefined,
             mcpConnection,
             quoted,
+            paidPicture,
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
@@ -1547,6 +1548,10 @@ function scheduleGenerationRecovery(
                     metadata: {
                       ...item.message.metadata,
                       custom: nextMetadata,
+                      // As in the tab that streamed it: a stopped reply shows no time until reopened.
+                      ...(nextMetadata.timing && nextMetadata.generationStatus !== "cancelled"
+                        ? { timing: nextMetadata.timing }
+                        : {}),
                     },
                   } as ThreadMessage,
                 }

@@ -17125,6 +17125,8 @@ def execute_tool(
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
+        elif name == "edit_picture":
+            from .generate_image_tool import run_edit_picture as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
