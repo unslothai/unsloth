@@ -28130,6 +28130,7 @@ class LlamaCppBackend:
         is_vulkan_backend: bool,
         env: Optional[Mapping[str, str]] = None,
     ) -> int:
+        """MiB that Auto plans to take on a lone integrated CUDA GPU although Windows' commit should keep them; 0 elsewhere."""
         rows = list(gpus)
         if sys.platform != "win32" or is_vulkan_backend or len(rows) != 1:
             return 0
