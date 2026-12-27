@@ -79,6 +79,8 @@ def _target(
 
 @pytest.fixture
 def host(monkeypatch):
+    # The simulated free RAM must not borrow clean file pages from the test runner's cgroup.
+    monkeypatch.setattr("utils.host_memory.credited_cgroup_headroom_mib", lambda: None)
     for name in (
         "UNSLOTH_DIFFUSION_SMALL_HOST",
         "UNSLOTH_DIFFUSION_HOST_RAM_CHECK",
