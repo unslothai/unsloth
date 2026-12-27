@@ -719,6 +719,7 @@ def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_
         "vkneutral": {"extra_args": ("--verbose",)},
         "vkownoff": {"env": {plans_env: "1", switch: "0"}},
         "vkbesideigpu": {"vk_igpu": (0, "AMD Radeon(TM) Graphics", 16000)},
+        "vkapu": {"rocm_torch": "gfx1200", "rocm_igpu": "gfx1036"},
         "vkbusy": {"card": "AMD Radeon RX 6900 XT", "total_mib": 32752, "n_parallel": 1},
         "vknv": {"card": "NVIDIA GeForce RTX 3080"},
         "vknvoff": {"card": "NVIDIA GeForce RTX 3080", "env": {switch: "0"}},
@@ -749,6 +750,8 @@ def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_
         if (quant, card) in plain:
             assert flags["vknodraft"][0] == plain[quant, card], (quant, card)
             assert none["env_added"].get(plans_env) == "1", (quant, card)
+            # A Ryzen APU beside ROCm torch: no --fit-target, so llama.cpp keeps its 1024 MiB.
+            assert flags["vkapu"] == (None, drafter), (quant, card)
         for arm in ("vkown", "vkneutral"):
             assert flags[arm] == flags["vkroom"], (quant, card, arm)
         assert flags["vkownoff"] == flags["vkoff"], (quant, card)

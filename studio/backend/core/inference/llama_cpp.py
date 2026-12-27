@@ -18217,6 +18217,9 @@ def _qwen4_vulkan_fit_target_argv(
     free_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
     flags = ("--fit-target", "-fitt")
+    # Beside an APU Studio may leave the flag out: llama.cpp's own 1024 MiB is enough room.
+    if _last_flag_value(cmd, frozenset(flags)) is None:
+        return None
     room = _qwen4_vulkan_room(_last_flag_value(cmd, frozenset({"-m", "--model"})), free_mib)
     if (
         room is None
@@ -18234,7 +18237,7 @@ def _qwen4_vulkan_fit_target_argv(
     if out[at] not in ("512", "992"):
         target = max(target, int(out[at])) if out[at].isdigit() else out[at]
     out[at] = str(target)
-    return out
+    return out if out != list(cmd) else None
 
 
 def _x86_64_windows_or_wsl() -> bool:
@@ -44331,8 +44334,8 @@ class LlamaCppBackend:
         if raised is None:
             return cmd
         logger.info(
-            "--fit-target raised to %s MiB: this launch needs more free memory "
-            "than llama.cpp's fit counts.",
+            "--fit-target set to %s MiB: this launch needs free memory "
+            "that llama.cpp's fit does not count.",
             _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
         )
         return raised
