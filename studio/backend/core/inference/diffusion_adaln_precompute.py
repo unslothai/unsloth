@@ -120,6 +120,17 @@ class AdaLNTable(_torch().nn.Module):
         return f"{self.site_name}, kind={self.kind}, in={self.in_features}, out={self.out_features}"
 
 
+class _LinearTable(AdaLNTable, _torch().nn.Linear):
+    """What a stand-in is while an adapter loads: PEFT wraps only layers whose kind it knows."""
+
+    # diffusers and PEFT take shapes and the dtype from them
+    weight = property(lambda self: self._unsloth_orig.weight)
+    bias = property(lambda self: self._unsloth_orig.bias)
+
+    def _save_to_state_dict(self, destination: Any, prefix: str, keep_vars: bool) -> None:
+        self._unsloth_orig._save_to_state_dict(destination, prefix, keep_vars)
+
+
 class _Adapter:
     cls_names: tuple = ()
     key_names: tuple = ()
@@ -740,6 +751,53 @@ def _below_adapters(site: tuple) -> tuple:
     return name, parent, attr, kind
 
 
+# parts of the time embedder in diffusers', kohya's and the makers' names: a LoRA there changes every row
+_EMBEDDER_NAMES = ("time_text_embed", "time_in", "vector_in", "guidance_in")
+# only plain factors run beside a stand-in: the others read or change the base weight
+_FACTORS = (
+    "lora_A",
+    "lora_B",
+    "lora_up",
+    "lora_down",
+    "lora.up",
+    "lora.down",
+    "_lora1.",
+    "_lora2.",
+    ".alpha",
+)
+
+
+def loras_fit_beside(paths: list) -> bool:
+    """Whether these files hold plain factors only, none on the time embedder."""
+    from .diffusion_lora_files import _source_keys
+
+    if os.environ.get(LORA_ENV, "").strip() == "0":
+        return False
+    for path in paths:
+        keys = _source_keys(path)
+        if not keys or not all(any(f in key for f in _FACTORS) for key in keys):
+            return False
+        if any(name in key for key in keys for name in _EMBEDDER_NAMES):
+            return False
+    return True
+
+
+@contextlib.contextmanager
+def takes_adapters(model: Any) -> Any:
+    """Adapters that load meanwhile wrap the stand-ins; the real modulation modules stay in host memory."""
+    st = getattr(model, "__dict__", {}).get(STATE_ATTR)
+    if st is None or not st.active:
+        yield
+        return
+    for stand in st.stand_ins:
+        stand.__class__ = _LinearTable
+    try:
+        yield
+    finally:
+        for stand in st.stand_ins:
+            stand.__class__ = AdaLNTable
+
+
 def _pipe_loras(pipe: Any) -> bool:
     return bool(
         getattr(pipe, "_unsloth_loras", None) or getattr(pipe, "_unsloth_loras_baked", False)
@@ -1000,13 +1058,14 @@ def uninstall(
             st.hook.remove()
         except Exception:  # noqa: BLE001
             pass
+        # adapters may have come between a parent and its stand-in, or left since
+        sites = [_below_adapters(site) for site in st.sites]
         # targets first: once a module is back, its own host params would answer the owner lookup
         targets = [
-            device if device is not None else _owner_device(model, name)
-            for name, *_rest in st.sites
+            device if device is not None else _owner_device(model, name) for name, *_rest in sites
         ]
         restored = []
-        for (name, parent, attr, _kind), stand in zip(st.sites, st.stand_ins):
+        for (name, parent, attr, _kind), stand in zip(sites, st.stand_ins):
             orig = stand._unsloth_orig
             parent._modules[attr] = orig
             restored.append(orig)

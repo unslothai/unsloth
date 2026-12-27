@@ -2928,12 +2928,17 @@ def _lora_fuse_dits(pipe: Any) -> list:
 
 
 def _adaln_before_loras(state: Any, pipe: Any, desired: Any, log: Any) -> None:
-    """Restores the real modulation modules before LoRAs apply: adapters may target them or the embedder."""
+    """The modulation weights stay out when the LoRAs can run beside them; else the real modules come back first."""
     transformer = getattr(pipe, "transformer", None)
     if transformer is None or "_unsloth_adaln" not in getattr(transformer, "__dict__", {}):
         return
     from . import diffusion_adaln_precompute as adaln_precompute
+    from . import diffusion_lora_fuse as lora_fuse
 
+    if adaln_precompute.loras_fit_beside(
+        [path for _name, path, _weight in desired]
+    ) and not lora_fuse.enabled(getattr(state, "lora_fuse", None)):
+        return
     if adaln_precompute.uninstall(transformer, logger = log, reason = "LoRA adapters requested"):
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
 
@@ -20340,15 +20345,20 @@ class DiffusionBackend:
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
+        from .diffusion_adaln_precompute import takes_adapters
+
         # PEFT targets to_q / to_k / to_v, which a fused U-Net may have dropped.
         restore_unfused_projections(getattr(pipe, "unet", None))
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
-            with lora_placement.keep_placement(
-                pipe,
-                cfg = bool(getattr(state.family, "uses_negative_prompt", False)),
-                itemsize = 4 if "32" in str(getattr(state, "dtype", None)) else 2,
+            with (
+                takes_adapters(getattr(pipe, "transformer", None)),
+                lora_placement.keep_placement(
+                    pipe,
+                    cfg = bool(getattr(state.family, "uses_negative_prompt", False)),
+                    itemsize = 4 if "32" in str(getattr(state, "dtype", None)) else 2,
+                ),
             ):
                 if current:
                     lora_files.unload_adapters(pipe)

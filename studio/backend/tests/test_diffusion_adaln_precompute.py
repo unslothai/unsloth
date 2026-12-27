@@ -463,7 +463,9 @@ def test_lora_on_streamed_load_restores_modules(tmp_path):
     pipe.transformer = model
     assert ap.install(model, pipe, requested = ap.MODE_ON)
     groups, _pf = _group_offloaded(model)
-    path = _lora_file(tmp_path, ["transformer.transformer_blocks.0.norm1.linear.lora_A.weight"])
+    path = _lora_file(
+        tmp_path, ["transformer.time_text_embed.timestep_embedder.linear_1.lora_A.weight"]
+    )
     D._adaln_before_loras(types.SimpleNamespace(cuda_graphs = ()), pipe, [("m", path, 1.0)], None)
     assert not ap.installed(model)
     assert isinstance(model.transformer_blocks[0].norm1.linear, torch.nn.Linear)
@@ -477,10 +479,116 @@ def test_lora_on_resident_load_restores_modules(tmp_path):
     pipe = _keep(_Pipe(torch.linspace(1000.0, 30.0, 4)))
     pipe.transformer = model
     assert ap.install(model, pipe, requested = ap.MODE_ON)
-    path = _lora_file(tmp_path, ["transformer.transformer_blocks.0.norm1.linear.lora_A.weight"])
+    path = _lora_file(
+        tmp_path, ["transformer.time_text_embed.timestep_embedder.linear_1.lora_A.weight"]
+    )
     D._adaln_before_loras(types.SimpleNamespace(cuda_graphs = ()), pipe, [("m", path, 1.0)], None)
     assert not ap.installed(model)
     assert isinstance(model.transformer_blocks[0].norm1.linear, torch.nn.Linear)
+
+
+def _factors(
+    model,
+    match,
+    rank = 2,
+):
+    g = torch.Generator().manual_seed(3)
+    out = {}
+    for name, m in model.named_modules():
+        if "blocks." in name and match(name) and getattr(m, "in_features", None):
+            out[f"transformer.{name}.lora_A.weight"] = torch.randn(rank, m.in_features, generator = g)
+            out[f"transformer.{name}.lora_B.weight"] = torch.randn(
+                m.out_features, rank, generator = g
+            )
+    return out
+
+
+@pytest.mark.parametrize("touches", [True, False], ids = ["modulation", "attention"])
+@pytest.mark.parametrize("dense", [True, False], ids = ["dense", "gguf"])
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+def test_the_weights_stay_out_beside_a_plain_lora(family, dense, touches):
+    """Same output as with the real modules back in the model; the LoRA's own factors are in the model, the weights are not."""
+    build, calls = (_flux, _flux_calls) if family == "flux" else (_qwen, _qwen_calls)
+    calls = calls(torch.float32)
+    live, out = build(), build()
+    if not dense:
+        for model in (live, out):
+            _gguf_q8(model, lambda n: "norm" in n or "_mod" in n)
+    lora = _factors(live, lambda n: "attn.to_q" in n or touches and ("norm" in n or "_mod" in n))
+    bare = _run(live, calls)
+    live.load_lora_adapter(dict(lora), adapter_name = "m")
+    want = _run(live, calls)
+    assert ap.install(out, _pipe(len(calls)), requested = ap.MODE_ON)
+    sites = len(out.__dict__[ap.STATE_ATTR].stand_ins)
+    with ap.takes_adapters(out):
+        out.load_lora_adapter(dict(lora), adapter_name = "m")
+    stands = [m for m in out.modules() if isinstance(m, ap.AdaLNTable)]
+    assert ap.installed(out) and len(stands) == sites
+    assert all(type(m) is ap.AdaLNTable for m in stands)
+    assert sum("lora_A" in n for n, _p in out.named_parameters()) == len(lora) // 2
+    weights = {id(p) for m in stands for p in m._unsloth_orig.parameters()}
+    assert not weights & {id(p) for p in out.parameters()}
+    served = ap.COUNTS["served"]
+    assert all(torch.equal(a, b) for a, b in zip(want, _run(out, calls)))
+    assert not all(torch.equal(a, b) for a, b in zip(want, bare))
+    assert ap.COUNTS["served"] == served + len(calls)
+    # the real modules can still come back below the adapters
+    assert ap.uninstall(out)
+    assert not any(isinstance(m, ap.AdaLNTable) for m in out.modules())
+    assert all(torch.equal(a, b) for a, b in zip(want, _run(out, calls)))
+    out.delete_adapters("m")
+    assert all(torch.equal(a, b) for a, b in zip(bare, _run(out, calls)))
+
+
+def test_the_weights_stay_out_after_the_lora_left():
+    model, calls = _flux(), _flux_calls(torch.float32)
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), requested = ap.MODE_ON)
+    with ap.takes_adapters(model):
+        model.load_lora_adapter(_factors(_flux(), lambda n: "norm" in n), adapter_name = "m")
+    model.unload_lora()
+    assert ap.installed(model) and not any("lora_" in n for n, _p in model.named_parameters())
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+@pytest.mark.parametrize(
+    "key, stay",
+    [
+        ("transformer.single_transformer_blocks.0.norm.linear.lora_A.weight", True),
+        ("lora_unet_double_blocks_0_img_mod_lin.lora_down.weight", True),
+        ("double_blocks.0.processor.proj_lora1.down.weight", True),
+        ("lora_unet_time_in_in_layer.lora_down.weight", False),
+        ("transformer.time_text_embed.timestep_embedder.linear_1.lora_A.weight", False),
+        ("transformer.transformer_blocks.0.attn.to_q.dora_scale", False),
+        ("transformer.transformer_blocks.0.attn.to_q.lora_magnitude_vector", False),
+        ("lycoris_transformer_blocks_0_attn_to_q.lokr_w1", False),
+        ("transformer_blocks.0.attn.to_q.diff_b", False),
+    ],
+)
+def test_which_loras_run_beside_the_weights(tmp_path, monkeypatch, key, stay):
+    plain = "transformer.transformer_blocks.0.attn.to_q.lora_B.weight"
+    path = _lora_file(tmp_path, [plain, key])
+    assert ap.loras_fit_beside([path]) is stay
+    assert ap.loras_fit_beside([_lora_file(tmp_path, [plain]), path]) is stay
+    model = _flux()
+    pipe = _pipe(4)
+    pipe.transformer = model
+    assert ap.install(model, pipe, requested = ap.MODE_ON)
+    D._adaln_before_loras(types.SimpleNamespace(cuda_graphs = ()), pipe, [("m", path, 1.0)], None)
+    assert ap.installed(model) is stay
+    monkeypatch.setenv(ap.LORA_ENV, "0")
+    assert not ap.loras_fit_beside([path])
+
+
+def test_a_lora_that_is_folded_into_the_weights_gets_them_back(tmp_path):
+    model = _flux()
+    pipe = _pipe(4)
+    pipe.transformer = model
+    assert ap.install(model, pipe, requested = ap.MODE_ON)
+    path = _lora_file(tmp_path, ["transformer.transformer_blocks.0.attn.to_q.lora_A.weight"])
+    state = types.SimpleNamespace(cuda_graphs = (), lora_fuse = "on")
+    D._adaln_before_loras(state, pipe, [("m", path, 1.0)], None)
+    assert not ap.installed(model)
 
 
 def test_step_protected_modulation_layers_stay_live():
@@ -888,7 +996,9 @@ def test_streamed_restore_without_moduleGroup_to_cpu(tmp_path, monkeypatch):
     assert ap.install(model, pipe, requested = ap.MODE_ON)
     groups, _pf = _group_offloaded(model)
     monkeypatch.delattr(go.ModuleGroup, "_to_cpu", raising = False)
-    path = _lora_file(tmp_path, ["transformer.transformer_blocks.0.norm1.linear.lora_A.weight"])
+    path = _lora_file(
+        tmp_path, ["transformer.time_text_embed.timestep_embedder.linear_1.lora_A.weight"]
+    )
     D._adaln_before_loras(types.SimpleNamespace(cuda_graphs = ()), pipe, [("m", path, 1.0)], None)
     assert not ap.installed(model)
     lin = model.transformer_blocks[0].norm1.linear
