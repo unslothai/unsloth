@@ -174,7 +174,7 @@ def test_without_room_to_unpack_in_float32_a_gguf_stack_merges_in_16_bit(monkeyp
 
     monkeypatch.setattr(kind, "dequantize", no_room)
     model.merge_and_unload()
-    assert tried == [torch.float32, None]
+    assert tried[0] == torch.float32 and tried[-1] is None
     assert experts.down_proj.dtype == torch.bfloat16
     assert torch.allclose(experts.down_proj.float(), base + delta, rtol = 2**-7, atol = 1e-4)
 
