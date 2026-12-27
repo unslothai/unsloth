@@ -48,8 +48,17 @@ def _spawn(script):
     return proc, _capture_process_group(proc)
 
 
-def _open_fds():
-    return len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+def _open_pidfds():
+    """Only the descriptors under test: other threads open and close files of their own."""
+    if not os.path.isdir("/proc/self/fd"):
+        return None
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            count += "pidfd" in os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+    return count
 
 
 @pytest.fixture
@@ -94,12 +103,12 @@ def test_the_exit_event_path_matches_the_stdlib_loop(script, code, monkeypatch, 
 @linux_pidfd
 @stdlib_loop_only
 def test_linux_uses_a_pidfd_and_closes_it(event_waits):
-    before = _open_fds()
+    before = _open_pidfds()
     proc, pgid = _spawn("print(1)")
     _drain_process_output(proc, 30, None, pgid = pgid)
     proc.stdout.close()
     assert event_waits == [("pidfd", True)]
-    assert _open_fds() == before
+    assert _open_pidfds() == before
 
 
 def test_a_windows_container_studio_could_not_kill_is_waited_for(monkeypatch):
@@ -121,7 +130,7 @@ def test_a_windows_container_studio_could_not_kill_is_waited_for(monkeypatch):
 @posix_only
 @stdlib_loop_only
 def test_a_timeout_still_fires_at_the_deadline_and_kills(event_waits):
-    before = _open_fds()
+    before = _open_pidfds()
     proc, pgid = _spawn("import time; print('a', flush=True); time.sleep(30)")
     started = time.monotonic()
     output, timed_out, _ = _drain_process_output(proc, 0.5, None, pgid = pgid)
@@ -132,7 +141,7 @@ def test_a_timeout_still_fires_at_the_deadline_and_kills(event_waits):
     assert proc.returncode == -9
     assert 0.5 <= elapsed < 5
     assert event_waits[0] == (event_waits[0][0], False)
-    assert _open_fds() == before
+    assert _open_pidfds() == before
 
 
 @posix_only
@@ -191,13 +200,13 @@ def test_waitid_refusal_falls_back_and_closes_the_pidfd(monkeypatch, event_waits
         raise ChildProcessError(10, "No child processes")
 
     monkeypatch.setattr(os, "waitid", echild)
-    before = _open_fds()
+    before = _open_pidfds()
     proc, pgid = _spawn("print(1)")
     _drain_process_output(proc, 30, None, pgid = pgid)
     proc.stdout.close()
     assert proc.returncode == 0
     assert event_waits == []
-    assert _open_fds() == before
+    assert _open_pidfds() == before
 
 
 @posix_only
