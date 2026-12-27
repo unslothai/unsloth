@@ -2660,6 +2660,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         B._amd_host_link_gbps = staticmethod(lambda *_a, **_k: prof.get("amd_link_gbps", 31.504))
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("rocm_answered"):  # PyTorch for ROCm says: not an APU
+        B._rocm_classification_answered = staticmethod(lambda: True)
     if prof.get("chat_only"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {})
     if prof.get("rocm_igpu"):
