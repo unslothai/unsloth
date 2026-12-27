@@ -198,8 +198,18 @@ def _bridge_text_step(pipe: Any, mp: Any) -> bool:
     return True
 
 
+_FITTED = "_unsloth_fitted_reference"
+
+
+def _preprocess_reference(own: Any, target: Any, image: Any, *args: Any, **kwargs: Any) -> Any:
+    """diffusers shrinks each of several references under 1 MP: that would move a fitted one off the output's grid."""
+    if kwargs.get("resize_mode") == "crop" and getattr(image, _FITTED, False):
+        out = own(target, image, *args, **{**kwargs, "resize_mode": "fill"})
+        return out[0], {"reference_crop": None}
+    return own(target, image, *args, **kwargs)
+
+
 def _bridge_reference_preprocess(mp: Any) -> bool:
-    """In a batched call with per-row references, each row's reference is preprocessed alone, then stacked."""
     import weakref
 
     processor = getattr(mp, "image_processor", None)
@@ -217,14 +227,17 @@ def _bridge_reference_preprocess(mp: Any) -> bool:
         rows = _ROW_TEXT.get()
         target = processor_ref()
         if rows is None or rows.references is None or target is None:
-            return own(target, image, *args, **kwargs)
+            return _preprocess_reference(own, target, image, *args, **kwargs)
         index = rows.processed
         rows.processed += 1
         if index >= len(rows.references[0]) or image is not rows.references[0][index]:
             raise _Flux3RowsMismatch(
                 "the image step preprocessed a reference that is not the first row's"
             )
-        outs = [own(target, refs[index], *args, **kwargs) for refs in rows.references]
+        outs = [
+            _preprocess_reference(own, target, refs[index], *args, **kwargs)
+            for refs in rows.references
+        ]
         tensors = [out[0] for out in outs]
         if any(t.shape != tensors[0].shape for t in tensors) or any(
             o[1] != outs[0][1] for o in outs
@@ -583,6 +596,55 @@ def prepare_reference(image: Any) -> Any:
     return crop_reference_to_grid(resize_reference(image))
 
 
+REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_FLUX3_REFERENCE_MATCH"
+
+
+def reference_match_disabled() -> bool:
+    import os
+    return (os.environ.get(REFERENCE_MATCH_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def match_reference(image: Any, width: Optional[int], height: Optional[int]) -> Any:
+    """Fits a reference within one token of the output onto its grid, as BFL and diffusers size the output from it."""
+    import math
+
+    from PIL import Image
+
+    source_w, source_h = image.size
+    if not width or not height or not source_w or not source_h or reference_match_disabled():
+        return prepare_reference(image)
+    width, height = int(width), int(height)
+    scale = math.sqrt(REFERENCE_AREA / float(source_w * source_h))
+    if (
+        width % REFERENCE_GRID
+        or height % REFERENCE_GRID
+        or abs(source_w * scale - width) > REFERENCE_GRID
+        or abs(source_h * scale - height) > REFERENCE_GRID
+    ):
+        return prepare_reference(image)
+    if (source_w, source_h) == (width, height):
+        image = image.copy()
+    else:
+        fit = max(width / source_w, height / source_h)
+        size = (max(width, round(source_w * fit)), max(height, round(source_h * fit)))
+        left, top = (size[0] - width) // 2, (size[1] - height) // 2
+        image = image.resize(size, Image.LANCZOS).crop((left, top, left + width, top + height))
+    setattr(image, _FITTED, True)
+    return image
+
+
+def prepare_references(images: list, width: Optional[int], height: Optional[int]) -> list:
+    return [
+        match_reference(image, width, height) if index == 0 else prepare_reference(image)
+        for index, image in enumerate(images)
+    ]
+
+
 def reference_noise(seed: int, height: int, width: int):
     """BFL draws (h * w, 128) row-major on a CPU generator and rounds to bf16; the layout must match its seeds."""
     import torch
@@ -829,10 +891,9 @@ class _Flux3KleinPipelineMixin:
             )
         row_refs = (
             [
-                [
-                    prepare_reference(ref)
-                    for ref in (refs if isinstance(refs, (list, tuple)) else [refs])
-                ]
+                prepare_references(
+                    list(refs) if isinstance(refs, (list, tuple)) else [refs], width, height
+                )
                 for refs in row_images
             ]
             if row_images is not None
@@ -852,7 +913,7 @@ class _Flux3KleinPipelineMixin:
                 kwargs["generator"] = one_generator
             if image is not None:
                 refs = list(image) if isinstance(image, (list, tuple)) else [image]
-                refs = [prepare_reference(ref) for ref in refs]
+                refs = prepare_references(refs, width, height)
                 kwargs["image"] = refs if len(refs) > 1 else refs[0]
             elif row_refs is not None and row_refs[call_index]:
                 refs = row_refs[call_index]

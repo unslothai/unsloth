@@ -113,6 +113,17 @@ export const ar = {
     openFailed: "تعذّر فتح {name}.",
     revealFailed: "تعذّر إظهار {name} في مجلده.",
   },
+  paidPicture: {
+    ask: "هل تريد إنشاء صور باستخدام {model}؟ يحاسبك {provider} على كل صورة. يسري اختيارك على هذا الرد بأكمله (الحد الأقصى للصور: {count}).",
+    setting: "السؤال قبل الصور المدفوعة",
+    settingDescription: "تسأل الدردشة قبل طلب صور من مزوّد يتقاضى رسومًا مقابلها.",
+  },
+  imageStop: {
+    oneOrdered: "تم الإيقاف. طُلبت صورة واحدة بالفعل وسيتم حفظها رغم ذلك.",
+    manyOrdered: "تم الإيقاف. الصور التي طُلبت بالفعل وسيتم حفظها رغم ذلك: {count}.",
+    temporaryOrdered: "تم الإيقاف. طُلبت صورة بالفعل. لن يتم الاحتفاظ بها إلا إذا حفظت هذه الدردشة.",
+    failed: "تعذّر إنشاء الصورة التي أوقفتها: {reason}",
+  },
   imageViewer: {
     title: "صورة",
     description: "استخدم مفاتيح الأسهم للتنقل بين الصور وزائد أو ناقص للتكبير.",
@@ -4064,6 +4075,8 @@ export const ar = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "في انتظار الذاكرة: المحادثات الأخرى الجارية تملأ السياق المشترك. ستستمر هذه المحادثة تلقائيًا.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "الردود" },

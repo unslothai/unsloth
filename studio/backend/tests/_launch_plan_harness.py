@@ -635,6 +635,15 @@ PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
 PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 
+_RTX3090 = {
+    "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
+    "free_mib": 24123,
+    "total_mib": 24576,
+}
+PROFILES["muse_3090"] = _RTX3090
+PROFILES["muse_3090_text"] = {**_RTX3090, "extra_args": ("--no-mmproj-auto",)}
+PROFILES["muse_3090_off"] = {**_RTX3090, "env": {"UNSLOTH_MUSE_DFLASH_TREE": "off"}}
+
 _IDLE_CARDS = {
     "gtx1660": "NVIDIA GeForce GTX 1660|6144|6000|7.5",
     "rtx3060": "NVIDIA GeForce RTX 3060|12288|12020|8.6",
@@ -829,6 +838,9 @@ def cells(full = None):
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
         add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for profile in ("muse_3090", "muse_3090_text", "muse_3090_off"):
+        add("cuda-linux", "muse_glimmer_q4kxl", 24, 4, 64, profile)
+    add("cuda-win", "muse_glimmer_q4kxl", 24, 4, 64, "muse_3090")
     add("cuda-linux", "qwen38_27b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("g26_ctx_off", "g26_ctx_user", "c112k"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 32, profile)
@@ -2432,6 +2444,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _names_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name in prof["lib_names"] or _names_reads(
             d, g, name, *a, **k
+        )
+        _names_has = L._lib_has_bytes
+        L._lib_has_bytes = lambda d, g, mark, *a, **k: (
+            mark.decode(errors = "replace") in prof["lib_names"] or _names_has(d, g, mark, *a, **k)
+        )
+    if prof.get("lib_without"):
+        _reads_all = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name not in prof["lib_without"] and _reads_all(d, g, name, *a, **k)
         )
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env

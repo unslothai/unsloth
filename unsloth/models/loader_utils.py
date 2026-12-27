@@ -1465,6 +1465,9 @@ def resolve_auto_block_swap(
         planner_parameters = {}
     if offload_embedding and not multi and "offload_embedding" in planner_parameters:
         options["offload_embedding"] = True
+    if "margin_bytes" in planner_parameters:
+        from unsloth._windows_card_limit import plan_margin
+        options["margin_bytes"] = max(map(plan_margin, devices))
     if placement != "tail":
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")

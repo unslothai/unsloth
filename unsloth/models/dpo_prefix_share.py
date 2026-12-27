@@ -125,9 +125,16 @@ def _matmul_flops(device) -> Optional[float]:
     return flops
 
 
+def _text_config(causal_lm):
+    from ..utils.prefix_grouper_hf import _text_config_of
+    return _text_config_of(getattr(causal_lm, "config", None))
+
+
 def _layer_params(causal_lm) -> Optional[int]:
     """Weights one decoder layer multiplies each token by (attention + gated MLP), from the config."""
-    config = getattr(causal_lm, "config", None)
+    config = _text_config(causal_lm)
+    if config is None:
+        config = getattr(causal_lm, "config", None)
     try:
         hidden = int(config.hidden_size)
         heads = int(config.num_attention_heads)
@@ -397,19 +404,15 @@ def _model_eligible(causal_lm, device):
             from ..utils.prefix_grouper import prefix_seg_info_applied
             from ..utils.prefix_grouper_kernel import TORCH_SUPPORTS_PREFIX_GROUPER
 
-            config = getattr(causal_lm, "config", None)
-            text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
+            config = _text_config(causal_lm)
             cached = bool(
                 TORCH_SUPPORTS_PREFIX_GROUPER
                 and config is not None
-                and text_config is config  # text-only decoders
-                and getattr(config, "vision_config", None) is None
-                and not getattr(config, "is_encoder_decoder", False)
                 and not getattr(config, "attn_logit_softcapping", None)
                 and not getattr(config, "attention_dropout", 0)
                 and not any(getattr(config, a, None) is not None for a in _SSM_MOE_ATTRS)
                 and not _length_dependent_rope(config)
-                and _backbone_of(causal_lm) is not None
+                and _rows_backbone_of(causal_lm) is not None
                 and not any(type(p).__name__ == "DTensor" for p in causal_lm.parameters())
                 and prefix_seg_info_applied(causal_lm)
             )
@@ -441,6 +444,19 @@ def _model_eligible(causal_lm, device):
 def _segment_cap(causal_lm):
     window = getattr(getattr(causal_lm, "config", None), "sliding_window", None)
     return window if isinstance(window, int) and window > 0 else None
+
+
+def _shared_segment_cap(causal_lm):
+    """The longest prompt plus answer that the shared forward reads like the plain one."""
+    config = _text_config(causal_lm)
+    window = getattr(config, "sliding_window", None)
+    caps = [window] if isinstance(window, int) and window > 0 else []
+    budget, ratio = (
+        getattr(config, f"indexer_{name}", None) for name in ("budget", "compress_ratio")
+    )
+    if budget and ratio:  # Qwen4 drops tokens past it
+        caps.append(budget // ratio * ratio + ratio - 1)
+    return min(caps, default = None)
 
 
 def _distributed_world():
@@ -496,6 +512,7 @@ _ALLOWED_KWARGS = frozenset(
         "return_dict",
         "output_attentions",
         "output_hidden_states",
+        "vision_feature_layer",  # Ministral 3 fills it in, also without an image
     )
     + _PASSTHROUGH_NONE
 )
@@ -635,7 +652,7 @@ def _pre_hook(module, args, kwargs):
             input_ids,
             attention_mask,
             min_saved = _min_saved(),
-            max_segment_cap = _segment_cap(state.causal_lm),
+            max_segment_cap = _shared_segment_cap(state.causal_lm),
             cost_min_saved = (
                 None
                 if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None
