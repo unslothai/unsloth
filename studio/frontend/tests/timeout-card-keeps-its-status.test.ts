@@ -53,6 +53,11 @@ test("a truncated failed card keeps the reason and shows the output once", () =>
   }
 });
 
+test("a truncated search without a hit keeps its answer and shows the output once", () => {
+  const prefix = "The last search found no match (exit code 1):\n";
+  assert.equal(preferFullToolOutput(STREAM, `${prefix}${HEAD}${NOTICE}`), `${prefix}${STREAM}`);
+});
+
 test("a failed card cut in the middle keeps its status first and shows the output once", () => {
   const stream = Array.from({ length: 90 }, (_, i) => `row ${i}\n`).join("");
   const gap = "\n... [output omitted] ...\n";
