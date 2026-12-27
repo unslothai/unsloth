@@ -109,6 +109,9 @@ def test_the_notice_goes_when_the_prompt_is_read_again(monkeypatch):
         # Another chat is the paused one; this one is only slow.
         ([*OTHERS, _slot(900, 0)], {}),
         ([*OTHERS, _slot(12, 0)], {}),
+        # Another chat is paused while this one still reads a long prompt, or is slow at the same length.
+        ([_slot(0, 1024), _slot(308, 0)], {"heard": 0}),
+        ([_slot(308, 604), _slot(310, 0)], {}),
         (None, {}),
         ([{"next_token": None, "is_processing": True}, "x"], {}),
         # A tool runs: its own label must stay.

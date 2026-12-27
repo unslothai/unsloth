@@ -9070,17 +9070,20 @@ class _PauseWatch:
 
     def _paused(self, slots) -> bool:
         mine = self._signal.decoded
+        waits = False
         for slot in slots or ():
             if not isinstance(slot, dict) or not slot.get("is_processing"):
                 continue
             step = (slot.get("next_token") or [{}])[0]
             decoded = _live_count(step.get("n_decoded")) if isinstance(step, dict) else None
+            near = 0 <= (decoded or 0) - mine <= self._AHEAD
             # A pause drops the slot's tokens from the cache, parking keeps a copy in RAM.
-            if not decoded or not (slot.get("is_preempted") or slot.get("n_prompt_tokens") == 0):
-                continue
-            if not mine or 0 <= decoded - mine <= self._AHEAD:
-                return True
-        return False
+            if decoded and (slot.get("is_preempted") or slot.get("n_prompt_tokens") == 0):
+                waits = waits or near or not mine
+            elif near:
+                # This slot runs and may be this chat: it is slow, for example with a long prompt.
+                return False
+        return waits
 
     def poll(self) -> Optional[str]:
         if self._backend is None:
