@@ -926,6 +926,30 @@ def test_a_larger_generate_takes_the_cache_first(mod, monkeypatch):
     assert dropped == [1] and sw._experts is reader
 
 
+@pytest.mark.parametrize("free, back", [(3, True), (2, False)])
+def test_all_layers_return_when_a_smaller_generate_follows_a_large_one(
+    mod, monkeypatch, free, back
+):
+    sw = _ExpertSwapper(layers = 12)
+    model, usable = _Model(sw), mod._usable_bytes
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    reader = sw._experts
+    # 12 stacks of 0.5 GiB; the reader holds 3 GiB of cached rows and one stack it reads into.
+    rows = types.SimpleNamespace(numel = lambda: GIB // 4, itemsize = 1)
+    layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
+    reader.layers, reader.scratch_stacks = [[layer]] * 12, {"cuda": 1}
+    need = int(mod._floor_bytes(sw) * mod._MARGIN)
+    monkeypatch.setattr(
+        mod,
+        "_usable_bytes",
+        lambda *a: usable(*a) + 2 * GIB if sw._experts is None else free * GIB + need,
+    )
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    assert sw.lifted is back and sw._experts is (None if back else reader)
+
+
 def test_a_generate_that_runs_out_of_memory_beside_the_experts_runs_again_without_them(mod):
     sw = _ExpertSwapper(layers = 12)
     model, seen = _Model(sw), []

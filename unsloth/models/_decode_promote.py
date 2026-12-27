@@ -305,6 +305,23 @@ def _lift_shortfall(swapper, budget):
     return max(0, layers - int(budget) - sum(n for _, n in swapper._pool_sizes()))
 
 
+def _layers_fit_again(swapper, room):
+    """The routed experts were read for a larger generate: all layers fit in `room` plus what their reader holds."""
+    experts = swapper._experts
+    layers = getattr(experts, "layers", None)
+    if (
+        not layers
+        or getattr(swapper, "_disk_tier", None) is not None
+        or len(getattr(experts, "scratch_stacks", ())) != 1
+        or not hasattr(swapper, "lift")
+    ):
+        return False
+    stacks = [sum(e.experts * sum(e.row_bytes) for e in entry) for entry in layers]
+    held = sum(t.numel() * t.itemsize for entry in layers for e in entry for t in e.cache)
+    ((_, scratch),) = experts.scratch_stacks.items()
+    return sum(stacks) <= room + held + scratch * max(stacks)
+
+
 def _promote(
     model,
     swapper,
@@ -316,6 +333,9 @@ def _promote(
     lift_need = need if lift_need is None else min(need, lift_need)
     torch.cuda.empty_cache()
     free = _usable_bytes(model, device)
+    if _caches_experts(swapper) and _layers_fit_again(swapper, free - lift_need):
+        demote_for_training(model)
+        free = _usable_bytes(model, device)
     if free < need and _caches_experts(swapper):
         # The cache of experts goes first: the other weights stay for this generate.
         swapper._experts.drop_cache()
