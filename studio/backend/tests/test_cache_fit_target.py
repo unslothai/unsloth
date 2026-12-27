@@ -805,7 +805,6 @@ def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
         "smallrx7000": {**wait, "card": "AMD Radeon RX 7700 XT", "chat_only": True},
         "smallother": {**wait, "card": "AMD Radeon RX 7700S", "chat_only": True},
     }
-    # A 32 GB card other programs fill: 3% stays free, more than measured, so no room or drafter.
     free = {"v08": 7842, "v10": 9872, "v12": 11891}
     for name, mib in free.items():
         busy = {**wait, "total_mib": 32752, "free_mib": mib, "n_parallel": 1}

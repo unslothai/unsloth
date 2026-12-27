@@ -17002,7 +17002,6 @@ class _PromptFreeFloor(NamedTuple):
     free_mib: tuple
     floor_mib: int
     graph_reserve_mib: Optional[int] = None
-    # (context, micro-batch or None = no flag, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
@@ -17020,7 +17019,6 @@ _HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 
 
 def _fit_target_in_row(target: Optional[str], row: _PromptFreeFloor) -> bool:
-    # 992 and 1120: what a ROCm launch that lends K/V has already.
     lends = ("992", "1120") if row.hip_archs else ()
     return target in ("512", str(row.fit_target), *lends)
 
@@ -18225,7 +18223,6 @@ def _qwen4_q4_mtp_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# Measured on an R9700 and a W6800 held to size; RX 7000 gets the same, not measured.
 _QWEN4_SMALL_RADEON_ARCHS = frozenset(
     {
         *("gfx1030", "gfx1031", "gfx1032"),
@@ -28309,7 +28306,6 @@ class LlamaCppBackend:
 
     @staticmethod
     def _amd_host_link_gbps(root: str = "/sys/class/drm") -> Optional[float]:
-        # Only for a lone card; under 4 GB is an iGPU.
         def read(path: str) -> str:
             with open(path, encoding = "utf-8") as fh:
                 return fh.read().strip()
@@ -28326,7 +28322,7 @@ class LlamaCppBackend:
             best = None
             device = cards[0]
             while os.path.exists(f"{device}/max_link_speed"):
-                # Idle cards lower the current speed, so the highest one counts.
+                # Idle cards lower the current speed, so read max_link_speed.
                 rate = read(f"{device}/max_link_speed").split()[0]
                 lanes = int(read(f"{device}/current_link_width"))
                 gen = {"2.5": 1, "5.0": 2, "8.0": 3, "16.0": 4, "32.0": 5, "64.0": 6}[rate]
@@ -28353,7 +28349,6 @@ class LlamaCppBackend:
             or not _x86_64_linux()
             or len(detected_gpus or ()) != 1
             or not binary
-            # Set by the user, these leave the launch without the room.
             or any(name in os.environ for name in (_LM_GROW_FLOOR_ENV, *_PROMPT_ROOM_ENVS))
         ):
             return False
@@ -59220,7 +59215,7 @@ class LlamaCppBackend:
                     and n_parallel == 1
                     and not args_that_plan(extra_args)
                     and not _user_named_batch
-                    # A load mode or Model Memory setting of the user's can drop the cache, and the room with it.
+                    # A user's load mode or Model Memory setting can drop the cache, and the room with it.
                     and not any(_mem_settings)
                     and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
                     and not gguf_lora_path
