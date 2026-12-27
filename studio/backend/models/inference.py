@@ -9258,6 +9258,11 @@ class VideoStatusResponse(BaseModel):
         False,
         description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
     )
+    lora_change_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes the LoRAs may keep this build; it still reloads for LoRAs that do "
+        "not fit it",
+    )
     switchable_loras: list[str] = Field(
         default_factory = list,
         description = "Ids of the LoRAs in this build that a load can leave out or bring back, in this order, without a "

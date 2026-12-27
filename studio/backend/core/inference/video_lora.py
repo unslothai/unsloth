@@ -1282,6 +1282,20 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
     return torch.cat([b.float() * float(scale) for _a, b, scale in terms], dim = 1)
 
 
+def _layer_factors(module: Any, deltas: dict, family: Optional[str], component: str) -> Iterable:
+    """``(layer, A, B)`` one at a time, in fp32; a folded modulation layer's A has its bias as last column."""
+    import torch
+
+    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
+
+    table = h3_curve_table(module) if family == _H3_FAMILY else None
+    folded = {m for m in deltas if table is not None and _H3_CURVE_FOLDED.match(m)}
+    basis = h3_time_basis(table, component) if folded else None
+    for m, terms in deltas.items():
+        a = torch.cat([t[0].float() for t in terms], dim = 0)
+        yield m, fold_modulation_lora(a, basis) if m in folded else a, _stacked_b(terms)
+
+
 def _side_branch_factors(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -1290,22 +1304,8 @@ def _side_branch_factors(
     family: Optional[str],
     component: str,
 ) -> dict:
-    import torch
-
-    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
-
-    factors = {
-        m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
-        for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
-    }
-    table = h3_curve_table(module) if family == _H3_FAMILY else None
-    folded = [m for m in factors if table is not None and _H3_CURVE_FOLDED.match(m)]
-    if folded:
-        basis = h3_time_basis(table, component)
-        for m in folded:
-            a, b = factors[m]
-            factors[m] = (fold_modulation_lora(a, basis), b)
-    return factors
+    deltas = _side_branch_deltas(module, files, label = label, family = family)
+    return {m: (a, b) for m, a, b in _layer_factors(module, deltas, family, component)}
 
 
 def attach_side_branch_(
