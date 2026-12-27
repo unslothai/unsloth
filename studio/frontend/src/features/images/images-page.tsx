@@ -3361,11 +3361,17 @@ export function ImagesPage({
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
-    if (reopened === "edit") setEditSizing("custom");
+    // An edit larger than the model makes now cannot be repeated: match Image 1 instead of the largest size.
+    const overLimit =
+      reopened === "edit" &&
+      (Math.max(base.width, base.height) > sizeLimits.maxSide ||
+        base.width * base.height > sizeLimits.maxPixels);
+    if (reopened === "edit") setEditSizing(overLimit ? "source" : "custom");
     setControlnetId("");
     setControlImage(null);
-    const rescaled =
-      restored.width !== base.width || restored.height !== base.height
+    const rescaled = overLimit
+      ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
+      : restored.width !== base.width || restored.height !== base.height
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${sizeLimits.maxSide} range.` }
         : undefined;
     const conditioned =

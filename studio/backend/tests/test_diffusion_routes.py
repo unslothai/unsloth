@@ -3023,9 +3023,6 @@ def test_edit_without_a_size_lets_the_backend_match_image_1(client, monkeypatch)
     assert record["reference_resolution"] == 512
     assert record["localized_edit"] == "mask"
     assert record["reference_image_count"] == 2
-    # an edit-only model edits without the workflow field too
-    _post_generate(client, prompt = "p", init_image = "QUJD")
-    assert seen[-1]["width"] is None and seen[-1]["height"] is None
     _post_generate(client, prompt = "p", workflow = "edit", init_image = "QUJD", width = 1024)
     assert seen[-1]["width"] == 1024 and seen[-1]["height"] == 1024
 

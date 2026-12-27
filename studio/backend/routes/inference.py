@@ -59453,16 +59453,9 @@ async def _generate_diffusion_image_run(
         if request.detailer is not None
         else None
     )
-    # An edit naming no size matches Image 1, not the schema's 1024 square default. An edit-only model
-    # needs no workflow field; for img2img no size is that same default.
-    size_omitted = (
-        request.workflow == "edit" or (request.workflow is None and request.init_image is not None)
-    ) and not ({"width", "height"} & request.model_fields_set)
-    txt2img_size_omitted = (
-        request.workflow is None
-        and request.init_image is None
-        and not ({"width", "height"} & request.model_fields_set)
-    )
+    # An edit naming no size matches Image 1, not the schema's 1024 square default.
+    size_unset = not ({"width", "height"} & request.model_fields_set)
+    size_omitted = request.workflow == "edit" and size_unset
     localized_edit = (
         LocalizedEdit(mode = request.localized_edit.mode, image = request.localized_edit.image)
         if request.localized_edit is not None
@@ -59668,7 +59661,7 @@ async def _generate_diffusion_image_run(
                     if loaded
                     else load_identity(None, None, None)
                 )
-        if txt2img_size_omitted:
+        if request.workflow is None and size_unset:
             if status is None:
                 status = probe.pop("status", None) if attempt == 0 else None
             if status is None:
@@ -59678,13 +59671,15 @@ async def _generate_diffusion_image_run(
                     logger.debug(
                         "images.generate: status read for the omitted size failed: %s", exc
                     )
-            size = (
-                default_txt2img_size(status)
-                if status is not None and status.get("loaded")
-                else None
+            loaded = status is not None and status.get("loaded")
+            size = default_txt2img_size(status) if loaded and request.init_image is None else None
+            # An edit-only model edits without the workflow field too.
+            size_omitted = bool(
+                loaded and request.init_image is not None and status.get("workflows") == ["edit"]
             )
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
+            if size is not None or size_omitted:
                 if expected_load is None:
                     expected_load = load_identity(
                         status.get("repo_id"), status.get("base_repo"), status.get("family")
