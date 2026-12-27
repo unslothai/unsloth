@@ -1380,6 +1380,22 @@ def trim_host_heap_after_load(logger: Any = None) -> bool:
         return False
 
 
+_PINS_TRIMMED_ATTR = "_unsloth_heap_trimmed_pins"
+
+
+def trim_host_heap_after_pins(pipe: Any, logger: Any = None) -> bool:
+    """Background pins free their pageable sources after the load's own trim; one trim per finished set of pins."""
+    try:
+        pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+        done = sum(1 for p in pinners if p.pinned and p.join(0))
+        if done <= getattr(pipe, _PINS_TRIMMED_ATTR, 0):
+            return False
+        setattr(pipe, _PINS_TRIMMED_ATTR, done)
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
+    return trim_host_heap_after_load(logger)
+
+
 # "=1" re-enables per-request denoiser promotion (video residency, image whole tier) under Low VRAM.
 LOW_VRAM_PROMOTE_ENV = "UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE"
 
