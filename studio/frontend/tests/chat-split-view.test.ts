@@ -79,6 +79,18 @@ test("leaving the split does not undo a newer navigation", () => {
   assert.equal(useChatSplitStore.getState().returnTo, undefined);
 });
 
+test("visiting a running split chat in the main pane keeps route synchronization", () => {
+  const store = runtime("A");
+  changeSplit(store, chat("B"));
+  focusPane(store, true);
+  store.runningByThreadId.B = true;
+  assert.equal(changeSplit(store, null), false);
+  focusPane(store, false);
+  store.setActiveThreadId("B");
+  assert.equal(mainThreadId("B", useChatSplitStore.getState()), "B");
+  assert.match(readSrc("features/chat/chat-page.tsx"), /const splitOwnsFocus = contextThreadId !== activeThreadId;/);
+});
+
 test("the first send owns its settings until the draft gets a saved ID", () => {
   const token = reservePreStreamRun(["local"], { usesLocalModel: false });
   assert.ok(token);
@@ -209,6 +221,7 @@ test("split project picks and research panels stay with the visible thread", () 
   assert.match(thread, /const projectId = useChatProjectScope\(\);[\s\S]*usePlusProjectFiles\(search, projectId\)[\s\S]*pickProjectFile\(projectId, fileLoadKey, path,/);
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /openRun\.threadId !== splitThreadId/);
+  assert.equal(page.match(/<SingleContent [^>]*splitThreadId=\{splitThreadId\}/g)?.length, 2);
   assert.match(page, /s\.sessions\[s\.openRunId\]\?\.run\.threadId === splitThreadId[\s\S]*?<ResearchActivitySheet\s+runId=\{splitResearchRun\}/);
 });
 

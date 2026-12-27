@@ -2322,6 +2322,7 @@ async function saveProjectChatItemAsSource(
 }
 
 function ProjectLanding({
+  splitThreadId,
   projectId,
   projectName,
   items,
@@ -2330,6 +2331,7 @@ function ProjectLanding({
   dataLoaded,
   runtimeReady,
 }: {
+  splitThreadId?: string;
   projectId: string;
   projectName: string;
   items: SidebarItem[];
@@ -2628,7 +2630,7 @@ function ProjectLanding({
   return (
     <>
       {pendingNewThreadId ? (
-        <SingleContent threadId={pendingNewThreadId} />
+        <SingleContent threadId={pendingNewThreadId} splitThreadId={splitThreadId} />
       ) : (
         <div
           ref={syncThreadScroll}
@@ -4232,7 +4234,7 @@ export function ChatPage({
       : null,
   );
   const splitStatus = useSplitPaneStatus(chatSplit?.threadId);
-  const splitOwnsFocus = contextThreadId === chatSplit?.threadId;
+  const splitOwnsFocus = contextThreadId !== activeThreadId;
   const splitFocused = splitShown && splitOwnsFocus;
   const focusedSplitId = splitFocused ? splitThreadId : undefined;
   const hubChatKey = hubAutoLoadChatKey(search, {
@@ -5032,7 +5034,8 @@ export function ChatPage({
     enabled: headerPickersShown,
     claims: chatUncovered,
   });
-  const projectSwitcherShown = headerPickersShown && Boolean(currentProjectId);
+  const headerProjectId = splitFocused ? chatSplit.projectId : currentProjectId;
+  const projectSwitcherShown = headerPickersShown && Boolean(headerProjectId);
   useShortcut("openProjectPicker", () => setProjectPickerOpen(true), {
     enabled: projectSwitcherShown,
     claims: chatUncovered,
@@ -5620,7 +5623,6 @@ export function ChatPage({
   const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
   const activityDocked = useActivityDocked() && active && hasConversationLayout;
   const singleHeader = view.mode === "single" || splitFocused;
-  const headerProjectId = splitFocused ? chatSplit.projectId : currentProjectId;
   const headerProject = splitFocused
     ? projects.find((project) => project.id === headerProjectId) ?? null
     : currentProject;
@@ -6079,6 +6081,7 @@ export function ChatPage({
                       {!splitFocused && <WorkspaceBridges />}
                       {baseView.mode === "project" ? (
                         <ProjectLanding
+                          splitThreadId={splitThreadId}
                           key={baseView.projectId}
                           projectId={baseView.projectId}
                           projectName={currentProject?.name ?? t("chatPage.projectFallback")}

@@ -2167,7 +2167,7 @@ export function AppSidebar() {
       undefined
     : undefined;
   const splitFocused = useChatRuntimeStore((s) =>
-    visibleSplitThreadId !== null && s.activeThreadId === visibleSplitThreadId,
+    visibleSplitThreadId !== null && s.activeThreadId === visibleSplitThreadId && s.activeThreadId !== storeThreadId,
   );
   const actionThreadId = splitFocused ? visibleSplitThreadId : activeThreadId;
   const approvalWaitingElsewhere = useMemo(() => {

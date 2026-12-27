@@ -1058,7 +1058,7 @@ test("a chord's surface does not come back open on the next visit", async () => 
 
   assert.match(
     chatPage,
-    /const projectSwitcherShown = headerPickersShown && Boolean\(currentProjectId\);/,
+    /const headerProjectId = splitFocused \? chatSplit\.projectId : currentProjectId;\s*const projectSwitcherShown = headerPickersShown && Boolean\(headerProjectId\);/,
   );
   assert.match(
     chatPage,
@@ -1070,7 +1070,7 @@ test("a chord's surface does not come back open on the next visit", async () => 
   );
   assert.match(
     chatPage,
-    /\{view\.mode !== "compare" && currentProjectId && \(/,
+    /\{view\.mode !== "compare" && headerProjectId && \(/,
     "the reset no longer matches what the switcher renders by",
   );
 });

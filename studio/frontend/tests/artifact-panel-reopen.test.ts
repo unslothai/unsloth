@@ -97,7 +97,7 @@ test("the project overview hosts its modal and the conversation uses the single-
   assert.match(page, /function useBrowserChatHost\(active: boolean, overlay = false\): void \{/);
   assert.match(landing, /const overviewActive = mainHost && active && pendingNewThreadId === null;/);
   assert.match(landing, /useBrowserChatHost\(overviewActive, true\);/);
-  assert.match(landing, /pendingNewThreadId \? \(\s*<SingleContent threadId=\{pendingNewThreadId\} \/>/);
+  assert.match(landing, /pendingNewThreadId \? \(\s*<SingleContent threadId=\{pendingNewThreadId\} splitThreadId=\{splitThreadId\} \/>/);
   assert.match(page, /useBrowserChatHost\(mainHost\);/);
   assert.match(page, /const hasConversationLayout = view\.mode === "single" \|\| projectChatShownId !== null;/);
   assert.match(
