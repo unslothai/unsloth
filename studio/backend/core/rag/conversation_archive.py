@@ -335,7 +335,7 @@ def _retrieval_names() -> frozenset:
     try:
         from core.inference.tool_call_parser import RAG_SEARCH_TOOLS
         return frozenset(RAG_SEARCH_TOOLS)
-    except Exception:  # noqa: BLE001 -- fall back to the name this module owns
+    except Exception:  # fall back to the name this module owns
         return frozenset({"search_conversation", "search_knowledge_base"})
 
 
@@ -742,7 +742,7 @@ def _other_work_busy() -> bool:
             for owner in residency.MEDIA_OWNERS:
                 if any(residency._media_busy(owner)):
                     return True
-    except Exception:  # noqa: BLE001 -- fail closed: skipping a warm-up costs nothing
+    except Exception:  # fail closed: skipping a warm-up costs nothing
         return True
     return False
 
@@ -779,7 +779,7 @@ def _prewarm_jobs(jobs: list) -> None:
             warm = functools.partial(warm, early = early, evicted = evicted)
         try:
             run_as(account, warm, thread_id, messages, stopped)
-        except Exception:  # noqa: BLE001 -- a cache warm-up is never worth a log storm
+        except Exception:  # a cache warm-up is never worth a log storm
             logger.debug(
                 "conversation_archive.prewarm_failed thread_id=%s", thread_id, exc_info = True
             )
@@ -1064,7 +1064,7 @@ def _retire_superseded(thread_id: str, superseded: list, branch) -> None:
             if copies and store.documents_by_hash(conn, scope, full):
                 store.delete_document(conn, copies[-1]["id"], commit = False)
         conn.commit()
-    except Exception:  # noqa: BLE001 -- tidying an archive is not worth a chat
+    except Exception:  # tidying an archive is not worth a chat
         logger.debug("conversation_archive.retire_superseded_failed", exc_info = True)
     finally:
         if conn is not None:
@@ -1579,7 +1579,7 @@ def _can_encode_and_store() -> bool:
         embeddings.token_counter(model)("")
         embeddings.encode(["x"], model_name = model, normalize = True)
         return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _rest_if_hung(exc, model)
         logger.debug("conversation_archive.unreachable", exc_info = True)
         return False
@@ -2248,7 +2248,7 @@ def _retire_surplus(
         for copy in surplus:
             store.delete_document(conn, copy["id"], commit = False)
         return bool(surplus)
-    except Exception:  # noqa: BLE001 -- tidying an archive is not worth a chat
+    except Exception:  # tidying an archive is not worth a chat
         logger.debug("conversation_archive.retire_surplus_failed", exc_info = True)
         return False
 
@@ -2280,7 +2280,7 @@ def _restamp(
         moved = _retire_surplus(conn, scope, digest, seats, rows = rows) or moved
         if moved and commit:
             conn.commit()
-    except Exception:  # noqa: BLE001 -- ordering an old archive is not worth a chat
+    except Exception:  # ordering an old archive is not worth a chat
         logger.debug("conversation_archive.restamp_failed", exc_info = True)
 
 
@@ -2696,7 +2696,7 @@ def _ends_first_within_ties(conn, hits: list) -> list:
         return hits
     try:
         rows = store.chunks_by_id(conn, [hit.chunk_id for hit in hits])
-    except Exception:  # noqa: BLE001 -- ordering must never break a recall
+    except Exception:  # ordering must never break a recall
         return hits
     ordered: list = []
     run: list = []

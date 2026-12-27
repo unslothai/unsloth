@@ -971,7 +971,7 @@ def _notes(
                     alive.add(id(message))
                     break
     names: dict[str, None] = {}
-    # The first long message often holds the rules of the whole chat, the last one the newest.
+    # The first long message often holds the chat's rules, the last the newest.
     older, long = 0, []
     said: list[str] = []
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
@@ -1488,7 +1488,7 @@ def fit_checkpoint_context(
             return projected, block, tokens
         if not 0 < cost <= line:
             return projected, block, tokens
-        # Their size may differ by a token when the lines beside them change.
+        # Their size may differ by a token beside other lines.
         notes, notes_size = added, cost - tokens + 1
         return candidate, text, cost
 
