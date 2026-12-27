@@ -51,7 +51,7 @@ export function inlineImageExceedsLimit(
 }
 
 export function chatFilePreviewSource(file: ChatFile): string | null {
-  if (file.kind !== "image" || file.deleted) return null;
+  if (file.kind !== "image") return null;
   if (file.sandbox) {
     const path = sandboxFilePath(file.sandbox.sessionId, file.sandbox.name);
     return sandboxFileForSrc(path) !== null ? path : null;

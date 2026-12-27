@@ -1582,6 +1582,7 @@ export async function readProjectFile(
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+      { cause: response.status },
     );
   }
   return response.blob();

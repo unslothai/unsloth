@@ -319,11 +319,14 @@ export function dataUrlBlob(url: string): Blob {
   return new Blob([bytes], { type: head.split(";")[0] });
 }
 
+const isMissing = (error: unknown) => error instanceof Error && error.cause === 404;
+
 export async function openChatFile(
   file: ChatFile,
   options: {
     view?: "preview" | "changes";
-    load?: () => Promise<Blob>;
+    /** null: show its diff alone. */
+    load?: () => Promise<Blob | null>;
     /** The file as it is now, for a tab that reads it again. */
     current?: () => ChatFile;
     wanted?: () => boolean;
@@ -335,38 +338,45 @@ export async function openChatFile(
     : `chat-file:${file.id}`;
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
-  let blob: Blob;
-  if (file.deleted) {
-    blob = new Blob([""], { type: "text/plain" });
-  } else if (options.load) {
-    blob = await options.load();
-  } else if (file.sandbox) {
-    blob = await loadSandboxFile(file.sandbox.sessionId, file.sandbox.name);
+  // null once the edits are known to come to nothing; undefined says nothing about a diff the tab has.
+  const diff = file.edits && (file.edits.join("\n") || null);
+  const place = file.sandbox;
+  const read = options.load ?? (place && (() => loadSandboxFile(place.sessionId, place.name)));
+  let found: Blob | null;
+  if (read) {
+    try {
+      found = await read();
+    } catch (error) {
+      // What the chat did to a file outlives it.
+      if (!(diff && isMissing(error))) throw error;
+      found = null;
+    }
   } else if (file.dataUrl) {
-    blob = dataUrlBlob(file.dataUrl);
+    found = dataUrlBlob(file.dataUrl);
   } else if (file.text != null) {
-    blob = new Blob([file.text], { type: "text/plain" });
+    found = new Blob([file.text], { type: "text/plain" });
   } else {
     return false;
   }
   if (options.wanted?.() === false) return false;
-  if (options.load || file.sandbox) {
+  const deleted = found === null;
+  const blob = found ?? new Blob([""], { type: "text/plain" });
+  const view = deleted ? "changes" : options.view;
+  if (read) {
     rereadFileWith(html ? `html:${key}` : key, (wanted) => {
       const listed = useChatFiles.getState().files.find(({ id }) => id === file.id);
       return openChatFile(options.current?.() ?? listed ?? file, { ...options, wanted });
     });
   }
-  // null once the edits are known to come to nothing; undefined says nothing about a diff the tab has.
-  const diff = file.edits && (file.edits.join("\n") || null);
   if (html) {
     openHtmlInBrowser({
-      deleted: file.deleted,
+      deleted,
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
       name: file.name,
       code: decodeHtmlAttachmentBytes(new Uint8Array(await blob.arrayBuffer())),
       diff,
-      view: diff ? (options.view ?? "changes") : "preview",
+      view: diff ? (view ?? "changes") : "preview",
     });
     return true;
   }
@@ -374,10 +384,10 @@ export async function openChatFile(
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   const sandbox = file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name };
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox, deleted: file.deleted });
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox, deleted });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
-    useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });
+    useBrowserStore.getState().setFileView(tabId, { mode: view ?? "changes", ...(view === "preview" ? {} : { wrap: true }) });
   }
   return true;
 }
@@ -682,7 +692,6 @@ function FileActions({
 }) {
   const t = useT();
   const { save } = useFileActions(file, onJump);
-  if (file.deleted) return null;
   return (
     <div className={cn("flex shrink-0 items-center", className)}>
       <button
@@ -1221,7 +1230,6 @@ export async function openEditedFile(
     prompt: null,
     sandbox: { sessionId, name: file.path },
     edits: [unifiedDiff(fileNow())],
-    deleted: fileNow().net?.status === "deleted",
   });
   return openChatFile(current(), {
     view,
@@ -1261,9 +1269,20 @@ export async function openProjectChange(
       prompt: null,
       sandbox: { sessionId, name: path },
       edits: diff ? [diff] : undefined,
-      deleted,
     },
-    { view: "changes", load: () => readProjectFile(projectId, path, folder) },
+    {
+      view: "changes",
+      load: async () => {
+        // The file as it is now says nothing about a commit.
+        if (scope?.startsWith("commit:")) return null;
+        try {
+          return await readProjectFile(projectId, path, folder);
+        } catch (error) {
+          if (deleted && isMissing(error)) return null;
+          throw error;
+        }
+      },
+    },
   );
 }
 

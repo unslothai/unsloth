@@ -26,7 +26,6 @@ test("preview uses the original sandbox path, including nested folders and URL p
   );
   assert.equal(previewPath("tmp/../plot.png"), null);
   assert.equal(previewPath("tmp/plot.svg"), null);
-  assert.equal(chatFilePreviewSource({ ...image, sandbox: { sessionId: "chat", name: "a.png" }, deleted: true }), null);
 });
 
 test("only inline raster image data can bypass the authenticated sandbox loader", () => {
