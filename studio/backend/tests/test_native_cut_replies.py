@@ -1020,6 +1020,9 @@ def test_a_cut_list_of_code_calls_without_a_marker_is_one_card_and_answered(
     start, end = _cards(writer)
     assert start["tool_name"] == end["tool_name"]
     assert start["tool_call_id"] == end["tool_call_id"]
+    assert {start["provenance"]["approval_outcome"], end["provenance"]["approval_outcome"]} == {
+        "not_run"
+    }
     # The user sees what the model is told: which calls came, and how many.
     assert writer.prompts[1][-1]["content"] == end["result"]
     assert calls[: calls.index("}}") + 2] in end["result"] and len(end["result"]) < 1600

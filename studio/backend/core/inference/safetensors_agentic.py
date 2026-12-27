@@ -1330,14 +1330,18 @@ def run_safetensors_tool_loop(
             logger.info(
                 "Safetensors: a cut reply of %d calls that do not run", len(cut_replies.unrun)
             )
-            card = {"tool_name": name, "tool_call_id": f"call_{next_call_id}"}
+            card = {
+                "tool_name": name,
+                "tool_call_id": f"call_{next_call_id}",
+                "provenance": _tool_event_provenance(approval_outcome = "not_run"),
+            }
             next_call_id += 1
             yield {"type": "status", "text": ""}
             for event in (
                 {"type": "tool_start", "arguments": arguments},
                 {"type": "tool_end", "result": result},
             ):
-                yield {**event, **card, "provenance": _tool_event_provenance()}
+                yield {**event, **card}
             if told_unrun:
                 yield {"type": "content", "text": TRUNCATED_TOOL_TURN_MESSAGE}
                 return
