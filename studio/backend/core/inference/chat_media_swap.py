@@ -38,7 +38,7 @@ ERR_BUSY = "Error: another chat is generating on this model. Try again when it f
 ERR_MEDIA_BUSY = "Error: an image or video job is running. Try again when it finishes."
 
 SWAP_BUDGET_S = 900.0
-# The image model waits this long for the reply's next picture: a permission question may stand in between.
+# Long enough for a permission question to come between two pictures.
 NEXT_PICTURE_WAIT_S = 20.0
 
 # Per account: one account's last load must neither steer nor reveal another account's swap.
@@ -245,19 +245,14 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
 
 @dataclass
 class Picture:
-    """One generate_image or edit_picture call of a chat reply."""
-
     render: Any
     stop: Callable[[], None]
     loras: Optional[list[dict]]
     cancelled: Callable[[], bool]
-    # Set once it is drawn; the chat model may still be away.
     result: concurrent.futures.Future = field(default_factory = concurrent.futures.Future)
 
 
 class PictureBatch:
-    """The pictures of one reply share one swap: nobody asks the chat model anything between them."""
-
     def __init__(self) -> None:
         self._trip: Optional[RoundTrip] = None
         self._future: Optional[concurrent.futures.Future] = None
@@ -269,7 +264,6 @@ class PictureBatch:
         self._trip, self._future = trip, future
 
     def take(self, name: str, picture: Picture) -> bool:
-        """True if the swap under way draws this picture too; otherwise the chat model is back."""
         if self._trip is None:
             return False
         if self._trip.image_model == name and self._trip.accept(picture):
@@ -284,14 +278,13 @@ class PictureBatch:
         )
 
     def close(self, timeout: Optional[float]) -> bool:
-        """Lets the chat model come back. True once it is."""
         if self._trip is not None:
             self._trip.no_more.set()
             concurrent.futures.wait([self._future], timeout)
         return not self.chat_is_away()
 
     def check_chat(self) -> None:
-        """The picture was handed over before the chat model failed to load, so only this can say it."""
+        """The picture was already handed over, so only this can report the lost chat."""
         if self._trip is not None and self._trip.chat_lost:
             raise LlamaStreamError(
                 "The chat model could not be loaded back after the picture. Load it again, then "
@@ -299,7 +292,6 @@ class PictureBatch:
             )
 
 
-# Set in the tool's own thread by ToolLoopController.before_tool.
 picture_batch: ContextVar[Optional[PictureBatch]] = ContextVar("chat_picture_batch", default = None)
 
 
@@ -322,7 +314,6 @@ class RoundTrip:
     # True while an image or video load or render is running: the swap never evicts around one.
     media_busy: Optional[Callable[[], bool]] = None
     beside_first: bool = False
-    # The one being drawn, if its reply asks for several.
     picture: Optional[Picture] = None
     waiting: bool = False
     chat_lost: bool = False
@@ -369,7 +360,6 @@ class RoundTrip:
             return True
 
     async def _next_picture(self, result: str) -> bool:
-        """Hands this picture over and keeps the image model in for the next one. False: chat comes back."""
         drawn = self.picture
         if drawn is None or result.startswith("Error"):
             return False
@@ -474,7 +464,6 @@ class RoundTrip:
                 result = await self._step(
                     "image_generated", self.media.generate(self.cancel.is_set)
                 )
-                # Beside the chat model the image model stays anyway.
                 if not unloaded or not await self._next_picture(result):
                     break
         except SwapStopped:
@@ -997,7 +986,6 @@ def _wait_in_tool(
     render_limit_s: float,
     swap_budget_s: float,
 ) -> str:
-    """Until the chat model is back or, for one of several pictures, until it is drawn."""
     waits = [future] if picture is None else [future, picture.result]
     started = time.monotonic()
     timed_out = False

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One reply that asks for several pictures: the image model is loaded once, and chat always comes back."""
-
 import contextvars
 import json
 import threading
@@ -45,8 +43,6 @@ class RenderingImage(FakeImage):
 
 
 class Studio:
-    """The real swap below the tools, with a made-up chat and image model."""
-
     def __init__(self, monkeypatch, loop):
         self.loop, self.log, self.box = loop, Log(), {}
         _patch_adapters(monkeypatch, self.log, self.box)
@@ -183,7 +179,6 @@ def test_three_pictures_of_one_provider_reply_load_the_image_model_once(monkeypa
             return super().stream(**kwargs)
 
     sse, done = loop_tests._sse, loop_tests._DONE
-    # Fewer calls allowed than asked for: the last picture is refused while the image model waits.
     transport = Transport(
         [
             [sse({"tool_calls": _calls("a", "b", "c", "d")}), sse(finish = "tool_calls"), done],
@@ -197,7 +192,6 @@ def test_three_pictures_of_one_provider_reply_load_the_image_model_once(monkeypa
 
 
 def test_chat_is_back_before_it_is_asked_again(studio):
-    # The second picture is refused, so it never comes.
     reply = Reply(studio, _calls("a", "b"))
     assert reply.run(0) == "Generated a"
     assert not studio.box["chat"].resident
@@ -236,7 +230,6 @@ def test_an_unanswered_question_brings_chat_back(monkeypatch, studio):
     reply = Reply(studio, _calls("a", "b"))
     assert reply.run(0) == "Generated a"
     assert studio.back()
-    # Answered after all: a swap of its own.
     assert reply.run(1) == "Generated b"
     assert reply.end()
     assert studio.steps().count("image.load") == 2
@@ -320,7 +313,6 @@ def test_an_image_model_that_fits_beside_the_chat_is_not_held(monkeypatch, studi
 
 
 def test_the_held_image_model_is_reached_through_the_swap(monkeypatch, tmp_path):
-    """It looks loaded, but the normal way would wait for the gate that the swap itself holds."""
     batch = swap.PictureBatch()
     monkeypatch.setattr(batch, "chat_is_away", lambda: True)
     monkeypatch.setenv(swap.SWAP_ENV, "1")
