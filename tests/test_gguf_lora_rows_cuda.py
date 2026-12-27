@@ -378,6 +378,30 @@ def test_reordered_inputs_are_read_from_the_packed_weight(monkeypatch, ggml_type
     assert y.shape == (4, 1, N) and error(y) <= 1.5 * error(today) + 1e-4
 
 
+@pytest.mark.parametrize("ggml_type", (8, 12, 23))
+def test_a_lora_on_reordered_inputs_takes_one_launch(monkeypatch, ggml_type):
+    monkeypatch.setattr(G, "_ENV", "1")
+    device, dtype = ("cuda", DTYPE) if CARD else ("cpu", torch.float32)
+    N, K = 512, 1024
+    layer, W = _reordered(ggml_type, N, K, device, dtype)
+    A = torch.randn(16, K, device = device) / K**0.5
+    B = torch.randn(N, 16, device = device) * 1e-2
+    x = torch.randn(4, 1, K, device = device, dtype = dtype)
+    run = lambda: D._lora_op(  # noqa: E731
+        x, layer.weight_packed, ggml_type, N, A, B, 2.0, None, layer.input_permutation
+    )
+    before = D.GGUF_GENERIC_DECODE_STATS["lora"]
+    with torch.no_grad(), _recorded_step():
+        for _ in range(2):  # the second round with a trained adapter
+            want = (
+                x[:, 0].double().cpu()
+                @ (W + 2 * (B.to(dtype).double() @ A.to(dtype).double()).cpu()).T
+            )
+            assert (run()[:, 0].double().cpu() - want).norm() / want.norm() < 5e-3
+            A.mul_(-3)
+    assert D.GGUF_GENERIC_DECODE_STATS["lora"] - before == (2 if CARD else 0)
+
+
 def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
     monkeypatch.setattr(G.C, "arch", lambda index: 120)
