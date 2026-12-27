@@ -5,7 +5,6 @@ import { FileEmpty02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ComponentProps } from "react";
 
-// Stroke 2 matches the lucide icons beside it.
 export const FileGlyph = (
   props: Omit<ComponentProps<typeof HugeiconsIcon>, "icon">,
 ) => <HugeiconsIcon icon={FileEmpty02Icon} strokeWidth={2} {...props} />;

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#4539: S3 audio datasets download beside their manifest and the manifest points at them.
-boto3 is faked as in test_s3_dataset.py."""
-
 import csv
 import importlib.util
 import io
@@ -1005,9 +1002,7 @@ def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
             later_failed.set()
             raise OSError(f"boom {key}")
         if key in keys[11:]:
-            # Keys after keys[10] hold their slot until keys[3] fails, so only earlier keys free
-            # slots before the pool sees an error: keys[-1] starts only if the pool keeps
-            # submitting after seeing one, however slow the box.
+            # Later keys hold their slots until keys[3] fails, so keys[-1] starts only on a submission bug.
             earliest_failed.wait(5)
         original(bucket, key, local_path, **kwargs)
 
@@ -1029,20 +1024,26 @@ def test_parallel_audio_cancel_stops_new_downloads(monkeypatch, tmp_path):
     monkeypatch.setattr(s3_dataset.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "owned"))
     cancelled = threading.Event()
     lock = threading.Lock()
+    started_before_cancel = []
     started_after_cancel = []
     original = client.download_file
 
     def download_file(bucket, key, local_path, **kwargs):
+        # Cancel on the sixth start, whichever key; a descheduled worker can reorder keys.
         with lock:
             if cancelled.is_set():
                 started_after_cancel.append(key)
-            if key == keys[5]:
-                cancelled.set()
+            else:
+                started_before_cancel.append(key)
+                if len(started_before_cancel) == 6:
+                    cancelled.set()
         original(bucket, key, local_path, **kwargs)
 
     client.download_file = download_file
     with pytest.raises(s3_dataset.S3DownloadCancelled):
         s3_dataset.prepare_s3_dataset_download(_cfg(), cancel_callback = cancelled.is_set)
+    assert len(started_before_cancel) == 6
+    # Nothing is submitted once cancelled: only futures already queued can still start.
     assert len(started_after_cancel) < s3_dataset._AUDIO_DOWNLOAD_WORKERS
     assert len(client.downloaded) < 6 + s3_dataset._AUDIO_DOWNLOAD_WORKERS
     assert not (tmp_path / "owned").exists()

@@ -44,6 +44,16 @@ def load(zoo_dir):
     return engine, loaded["fsdp2_native"], loaded["_layer_major_fsdp2"]
 
 
+def init_gloo():
+    """Loads the guard by path: this worker stubs the unsloth package rather than importing it."""
+    path = os.path.join(ROOT, "unsloth", "_gloo_worker_threads.py")
+    spec = importlib.util.spec_from_file_location("_lmfsdp2_gloo_worker_threads", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.limit_gloo_worker_threads()
+    dist.init_process_group("gloo", timeout = datetime.timedelta(seconds = 300))
+
+
 def build(
     native,
     kind,
@@ -224,6 +234,7 @@ def train(
         for step in range(STEPS):
             bs = batches(step)
             g0, r0 = counter.gathers, counter.reduces
+            z0 = native.FSDP2_UNUSED_ZERO_FILLS[0]
             ran = False
             # step 0 is standard: FSDP2 initialises in its first forward, and its draws set the rng plan
             if window and step > 0:
@@ -268,7 +279,13 @@ def train(
                 model.set_requires_gradient_sync(True)
             losses.append(step_losses)
             grads.append(full_grads(model))
-            per_step.append({"gathers": counter.gathers - g0, "reduces": counter.reduces - r0})
+            per_step.append(
+                {
+                    "gathers": counter.gathers - g0,
+                    "reduces": counter.reduces - r0,
+                    "zero_fills": native.FSDP2_UNUSED_ZERO_FILLS[0] - z0,
+                }
+            )
             opt.step()
             opt.zero_grad(set_to_none = True)
     finally:
@@ -384,7 +401,7 @@ def max_diff(a, b):
 
 def main(zoo_dir):
     torch.set_num_threads(1)
-    dist.init_process_group("gloo", timeout = datetime.timedelta(seconds = 300))
+    init_gloo()
     sys.path.insert(0, zoo_dir)
     engine, native, lmf = load(zoo_dir)
     rank = dist.get_rank()

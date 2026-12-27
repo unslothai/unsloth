@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Low-precision training policy: one recipe per format (per-GEMM dtypes and scaling, high-precision
-layers, GradScaler kind, per-GPU gates), refusals that run before the model is touched, structural
-high-precision layer selection and engagement checks. Data and checks only: the kernels stay in torchao and
-Unsloth's kernels, reached through the existing entry points (`float8_training`, `qat_scheme`, `load_in_fp8`)."""
+"""Low-precision training policy: data and checks only; the kernels stay in torchao and Unsloth."""
 
 from .recipes import (
     FLOAT8_TRAINING_NAMES,
@@ -37,6 +34,7 @@ from .selectors import (
     num_experts_of,
 )
 from .engage import EngagementError, count_lowp_gemms, engaged, record, require, strict_engage
+from .availability import fp8_lora_available, int8_lora_available
 
 __all__ = [
     "FLOAT8_TRAINING_NAMES",
@@ -69,4 +67,6 @@ __all__ = [
     "record",
     "require",
     "strict_engage",
+    "fp8_lora_available",
+    "int8_lora_available",
 ]

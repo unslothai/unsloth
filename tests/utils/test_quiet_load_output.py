@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Load-time output a user cannot act on stays out of the default log.
-
-* `import unsloth` on transformers 5 printed `rope_scaling is deprecated`: Unsloth's own
-  rope probe writes the alias on purpose, and so do its own loader writes (a caller's
-  `rope_scaling=` kwarg, automatic context extension). Those are quiet, the user's writes are not.
-* A preinstalled xformers built for another torch (every Kaggle image) printed three
-  lines; it is one line now, the fix and the error sit behind UNSLOTH_ENABLE_LOGGING=1.
-* A multi-GPU load printed the planner's whole budget table; it is one line now.
-"""
-
 import ast
 import inspect
 import os
@@ -31,7 +21,6 @@ def _extract(
     *names,
     namespace = None,
 ):
-    """Exec just the named top-level functions / assignments of a module (no package import)."""
     tree = ast.parse((ROOT / relative_path).read_text(encoding = "utf-8"))
     nodes = []
     for node in tree.body:
@@ -50,13 +39,9 @@ def _extract(
 
 
 def _logging_helper():
-    """import_fixes' own UNSLOTH_ENABLE_LOGGING parser, read at call time."""
     return _extract("unsloth/import_fixes.py", "unsloth_logging_enabled", "_UNSLOTH_LOGGING_ON")[
         "unsloth_logging_enabled"
     ]
-
-
-# ---------------------------------------------------------------- rope_scaling
 
 
 _ROPE_DEPRECATION = (
@@ -74,7 +59,7 @@ def _rope_warnings(record):
 
 
 def _raw_setter_warns():
-    """Does this transformers' own `rope_scaling` setter warn? (5.3 .. 5.20 have a silent one.)"""
+    """transformers 5.3 to 5.20 have a silent rope_scaling setter."""
     from transformers import LlamaConfig
 
     prop = inspect.getattr_static(LlamaConfig, "rope_scaling", None)
@@ -102,7 +87,7 @@ def test_rope_scaling_probe_wrapper_filters_only_its_own_warning(monkeypatch):
         assert import_fixes._transformers_rope_scaling_assignment_drops_theta() is True
     assert _rope_warnings(record) == [], [str(w.message) for w in record]
     assert [str(w.message) for w in record] == ["an unrelated FutureWarning"]
-    assert list(warnings.filters) == before  # nothing leaks past the probe
+    assert list(warnings.filters) == before
 
 
 def test_rope_scaling_probe_gives_the_raw_answer():
@@ -168,8 +153,7 @@ def test_unsloth_rope_writes_are_quiet_and_applied():
 
 
 def test_rope_inv_freq_config_copy_retry_is_quiet(monkeypatch):
-    # Object-style rope_scaling: the first rope init raises, the retry writes the plain dict
-    # on a config copy. That write is Unsloth's, so it must not print the deprecation.
+    # The retry's rope_scaling write is Unsloth's own, so it must not warn.
     import transformers.modeling_rope_utils as rope_utils
     from transformers import LlamaConfig
     from unsloth.models import llama
@@ -202,9 +186,6 @@ def test_rope_inv_freq_config_copy_retry_is_quiet(monkeypatch):
     assert scale == 1.0 and inv_freq.shape == (4,)
 
 
-# ---------------------------------------------------------------- xformers
-
-
 class _XformersLoadError(Exception):
     pass
 
@@ -223,7 +204,6 @@ def _notice():
 
 
 def _wrapped_register_failure():
-    """The real shape: _register_extensions() failed, re-raised as ImportError ... from error."""
     try:
         try:
             raise RuntimeError(_CU128_ERROR)
@@ -256,8 +236,7 @@ def test_broken_xformers_verbose_keeps_fix_and_error():
 
 
 def test_broken_xformers_still_noted_when_flash_attention_is_installed():
-    # FlashAttention does not replace xformers everywhere (Mistral's uncached eval mask, packed
-    # fp32), so a broken xformers keeps its one line.
+    # FlashAttention does not replace xformers everywhere, so a broken xformers is still reported.
     out = _notice()(
         _XformersLoadError(_CU128_ERROR),
         "2.11.0+cu130",
@@ -276,6 +255,18 @@ def test_broken_xformers_names_no_cuda_wheel_off_cuda(device_type):
     verbose = notice(error, "2.11.0", device_type = device_type, verbose = True)
     assert "install-kernels" not in verbose
     assert "pip uninstall xformers" in verbose and "xFormers can't load" in verbose
+
+
+def test_xformers_without_mslk_kernels_is_quiet_by_default():
+    notice = _notice()
+    error = AttributeError(
+        "module 'xformers.ops.fmha' has no attribute 'memory_efficient_attention'"
+    )
+    assert notice(error, "2.14.1+cu130", device_type = "cuda") == ""
+    verbose = notice(error, "2.14.1+cu130", device_type = "cuda", verbose = True)
+    assert "unsloth install-kernels xformers" in verbose and "memory_efficient_attention" in verbose
+    other = notice(AttributeError("no attribute 'flash3'"), "2.14.1+cu130", device_type = "cuda")
+    assert other.startswith("Unsloth: xformers does not load with torch")
 
 
 def test_wrapped_xformers_failure_is_not_an_unsloth_guard():
@@ -297,9 +288,6 @@ def test_unsloth_version_guard_message_is_kept():
     assert notice(guard, "2.11.0", device_type = "cuda", has_flash_attention = True) == str(guard)
     verbose = notice(guard, "2.11.0", device_type = "cuda", verbose = True)
     assert str(guard) in verbose and "install-kernels" not in verbose
-
-
-# ---------------------------------------------------------------- placement report
 
 
 _GiB = 1024**3
@@ -419,6 +407,10 @@ def _block_swap(plan, monkeypatch):
         monkeypatch,
         "resolve_auto_block_swap",
         "_BLOCK_SWAP_PLANNER_KEYS",
+        "_LAST_AUTO_PLAN",
+        "_plan_with_fewest_slots",
+        "expert_lora_shortfall_note",
+        "expert_lora_rank_cap",
         extra = {
             "__name__": "_quiet_block_swap_pkg.loader_utils",
             "__package__": "_quiet_block_swap_pkg",
@@ -461,9 +453,7 @@ def test_logging_helper_matches_unsloth_parser(value, enabled, monkeypatch):
     assert _logging_helper()() is enabled
 
 
-# ---------------------------------------------------------------- chat template without generation prompt
-
-# Shape of Inkling 2's template: no add_generation_prompt branch, every turn closed with <|end_message|>.
+# Like Inkling 2: no add_generation_prompt branch, turns end with <|end_message|>.
 _INKLING2_LIKE_TEMPLATE = (
     "{%- for m in messages -%}"
     "{%- if m.role == 'user' -%}<|message_user|><|content_text|>{{ m.content }}<|end_message|>"
@@ -522,7 +512,7 @@ def test_inkling2_template_is_not_repaired_or_warned(monkeypatch):
     result, messages = _template_messages(
         _INKLING2_LIKE_TEMPLATE, "org/inkling2-case-a", monkeypatch
     )
-    assert result == _INKLING2_LIKE_TEMPLATE  # no marker appended
+    assert result == _INKLING2_LIKE_TEMPLATE
     assert messages == []
 
 
@@ -534,20 +524,17 @@ def test_inkling2_template_passes_strict_mode(monkeypatch):
 
 
 def test_other_template_without_generation_prompt_still_warns(monkeypatch):
-    # Same shape, but not Inkling 2's markers: a genuinely incomplete template keeps its warning.
+    # Without Inkling 2's markers, an incomplete template must still warn.
     broken = _INKLING2_LIKE_TEMPLATE.replace("<|message_model|>", "<|assistant|>")
     _result, messages = _template_messages(broken, "org/broken-case-c", monkeypatch)
     assert messages, "the add_generation_prompt warning must still fire for unknown templates"
 
 
 def test_inkling2_markers_with_a_dead_generation_block_still_warn(monkeypatch):
-    # A template that has the block but ignores it is a real defect even with Inkling 2's markers.
+    # A template that has the generation block but ignores it is a defect.
     dead_block = _INKLING2_LIKE_TEMPLATE + "{%- if add_generation_prompt -%}{%- endif -%}"
     _result, messages = _template_messages(dead_block, "org/dead-block-case-d", monkeypatch)
     assert messages
-
-
-# ---------------------------------------------------------------- is_gradient_checkpointing
 
 
 def _checkpointing_helper():
@@ -585,7 +572,7 @@ def test_checkpointing_flag_falls_back_to_old_name_and_default():
     import types
 
     helper = _checkpointing_helper()
-    # TRL < 1.0 PolicyAndValueWrapper style: a plain attribute under the old name only.
+    # TRL < 1.0 PolicyAndValueWrapper style: only the old attribute name.
     assert helper(types.SimpleNamespace(is_gradient_checkpointing = True)) is True
     assert helper(object()) is False
     assert helper(object(), default = None) is None
@@ -601,9 +588,6 @@ def test_no_unsloth_site_reads_the_deprecated_model_alias():
     assert offenders == []
 
 
-# ---------------------------------------------------------------- TrainingArguments.gradient_checkpointing
-
-
 def _route():
     return _extract("unsloth/models/rl.py", "_route_default_gradient_checkpointing")[
         "_route_default_gradient_checkpointing"
@@ -611,7 +595,7 @@ def _route():
 
 
 def _generated_config(route):
-    """A config like rl.py generates from TRL <= 1.18.0 (gradient_checkpointing defaults True)."""
+    """Mimics rl.py's config from TRL <= 1.18.0, where gradient_checkpointing defaults True."""
     import dataclasses
 
     from transformers import TrainingArguments
@@ -654,7 +638,6 @@ def test_gradient_checkpointing_default_does_not_warn_and_is_unchanged():
     if "activation_checkpointing" not in TrainingArguments.__dataclass_fields__:
         pytest.skip("transformers < 5.23 has no activation_checkpointing")
     before, after = _generated_config(route = False), _generated_config(route = True)
-    # Checkpointing is on exactly when it was before, for every way of asking.
     for kwargs in (
         {},
         {"gradient_checkpointing": False},
@@ -663,10 +646,9 @@ def test_gradient_checkpointing_default_does_not_warn_and_is_unchanged():
         {"activation_checkpointing": True},
     ):
         assert _resolved(after, **kwargs)[0] == _resolved(before, **kwargs)[0], kwargs
-    assert _resolved(before)[1] is True  # main warned with nothing passed
+    assert _resolved(before)[1] is True
     assert _resolved(after)[1] is False
     assert _resolved(after)[0] == (True, True)
-    # A user passing the old name still hears about it.
     assert _resolved(after, gradient_checkpointing = False)[1] is True
 
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.19 AsyncDistillation: float32 per-teacher stats on an empty rank; warn on beta = 1 without tail."""
-
 import importlib.util
 import logging
 import types
@@ -12,7 +10,7 @@ import torch
 
 import unsloth.models.rl as rl
 
-# trl 1.19 experimental/async_distillation/async_distillation_trainer.py, the n_valid == 0 branch of _compute_loss.
+# trl 1.19 async_distillation_trainer.py, the n_valid == 0 branch of _compute_loss.
 _TRL_SOURCE = """
 import torch
 
@@ -84,3 +82,35 @@ def test_installed_trl_source_is_patched():
     assert getattr(
         module.AsyncDistillationTrainer._compute_loss, "_unsloth_teacher_stats_fp32", False
     )
+
+
+# trl 1.19's empty-teacher loss
+_TRL_LOSS_SOURCE = """
+import torch
+
+
+class AsyncDistillationTrainer:
+    def _compute_loss(self, hidden_states, lm_head_weight, lm_head_bias, hidden_valid, num_teachers):
+        loss = (hidden_states.sum() + lm_head_weight.sum()) * 0.0
+        if lm_head_bias is not None:
+            loss = loss + lm_head_bias.sum() * 0.0
+        local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)
+        return loss, local_per_teacher_stats
+"""
+
+
+def test_empty_teacher_loss_is_zero_not_nan_in_fp16(tmp_path):
+    cls = _trainer_class(tmp_path, _TRL_LOSS_SOURCE)
+    hidden = torch.full(
+        (4096, 2048), 0.01, dtype = torch.float16, requires_grad = True
+    )  # sum overflows fp16
+    weight = torch.full((64, 2048), 0.5, dtype = torch.float16, requires_grad = True)
+    bias = torch.full((64,), 1e4, dtype = torch.float16, requires_grad = True)
+    before = cls()._compute_loss(hidden, weight, bias, hidden[:0], 1)[0]
+    assert before.isnan()
+    rl._patch_async_distill_teacher_stats(cls)
+    loss = cls()._compute_loss(hidden, weight, bias, hidden[:0], 1)[0]
+    assert loss.dtype == torch.float16 and loss.item() == 0.0
+    loss.backward()
+    for t in (hidden, weight, bias):
+        assert t.grad is not None and t.grad.abs().max().item() == 0.0

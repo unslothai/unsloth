@@ -126,6 +126,28 @@ def test_checkpoint_is_in_the_release_layout_and_restores_bitwise(tmp_path):
     assert _equal(src, dst) == []
 
 
+def test_restore_copies_each_block_before_building_the_next(tmp_path, monkeypatch):
+    src = _model(0)
+    src.save_pretrained(str(tmp_path))
+    dst = _model(1)
+    want = dict(src.named_parameters())
+    real = import_fixes.iter_converted_checkpoint_values
+    blocks, restored_before = [], []
+
+    def tracked(*args, **kwargs):
+        for values in real(*args, **kwargs):
+            restored_before.append(
+                [all(torch.equal(dst.get_parameter(k), want[k]) for k in keys) for keys in blocks]
+            )
+            blocks.append(list(values))
+            yield values
+
+    monkeypatch.setattr(import_fixes, "iter_converted_checkpoint_values", tracked)
+    restored = import_fixes.restore_converted_checkpoint_weights(dst, str(tmp_path))
+    assert len(blocks) == 2 and len(restored) == 4
+    assert restored_before == [[], [True]]
+
+
 def test_sharded_checkpoint_restores_bitwise(tmp_path):
     src = _model(0)
     src.save_pretrained(str(tmp_path), max_shard_size = "20KB")

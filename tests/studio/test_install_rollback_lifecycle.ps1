@@ -1,7 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Unit tests for install.ps1's venv rollback helpers, AST-extracted so the installer never runs.
 
 $ErrorActionPreference = "Stop"
 $installPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "install.ps1")
@@ -11,7 +10,6 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($installPath, [ref]$tokens, [ref]$errors)
 if ($errors) { $errors | ForEach-Object { $_.ToString() }; throw "install.ps1 has parse errors" }
 
-# Extract the transitive closure so a new callee is picked up automatically.
 $subjectNames = @(
     "Start-StudioVenvRollback",
     "Remove-StudioVenvTreeWithRetry",
@@ -20,7 +18,6 @@ $subjectNames = @(
     "Restore-StudioVenvRollback",
     "Complete-StudioVenvRollback",
     "Restore-StudioUvCacheMarker",
-    # Not a rollback callee: the disk-full diagnosis calls it.
     "Get-StudioFreeSpaceBytes"
 )
 
@@ -40,7 +37,6 @@ foreach ($name in $subjectNames) {
     }
 }
 
-# Stubbed sinks: the walk stops at them.
 $stubbedNames = @("substep", "Write-StudioLine")
 
 $extracted = [System.Collections.Generic.List[string]]::new()
@@ -72,7 +68,6 @@ function substep { param([string]$Message, [string]$Color) }
 # Under "Stop", an undefined sink would abort the suite rather than fail a check.
 function Write-StudioLine { param([string]$Message, [string]$ForegroundColor) Write-Host $Message }
 
-# Fail here with the caller named, not later as "term not recognized".
 $windowsOnlyCommands = @("Get-CimInstance", "Get-Acl")
 $unresolved = [System.Collections.Generic.List[string]]::new()
 foreach ($name in $extracted) {
@@ -186,7 +181,6 @@ try {
     Check "locked rollback deletion retries" ($removed -and $script:removeAttempts -eq 3)
 
     Write-Host "--no-rollback discards the old environment instead of keeping a copy (#11313)"
-    # uv creates only into an absent or empty path, so the rename still happens.
     foreach ($case in @(
             @{ Label = "default"; Flag = $false; ExpectCopy = $true },
             @{ Label = "--no-rollback"; Flag = $true; ExpectCopy = $false })) {
@@ -199,7 +193,6 @@ try {
         Check "$($case.Label): rollback copy kept = $($case.ExpectCopy)" (($copies.Count -gt 0) -eq $case.ExpectCopy)
         Check "$($case.Label): the old environment was moved aside" (-not (Test-Path -LiteralPath $VenvDir))
         if (-not $case.ExpectCopy) {
-            # Cleared before the delete, so an interrupt is never handed a half-deleted backup.
             Check "--no-rollback clears the restore state" (
                 (-not $script:StudioVenvRollbackActive) -and ($null -eq $script:StudioVenvRollbackDir))
             $restoreThrew = $false
@@ -223,7 +216,6 @@ try {
     Check "and the tree really is gone" (-not (Test-Path -LiteralPath $VenvDir))
     $wouldMove = (-not $script:StudioVenvRollbackDiscarded) -and (-not $script:StudioVenvRollbackActive)
     Check "the migration would not try to move a tree that is gone" (-not $wouldMove)
-    # Nothing may be marked preserved once the tree is gone.
     [System.IO.Directory]::CreateDirectory($VenvDir) | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $VenvDir "generation"), "old")
     Reset-RollbackState $VenvDir
@@ -247,7 +239,6 @@ try {
     }
 
     Write-Host "the volume helpers degrade to the drive root where mount points cannot be read"
-    # Win32_Volume exists only on Windows; off it the fallback must say "cannot tell".
     $probed = $null
     $probeThrew = $false
     try { $probed = Get-StudioMountedVolume -Path $StudioHome } catch { $probeThrew = $true }
@@ -259,7 +250,6 @@ try {
         Check "off Windows the probe answers nothing" ($null -eq $probed)
     }
     Check "and an empty path is not an error" ($null -eq (Get-StudioMountedVolume -Path ""))
-    # The WMI answer must be bounded, never throw, and be taken once.
     $script:StudioVolumeList = $null
     $listThrew = $false
     $t0 = [System.Diagnostics.Stopwatch]::StartNew()
@@ -280,7 +270,6 @@ try {
     Check "asking for a fresh answer replaces the cached one" (
         @($script:StudioVolumeList | Where-Object { $_.DeviceID -eq "sentinel" }).Count -eq 0)
     $script:StudioVolumeList = $null
-    # A link is measured as the volume it points at.
     $linkTarget = Join-Path $StudioHome "link-target"
     [System.IO.Directory]::CreateDirectory($linkTarget) | Out-Null
     $linkPath = Join-Path $StudioHome "link"
@@ -296,15 +285,13 @@ try {
             [math]::Abs($viaLink - $viaTarget) -lt ([math]::Max($viaLink, $viaTarget) * 0.01))
         Microsoft.PowerShell.Management\Remove-Item -LiteralPath $linkPath -Force -ErrorAction SilentlyContinue
     } else {
-        # Windows needs Developer Mode or elevation to create one.
         Write-Host "  SKIP  this host will not create a symbolic link"
     }
     $freeHere = Get-StudioFreeSpaceBytes -Path $StudioHome
     Check "free space still comes back from the fallback" ($null -ne $freeHere -and $freeHere -gt 0)
 
     Write-Host "picking the volume that holds a path, including a directory mount point"
-    # On Windows a rooted path without a drive picks up the current drive, so both sides use
-    # one GetFullPath call.
+    # On Windows GetFullPath adds the current drive, so both sides must go through it.
     $sep = [System.IO.Path]::DirectorySeparatorChar
     $mountPath = [System.IO.Path]::GetFullPath("${sep}studio")
     $otherPath = [System.IO.Path]::GetFullPath("${sep}studiofoo")
@@ -315,14 +302,13 @@ try {
     $vols = @($rootVol, $mountVol, $otherVol)
     Check "a path under a mount point picks the mounted volume" (
         (Select-StudioVolumeForPath -Path (Join-Path $mountPath "cache") -Volumes $vols).DeviceID -eq "mount")
-    # The mount point itself has no trailing separator.
     Check "the mount point itself picks the mounted volume, not the drive root" (
         (Select-StudioVolumeForPath -Path $mountPath -Volumes $vols).DeviceID -eq "mount")
     Check "a sibling whose name merely starts the same does not match it" (
         (Select-StudioVolumeForPath -Path $otherPath -Volumes $vols).DeviceID -eq "other")
     Check "a path under neither falls to the root volume" (
         (Select-StudioVolumeForPath -Path $elsePath -Volumes $vols).DeviceID -eq "root")
-    # Volume GUID paths are unrooted; anchoring them to the current directory matches the wrong volume.
+    # Anchoring unrooted volume GUID paths to the current directory matches the wrong volume.
     Check "an unrooted path matches no volume at all" (
         $null -eq (Select-StudioVolumeForPath -Path "Volume{00000000-0000-0000-0000-000000000000}" -Volumes $vols))
     Check "nothing to choose from is not an error" (
@@ -331,11 +317,10 @@ try {
         $null -eq (Select-StudioVolumeForPath -Path "" -Volumes $vols))
 
     Write-Host "--no-rollback costs disk, never hardware (#11313)"
-    # The Intel scan asks the PREVIOUS venv's torch about XPU; take it before discarding.
+    # The XPU check asks the previous venv's torch, so it must run before the discard.
     [System.IO.Directory]::CreateDirectory($VenvDir) | Out-Null
     [System.IO.Directory]::CreateDirectory((Join-Path $VenvDir "Scripts")) | Out-Null
-    # Windows: a text .exe raises a modal 16-bit dialog, so the probe is stubbed there; on POSIX
-    # the real probe runs a stand-in script that prints True.
+    # On Windows a text .exe raises a modal 16-bit dialog, so the probe is stubbed there.
     $fakePy = Join-Path (Join-Path $VenvDir "Scripts") "python.exe"
     $onWindows = ($IsWindows -or $env:OS -eq "Windows_NT")
     $probeCalls = [System.Collections.Generic.List[object]]::new()
@@ -366,7 +351,7 @@ try {
     Check "the XPU verdict survives the environment being discarded" (
         $script:StudioPreservedXpuVerdict)
     if ($onWindows) {
-        # The stand-in answers True to anyone, so pin which interpreter and question were asked.
+        # The stand-in answers True to anyone, so pin the interpreter and question asked.
         Check "the verdict came from the moved-aside interpreter" (
             $probeCalls.Count -eq 1 -and
             $probeCalls[0].PythonExe -match 'unsloth_studio\.rollback\.[^\\/]+[\\/]Scripts[\\/]python\.exe$' -and
@@ -382,7 +367,6 @@ try {
     }
 
     Write-Host "the discard message tells the truth under --no-rollback"
-    # A delete that failed frees no space, so it must not report discarded.
     $script:said = @()
     function substep { param([string]$Message, [string]$Color) $script:said += $Message }
     function Write-StudioLine { param([string]$Message, [string]$ForegroundColor) $script:said += $Message }

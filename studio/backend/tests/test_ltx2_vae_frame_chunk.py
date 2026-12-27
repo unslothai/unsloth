@@ -122,6 +122,35 @@ def test_ltx_upsampler_chunks_match_stock(stride, causal, tiny_chunks):
     assert torch.equal(out, ref)
 
 
+@pytest.mark.parametrize("child", ["conv", "conv.conv"])
+@pytest.mark.parametrize("kind", ["forward", "pre"])
+def test_ltx_upsampler_keeps_a_hooked_child_conv(child, kind, tiny_chunks):
+    torch.manual_seed(0)
+    up = mod.LTX2VideoUpsampler3d(8, stride = (2, 2, 2), upscale_factor = 2).eval()
+    target = up.get_submodule(child)
+    calls = []
+    if kind == "forward":
+        handle = target.register_forward_hook(lambda m, a, o: calls.append(1) or o + 1)
+    else:
+        handle = target.register_forward_pre_hook(
+            lambda m, a: calls.append(1) or (a[0] * 2, *a[1:])
+        )
+    x = _x(8, 7, seed = 2)
+    with torch.inference_mode():
+        ref = up(x, causal = True)
+        calls.clear()
+        out = F._fast_ltx_upsampler(up)(x, causal = True)
+    assert calls, "the fused path skipped the child's hook"
+    assert F.ENGAGED.get("ltx2_upsample_chunk", 0) == 0
+    assert torch.equal(out, ref)
+    handle.remove()
+    with torch.inference_mode():
+        out = F._fast_ltx_upsampler(up)(x, causal = True)
+        ref = up(x, causal = True)
+    assert F.ENGAGED.get("ltx2_upsample_chunk", 0) == 1
+    assert torch.equal(out, ref)
+
+
 def _tiny_decoder(causal):
     torch.manual_seed(0)
     dec = mod.LTX2VideoDecoder3d(
@@ -276,6 +305,44 @@ def test_cuda_ltx2_vae_chunked_decode_matches_one_pass(monkeypatch):
         monkeypatch.setenv(F.LTX2_FRAME_CHUNK_ENV, "0")
         one = vae.decode(z, return_dict = False)[0].float()
     assert not any(getattr(m, "_unsloth_vae_fused_failed", False) for m in vae.modules())
-    mse = (out - one).pow(2).mean().item()
-    psnr = float("inf") if mse == 0 else 10 * torch.log10(torch.tensor(4.0 / mse)).item()
-    assert torch.equal(out, one) or psnr > 60, psnr
+    # measured bit-identical on a T4 (3 seeds, max abs diff 0.0), so any drift is a regression
+    assert torch.equal(out, one), (out - one).abs().max().item()
+
+
+@pytest.mark.parametrize("causal", [False, True])
+@torch.inference_mode()
+def test_up_stage_releases_previous_activation(monkeypatch, causal):
+    from torch.multiprocessing.reductions import StorageWeakRef
+
+    vae = _fused_ltx_vae()
+    decoder = vae.decoder
+    x = torch.randn(1, 8, 3, 2, 3)
+    with monkeypatch.context() as patch:
+        patch.setattr(F, "runtime_ok", lambda: True)
+        patch.setattr(
+            F, "_is_pixel_norm", lambda _norm: False
+        )  # keep the CPU output norm unwrapped
+        F.install_ltx2_vae(vae)
+    last = decoder.up_blocks[-1]
+    inputs, expired = [], []
+
+    def remember(_m, args):
+        inputs.append(StorageWeakRef(args[0].untyped_storage()))
+
+    def observe(_m, args):
+        expired.append(inputs[-1].expired())
+
+    tail, freed = [], []
+    decoder.norm_out.register_forward_pre_hook(
+        lambda _m, args: tail.append(StorageWeakRef(args[0].untyped_storage()))
+    )
+    decoder.conv_out.register_forward_pre_hook(lambda *_: freed.append(tail[-1].expired()))
+    last.upsamplers[0].register_forward_pre_hook(remember)
+    last.resnets[0].register_forward_pre_hook(observe)
+    expected = type(decoder).forward(decoder, x, causal = causal)
+    assert torch.equal(decoder(x, causal = causal), expected)
+    seen = []
+    last.register_forward_pre_hook(lambda *_: seen.append(True))
+    assert torch.equal(decoder(x, causal = causal), expected)
+    assert seen == [True] and expired == [False, True, False]
+    assert freed == [True, True, True]

@@ -5,7 +5,6 @@ import { authFetch } from "@/features/auth";
 
 export type PrefillOption = "int8" | "ane" | "fast-verify";
 
-/** Failure only hides the setting: a stored choice is kept and the load-time check guards it. */
 export async function fetchPrefillOptionAvailable(
   option: PrefillOption,
   modelPath: string,

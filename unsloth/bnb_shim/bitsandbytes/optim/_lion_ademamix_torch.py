@@ -5,7 +5,7 @@
 
 import torch
 
-from ._adam_torch import BLOCKSIZE, quantize_2d_torch
+from ._adam_torch import BLOCKSIZE, decay_first, quantize_2d_torch
 
 __all__ = [
     "lion_8bit_blockwise_torch",
@@ -44,9 +44,16 @@ def _absmax(s):
     return torch.where(torch.isnan(s), _NEG_MAX, s.abs()).amax(1)
 
 
-def _signed_codes(code, s, new):
+def _signed_codes(
+    code,
+    s,
+    new,
+    keep_zero = False,
+):
     q = quantize_2d_torch(code, s / new[:, None], True)
     flip = torch.signbit(code[q]) != torch.signbit(s)
+    if keep_zero:  # a -0.0 is not a negative first moment
+        flip = flip & (s != 0)
     return torch.where(flip, torch.where(s > 0, q + 1, q - 1), q) & 255
 
 
@@ -139,10 +146,12 @@ def _corrections(step, beta1, beta2, cd, dev):
 
 
 def _ademamix_p(p, s1, s2, s3, c1, c2, lr, alpha, eps, weight_decay, has_decay, dtype):
-    stepped = (p.to(s1.dtype) - lr * ((s1 / c1 + alpha * s3) / (torch.sqrt(s2) / c2 + eps))).to(
-        dtype
-    )
-    if has_decay:
+    first = has_decay and decay_first()
+    base = p.to(s1.dtype)
+    if first:
+        base = (base * (1.0 - lr * weight_decay)).to(dtype).to(s1.dtype)
+    stepped = (base - lr * ((s1 / c1 + alpha * s3) / (torch.sqrt(s2) / c2 + eps))).to(dtype)
+    if has_decay and not first:
         stepped = (stepped.to(s1.dtype) * (1.0 - lr * weight_decay)).to(dtype)
     return stepped
 
@@ -167,6 +176,7 @@ def ademamix_8bit_blockwise_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    v_floor = False,
 ):
     n = p.numel()
     if n == 0:
@@ -211,9 +221,12 @@ def ademamix_8bit_blockwise_torch(
             pv, cut(s1), cut(s2), cut(s3), c1, c2, lr, alpha, eps, weight_decay, has_decay, p.dtype
         )
         pv.copy_(torch.where(cut(finite), stepped, pv))
-        flat_1[lo:hi] = cut(_signed_codes(code1, s1, new1)).to(torch.uint8)
-        flat_2[lo:hi] = cut(quantize_2d_torch(code2, s2 / new2[:, None], False)).to(torch.uint8)
-        flat_3[lo:hi] = cut(_signed_codes(code1, s3, new3)).to(torch.uint8)
+        flat_1[lo:hi] = cut(_signed_codes(code1, s1, new1, v_floor)).to(torch.uint8)
+        new_q2 = quantize_2d_torch(code2, s2 / new2[:, None], False)
+        if v_floor:
+            new_q2 = torch.where((s2 > 0) & (new_q2 == 0), 1, new_q2)
+        flat_2[lo:hi] = cut(new_q2).to(torch.uint8)
+        flat_3[lo:hi] = cut(_signed_codes(code1, s3, new3, v_floor)).to(torch.uint8)
 
 
 @torch.no_grad()

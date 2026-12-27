@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+/* The panel row recolours descendants with !important; base-layer !important wins. */
+@layer base {
+	.unsloth-plus-menu .create-image-eject,
+	.unsloth-plus-menu .create-image-eject svg {
+		color: var(--destructive) !important;
+	}
+}
+
+@layer base {
+	.unsloth-plus-menu :is(.create-image-row, .create-image-quant) {
+		padding-inline: calc(10.5px * var(--ui-space-scale, 1)) calc(8px * var(--ui-space-scale, 1)) !important;
+		gap: calc(6px * var(--ui-space-scale, 1)) !important;
+	}
+}
+
+@layer base {
+	.unsloth-plus-menu .create-image-row:is(:hover, :focus, [data-highlighted]) .create-image-params {
+		border-color: color-mix(in srgb, var(--foreground) 24%, transparent) !important;
+	}
+}
+
+.create-image-hints {
+	display: flex;
+	align-items: center;
+	gap: calc(14px * var(--ui-space-scale, 1));
+	margin: calc(6px * var(--ui-space-scale, 1))
+		calc(2px * var(--ui-space-scale, 1)) 0;
+	padding: calc(9px * var(--ui-space-scale, 1))
+		calc(8px * var(--ui-space-scale, 1)) calc(17px * var(--ui-space-scale, 1));
+	font-size: calc(var(--plus-font, 13px) - 2px * var(--ui-space-scale, 1));
+	line-height: 1;
+	color: color-mix(in oklab, var(--foreground) 45%, transparent);
+	user-select: none;
+
+	& > span {
+		display: inline-flex;
+		align-items: center;
+		gap: calc(5px * var(--ui-space-scale, 1));
+	}
+
+	& kbd {
+		display: inline-grid;
+		place-items: center;
+		min-width: calc(18px * var(--ui-space-scale, 1));
+		height: calc(18px * var(--ui-space-scale, 1));
+		padding-inline: calc(7px * var(--ui-space-scale, 1));
+		border-radius: 9999px;
+		font-family: inherit;
+		font-size: 0.92em;
+		font-weight: 500;
+		color: color-mix(in oklab, var(--foreground) 62%, transparent);
+		background: color-mix(in oklab, var(--foreground) 5%, transparent);
+	}
+}
+
+/* Base layer: its !important beats the menu row rules. */
+@layer base {
+	.unsloth-plus-menu .create-image-open-page {
+		flex-shrink: 0 !important;
+		gap: calc(5px * var(--ui-space-scale, 1)) !important;
+		height: calc(26px * var(--ui-space-scale, 1)) !important;
+		min-height: 0 !important;
+		margin: calc(-4px * var(--ui-space-scale, 1)) 0 calc(-4px * var(--ui-space-scale, 1)) auto !important;
+		padding: 0 calc(7px * var(--ui-space-scale, 1)) 0 calc(10px * var(--ui-space-scale, 1)) !important;
+		border-radius: 9999px !important;
+		translate: 0 calc(2px * var(--ui-space-scale, 1));
+		font-size: calc(var(--plus-font, 13px) - 1px * var(--ui-space-scale, 1)) !important;
+		font-weight: 500;
+		color: color-mix(in oklab, var(--foreground) 78%, transparent) !important;
+		background: color-mix(in oklab, var(--foreground) 6%, transparent) !important;
+	}
+	.unsloth-plus-menu .create-image-open-page:is(:hover, :focus, [data-highlighted], [data-plus-active]) {
+		color: var(--foreground) !important;
+		background: color-mix(in oklab, var(--foreground) 10%, transparent) !important;
+	}
+	.unsloth-plus-menu .create-image-open-page svg {
+		width: calc(14px * var(--ui-space-scale, 1)) !important;
+		height: calc(14px * var(--ui-space-scale, 1)) !important;
+		color: inherit !important;
+	}
+	.unsloth-plus-menu .create-image-open-page svg:last-child {
+		translate: 0 1px;
+	}
+}
+
+.create-image-top-fade {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	height: 0;
+
+	&::after {
+		content: "";
+		position: absolute;
+		inset-inline: calc(-8px * var(--ui-space-scale, 1));
+		top: calc(-3px * var(--ui-space-scale, 1));
+		height: calc(32px * var(--ui-space-scale, 1));
+		background: linear-gradient(
+			to top,
+			transparent 0,
+			color-mix(in oklab, var(--plus-bg) 22%, transparent) 30%,
+			color-mix(in oklab, var(--plus-bg) 60%, transparent) 60%,
+			color-mix(in oklab, var(--plus-bg) 92%, transparent) 88%,
+			var(--plus-bg)
+		);
+		opacity: 0;
+		transition: opacity 160ms ease-out;
+		pointer-events: none;
+	}
+}
+.composer-plus-menu[data-more-above] .create-image-top-fade::after {
+	opacity: 1;
+}

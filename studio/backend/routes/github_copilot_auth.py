@@ -41,7 +41,7 @@ _NEW_CONNECTION = "new"
 GITHUB_COPILOT_CLIENT_ID: str | None = None
 CLIENT_ID_ENV = "UNSLOTH_GITHUB_COPILOT_CLIENT_ID"
 _TOKEN_PATH = "login/oauth/access_token"
-_RECONNECT = "GitHub Copilot authorization expired. Reconnect GitHub in Settings → Connections."
+_RECONNECT = "GitHub Copilot authorization expired. Reconnect GitHub in Settings → Model providers."
 _REFRESH_SKEW_SECONDS = 60
 
 

@@ -6,12 +6,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import types
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+import core.inference.cached_weight_sha as cws  # noqa: E402
 import core.inference.diffusion_dense_twins as twins  # noqa: E402
 import core.inference.diffusion_te_prequant as tpq  # noqa: E402
 from core.inference import diffusion as dmod  # noqa: E402
@@ -29,6 +31,11 @@ def _hub_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(hc, "HF_HUB_CACHE", str(root))
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(root))
     monkeypatch.delenv(twins.DENSE_TWINS_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_TWIN_SHA_CACHE", raising = False)
+    monkeypatch.setattr(cws, "_store_path", lambda: tmp_path / "weight_sha256.json")
+    monkeypatch.setattr(cws, "_local", {})
+    monkeypatch.setattr(cws, "_persisted", None)
+    monkeypatch.setattr(twins, "_HASHED", {})
     return root
 
 
@@ -490,6 +497,86 @@ def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(m
     assert tpq.disk_full_detail(text, src, downloading = True) is None
 
 
+class _CountingApi:
+    calls = []
+
+    def __init__(self, *a, **k):
+        pass
+
+    def get_paths_info(self, repo, paths, **k):
+        _CountingApi.calls.append((repo, tuple(paths)))
+        return [types.SimpleNamespace(size = 9_349_769_248)]
+
+
+@pytest.mark.parametrize("how", ["argument", "scope", "hub_offline"])
+def test_a_cache_only_disk_diagnostic_never_asks_the_hub(monkeypatch, how):
+    import shutil
+
+    import huggingface_hub
+    import huggingface_hub.constants as hc
+
+    from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
+
+    monkeypatch.setattr(_CountingApi, "calls", [])
+    monkeypatch.setattr(huggingface_hub, "HfApi", _CountingApi)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 4_000_000_000))
+    src = types.SimpleNamespace(
+        kind = "repo", location = "unsloth/Qwen-Image-2.1-FP8", filename = "f.safetensors"
+    )
+    text = "[Errno 28] No space left on device"
+    if how == "argument":
+        note = tpq.disk_full_detail(text, src, downloading = True, local_files_only = True)
+    elif how == "scope":
+        token = _LOCAL_FILES_ONLY.set(True)
+        try:
+            note = tpq.disk_full_detail(text, src, downloading = True)
+        finally:
+            _LOCAL_FILES_ONLY.reset(token)
+    else:
+        monkeypatch.setattr(hc, "HF_HUB_OFFLINE", True)
+        note = tpq.disk_full_detail(text, src, downloading = True)
+    assert _CountingApi.calls == []
+    assert note is not None and "4.0 GB is free" in note and "needs" not in note
+    monkeypatch.setattr(hc, "HF_HUB_OFFLINE", False)
+    note = tpq.disk_full_detail(text, src, downloading = True, local_files_only = False)
+    assert len(_CountingApi.calls) == 1 and "9.3 GB" in note
+
+
+def test_a_cache_only_te_load_with_the_file_missing_makes_no_hub_metadata_call(
+    monkeypatch, _hub_cache
+):
+    import huggingface_hub
+    import huggingface_hub.constants as hc
+
+    monkeypatch.setattr(_CountingApi, "calls", [])
+    monkeypatch.setattr(huggingface_hub, "HfApi", _CountingApi)
+    monkeypatch.setattr(hc, "HF_HUB_OFFLINE", False)
+    seen = []
+    real = huggingface_hub.hf_hub_download
+
+    def _download(*a, **k):
+        seen.append(k.get("local_files_only"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+    fam = next(f for f in _FAMILIES if f.name == "qwen-image-2.1")
+    with tpq.auto_te_request(True):
+        try:
+            tpq.te_prequant_pipe_kwargs(
+                fam,
+                fam.base_repo,
+                te_quant_mode = "int8",
+                target = CUDA_BF16,
+                dtype = None,
+                dense_source = str(_hub_cache),
+                local_files_only = True,
+            )
+        except Exception:  # noqa: BLE001
+            pass  # the checkpoint is not cached: refusing is expected
+    assert seen and all(seen), seen
+    assert _CountingApi.calls == []
+
+
 def test_huggingface_hub_1x_xet_named_blobs_are_verified(tiny, _hub_cache):
     """Regression: the twin was refused on the sha256 of a hub 1.x Xet-named blob."""
     base = _snapshot(_hub_cache, "o/Base", tiny.base_files, xet_layout = True)
@@ -567,3 +654,191 @@ def test_own_shards_without_their_index_read_the_twin(tiny, _hub_cache):
     }
     base = _snapshot(_hub_cache, "o/Base", files)
     assert twins.dense_twin_folder(str(base), "text_encoder") is not None
+
+
+@pytest.mark.parametrize(
+    "class_spec",
+    [
+        ("os", "system"),
+        ("subprocess", "Popen"),
+        ("transformers", "logging"),
+        ("diffusers", "__version__"),
+    ],
+)
+def test_a_twin_loads_only_a_transformers_or_diffusers_model_class(
+    tmp_path, monkeypatch, class_spec
+):
+    # Stand-ins: some CPU shards install neither library.
+    for name, attr in (("transformers", "logging"), ("diffusers", "__version__")):
+        fake = types.ModuleType(name)
+        setattr(fake, attr, types.SimpleNamespace() if attr == "logging" else "0")
+        monkeypatch.setitem(sys.modules, name, fake)
+    with pytest.raises(ValueError):
+        twins.load_twin_component(
+            str(tmp_path), "text_encoder", config_dir = None, class_spec = class_spec, dtype = None
+        )
+
+
+def _fresh_process():
+    """What a Studio restart forgets: every in-memory digest; the record file on disk stays."""
+    twins._HASHED.clear()
+    cws._local.clear()
+    cws._persisted = None
+
+
+@pytest.fixture
+def hashed_bytes(monkeypatch):
+    """Bytes fed to sha256 anywhere; a full file hash shows up as at least its size."""
+    real = hashlib.sha256
+    seen = [0]
+
+    class _Counting:
+        def __init__(self, data = b""):
+            self._h = real()
+            self.update(data)
+
+        def update(self, data):
+            seen[0] += len(memoryview(data))
+            self._h.update(data)
+
+        def hexdigest(self):
+            return self._h.hexdigest()
+
+    monkeypatch.setattr(hashlib, "sha256", _Counting)
+    return seen
+
+
+def _no_symlink_base(tiny, _hub_cache):
+    base = _snapshot(_hub_cache, "o/Base", tiny.base_files, symlinks = False)
+    shards = [base / n for n in tiny.base_files if n.endswith(".safetensors")]
+    return base, shards
+
+
+def test_a_verified_twin_is_not_rehashed_by_the_next_process(tiny, _hub_cache, hashed_bytes):
+    base, shards = _no_symlink_base(tiny, _hub_cache)
+    total = sum(p.stat().st_size for p in shards)
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    assert hashed_bytes[0] >= total
+    _fresh_process()
+    hashed_bytes[0] = 0
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    assert hashed_bytes[0] < total // 2
+
+
+def test_the_twin_digest_kill_switch_rehashes_every_process(
+    tiny, _hub_cache, hashed_bytes, monkeypatch
+):
+    base, shards = _no_symlink_base(tiny, _hub_cache)
+    total = sum(p.stat().st_size for p in shards)
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_TWIN_SHA_CACHE", "0")
+    _fresh_process()
+    hashed_bytes[0] = 0
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    assert hashed_bytes[0] >= total
+
+
+def _flip_payload_byte(path):
+    data = bytearray(path.read_bytes())
+    data[-1] ^= 0xFF
+    return bytes(data)
+
+
+def test_a_same_size_payload_edit_is_rehashed_and_refused(tiny, _hub_cache, hashed_bytes):
+    base, shards = _no_symlink_base(tiny, _hub_cache)
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    target = shards[-1]
+    st = target.stat()
+    with open(target, "r+b") as fh:
+        fh.seek(st.st_size - 1)
+        fh.write(_flip_payload_byte(target)[-1:])
+    os.utime(target, ns = (st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert target.stat().st_size == st.st_size
+    _fresh_process()
+    hashed_bytes[0] = 0
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
+    assert hashed_bytes[0] >= st.st_size
+
+
+def test_a_replaced_file_with_the_same_size_and_mtime_is_rehashed(tiny, _hub_cache, hashed_bytes):
+    """Size and mtime alone would trust a swapped-in file: the inode (Windows: file index) must match too."""
+    base, shards = _no_symlink_base(tiny, _hub_cache)
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    target = shards[-1]
+    st = target.stat()
+    swap = target.with_name("swap.tmp")
+    swap.write_bytes(_flip_payload_byte(target))
+    os.utime(swap, ns = (st.st_atime_ns, st.st_mtime_ns))
+    os.replace(swap, target)
+    new = target.stat()
+    assert (new.st_size, new.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+    if new.st_ino == st.st_ino:
+        pytest.skip(
+            reason = "the filesystem gave the replacement the old inode, so a swap is indistinguishable here"
+        )
+    _fresh_process()
+    hashed_bytes[0] = 0
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
+    assert hashed_bytes[0] >= st.st_size
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "{not json",
+        json.dumps([1, 2, 3]),
+        "BAD_FIELDS",
+        "OTHER_DIGEST",
+    ],
+)
+def test_a_corrupt_or_foreign_record_is_rehashed_never_trusted(
+    tiny, _hub_cache, hashed_bytes, tmp_path, record
+):
+    base, shards = _no_symlink_base(tiny, _hub_cache)
+    store = tmp_path / "weight_sha256.json"
+    target = shards[-1]
+    real = os.path.realpath(target)
+    st = os.stat(real)
+    if record == "BAD_FIELDS":
+        record = json.dumps({real: ["x", None, "y", {}, []]})
+    elif record == "OTHER_DIGEST":
+        # Identity matches but the digest is not the pinned one: hash again, never pass on the record.
+        record = json.dumps({real: [st.st_size, st.st_mtime_ns, "0" * 64, st.st_ino, st.st_dev]})
+    store.write_text(record)
+    hashed_bytes[0] = 0
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") == str(base / "text_encoder")
+    assert hashed_bytes[0] >= st.st_size
+
+
+def test_a_record_whose_file_does_not_match_the_pin_refuses_in_every_process(
+    tiny, _hub_cache, hashed_bytes
+):
+    files = dict(tiny.base_files)
+    name = "text_encoder/model-00002-of-00002.safetensors"
+    blob = bytearray(files[name])
+    blob[-1] ^= 0xFF
+    files[name] = bytes(blob)
+    _snapshot(_hub_cache, "o/Base", files, symlinks = False)
+    for _ in range(2):
+        _fresh_process()
+        hashed_bytes[0] = 0
+        assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
+        assert hashed_bytes[0] >= len(blob)
+
+
+def test_a_file_that_changes_while_hashing_is_not_recorded(tiny, _hub_cache, monkeypatch, tmp_path):
+    base, shards = _no_symlink_base(tiny, _hub_cache)
+    real_digest = cws._digest_file
+
+    def _touch_then_digest(path):
+        out = real_digest(path)
+        st = os.stat(path)
+        os.utime(path, ns = (st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        return out
+
+    monkeypatch.setattr(cws, "_digest_file", _touch_then_digest)
+    assert twins.dense_twin_folder("o/Turbo", "text_encoder") is None
+    store = tmp_path / "weight_sha256.json"
+    assert not store.exists() or not any(
+        os.path.realpath(p) in json.loads(store.read_text()) for p in shards
+    )

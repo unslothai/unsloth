@@ -127,8 +127,9 @@ def test_inactive_source_uses_scoped_online_status(
     "blob_state",
     ["complete", "incomplete", "online-only", "copy", "copy-no-manifest", "copy-other-revision"],
 )
+@pytest.mark.parametrize("upstream_lookup_failed", [False, True])
 def test_a_larger_remote_revision_offers_an_update_for_a_completed_old_blob(
-    cache_locations, monkeypatch, blob_state
+    cache_locations, monkeypatch, blob_state, upstream_lookup_failed
 ):
     from hub.utils.download_manifest import ExpectedFile, write_manifest
     from hub.utils.gguf import GgufVariantInfo
@@ -195,6 +196,8 @@ def test_a_larger_remote_revision_offers_an_update_for_a_completed_old_blob(
         gguf_variants, "list_gguf_variants", lambda *a, **kw: ([variant], False, [])
     )
     monkeypatch.setattr(gguf_variants, "_variant_requirement_cache_get", lambda *a: requirement)
+    upstream_requirements = {} if upstream_lookup_failed else None
+    monkeypatch.setattr(gguf_variants, "_hf_update_requirements", lambda *a: upstream_requirements)
     inventory_scan.invalidate_hf_cache_scans()
 
     response = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id))

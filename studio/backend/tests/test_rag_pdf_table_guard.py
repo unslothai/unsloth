@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PDF Markdown skips pymupdf4llm's lines_strict table search only where it cannot find a table."""
-
 from __future__ import annotations
 
 import random
@@ -56,8 +54,7 @@ def _lined_table(
 
 
 def _sample_pdf(path):
-    """Pages: plain text, lined table, text-aligned table without lines, one rule,
-    a large background fill, a rotated lined table, a boxed note."""
+    """Pages: plain, lined table, unlined table, one rule, background fill, rotated table, boxed note."""
     doc = pymupdf.open()
     p = doc.new_page()
     _text(p, 80, "Chapter One")

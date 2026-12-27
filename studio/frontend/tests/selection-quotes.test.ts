@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type * as SelectionQuoteLayerModule from "../src/components/assistant-ui/selection-quote-layer.tsx";
+import { normalizeQuoteText } from "../src/features/chat/quotes/quote-prompt.ts";
+import { useSelectionQuotes } from "../src/features/chat/quotes/selection-quotes-store.ts";
+import {
+  annotationsContentText,
+  parseAnnotationsContent,
+} from "../src/features/chat/utils/document-annotations.ts";
+import { readSrc } from "./helpers/kit.ts";
+import {
+  type StubElement,
+  loadWithStubs,
+  stubJsxRuntime,
+} from "./helpers/module-stubs.ts";
+
+test("chat annotations round-trip, comment optional", () => {
+  const annotations = {
+    file: "Release notes",
+    chat: true,
+    items: [
+      { quote: "Remote access", request: "Windows too?" },
+      { quote: "New models", request: "" },
+    ],
+  };
+  const text = annotationsContentText(annotations);
+  assert.match(
+    text,
+    /^<document_annotations file="Release notes" chat="true">/,
+  );
+  assert.deepEqual(parseAnnotationsContent(text), annotations);
+  assert.equal(
+    parseAnnotationsContent(
+      annotationsContentText({ file: "a.pdf", items: [] }),
+    )?.chat,
+    undefined,
+  );
+});
+
+test("quotes are kept per chat", () => {
+  const store = useSelectionQuotes.getState();
+  const id = store.add("a", "alpha", null);
+  store.add("b", "beta", null);
+  store.setComment("a", id, " note ");
+  assert.equal(useSelectionQuotes.getState().byThread.a?.[0]?.comment, "note");
+  store.clear("a");
+  assert.equal(useSelectionQuotes.getState().byThread.a, undefined);
+  assert.equal(useSelectionQuotes.getState().byThread.b?.length, 1);
+  store.clear("b");
+});
+
+test("quotes are staged after the send gates, before the queue branch", () => {
+  const source = readSrc("components/assistant-ui/thread.tsx");
+  const submit = source.indexOf("const handleSubmit = useCallback(");
+  const stage = source.indexOf("stageSelectionQuotes(intent)", submit);
+  assert.ok(
+    stage > source.indexOf("if (disabled || shouldBlockSend()) {", submit),
+  );
+  assert.ok(stage < source.indexOf("const liveThreadIsRunning =", stage));
+  const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
+  assert.match(layer, /<Mark\b[\s\S]*<CommentForm\b/);
+});
+
+test("Read aloud speaks the selection once, and never a stale one", async () => {
+  const { readSelectionNext, takeReadSelection } = await import(
+    "../src/features/chat/voice/read-aloud-selection.ts"
+  );
+  readSelectionNext("just this", 1000);
+  assert.equal(takeReadSelection(1500), "just this");
+  assert.equal(takeReadSelection(1600), null);
+  readSelectionNext("too old", 1000);
+  assert.equal(takeReadSelection(4000), null);
+  assert.match(
+    readSrc("features/chat/adapters/studio-speech-synthesis-adapter.ts"),
+    /takeReadSelection\(\);[\s\S]{0,120}selected \?\? \(routed \? routed\.text : spokenText\)/,
+  );
+});
+
+test("a triple-click boundary may not pull in later messages; reopening drops a stale draft", () => {
+  const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
+  // The selection's last text node must sit in the same reply as its first.
+  assert.match(layer, /!reply\.contains\(last\)/);
+  assert.match(
+    layer,
+    /typed\.session === session \? typed\.text : \(editing\?\.comment \?\? ""\)/,
+  );
+});
+
+test("parked sends stage quotes; focus leaving the comment form saves it", () => {
+  const source = readSrc("components/assistant-ui/thread.tsx");
+  const release = source.indexOf(
+    "// Fire the parked send once all waits clear",
+  );
+  // With the parked send's own follow-up behavior, not the current default.
+  const staged = source.indexOf(
+    "stageQuotesRef.current(\n        followUpSubmitIntent(useChatPreferencesStore.getState().followUpBehavior, behavior),",
+    release,
+  );
+  assert.ok(staged > release);
+  assert.ok(staged < source.indexOf("sendReservedComposer();", release));
+  assert.match(
+    readSrc("components/assistant-ui/selection-quote-layer.tsx"),
+    /addEventListener\("focusin", onFocusIn, true\)/,
+  );
+});
+
+test("a whole-paragraph selection is read from its text, not from the next block's button", () => {
+  const layer = readSrc("components/assistant-ui/selection-quote-layer.tsx");
+  assert.match(
+    layer,
+    /selectedTextNodes\(selected\)\.filter\(\s*\(text\) => !text\.parentElement\?\.closest\(EDITABLE_SELECTOR\),?\s*\)/,
+  );
+  assert.match(
+    layer,
+    /!\(text === range\.endContainer && range\.endOffset === 0\)/,
+  );
+});
+
+test("the toolbar's buttons take a formula once, and put the page back", () => {
+  let swapped = false;
+  const passage = { getAttribute: () => "message", closest: () => passage };
+  const range = {
+    startContainer: { parentElement: passage },
+    compareBoundaryPoints: (_how: number, other: unknown) => (other === range ? 0 : 1),
+    cloneRange: () => range,
+  };
+  let selected: unknown = "moved on by a key";
+  let picked: unknown = { text: "Take 1010 mg", range };
+  const taken: string[] = [];
+  const store = {
+    byThread: {},
+    editing: null,
+    add: (_thread: string, text: string) => taken.push(text),
+    openEditor: () => {},
+  };
+  Object.assign(globalThis, {
+    Node: { ELEMENT_NODE: 1 },
+    Range: { START_TO_START: 0, END_TO_END: 2 },
+    document: {
+      getSelection: () => ({
+        rangeCount: 1,
+        getRangeAt: () => selected,
+        removeAllRanges() {
+          selected = "moved on by a key";
+        },
+        addRange(added: unknown) {
+          selected = added;
+        },
+        toString: () => (selected !== range ? "another" : swapped ? "Take 10 mg" : "Take 1010 mg"),
+      }),
+    },
+  });
+  const { SelectionQuoteLayer } = loadWithStubs<typeof SelectionQuoteLayerModule>(
+    new URL("../src/components/assistant-ui/selection-quote-layer.tsx", import.meta.url),
+    {
+      react: {
+        useCallback: (callback: unknown) => callback,
+        useEffect: () => {},
+        useLayoutEffect: () => {},
+        useRef: (current: unknown) => ({ current }),
+        useState: (value: unknown) => {
+          const state = picked ?? value;
+          picked = undefined;
+          return [state, () => {}];
+        },
+      },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "react-dom": { createPortal: (node: unknown) => node },
+      "@assistant-ui/react": {
+        useAui: () => ({ thread: () => ({ message: () => ({ speak() {} }) }) }),
+      },
+      "@hugeicons/react": {},
+      "@/features/browser": { panelViewsAvailable: () => true },
+      "@/features/browser/annotate-parts": {},
+      "@/features/chat/quotes/quote-prompt": { normalizeQuoteText },
+      "@/features/chat/quotes/selection-quotes-store": {
+        EMPTY_QUOTES: [],
+        useSelectionQuotes: Object.assign(
+          (select: (state: typeof store) => unknown) => select(store),
+          { getState: () => store },
+        ),
+      },
+      "@/features/chat/runtime-provider": { useInDetachedChat: () => false },
+      "@/features/chat/side-chat-return": { askInSideChat: (text: string) => taken.push(text) },
+      "@/features/chat/voice/read-aloud-selection": {
+        readSelectionNext: (text: string) => taken.push(text),
+      },
+      "@/features/settings/stores/voice-settings-store": { useVoiceSettingsStore: () => true },
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/action-bar-icons": {},
+      "@/lib/utils": { cn: () => "" },
+      "./thread-fast-copy": {
+        swapFormulas: () => {
+          swapped = true;
+          return () => {
+            swapped = false;
+          };
+        },
+      },
+    },
+  );
+  const layer = SelectionQuoteLayer({
+    threadKey: "thread",
+    viewportRef: { current: null },
+  } as never) as unknown;
+  const press = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(press);
+    const element = node as StubElement | null;
+    if (element?.type === "button") (element.props.onClick as () => void)();
+    else if (element?.props) press(element.props.children);
+  };
+
+  press(layer);
+
+  assert.deepEqual(taken, ["Take 10 mg", "Take 10 mg", "Take 10 mg"]);
+  assert.equal(swapped, false);
+});

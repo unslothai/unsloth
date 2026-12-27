@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 DENSE_TWINS_ENV = "UNSLOTH_DIFFUSION_DENSE_TWINS"
+# Off: a twin outside hash-named blobs is hashed again in every process.
+TWIN_SHA_CACHE_ENV = "UNSLOTH_DIFFUSION_TWIN_SHA_CACHE"
 
 
 @dataclass(frozen = True)
@@ -177,6 +179,13 @@ def _file_sha256(path: str) -> str:
     return _HASHED[key]
 
 
+def _matches_pin(path: str, sha: str) -> bool:
+    if os.environ.get(TWIN_SHA_CACHE_ENV, "1").strip().lower() not in ("0", "false", "off", "no"):
+        from .cached_weight_sha import file_matches_sha256
+        return file_matches_sha256(path, sha)
+    return _file_sha256(path) == sha
+
+
 def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
     """Blob name (sha256 or Xet) when hash-named; else tensor digest, then file sha256 (headers miss payload edits)."""
     unhashed = []
@@ -197,7 +206,7 @@ def _verified(group: TwinGroup, copy: TwinCopy, paths: list[str]) -> bool:
     if tensor_digest(paths) != group.tensor_digest:
         return False
     try:
-        return all(_file_sha256(path) == sha for path, sha in unhashed)
+        return all(_matches_pin(path, sha) for path, sha in unhashed)
     except OSError:
         return False
 
@@ -314,10 +323,19 @@ def twin_plan_drop(
 def load_twin_component(
     folder: str, component: str, *, config_dir: Optional[str], class_spec: Any, dtype: Any
 ) -> Any:
-    import importlib
-
-    library, class_name = class_spec[0], class_spec[1]
-    cls = getattr(importlib.import_module(str(library)), str(class_name))
+    library, class_name = str(class_spec[0]), str(class_spec[1])
+    # model_index.json is repo metadata: never import a module it names.
+    if library == "transformers":
+        import transformers as module
+    elif library == "diffusers":
+        import diffusers as module
+    else:
+        raise ValueError(f"{component} names library {library!r}, not transformers or diffusers")
+    cls = getattr(module, class_name, None)
+    if not isinstance(cls, type) or not callable(getattr(cls, "from_pretrained", None)):
+        raise ValueError(
+            f"{component} names {library}.{class_name}, which is not a loadable model class"
+        )
     kwargs: dict[str, Any] = {
         "low_cpu_mem_usage": True,
         "use_safetensors": True,
@@ -327,12 +345,11 @@ def load_twin_component(
         config_cls = getattr(cls, "config_class", None)
         if config_cls is not None:
             kwargs["config"] = config_cls.from_pretrained(config_dir)
-    if str(library) == "transformers":
-        import transformers
+    if library == "transformers":
         from packaging import version
         key = (
             "dtype"
-            if version.parse(transformers.__version__) >= version.parse("4.56.0")
+            if version.parse(module.__version__) >= version.parse("4.56.0")
             else "torch_dtype"
         )
     else:

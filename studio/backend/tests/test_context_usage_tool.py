@@ -1,347 +1,230 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""get_context_usage lets the model read how full its own context window is (#21421).
-
-The model had no way to see its window filling up, so it could not decide on its own to wrap up
-or summarise before compaction removed older turns. The tool is opt-in by name, never asks for
-approval, and reports the prompt count the tool loop itself measured.
-"""
-
-from __future__ import annotations
-
+import asyncio
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
-if _BACKEND_DIR not in sys.path:
-    sys.path.insert(0, _BACKEND_DIR)
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+from core.inference import tools
 
-from core.inference import tools as tools_module  # noqa: E402
-from core.inference.context_usage_tool import (  # noqa: E402
-    CONTEXT_USAGE_TOOL,
-    CONTEXT_USAGE_TOOL_NAME,
-    context_status,
-    context_usage_report,
-)
-from test_no_progress_tool_results import (  # noqa: E402
-    _WEB_SEARCH_TOOL,
-    _done,
-    _make_backend,
-    _sse,
-)
+NAME = "get_context_usage"
 
 
-def _usage(
-    used,
-    window = 10_000,
-    **extra,
+def _catalog(
+    monkeypatch,
+    enabled,
+    on = True,
 ):
-    return {"context_window": window, "tokens_used": used, **extra}
+    from routes import inference
 
-
-# ── the report ───────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "used, status",
-    [
-        (0, "healthy"),
-        (5_999, "healthy"),
-        (6_000, "warning"),
-        (7_999, "warning"),
-        (8_000, "critical"),
-        (9_999, "critical"),
-        (10_000, "overflow"),
-        (12_500, "overflow"),
-    ],
-)
-def test_the_status_follows_the_issue_thresholds(used, status):
-    report = json.loads(context_usage_report(_usage(used)))
-
-    assert report["status"] == status
-    assert report["tokens_used"] == used
-    assert report["tokens_remaining"] == max(0, 10_000 - used)
-    assert report["percent_used"] == round(used / 100, 1)
-    assert report["recommendation"]
-
-
-def test_the_figures_the_loop_passed_are_reported():
-    report = json.loads(
-        context_usage_report(
-            _usage(
-                3_000,
-                exact = True,
-                messages = 7,
-                auto_compaction = True,
-                compaction = "checkpoint",
-            ),
-            archived = True,
-        )
-    )
-
-    assert report == {
-        "context_window_tokens": 10_000,
-        "tokens_used": 3_000,
-        "tokens_remaining": 7_000,
-        "percent_used": 30.0,
-        "status": "healthy",
-        "warning_at_percent": 60.0,
-        "critical_at_percent": 80.0,
-        "recommendation": report["recommendation"],
-        "message_count": 7,
-        "auto_compaction": True,
-        "compaction": "checkpoint",
-        "earlier_turns_archived": True,
-    }
-
-
-def test_an_estimate_says_so_and_compaction_off_names_no_policy():
-    report = json.loads(
-        context_usage_report(_usage(100, exact = False, auto_compaction = False, compaction = "rolling"))
-    )
-
-    assert report["estimated"] is True
-    assert report["auto_compaction"] is False
-    assert "compaction" not in report
-
-
-@pytest.mark.parametrize(
-    "threshold, critical",
-    [
-        (0.9, 90.0),
-        (90, 90.0),  # a model that writes a percentage
-        (0.1, 25.0),  # clamped, or warning would start below zero
-        (1.5, 25.0),  # read as 1.5%, then clamped
-        (150, 80.0),  # neither a share nor a percentage
-        (True, 80.0),  # bool is an int
-        ("0.5", 80.0),
-        (None, 80.0),
-    ],
-)
-def test_the_threshold_argument_moves_the_bands(threshold, critical):
-    report = json.loads(context_usage_report(_usage(5_000), {"threshold": threshold}))
-
-    assert report["critical_at_percent"] == critical
-    assert report["warning_at_percent"] == round(critical - 20.0, 1)
-    assert report["status"] == context_status(0.5, critical / 100)
-
-
-@pytest.mark.parametrize(
-    "usage",
-    [
-        None,
-        {},
-        {"context_window": 0, "tokens_used": 10},
-        {"context_window": 4096},
-        {"context_window": 4096, "tokens_used": -1},
-        {"context_window": True, "tokens_used": 1},
-        {"context_window": "4096", "tokens_used": 1},
-    ],
-)
-def test_an_unmeasured_request_is_an_error_not_made_up_figures(usage):
-    result = context_usage_report(usage)
-
-    assert result.startswith("Error:")
-    assert "not measured" in result
-
-
-# ── dispatch and policy ──────────────────────────────────────
-
-
-def test_execute_tool_answers_from_the_usage_it_was_handed(monkeypatch):
-    monkeypatch.setattr(tools_module, "_thread_has_archive", lambda thread_id: False)
-
-    report = json.loads(
-        tools_module.execute_tool(
-            CONTEXT_USAGE_TOOL_NAME,
-            {},
-            thread_id = "thread-1",
-            context_usage = _usage(8_500),
-        )
-    )
-
-    assert report["status"] == "critical"
-    assert report["earlier_turns_archived"] is False
-
-
-def test_execute_tool_without_usage_does_not_read_the_archive(monkeypatch):
-    def _boom(_thread_id):
-        raise AssertionError("no figures to report, so nothing to add")
-
-    monkeypatch.setattr(tools_module, "_thread_has_archive", _boom)
-
-    assert tools_module.execute_tool(CONTEXT_USAGE_TOOL_NAME, {}, thread_id = "t").startswith(
-        "Error:"
-    )
-
-
-def test_the_tool_never_asks_for_approval():
-    assert tools_module.never_needs_approval(CONTEXT_USAGE_TOOL_NAME)
-    assert tools_module.is_always_safe_tool(CONTEXT_USAGE_TOOL_NAME)
-
-
-def test_the_schema_takes_no_required_arguments():
-    function = CONTEXT_USAGE_TOOL["function"]
-
-    assert function["name"] == CONTEXT_USAGE_TOOL_NAME
-    assert "required" not in function["parameters"]
-    assert CONTEXT_USAGE_TOOL not in tools_module.ALL_TOOLS
-
-
-# ── the catalog ──────────────────────────────────────────────
-
-
-def _payload(enabled_tools):
-    return SimpleNamespace(
-        enabled_tools = enabled_tools,
+    monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
+    payload = SimpleNamespace(
+        enabled_tools = enabled,
         rag_scope = None,
         thread_id = None,
-        bypass_permissions = True,
+        bypass_permissions = False,
         deep_research_armed = None,
     )
-
-
-def _catalog_names(
-    monkeypatch,
-    enabled_tools,
-    tools_on = True,
-):
-    import asyncio
-
-    from routes import inference as routes_inference
-
-    monkeypatch.setattr(routes_inference, "_enabled_agent_skills", lambda: [])
-    monkeypatch.setattr(routes_inference, "_thread_has_conversation_archive", lambda _t: False)
-    tools = asyncio.run(
-        routes_inference._select_request_tools(
-            _payload(enabled_tools),
-            tools_on = tools_on,
+    return asyncio.run(
+        inference._select_request_tools(
+            payload,
+            tools_on = on,
             mcp_allowed = False,
             ui_events = False,
         )
     )
-    return [tool["function"]["name"] for tool in tools]
 
 
-def test_the_catalog_offers_it_only_when_asked_for_by_name(monkeypatch):
-    assert CONTEXT_USAGE_TOOL_NAME in _catalog_names(
-        monkeypatch, ["web_search", CONTEXT_USAGE_TOOL_NAME]
-    )
-    assert CONTEXT_USAGE_TOOL_NAME not in _catalog_names(monkeypatch, ["web_search"])
-    # The default catalog (no allow-list) is unchanged.
-    assert CONTEXT_USAGE_TOOL_NAME not in _catalog_names(monkeypatch, None)
-    assert CONTEXT_USAGE_TOOL_NAME not in _catalog_names(
-        monkeypatch, [CONTEXT_USAGE_TOOL_NAME], tools_on = False
-    )
-
-
-# ── the GGUF tool loop ───────────────────────────────────────
-
-
-def _usage_call():
-    return _sse(
-        {
-            "tool_calls": [
-                {
-                    "index": 0,
-                    "id": "call_0",
-                    "function": {"name": CONTEXT_USAGE_TOOL_NAME, "arguments": "{}"},
-                }
-            ]
-        }
-    )
+def test_opt_in_only(monkeypatch):
+    assert [t["function"]["name"] for t in _catalog(monkeypatch, [NAME])] == [NAME]
+    for enabled, on in [(None, True), ([], True), (["web_search"], True), ([NAME], False)]:
+        assert NAME not in [t["function"]["name"] for t in _catalog(monkeypatch, enabled, on)]
+    assert tools.never_needs_approval(NAME) and tools.is_always_safe_tool(NAME)
 
 
 @pytest.mark.parametrize(
-    "context_overflow, auto", [("truncate_oldest", True), (None, False), ("error", False)]
+    "used,status",
+    [
+        (0, "healthy"),
+        (5999, "healthy"),
+        (6000, "warning"),
+        (7999, "warning"),
+        (8000, "critical"),
+        (9999, "critical"),
+        (10000, "overflow"),
+        (12500, "overflow"),
+    ],
 )
-def test_the_gguf_loop_hands_over_its_own_prompt_count(monkeypatch, context_overflow, auto):
-    received: list[dict] = []
-
-    def _execute(name, arguments, **kwargs):
-        received.append(kwargs.get("context_usage"))
-        return context_usage_report(kwargs.get("context_usage"), arguments)
-
-    payloads: list[dict] = []
-    backend = _make_backend(
-        monkeypatch,
-        [[_usage_call(), _done()], [_sse({"content": "Plenty left."}), _done()]],
-        payloads,
+def test_status(used, status):
+    result = tools.execute_tool(
+        NAME, {}, context_usage = {"context_window": 10000, "tokens_used": used}
     )
-    backend._effective_context_length = 32_768
-    monkeypatch.setattr(backend, "count_chat_tokens", lambda *_a, **_k: 21_000)
-    monkeypatch.setattr("core.inference.tools.execute_tool", _execute)
+    report = json.loads(result)
+    assert report["status"] == status
+    assert report["tokens_remaining"] == max(0, 10000 - used)
+    assert report["percent_used"] == round(used / 100, 1)
+    assert report["recommendation"]
 
-    events = list(
-        backend.generate_chat_completion_with_tools(
-            messages = [{"role": "user", "content": "How full is your context?"}],
-            tools = [_WEB_SEARCH_TOOL, CONTEXT_USAGE_TOOL],
-            max_tool_iterations = 4,
-            context_overflow = context_overflow,
+
+@pytest.mark.parametrize(
+    "threshold,critical",
+    [
+        (0.9, 90),
+        (90, 90),
+        (0.1, 25),
+        (1.5, 25),
+        (150, 80),
+        (True, 80),
+        ("0.5", 80),
+        (None, 80),
+    ],
+)
+def test_threshold(threshold, critical):
+    from core.inference.context_usage_tool import context_usage_report
+
+    usage = {"context_window": 100, "tokens_used": 80}
+    report = json.loads(context_usage_report(usage, {"threshold": threshold}))
+    assert report["critical_at_percent"] == critical
+    assert report["warning_at_percent"] == critical - 20
+    assert report["status"] == ("warning" if critical == 90 else "critical")
+
+
+@pytest.mark.parametrize("window,used", [(0, 1), (4096, None), (4096, -1), (True, 1), ("4096", 1)])
+def test_invalid_count(window, used):
+    from core.inference.context_usage_tool import context_usage_report
+    assert context_usage_report({"context_window": window, "tokens_used": used}).startswith(
+        "Error:"
+    )
+
+
+def test_report_too_large_for_remaining_budget():
+    result = tools.execute_tool(
+        NAME,
+        {},
+        result_budget_tokens = 2,
+        context_tokens = 8192,
+        context_usage = {"context_window": 8192, "tokens_used": 8190},
+    )
+    assert result.startswith("Error: Too little context")
+
+
+def test_archive_for_current_thread(monkeypatch):
+    from core.rag import conversation_archive
+    monkeypatch.setattr(conversation_archive, "has_archive", lambda thread: thread == "t1")
+    for thread in ("t1", "t2"):
+        result = tools.execute_tool(
+            NAME, {}, thread_id = thread, context_usage = {"context_window": 100, "tokens_used": 42}
         )
-    )
-
-    usage = received[0]
-    assert usage["context_window"] == 32_768
-    assert usage["tokens_used"] == 21_000
-    assert usage["exact"] is True
-    assert usage["auto_compaction"] is auto
-    assert usage["messages"] >= 2
-    result = next(e["result"] for e in events if e.get("type") == "tool_end")
-    assert json.loads(result)["status"] == "warning"
-    # The model reads the report on its next pass.
-    replayed = [m for m in payloads[-1]["messages"] if m.get("role") == "tool"]
-    assert replayed and '"status": "warning"' in replayed[-1]["content"]
+        assert json.loads(result)["earlier_turns_archived"] == (thread == "t1")
 
 
-def test_other_tools_are_not_handed_the_usage(monkeypatch):
-    received: list[object] = []
+def _call(call_id):
+    return {"index": 0, "id": call_id, "function": {"name": NAME, "arguments": "{}"}}
 
-    def _execute(name, arguments, **kwargs):
-        received.append(kwargs.get("context_usage", "absent"))
-        return "ok"
 
+@pytest.mark.parametrize(
+    "overflow,auto", [("truncate_oldest", True), (None, False), ("error", False)]
+)
+def test_gguf(monkeypatch, overflow, auto):
+    from test_no_progress_tool_results import _done, _make_backend, _sse
+
+    payloads = []
     backend = _make_backend(
         monkeypatch,
         [
-            [
-                _sse(
-                    {
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "id": "call_0",
-                                "function": {
-                                    "name": "web_search",
-                                    "arguments": json.dumps({"query": "x"}),
-                                },
-                            }
-                        ]
-                    }
-                ),
-                _done(),
-            ],
+            [_sse({"tool_calls": [_call("c1")]}), _done()],
             [_sse({"content": "Done."}), _done()],
         ],
-        [],
+        payloads,
     )
-    monkeypatch.setattr(backend, "count_chat_tokens", lambda *_a, **_k: 100)
-    monkeypatch.setattr("core.inference.tools.execute_tool", _execute)
-
+    backend._effective_context_length = 32768
+    monkeypatch.setattr(backend, "count_chat_tokens", lambda *a, **k: 21000)
     list(
         backend.generate_chat_completion_with_tools(
-            messages = [{"role": "user", "content": "search"}],
-            tools = [_WEB_SEARCH_TOOL, CONTEXT_USAGE_TOOL],
-            max_tool_iterations = 4,
+            messages = [{"role": "user", "content": "How full is your context?"}],
+            tools = _catalog(monkeypatch, [NAME]),
+            context_overflow = overflow,
+            context_policy = "checkpoint",
         )
     )
+    report = json.loads(next(m["content"] for m in payloads[-1]["messages"] if m["role"] == "tool"))
+    assert report["context_window_tokens"] == 32768
+    assert report["tokens_used"] == 21000 and "estimated" not in report
+    assert report["status"] == "warning" and report["message_count"] >= 2
+    assert report["auto_compaction"] is auto
+    assert report.get("compaction") == ("checkpoint" if auto else None)
 
-    assert received == ["absent"]
+
+@pytest.mark.parametrize("count", [None, 7000])
+def test_safetensors(monkeypatch, count):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    replies = iter(['<tool_call>{"name":"get_context_usage","arguments":{}}</tool_call>', "Done."])
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = lambda messages: iter([next(replies)]),
+            messages = [{"role": "user", "content": "Check the window."}],
+            tools = _catalog(monkeypatch, [NAME]),
+            execute_tool = tools.execute_tool,
+            context_length = 8192,
+            generation_stats_holder = {"stats": {"usage": {"prompt_tokens": 6100}}},
+            count_prompt = lambda *_: count,
+        )
+    )
+    report = json.loads(next(e["result"] for e in events if e["type"] == "tool_end"))
+    assert report.get("estimated", False) is (count is None)
+    assert report["tokens_used"] >= 6100 if count is None else report["tokens_used"] == count
+
+
+def test_provider_refreshes_usage_on_identical_calls(monkeypatch):
+    from test_external_tool_result_fits_window import (
+        _ANSWER_TURN,
+        _DONE,
+        _forwarded,
+        _results,
+        _serves,
+        _sse,
+    )
+
+    turns = []
+    for prompt in (6100, 6700):
+        usage = {"prompt_tokens": prompt, "completion_tokens": 12}
+        turns.append(
+            [
+                _sse({"tool_calls": [_call(str(prompt))]}),
+                _sse(finish = "tool_calls"),
+                "data: " + json.dumps({"choices": [], "usage": usage}),
+                _DONE,
+            ]
+        )
+    messages = _forwarded(
+        [*turns, _ANSWER_TURN], catalog = _catalog(monkeypatch, [NAME]), served_window = _serves(8192)
+    )
+    reports = list(map(json.loads, _results(messages)))
+    assert [r["tokens_used"] for r in reports] == [6112, 6712]
+    assert [r["status"] for r in reports] == ["warning", "critical"]
+    assert all("estimated" not in r for r in reports)
+
+
+@pytest.mark.parametrize("window", [8192, None])
+def test_provider_without_counts(monkeypatch, window):
+    from test_external_tool_result_fits_window import (
+        _ANSWER_TURN,
+        _DONE,
+        _forwarded,
+        _results,
+        _serves,
+        _sse,
+    )
+
+    turn = [_sse({"tool_calls": [_call("c1")]}), _sse(finish = "tool_calls"), _DONE]
+    messages = _forwarded(
+        [turn, _ANSWER_TURN], catalog = _catalog(monkeypatch, [NAME]), served_window = _serves(window)
+    )
+    (result,) = _results(messages)
+    if window:
+        assert json.loads(result)["estimated"] is True
+    else:
+        assert result.startswith("Error:") and "not measured" in result

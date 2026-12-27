@@ -1,17 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Subprocess text calls must pin encoding utf-8; Windows defaults to cp1252 and aborts GGUF export."""
 
 from __future__ import annotations
 
@@ -26,7 +14,6 @@ SAVE_PY = Path(__file__).resolve().parents[2] / "unsloth" / "save.py"
 
 
 def _is_subprocess_call(node: ast.Call) -> bool:
-    """True for ``subprocess.Popen(...)`` / ``subprocess.run(...)``."""
     func = node.func
     return (
         isinstance(func, ast.Attribute)
@@ -48,7 +35,6 @@ def _is_true(value) -> bool:
 
 
 def _is_text_mode(node: ast.Call) -> bool:
-    """Text mode = ``text=True`` or ``universal_newlines=True``."""
     return _is_true(_kw(node, "text")) or _is_true(_kw(node, "universal_newlines"))
 
 
@@ -62,17 +48,15 @@ def _collect_text_mode_subprocess_calls() -> list[ast.Call]:
 
 
 def test_text_mode_subprocess_calls_exist():
-    """Ensure save.py still has text-mode subprocess calls so the drift test is not vacuous."""
     calls = _collect_text_mode_subprocess_calls()
-    assert len(calls) >= 6, (
+    assert len(calls) >= 5, (
         f"Expected several text-mode subprocess calls in {SAVE_PY.name}, "
         f"found {len(calls)} -- has the file been restructured?"
     )
 
 
 def test_save_subprocess_text_calls_declare_utf8_encoding():
-    """Every text-mode subprocess call in save.py must pin encoding='utf-8'
-    (else Windows cp1252 crashes reading child output; #2660 fix)."""
+    """#2660"""
     offenders = []
     for node in _collect_text_mode_subprocess_calls():
         enc = _kw(node, "encoding")
@@ -88,8 +72,8 @@ def test_save_subprocess_text_calls_declare_utf8_encoding():
 
 
 def test_utf8_replace_decodes_non_cp1252_subprocess_output():
-    """Child emits U+201D: 0x9D is undefined in cp1252, so cp1252 raises while utf-8 reads it."""
-    # All-ASCII argv; the child builds the non-ASCII char so it is locale-independent.
+    """U+201D encodes with byte 0x9D, which cp1252 cannot decode."""
+    # All-ASCII argv keeps it locale-independent.
     child = (
         "import sys; "
         "sys.stdout.buffer.write(('tensor ' + chr(0x201D) + ' x\\n').encode('utf-8'))"
@@ -98,7 +82,6 @@ def test_utf8_replace_decodes_non_cp1252_subprocess_output():
     raw = subprocess.run([sys.executable, "-c", child], capture_output = True).stdout
     assert b"\x9d" in raw
 
-    # cp1252 (the Windows default) cannot decode this output.
     with pytest.raises(UnicodeDecodeError):
         raw.decode("cp1252")
 

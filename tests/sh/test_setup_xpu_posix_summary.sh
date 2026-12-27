@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The POSIX summary must recognise a working Intel XPU runtime, and setup.sh must raise the
-# bnb floor for it. Runs for real against built venv trees, not mocked.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -26,7 +24,6 @@ check() {
     fi
 }
 
-# Builds a venv whose torch reports $1 and whose xpu runtime answers $2 (ok|broken|none).
 make_venv() {
     _v="$WORK/venv_$3"
     rm -rf "$_v"
@@ -45,7 +42,6 @@ make_venv() {
     printf '%s' "$_v"
 }
 
-# Runs the block against a venv and echoes "<is_xpu> <ready> <bnb_fired>".
 run_case() {
     (
         VENV_DIR="$1"
@@ -70,7 +66,6 @@ run_case() {
 
 echo "a working XPU runtime is recognised, and only a real one"
 check "xpu wheel + runtime ok"   "$(run_case "$(make_venv '2.9.1+xpu' ok a)")"     "true true yes"
-# A +xpu wheel on a host with a dead driver: raise the bnb floor, but claim no GPU.
 check "xpu wheel + runtime dead" "$(run_case "$(make_venv '2.9.1+xpu' broken b)")" "true false yes"
 check "cuda wheel"               "$(run_case "$(make_venv '2.9.1+cu128' ok c)")"   "false false no"
 check "rocm wheel"               "$(run_case "$(make_venv '2.9.1+rocm6.4' ok d)")" "false false no"
@@ -80,7 +75,7 @@ check "no venv at all"           "$(run_case "$WORK/nope")"                     
 check "xpu wheel, no interpreter" "$(run_case "$(make_venv '2.9.1+xpu' none g)")"  "true false yes"
 
 echo "the summary has an XPU arm, ranked below NVIDIA and AMD"
-# Anchored at column 0: both flags are re-tested later inside indented blocks.
+# Column 0 anchor: both flags are re-tested in indented blocks.
 _arm=$(grep -n '^elif \[ "\$_setup_xpu_ready" = true \]; then' "$SETUP_SH" | head -1 | cut -d: -f1)
 _nv=$(grep -n '^if \[ "\$_setup_nvidia_usable" = true \]; then' "$SETUP_SH" | head -1 | cut -d: -f1)
 _amd=$(grep -n '^elif \[ "\$_setup_amd_detected" = true \]; then' "$SETUP_SH" | head -1 | cut -d: -f1)
@@ -89,22 +84,18 @@ check "arm exists"               "$([ -n "$_arm" ] && echo yes || echo no)" "yes
 check "ranked after NVIDIA"      "$([ -n "$_arm" ] && [ -n "$_nv" ] && [ "$_arm" -gt "$_nv" ] && echo yes || echo no)" "yes"
 check "ranked after AMD"         "$([ -n "$_arm" ] && [ -n "$_amd" ] && [ "$_arm" -gt "$_amd" ] && echo yes || echo no)" "yes"
 check "ranked before the CPU arm" "$([ -n "$_arm" ] && [ -n "$_none" ] && [ "$_arm" -lt "$_none" ] && echo yes || echo no)" "yes"
-# No CUDA or XPU: unsloth import raises, so no CPU promise; comments skipped as they quote it.
 _warn_arm=$(awk '/^elif \[ "\$_setup_torch_is_xpu" = true \]; then$/{on=1;next} on && /^elif|^else/{exit} on' "$SETUP_SH" | grep -v '^[[:space:]]*#')
 check "warn arm was extracted" "$(printf '%s' "$_warn_arm" | grep -ci 'XPU runtime unavailable')" "1"
 check "no CPU-training promise" "$(printf '%s' "$_warn_arm" | grep -ci 'run on CPU\|runs on CPU')" "0"
 check "says training is unavailable" "$(printf '%s' "$_warn_arm" | grep -ci 'are unavailable')" "1"
 
-# The floor must run before the summary; the other order would report on a stale venv.
 _bnb=$(grep -n 'install bitsandbytes (xpu)' "$SETUP_SH" | head -1 | cut -d: -f1)
 check "floor precedes the summary" "$([ -n "$_bnb" ] && [ -n "$_none" ] && [ "$_bnb" -lt "$_none" ] && echo yes || echo no)" "yes"
-# run_quiet EXITS on failure, which would abort `studio update` over a best-effort step.
+# run_quiet exits on failure.
 check "floor uses the nonfatal wrapper" \
     "$(grep -q 'run_quiet_no_exit "install bitsandbytes (xpu)"' "$SETUP_SH" && echo yes || echo no)" "yes"
-# An unbounded `import torch` hangs forever on a stalled Intel driver, the host this classifies.
 check "runtime probe is bounded" \
     "$(grep -q 'timeout 60 "\$VENV_DIR/bin/python" -c "\$_setup_xpu_probe"' "$SETUP_SH" && echo yes || echo no)" "yes"
-# `timeout` is missing on base macOS and minimal images, so the fallback must be bounded too.
 _probe=$(sed -n "s/^ *_setup_xpu_probe='\(.*\)'$/\1/p" "$SETUP_SH" | head -1)
 check "probe was extracted" "$([ -n "$_probe" ] && echo yes || echo no)" "yes"
 check "probe carries its own deadline" \
@@ -113,28 +104,25 @@ check "no second probe literal" \
     "$(grep -v '^ *#' "$SETUP_SH" | grep -c "torch.xpu.is_available()")" "1"
 check "fallback arm reuses the probe" \
     "$(grep -q 'elif "\$VENV_DIR/bin/python" -c "\$_setup_xpu_probe"' "$SETUP_SH" && echo yes || echo no)" "yes"
-# Python installs no SIGALRM handler, so the alarm kills it even while blocked in C.
+# Python has no SIGALRM handler, so the alarm kills it even when blocked in C.
 if command -v python3 >/dev/null 2>&1; then
     mkdir -p "$WORK/fakemod"
     printf 'import ctypes\nctypes.CDLL(None).sleep(60)\n' > "$WORK/fakemod/torch.py"
     _fast_probe=$(printf '%s' "$_probe" | sed 's/signal\.alarm([0-9]*)/signal.alarm(2)/')
-    # Own watchdog: a missing GNU timeout exits 127 instantly and would pass both checks.
+    # A missing GNU timeout exits 127 at once, faking a killed probe.
     _t0=$(date +%s)
     ( cd "$WORK/fakemod" && PYTHONPATH="$WORK/fakemod" python3 -c "$_fast_probe" ) >/dev/null 2>&1 &
     _probe_pid=$!
     ( sleep 30; kill -9 "$_probe_pid" ) >/dev/null 2>&1 &
     _watchdog_pid=$!
-    # Silenced: the shell reports "Alarm clock" for a signal-killed job here.
     { wait "$_probe_pid"; _rc=$?; } 2>/dev/null
     kill "$_watchdog_pid" >/dev/null 2>&1
     _elapsed=$(( $(date +%s) - _t0 ))
     check "a wedged driver is killed, not waited on" "$([ "$_rc" -ne 0 ] && echo yes || echo no)" "yes"
-    # Lower bound too: an instant return means the probe never ran.
     check "killed at the deadline, not after" \
         "$([ "$_elapsed" -ge 1 ] && [ "$_elapsed" -lt 10 ] && echo yes || echo no)" "yes"
 fi
 
-# Only the dependency pass acts on an XPU pin, so a CPU install switched to xpu must escape.
 _esc=$(grep -n 'XPU index pinned but torch does not match' "$SETUP_SH" | head -1 | cut -d: -f1)
 _gate=$(grep -n '^if \[ "\$_SKIP_PYTHON_DEPS" = false \]; then' "$SETUP_SH" | head -1 | cut -d: -f1)
 check "fast path has an XPU escape" "$([ -n "$_esc" ] && echo yes || echo no)" "yes"
@@ -147,26 +135,22 @@ check "pin match strips the query" \
     "$(grep -q '_setup_pin="\${_setup_pin%%\\?\*}"' "$SETUP_SH" && echo yes || echo no)" "yes"
 check "pin match strips the fragment" \
     "$(grep -q '_setup_pin="\${_setup_pin%%\\#\*}"' "$SETUP_SH" && echo yes || echo no)" "yes"
-# The escape must not launch an interpreter: a wedged driver hangs in `import torch`.
 _blk=$(awk '/_setup_pin="\$\{UNSLOTH_TORCH_INDEX_URL/{on=1} on{print} on && /_SKIP_PYTHON_DEPS=false$/{n++} n==2{exit}' "$SETUP_SH")
 check "escape block was found" "$([ -n "$_blk" ] && echo yes || echo no)" "yes"
 check "escape reads the flavour off disk" \
     "$(printf '%s' "$_blk" | grep -q 'site-packages/torch/version.py' && echo yes || echo no)" "yes"
 check "escape launches no interpreter" \
     "$(printf '%s' "$_blk" | grep -q '\$VENV_DIR/bin/python' && echo no || echo yes)" "yes"
-# One %/ leaves a slash on ".../xpu//", which reads as "no XPU pin".
 check "pin match strips every trailing slash" \
     "$(printf '%s' "$_blk" | grep -q 'while \[ "\${_setup_pin%/}" != "\$_setup_pin" \]' && echo yes || echo no)" "yes"
 
 echo "an installed +xpu wheel whose runtime is dead gets its own arm"
-# is_available() false on a +xpu install means a missing or old compute driver.
 _dead=$(grep -n '^elif \[ "\$_setup_torch_is_xpu" = true \]; then' "$SETUP_SH" | head -1 | cut -d: -f1)
 check "dead-runtime arm exists" "$([ -n "$_dead" ] && echo yes || echo no)" "yes"
 check "ranked after the ready arm" \
     "$([ -n "$_dead" ] && [ -n "$_arm" ] && [ "$_dead" -gt "$_arm" ] && echo yes || echo no)" "yes"
 check "ranked before the CPU arm" \
     "$([ -n "$_dead" ] && [ -n "$_none" ] && [ "$_dead" -lt "$_none" ] && echo yes || echo no)" "yes"
-# Matched on the substep argument: the comment above the arm also says "compute driver".
 check "arm names the driver fix" \
     "$(awk -v a="$_dead" 'NR>a && NR<a+8 && /substep "[^"]*compute driver/{f=1} END{print (f?"yes":"no")}' "$SETUP_SH")" "yes"
 

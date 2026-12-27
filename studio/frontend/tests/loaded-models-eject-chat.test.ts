@@ -15,11 +15,9 @@ function resident(checkpoint: string): ResidentChatModel {
   return { checkpoint, aliases: [checkpoint] };
 }
 
-/** Resident model follows `timeline`, one entry per status read. */
 function backend(
   timeline: (ResidentChatModel | null)[],
   cachedRow = false,
-  /** What the runtime still holds after a cached row's unload; before it, the row itself too. */
   cachedAfter: string[] | null = null,
   cachedTarget = "unsloth/Qwen3-4B",
 ) {
@@ -62,7 +60,6 @@ test("a model that replaced the row's before the click is left alone", async () 
     !unloaded.includes("unsloth/Llama-3.2-3B"),
     "the model nobody clicked must survive",
   );
-  // /unload answers 200 even for a model it does not hold.
   assert.deepEqual(unloaded, []);
   assert.deepEqual(result.unloadedAliases, []);
   assert.equal(result.stillResident, null);
@@ -157,7 +154,6 @@ test("the load path and the advertised repo id are the same row", async () => {
   assert.deepEqual(unloaded, [loadPath], "matched by identity, not by string");
 });
 
-/** `loaded` follows `timeline`, one entry per cached read; `active` stays resident. */
 function replacedBackend(
   active: ResidentChatModel | null,
   timeline: string[][],

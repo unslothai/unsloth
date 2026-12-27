@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -36,11 +37,18 @@ from hub.utils.hf_tokens import HfTokenArg
 from hub.schemas.inventory import (
     AddScanFolderRequest,
     CachedGgufResponse,
+    CachedLoraAdaptersResponse,
     CachedModelsResponse,
+    CheckpointUpdateResponse,
+    ConfirmedCopy,
     DeleteCachedModelResponse,
+    DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
     HiddenModelsResponse,
+    LocalGgufVariantsRequest,
+    LocalGgufVariantsResponse,
+    LocalGgufVariantsTarget,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -57,7 +65,10 @@ from hub.services.models import (
     local_inventory,
     local_model_actions,
 )
+from loggers import get_logger
+from utils.scan_memo import scan_memo
 
+logger = get_logger(__name__)
 router = APIRouter()
 
 
@@ -204,6 +215,63 @@ async def get_gguf_variants(
     )
 
 
+_LOCAL_VARIANTS_CONCURRENCY = 4
+# A stalled folder (a dead network mount) must not hold back the listings that are ready.
+_LOCAL_VARIANTS_TIMEOUT_S = 5.0
+
+
+@router.post("/gguf-variants/local", response_model = LocalGgufVariantsResponse)
+async def get_local_gguf_variants(
+    body: LocalGgufVariantsRequest,
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """``GET /gguf-variants`` with ``offline`` for many models at once, sharing one scan's lookups."""
+    slots = asyncio.Semaphore(_LOCAL_VARIANTS_CONCURRENCY)
+
+    async def _one(target: LocalGgufVariantsTarget) -> Optional[GgufVariantsResponse]:
+        async with slots:
+            try:
+                return await get_gguf_variants(
+                    repo_id = target.repo_id,
+                    prefer_local_cache = True,
+                    offline = True,
+                    local_path = target.local_path,
+                    include_cache_locations = True,
+                    hf_token = hf_token,
+                    current_subject = current_subject,
+                    via_api_key = via_api_key,
+                )
+            except HTTPException:
+                return None
+            except Exception as exc:  # noqa: BLE001 -- one bad folder must not fail the batch
+                logger.debug("Local GGUF listing failed: %s", exc)
+                return None
+
+    # Tasks copy the context, so every listing joins this scope.
+    with scan_memo():
+        tasks = [asyncio.create_task(_one(target)) for target in body.targets]
+        try:
+            if tasks:
+                await asyncio.wait(tasks, timeout = _LOCAL_VARIANTS_TIMEOUT_S)
+            results = [task.result() if task.done() else None for task in tasks]
+        finally:
+            for task in tasks:
+                task.cancel()
+    return LocalGgufVariantsResponse(results = results)
+
+
+@router.get("/checkpoint-update", response_model = CheckpointUpdateResponse)
+async def get_checkpoint_update(
+    repo_id: str = Query(..., max_length = 256),
+    load_path: Optional[str] = Query(None, max_length = 4096),
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+):
+    return await gguf_variants.checkpoint_update_response(repo_id, hf_token, load_path)
+
+
 @router.post("/download", response_model = DownloadStartResponse, status_code = 202)
 async def download_model(
     body: DownloadModelRequest,
@@ -324,6 +392,18 @@ async def list_cached_gguf(
     )
 
 
+@router.get("/cached-lora-adapters", response_model = CachedLoraAdaptersResponse)
+async def list_cached_lora_adapters(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    # Owner only, like the --lora flag these paths are for.
+    account_access.require_installation_owner()
+    return redact_inventory_host_paths(
+        await cache_inventory.list_cached_lora_adapters_response(), via_api_key = via_api_key
+    )
+
+
 @router.get("/cached-models", response_model = CachedModelsResponse)
 async def list_cached_models(
     hf_token: HfTokenArg = Depends(get_request_hf_token),
@@ -419,6 +499,8 @@ async def delete_cached_model(
     cache_path: Optional[str] = Body(None),
     # Free up space's precondition: refuse with 409 if the repo is no longer an unused asset.
     only_if_orphan: bool = Body(False),
+    # The delete-impact `delete_with` rows the user confirmed; the server deletes them first.
+    delete_with: list[ConfirmedCopy] = Body(default_factory = list),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
 ):
@@ -429,4 +511,18 @@ async def delete_cached_model(
         hf_token,
         resolve_host_path_reference(cache_path) or cache_path,
         only_if_orphan,
+        [
+            (copy.repo_id, resolve_host_path_reference(copy.cache_path) or copy.cache_path)
+            for copy in delete_with
+        ],
     )
+
+
+@router.delete("/engram-table", response_model = DeleteEngramTableResponse)
+async def delete_engram_table(
+    repo_id: str = Body(...),
+    precision: str = Body(...),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Delete one downloaded standalone Engram table; a quant's built-in table is refused."""
+    return await deletion.delete_engram_table_response(repo_id, precision)

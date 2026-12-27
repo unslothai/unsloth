@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type AuthApi = { authFetch: (...args: unknown[]) => Promise<Response> };
@@ -46,6 +47,7 @@ function loadApis(): ImagesApi {
       "@/features/auth": { authFetch: auth.authFetch },
       "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
       "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
+      "@/lib/padded-reply": paddedReply,
       "@/lib/unified-memory-load-refusal": { withAllowOversizedLoad: (body: unknown) => body },
     },
     { relativePassthrough: true },
@@ -68,5 +70,59 @@ test("a dropped generate reply is surfaced as lost, not re-sent", async () => {
     assert.equal(posts, 1);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+async function withFetch(fetchStub: typeof fetch, run: (api: ImagesApi) => Promise<void>): Promise<void> {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchStub;
+  try {
+    await run(loadApis());
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test("the generate POST asks for an early, padded reply and reads it like a plain one", async () => {
+  let asked: string | null = null;
+  await withFetch(
+    (async (_input: unknown, init?: RequestInit) => {
+      asked = new Headers(init?.headers).get("X-Unsloth-Padded-Reply");
+      return new Response('   {"images":[{"id":"img0"}]}');
+    }) as typeof fetch,
+    async (api) => {
+      assert.deepEqual(await api.generateDiffusionImage({ prompt: "x" }), { images: [{ id: "img0" }] });
+      assert.equal(asked, "1");
+    },
+  );
+});
+
+test("a refusal that arrives after the reply started is still the memory refusal", async () => {
+  const body = {
+    _deferred_error: { status_code: 400, detail: "needs 34 GB", headers: { "x-unsloth-refusal": "memory-estimate" } },
+  };
+  await withFetch(
+    (async () => new Response(`  ${JSON.stringify(body)}`)) as typeof fetch,
+    (api) =>
+      assert.rejects(api.generateDiffusionImage({ prompt: "x" }), (err: Error) => err.name === "MemoryEstimateRefusalError"),
+  );
+});
+
+test("a padded reply that is cut off counts as lost, so the page waits for the image", async () => {
+  const cut = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("  "));
+      controller.error(new TypeError("network error"));
+    },
+  });
+  for (const body of [cut, "   "]) {
+    await withFetch(
+      (async () => new Response(body)) as typeof fetch,
+      (api) =>
+        assert.rejects(
+          api.generateDiffusionImage({ prompt: "x" }),
+          (err: Error) => err instanceof api.GenerateResponseLostError,
+        ),
+    );
   }
 });

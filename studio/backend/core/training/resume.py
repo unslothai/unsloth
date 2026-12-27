@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Helpers for validating resumable training outputs."""
-
 import json
 import os
 import pickletools
@@ -17,8 +15,7 @@ from typing import Callable, Optional
 from utils.paths import outputs_root, resolve_output_dir
 from utils.scan_memo import memoized, scan_memo_active
 
-# Inside scan_memo, verdicts are cached per unchanged file; resume start paths always read. Files changed
-# within the settle window are not cached: a coarse fs clock can give a same-size rewrite equal stamps.
+# Files changed within the settle window are not cached: a coarse fs clock can give a rewrite equal stamps.
 _STATE_CACHE: "OrderedDict[tuple, tuple[tuple, object]]" = OrderedDict()
 _STATE_CACHE_MAX = 4096
 _STATE_CACHE_SETTLE_NS = 2_000_000_000
@@ -62,14 +59,12 @@ def _is_under_outputs(path: Path) -> bool:
         resolved.relative_to(root)
         return True
     except (OSError, RuntimeError, ValueError):
-        # Unrecognized state-file formats are not usable resume state.
         return False
 
 
 def has_resume_state(path_value: Optional[str]) -> bool:
     if not path_value:
         return False
-    # can_resume_run and the blocked reason both ask per listing row.
     return memoized(
         ("has_resume_state", path_value),
         lambda: get_resume_checkpoint_path(path_value) is not None,
@@ -175,6 +170,36 @@ def session_eta_seconds(
     return (elapsed_seconds / steps_done) * steps_remaining
 
 
+class SessionEta:
+    """ETA timed from the first logged step once a later one exists, so one-time setup work is not extrapolated."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._anchor: Optional[tuple[float, int]] = None
+
+    def __call__(
+        self, elapsed_seconds: Optional[float], step: int, start_step: int, total_steps: int
+    ) -> Optional[float]:
+        if elapsed_seconds is None:
+            return None
+        anchor = self._anchor
+        if anchor is not None and (step < anchor[1] or elapsed_seconds < anchor[0]):
+            # A new session (resume, restarted clock) reused this object without a reset.
+            anchor = self._anchor = None
+        if anchor is None:
+            if step > start_step:
+                self._anchor = (elapsed_seconds, step)
+            return session_eta_seconds(elapsed_seconds, step, start_step, total_steps)
+        steps_remaining = total_steps - step
+        if steps_remaining <= 0:
+            return None
+        if step == anchor[1]:
+            return session_eta_seconds(elapsed_seconds, step, start_step, total_steps)
+        return (elapsed_seconds - anchor[0]) / (step - anchor[1]) * steps_remaining
+
+
 def _trainer_state_step(trainer_state: Path) -> object:
     """global_step of a trainer_state.json; raises OSError / UnicodeDecodeError like read_text."""
     cache_id = ("trainer_state", str(trainer_state)) if scan_memo_active() else None
@@ -214,7 +239,6 @@ _INDEX_SHARD_SUFFIX = {
 
 
 def _valid_indexed_shard(checkpoint: Path, shard: object, expected_suffix: str) -> bool:
-    # Shard must be a relative, in-format path contained in the checkpoint dir.
     if not isinstance(shard, str) or not shard:
         return False
     if Path(shard).is_absolute() or Path(shard).suffix != expected_suffix:
@@ -250,9 +274,27 @@ def _has_model_state(path: Path) -> bool:
     return False
 
 
-# Core tp / pp / ep Trainers keep per-rank optimizer state here and skip optimizer.pt past
-# UNSLOTH_PORTABLE_RESUME_MAX_GB or with UNSLOTH_PORTABLE_RESUME=0 (unsloth/models/portable_resume.py).
+# Core tp / pp / ep Trainers keep per-rank optimizer state here and may skip optimizer.pt.
 _RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
+
+
+# tp_native.RANK_INVENTORY
+_RANK_INVENTORY = "ranks.json"
+
+
+def _inventory(path: Path) -> Optional[dict]:
+    """None when absent; an unreadable one reads as {} (an incomplete checkpoint)."""
+    try:
+        raw = path.read_text(encoding = "utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _has_rank_optimizer_state(path: Path) -> bool:
@@ -262,7 +304,15 @@ def _has_rank_optimizer_state(path: Path) -> bool:
             files = sorted(p.name for p in directory.iterdir() if p.name.endswith(".pt"))
         except OSError:
             continue
-        if files and files == [f"rank{i:05d}.pt" for i in range(len(files))]:
+        inventory = _inventory(directory / _RANK_INVENTORY)
+        if inventory is not None:
+            world = inventory.get("world")
+            if not isinstance(world, int) or isinstance(world, bool) or world < 1:
+                continue
+            expected = [f"rank{i:05d}.pt" for i in range(world)]
+        else:
+            expected = [f"rank{i:05d}.pt" for i in range(len(files))]
+        if files and files == expected:
             if all(_valid_state_file(directory / f) for f in files):
                 return True
     return False
@@ -272,12 +322,32 @@ def _has_rank_optimizer_state(path: Path) -> bool:
 _DCP_OPTIMIZER_DIR = "optimizer_dcp"
 
 
+# fsdp2_native.DCP_INVENTORY
+_DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
 def _is_dcp_dir(path: Path) -> bool:
     try:
         metadata = path / ".metadata"
-        return path.is_dir() and metadata.is_file() and metadata.stat().st_size > 0
+        if not (path.is_dir() and metadata.is_file() and metadata.stat().st_size > 0):
+            return False
     except OSError:
         return False
+    inventory = _inventory(path / _DCP_INVENTORY)
+    if inventory is None:
+        return True  # written before the inventory existed
+    files = inventory.get("files")
+    if not isinstance(files, dict) or not files:
+        return False
+    for name, size in files.items():
+        if not isinstance(name, str) or Path(name).name != name or not isinstance(size, int):
+            return False
+        try:
+            if (path / name).stat().st_size != size:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def _has_dcp_optimizer_state(path: Path) -> bool:
@@ -427,7 +497,6 @@ def _resource_resume_cache_key(config: dict) -> Optional[str]:
 
 
 def resource_resume_blocker(config: dict) -> Optional[str]:
-    """resource_provenance_resume_blocker, answered once per scan_memo scope for runs with the same inputs."""
     from core.training.provenance import resource_provenance_resume_blocker
 
     key = _resource_resume_cache_key(config)
@@ -476,8 +545,7 @@ def can_resume_run(run: dict, *, resource_cache: Optional[dict[str, bool]] = Non
 
 
 def checked_resume_checkpoint(path_value):
-    """The checkpoint to hand trainer.train, re-checked right before it: transformers joins each
-    weight index name onto the folder as is, and the folder may have been edited since start."""
+    """Call right before trainer.train: transformers joins weight index names onto the folder unchecked."""
     if path_value:
         from utils.security.file_security import escaping_weight_references
         if escaping_weight_references(path_value):

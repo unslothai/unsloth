@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 0.28 syncs TRL's own vLLM engine (fast_inference = False) through
-VLLMGeneration._iter_named_params, whose PEFT branch runs merge_adapter() and unmerge_adapter() on
-the training model. In bf16 that round trip rounds twice, so the frozen base weights drift a little
-on every sync. Unsloth streams merged copies instead: the base keeps its exact bytes and vLLM gets
-W + BA rounded once."""
+"""TRL's in-place merge/unmerge drifts a bf16 base, so Unsloth streams merged copies."""
 
 import types
 from contextlib import nullcontext
@@ -159,7 +155,7 @@ def _patched_class():
     cls = type("_PatchedTrlGeneration", (_TrlGeneration,), {})
     cls._iter_named_params = _TrlGeneration._iter_named_params
     assert _unsloth_vllm_patch_iter_named_params(cls)
-    assert not _unsloth_vllm_patch_iter_named_params(cls)  # idempotent
+    assert not _unsloth_vllm_patch_iter_named_params(cls)
     return cls
 
 
@@ -182,7 +178,6 @@ def _assert_no_drift_and_exact(
 
 
 def test_trl_in_place_merge_drifts_bf16_base():
-    """The defect: TRL's own branch moves the frozen base."""
     model = _tiny_lora()
     generation = _TrlGeneration(model)
     base = _base_weights(model)
@@ -253,7 +248,6 @@ def test_frozen_weight_skip_still_engages():
 
 
 def test_real_trl_vllm_generation_sync_weights_keeps_base_exact():
-    """Against the installed TRL's VLLMGeneration (TRL >= 0.28), patched as Unsloth does at import."""
     vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
     from unsloth.models.rl_replacements import vllm_generation_init_patch
 

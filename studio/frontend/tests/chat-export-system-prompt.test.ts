@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   codexLocalToolRoundId,
@@ -39,9 +40,16 @@ import {
   composeChatInstructions,
 } from "../src/features/chat/utils/agents-md.ts";
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
+import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 type Exporters = {
+  rememberSideChatProject: (
+    threadId: string,
+    chat: string,
+    shownProjectId: string | null | undefined,
+    claimedProjectId?: string | null,
+  ) => Promise<void>;
   resolveChatInstructions: (
     threadId: string,
     systemPrompt: string,
@@ -155,7 +163,7 @@ function loadExporters(
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
       slice(DIALOG, "async function buildThreadContent(", "function csvHeader("),
       slice(DIALOG, "// One JSONL line per conversation", "/** Download the fine-tuning JSONL"),
-      "globalThis.__exporters = { resolveChatInstructions, buildFineTuneJsonl, exportConversationRawJsonl, exportConversationMessagesJsonl, exportConversationShareGPT, exportConversationCsv, exportConversationMarkdown, buildConversationMarkdownForThread, buildThreadContent, saveConversationAsProjectSource };",
+      "globalThis.__exporters = { rememberSideChatProject, resolveChatInstructions, buildFineTuneJsonl, exportConversationRawJsonl, exportConversationMessagesJsonl, exportConversationShareGPT, exportConversationCsv, exportConversationMarkdown, buildConversationMarkdownForThread, buildThreadContent, saveConversationAsProjectSource };",
     ].join("\n"),
     {
       compilerOptions: {
@@ -181,6 +189,7 @@ function loadExporters(
       });
     },
     composeChatInstructions,
+    systemPromptClock,
     agentsMdEditCount: () => 0,
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
     EMPTY_AGENTS_MD,
@@ -195,6 +204,7 @@ function loadExporters(
     ...liveThreadHead,
     savedBranchHead: () => undefined,
     orderByParentChain,
+    characterChatTranscript,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
     toolCallReplayArguments,
@@ -266,6 +276,46 @@ test("model-bound instructions keep project instructions and AGENTS.md when the 
       "Keep this system prompt.",
   );
   assert.deepEqual(requests, ["/api/chat/projects/billing"]);
+});
+
+test("a side chat sends the instructions of the project it sits in, and an ordinary temporary chat sends none", async () => {
+  const { resolveChatInstructions } = loadExporters([], [], [], {
+    isThreadIncognito: () => true,
+    getStoredChatThread: async () => undefined,
+    projectBySideThread: new Map([["side", "billing"]]),
+  });
+  assert.equal(
+    await resolveChatInstructions("side", "Be brief.", ""),
+    "<project_instructions>\nCite the refund policy.\n</project_instructions>\n\nBe brief.",
+  );
+  assert.equal(await resolveChatInstructions("temporary", "Be brief.", ""), "Be brief.");
+});
+
+test("a side chat keeps its project when a queued message runs after another chat opened", async () => {
+  const { rememberSideChatProject, resolveChatInstructions } = loadExporters([], [], [], {
+    isThreadIncognito: (id: string) => id === "side" || id === "first",
+    getStoredChatThread: async (id: string) => (id === "moved" ? { id, projectId: null } : undefined),
+    projectBySideThread: new Map(),
+    threadOfChatKey: (chat: string) => /^single:(?!new$)(.+)/.exec(chat)?.[1] ?? null,
+  });
+  const sent = () => resolveChatInstructions("side", "Be brief.", "");
+  const inProject =
+    "<project_instructions>\nCite the refund policy.\n</project_instructions>\n\nBe brief.";
+  for (const chat of ["project:billing:1", "single:draft", "single:new"]) {
+    await rememberSideChatProject("side", chat, "billing");
+    assert.equal(await sent(), inProject);
+    await rememberSideChatProject("side", chat, undefined);
+    assert.equal(await sent(), inProject, chat);
+  }
+  await rememberSideChatProject("first", "project:billing:1", undefined, "billing");
+  assert.equal(await resolveChatInstructions("first", "Be brief.", ""), inProject);
+  await rememberSideChatProject("side", "single:moved", undefined, "billing");
+  assert.equal(await sent(), "Be brief.");
+  await rememberSideChatProject("side", "project:billing:1", "billing");
+  await rememberSideChatProject("side", "single:draft", null);
+  assert.equal(await sent(), "Be brief.");
+  await rememberSideChatProject("side", "single:draft", undefined, "billing");
+  assert.equal(await sent(), "Be brief.");
 });
 
 test("exports and copy keep saved project instructions when its workspace is unavailable", async () => {

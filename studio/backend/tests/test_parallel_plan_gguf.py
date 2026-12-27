@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF run is planned from the GGUF it trains: its packed size read from the header, on the Train page's
-POST /api/train/parallel/plan and on /start's plan step alike."""
-
 from __future__ import annotations
 
 import types
@@ -76,7 +73,6 @@ def _host():
 
 @pytest.fixture
 def no_hf_size(monkeypatch):
-    """The repo-id estimate a GGUF has no safetensors / config.json for: unknown, and never a Hub call."""
     monkeypatch.setattr(hw, "estimate_required_model_memory_gb", lambda *a, **k: (None, {}))
 
     def _no_config(*a, **k):
@@ -86,7 +82,6 @@ def no_hf_size(monkeypatch):
 
 
 def test_gguf_packed_sizes_follow_the_packed_load(gguf_dir):
-    """Quantized block tensors at their file bytes, F32 at its own size, embeddings / lm_head dequantized."""
     sizes = parallel_plan.gguf_packed_sizes(str(gguf_dir / "tiny-Q8_0.gguf"))
     q8_block = HIDDEN * HIDDEN // 32 * 34
     assert sizes["held_bytes"] == 2 * VOCAB * HIDDEN * 2 + q8_block + HIDDEN * 4
@@ -95,7 +90,6 @@ def test_gguf_packed_sizes_follow_the_packed_load(gguf_dir):
 
 
 def test_gguf_packed_sizes_charge_what_the_load_makes_dense(tmp_path):
-    """As Core's gguf_layer_bytes: mixed-type gate / up expert stacks and 2-D weights with an F32 .scale."""
     base = parallel_plan.gguf_packed_sizes(str(_write_gguf(tmp_path / "base.gguf")))
     experts = (
         ("blk.0.ffn_gate_exps.weight", (4, HIDDEN, HIDDEN), Q8),
@@ -180,3 +174,183 @@ def test_train_page_plan_ignores_a_path_outside_the_repo_cache(client, gguf_dir,
         },
     )
     assert seen == [None]
+
+
+def _write_table_gguf(path, architecture):
+    writer = gguf.GGUFWriter(str(path), architecture)
+    writer.add_block_count(1)
+    rng = np.random.default_rng(0)
+    for name, shape in (
+        ("token_embd.weight", (VOCAB, HIDDEN)),
+        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN)),
+        ("per_layer_token_embd.weight", (VOCAB * 8, HIDDEN)),
+    ):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@pytest.mark.parametrize("architecture", ["qwen4exp", "deepseek41"])
+def test_a_frozen_table_off_the_gpu_is_not_planned_as_gpu_memory(
+    tmp_path, monkeypatch, architecture
+):
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    path = _write_table_gguf(tmp_path / f"{architecture}-Q8_0.gguf", architecture)
+    q8_row = HIDDEN // 32 * 34
+    table_bytes = VOCAB * 8 * q8_row
+    rest = VOCAB * HIDDEN * 2 + HIDDEN * q8_row  # token_embd at 16 bit, the block packed
+
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    off = parallel_plan.gguf_packed_sizes(str(path))
+    assert off["held_bytes"] == rest
+    assert off["elements"] == VOCAB * HIDDEN + HIDDEN * HIDDEN
+
+    # On the GPU the store holds the packed rows, never a 16-bit copy.
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "gpu")
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + table_bytes
+
+    # auto keeps a table up to 256 MiB on the GPU.
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + table_bytes
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", table_bytes - 1)
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest
+
+
+def test_another_architectures_per_layer_embedding_is_still_gpu_memory(tmp_path, monkeypatch):
+    # Gemma 4 loads per_layer_token_embd as an ordinary embedding.
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    path = _write_table_gguf(tmp_path / "gemma4-Q8_0.gguf", "gemma4")
+    sizes = parallel_plan.gguf_packed_sizes(str(path))
+    assert (
+        sizes["held_bytes"]
+        == VOCAB * HIDDEN * 2 + HIDDEN * (HIDDEN // 32 * 34) + VOCAB * 8 * HIDDEN * 2
+    )
+
+
+def test_the_frozen_table_list_matches_cores_gguf_load_hooks():
+    import ast
+    import os
+
+    source = open(
+        os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "unsloth", "models", "gguf_packed_archs.py"
+        ),
+        encoding = "utf-8",
+    ).read()
+    tree = ast.parse(source)
+    constants = {
+        node.targets[0].id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+    }
+    hooks = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and getattr(node.targets[0], "id", None) == "GGUF_ARCH_LOAD_HOOKS"
+    )
+    core = {}
+    for key, value in zip(hooks.keys, hooks.values):
+        names = tuple(
+            constants[e.id] if isinstance(e, ast.Name) else e.value for e in value.elts[0].elts
+        )
+        if any("token_embd" in n for n in names):
+            core[key.value] = names
+    assert core == parallel_plan._GGUF_FROZEN_TABLES
+
+
+def test_auto_places_each_deepseek_engram_store_by_its_own_slice(tmp_path, monkeypatch):
+    # Core binds one store per engram layer, so auto sizes each slice.
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
+    path = tmp_path / "deepseek41-Q8_0.gguf"
+    writer = gguf.GGUFWriter(str(path), "deepseek41")
+    writer.add_block_count(1)
+    writer.add_array("deepseek41.ple.layers", [0, 1])
+    writer.add_uint32("deepseek41.ple.ngram_size", 2)
+    writer.add_uint32("deepseek41.ple.heads_per_ngram", 2)
+    writer.add_array("deepseek41.ple.head_vocab_sizes", [VOCAB, VOCAB, 2 * VOCAB, 4 * VOCAB])
+    rng = np.random.default_rng(0)
+    for name, shape in (
+        ("token_embd.weight", (VOCAB, HIDDEN)),
+        ("blk.0.attn_q.weight", (HIDDEN, HIDDEN)),
+        ("per_layer_token_embd.weight", (VOCAB * 8, HIDDEN)),
+    ):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    q8_row = HIDDEN // 32 * 34
+    rest = VOCAB * HIDDEN * 2 + HIDDEN * q8_row
+    layer0, layer1 = 2 * VOCAB * q8_row, 6 * VOCAB * q8_row
+
+    # Each slice fits under the threshold; the whole tensor does not.
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1)
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0 + layer1
+    monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1 - 1)
+    monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
+    assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0
+
+
+def _write_moe_gguf(
+    path,
+    architecture = "qwen35moe",
+    experts = 8,
+):
+    writer = gguf.GGUFWriter(str(path), architecture)
+    writer.add_block_count(2)
+    writer.add_embedding_length(256)
+    rng = np.random.default_rng(0)
+
+    def add(name, *shape):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+
+    add("token_embd.weight", 512, 256)
+    for i in range(2):
+        add(f"blk.{i}.attn_q.weight", 256, 256)
+        for name, shape in (("gate", (512, 256)), ("up", (512, 256)), ("down", (256, 512))):
+            add(f"blk.{i}.ffn_{name}_exps.weight", experts, *shape)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@pytest.mark.parametrize("architecture, family", [
+    ("qwen3moe", "qwen3_moe"), ("qwen35moe", "qwen3_5_moe"), ("qwen4exp", "qwen4_exp"), ("gemma4", "gemma4"), ("dbrx", ""),
+])  # fmt: skip
+def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, architecture, family):
+    path = _write_moe_gguf(tmp_path / "moe-Q8_0.gguf", architecture)
+    sizes = parallel_plan.gguf_packed_sizes(str(path))
+    # Two blocks x three stacks of 8 experts, Q8_0 at 34 bytes per 32 values.
+    assert sizes["experts"] == 8 and sizes["expert_bytes"] == 2 * 3 * 8 * 512 * 256 * 34 // 32
+    facts = parallel_plan.model_facts("me/moe", gguf_file = str(path))
+    assert facts["family"] == family and bool(facts.get("gguf")) == bool(family), facts
+    facts.update(required_gb = 26.5)
+    if family:
+        facts.update(expert_gb = 15.5)
+    cards = [{"index": i, "name": "RTX 3090", "total_gb": 23.6, "free_gb": 23.2} for i in range(2)]
+    host = {
+        "platform": "linux", "device": "cuda", "distributed_backend": "nccl", "multi_process_reason": None,
+        "gpus": cards, "core": dict.fromkeys(("ddp", "fsdp2", "tp", "pp", "cp", "ep"), True), "torch": (2, 14),
+        "sm": 8, "transformers": (5, 27), "host_available_gb": 64.0,
+    }  # fmt: skip
+    plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+    assert (plan["mode"] == "ep") == bool(family), plan
+    # 18.75 GB per card with half of the experts: a card with less free is not EP, on either card.
+    for short in ((18.0, 18.0), (23.2, 18.0), (18.0, 23.2)):
+        host["gpus"] = [dict(card, free_gb = free) for card, free in zip(cards, short)]
+        plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+        assert plan["mode"] != "ep", (short, plan)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pad-row zeroing at load must spare EOS ids and tokens the tokenizer adds itself (#4984)."""
-
 import json
 
 import pytest
@@ -102,7 +100,6 @@ def _tokenizer_from_json(post_processor, special):
 
 
 def test_real_template_processing_appending_pad():
-    # The harrier-oss-v1-0.6b post_processor: single = $A <|endoftext|>.
     tok = _tokenizer_from_json(
         {
             "type": "TemplateProcessing",
@@ -180,7 +177,7 @@ def test_pad_equal_to_eos_is_never_zeroed():
 
 @pytest.mark.parametrize("where", ["config", "generation"])
 def test_pad_in_model_eos_list_is_never_zeroed(where):
-    # Llama 3 style: several EOS ids in config / generation_config, the tokenizer names one.
+    # Llama 3 style: config lists several EOS ids, but the tokenizer names one.
     kwargs = {"config_eos": [2, 5]} if where == "config" else {"generation_eos": [2, 5]}
     model = _model(5, **kwargs)
     tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
@@ -204,6 +201,26 @@ def test_tied_embedding_is_not_zeroed():
     model = _model(5, tied = True)
     tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
     assert _zeroed(model) == []
+
+
+def test_packed_head_weight_is_never_read():
+    # Each `weight` read of a GGUF packed lm_head decodes the whole matrix.
+    torch = pytest.importorskip("torch")
+
+    class _PackedHead(torch.nn.Module):
+        _unsloth_packed_lm_head = True
+        reads = 0
+
+        @property
+        def weight(self):
+            type(self).reads += 1
+            return torch.zeros(8, 4)
+
+    model = _model(5)
+    model.lm_head = _PackedHead()
+    tu.zero_pad_embedding_rows(model, _PadTok(5, 2))
+    assert _PackedHead.reads == 0
+    assert _zeroed(model) == [5]
 
 
 def test_no_tokenizer_or_pad_is_a_no_op():

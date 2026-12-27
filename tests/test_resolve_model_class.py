@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from unsloth.models._utils import resolve_model_class
 
 

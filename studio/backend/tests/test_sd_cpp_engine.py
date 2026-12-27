@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sd-cli engine and routing tests use a fake Popen and tmp binary finder; no real sd-cli runs."""
-
 from __future__ import annotations
 
 import inspect
@@ -45,7 +43,7 @@ def _shared_setup_2(e, out):
 
 @pytest.fixture(autouse = True)
 def _isolate_binary_discovery(tmp_path_factory, monkeypatch):
-    """Each finder hop must point at an empty tree, or a real install under UNSLOTH_STUDIO_HOME is found."""
+    """Point every finder hop at an empty tree, or a real install is found."""
     eng._IDENTITY_MEMO.clear()
     root = tmp_path_factory.mktemp("no_sd_cpp")
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(root / "studio"))
@@ -178,7 +176,6 @@ def test_rejected_legacy_sd_allows_managed_install(tmp_path, monkeypatch):
 
 
 def test_identity_probe_is_memoized_per_file_revision(tmp_path, monkeypatch):
-    # The identity verdict is memoised per file, so an unrelated `sd` is not re-run every load.
     candidate = _shared_setup_1(monkeypatch, tmp_path)
     runs: list[list[str]] = []
 
@@ -288,7 +285,7 @@ def test_identity_probe_memoizes_an_identifying_build_that_exits_nonzero(tmp_pat
 
 
 def test_identity_verdict_expires(tmp_path, monkeypatch):
-    # On Windows st_ctime is creation time, so the memo has a short TTL instead of a hash.
+    # On Windows st_ctime is creation time, so the memo has a short TTL.
     candidate = _shared_setup_1(monkeypatch, tmp_path)
     runs = []
 
@@ -337,7 +334,6 @@ def test_identity_probe_does_not_memoize_a_probe_that_failed(tmp_path, monkeypat
 
 
 def test_identity_probe_does_not_memoize_a_candidate_it_cannot_stat(monkeypatch):
-    # An unresolved path has no key, so it is re-probed once it resolves.
     _clear_env(monkeypatch)
     monkeypatch.setattr(
         eng.shutil, "which", lambda stem: "/nonexistent/sd" if stem == "sd" else None
@@ -413,7 +409,7 @@ def test_find_server_not_confused_with_sd_cli(tmp_path, monkeypatch):
 
 
 def test_engine_unavailable_when_no_binary(monkeypatch):
-    # Force the "no binary anywhere" condition so the test is hermetic on a host that happens to have sd-cli installed.
+    # Hermetic even on a host that has sd-cli installed.
     monkeypatch.setattr(eng, "find_sd_cpp_binary", lambda: None)
     e = SdCppEngine(binary = None)
     assert e.is_available() is False
@@ -462,7 +458,12 @@ def test_runtime_env_adds_llama_cuda_runtime_dirs_for_a_runtime_less_cuda_bundle
     monkeypatch, tmp_path
 ):
     var = eng._lib_path_var()
-    monkeypatch.setattr(eng, "host_cuda_runtime_dirs", lambda: ["/venv/nvidia/cu13/lib"])
+    monkeypatch.setattr(eng, "_llama_server_binary", lambda: "/llama/llama-server")
+    monkeypatch.setattr(
+        eng,
+        "host_cuda_runtime_dirs",
+        lambda b: ["/venv/nvidia/cu13/lib"] if b == "/llama/llama-server" else [],
+    )
     binary = _bundle(tmp_path, _CUDA_LIB)
     parts = runtime_env(binary, {var: "/existing"})[var].split(os.pathsep)
     assert parts == [str(Path(binary).resolve().parent), "/venv/nvidia/cu13/lib", "/existing"]
@@ -472,7 +473,7 @@ def test_runtime_env_adds_llama_cuda_runtime_dirs_for_a_runtime_less_cuda_bundle
 def test_runtime_env_leaves_other_bundles_alone(monkeypatch, tmp_path, names):
     var = eng._lib_path_var()
     monkeypatch.setattr(
-        eng, "host_cuda_runtime_dirs", lambda: pytest.fail("no host CUDA dirs for this bundle")
+        eng, "host_cuda_runtime_dirs", lambda _b: pytest.fail("no host CUDA dirs for this bundle")
     )
     binary = _bundle(tmp_path, *names)
     assert runtime_env(binary, {var: "/existing"})[var].split(os.pathsep) == [
@@ -486,7 +487,6 @@ def test_host_cuda_runtime_dirs_reuse_llama_server_env_minus_its_ggml(monkeypatc
 
     var = eng._lib_path_var()
     llama_dir = tmp_path / "llama" / "build" / "bin"
-    monkeypatch.setattr(eng, "_llama_server_binary", lambda: str(llama_dir / "llama-server"))
     monkeypatch.setattr(llama, "_llama_lib_dir", lambda _b: llama_dir)
     monkeypatch.setenv(var, "/inherited")
     monkeypatch.setattr(
@@ -498,7 +498,7 @@ def test_host_cuda_runtime_dirs_reuse_llama_server_env_minus_its_ggml(monkeypatc
             }
         ),
     )
-    dirs = eng.host_cuda_runtime_dirs()
+    dirs = eng.host_cuda_runtime_dirs(str(llama_dir / "llama-server"))
     if sys.platform == "win32":
         assert dirs == [str(llama_dir), "/venv/nvidia/cu13/lib"]
     else:
@@ -506,9 +506,24 @@ def test_host_cuda_runtime_dirs_reuse_llama_server_env_minus_its_ggml(monkeypatc
         assert dirs == ["/venv/nvidia/cu13/lib"]
 
 
-def test_host_cuda_runtime_dirs_without_llama_cpp(monkeypatch):
+def test_without_llama_cpp_the_cuda_build_gets_torchs_cuda_libraries(monkeypatch, tmp_path):
+    """Without llama.cpp the CUDA build found no cublas and did not start."""
+    var = eng._lib_path_var()
     monkeypatch.setattr(eng, "_llama_server_binary", lambda: None)
-    assert eng.host_cuda_runtime_dirs() == []
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
+    for name in ("CUDA_PATH", var):
+        monkeypatch.delenv(name, raising = False)
+    if sys.platform == "win32":
+        torch_lib = tmp_path / "venv" / "Lib" / "site-packages" / "torch" / "lib"
+    else:
+        torch_lib = tmp_path / "venv" / "lib" / "python3.12" / "site-packages" / "torch" / "lib"
+    torch_lib.mkdir(parents = True)
+    binary = _bundle(tmp_path, _CUDA_LIB)
+    parts = runtime_env(binary, {var: "/existing"})[var].split(os.pathsep)
+    bindir = str(Path(binary).resolve().parent)
+    # A toolkit the user put on the path comes first.
+    assert parts[:2] == [bindir, "/existing"] and parts.count(bindir) == 1
+    assert (str(torch_lib) in parts) == (sys.platform != "darwin")
 
 
 @pytest.mark.parametrize(
@@ -533,7 +548,7 @@ def test_host_cuda_runtime_major_follows_llama_cpp_then_torch(
 
 
 def test_runtime_env_scrubs_native_path_lease_secret(monkeypatch):
-    # The sd-cli child is an external process and must never receive the native-path lease secret; every launch funnels through runtime_env.
+    # The external sd-cli child must never receive the native-path lease secret.
     monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET", "top-secret")
     from_os = runtime_env("/opt/sdcpp/bin/sd-cli")
     assert "UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET" not in from_os
@@ -567,9 +582,6 @@ def test_terminate_reaps_killed_child():
 
 
 class _FakePopen:
-    """Stand-in for subprocess.Popen: streams ``lines`` then writes ``out_file``
-    (unless ``write`` is False) and exits with ``returncode``."""
-
     captured_cmd: list[str] = []
     captured_env: dict = {}
 
@@ -786,8 +798,7 @@ def test_generate_raises_when_binary_missing():
 
 
 class _HangingPopen:
-    """A child that runs but never prints and never exits -- the case a plain
-    `for line in stdout` would block on forever, ignoring the timeout."""
+    """A silent child that never exits would block `for line in stdout`, ignoring the timeout."""
 
     def __init__(self, cmd, **_kw):
         self._alive = True
@@ -925,7 +936,7 @@ def test_routing_prefer_native_overrides_gpu():
 
 
 def test_native_generation_timeout_matches_the_ui_settle_window():
-    # CPU runners took 900-1465 s per 4-step Q2_K image, so the ceiling matches SETTLE_MAX_MS.
+    # CPU runs are very slow, so the ceiling matches SETTLE_MAX_MS.
     from core.inference.sd_cpp_engine import NATIVE_GENERATION_TIMEOUT_S, SdCppEngine
     from core.inference import sd_cpp_backend
 
@@ -937,13 +948,12 @@ def test_native_generation_timeout_matches_the_ui_settle_window():
     assert sd_cpp_backend.NATIVE_GENERATION_TIMEOUT_S == NATIVE_GENERATION_TIMEOUT_S
 
 
-# sd-cli redraws its bar with a leading \r and \033[K, emitting a newline only on the last step.
+# sd-cli redraws its bar with a leading \r and \033[K; newline only on the last step.
 
 _REDRAW = "\r  |=========>          | {}/{} - 21.50s/it\x1b[K"
 
 
 def test_split_progress_records_treats_erase_as_a_terminator():
-    """Redraw is complete once sd-cli flushes it, with no newline or next carriage return yet."""
     records, rest = eng.split_progress_records(_REDRAW.format(7, 30))
     assert records == ["", "  |=========>          | 7/30 - 21.50s/it\x1b[K"]
     assert rest == ""
@@ -966,8 +976,6 @@ def test_strip_ansi_removes_the_erase_sequence():
 
 
 class _ChunkStream:
-    """Stream whose buffer.read1 returns what was flushed; counts reads to prove when a record arrived."""
-
     class _Raw:
         def __init__(self, chunks, owner):
             self._chunks = list(chunks)
@@ -999,7 +1007,7 @@ def test_iter_records_delivers_every_redraw():
 
 
 def test_iter_records_delivers_a_redraw_as_soon_as_it_is_flushed():
-    """A redraw is delivered after one read, since its CR only arrives at the front of the next redraw."""
+    """A redraw's CR only arrives at the front of the next one, so deliver on flush."""
     stream = _ChunkStream([_REDRAW.format(i, 3).encode() for i in (1, 2, 3)])
     records = eng.iter_sd_cpp_records(stream)
     first = next(r for r in records if r.strip())
@@ -1008,21 +1016,18 @@ def test_iter_records_delivers_a_redraw_as_soon_as_it_is_flushed():
 
 
 def test_iter_records_decodes_utf8_split_across_reads():
-    """A multi-byte character straddling two read1() boundaries must not become mojibake."""
     blob = "café\n".encode()
     stream = _ChunkStream([blob[:4], blob[4:]])
     assert list(eng.iter_sd_cpp_records(stream)) == ["café"]
 
 
 def test_iter_records_falls_back_to_line_iteration_without_a_raw_buffer():
-    """Test doubles (and non-pipe streams) hand us a plain iterable with no ``.buffer``."""
     lines = ["loading\n", _REDRAW.format(4, 4) + "\n"]
     got = [r for r in eng.iter_sd_cpp_records(iter(lines)) if r.strip()]
     assert got == ["loading", "  |=========>          | 4/4 - 21.50s/it"]
 
 
 def test_run_forwards_clean_redraws_to_on_log(tmp_path, monkeypatch):
-    """End of the engine's own chain: a redraw reaches on_log, with no escape left in it."""
     e = _engine(tmp_path)
     out = tmp_path / "img.png"
     _patch_popen(
