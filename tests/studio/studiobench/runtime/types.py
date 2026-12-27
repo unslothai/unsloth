@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stdlib only and no studiobench imports, so --doctor can report missing deps rather than crash."""
+"""No third-party or studiobench imports, so --doctor can report missing deps."""
 
 from __future__ import annotations
 
@@ -24,17 +24,15 @@ ROW_TYPES = frozenset(
         "action",
         "sample",
         "failure",
-        # Written even when unbalanced: whether linear drift cancelled is otherwise unrecoverable.
         "ab_plan",
         "cell_aborted",
-        # Everything that must match for two payloads to be comparable, hashed into one token.
         "comparability",
-        # Own row type: a surface has no slot or timing, and `action` rows would pollute scoring.
+        # Own row type: `action` rows would pollute scoring.
         "surface",
     }
 )
 
-# Enforced in Recorder.emit: a row missing `ran` would read as a fast action.
+# Enforced by emit: a row missing `ran` reads as a fast action.
 ROW_REQUIRED: dict[str, tuple[str, ...]] = {
     "run_meta": (
         "tier",
@@ -53,15 +51,13 @@ ROW_REQUIRED: dict[str, tuple[str, ...]] = {
     "comparability": ("key", "fields"),
     "sample": ("t_ms",),
     "failure": ("kind", "detail"),
-    # `reason` required: a row missing it would read as a reached surface.
+    # A surface row missing `reason` would read as reached.
     "surface": ("surface", "reached", "reason", "parity"),
 }
 
 
 @dataclass(frozen = True)
 class Cell:
-    """One measured configuration: one rung, one arm, one repetition."""
-
     cell_id: str
     rung: str
     rung_tokens: int
@@ -76,7 +72,6 @@ class Cell:
     meta: dict = field(default_factory = dict)
 
     def derive(self, **changes: Any) -> "Cell":
-        """A sibling cell with a regenerated `cell_id`. What Layer 3 builds its arms with."""
         out = replace(self, **changes)
         return replace(out, cell_id = make_cell_id(out.rung, out.arm, out.rep))
 
@@ -101,16 +96,11 @@ def make_cell_id(rung: str, arm: str, rep: int) -> str:
     return f"r{rung}.{arm}.rep{rep}"
 
 
-# `gap` is the quiet stretch between slots, not `stream`. See SceneRunner._gap_window.
-# `setup` is driver-dominated pre-film work, unscored. See from_payload.UNSCORED_WINDOW_KINDS.
-
 WINDOW_KINDS = frozenset({"action", "stream", "gap", "idle", "setup", "settle", "teardown"})
 
 
 @dataclass
 class Window:
-    """A bracketed interval on the driver's monotonic clock. Windows never nest."""
-
     name: str
     kind: str
     cell: Cell
@@ -143,13 +133,10 @@ class Window:
 
 @dataclass
 class ActionResult:
-    """ran = False is the only way to report an action that did not happen; timings are forced empty."""
-
     ran: bool
     expect_ok: Optional[bool] = None
     expect: dict = field(default_factory = dict)
     timings: dict = field(default_factory = dict)
-    # Correctness invariants, kept apart from timings; only meaningful paired against the other arm.
     counts: dict = field(default_factory = dict)
     reason: Optional[str] = None
     slot_missed: bool = False
@@ -157,7 +144,7 @@ class ActionResult:
     def __post_init__(self) -> None:
         if not self.ran:
             self.timings = {}
-            # An action that did not happen has no invariant; a zero would read as a done job.
+            # A zero count would read as a done job.
             self.counts = {}
             self.expect_ok = None
             if not self.reason:
@@ -192,8 +179,6 @@ def not_run(
 
 @dataclass(frozen = True)
 class Slot:
-    """A fixed (start, budget) on the session wall clock. The scene is a film, not a task list."""
-
     action: str
     t_start_ms: int
     budget_ms: int
@@ -214,8 +199,6 @@ class ActionContext:
 
 
 class Instrument:
-    """Base class. Subclassing is optional; duck typing on `name`/`level` is enough."""
-
     name: str = "unnamed"
     level: int = 0
 
@@ -273,8 +256,6 @@ class BenchContext:
 
 
 class OutDirLock:
-    """Taken by run() before anything moves or starts; a refusal must leave the live payload untouched."""
-
     def __init__(self, out: Path) -> None:
         self.out = Path(out)
         self.path = self.out / ".running.lock"
@@ -286,21 +267,19 @@ class OutDirLock:
         out: Path,
         session_id: str = "starting",
     ) -> "OutDirLock":
-        """The refusal names the holder from the marker; the default session_id stands in until claim()."""
         lock = cls(out)
         lock.out.mkdir(parents = True, exist_ok = True)
-        # Legacy per-session marker names are still checked, but only the fixed name is a mutex.
+        # Of the marker names, only the fixed one is a mutex.
         lock._refuse_if_legacy_marker_is_live()
         lock._acquire(session_id)
         return lock
 
     def claim(self, session_id: str) -> None:
-        """Names the session in the marker, so a contender's refusal can say who holds the directory."""
         if self._fd is not None:
             self._write(session_id)
 
     def _acquire(self, session_id: str) -> None:
-        """A kernel lock, since reclaiming a dead pid's O_EXCL marker races; the file is never unlinked."""
+        """Kernel lock, as reclaiming O_EXCL markers races; never unlink the file."""
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o644)
         try:
             self._lock_fd_exclusive(fd)
@@ -333,12 +312,11 @@ class OutDirLock:
             pass
 
     def release(self) -> None:
-        """Idempotent. Releases the lock but never unlinks the file, which would reopen the lock race."""
         fd = self._fd
         if fd is None:
             return
         self._fd = None
-        # Blank the marker under the lock before release so a stale `pid session` is never read as holder.
+        # Blank under lock, so no stale holder is read.
         try:
             os.ftruncate(fd, 0)
         except OSError:
@@ -351,7 +329,6 @@ class OutDirLock:
 
     @staticmethod
     def _lock_fd_exclusive(fd: int) -> None:
-        """Take a non-blocking exclusive lock, raising OSError if somebody else holds it."""
         if os.name == "nt":  # pragma: no cover - exercised on the Windows CI leg
             import msvcrt
             os.lseek(fd, 0, os.SEEK_SET)
@@ -378,7 +355,6 @@ class OutDirLock:
 
     @staticmethod
     def _read_marker(path: Path) -> "Optional[tuple[str, int]]":
-        """(session, pid) written in a marker, or None if it does not yet say."""
         try:
             parts = path.read_text(encoding = "utf-8").split()
             return (
@@ -394,11 +370,10 @@ class OutDirLock:
         path: Path,
         budget_s: float = 0.5,
     ) -> "Optional[tuple[str, int]]":
-        """Holder locks before writing, so wait out an empty marker; one read names no one."""
+        """The holder locks before writing, so wait out an empty marker."""
         deadline = time.monotonic() + budget_s
         while True:
             got = cls._read_marker(path)
-            # The marker is never unlinked, so a retained record only counts as a holder if its pid is alive.
             if got is not None and cls._alive(got[1]):
                 return got
             if time.monotonic() >= deadline:
@@ -416,7 +391,6 @@ class OutDirLock:
             return False
 
     def _refuse_if_legacy_marker_is_live(self) -> None:
-        """Honour `.running.<session>` markers from older builds, and clear the dead ones."""
         for other in sorted(self.out.glob(".running.*")):
             if other == self.path:
                 continue
@@ -433,8 +407,6 @@ class OutDirLock:
 
 
 class Recorder:
-    """Append-only JSONL, each line fsynced, so a crash at rung 4 keeps rungs 1 to 3."""
-
     def __init__(
         self,
         path: Path,
@@ -446,8 +418,7 @@ class Recorder:
         self.path.parent.mkdir(parents = True, exist_ok = True)
         self.session_id = session_id
         self.t0 = t0 if t0 is not None else time.monotonic()
-        # Refuse a second live session in one output directory: concurrent runs corrupt each other.
-        # One fixed name via O_CREAT|O_EXCL (no fcntl on Windows); only a self-taken lock is released.
+        # Only a self-taken lock is released.
         self._owns_lock = lock is None
         if lock is None:
             lock = OutDirLock.take(self.path.parent, session_id)
@@ -470,7 +441,6 @@ class Recorder:
         row.setdefault("schema", SCHEMA)
         row.setdefault("ts_ms", self.now_ms())
         row.setdefault("session_id", self.session_id)
-        # default = str so a stray Path or dataclass degrades to a string instead of losing the whole row.
         self._fh.write(json.dumps(row, default = str) + "\n")
         self._fh.flush()
         try:
@@ -486,7 +456,6 @@ class Recorder:
         detail: Optional[dict] = None,
         cell_id: Optional[str] = None,
     ) -> None:
-        """Pass cell_id for a cell's verdict; without it the failure is attributed to the run."""
         row = {"row_type": "gate", "name": name, "passed": bool(passed), "detail": detail or {}}
         if cell_id is not None:
             row["cell_id"] = cell_id
@@ -520,7 +489,7 @@ class Recorder:
             self._fh.close()
         except OSError:
             pass
-        # Release only a self-taken lock: `run()` reads the payload back after close under its own lock.
+        # `run()` reads the payload after close under its own lock.
         lock = getattr(self, "_lock", None)
         if lock is not None and getattr(self, "_owns_lock", True):
             lock.release()

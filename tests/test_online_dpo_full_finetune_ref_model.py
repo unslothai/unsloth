@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's OnlineDPO __init__ keys the reference on the model, not peft_config: a full fine-tune keeps TRL's frozen copy."""
-
 import importlib.util
 import sys
 import textwrap
@@ -10,7 +8,7 @@ import types
 
 import pytest
 
-# trl 0.22.2 trainer/online_dpo_trainer.py .. 1.19 experimental/online_dpo/online_dpo_trainer.py, reference part.
+# trl 0.22.2 to 1.19 online_dpo_trainer.py, reference-model part of __init__.
 _TRL_SOURCE = """
 class OnlineDPOTrainer:
     def __init__(self, model, ref_model = None, peft_config = None):

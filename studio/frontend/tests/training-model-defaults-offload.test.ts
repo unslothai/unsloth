@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The YAML export writes every offload field, so an import has to read every one back.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -35,6 +33,5 @@ test("importing an exported config restores every offload field", () => {
       .offloadVramGbPerDevice,
     { "1": 6 },
   );
-  // Configs exported before these fields existed keep the current values.
   assert.equal("offloadVramGb" in mapBackendModelConfigToTrainingPatch({ training: {} }), false);
 });

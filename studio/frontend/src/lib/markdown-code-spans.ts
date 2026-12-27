@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** CommonMark code spans, scanned by hand since older Safari rejects lookbehind. */
+/** Hand-scanned since older Safari rejects lookbehind. */
 
 export interface CodeSpan {
   start: number;
   end: number;
-  // Between the delimiters, with one space of padding removed.
+  // Delimiters and one space of padding removed.
   content: string;
 }
 
@@ -93,7 +93,6 @@ export function codeSpans(text: string): CodeSpan[] {
   return scanCodeSpans(text, false);
 }
 
-/** Closed spans plus the unmatched tail that incomplete-Markdown repair makes code. */
 export function codeSpansWithOpenTail(text: string): CodeSpan[] {
   return scanCodeSpans(text, true);
 }

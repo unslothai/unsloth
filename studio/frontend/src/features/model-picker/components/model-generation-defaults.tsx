@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   ParamSlider,
   SystemPromptEditorDialog,
+  type SystemPromptEditorValue,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { Edit03Icon } from "@hugeicons/core-free-icons";
@@ -26,6 +27,7 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import { REMEMBERED_MAX_TOKENS_MAX } from "@/features/chat/lib/per-model-params";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { noteSavedSampling } from "@/features/chat/lib/saved-sampling-models";
 import { resolveQwenThinkingParams } from "@/features/chat/utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
@@ -40,6 +42,7 @@ import {
 import { useT } from "@/i18n";
 import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
+import { dropFromWindowDraft, setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -65,10 +68,9 @@ export function ModelGenerationDefaults({
   checkpointIds,
   variant = null,
 }: {
-  /** The quant being configured: a low-bit GGUF has its own recommendation. */
   variant?: string | null;
   modelId: string;
-  /** Chat's memory is keyed by the exact checkpoint, the repo id or the snapshot path it loaded. */
+  /** Chat's memory is keyed by the exact checkpoint: repo id or loaded snapshot path. */
   checkpointIds: readonly string[];
 }) {
   const t = useT();
@@ -77,7 +79,7 @@ export function ModelGenerationDefaults({
   const rememberedEntries = useChatRuntimeStore(
     useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
   );
-  // Per field, the id Chat loads first: a partial entry must not hide another alias's fields.
+  // Merged per field, first id winning, so a partial entry cannot hide an alias's fields.
   const remembered = useMemo(() => {
     const present = rememberedEntries.filter((entry) => entry !== undefined);
     return present.length > 0
@@ -99,6 +101,9 @@ export function ModelGenerationDefaults({
   const [prompt, setPrompt] = useState<string | null>(null);
   const [variables, setVariables] = useState<string | null>(null);
   const [promptEditorOpen, setPromptEditorOpen] = useState(false);
+  const promptDraftKey = `model-prompt:${modelId}`;
+  const promptEditorDraft =
+    useWindowDraft<Partial<SystemPromptEditorValue>>(promptDraftKey);
   const [maxTokens, setMaxTokens] = useState<number | null>(null);
   const [seed, setSeed] = useState<string | null>(null);
   const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
@@ -122,8 +127,6 @@ export function ModelGenerationDefaults({
     const reasoningEnabled = useChatRuntimeStore.getState().reasoningEnabled;
     readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
       .then((read) =>
-        // The status falls back to the resident model, whose recommendation is not this one's;
-        // another quant of the same repo has its own (a low-bit one guards against loops).
         checkpointIds.some((id) => statusServesModel(read.status, id)) &&
         (!variant ||
           (read.status.gguf_variant ?? "").toLowerCase() === variant.toLowerCase())
@@ -181,7 +184,6 @@ export function ModelGenerationDefaults({
     seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
   const typedSeed = parseSeed(shownSeed);
 
-  // Enabled while typing: a number commits on blur, which a disabled Save would swallow.
   const [editing, setEditing] = useState(false);
   const dirty =
     Object.keys(sampling).length > 0 ||
@@ -200,11 +202,11 @@ export function ModelGenerationDefaults({
       if (minPMode === "server-default") nextSampling.minP = undefined;
       if (Object.keys(sampling).length > 0 || minPMode !== null) {
         await writeSavedSampling(modelId, nextSampling);
+        for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
         setSaved(nextSampling);
       }
       const patch: PersistedInferenceParams = { ...sampling };
       if (minPMode === "server-default") {
-        // Not minP: undefined, which the live params would take as the slider value; Auto ignores minP.
         delete patch.minP;
         patch.minPMode = "server-default";
       } else if (sampling.minP !== undefined) {
@@ -247,6 +249,7 @@ export function ModelGenerationDefaults({
         store.beginForgetRememberedSampling(id);
       }
       await writeSavedSampling(modelId, null);
+      for (const id of checkpointIds) noteSavedSampling(id, null);
       await store.hydratePersistedSettings().catch(() => undefined);
       for (const id of checkpointIds) {
         useChatRuntimeStore
@@ -290,10 +293,10 @@ export function ModelGenerationDefaults({
       className="flex flex-col gap-5"
     >
       <div>
-        <h3 className="text-ui-14 font-semibold text-foreground">
+        <h3 className="text-ui-20 font-semibold leading-tight tracking-tight text-foreground">
           Prompt and generation
         </h3>
-        <p className="mt-1 text-ui-12 leading-snug text-muted-foreground">
+        <p className="mt-1.5 text-ui-13 leading-snug text-muted-foreground">
           Applies to every quantization of this model. A chat with its own
           system prompt keeps it.
         </p>
@@ -335,7 +338,10 @@ export function ModelGenerationDefaults({
           disabled={!loaded || busy}
           placeholder="Example: You are a concise, friendly assistant. Answer in plain language and say when you are unsure."
           className="max-h-48 min-h-[calc(3em+1.25rem)] flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
-          onChange={(event) => setPrompt(event.target.value)}
+          onChange={(event) => {
+            setPrompt(event.target.value);
+            dropFromWindowDraft(promptDraftKey, "systemPrompt");
+          }}
         />
         <Button
           type="button"
@@ -413,7 +419,6 @@ export function ModelGenerationDefaults({
           }}
           info={t("runSettings.sampling.minPInfo")}
         />
-        {/* Out of flow: in flow, appearing on blur moved Save from under the click. */}
         {customMinP ? (
           <button
             type="button"
@@ -496,6 +501,8 @@ export function ModelGenerationDefaults({
         onOpenChange={setPromptEditorOpen}
         systemPrompt={shownPrompt}
         systemVariables={shownVariables}
+        draft={promptEditorDraft}
+        onDraftChange={(draft) => setWindowDraft(promptDraftKey, draft)}
         onSave={(value) => {
           setPrompt(value.systemPrompt);
           setVariables(value.systemVariables);

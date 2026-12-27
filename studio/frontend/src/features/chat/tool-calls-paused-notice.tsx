@@ -6,22 +6,25 @@ import { type ReactElement, useEffect } from "react";
 import { refreshToolCallsPaused, usePlatformStore } from "@/config/env";
 import { useIsAccountOwner } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
+import { useT } from "@/i18n";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { useEnabledMcpServersStore } from "./stores/enabled-mcp-servers-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 
 export function ToolCallsPausedNotice({
   checkpoints = [],
 }: { checkpoints?: readonly string[] } = {}): ReactElement | null {
   const paused = usePlatformStore((s) => s.toolCallsPaused);
+  const enabledMcpServers = useEnabledMcpServersStore((s) => s.count);
   const toolsOn = useChatRuntimeStore(
     (s) =>
       paused &&
       (checkpoints.length > 0
         ? checkpoints.some((checkpoint) =>
-            selectedToolsRunInStudio({ ...s, params: { ...s.params, checkpoint } }),
+            selectedToolsRunInStudio({ ...s, enabledMcpServers, params: { ...s.params, checkpoint } }),
           )
-        : selectedToolsRunInStudio(s)),
+        : selectedToolsRunInStudio({ ...s, enabledMcpServers })),
   );
   // A hosted image model still renders through its own image_generation.
   const createImageOn = useCreateImageStore((s) => s.enabled);
@@ -30,12 +33,11 @@ export function ToolCallsPausedNotice({
       paused &&
       createImageOn &&
       !s.supportsBuiltinImageGeneration &&
-      selectedToolsRunInStudio({ ...s, toolsEnabled: true }),
+      selectedToolsRunInStudio({ ...s, enabledMcpServers, toolsEnabled: true }),
   );
   const anyToolOn = useChatRuntimeStore(
-    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || createImageOn,
+    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || s.mcpEnabledForChat || createImageOn,
   );
-  const isOwner = useIsAccountOwner();
   useEffect(() => {
     if (!anyToolOn) return;
     const refresh = () => {
@@ -54,15 +56,22 @@ export function ToolCallsPausedNotice({
   if (!(paused && (toolsOn || createImageBlocked))) {
     return null;
   }
+  return <RemoteToolsPausedNotice createImage={createImageBlocked} />;
+}
+
+export function RemoteToolsPausedNotice({ createImage = false }: { createImage?: boolean }): ReactElement | null {
+  const paused = usePlatformStore((s) => s.toolCallsPaused);
+  const isOwner = useIsAccountOwner();
+  const t = useT();
+  if (!paused) return null;
   return (
     <p
       role="status"
       data-tool-calls-paused-notice=""
-      className="mb-2 px-3 text-pretty text-muted-foreground text-xs leading-relaxed"
+      className="mb-2 rounded-lg bg-amber-500/10 px-3 py-2 text-pretty text-xs leading-relaxed text-amber-900 dark:text-amber-200"
     >
-      Tool calls are paused while Global HTTPS is on, so web search
-      {createImageBlocked ? ", code tools and Create image" : " and code tools"} will
-      not run.{" "}
+      {t("settings.remoteLan.toolsPaused")}{" "}
+      {createImage ? <>{t("settings.remoteLan.imagePaused")}{" "}</> : null}
       {isOwner && (
         <button
           type="button"
@@ -71,7 +80,7 @@ export function ToolCallsPausedNotice({
             useSettingsDialogStore.getState().openDialog("remote-lan")
           }
         >
-          Allow tool calls
+          {t("settings.remoteLan.allowToolCalls")}
         </button>
       )}
     </p>

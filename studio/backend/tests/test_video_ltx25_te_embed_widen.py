@@ -290,6 +290,8 @@ def test_every_other_load_is_unchanged(hosted, monkeypatch, case):
 def test_onload_or_stream_decision_equals_the_widened_load_across_the_band(tmp_path, monkeypatch):
     monkeypatch.delenv(eh.EMBED_HOST_ENV, raising = False)
     monkeypatch.delenv(worker.STREAM_ENCODE_ENV, raising = False)
+    # The conservative tiers only: the fit tier below them prices a host-kept table out on purpose.
+    monkeypatch.setenv(worker.STREAM_FIT_ENV, "0")
     vocab = 1 << 16
     torch.manual_seed(0)
     table = torch.randn(vocab, WIDTH).to(torch.bfloat16)

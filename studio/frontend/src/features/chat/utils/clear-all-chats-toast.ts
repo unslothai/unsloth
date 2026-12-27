@@ -11,13 +11,14 @@ import {
 } from "./clear-all-chats-summary";
 import { offerToDeleteKeptSandboxes } from "./offer-kept-sandbox-files";
 
-/** `result` is null when the clear threw; `remaining` is null when it could not be counted. */
 export async function clearAllChatsWithToast(
   options: { deleteFiles?: boolean },
   knownCount: number | null = null,
+  activeId?: string,
+  onSelect?: Parameters<typeof clearAllChats>[2],
 ): Promise<{ result: ClearStoredChatsResult | null; remaining: number | null }> {
   try {
-    const result = await clearAllChats(options);
+    const result = await clearAllChats(options, activeId, onSelect);
     // After a clear there is no row left to reach a kept sandbox from.
     offerToDeleteKeptSandboxes(result.sandboxesKept);
     const remaining = clearAllChatsSucceeded(result)

@@ -1,0 +1,522 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Replays a repeated load's Hub answers while its files are on disk, only to the credential they were recorded with and never to a managed account."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import contextvars
+import functools
+import hashlib
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Iterator, Optional
+from urllib.parse import unquote, urljoin, urlsplit
+
+from loggers import get_logger
+
+logger = get_logger(__name__)
+
+ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
+CHECK_DELAY_SECONDS = 20.0
+_CHECK_TIMEOUT_SECONDS = 10.0
+_CHECK_HOLDS_SECONDS = 300.0
+_FORMAT = 3
+_MAX_RECORDS = 200
+_MAX_BODY_BYTES = 16 << 20
+_AGENT_PATH = "/api/agent-harnesses"
+_LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)(?:/revision/([^/]+))?$")
+_PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
+_RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/.+$")
+_RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/.+$")
+_FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
+# The body is stored decoded; the rest names a connection or a session.
+_DROPPED_HEADERS = frozenset(
+    ("content-encoding", "transfer-encoding", "connection", "set-cookie", "authorization")
+)
+
+# The load in progress, for the loaders' own pool threads: they carry no context.
+_active: Optional["_Session"] = None
+# Set to None, not left unset, when there is no session: that stops the _active fallback.
+_mine: contextvars.ContextVar[Optional["_Session"]] = contextvars.ContextVar("hub_replay_session")
+_bypass = threading.local()
+_checked: dict[tuple[str, str, str, str], tuple[float, str]] = {}
+_checking = threading.Lock()
+
+
+class _Session:
+    def __init__(self, key: str, token: Optional[str], record: Optional[dict]) -> None:
+        self.key, self.token = key, token
+        self.replaying = record is not None
+        self.answers: dict[str, dict] = dict(record["answers"]) if record else {}
+        self.asked = 0
+        self.handed_over = False
+        self.ended = False
+        self.lock = threading.Lock()
+
+    def note(self, key: str, answer: Optional[dict]) -> None:
+        with self.lock:
+            self.asked += 1
+            if answer is not None:
+                self.answers[key] = answer
+
+
+def enabled() -> bool:
+    return (os.environ.get(ENV) or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _asked_for(method: str, path: str) -> Optional[tuple[str, str]]:
+    if method == "GET":
+        match = _LISTING.match(path)
+    elif method == "POST":
+        match = _PATHS_INFO.match(path)
+    elif method == "HEAD":
+        match = _RESOLVE.match(path) or _RESOLVE_CACHE.match(path)
+    else:
+        match = None
+    return (unquote(match.group(1)), unquote(match.group(2) or "main")) if match else None
+
+
+def _endpoint() -> Any:
+    from huggingface_hub import constants
+    return urlsplit(str(constants.ENDPOINT).rstrip("/"))
+
+
+def _hub_path(url: Any) -> str:
+    """The path as the Hub itself has it (a mirror may sit under a path of its own), "" for another address."""
+    parts, endpoint = urlsplit(str(url)), _endpoint()
+    if parts.netloc != endpoint.netloc or not parts.path.startswith(endpoint.path + "/"):
+        return ""
+    return parts.path[len(endpoint.path) :]
+
+
+def _request_key(request: Any) -> Optional[str]:
+    if _asked_for(request.method, _hub_path(request.url)) is None:
+        return None
+    sent = request.headers.get("authorization") or ""
+    who = hashlib.sha256(sent.encode()).hexdigest() if sent else "-"
+    if request.method == "POST":
+        # The body names the files asked for; ``read`` leaves it in place for the sending.
+        return f"{request.method} {request.url} {who} {hashlib.sha256(request.read()).hexdigest()}"
+    return f"{request.method} {request.url} {who}"
+
+
+def _split_key(key: str) -> tuple[str, str]:
+    method, url, *_ = key.split(" ")
+    return method, url
+
+
+def _session_here() -> Optional[_Session]:
+    from utils.account_context import context_is_bound, is_owner_context
+
+    if getattr(_bypass, "on", False) or not is_owner_context():
+        return None
+    session = _mine.get(None if context_is_bound() else _active)
+    # A task the request left behind keeps its context.
+    return None if session is None or session.ended else session
+
+
+@contextlib.contextmanager
+def always_live() -> Iterator[None]:
+    """For a request whose answer decides who may read a repo."""
+    before = getattr(_bypass, "on", False)
+    _bypass.on = True
+    try:
+        yield
+    finally:
+        _bypass.on = before
+
+
+def _pack(response: Any) -> Optional[dict]:
+    if response.status_code not in (200, 302, 307):
+        return None
+    body = response.content if response.request.method in ("GET", "POST") else b""
+    if len(body) > _MAX_BODY_BYTES:
+        return None
+    drop = _DROPPED_HEADERS | ({"content-length"} if body else set())
+    headers = [
+        (k, _unsigned(v, str(response.url)) if k.lower() == "location" else v)
+        for k, v in response.headers.items()
+        if k.lower() not in drop
+    ]
+    return {
+        "status": response.status_code,
+        "headers": headers,
+        "body": base64.b64encode(body).decode("ascii"),
+    }
+
+
+def _unsigned(location: str, asked: str) -> str:
+    """A CDN address without its signature, which lets anyone read the file while it lasts."""
+    if urlsplit(urljoin(asked, location)).netloc == _endpoint().netloc:
+        return location
+    return location.split("?", 1)[0]
+
+
+def _install() -> bool:
+    from huggingface_hub.utils import get_session
+
+    client = get_session()
+    if getattr(client, "_studio_replay", False):
+        return True
+    make = getattr(client, "build_request", None)
+    if make is None:
+        return False
+    response_type = _response_type(client)
+    if response_type is None:
+        return False
+    send = client.send
+
+    def replayed(request: Any, **kwargs: Any) -> Any:
+        session = None if kwargs.get("stream") else _session_here()
+        if session is None:
+            return send(request, **kwargs)
+        if session.replaying and _hub_path(request.url) == _AGENT_PATH:
+            # huggingface_hub's own daily telemetry refresh; it falls back to its cached copy.
+            return response_type(404, request = request)
+        key = _request_key(request)
+        if key is None:
+            return send(request, **kwargs)
+        answer = session.answers.get(key) if session.replaying else None
+        if answer is not None:
+            return response_type(
+                answer["status"],
+                headers = [tuple(h) for h in answer["headers"]],
+                content = base64.b64decode(answer["body"]),
+                request = request,
+            )
+        response = send(request, **kwargs)
+        session.note(key, _pack(response))
+        return response
+
+    client.send = replayed
+    client._studio_replay = True
+    return True
+
+
+def _response_type(client: Any) -> Any:
+    import importlib
+    for cls in type(client).__mro__:
+        root = cls.__module__.split(".")[0]
+        if root in ("httpx", "httpx2"):
+            return importlib.import_module(root).Response
+    return None
+
+
+def _records_dir() -> Path:
+    from utils.paths.storage_roots import cache_root
+    return cache_root() / "hub_answers"
+
+
+def _hub_caches() -> list[Path]:
+    """The active cache, then huggingface_hub's own, which the loaders read when only it holds the file."""
+    from huggingface_hub import constants
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    return list(dict.fromkeys((Path(active_hf_hub_cache()), Path(constants.HF_HUB_CACHE))))
+
+
+@functools.lru_cache(maxsize = 1)
+def _build_stamp() -> str:
+    """Changes when a module beside this one does: a new version may want a file the old answers do not list."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        stat = path.stat()
+        digest.update(f"{path.name}:{stat.st_size}:{stat.st_mtime_ns};".encode())
+    return digest.hexdigest()
+
+
+def _key(kind: str, settings: dict, token: Optional[str]) -> str:
+    import huggingface_hub
+    parts = {
+        "format": _FORMAT,
+        "kind": kind,
+        "settings": settings,
+        "token": hashlib.sha256(token.encode()).hexdigest() if token else "",
+        "endpoint": _endpoint().geturl(),
+        "caches": [str(root) for root in _hub_caches()],
+        "hub": huggingface_hub.__version__,
+        "studio": _build_stamp(),
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys = True, default = str).encode()).hexdigest()
+
+
+def _repo_state(repo: str) -> list[dict]:
+    states = []
+    for cache in _hub_caches():
+        root = cache / ("models--" + repo.replace("/", "--"))
+        try:
+            ref = (root / "refs" / "main").read_text(encoding = "utf-8").strip()
+        except OSError:
+            ref = None
+        files = []
+        snapshots = root / "snapshots"
+        for folder, _dirs, names in os.walk(snapshots):
+            for name in names:
+                path = os.path.join(folder, name)
+                if os.path.exists(path):  # a pointer whose blob is gone is not present
+                    files.append(os.path.relpath(path, snapshots))
+        states.append({"ref": ref, "files": sorted(files)})
+    return states
+
+
+def _still_there(record: dict) -> bool:
+    for repo, then in record["repos"].items():
+        for old, now in zip(then, _repo_state(repo)):
+            if now["ref"] != old["ref"] or not set(old["files"]) <= set(now["files"]):
+                return False
+    return True
+
+
+def _read(key: str) -> Optional[dict]:
+    try:
+        record = json.loads((_records_dir() / f"{key}.json").read_text(encoding = "utf-8"))
+        if record.get("format") == _FORMAT and record["answers"] and _still_there(record):
+            return record
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def _forget(key: str) -> None:
+    with contextlib.suppress(OSError):
+        (_records_dir() / f"{key}.json").unlink()
+
+
+def _write(session: _Session) -> None:
+    answers = dict(session.answers)
+    commits = _recorded_commits(answers)
+    repos: dict[str, list[dict]] = {}
+    for key, answer in list(answers.items()):
+        method, url = _split_key(key)
+        repo, revision = asked = _asked_for(method, _hub_path(url))
+        if repo not in repos:
+            repos[repo] = _repo_state(repo)
+        if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
+            continue
+        # paths-info names no commit: pin the one known now, else drop it; no later check could see its update.
+        on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
+        if known := [*commits[asked], *on_disk]:
+            answer["commit"] = known[0]
+        else:
+            del answers[key]
+    if not answers:
+        return
+    folder = _records_dir()
+    folder.mkdir(parents = True, exist_ok = True)
+    # mkstemp keeps it private to the user: a listing may name a private repo's files.
+    fd, tmp = tempfile.mkstemp(dir = folder, suffix = ".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding = "utf-8") as f:
+            json.dump({"format": _FORMAT, "repos": repos, "answers": answers}, f)
+        os.replace(tmp, folder / f"{session.key}.json")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    ages = []
+    for path in folder.glob("*.json"):
+        with contextlib.suppress(OSError):
+            ages.append((path.stat().st_mtime, path))
+    for _age, old in sorted(ages, reverse = True)[_MAX_RECORDS:]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
+@contextlib.contextmanager
+def load_request(kind: str, request: Any) -> Iterator[None]:
+    global _active
+    session = _active = _open(kind, request)
+    token = _mine.set(session)
+    try:
+        yield
+        if session is not None and session is _active and not session.handed_over:
+            session.ended = True
+            _active = None
+    except BaseException:
+        if session is not None:
+            session.ended = True
+        if session is not None and session is _active:
+            _active = None
+            _settle(session, False)
+        raise
+    finally:
+        _mine.reset(token)
+
+
+def replays_plan(
+    kind: str,
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    def decorate(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(route)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            session = _open(f"{kind}-plan", kwargs.get("request"))
+            token = _mine.set(session)
+            ready = False
+            try:
+                plan = await route(*args, **kwargs)
+                ready = not (plan.entries or plan.plan_failed or plan.incompatible_reason)
+                return plan
+            finally:
+                _mine.reset(token)
+                if session is not None:
+                    session.ended = True
+                    _settle(session, ready)
+
+        return wrapper
+
+    return decorate
+
+
+def _open(kind: str, request: Any) -> Optional[_Session]:
+    try:
+        from . import hub_reachability
+        from utils.account_context import is_owner_context
+
+        if not enabled() or hub_reachability.offline_mode() or not is_owner_context():
+            return None
+        from huggingface_hub import get_token
+
+        token = (getattr(request, "hf_token", None) or "").strip() or get_token() or None
+        settings = request.model_dump(
+            mode = "json", exclude = {"hf_token", "load_token"}, exclude_none = True
+        )
+        key = _key(kind, settings, token)
+        record = _read(key)
+        return _Session(key, token, record) if _install() else None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.hub_replay: skipped (%r)", exc)
+        return None
+
+
+def _settle(session: _Session, complete: bool) -> None:
+    try:
+        if not complete:
+            # Never let a load that fails keep failing on old answers.
+            if session.replaying:
+                _forget(session.key)
+            return
+        if session.answers and (session.asked or not session.replaying):
+            try:
+                _write(session)
+            except OSError as exc:
+                logger.debug("diffusion.hub_replay: not recorded (%r)", exc)
+        if session.replaying:
+            logger.info(
+                "diffusion.hub_replay: every file is on disk; the Hub was asked %d time(s)",
+                session.asked,
+            )
+            threading.Thread(
+                target = _check_later, args = (session,), name = "hub-update-check", daemon = True
+            ).start()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.hub_replay: not recorded (%r)", exc)
+
+
+def carry(run: Callable[..., None]) -> Callable[..., None]:
+    """The load thread's body (a backend method) with the session of the request that starts it: its end ends both."""
+    session = _mine.get(None)
+    if session is None:
+        return run
+    session.handed_over = True
+    backend = run.__self__
+
+    @functools.wraps(run)
+    def wrapper(*args: Any, **kwargs: Any) -> None:
+        global _active
+        token = _mine.set(session)
+        try:
+            return run(*args, **kwargs)
+        finally:
+            _mine.reset(token)
+            session.ended = True
+            if session is _active:
+                _active = None
+                _settle(session, backend._loading is None and backend._state is not None)
+
+    return wrapper
+
+
+def _commit_of(method: str, answer: dict) -> Optional[str]:
+    if answer.get("commit"):
+        return answer["commit"]
+    if method == "GET":
+        return json.loads(base64.b64decode(answer["body"])).get("sha")
+    return dict(answer["headers"]).get("x-repo-commit")
+
+
+def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
+    commits: dict[tuple[str, str], set[str]] = {}
+    for key, answer in answers.items():
+        method, url = _split_key(key)
+        asked = _asked_for(method, _hub_path(url))
+        seen = commits.setdefault(asked, set())
+        if not _FIXED_REVISION.fullmatch(asked[1]) and (commit := _commit_of(method, answer)):
+            seen.add(commit)
+    return commits
+
+
+def _check_later(session: _Session) -> None:
+    time.sleep(CHECK_DELAY_SECONDS)
+    try:
+        check_for_updates(session)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.hub_replay: update check got no answer (%r)", exc)
+
+
+def check_for_updates(session: _Session) -> None:
+    with _checking, always_live():
+        for (repo, revision), commits in _recorded_commits(session.answers).items():
+            # A commit asked for by name never moves; only the access to its repo can.
+            branch = "main" if _FIXED_REVISION.fullmatch(revision) else revision
+            current = _current_commit(repo, branch, commits, session.token)
+            if current is None:
+                logger.info("diffusion.hub_replay: %s can no longer be read", repo)
+                return _forget(session.key)
+            if commits - {current}:
+                logger.info(
+                    "diffusion.hub_replay: %s has an update; the next load fetches it", repo
+                )
+                return _forget(session.key)
+
+
+def _current_commit(
+    repo: str, branch: str, commits: set[str], token: Optional[str]
+) -> Optional[str]:
+    from huggingface_hub import HfApi, constants
+    from huggingface_hub.errors import HfHubHTTPError
+    from hub.utils.hf_tokens import _probe_repo_access
+
+    who = hashlib.sha256(token.encode()).hexdigest() if token else "-"
+    key = (_endpoint().geturl(), who, repo, branch)
+    # The wall clock also counts the hours a laptop sleeps.
+    now = time.time()
+    # Only an answer confirming every one of ``commits`` is reused; an update or a refusal is asked about again.
+    when, current = _checked.pop(key, (0.0, ""))
+    if 0 <= now - when < _CHECK_HOLDS_SECONDS and commits <= {current}:
+        _checked[key] = (when, current)
+        return current
+    try:
+        info = HfApi(token = token or False).model_info(
+            repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS
+        )
+    except HfHubHTTPError as exc:
+        if getattr(exc.response, "status_code", None) not in (401, 403, 404):
+            raise
+        return None
+    # Only a gated repo keeps answering model_info after its access is withdrawn.
+    access = info.gated is False or _probe_repo_access(
+        repo, token, "model", endpoint = str(constants.ENDPOINT)
+    )
+    if access is False:
+        return None
+    if access and commits <= {info.sha}:
+        _checked[key] = (now, info.sha)
+    return info.sha

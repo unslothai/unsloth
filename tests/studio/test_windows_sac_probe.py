@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Guards for scripts/windows_sac_probe, the Smart App Control evidence probe."""
 
 from __future__ import annotations
 
@@ -116,7 +115,6 @@ def _drive(
     strict = True,
     **params,
 ):
-    """Run body after defining the named sac-probe.ps1 functions from their AST."""
     head = "param([string]$Src" + "".join(f",[string]${k}" for k in params) + ")\n"
     head += (
         "$a=[System.Management.Automation.Language.Parser]::ParseFile($Src,[ref]$null,[ref]$null)\n"
@@ -201,7 +199,6 @@ def _main(
     replies = None,
     events = (),
 ):
-    """Run the scenario against a fake Studio; returns (exit code, calls, results)."""
     calls: list[tuple[str, str, dict]] = []
     answers = {
         "/api/liveness": (200, {"status": "alive", "service": "Unsloth UI Backend"}),
@@ -251,7 +248,6 @@ def _main(
     ],
 )
 def test_the_repo_variant_shorthand_is_split_into_the_two_load_fields(s, ref, expected):
-    """/api/inference/load has no shorthand parser"""
     assert s.split_model_ref(ref) == expected
 
 
@@ -288,7 +284,6 @@ def test_a_never_opened_studio_is_not_rotated_to_a_published_password(
 def test_the_scenario_loads_with_the_variant_field_and_unloads_by_model_path(
     s, tmp_path, monkeypatch
 ):
-    """UnloadRequest.model_path is required"""
     events = [
         TOOL_START,
         _tool_end("Reykjavik: 7 September"),
@@ -351,7 +346,6 @@ def test_the_exercise_step_leaves_the_verdict_to_judge_exit_codes():
 
 
 def test_the_poller_abandons_a_read_at_the_frontend_timeout_and_measures_the_stall(s, monkeypatch):
-    """The frontend ticks every 5 s and abandons a status read after 10 s, so a stall is a stream of abandoned reads"""
     assert s.STATUS_READ_TIMEOUT_S == 10.0 and s.STATUS_INTERVAL_S == 5.0
     source = _text(SCENARIO)
     status_call = source[source.index('"/api/inference/status"') :]
@@ -462,7 +456,7 @@ def test_a_port_squatter_never_receives_a_password(tmp_path, bootstrap):
 
 
 def test_an_empty_bootstrap_file_means_rotated(s, tmp_path, monkeypatch):
-    """Studio truncates .bootstrap_password on Windows when it cannot delete it, so an existence check picked the empty string over the operator's password."""
+    """Studio truncates .bootstrap_password on Windows when it cannot delete it."""
     posted = _bootstrap(s, tmp_path, monkeypatch, "")
     s.authenticate("http://x", tmp_path, "operators-choice")
     assert posted[0] == ("/api/auth/login", {"username": "unsloth", "password": "operators-choice"})
@@ -472,7 +466,7 @@ def test_an_empty_bootstrap_file_means_rotated(s, tmp_path, monkeypatch):
 def test_a_model_already_resident_is_evicted_first_and_never_counts_as_loaded(
     s, tmp_path, monkeypatch
 ):
-    """/load answers already_loaded for a resident model and starts nothing, so no PE is loaded inside the evidence window."""
+    """/load answers already_loaded for a resident model and starts nothing."""
     already = {"/api/inference/load": (200, {"status": "already_loaded", "model": "x"})}
     rc, calls, results = _main(s, monkeypatch, tmp_path, replies = already)
     assert rc == 1
@@ -484,7 +478,7 @@ def test_a_model_already_resident_is_evicted_first_and_never_counts_as_loaded(
 
 
 def test_a_load_that_is_not_gguf_never_counts_as_loaded(s, tmp_path, monkeypatch):
-    """A non-GGUF -Model loads through transformers, so the window holds no llama.cpp load to judge."""
+    """A non-GGUF model loads through transformers, so there is no llama.cpp load to judge."""
     reply = {"/api/inference/load": (200, {"status": "loaded", "is_gguf": False})}
     rc, _, results = _main(s, monkeypatch, tmp_path, replies = reply)
     assert rc == 1
@@ -493,7 +487,7 @@ def test_a_load_that_is_not_gguf_never_counts_as_loaded(s, tmp_path, monkeypatch
 
 
 def test_a_tool_end_carrying_a_refusal_or_error_is_not_an_execution(s, monkeypatch):
-    """The loop emits tool_end for a declined call, a lost runtime and an interrupted call too, with the reason in `result`."""
+    """The loop also emits tool_end for declined, lost and interrupted calls."""
     assert s.tool_end_failure("") is not None
     assert s.tool_end_failure(None) is not None
     assert s.tool_end_failure(s.TOOL_REJECTED_MESSAGE) == "declined before running"
@@ -534,7 +528,6 @@ def test_the_new_guard_runs_in_the_unfiltered_lint_job():
 
 def test_the_powershell_probe_restores_what_prepare_changed_and_unmounts_efi():
     ps1 = _ps1()
-    # Both stages and prepare's rollback unmount an EFI only the probe mounted.
     assert ps1.count("Dismount-Efi $mounted") == 3
     _has(
         ps1,
@@ -592,7 +585,6 @@ def test_a_padded_load_reply_is_read_for_its_deferred_error(s):
 
 
 def test_a_tool_turn_is_ok_only_when_a_tool_actually_ran(s, monkeypatch):
-    """The non-streaming route drains the tool loop and returns the final text alone, so a model answering from memory passed as a tool turn."""
     _events(monkeypatch, s, [{"choices": [{"delta": {"content": "Burj Khalifa"}}]}])
     memory = _chat(s)
     assert memory["ok"] is False and memory["tool_calls"] == 0 and "no tool_end" in memory["error"]
@@ -615,7 +607,6 @@ def test_the_powershell_probe_handles_retries_skips_and_occupied_drives():
         "(Test-Path -LiteralPath $NOISG_DEST) -and -not $baseline.AuditPolicyApplied",
     )
     assert "(Get-Date).AddHours(-2)" not in ps1
-    # winget upgrade --all is opt-in, since revert cannot undo it.
     winget = ps1.index("winget upgrade --all --accept")
     assert ps1.rfind("if ($UpgradePackages) {", 0, winget) > ps1.rfind(
         "if (-not $SkipUpdates) {", 0, winget
@@ -643,7 +634,6 @@ def test_the_signature_audit_fails_on_any_missing_bundle():
 
 
 def test_the_signature_audit_streams_one_bundle_at_a_time():
-    """Seventeen Windows assets are several GB"""
     block = _cut(_text(WORKFLOW), "- name: Inventory Authenticode signatures")
     assert "Remove-Item $zip.FullName -Force" in block, "the bundle is never deleted"
     _before(
@@ -672,7 +662,7 @@ def _stream(monkeypatch, s, lines):
 
 
 def test_a_stream_that_errors_after_the_tool_ran_is_not_a_success(s, monkeypatch):
-    """A failure after the status line went out arrives in band as an error frame with the 200 kept, and the stream ends without [DONE]"""
+    """A failure after the status line arrives as an in-band error frame, with the 200 kept."""
     tool_end = 'data: {"type": "tool_end", "tool_name": "web_search", "result": "found"}\n'
     error_frame = 'data: {"error": {"message": "llama-server exited", "type": "server_error"}}\n'
     status, events, error = _stream(monkeypatch, s, [tool_end, error_frame])
@@ -700,7 +690,7 @@ def test_the_powershell_probe_fails_closed_on_the_log_and_finishes_the_policy_re
 
 
 def test_a_tool_end_the_loop_closed_without_running_is_not_an_execution(s):
-    """studio_tool_loop.py closes a truncated, cancelled, disabled or budget-exhausted call with a non-empty result that is neither the refusal nor an Error"""
+    """studio_tool_loop.py can close an unrun call with a result that is neither the refusal nor an Error."""
     for result in (
         "Unsloth did not execute this tool call because the provider stopped mid-call at its output limit.",
         "Unsloth stopped this tool call before it returned, so there is no result. The tool may have already done part of its work.",
@@ -712,7 +702,6 @@ def test_a_tool_end_the_loop_closed_without_running_is_not_an_execution(s):
 
 
 def test_studio_logs_reach_the_evidence_only_through_the_backend_redactor(tmp_path):
-    """The zip is attached to an issue."""
     ps1 = _ps1()
     _lacks(ps1, "Copy-Item -LiteralPath $studioLogs", "Redact-Secrets")
     _has(ps1, "redact_logs.py", "no managed interpreter to run the redactor")
@@ -774,7 +763,6 @@ def test_rollback_state_is_persisted_before_the_efi_partition_changes_and_stays_
 
 
 def test_the_inventory_is_of_the_runtime_studio_resolved(s, tmp_path, monkeypatch):
-    """A folder selected in Studio's settings, or LLAMA_SERVER_PATH, wins over the managed default in Studio"""
     llama = _ps1("function Get-LlamaDir", "function Resolve-LlamaDir")
     _before(llama, "$env:LLAMA_SERVER_PATH", "$env:UNSLOTH_LLAMA_CPP_PATH")
     resolve = _ps1("function Resolve-LlamaDir", "function Invoke-Native")
@@ -795,7 +783,6 @@ def test_the_inventory_is_of_the_runtime_studio_resolved(s, tmp_path, monkeypatc
 
 
 def test_prepare_restarts_a_running_studio_and_only_prepare_may():
-    """Studio's startup is where the venv's native modules load"""
     assert "function Stop-Studio" in _ps1()
     init = _init()
     answering = init.index("if (Test-StudioResponding $Port) {")
@@ -825,7 +812,6 @@ def test_sample_submission_is_opt_in():
 
 
 def test_collect_judges_the_load_step_not_the_exit_code():
-    """A failed search, chat or unload after a working load is still a valid load-time measurement"""
     _has(
         _collect(),
         "$loadOk = [bool]$results.steps.load.ok",
@@ -854,7 +840,6 @@ def test_the_readme_clones_a_durable_ref():
 
 
 def test_the_app_control_audit_keeps_its_positive_control():
-    """No 3076 events must never be reportable as a pass on its own."""
     steps = {s.get("name", ""): s for s in _job()["steps"]}
     control = next(n for n in steps if n.startswith("Positive control"))
     _has(steps[control]["run"], "control_fired=true", "control_fired=false")
@@ -900,14 +885,13 @@ def _removal_step(
 def test_the_policy_removal_step_fails_when_citool_could_not_remove_it(
     tmp_path, remove_exit, listing, code, marker
 ):
-    """The refresh and the listing after --remove-policy overwrote its exit code, so a failed removal reported a clean one."""
     proc = _removal_step(tmp_path, "r", remove_exit = remove_exit, listing = listing)
     assert proc.returncode == code, proc.stdout + proc.stderr
     assert marker in proc.stdout
 
 
 def test_the_inventory_root_is_the_selected_runtime_not_the_binary_directory():
-    r"""<root>\build\bin\Release is a supported layout, so the parent of resolved_binary inventoried Release\ alone."""
+    r"""<root>\build\bin\Release is a supported layout, so the binary's parent is not always the root."""
     resolve = _ps1("function Resolve-LlamaDir", "$PE_EXT = ")
     assert resolve.index("Test-Path -LiteralPath $sel.path -PathType Container") < resolve.index(
         "return (Split-Path -Parent $sel.resolved_binary)"
@@ -916,7 +900,7 @@ def test_the_inventory_root_is_the_selected_runtime_not_the_binary_directory():
 
 
 def test_event_scoping_matches_path_tails_literally():
-    """-like reads [ and ] as pattern syntax, and a directory called [llama] is legal and supported."""
+    """-like reads [ and ] as pattern syntax, and a directory named [llama] is legal."""
     collect = _collect()
     for name in ("$tail = ", "$venvTail = "):
         assert "Get-ScopeTail" in collect[collect.index(name) : collect.index(name) + 200], name
@@ -929,7 +913,6 @@ def test_event_scoping_matches_path_tails_literally():
 
 
 def test_installer_trees_under_a_custom_studio_home_are_recorded_for_revert():
-    """setup.ps1 resolves $NodeParent from UNSLOTH_STUDIO_HOME/STUDIO_HOME and $UnslothHome from the managed llama.cpp dir's parent."""
     init = _init()
     assert "$installRoots = @($unslothHome, $override, (Split-Path -Parent (Get-LlamaDir)))" in init
     for tree in ("'node'", "'whisper.cpp'", "'.cache'"):
@@ -947,7 +930,6 @@ def test_trees_the_installer_created_are_recorded_even_when_the_install_fails():
 
 
 def test_prepare_fails_when_a_running_studio_cannot_be_restarted():
-    """The existing process loaded its venv native modules before the policy and the window existed."""
     init = _init()
     assert "if (-not (Stop-Studio $Port)) { return }" not in init
     stop = _cut(init, "if (-not (Stop-Studio $Port))")
@@ -955,7 +937,6 @@ def test_prepare_fails_when_a_running_studio_cannot_be_restarted():
 
 
 def test_each_defender_preference_is_applied_on_its_own_and_deviations_recorded():
-    """One shared try meant the first policy-controlled setting threw and every later Set-MpPreference was never called."""
     block = _ps1("Write-Section 'Raise security settings'", "Write-Section 'CodeIntegrity log'")
     _has(
         block,
@@ -972,7 +953,6 @@ def test_each_defender_preference_is_applied_on_its_own_and_deviations_recorded(
 
 
 def test_an_efi_dismount_failure_is_never_reported_as_a_completed_stage():
-    """The next stage's Mount-Efi finds the EFI tree already there and so never retries the unmount."""
     dismount = _ps1("function Dismount-Efi", "function Test-PolicyActive")
     assert "$script:EfiStillMounted = $true" in dismount
     assert "if ($script:EfiStillMounted) {" in _prepare()
@@ -980,7 +960,6 @@ def test_an_efi_dismount_failure_is_never_reported_as_a_completed_stage():
 
 
 def test_revert_exits_nonzero_when_a_studio_tree_acl_repair_failed():
-    """The ACL loop sat outside the aggregate failure accounting."""
     revert = _revert()
     assert revert.count("$aclFailures++") == 2, "both the nonzero icacls and the catch count"
     assert "$aclFailures -gt 0" in revert
@@ -988,7 +967,6 @@ def test_revert_exits_nonzero_when_a_studio_tree_acl_repair_failed():
 
 
 def test_a_partial_inventory_says_so_in_the_evidence():
-    """Get-ChildItem discarded the error for a subtree it could not read."""
     _has(
         _ps1(),
         "-ErrorAction SilentlyContinue -ErrorVariable enumErrors",
@@ -998,10 +976,7 @@ def test_a_partial_inventory_says_so_in_the_evidence():
 
 
 def test_a_partial_collection_is_marked_inside_the_zip():
-    """A console warning does not travel with the archive."""
     collect = _collect()
-    # evtx export, staging, redaction, no interpreter, unverified empty window, no policy,
-    # no SAC refusal shown, nothing loaded, and audits from another policy
     assert collect.count("$collectionProblems += ") == 9
     redact = _cut(collect, "$redactor = Join-Path")
     assert redact.index('$collectionProblems += "log redaction failed') < redact.index(
@@ -1019,7 +994,6 @@ def test_a_partial_collection_is_marked_inside_the_zip():
 
 
 def test_the_app_control_verdict_cannot_pass_on_an_unread_channel():
-    """SilentlyContinue turned a failed query into an empty array."""
     _has(
         _verdict(),
         "-ErrorAction Stop",
@@ -1039,14 +1013,13 @@ def test_the_code_integrity_artifact_carries_the_events_it_is_named_for():
 
 
 def test_the_audit_channel_resize_is_verified_not_assumed():
-    """A channel that was already enabled reads back enabled even when the resize failed."""
+    """An already enabled channel reads back enabled even when the resize failed."""
     step = _cut(_text(WORKFLOW), "- name: Require a runner that can host a policy")
     step = step[: step.index("- name: Fetch the Smart App Control audit policies")]
     _has(step, 'if ($LASTEXITCODE -ne 0) { throw "wevtutil sl $log exited', "$maxSize -lt 67108864")
 
 
 def test_acl_repair_reaches_a_custom_home_outside_the_user_profile():
-    r"""An UNSLOTH_STUDIO_HOME on another volume (D:\Unsloth) is exactly where the elevated installer leaves administrator-owned trees."""
     revert = _revert()
     assert "$profileRoot" not in revert
     assert "$allowedRoots = @(" in revert
@@ -1064,7 +1037,6 @@ _CONTROL_SIGNATURE = "function Test-AuditPolicyEvaluating([int[]] $AcceptIds = @
 
 
 def test_prepare_proves_the_audit_policy_actually_evaluates_loads():
-    """Being in CiTool's policy list is not evidence of evaluation"""
     fn = _ps1("function Test-AuditPolicyEvaluating", "function Invoke-Prepare")
     _has(
         fn,
@@ -1100,7 +1072,6 @@ def test_only_a_3076_or_3077_counts_as_a_verdict_for_the_null_result_warning():
 
 
 def test_a_completed_revert_spends_its_baseline():
-    """A later prepare on the same label reused the first run's snapshot."""
     assert "RevertCompletedAt       = $null" in _ps1()
     _has(
         _prepare(),
@@ -1127,7 +1098,6 @@ def test_the_app_control_verdict_polls_before_reporting_an_allow():
 
 
 def test_the_scenario_password_is_cleared_even_when_the_run_is_interrupted():
-    """Ctrl+C skips both the normal path and the catch, and the console is the operator's own."""
     run = _run()
     clear = "Remove-Item Env:\\SAC_PROBE_STUDIO_PASSWORD -ErrorAction SilentlyContinue"
     assert run.count(clear) == 2
@@ -1136,7 +1106,6 @@ def test_the_scenario_password_is_cleared_even_when_the_run_is_interrupted():
 
 
 def test_a_custom_studio_home_is_normalized_the_way_studio_normalizes_it(s, monkeypatch):
-    r"""UNSLOTH_STUDIO_HOME=~\my-studio is supported (storage_roots.studio_root calls expanduser().resolve())."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", "  ~/my-studio  ")
     monkeypatch.delenv("STUDIO_HOME", raising = False)
     assert s.resolve_studio_home(s.default_studio_home()) == Path.home() / "my-studio"
@@ -1153,7 +1122,6 @@ def test_a_custom_studio_home_is_normalized_the_way_studio_normalizes_it(s, monk
 
 
 def test_a_portable_unsloth_home_resolves_studio_and_its_runtime(tmp_path):
-    """UNSLOTH_HOME puts studio under the master root and llama.cpp beside it, ahead of a studio home."""
     body = r"""
 $env:USERPROFILE = Join-Path $Work 'profile'
 foreach ($v in 'LLAMA_SERVER_PATH', 'UNSLOTH_LLAMA_CPP_PATH', 'UNSLOTH_STUDIO_HOME', 'STUDIO_HOME') { Remove-Item "Env:\$v" -ErrorAction SilentlyContinue }
@@ -1178,7 +1146,6 @@ exit 0
 
 
 def test_a_prefix_colliding_sibling_is_not_scoped_as_the_selected_runtime():
-    r"""...\llama.cpp-b10830 beside the selected ...\llama.cpp had its 3076/3077 counted as a verdict on the selected build."""
     fn = _ps1("function Get-ScopeTail", "function Get-EventDataMap")
     _has(fn, "TrimEnd('\\', '/')", "WildcardPattern]::Escape($trimmed) + '\\'")
     verdict = _cut(_text(WORKFLOW), "$dir = $env:RUNTIME_DIR")
@@ -1186,7 +1153,6 @@ def test_a_prefix_colliding_sibling_is_not_scoped_as_the_selected_runtime():
 
 
 def test_a_window_with_no_audit_policy_is_a_null_result_unless_sac_enforces():
-    """-AuditPolicy is optional."""
     collect = _collect()
     branch = "} elseif ($sacMode -ne 'enforcement' -or $sacAtPrepare -ne 'enforcement') {"
     _has(collect, "$sacMode = [string]$sacNow.Mode", "$sacAtPrepare = [string]$b.Sac.Mode", branch)
@@ -1196,7 +1162,6 @@ def test_a_window_with_no_audit_policy_is_a_null_result_unless_sac_enforces():
 
 
 def test_an_empty_window_with_no_observed_load_never_reads_as_an_allow():
-    """A scenario that stopped at login loaded no PE under the policy, so the positive control alone must not earn the clean-allow line."""
     collect = _collect()
     marked = "if ($scenarioProblem) { $collectionProblems += $scenarioProblem }"
     _has(collect, "$scenarioProblem = $null", marked, "} elseif (-not $loadOk) {")
@@ -1205,7 +1170,6 @@ def test_an_empty_window_with_no_observed_load_never_reads_as_an_allow():
 
 
 def test_a_studio_that_never_answered_fails_prepare():
-    """Start-Studio's result was discarded, so prepare printed 'prepare complete' over a Studio that never started."""
     init = _init()
     start = "Start-Studio $python $Port $startLog"
     assert "if (-not (Start-Studio $python $Port $startLog)) {" in init
@@ -1257,7 +1221,6 @@ def test_a_numeric_defender_readback_is_compared_not_waved_through():
 
 
 def test_revert_reads_the_defender_values_back_before_spending_the_baseline():
-    """An ignored restore leaves $failed at zero."""
     revert = _revert()
     assert (
         "$same = Test-MpPreferenceMatch $restored.($r.Name) $r.Value (Get-MpPreferenceType $r.Name)"
@@ -1272,7 +1235,6 @@ def test_revert_reads_the_defender_values_back_before_spending_the_baseline():
 
 
 def test_install_roots_survive_a_prepare_retry():
-    """A retry finds the first attempt's trees already present."""
     init = _init()
     assert "$b.StudioInstallRoots = @(@($b.StudioInstallRoots) + $created |" in init
     assert "$b.StudioInstallRoots = $created" not in init
@@ -1289,14 +1251,13 @@ def test_an_installer_that_produced_no_interpreter_fails_prepare():
 
 
 def test_the_ci_verdict_needs_a_runtime_that_was_actually_extracted():
-    """The verdict runs on always(), so a download or expand failure left a clean verdict."""
     verdict = _verdict()
     _has(verdict, "if (-not $dir) {", "::error::the shipped runtime was never extracted")
     _before(verdict, "if (-not $dir) {", "foreach ($attempt in 1..10) {")
 
 
 def test_the_scenario_will_not_hand_its_password_to_an_unidentified_server(s, monkeypatch):
-    """discover_port picks the port the operator's password is posted to, and 8888 is Jupyter's."""
+    """discover_port picks where the operator's password is posted, and 8888 is Jupyter's."""
 
     def fake(
         base_url,
@@ -1319,7 +1280,6 @@ def test_the_scenario_will_not_hand_its_password_to_an_unidentified_server(s, mo
 
 
 def test_an_efi_mount_this_probe_owns_is_retried_by_the_next_stage():
-    """$script:EfiStillMounted dies with the process."""
     assert "$EFI_OWNED_MARKER = Join-Path $WorkDir '.efi-mounted-by-probe'" in _ps1()
     mount = _ps1("function Mount-Efi", "$script:EfiStillMounted = $false")
     _has(
@@ -1333,7 +1293,6 @@ def test_an_efi_mount_this_probe_owns_is_retried_by_the_next_stage():
 
 
 def test_a_lost_preexisting_policy_backup_is_a_revert_failure():
-    """Falling through to the removal branch deleted an administrator's policy."""
     revert = _revert()
     assert (
         "if ($baseline.AuditPolicyPreexisting -and -not (Test-Path -LiteralPath $saved)) {"
@@ -1348,14 +1307,12 @@ def test_a_lost_preexisting_policy_backup_is_a_revert_failure():
 
 
 def test_prepare_requires_the_log_capacity_it_asked_for():
-    """The 1 MB default wraps while every venv load is audited"""
     prepare = _prepare()
     assert "$ciNow.MaxSize -lt 67108864" in prepare
     _before(prepare, "$ciNow.MaxSize -lt 67108864", "Initialize-Studio $dir $true")
 
 
 def test_run_revalidates_the_policy_and_the_control_after_a_reboot():
-    """Only the file on the EFI partition survives a reboot."""
     run = _run()
     _has(
         run,
@@ -1368,7 +1325,6 @@ def test_run_revalidates_the_policy_and_the_control_after_a_reboot():
 
 
 def test_a_failed_dismount_is_reclaimed_by_the_next_revert():
-    """The policy block clears AuditPolicyApplied even when the dismount after the refresh failed."""
     assert "function Clear-EfiOwnership {" in _ps1()
     reclaim = _ps1("function Clear-EfiOwnership", "function Test-PolicyActive")
     assert "mountvol.exe" not in reclaim
@@ -1379,7 +1335,6 @@ def test_a_failed_dismount_is_reclaimed_by_the_next_revert():
 
 
 def test_a_recorded_tree_revert_refuses_to_touch_is_a_rollback_failure():
-    """A UNSLOTH_STUDIO_HOME set for the prepare shell only is gone after a reboot."""
     revert = _revert()
     _has(
         revert,
@@ -1392,7 +1347,6 @@ def test_a_recorded_tree_revert_refuses_to_touch_is_a_rollback_failure():
 
 
 def test_an_allow_needs_live_enforcement_and_a_control_on_the_boot_that_measured():
-    """Without -AuditPolicy the allow verdict rested on Sac.Mode as prepare read it."""
     collect = _collect()
     fired = "} elseif ($true -ne $b.SacControlFired) {"
     _has(
@@ -1419,7 +1373,6 @@ def test_an_allow_needs_live_enforcement_and_a_control_on_the_boot_that_measured
 
 
 def test_the_readme_pins_the_runtime_before_the_window_opens():
-    """Installing the pinned release after prepare put loads from two releases in one window."""
     pin = _cut(
         _text(PROBE_DIR / "README.md"),
         "To pin a specific runtime for a cell",
@@ -1440,7 +1393,6 @@ def test_the_readme_pins_the_runtime_before_the_window_opens():
 
 
 def test_a_spent_baseline_is_never_written_back_over_the_machine():
-    """revert reapplied a spent baseline, silently undoing anything changed since, including lowering Defender protections."""
     revert = _revert()
     guard = "if ($baseline.RevertCompletedAt) {"
     assert guard in revert
@@ -1454,13 +1406,12 @@ def test_a_spent_baseline_is_never_written_back_over_the_machine():
 
 
 def test_the_sac_positive_control_counts_only_an_enforced_refusal():
-    """The audit-policy path wants a 3076 or a 3077"""
     ps1 = _ps1()
     assert _CONTROL_SIGNATURE in ps1
     fn = _ps1("function Test-AuditPolicyEvaluating", "function Invoke-Prepare")
     assert "$AcceptIds -contains $_.Id" in fn
     assert "$_.Id -eq 3076 -or $_.Id -eq 3077" not in fn
-    # Both Smart App Control call sites pin 3077; the audit-policy ones do not.
+    # Only the two Smart App Control call sites pin 3077.
     assert ps1.count("Test-AuditPolicyEvaluating -AcceptIds @(3077)") == 2
     for stage in (_prepare(), _run()):
         _has(
@@ -1473,7 +1424,7 @@ def test_the_sac_positive_control_counts_only_an_enforced_refusal():
 
 
 def test_only_the_verified_loopback_listener_is_ever_stopped():
-    """-LocalPort on its own returns every listener holding that port on any local address."""
+    """-LocalPort alone returns listeners holding that port on any local address."""
     stop = _ps1("function Stop-Studio", "function Initialize-Studio")
     assert "$_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '0.0.0.0'" in stop
     _before(stop, "LocalAddress", "Stop-Process", "if (-not $owners) {")
@@ -1481,14 +1432,12 @@ def test_only_the_verified_loopback_listener_is_ever_stopped():
 
 
 def test_the_managed_venv_is_recorded_when_the_studio_home_already_exists():
-    r"""The elevated installer creates <home>\unsloth_studio, which was in no candidate list."""
     cands = _cut(_init(), "$candidates = @(", "$absentBefore = @(")
     assert "(Join-Path (Get-StudioHome) 'unsloth_studio')" in cands
     assert "(Get-StudioHome)" in _cut(_revert(), "$allowedRoots = @(", "$recorded = @()")
 
 
 def test_run_refuses_a_label_whose_revert_already_completed():
-    """revert leaves window-start.txt behind."""
     run = _run()
     guard = "if ($runBaseline.RevertCompletedAt) {"
     assert guard in run
@@ -1502,7 +1451,6 @@ def test_run_refuses_a_label_whose_revert_already_completed():
 
 
 def test_collect_scopes_the_venv_run_measured_not_the_one_this_shell_resolves():
-    """A collect from a shell without the UNSLOTH_STUDIO_HOME override scoped against the legacy default."""
     assert "function Resolve-VenvDir([string] $dir) {" in _ps1()
     fn = _ps1("function Resolve-VenvDir", "function Test-StudioResponding")
     assert "$recorded = Join-Path $dir 'venv-selection.txt'" in fn
@@ -1524,7 +1472,6 @@ def test_the_prepare_timestamp_is_read_back_culture_invariantly():
 
 
 def test_the_streamed_turns_opt_into_the_tool_control_frames(s, monkeypatch):
-    """/v1/chat/completions emits a clean OpenAI stream for external clients"""
     backend = _text(REPO_ROOT / "studio" / "backend" / "routes" / "inference.py")
     control_frames = _text(
         REPO_ROOT / "studio" / "backend" / "core" / "inference" / "sse_control_frames.py"
@@ -1553,7 +1500,6 @@ def test_the_streamed_turns_opt_into_the_tool_control_frames(s, monkeypatch):
 
 
 def test_collect_reads_the_studio_logs_of_the_install_run_measured():
-    """Both the log root and the redactor interpreter went through Get-StudioHome."""
     _has(
         _ps1(),
         "function Resolve-StudioHomeFor([string] $dir) {",
@@ -1572,7 +1518,6 @@ def test_collect_reads_the_studio_logs_of_the_install_run_measured():
 
 
 def test_run_refuses_an_event_window_older_than_its_own_baseline():
-    """A prepare that throws between the fresh baseline and the reopened window leaves an unspent baseline beside the old window-start.txt."""
     run = _run()
     _has(
         run,
@@ -1599,7 +1544,7 @@ def test_the_unattended_tool_turns_never_wait_on_an_approval_nobody_reads():
 
 
 def test_a_runtime_at_the_root_of_a_volume_is_refused_not_matched_against_everything():
-    r"""UNSLOTH_LLAMA_CPP_PATH=D:\ left a lone-separator tail that every path in the machine-wide channel contains."""
+    r"""A volume-root path leaves a lone-separator tail that would match every event path."""
     fn = _ps1("function Get-ScopeTail", "function Get-EventDataMap")
     _before(fn, "if (-not $trimmed) {", "WildcardPattern]::Escape($trimmed)")
     assert "throw" in _cut(fn, "if (-not $trimmed) {", "return (")
@@ -1616,7 +1561,6 @@ def test_a_runtime_at_the_root_of_a_volume_is_refused_not_matched_against_everyt
 
 
 def test_revert_stops_only_the_elevated_studio_this_probe_started(tmp_path):
-    """The Studio that prepare/run starts holds an administrator token."""
     _has(_revert(), "Stop-ProbeStudio $dir", "$studioStillRunning -or")
     if os.name == "nt":
         fake = tmp_path / "fakepy.cmd"
@@ -1653,7 +1597,6 @@ exit 0
 
 
 def test_run_refuses_a_label_that_was_never_prepared():
-    """Get-RunDir creates the directory, so a new or mistyped -Label reached run empty."""
     run = _run()
     guard = "-not (Test-Path -LiteralPath (Join-Path $dir 'baseline.json'))"
     assert "-not (Test-Path -LiteralPath (Join-Path $dir 'window-start.txt'))" in run
@@ -1667,7 +1610,6 @@ def test_run_refuses_a_label_that_was_never_prepared():
 
 
 def test_a_second_studio_launch_stops_the_first_probe_studio():
-    """probe-studio.json holds one record."""
     fn = _ps1("function Start-Studio", "function Stop-Studio")
     stop = "if (-not (Stop-ProbeStudio (Get-RunDir))) {"
     _before(fn, stop, "$proc = Start-Process", "'probe-studio.json'")
@@ -1675,7 +1617,6 @@ def test_a_second_studio_launch_stops_the_first_probe_studio():
 
 
 def test_a_reused_label_never_archives_an_earlier_upgrade_transcript():
-    """collect stages the whole run directory, and the stale sweep runs after the winget block."""
     _before(
         _prepare(),
         "Remove-Item -LiteralPath (Join-Path $dir 'winget-upgrade.log')",
@@ -1685,7 +1626,6 @@ def test_a_reused_label_never_archives_an_earlier_upgrade_transcript():
 
 
 def test_events_are_scoped_by_the_evaluated_file_not_the_requesting_process():
-    """A 3076/3077 message names both the requesting process and the file."""
     shaped = _cut(_collect(), "$shaped = @($events", "$scopeByActivity = @{}")
     _has(
         shaped,
@@ -1699,7 +1639,7 @@ def test_events_are_scoped_by_the_evaluated_file_not_the_requesting_process():
 
 
 def test_the_app_control_verdict_scopes_by_the_evaluated_file(tmp_path):
-    """Matching the whole 3076 message counted an in-runtime llama-server loading an outside file as a runtime file blocked."""
+    """Matching the whole 3076 message also counts the requesting process, not just the evaluated file."""
     verdict = _verdict()
     start = verdict.index("            $ours = @($events | Where-Object {")
     end = verdict.index("            })\n", start) + len("            })\n")
@@ -1748,7 +1688,6 @@ $events = @($e1, $e2, $e3, $e4)
 
 
 def test_a_studio_whose_record_cannot_be_written_is_stopped_and_fails(tmp_path):
-    """An elevated Studio with no probe-studio.json is one revert can neither stop nor report."""
     body = r"""
 $global:stopped = @()
 function Get-RunDir { $Run }
@@ -1768,7 +1707,7 @@ exit 0
 
 
 def test_the_audit_policy_control_needs_an_event_from_the_audit_policy_itself(tmp_path):
-    """On a Smart App Control enforcing machine the unsigned control is refused by Smart App Control's own policy with a 3077 whether or not the audit policy evaluates anything."""
+    """Smart App Control's own policy raises 3077 on the unsigned control even if the audit policy is dead."""
     for stage in (_prepare(), _run()):
         _has(
             stage,
@@ -1805,7 +1744,6 @@ exit 0
 
 
 def test_collect_waits_for_code_integrity_delivery_to_settle(tmp_path):
-    """The channel is written asynchronously, so a single early snapshot could grade zero events."""
     collect = _collect()
     assert "$events = @(Read-SettledCiEvents $start $CI_EVENT_IDS)" in collect
     assert "Get-WinEvent -FilterHashtable" not in collect[: collect.index("$shaped = @($events")]
@@ -1843,7 +1781,6 @@ exit 0
 
 
 def test_the_ci_verdict_needs_a_completed_exercise_before_an_allow():
-    """A --version that exited non-zero without raising a 3076 used to reach the clean verdict."""
     exercise = _cut(_text(WORKFLOW), "      - name: Load the shipped runtime under the policy")
     exercise = exercise[: exercise.index("      - name: Verdict")]
     assert '"EXERCISE_EXIT=$code"' in exercise
@@ -1861,7 +1798,6 @@ def test_the_ci_verdict_needs_a_completed_exercise_before_an_allow():
 
 
 def test_collect_counts_only_the_installed_policys_audit_events(tmp_path):
-    """Another audit-mode policy already on the machine logs 3076s too."""
     collect = _collect()
     _has(
         collect,
@@ -1904,7 +1840,6 @@ exit 0
 
 
 def test_a_baseline_write_that_dies_keeps_the_previous_snapshot(tmp_path):
-    """revert restores from baseline.json, so a rewrite that fails part way must leave the last good snapshot."""
     ps1 = _ps1()
     rest = ps1.replace(_ps1("function Save-ProbeBaseline", "function Test-EventFromPolicy"), "")
     assert "ConvertTo-Json -Depth 6 | Set-Content" not in rest
@@ -1932,7 +1867,6 @@ exit 0
 
 
 def test_collect_reads_the_studio_home_run_recorded(tmp_path):
-    """With a custom home that has no interpreter of its own, the venv is the legacy one while logs go under the configured home."""
     run = _run()
     assert "Get-StudioHome | Set-Content -LiteralPath (Join-Path $dir 'studio-home.txt')" in run
     assert "'venv-selection.txt', 'studio-home.txt'," in _ps1()
@@ -1952,14 +1886,13 @@ exit 0
 
 
 def test_a_stall_is_measured_through_the_read_that_ended_it(s):
-    """Seven abandoned 10 s reads and a reply 6 s into the next one is a 76 s stall, past the watchdog's ~75 s budget."""
+    """Seven abandoned 10 s reads plus 6 s is a 76 s stall, past the watchdog's ~75 s budget."""
     poller = s.StatusPoller("http://127.0.0.1:1", "t")
     poller.polls = [(10.0 * i, 10_000.0, True) for i in range(7)] + [(70.0, 6_000.0, False)]
     assert [round(x) for x in poller.stalls_ms()] == [76_000]
 
 
 def test_the_tool_error_prefixes_mirror_the_backend_set(s):
-    """The loop reports a failed tool with any of the backend's error prefixes, not only "Error:"."""
     import ast
 
     parser = REPO_ROOT / "studio" / "backend" / "core" / "inference" / "tool_call_parser.py"
@@ -1981,7 +1914,6 @@ def test_the_tool_error_prefixes_mirror_the_backend_set(s):
 
 
 def test_an_expired_session_is_renewed_with_the_refresh_token(s, tmp_path, monkeypatch):
-    """Studio's access token lasts 60 minutes and a scenario can outlive it"""
     live = {"access": "a1", "refresh": "r1"}
     refreshes: list[str] = []
 
@@ -2022,7 +1954,7 @@ def test_an_expired_session_is_renewed_with_the_refresh_token(s, tmp_path, monke
 
 
 def test_a_transient_refresh_failure_keeps_the_refresh_token(s, monkeypatch):
-    """A transport error or a 5xx from /api/auth/refresh may never have reached Studio's store, so the single-use token is kept."""
+    """The refresh token is single-use, but a transport error or 5xx may not have consumed it."""
     answers = [
         (0, "connection reset"),
         (503, "busy"),
@@ -2043,7 +1975,6 @@ def test_a_transient_refresh_failure_keeps_the_refresh_token(s, monkeypatch):
 
 
 def test_the_workflow_attributes_its_3076_events_to_the_installed_policy(tmp_path):
-    """Another audit-mode policy on the runner logs 3076s as well."""
     body = _text(WORKFLOW)
     marker = "          $fromPolicy = {\n"
     assert body.count(marker) == 2
@@ -2123,7 +2054,6 @@ def _drive_stages(tmp_path, body):
 
 
 def test_prepare_refuses_while_another_label_is_unreverted(tmp_path):
-    """prepare B while A was unreverted saved A's policy as B's pre-existing one, so reverting A then B put the probe policy back."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2144,7 +2074,6 @@ exit 0
 
 
 def test_prepare_refuses_a_label_left_unreverted_under_another_workdir(tmp_path):
-    """The guard scanned one -WorkDir, so B saved A's probe policy as pre-existing and reverting B put it back."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2164,7 +2093,6 @@ exit 0
 
 
 def test_collect_refuses_a_reverted_label_and_a_window_older_than_its_baseline(tmp_path):
-    """After revert the audit-policy flag reads false and the log runs past the run; a window older than the baseline was an earlier run's."""
     names = [
         "Get-RunDir",
         "Save-ProbeBaseline",
@@ -2195,7 +2123,6 @@ exit 0
 
 
 def test_no_stage_uses_a_baseline_prepared_on_another_machine(tmp_path):
-    """A roaming or shared -WorkDir carried machine A's unspent baseline, and revert wrote A's settings onto B."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2217,7 +2144,6 @@ exit 0
 
 
 def test_studios_cpu_fallback_runtime_is_scoped_as_llama_cpp():
-    """A crashed Vulkan launch reruns from a staged CPU copy under <studio home>\\runtime\\llama-cpu-*, whose 3076s read as 'other'."""
     shaped = _cut(_collect(), "$tail = Get-ScopeTail", "$scopeByActivity = @{}")
     _has(
         shaped,
@@ -2231,7 +2157,6 @@ def test_studios_cpu_fallback_runtime_is_scoped_as_llama_cpp():
 
 
 def test_a_cancelled_prepare_still_rolls_the_policy_back(tmp_path):
-    """Ctrl+C during the positive control or Studio startup skipped the catch that held the rollback."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2249,7 +2174,6 @@ exit 0
 
 
 def test_a_pending_label_whose_workdir_is_unavailable_still_blocks_prepare(tmp_path):
-    """A disconnected or renamed -WorkDir hid A's baseline, so B saved A's probe policy as pre-existing."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2267,7 +2191,6 @@ exit 0
 
 
 def test_revert_keeps_the_baseline_pending_while_the_policy_is_still_active(tmp_path):
-    """Before Windows 11 24H2 a removed policy stays active until a restart, and revert spent the baseline anyway."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2292,7 +2215,6 @@ exit 0
 
 
 def test_revert_keeps_the_baseline_pending_until_a_restored_policy_is_active(tmp_path):
-    """Restoring an administrator's policy under the same GUID was recorded as done without checking it took effect."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2318,7 +2240,6 @@ exit 0
 
 
 def test_a_prepare_that_fails_after_applying_the_policy_rolls_it_back(tmp_path):
-    """A failed positive control threw with the probe policy still installed."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2348,7 +2269,6 @@ exit 0
 
 
 def test_a_prepare_that_fails_starting_studio_rolls_the_policy_back(tmp_path):
-    """Initialize-Studio ran outside the rollback, so a Studio startup failure left the policy installed."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2365,7 +2285,6 @@ exit 0
 
 
 def test_a_late_prepare_rollback_keeps_what_initialize_studio_recorded(tmp_path):
-    """The rollback saved its older baseline copy over the install roots Initialize-Studio had just recorded."""
     _drive_stages(
         tmp_path,
         r"""
@@ -2390,7 +2309,6 @@ exit 0
 
 
 def test_revert_keeps_the_baseline_pending_when_the_policy_list_is_unreadable(tmp_path):
-    """A failed CiTool -lp became an empty list, so revert read 'cannot tell' as 'removed' and spent the baseline."""
     names = [
         "Get-RunDir",
         "Get-RollbackPolicyPath",
@@ -2422,7 +2340,7 @@ exit 0
 
 @pytest.mark.parametrize("enforced, active", [("false", "False"), ("true", "True")])
 def test_a_listed_policy_that_is_not_enforced_is_not_active(tmp_path, enforced, active):
-    """CiTool -lp lists inactive policies too; IsEnforced says whether one is active."""
+    """CiTool -lp lists inactive policies too."""
     body = (
         "function CiTool.exe { $global:LASTEXITCODE = 0; "
         f"""'{{"Policies":[{{"PolicyID":"{{aaaa}}","IsEnforced":{enforced}}}]}}' }}\n"""
@@ -2439,7 +2357,6 @@ def test_a_listed_policy_that_is_not_enforced_is_not_active(tmp_path, enforced, 
 def test_the_policy_removal_step_never_reports_an_unverified_removal(
     tmp_path, refresh_exit, list_exit, listing
 ):
-    """A failed refresh or policy listing, or a listing that is not JSON, read as an empty list."""
     proc = _removal_step(tmp_path, "u", 0, refresh_exit, list_exit, listing)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     _has(proc.stdout, "::warning::", "could not be verified")
@@ -2465,7 +2382,6 @@ def test_the_event_poll_waits_for_the_count_to_settle():
 
 @pytest.mark.parametrize("workdir", [".\\evidence", "C:\\review\\evidence"])
 def test_the_archive_filter_holds_for_a_relative_workdir(tmp_path, workdir):
-    """A relative -WorkDir made $dir shorter than Get-ChildItem's absolute FullName, so raw-logs and rollback reached the zip."""
     source = _text(PS1)
     assert (
         "$WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)"
@@ -2500,7 +2416,6 @@ $dir = Join-Path $WorkDir $Label
 
 @pytest.mark.parametrize("quantize_mode", ["start-failure", "exit-0", "exit-1", "loader-failure"])
 def test_the_ci_allow_needs_an_exercise_that_finished(tmp_path, quantize_mode):
-    """A llama-quantize that failed to start left no QUANTIZE_EXIT, and an empty window then printed a clean allow."""
     if shutil.which("pwsh") is None:
         pytest.skip("pwsh is required")
     steps = yaml.safe_load(_text(WORKFLOW))["jobs"]["code-integrity"]["steps"]
@@ -2559,7 +2474,6 @@ function Test-Quantize { QUANTIZE }
 
 
 def test_pending_self_cannot_recapture_a_missing_baseline(tmp_path):
-    """A label whose evidence moved re-captured a baseline with its own probe policy as pre-existing, so revert left it installed."""
     _drive_stages(
         tmp_path,
         r"""

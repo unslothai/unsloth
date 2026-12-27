@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo CPU world of 2): `generate` gathers one decoder block at a time.
-
-Gathering every unit at once OOMed a 12B 4-bit model after training on 2x 16 GB GPUs. With
-UNSLOTH_FSDP2_GENERATE_GATHER=block only the root stays gathered; each block is gathered via its
-forward or the decode loop's enter / leave. Greedy tokens must equal one process and gathered
-bytes must stay about one block above the root."""
-
 import multiprocessing
 import os
 
@@ -40,8 +33,6 @@ def _gathered_bytes(model):
 
 
 class _Peak:
-    """Largest number of gathered (non-DTensor) parameter bytes seen at any leaf module call."""
-
     def __init__(self, model):
         self.model = model
         self.peak = 0
@@ -148,8 +139,7 @@ def _loop_greedy(model):
     return model.generate(torch.tensor(PROMPT) % 32, NEW_TOKENS)[0].tolist()
 
 
-# VLM-shaped: ranks may generate from different modalities (image vs text), so the vision tower is
-# gathered up front, never streamed; a streamed block would all-gather on rank 0 only.
+# Ranks may differ in modality, so the vision tower is gathered up front, never streamed.
 class _Tower(torch.nn.Module):
     def __init__(self, d):
         super().__init__()
@@ -388,7 +378,7 @@ def test_generate_gathers_one_block_at_a_time():
             assert "error" not in got, (rank, name, got)
             assert got["tokens"] == want[name], (rank, name, got, want[name])
             assert got["sharded_after"] and got["swap_cleared"], (rank, name, got)
-            # The root plus about one block (FSDP2 may prefetch the next), never the whole model.
+            # The root plus about one block, since FSDP2 may prefetch the next.
             assert got["peak"] <= got["root"] + 2 * got["block"], (rank, name, got)
             assert got["peak"] < got["total"], (rank, name, got)
 

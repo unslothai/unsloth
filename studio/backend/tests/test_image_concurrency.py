@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Concurrent image users: requests from different accounts share one batched call, each gets only its own images,
-and one member's Stop never ends another account's request."""
-
 from __future__ import annotations
 
 import asyncio
@@ -646,8 +643,7 @@ def test_a_cancelled_waiter_leaves_the_queue_and_the_next_one_is_served():
     [((0.5, 0.75), False), ((0.5, None), False), ((0.5, 0.5), True)],
 )
 def test_a_fast_cfg_interval_is_part_of_the_batch_key(studio, intervals, shared):
-    """Fast CFG (``cfg_interval_end`` -> FLUX.3 ``guidance_stop``) is set per pipeline call: requests with different
-    intervals never share one, the same interval still does."""
+    """Fast CFG's cfg_interval_end is set per pipeline call."""
     app, backend, _saved = studio
     plain = backend.generate
 

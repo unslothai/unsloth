@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Voice = { name: string; lang: string; default: boolean; voiceURI: string; localService: boolean };
@@ -56,10 +57,12 @@ function speakWith(
         "@/features/auth": { authFetch: async () => ({ ok: false }) },
         "../../settings/api/openai-model-catalog": {},
         "@/lib/format-fastapi-error": {},
+        "@/lib/padded-reply": paddedReply,
         "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
         "../voice/speech-text": {},
         "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
         "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+        "../voice/read-aloud-selection": { takeReadSelection: () => null },
         "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
         "../voice/tts-chunk-plan": {},
         "../utils/speech-text": { markdownToSpeechText: (text: string) => text },

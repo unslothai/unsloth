@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Run every requested browser and retain individual verdicts under temp/."""
-
 import argparse
 import json
 import os
@@ -33,8 +31,7 @@ def main():
         shutil.rmtree(temp, ignore_errors = True)
 
 
-# Branded Chrome/Edge put `$TMPDIR/<vendor dir>/SingletonSocket` at launch and abort if it exceeds
-# sun_path (108 bytes Linux, 104 macOS/BSD); Edge's dir name is the longer one.
+# Chrome/Edge abort if their $TMPDIR socket path exceeds sun_path (108 Linux, 104 macOS).
 BROWSER_SOCKETS = (
     "/com.google.Chrome.XXXXXX/SingletonSocket",
     "/com.microsoft.Edge.XXXXXX/SingletonSocket",
@@ -47,7 +44,7 @@ def sun_path_max() -> int:
 
 
 def browser_tmpdir() -> Path:
-    """Fresh temp dir short enough for Chrome's socket, never inside the checkout; falls back to /tmp."""
+    """Temp dir short enough for Chrome's socket, outside the checkout."""
     root = Path(__file__).resolve().parents[2]
     made = Path(tempfile.mkdtemp(prefix = "uqv-"))
     if os.name == "nt" or (

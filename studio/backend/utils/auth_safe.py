@@ -1,15 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Credential-safe urllib redirects; stdlib-only so standalone installers can import it"""
+"""Stdlib-only so standalone installers can import it."""
 
 import urllib.parse
 import urllib.request
 
 
-class AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Keep credentials on their original origin and refuse TLS downgrades."""
+class CurrentProxyHandler(urllib.request.ProxyHandler):
+    def __init__(self):
+        super().__init__({})
 
+    def _open(self, req):
+        proxies = urllib.request.getproxies()
+        proxy = proxies.get(req.type)
+        if not proxy:
+            return None
+        if req.host.startswith("["):
+            # urllib checks [address]:port, while HTTPX needs bare IPv6 in NO_PROXY.
+            host = urllib.parse.urlsplit(req.full_url).hostname
+            if any(host == item.strip().lower() for item in proxies.get("no", "").split(",")):
+                return None
+        return self.proxy_open(req, proxy, req.type)
+
+    http_open = https_open = _open
+
+
+class AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     @staticmethod
     def _origin(url):
         parts = urllib.parse.urlsplit(url)
@@ -17,7 +34,7 @@ class AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         try:
             port = parts.port
         except ValueError:
-            # A fresh object(), never a constant: an unreadable port must compare unequal to every origin, including itself.
+            # A fresh object() makes an unreadable port match no origin.
             return scheme, (parts.hostname or "").lower(), object()
         if port is None:
             port = 443 if scheme == "https" else 80
@@ -35,5 +52,5 @@ class AuthSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def auth_safe_open(req, timeout):
-    """Open a request without forwarding credentials to another origin."""
-    return urllib.request.build_opener(AuthSafeRedirectHandler()).open(req, timeout = timeout)
+    opener = urllib.request.build_opener(CurrentProxyHandler(), AuthSafeRedirectHandler())
+    return opener.open(req, timeout = timeout)

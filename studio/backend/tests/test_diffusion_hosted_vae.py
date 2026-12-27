@@ -513,3 +513,228 @@ def test_gguf_plan_keeps_config_and_skips_only_the_reused_weight(gguf_cache, mon
         "vae/config.json",
         weight,
     }
+
+
+def test_gguf_cached_decoder_survives_encoder_ref_advance(fam, tiny, gguf_cache, monkeypatch):
+    import huggingface_hub
+    from safetensors.torch import load_file, save_file
+
+    root, path = gguf_cache
+    ref = tiny.cls.from_pretrained(tiny.base, subfolder = "vae", torch_dtype = torch.bfloat16)
+    (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
+    repo_dir = Path(root) / ("models--" + REPO.replace("/", "--"))
+    new_rev = "b" * 40
+    new_snap = repo_dir / "snapshots" / new_rev
+    new_snap.mkdir(parents = True)
+    kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root)
+
+    scope_fn = getattr(hv, "cached_hosted_vae_scope", None)
+    assert callable(scope_fn), "cached_hosted_vae_scope is missing"
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", raising = False)
+
+    with scope_fn():
+        plan = hv.hosted_vae_plan_files(fam, BASE, **kw)
+        assert plan == {"vae": (REPO, [(FILE, path.stat().st_size)])}
+        (repo_dir / "refs" / "main").write_text(new_rev)
+        assert huggingface_hub.try_to_load_from_cache(REPO, FILE, cache_dir = root) is None
+        vae = hv.hosted_vae_pipe_kwargs(
+            fam, BASE, **kw, config_source = tiny.base, dense_staged = False
+        )["vae"]
+        z = torch.randn(1, 4, 1, 4, 4, dtype = torch.bfloat16)
+        with torch.no_grad():
+            assert torch.equal(vae.decode(z).sample, ref.decode(z).sample)
+
+        other = new_snap / FILE
+        other.parent.mkdir(parents = True, exist_ok = True)
+        altered = {k: torch.full_like(v, 0.25) for k, v in load_file(str(path)).items()}
+        save_file(altered, str(other))
+        assert other.stat().st_size == path.stat().st_size
+        still_pinned = hv.hosted_vae_pipe_kwargs(
+            fam, BASE, **kw, config_source = tiny.base, dense_staged = False
+        )["vae"]
+        first_key = next(iter(altered))
+        assert torch.equal(still_pinned.state_dict()[first_key], ref.state_dict()[first_key])
+
+        original_bytes = path.read_bytes()
+        path.write_bytes(b"short")
+        with pytest.raises(RuntimeError, match = "Retry the load"):
+            hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base, dense_staged = False)
+        path.unlink()
+        with pytest.raises(RuntimeError, match = "Retry the load"):
+            hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base, dense_staged = False)
+
+    with scope_fn():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw)
+        fresh = hv.hosted_vae_pipe_kwargs(
+            fam, BASE, **kw, config_source = tiny.base, dense_staged = False
+        )["vae"]
+        assert torch.equal(fresh.state_dict()[first_key], altered[first_key])
+
+    old_rev = "a" * 40
+    path.write_bytes(original_bytes)
+    other.unlink()
+    (repo_dir / "refs" / "main").write_text(old_rev)
+    monkeypatch.setenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", "0")
+    with scope_fn():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw)
+        (repo_dir / "refs" / "main").write_text(new_rev)
+        with pytest.raises(RuntimeError, match = "Retry the load"):
+            hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base, dense_staged = False)
+
+
+def test_gguf_run_load_keeps_cached_vae_out_of_download_progress_and_survives_ref_advance(
+    fam, tiny, gguf_cache, monkeypatch
+):
+    from core.inference import diffusion as dmod
+    from .test_diffusion_backend import _fake_hf_api, _FakeSibling, _no_dense_prefetch
+
+    repo = "unsloth/Qwen-Image-2.1-GGUF"
+    name = "qwen-image-2.1-Q4_K_M.gguf"
+    root, path = gguf_cache
+    (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
+    _fake_hf_api(
+        monkeypatch,
+        {
+            repo: [_FakeSibling(name, 400)],
+            BASE: [
+                _FakeSibling("vae/config.json", 16),
+                _FakeSibling("vae/diffusion_pytorch_model.safetensors", 900),
+            ],
+        },
+    )
+    _no_dense_prefetch(monkeypatch)
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: root)
+    monkeypatch.setattr(dmod, "prefer_ungated_mirror", lambda r, *a, **kw: r)
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *a, **kw: BASE)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **kw: None)
+    for guard in (
+        "assert_flux2_pick_compatible",
+        "assert_flux3_pick_compatible",
+        "assert_pick_is_not_speech",
+    ):
+        monkeypatch.setattr(dmod, guard, lambda *a, **kw: None)
+
+    backend = dmod.DiffusionBackend()
+    backend._load_token = 11
+    backend._loading = dmod._LoadingState(repo_id = repo, base_repo = BASE)
+    monkeypatch.setattr(
+        backend, "_target_for_ordinal", lambda *a: types.SimpleNamespace(dtype = torch.bfloat16)
+    )
+    monkeypatch.setattr(backend, "_te_prequant_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_dit_prequant_plan_source", lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_pipeline_planned_denoiser_scheme", lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "declared_footprint_shortfall", lambda *a, **kw: None)
+
+    repo_dir = Path(root) / ("models--" + REPO.replace("/", "--"))
+    new_rev = "b" * 40
+    (repo_dir / "snapshots" / new_rev).mkdir(parents = True, exist_ok = True)
+
+    gguf_repo_dir = Path(root) / ("models--" + repo.replace("/", "--"))
+    (gguf_repo_dir / "refs").mkdir(parents = True, exist_ok = True)
+    (gguf_repo_dir / "refs" / "main").write_text("c" * 40)
+    staged_gguf = gguf_repo_dir / "snapshots" / ("c" * 40) / name
+    staged_gguf.parent.mkdir(parents = True, exist_ok = True)
+
+    base_repo_dir = Path(root) / ("models--" + BASE.replace("/", "--"))
+    (base_repo_dir / "refs").mkdir(parents = True, exist_ok = True)
+    (base_repo_dir / "refs" / "main").write_text("d" * 40)
+    staged_cfg = base_repo_dir / "snapshots" / ("d" * 40) / "vae" / "config.json"
+    staged_cfg.parent.mkdir(parents = True, exist_ok = True)
+
+    def fake_prefetch(*_a, **_kw):
+        staged_gguf.write_bytes(b"x" * 400)
+        staged_cfg.write_bytes(b"{" + b" " * 14 + b"}")
+        return tiny.base
+
+    captured: dict = {}
+
+    def fake_load_pipeline(**kwargs):
+        captured["expected_bytes"] = backend._loading.expected_bytes
+        captured["planned_files"] = backend._loading.planned_files
+        (repo_dir / "refs" / "main").write_text(new_rev)
+        captured["progress_after_ref_advance"] = backend.load_progress()
+        captured["vae_kwargs"] = hv.hosted_vae_pipe_kwargs(
+            fam,
+            BASE,
+            kind = "gguf",
+            dtype = torch.bfloat16,
+            cache_dir = root,
+            config_source = tiny.base,
+            dense_staged = not kwargs.get("_hosted_vae_planned", False),
+        )
+
+    monkeypatch.setattr(backend, "_prefetch_files", fake_prefetch)
+    monkeypatch.setattr(backend, "load_pipeline", fake_load_pipeline)
+
+    backend._run_load(
+        repo_id = repo,
+        gguf_filename = name,
+        base_repo = BASE,
+        model_kind = "gguf",
+        transformer_quant = "off",
+        text_encoder_quant = "off",
+        _load_token = 11,
+    )
+    assert backend.load_progress()["phase"] != "error", backend.load_progress()
+    assert captured["expected_bytes"] == 416
+    assert {f for _r, f, _s in captured["planned_files"]} == {name, "vae/config.json"}
+    assert captured["progress_after_ref_advance"]["phase"] == "finalizing"
+    assert "vae" in captured["vae_kwargs"]
+
+
+def test_gguf_and_offline_pipeline_reuse_older_vae_snapshot_on_later_loads(
+    fam, tiny, gguf_cache, monkeypatch
+):
+    import huggingface_hub
+
+    root, path = gguf_cache
+    ref = tiny.cls.from_pretrained(tiny.base, subfolder = "vae", torch_dtype = torch.bfloat16)
+    (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
+    repo_dir = Path(root) / ("models--" + REPO.replace("/", "--"))
+    new_rev = "b" * 40
+    (repo_dir / "snapshots" / new_rev).mkdir(parents = True, exist_ok = True)
+    (repo_dir / "refs" / "main").write_text(new_rev)
+    assert huggingface_hub.try_to_load_from_cache(REPO, FILE, cache_dir = root) is None
+
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", raising = False)
+    kw = dict(kind = "gguf", dtype = torch.bfloat16, cache_dir = root)
+    with hv.cached_hosted_vae_scope():
+        plan = hv.hosted_vae_plan_files(fam, BASE, **kw)
+        assert plan == {"vae": (REPO, [(FILE, path.stat().st_size)])}
+        vae = hv.hosted_vae_pipe_kwargs(
+            fam, BASE, **kw, config_source = tiny.base, dense_staged = False
+        )["vae"]
+        z = torch.randn(1, 4, 1, 4, 4, dtype = torch.bfloat16)
+        with torch.no_grad():
+            assert torch.equal(vae.decode(z).sample, ref.decode(z).sample)
+
+    pipe_vae = hv.hosted_vae_pipe_kwargs(
+        fam,
+        BASE,
+        kind = "pipeline",
+        dtype = torch.bfloat16,
+        cache_dir = root,
+        local_files_only = True,
+        config_source = tiny.base,
+        dense_staged = False,
+    )["vae"]
+    with torch.no_grad():
+        assert torch.equal(pipe_vae.decode(z).sample, ref.decode(z).sample)
+
+    monkeypatch.setenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", "0")
+    with hv.cached_hosted_vae_scope():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw) == {}
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT", raising = False)
+
+    tombstone = repo_dir / ".no_exist" / new_rev / FILE
+    tombstone.parent.mkdir(parents = True, exist_ok = True)
+    tombstone.write_bytes(b"")
+    with hv.cached_hosted_vae_scope():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw) == {}
+    tombstone.unlink()
+
+    bad_new = repo_dir / "snapshots" / new_rev / FILE
+    bad_new.parent.mkdir(parents = True, exist_ok = True)
+    bad_new.write_bytes(b"short")
+    with hv.cached_hosted_vae_scope():
+        assert hv.hosted_vae_plan_files(fam, BASE, **kw) == {}

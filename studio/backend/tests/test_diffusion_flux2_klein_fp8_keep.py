@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein FP8 keeps the timestep conditioning (modulations, timestep embedder, final norm) and the text
-projection in bf16, the layers BFL's own fp8 checkpoint keeps bf16. fp8 only: int8 tokens, the hosted int8 files'
-validation and the automatic scheme order are unchanged; the stale hosted fp8 file is refused (quantised at load).
-CPU only, no network."""
-
 from __future__ import annotations
 
 import os
@@ -16,7 +11,6 @@ import core.inference.diffusion_transformer_quant as tq
 
 FAMILY = "flux.2-klein"
 KEEP = ("modulation", "timestep_embed", "norm_out", "context_embedder")
-# Flux2Transformer2DModel Linears (diffusers names) the keep-list reaches, and block Linears it must not.
 KEPT = (
     "time_guidance_embed.timestep_embedder.linear_2",
     "double_stream_modulation_img.linear",
@@ -84,9 +78,7 @@ def test_other_schemes_unchanged(scheme):
     tokens = tq.exclude_tokens_for_scheme(scheme, FAMILY)
     assert "context_embedder" not in tokens and "norm_out" not in tokens
     if scheme == "int8":
-        assert set(tokens) <= set(
-            HOSTED_INT8
-        )  # the hosted int8 / int8 ConvRot files still validate
+        assert set(tokens) <= set(HOSTED_INT8)
     else:
         assert tokens == ()
 
@@ -97,7 +89,7 @@ def test_other_families_fp8_unchanged():
 
 
 def _hosted_fp8(excludes):
-    # The hosted unsloth/FLUX.2-klein-4B-FP8.safetensors header, read off the Hub.
+    # Matches the hosted FLUX.2-klein-4B-FP8 header.
     from core.inference.diffusion_prequant import PREQUANT_FORMAT
     return {
         "format": PREQUANT_FORMAT,
@@ -133,13 +125,11 @@ def _validate(
 
 
 def test_stale_hosted_fp8_file_is_refused_online(monkeypatch):
-    """Online the loader quantises the bf16 weights instead of the file built before the keep-list."""
     assert not _validate(_hosted_fp8(HOSTED_FP8), False, monkeypatch)
-    assert _validate(_hosted_fp8(KEEP), False, monkeypatch)  # a rebuilt file loads
+    assert _validate(_hosted_fp8(KEEP), False, monkeypatch)
 
 
 def test_stale_hosted_fp8_file_still_loads_offline(monkeypatch):
-    """Offline the dense shards may be absent: the older build runs as it did before, never a failed load."""
     assert _validate(_hosted_fp8(HOSTED_FP8), True, monkeypatch)
 
 

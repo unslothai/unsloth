@@ -83,7 +83,7 @@ export function HubDetailShell({
           )}
           data-scrolled={scrolled || undefined}
         >
-          <div className={`${measure} py-3`}>
+          <div className={cn(measure, "py-3 phone:py-2 phone:pl-14")}>
             <button
               type="button"
               onClick={onBack}

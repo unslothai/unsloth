@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installed with --no-deps, so its pandas range must admit every pandas the constraints can install."""
-
 import pathlib
 import re
 
@@ -35,7 +33,6 @@ def _constraint_pandas_pins():
 def test_every_constrained_pandas_is_inside_the_plugins_range():
     plugin = _plugin_pandas_range()
     for pin in _constraint_pandas_pins():
-        # The lowest version each constraint admits is the one that gets installed.
         floor = next(s.version for s in pin if s.operator in ("==", ">="))
         assert plugin.contains(
             floor
@@ -43,7 +40,6 @@ def test_every_constrained_pandas_is_inside_the_plugins_range():
 
 
 def test_the_arm64_row_installs_pandas_3():
-    """The row this test exists for: without it the range check would pass on pandas 2 alone."""
     rows = [
         l for l in CONSTRAINTS.read_text(encoding = "utf-8").splitlines() if l.startswith("pandas>=3")
     ]

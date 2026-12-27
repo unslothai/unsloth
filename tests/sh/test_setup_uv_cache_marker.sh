@@ -68,26 +68,26 @@ printf '%s' "${UV_CACHE_DIR-<unset>}"
 PROBE_TAIL
 } > "$PROBE"
 
-warm() {  # warm <cache dir> [bucket] [filename]
+warm() {
     mkdir -p "$1/${2:-archive-v0}/pkg"
     : > "$1/${2:-archive-v0}/pkg/${3:-payload.whl}"
 }
 
-record() {  # record <studio home> <bytes...>
+record() {
     mkdir -p "$1/cache"
     printf "$2" > "$1/cache/uv-cache-dir"
 }
 
-run() {  # run <shell> <state> <input> <no-cache-state> <no-cache> <studio home>
+run() {
     "$1" "$PROBE" "$2" "$3" "$4" "$5" "$6"
 }
 
 # Under setup.sh's `set -o pipefail`, SIGPIPE in a substitution fails the pipeline.
-run_strict() {  # run_strict <state> <input> <no-cache-state> <no-cache> <studio home>
+run_strict() {
     bash -e -u -o pipefail "$PROBE" "$1" "$2" "$3" "$4" "$5"
 }
 
-# More names than a 64K pipe holds: `find -print | head -n 1` reads this as cold under pipefail.
+# Exceeds a 64K pipe, so `find -print | head -n 1` reads cold under pipefail.
 BIG="$WORK/big cache/uv"
 mkdir -p "$BIG/archive-v0/pkg"
 awk -v d="$BIG/archive-v0/pkg" 'BEGIN { for (i = 0; i < 4000; i++)
@@ -110,12 +110,11 @@ for shell in sh bash; do
     assert_eq "$shell: a warm recorded cache is adopted" \
         "$SHARED" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # Same file, written by Windows PowerShell 5.1 `-Encoding utf8`: BOM plus CRLF.
+    # Windows PowerShell 5.1 `-Encoding utf8` writes a BOM plus CRLF.
     record "$HOME_DIR" "\\357\\273\\277$SHARED\\r\\n"
     assert_eq "$shell: a BOM and a CRLF do not hide the path" \
         "$SHARED" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # A recorded cache gone read-only since the install: warm, and useless to uv, which aborts on it.
     RO="$CASE/read-only recorded/uv"
     warm "$RO"
     record "$HOME_DIR" "$RO\\n"
@@ -142,7 +141,6 @@ for shell in sh bash; do
     assert_eq "$shell: package bytes beside metadata do count" \
         "$META" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # A writable root is not enough: uv unpacks into the buckets and aborts if they are blocked.
     BLOCKED="$CASE/bucket blocked/uv"
     warm "$BLOCKED"
     record "$HOME_DIR" "$BLOCKED\\n"
@@ -165,7 +163,6 @@ for shell in sh bash; do
         chmod 0755 "$MULTI/simple-v24" 2>/dev/null || true
     fi
 
-    # `archive-*` also matches `archive-v0.backup`, whose bytes uv cannot reuse offline.
     LOOKALIKE="$CASE/lookalike bucket/uv"
     mkdir -p "$LOOKALIKE/archive-v0.backup/pkg"
     : > "$LOOKALIKE/archive-v0.backup/pkg/torch.whl"
@@ -173,7 +170,6 @@ for shell in sh bash; do
     assert_eq "$shell: a lookalike bucket is not warmth" \
         "$STUDIO_CACHE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # A FILE at a store path makes uv abort (exit 1 or 2), so it must not count as usable.
     BLOCKFILE="$CASE/store is a file/uv"
     warm "$BLOCKFILE"
     : > "$BLOCKFILE/interpreter-v4"
@@ -184,7 +180,6 @@ for shell in sh bash; do
     assert_eq "$shell: and the same cache is adopted once it is gone" \
         "$BLOCKFILE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # A read-only control-looking file in `unused-v999` does not break uv, so must not reject.
     STRAY_CTL="$CASE/stray control file/uv"
     warm "$STRAY_CTL"
     mkdir -p "$STRAY_CTL/unused-v999"
@@ -195,7 +190,7 @@ for shell in sh bash; do
             "$STRAY_CTL" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
         chmod 0644 "$STRAY_CTL/unused-v999/.lock" 2>/dev/null || true
     fi
-    # ...while a read-only .git inside a store does (uv 0.10.7: Permission denied, exit 2).
+    # uv 0.10.7 exits 2 on a read-only .git inside a store.
     mkdir -p "$STRAY_CTL/sdists-v9"
     : > "$STRAY_CTL/sdists-v9/.git"
     if [ "$(id -u 2>/dev/null || echo 0)" != 0 ] && chmod 0444 "$STRAY_CTL/sdists-v9/.git" 2>/dev/null; then
@@ -209,7 +204,6 @@ for shell in sh bash; do
             "$STUDIO_CACHE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
         chmod 0644 "$STRAY_CTL/.lock" 2>/dev/null || true
     fi
-    # A CACHEDIR.TAG at 0444 installs fine (measured), so it must not cost the warm cache.
     : > "$STRAY_CTL/CACHEDIR.TAG"
     if [ "$(id -u 2>/dev/null || echo 0)" != 0 ] && chmod 0444 "$STRAY_CTL/CACHEDIR.TAG" 2>/dev/null; then
         assert_eq "$shell: a read-only CACHEDIR.TAG does not, since uv tolerates it" \
@@ -217,7 +211,6 @@ for shell in sh bash; do
         chmod 0644 "$STRAY_CTL/CACHEDIR.TAG" 2>/dev/null || true
     fi
 
-    # uv cannot open a `.lock` that is a directory or a link to one (exit 2).
     LOCKDIR="$CASE/lock is a directory/uv"
     warm "$LOCKDIR"
     mkdir -p "$LOCKDIR/.lock"
@@ -233,8 +226,8 @@ for shell in sh bash; do
         "$STUDIO_CACHE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
     rm -f "$LOCKDIR/.lock"
 
-    # ext4 does not fold, so case-folding is stubbed both ways at each scan's call site.
-    fold_probe() {  # fold_probe <shell> <folds:0|1> <expr>
+    # ext4 does not fold case, so folding is stubbed both ways.
+    fold_probe() {
         # _FOLDS, not $2: inside the stub $2 is the stub's own argument.
         "$1" -c '. "$1"
 _FOLDS=$2
@@ -261,7 +254,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
         chmod 0644 "$FOLDCTL/Sdists-V9/.git" 2>/dev/null || true
     fi
 
-    # On a folding filesystem `Archive-V0` is uv's `archive-v0`; both scans go through _uv_store_key.
     assert_eq "$shell: a folded store name resolves to uv's spelling" \
         "archive-v0" "$($shell -c '. "$1"; _uv_store_key "Archive-V0" 1' _ "$PROBE_HELPERS")"
     assert_eq "$shell: and is not claimed on a case-sensitive filesystem" \
@@ -269,7 +261,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
     assert_eq "$shell: a lookalike is never a store, folding or not" \
         "" "$($shell -c '. "$1"; _uv_store_key "Archive-V0.backup" 1 || true' _ "$PROBE_HELPERS")"
 
-    # The fallback Studio cache gets the same bucket check: a read-only archive-v0 makes uv abort.
     SICK="$CASE/sick studio/cache/uv"
     mkdir -p "$SICK/archive-v0/pkg"
     : > "$SICK/archive-v0/pkg/x.whl"
@@ -294,7 +285,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
             chmod 0755 "$OFFSCOPE/$store" 2>/dev/null || true
         fi
     done
-    # git-v0 counts: a `git+` requirement writes it.
     for store in archive-v0 git-v0 builds-v0; do
         mkdir -p "$OFFSCOPE/$store"
         if [ "$(id -u 2>/dev/null || echo 0)" != 0 ] && chmod 0555 "$OFFSCOPE/$store" 2>/dev/null; then
@@ -304,7 +294,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
         fi
     done
 
-    # One level inside the index stores, which uv rewrites on every resolve (read-only aborts).
     SHARD="$CASE/nested shard/uv"
     warm "$SHARD"
     mkdir -p "$SHARD/simple-v20/pypi" "$SHARD/wheels-v6/pypi" "$SHARD/interpreter-v4/abcd"
@@ -328,7 +317,7 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
         chmod 0755 "$SHARD/simple-v20/pypi/deeper" 2>/dev/null || true
     fi
 
-    # A file or dangling symlink at the index leaf aborts uv 0.12.1; a `*/` glob missed both.
+    # A `*/` glob misses a file or dangling symlink at the index leaf.
     LEAFND="$CASE/leaf not a dir/uv"
     warm "$LEAFND"
     mkdir -p "$LEAFND/simple-v20"
@@ -340,7 +329,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
     ln -s "$LEAFND/nowhere" "$LEAFND/simple-v20/pypi"
     assert_eq "$shell: nor a dangling symlink there" \
         "$STUDIO_CACHE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
-    # A symlink to a directory is fine: uv writes through it, so it must stay adopted.
     rm -f "$LEAFND/simple-v20/pypi"
     mkdir -p "$CASE/relocated index"
     ln -s "$CASE/relocated index" "$LEAFND/simple-v20/pypi"
@@ -351,7 +339,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
     assert_eq "$shell: and it is adopted once the leaf is a directory" \
         "$LEAFND" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # A custom --index-url stores metadata at `<store>/index/<hash>`; a read-only one aborts uv.
     CIDX="$CASE/custom index/uv"
     warm "$CIDX"
     mkdir -p "$CIDX/simple-v20/index/e1d141a6ca947dff" "$CIDX/wheels-v6/index/e1d141a6ca947dff/idna"
@@ -369,7 +356,7 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
         chmod 0755 "$CIDX/wheels-v6/index/e1d141a6ca947dff/idna" 2>/dev/null || true
     fi
 
-    # Whitespace-only UV_CACHE_DIR is not a caller choice; must match install.sh's selector.
+    # Whitespace-only UV_CACHE_DIR is not a caller value; must match install.sh's selector.
     WS="$CASE/whitespace/uv"
     warm "$WS"
     record "$HOME_DIR" "$WS\\n"
@@ -396,7 +383,7 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
             "$BIG" "$(run_strict unset "" unset "" "$HOME_DIR")"
     fi
 
-    # An unreadable leaf before the hit makes find exit nonzero even after printing the hit.
+    # An unreadable leaf makes find exit nonzero even after printing a hit.
     DENIED="$CASE/denied leaf/uv"
     mkdir -p "$DENIED/archive-v0/hidden 1"
     : > "$DENIED/archive-v0/hidden 1/other.whl"
@@ -423,7 +410,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
         chmod 755 "$_leaf" 2>/dev/null || true
     done
 
-    # A relative record names a different directory in each phase: declined, not guessed at.
     record "$HOME_DIR" "relative/cache\\n"
     assert_eq "$shell: a relative record is declined" \
         "$STUDIO_CACHE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
@@ -432,7 +418,6 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
     assert_eq "$shell: an empty record is declined" \
         "$STUDIO_CACHE" "$(run "$shell" unset "" unset "" "$HOME_DIR")"
 
-    # A path ending in newline: the reader must strip exactly one delimiter, not all.
     NLCACHE="$CASE/trailing newline"
     NLCACHE="$NLCACHE$(printf '\nx')"
     NLCACHE=${NLCACHE%x}
@@ -450,16 +435,15 @@ if eval "$3"; then echo yes; else echo no; fi' _ "$PROBE_HELPERS" "$2" "$3"
         assert_eq "$shell: UV_NO_CACHE=[$truthy] leaves the cache unset" \
             "<unset>" "$(run "$shell" unset "" value "$truthy" "$HOME_DIR")"
     done
-    # An exported EMPTY UV_CACHE_DIR is not a caller value; uv fails on it, so no-cache mode unsets it.
+    # uv fails on an empty UV_CACHE_DIR.
     assert_eq "$shell: an empty UV_CACHE_DIR under UV_NO_CACHE is unset, not kept" \
         "<unset>" "$(run "$shell" value "" value 1 "$HOME_DIR")"
-    # clap rejects ` on `, so uv's cache stays ON and selection must not stand down.
+    # clap rejects ` on `, so uv's cache stays ON.
     for falsy in 0 false "" maybe " on "; do
         assert_eq "$shell: UV_NO_CACHE=[$falsy] changes nothing" \
             "$SHARED" "$(run "$shell" unset "" value "$falsy" "$HOME_DIR")"
     done
 
-    # uv aborts on a cache it cannot create: an unwritable Studio path unsets rather than exports.
     BLOCKED="$CASE/blocked"
     : > "$BLOCKED"
     assert_eq "$shell: an uncreatable Studio cache is dropped, not exported" \

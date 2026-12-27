@@ -7,7 +7,7 @@ import {
 	finishBackgroundUpload,
 } from "./storage";
 
-/** Validates, re-encodes and stores an image as the background. Resolves false on failure. */
+/** Resolves false on failure. */
 export async function uploadBackgroundImage(
 	source: Blob,
 	adjustments: BackgroundAdjustments,

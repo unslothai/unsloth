@@ -3,7 +3,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -euo pipefail
 
-# ── Output style (inspired by unsloth/install.sh) ─────────────
 RULE=""
 _rule_i=0
 while [ "$_rule_i" -lt 52 ]; do
@@ -29,7 +28,6 @@ step()    { printf "  ${C_DIM}%-18.18s${C_RST}${3:-$C_OK}%s${C_RST}\n" "$1" "$2"
 substep() { printf "  ${C_DIM}%-18s${2:-$C_DIM}%s${C_RST}\n" "" "$1"; }
 fail()    { step "error" "$1" "$C_ERR"; exit 1; }
 
-# ── Parse flags ───────────────────────────────────────────────
 VENV_DIR=""
 _next_is_venv=false
 
@@ -48,13 +46,11 @@ if [ -z "$VENV_DIR" ]; then
     VENV_DIR="$HOME/.unsloth/unsloth_gemma4_mlx"
 fi
 
-# ── Banner ────────────────────────────────────────────────────
 echo ""
 printf "  ${C_TITLE}%s${C_RST}\n" "💎 Gemma 4 MLX Installer"
 printf "  ${C_DIM}%s${C_RST}\n" "$RULE"
 echo ""
 
-# ── Platform check ────────────────────────────────────────────
 if [ "$(uname)" != "Darwin" ]; then
     fail "MLX requires macOS with Apple Silicon. Detected: $(uname)"
 fi
@@ -66,7 +62,6 @@ fi
 
 step "platform" "macOS ($_ARCH)"
 
-# ── Detect Python ─────────────────────────────────────────────
 PYTHON=""
 for _candidate in python3.12 python3.11 python3.13 python3; do
     if command -v "$_candidate" >/dev/null 2>&1; then
@@ -82,7 +77,6 @@ fi
 _PY_VERSION=$("$PYTHON" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')")
 step "python" "$PYTHON ($_PY_VERSION)"
 
-# ── Create virtual environment ────────────────────────────────
 if [ -x "$VENV_DIR/bin/python" ]; then
     step "venv" "using existing environment"
     substep "$VENV_DIR"
@@ -93,7 +87,6 @@ else
     "$PYTHON" -m venv "$VENV_DIR"
 fi
 
-# ── Install uv ───────────────────────────────────────────────
 # Keep the installer release and its SHA-256 together, as in install.sh.
 _UV_PINNED_VERSION="0.13.5"
 _UV_INSTALLER_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
@@ -120,7 +113,6 @@ fi
 
 _VENV_PY="$VENV_DIR/bin/python"
 
-# ── Install dependencies ──────────────────────────────────────
 step "install" "installing mlx-vlm..."
 uv pip install --python "$_VENV_PY" -q mlx-vlm
 substep "done"
@@ -138,14 +130,12 @@ else
     fi
 fi
 
-# ── Verify installation ──────────────────────────────────────
 if "$_VENV_PY" -c "import mlx_vlm"; then
     substep "mlx-vlm verified"
 else
     fail "Installation verification failed."
 fi
 
-# ── Done ──────────────────────────────────────────────────────
 echo ""
 printf "  ${C_TITLE}%s${C_RST}\n" "Gemma 4 MLX installed!"
 printf "  ${C_DIM}%s${C_RST}\n" "$RULE"

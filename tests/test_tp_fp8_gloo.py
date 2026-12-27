@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_tensor_parallel on float8 checkpoint weights (block, per-row and per-tensor scales), gloo CPU world
-of 2 ranks vs the same model in one process. CPU has no float8 GEMM, so both sides run one dequantize-then-
-matmul oracle for the base GEMM (tp_native._fp8_gemm); what is proven here is that every rank holds whole
-scale blocks cut exactly where its weight shard is, so the sharded forward and the LoRA backward match the
-one-process model, and that each rank keeps about 1 / tp of the float8 weight bytes."""
+"""CPU has no float8 GEMM: both sides share a dequantize-then-matmul oracle."""
 
 import multiprocessing
 import os
@@ -36,7 +32,6 @@ SIZES = {
 
 
 def _dequant(W, scale, block):
-    """float64 W * scale, expanding block / row / tensor scales (the oracle both sides share)."""
     W = W.to(torch.float64)
     s = scale.to(torch.float64)
     if s.numel() == 1:
@@ -55,8 +50,6 @@ def _oracle_gemm(x, W, scale):
 
 
 class FP8Linear(torch.nn.Linear):
-    """A frozen float8 checkpoint Linear: weight codes plus weight_scale_inv (block) or weight_scale."""
-
     def forward(self, x):
         name = "weight_scale_inv" if "weight_scale_inv" in self._parameters else "weight_scale"
         scale = getattr(self, name)
@@ -84,7 +77,6 @@ def _quantize(w, kind, block):
 
 
 def _fp8_layers(model, kind, block):
-    """Every decoder Linear -> FP8Linear with the same codes and scales in every process."""
     for name, module in list(model.named_modules()):
         for child_name, child in list(module.named_children()):
             if type(child) is not torch.nn.Linear or ".layers." not in f".{name}.":
@@ -138,7 +130,6 @@ def _train(model, ids, steps, clip):
 
 
 def _fp8_bytes(model):
-    """Bytes of float8 codes and their scales this process holds (local shards after tensor parallel)."""
     total = 0
     for m in model.modules():
         if isinstance(m, FP8Linear):
@@ -152,7 +143,7 @@ def _fp8_bytes(model):
 def _case_parity(rank, world, kind):
     from torch.distributed.device_mesh import init_device_mesh
 
-    tpn._fp8_gemm = _oracle_gemm  # CPU: one dequantize oracle on both sides
+    tpn._fp8_gemm = _oracle_gemm
     ref, model = _fp8_model(kind), _fp8_model(kind)
     block = (32, 32) if kind == "block" else None
     full = {}
@@ -164,7 +155,6 @@ def _case_parity(rank, world, kind):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     tpn.apply_tensor_parallel(model, mesh["tp"])
     bytes_after = _fp8_bytes(model)
-    # Every rank's codes and scales are exactly the slice of the one-process ones, and dequantize to the slice.
     shard_err, lora_scale_ok, styles = 0.0, True, set()
     for region in model._unsloth_tp_plan.regions:
         for proj in region.projs:
@@ -227,7 +217,7 @@ def _case_refusals(rank, world):
         out["misaligned"] = str(e)
     after = {n: (type(p), p.data_ptr()) for n, p in model.named_parameters()}
     out["unchanged"] = before == after and not tpn.is_tensor_parallel(model)
-    # A float8 weight whose scale layout matches no supported scheme (a column grid).
+    # A column-grid scale matches no supported float8 scheme.
     model = _fp8_model("row")
     m = model.base_model.model.model.layers[0].mlp.up_proj.base_layer
     m.weight_scale = torch.nn.Parameter(torch.ones(1, m.in_features), requires_grad = False)
@@ -236,15 +226,16 @@ def _case_refusals(rank, world):
         out["bad_scale"] = None
     except ValueError as e:
         out["bad_scale"] = str(e)
-    # The fp8 training layer marker stays refused.
-    model = _fp8_model("row")
-    m = model.base_model.model.model.layers[0].mlp.up_proj.base_layer
-    m.__dict__["_unsloth_fp8_lora"] = True
+    # INT8 full finetuning: its layers would run in 16-bit on the shards.
+    model = build(LLAMA, SIZES)
+    model.base_model.model.model.layers[0].mlp.up_proj.base_layer.__class__ = type(
+        "Int8TrainingLinear", (torch.nn.Linear,), {}
+    )
     try:
         tpn.apply_tensor_parallel(model, mesh["tp"])
-        out["fp8_lora"] = None
+        out["int8_full"] = None
     except ValueError as e:
-        out["fp8_lora"] = str(e)
+        out["int8_full"] = str(e)
     # A 16-bit weight with a leftover weight_scale_inv shards as on main (its forward ignores the scale).
     model = build(LLAMA, SIZES)
     m = model.base_model.model.model.layers[0].mlp.up_proj.base_layer
@@ -323,7 +314,7 @@ def test_tp2_fp8_lora_matches_one_process(kind):
         assert res["styles"] == {tpn.COLWISE, tpn.ROWWISE}
         assert res["generate"]
         before, after = res["bytes"]
-        # Codes split in two; replicated per-row / per-tensor scales of row projections are a few bytes.
+        # The replicated scales of row projections are a few bytes.
         assert after <= before / 2 * 1.1, (before, after)
         torch.testing.assert_close(logits, ref_logits, rtol = 1e-5, atol = 1e-5)
         assert set(grads) == set(ref_grads) and grads
@@ -338,5 +329,5 @@ def test_tp2_fp8_refusals_leave_the_model_untouched():
         assert "column sharding would split weight_scale_inv blocks" in (res["misaligned"] or "")
         assert res["unchanged"]
         assert "only per-tensor, per-row (out, 1) and block" in (res["bad_scale"] or "")
-        assert "fp8 training layers" in (res["fp8_lora"] or "")
+        assert "INT8 full finetuning" in (res["int8_full"] or "")
         assert res["bf16_scale_inv"]

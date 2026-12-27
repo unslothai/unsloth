@@ -13,14 +13,16 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { usePlatformStore } from "@/config/env";
+import { bootstrapPersistedCredentials } from "@/features/credentials/bootstrap";
 import { refreshHardwareInfo } from "@/hooks/use-hardware-info";
 import { useT } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
-  type DeveloperModeSettings,
+  type DeveloperModePatch,
   loadDeveloperModeSettings,
   updateDeveloperModeSettings,
 } from "../api/developer-mode";
+import { useServerSetting } from "../hooks/use-server-setting";
 import {
   videoCpuRamCheck,
   videoCpuToggleNeedsConfirm,
@@ -28,55 +30,25 @@ import {
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
-/** Owner-only. Developer mode's one switch: experimental video generation on a CPU-only host.
- *  Enabling asks first, with the host's RAM against the minimum; disabling restores the GPU gate. */
 export function DeveloperModeSection() {
   const t = useT();
-  const [settings, setSettings] = useState<DeveloperModeSettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const setting = useServerSetting({
+    load: loadDeveloperModeSettings,
+    loadError: t("settings.general.developerMode.loadError"),
+    saveError: t("settings.general.developerMode.saveError"),
+  });
+  const { settings, error, saving } = setting;
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    void loadDeveloperModeSettings()
-      .then((next) => {
-        if (cancelled) return;
-        setSettings(next);
-        setError(null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : t("settings.general.developerMode.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  const save = async (videoCpu: boolean) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const next = await updateDeveloperModeSettings(videoCpu);
-      setSettings(next);
-      // Both gates are cached: the sidebar's Video row reads the /api/health verdict and the Video
-      // page /api/system/hardware. Update the one and re-read the other, so neither needs a reload.
+  const save = async (patch: DeveloperModePatch) => {
+    const next = await setting.save(() => updateDeveloperModeSettings(patch));
+    if (!next) return;
+    if (patch.videoCpu !== undefined) {
+      // Sidebar reads /api/health, Video page /api/system/hardware: update one, re-read the other.
       usePlatformStore.setState({ videoCpuOptIn: next.videoCpu });
       void refreshHardwareInfo();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("settings.general.developerMode.saveError"),
-      );
-    } finally {
-      setSaving(false);
     }
+    if (patch.claudeAgent !== undefined) void bootstrapPersistedCredentials();
   };
 
   const onToggle = (next: boolean) => {
@@ -84,7 +56,7 @@ export function DeveloperModeSection() {
       setConfirmOpen(true);
       return;
     }
-    void save(false);
+    void save({ videoCpu: false });
   };
 
   const ram = settings
@@ -102,6 +74,7 @@ export function DeveloperModeSection() {
     );
   else if (settings && !settings.videoCpuApplicable)
     note = t("settings.general.developerMode.notApplicable");
+  const claudeAgentForced = settings?.claudeAgentEnvOverride ?? null;
 
   return (
     <>
@@ -130,6 +103,34 @@ export function DeveloperModeSection() {
             checked={settings?.videoCpu ?? false}
             disabled={!settings || saving || envForced !== null}
             onCheckedChange={onToggle}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.developerMode.claudeAgent")}
+          description={
+            <>
+              {t("claudeAgent.intro")}
+              {claudeAgentForced !== null ? (
+                <span
+                  data-testid="developer-mode-claude-agent-note"
+                  className="mt-1.5 block text-muted-foreground/80"
+                >
+                  {t(
+                    claudeAgentForced
+                      ? "settings.general.developerMode.claudeAgentForcedOnByEnv"
+                      : "settings.general.developerMode.claudeAgentForcedOffByEnv",
+                  )}
+                </span>
+              ) : null}
+            </>
+          }
+        >
+          <Switch
+            data-testid="developer-mode-claude-agent"
+            aria-label={t("settings.general.developerMode.claudeAgent")}
+            checked={settings?.claudeAgent ?? false}
+            disabled={!settings || saving || claudeAgentForced !== null}
+            onCheckedChange={(next) => void save({ claudeAgent: next })}
           />
         </SettingsRow>
       </SettingsSection>
@@ -179,7 +180,7 @@ export function DeveloperModeSection() {
               disabled={saving}
               onClick={() => {
                 setConfirmOpen(false);
-                void save(true);
+                void save({ videoCpu: true });
               }}
               variant="destructive"
             >

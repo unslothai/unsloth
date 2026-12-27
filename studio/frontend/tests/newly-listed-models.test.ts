@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 interface SubscriptionModels {
   models: { id: string }[];
@@ -43,10 +44,7 @@ const plan = (...ids: string[]): SubscriptionModels => ({
 });
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule(
     "/src/features/chat/sync-external-providers.ts",
   );

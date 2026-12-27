@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Browser smoke for #7962: production tool-output panes strip ANSI before render."""
-
 from __future__ import annotations
 
 import os
@@ -23,7 +21,6 @@ from _playwright_robust import (  # noqa: E402
     wait_for_smoke_page,
 )
 
-# Avoid 8000 on a shared box; sits by chat (5193) and research (5183).
 PORT = int(os.environ.get("SMOKE_PORT", "5203"))
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip()
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
@@ -44,11 +41,10 @@ def info(msg: str) -> None:
 
 
 def dump(page: Page, vite: subprocess.Popen[str] | None) -> None:
-    """Capture the page and the vite tail, since transform errors and forced reloads show only in vite."""
     dump_diagnostics(page, ART, "smoke-ansi-failure", info = info)
     if vite is not None:
         info("vite tail:")
-        # Snapshot with list() (atomic in C): the drain thread still appends and lazy iteration raises.
+        # list() snapshots atomically while the drain thread appends; lazy iteration raises.
         for line in list(getattr(vite, "vite_tail", [])) or ["(no output)"]:
             info(f"  {line.rstrip()}")
     info(f"artifacts in {ART}")
@@ -87,8 +83,7 @@ def main() -> None:
                     assert "[32m" not in text, f"{section} still shows SGR garbage"
             except Exception:
                 dump(page, vite)
-                # The smoke renders components outside the app's providers, so a new context dependency kills the
-                # React root; name the thrown error instead of a locator timeout.
+                # Surface the thrown error: a missing context provider kills the React root.
                 if thrown:
                     raise AssertionError(
                         "the smoke page threw before rendering, so no pane exists to check: "

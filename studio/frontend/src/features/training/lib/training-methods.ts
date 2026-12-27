@@ -6,6 +6,7 @@ import type {
   ModelType,
   TrainingMethod,
 } from "@/types/training";
+import type { PreferenceMethod } from "@/config/training";
 import type { DecisionLayout } from "../api/models-api";
 import type { LoraVariant } from "../types/config";
 
@@ -14,8 +15,9 @@ const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   lora: "LoRA/QLoRA",
   full: "Full Finetuning",
   cpt: "Continued Pretraining",
-  // The API takes "GRPO" and stores it as a LoRA/QLoRA run with rl_method "grpo".
   grpo: "GRPO",
+  // The request's rl_method names the DPO / ORPO / KTO objective.
+  preference: "LoRA/QLoRA",
 };
 
 const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
@@ -24,6 +26,7 @@ const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
   full: "Full",
   cpt: "CPT",
   grpo: "GRPO",
+  preference: "Preference",
 };
 
 export function toBackendTrainingType(trainingMethod: TrainingMethod): string {
@@ -60,7 +63,8 @@ export function isTrainingLoraVariantSupportedOnDevice(
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
     trainingMethod === "cpt" ||
-    trainingMethod === "grpo";
+    trainingMethod === "grpo" ||
+    trainingMethod === "preference";
   return (
     deviceType !== "mac" ||
     !usesAdapter ||
@@ -76,6 +80,14 @@ export function parseBackendTrainingMethod(
   if (rlMethod === "grpo" || trainingType === "GRPO") {
     return "grpo";
   }
+  if (
+    isPreferenceMethod(rlMethod) ||
+    trainingType === "DPO" ||
+    trainingType === "ORPO" ||
+    trainingType === "KTO"
+  ) {
+    return "preference";
+  }
   if (trainingType === "Continued Pretraining") {
     return "cpt";
   }
@@ -85,7 +97,6 @@ export function parseBackendTrainingMethod(
   return "full";
 }
 
-/** GRPO phase 1: text models on a CUDA / ROCm GPU (no MLX, embedding, decision, vision or audio models). */
 export function isGrpoSupported(
   modelType: ModelType | null | undefined,
   deviceType?: string,
@@ -93,11 +104,25 @@ export function isGrpoSupported(
 ): boolean {
   return (
     deviceType !== "mac" &&
-    (modelType === "text" || modelType == null) &&
-    !flags.isVisionModel &&
-    !flags.isAudioModel &&
+    (modelType === "text" || modelType === "vision" || modelType == null) &&
+    // Gemma 4 E2B reads images and audio: a vision model here.
+    (!flags.isAudioModel || flags.isVisionModel === true) &&
     !flags.isEmbeddingModel
   );
+}
+
+export const isPreferenceSupported = isGrpoSupported;
+
+/** A dataset not yet checked passes. */
+export function isTextDataset(config: {
+  isDatasetImage: boolean | null;
+  isDatasetAudio: boolean;
+}): boolean {
+  return config.isDatasetImage !== true && !config.isDatasetAudio;
+}
+
+export function isPreferenceMethod(value: unknown): value is PreferenceMethod {
+  return value === "dpo" || value === "orpo" || value === "kto";
 }
 
 export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {

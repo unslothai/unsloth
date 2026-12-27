@@ -2,7 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type ModelType = "vision" | "audio" | "embeddings" | "text" | "decision";
-export type TrainingMethod = "qlora" | "lora" | "full" | "cpt" | "grpo";
+export type TrainingMethod =
+  | "qlora"
+  | "lora"
+  | "full"
+  | "cpt"
+  | "grpo"
+  | "preference";
 
 export function isTrainingMethod(value: unknown): value is TrainingMethod {
   return (
@@ -10,7 +16,8 @@ export function isTrainingMethod(value: unknown): value is TrainingMethod {
     value === "lora" ||
     value === "full" ||
     value === "cpt" ||
-    value === "grpo"
+    value === "grpo" ||
+    value === "preference"
   );
 }
 
@@ -19,7 +26,8 @@ export function isAdapterMethod(method: TrainingMethod): boolean {
     method === "lora" ||
     method === "qlora" ||
     method === "cpt" ||
-    method === "grpo"
+    method === "grpo" ||
+    method === "preference"
   );
 }
 export type DatasetSource = "huggingface" | "upload" | "s3";

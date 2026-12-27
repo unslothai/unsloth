@@ -19,8 +19,6 @@ const SOURCES = (function walk(dir: string): string[] {
   });
 })("");
 
-// --ui-space-scale is the one multiplier every font-size-dependent length goes through.
-
 const CSS = readSrc("index.css");
 const SIDEBAR = readSrc("components/app-sidebar.tsx");
 const PROVIDER = readSrc("app/provider.tsx");
@@ -28,7 +26,7 @@ const PROVIDER = readSrc("app/provider.tsx");
 const SCALED = /calc\([\d.]+(?:px|rem)\s*\*\s*var\(--ui-space-scale,\s*1\)\)/;
 
 test("the spacing scale is the font-size preference, normalised at the default", () => {
-  // --ui-font-scale is against 16px and the default is 15px, so dividing keeps default spacing.
+  // --ui-font-scale is against 16px, default 15px; dividing keeps default spacing.
   assert.match(
     CSS,
     /--ui-space-scale:\s*calc\(var\(--ui-font-scale, 1\) \/ 0\.9375\);/,
@@ -40,11 +38,10 @@ test("the spacing scale is the font-size preference, normalised at the default",
 });
 
 test("every tailwind spacing utility goes through it", () => {
-  // The @theme passthrough is commented out, so it is not a declaration.
   const declarations = (CSS.match(/--spacing:[^;]+;/g) ?? []).filter(
     (declaration) => !declaration.includes("var(--spacing)"),
   );
-  assert.equal(declarations.length, 2, "light and dark each declare --spacing");
+  assert.equal(declarations.length, 3, "light, dark and the scaled picker declare --spacing");
   for (const declaration of declarations) {
     assert.match(
       declaration,
@@ -54,14 +51,13 @@ test("every tailwind spacing utility goes through it", () => {
 });
 
 test("a measured cutoff moves with the box it measures", () => {
-  // min-h-9 scales, so a fixed 44px threshold misreads an empty chip field as wrapped.
   const chips = readSrc("components/chip-input.tsx");
   assert.match(chips, /element\.clientHeight > 44 \* uiSpaceScale/);
   assert.match(chips, /\}, \[values\.length, draft, uiSpaceScale\]\);/);
 });
 
 test("em lengths are left alone, they already follow the text", () => {
-  // rem needs the multiplier; em follows the element font size, so scaling it applies twice.
+  // rem needs the multiplier; em follows the font size, so scaling it applies twice.
   const withEm = SOURCES.filter((file) =>
     /[^a-z0-9.]-?[\d.]+em\s*\*\s*var\(--ui-space-scale/.test(readSrc(file)),
   );
@@ -88,7 +84,6 @@ test("chat chrome that holds text scales, window chrome does not", () => {
     }
   }
 
-  // The title bar and traffic lights belong to the OS window and must not move.
   for (const name of [
     "--studio-desktop-titlebar-height",
     "--studio-content-top-inset",
@@ -114,24 +109,20 @@ test("the sidebar's hand-set spacing follows the scale", () => {
 });
 
 test("fixed slots that hold scaled content scale with it", () => {
-  // These heights live in JS, so the CSS variable cannot reach them.
   const HOOK = "useUiSpaceScale";
   const rows = readSrc("features/hub/catalog/models-catalog-rows.tsx");
   assert.ok(rows.includes(HOOK), "the virtualizer ignores the UI font size");
   assert.match(rows, /estimateSize: \(\) => slotHeight/);
   assert.match(rows, /height: `\$\{slotHeight\}px`/);
-  // estimateSize is cached, so a new scale has to invalidate the sizes.
   assert.match(rows, /virtualizer\.measure\(\)/);
 
   const carousel = readSrc("features/hub/catalog/hub-section-row.tsx");
   assert.ok(carousel.includes(HOOK), "the carousel slot ignores it");
   assert.match(carousel, /itemHeight=\{cardHeight\}/);
-  // The stride is measured in JS against gap-4 and pt-2, which scale.
   const strip = readSrc("features/hub/catalog/card-carousel.tsx");
   assert.ok(strip.includes(HOOK), "the carousel stride ignores it");
   assert.match(strip, /const gapPx = CARD_GAP_PX \* scale;/);
   assert.match(strip, /const topPaddingPx = CAROUSEL_TOP_PADDING_PX \* scale;/);
-  // The resize observer only watches the scroller's box, so the sizes are deps.
   assert.match(
     strip,
     /\}, \[updateArrows, items, itemWidth, itemHeight, gapPx\]\);/,
@@ -139,7 +130,6 @@ test("fixed slots that hold scaled content scale with it", () => {
 
   const lists = readSrc("features/hub/catalog/models-catalog-lists.tsx");
   assert.ok(lists.includes(HOOK), "the pinned grid ignores it");
-  // The pinned block shares lanes with the virtualized rows, so no gutter of its own.
   assert.match(
     lists,
     /Math\.round\(CATALOG_COLUMN_GAP_PX \* pinnedScale\)/,
@@ -149,11 +139,9 @@ test("fixed slots that hold scaled content scale with it", () => {
 
 test("the titlebar reserves room for its controls, which stay in the band", () => {
   const titlebar = readSrc("components/tauri/window-titlebar.tsx");
-  // The band is a fixed 34px and clips nothing, so buttons must not grow.
   assert.match(titlebar, /inline-flex size-\[30px\] shrink-0/);
   assert.match(titlebar, /aria-hidden="true" className="size-\[30px\] shrink-0"/);
   assert.match(titlebar, /inline-flex h-full w-\[46px\] shrink-0/);
-  // max(): the slot may grow with scaled padding but never below the fixed buttons' width.
   assert.match(
     titlebar,
     /max\(7rem, calc\(7rem \* var\(--ui-space-scale, 1\)\)\)/,
@@ -161,7 +149,7 @@ test("the titlebar reserves room for its controls, which stay in the band", () =
 });
 
 test("the composer's two-row floor is two rows at any size", () => {
-  // The editor box wins over the input's min-height, so the clamps and the JS floor move together.
+  // The editor box beats the input's min-height, so CSS clamps and the JS floor move together.
   const clamps = CSS.match(/calc\(40px \* var\(--ui-space-scale, 1\)\)/g) ?? [];
   assert.equal(clamps.length, 1, "a 40px composer clamp is still fixed");
   const frames = CSS.match(/calc\(64px \* var\(--ui-space-scale, 1\)\)/g) ?? [];
@@ -189,7 +177,6 @@ test("the composer's two-row floor is two rows at any size", () => {
 });
 
 test("overlays that scale cannot outgrow the screen", () => {
-  // w-* follows --spacing, so floating surfaces must cap themselves for small screens.
   for (const file of [
     "components/ui/popover.tsx",
     "components/ui/dropdown-menu.tsx",
@@ -359,7 +346,6 @@ test("a sidebar row's inset scales on both sides", () => {
 });
 
 test("a scaled media rail leaves the preview its minimum", () => {
-  // A shrink-0 rail overflowed its split at 200%; the header column shrinks the same way.
   const rail = "var(--media-rail-width,calc(408px*var(--ui-space-scale,1)))";
   for (const file of [
     "features/images/images-page.tsx",
@@ -425,7 +411,7 @@ test("settings stacks its rail where the scaled dialog is too narrow for it", ()
 });
 
 test("composite settings controls shrink inside their row", () => {
-  // A fixed width's min-content blocks the max-w-full cap unless each wrapper can shrink.
+  // A fixed width's min-content blocks max-w-full unless each wrapper can shrink.
   assert.ok(
     readSrc("features/settings/tabs/general-tab.tsx").includes(
       '<div className="flex max-w-full items-center gap-2">\n            <div className="relative w-[calc(260px*var(--ui-space-scale,1))] min-w-0">',

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { steady } from "@/lib/steady";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import {
   type ComposerModelPickerSource,
@@ -10,7 +11,8 @@ import {
   buildExternalModelId,
   chatLocalModelOptions,
   isDecisionConnection,
-  providerModelDisplayName,
+  connectionModelLabel,
+  useClaudeAgentModelNames,
   useChatRuntimeStore,
   useExternalProvidersStore,
   useModelDisplayNamesVersion,
@@ -76,17 +78,22 @@ export function useTaskModelMissing(value: string | null): boolean {
   }, [value, localModels, cachedGguf, cachedModels, unslothModels, loras]);
 }
 
-export function TaskModelPicker({
+export const TaskModelPicker = steady(function TaskModelPicker({
   value,
   onChange,
   disabled,
+  placeholder,
+  align = "end",
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
   disabled?: boolean;
+  placeholder?: string;
+  align?: "start" | "end";
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
+  const claudeAgentNames = useClaudeAgentModelNames((state) => state.names);
   const [open, setOpen] = useState(false);
   const modelsFromStore = useChatRuntimeStore((s) => s.models);
   const lorasFromStore = useChatRuntimeStore((s) => s.loras);
@@ -124,13 +131,13 @@ export function TaskModelPicker({
         .flatMap((provider) =>
           provider.models.map((model) => ({
             id: buildExternalModelId(provider.id, model),
-            name: providerModelDisplayName(provider.providerType, model),
+            name: connectionModelLabel(provider.providerType, model, claudeAgentNames),
             providerId: provider.id,
             providerName: provider.name,
             providerType: provider.providerType,
           })),
         ),
-    [connectionsEnabled, providers, modelNamesVersion],
+    [connectionsEnabled, providers, modelNamesVersion, claudeAgentNames],
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
@@ -149,6 +156,7 @@ export function TaskModelPicker({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       externalConnections,
       onPick: (id: string, meta: ModelSelectorChangeMeta) => {
@@ -176,7 +184,7 @@ export function TaskModelPicker({
       listsAudioChat: true,
       selection: {
         ...taskModelSelection(value),
-        placeholder: t("scheduledTasks.form.modelLoaded"),
+        placeholder: placeholder ?? t("scheduledTasks.form.modelLoaded"),
       },
     }),
     [
@@ -189,13 +197,14 @@ export function TaskModelPicker({
       refreshLocal,
       value,
       onChange,
+      placeholder,
       t,
     ],
   );
 
   return (
     <ComposerModelPickerContext.Provider value={source}>
-      <ComposerModelPicker side="bottom" align="end" />
+      <ComposerModelPicker side="bottom" align={align} />
     </ComposerModelPickerContext.Provider>
   );
-}
+}, ["onChange"]);

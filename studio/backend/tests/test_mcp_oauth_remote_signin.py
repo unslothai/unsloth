@@ -152,3 +152,29 @@ def test_only_the_sign_in_callback_is_accepted(oauth_server):
     answer = asyncio.run(_connect_from_another_machine(oauth_server, paste_elsewhere))
 
     assert answer.ok and answer.tool_count == 1
+
+
+def test_api_key_callers_never_start_a_sign_in(oauth_server, monkeypatch):
+    from models.mcp_servers import McpServerTestRequest
+    from storage import mcp_servers_db
+    from utils.account_context import OWNER, arun_as, as_api_caller
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: opened.append(url) or False)
+    monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
+    mcp_servers_db.create_server(id = "app", display_name = "App", url = oauth_server, use_oauth = True)
+    key = {"current_subject": "u", "via_api_key": True}
+
+    async def from_an_api_key():
+        answers = [
+            await routes_mcp.test_mcp_server(
+                McpServerTestRequest(url = oauth_server, use_oauth = True), **key
+            ),
+            await routes_mcp.refresh_mcp_server_tools("app", **key),
+        ]
+        assert all(answer.sign_in_required and not answer.probe_id for answer in answers)
+        await asyncio.wait_for(routes_mcp.list_research_search_tools(**key), 20)
+        assert await routes_mcp.list_pending_oauth_signins() == []
+
+    asyncio.run(arun_as(as_api_caller(OWNER), from_an_api_key()))
+    assert opened == []

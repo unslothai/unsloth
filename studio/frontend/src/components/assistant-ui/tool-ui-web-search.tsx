@@ -3,6 +3,7 @@
 
 "use client";
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { partsHaveNonEmptyText } from "@/components/assistant-ui/message-derived";
 import {
   type ToolCallMessagePartComponent,
@@ -43,7 +44,7 @@ const RE_BLOCK_SEP = /\n---\n/;
 const RE_TITLE = /Title:\s*(.+)/;
 const RE_URL = /URL:\s*(.+)/;
 const RE_SNIPPET = /Snippet:\s*(.+)/s;
-// Mirrors _normalize_url_scheme so the card names a host only when the backend fetches it.
+// Mirrors _normalize_url_scheme: name a host only if the backend fetches it.
 const RE_BARE_HOST =
   /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::(\d{0,5}))?(?:[/?#]|$)/;
 
@@ -55,7 +56,7 @@ function isBareHostFetchedAsHttps(value: string): boolean {
   return Number(port) >= 1 && Number(port) <= 65535;
 }
 
-/** Provider-controlled output: `javascript:` / `data:` must not reach an <a href>. */
+/** Provider-controlled: `javascript:` / `data:` must not reach an <a href>. */
 function isSafeHttpUrl(raw: string): boolean {
   const value = raw.trim();
   if (!value || /[\r\n]/.test(value)) return false;
@@ -67,7 +68,6 @@ function isSafeHttpUrl(raw: string): boolean {
   }
 }
 
-/** Parse the backend's "Title: ...\nURL: ...\nSnippet: ...\n---" format into structured sources. */
 function parseSearchResults(raw: string): ParsedSource[] {
   if (!raw) {
     return [];
@@ -97,10 +97,10 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
   status,
   toolCallId,
 }) => {
-  // Coerced: local models emit numbers or objects here, and .trim() would crash the card.
+  // Local models may emit numbers or objects, which would crash .trim().
   const query = toolArgText((args as { query?: unknown })?.query);
   const url = toolArgText((args as { url?: unknown })?.url).trim();
-  // gpt-5.x open_page/find_in_page; older streams omit them, so match a url+pattern by shape.
+  // Older streams omit action_type; url plus pattern means find-in-page.
   const pattern = toolArgText((args as { pattern?: unknown })?.pattern);
   const actionType = toolArgText(
     (args as { action_type?: unknown })?.action_type,
@@ -118,9 +118,7 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
   const imageLabel = imageQueries.join(", ");
   const isImageOnly =
     !isUrlFetch && !isFindInPage && !query.trim() && imageQueries.length > 0;
-  // The header speaks for the result: a call that found nothing must not claim it did.
   const foundImages = isSearchImagesToolResult(result);
-  // new URL() throws on the bare hosts the backend fetches, so mirror that grammar.
   const bareUrl = url.startsWith("//") ? url.slice(2) : url;
   const candidateUrl = isBareHostFetchedAsHttps(bareUrl)
     ? `https://${bareUrl}`
@@ -148,7 +146,6 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
   const hasText = useAuiState(({ message }) =>
     partsHaveNonEmptyText(message.content),
   );
-  // What is being approved lives inside the content, while Allow/Deny render outside it.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const [open, setOpen] = useToolActivityOpen(isRunning, hasText);
 
@@ -164,19 +161,24 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
     imageLabel,
   });
 
+  const target = isFindInPage ? pattern : isUrlFetch ? displayDomain : query || imageLabel;
+  const action = isFindInPage ? "Find in page" : isUrlFetch ? "Page request" : "Web search";
+
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}
     >
       <ToolFallbackTrigger
         toolName={toolName}
+        unapprovedName={target ? `${action} · ${target}` : action}
         status={status}
         icon={InternetGlyph}
       />
       <ToolFallbackContent>
-        {/* The trigger shows only the host; Allow/Deny needs the full url. Inert text: untrusted. */}
+        {/* Allow/Deny needs the full url; inert text because it is untrusted. */}
         {isRunning && url ? (
           <div
             data-slot="tool-web-fetch-url"
@@ -221,13 +223,13 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
           </div>
         ) : (
           <div className="flex flex-col gap-2">
-            {/* Above the body: the citation backfill can replace this card's result with the run's sources. */}
+            {/* Above the body, which citation backfill can replace. */}
             {safeUrl ? (
               <a
                 href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                // A bare target="_blank" does nothing in the Desktop webview; hand the url to the opener.
+                // A bare target="_blank" does nothing in the Desktop webview.
                 onClick={(e) => {
                   if (openLink(safeUrl)) {
                     e.preventDefault();
@@ -300,12 +302,11 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
                 {resultText}
               </ScrollPane>
             ) : null}
-            {/* The exact call the model sent, so an empty or odd card can be audited. Inert text: untrusted. */}
             {argsText ? (
               <details data-slot="tool-web-search-args" className="text-xs">
-                <summary className="cursor-pointer select-none text-muted-foreground">
+                <DisclosureSummary className="w-fit select-none text-muted-foreground">
                   Arguments
-                </summary>
+                </DisclosureSummary>
                 <ScrollPane
                   className="mt-1 rounded-lg bg-muted/50 px-2 py-1"
                   scrollerClassName="max-h-40 overflow-auto whitespace-pre-wrap break-all text-foreground/85"

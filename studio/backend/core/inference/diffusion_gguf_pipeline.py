@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loads whole-pipeline GGUFs via diffusers: only the denoiser stays quantized, rest is dequantized."""
+"""Loads whole-pipeline GGUFs; only the denoiser stays quantized."""
 
 import threading
 from typing import Any, Optional
@@ -11,10 +11,13 @@ _PATCH_LOCK = threading.Lock()
 
 
 def whole_pipeline_gguf_resident_mib(path: Optional[str], *, dense_bytes: int = 2) -> Optional[int]:
-    """Resident MiB as ``load_whole_pipeline_gguf`` lays it out: quantized denoiser linears packed, every other tensor
-    dense at ``dense_bytes`` per element. None when the header cannot be read."""
+    """Must match the layout of ``load_whole_pipeline_gguf``; None when the header cannot be read."""
     try:
         from gguf import GGMLQuantizationType, GGUFReader
+
+        from utils.gguf_dims import read_padded_ggufs
+
+        read_padded_ggufs()
         tensors = GGUFReader(str(path)).tensors
     except Exception:  # noqa: BLE001 - caller falls back to the packed-file estimate
         return None
@@ -35,7 +38,6 @@ def whole_pipeline_gguf_resident_mib(path: Optional[str], *, dense_bytes: int = 
 
 
 def split_whole_pipeline_checkpoint(checkpoint: dict, dtype: Any) -> tuple[dict, dict]:
-    """(denoiser state dict still GGUF-packed, every other tensor dequantized at ``dtype``)."""
     from diffusers.quantizers.gguf.utils import GGUFParameter, dequantize_gguf_tensor
 
     denoiser: dict = {}
@@ -60,8 +62,6 @@ def load_whole_pipeline_gguf(
     denoiser_attr: str = "unet",
     logger: Optional[Any] = None,
 ) -> Any:
-    """Denoiser stays GGUF-quantized, text encoders and VAE load dense at ``dtype``; ``pipe_kwargs`` as for the
-    safetensors ``from_single_file``."""
     import diffusers
     import diffusers.loaders.single_file as single_file_mod
     from diffusers.loaders.single_file_utils import load_single_file_checkpoint
