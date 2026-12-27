@@ -29140,12 +29140,15 @@ async def openai_audio_speech(
             return await _external_tts_speech(body, request)
     from core.inference import audio_inputs, audio_voices
 
-    formats = await asyncio.to_thread(audio_inputs.speech_formats)
-    if (
+    prefers_mp3 = (
         "response_format" not in body.model_fields_set
-        and "mp3" in formats
         and get_route_path(request.scope) == "/v1/audio/speech"
-    ):
+    )
+    # A WAV needs no encoder; where Windows refuses PyAV, each try to load it can show a notice.
+    formats = ["wav"]
+    if fmt != "wav" or prefers_mp3:
+        formats = await asyncio.to_thread(audio_inputs.speech_formats)
+    if prefers_mp3 and "mp3" in formats:
         fmt = "mp3"
     if fmt not in formats:
         _raise_unsupported_openai_parameter(
@@ -31766,6 +31769,7 @@ def _decode_audio_mono_with_av(
 
 
 def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
+    from utils.code_integrity import refused_library_message
     from utils.media_playlist import refuse_playlist
 
     # Check up front so no decoder below, librosa included, sees a playlist.
@@ -31784,7 +31788,8 @@ def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
                 import librosa
             except ModuleNotFoundError:
                 raise RuntimeError(
-                    "this audio format could not be decoded; run `unsloth studio update` "
+                    refused_library_message(av_error, "Decoding this audio format")
+                    or "this audio format could not be decoded; run `unsloth studio update` "
                     "to install PyAV or convert it to wav, mp3, ogg or flac"
                 ) from av_error
             import os

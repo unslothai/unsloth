@@ -243,7 +243,10 @@ def first_frame_webp(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
-        raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Thumbnail generation")
+            or "Thumbnail generation needs the 'av' and 'Pillow' packages."
+        ) from exc
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     if isinstance(source, Path):
@@ -309,7 +312,10 @@ def frame_png(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency
-        raise RuntimeError("Frame extraction needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Frame extraction")
+            or "Frame extraction needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(source)) as src:
             if not src.streams.video:
@@ -653,7 +659,10 @@ def _transcode_gif(path: Path) -> bytes:
         import av
         from PIL import Image  # noqa: F401 -- the fallback encoder; checked up front so the error names it
     except Exception as exc:  # noqa: BLE001 -- missing deps -> no transcode
-        raise RuntimeError("GIF export needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "GIF export")
+            or "GIF export needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(path)) as src:
             if not src.streams.video:

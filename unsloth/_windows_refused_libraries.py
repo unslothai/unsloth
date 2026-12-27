@@ -469,9 +469,8 @@ class _Finder:
             or name.startswith(("transformers.", "trl."))
         ):
             return None
-        if (
-            name == _RPDS
-        ):  # only jsonschema needs it, and Windows refuses the library of some new releases
+        # Only jsonschema needs rpds, and Windows refuses the library of some new releases.
+        if name == _RPDS:
             plain = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_plain_rpds.py")
             if not _smart_app_control_is_on() or not os.path.isfile(plain):
                 return None

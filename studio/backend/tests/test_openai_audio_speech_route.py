@@ -231,6 +231,8 @@ def test_default_v1_speech_is_mp3(monkeypatch, root_path):
 def test_speech_is_a_wav_when_windows_refuses_the_encoders(monkeypatch):
     from core.inference import stt_sidecar
 
+    tried = []
+
     class Refuse:
         def find_spec(
             self,
@@ -239,6 +241,7 @@ def test_speech_is_a_wav_when_windows_refuses_the_encoders(monkeypatch):
             target = None,
         ):
             if name == "av":
+                tried.append(name)
                 raise ImportError(
                     "DLL load failed while importing _bundle: "
                     "An Application Control policy has blocked this file."
@@ -249,9 +252,10 @@ def test_speech_is_a_wav_when_windows_refuses_the_encoders(monkeypatch):
     monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
     cli, calls, saved = _make_client(monkeypatch)
     body = {"model": "kokoro", "input": "hello sloth"}
-    for asked in ({}, {"response_format": "wav"}):
+    for asked, loads in (({}, 1), ({"response_format": "wav"}, 0)):
+        tried.clear()
         resp = cli.post("/v1/audio/speech", json = {**body, **asked})
-        assert (resp.status_code, resp.content) == (200, _WAV)
+        assert (resp.status_code, resp.content, len(tried)) == (200, _WAV, loads)
     resp = cli.post("/v1/audio/speech", json = {**body, "response_format": "mp3"})
     assert resp.status_code == 400
     assert "Use wav." in resp.text
