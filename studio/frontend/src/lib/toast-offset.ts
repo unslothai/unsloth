@@ -171,9 +171,7 @@ function cardStack(rail: HTMLElement): { left: number; right: number; height: nu
   };
 }
 
-/** Lifts the corner cards above the composer whenever they would lie over it. An open `menu` counts at any height,
- *  as the cards may already stand above the composer, and cards that find no room between it and the page's header
- *  wait until it is gone. */
+/** Lifts the corner cards above the composer they would cover; cards with no room above an open `menu` wait. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
@@ -224,7 +222,6 @@ export function watchComposerClearance(
   apply();
   const unsubscribe = subscribeCornerInsets(apply);
   window.addEventListener("resize", apply);
-  // A popover that is still growing in reads lower than it will be.
   if (menu) composer.addEventListener("animationend", apply);
   return () => {
     watching = false;

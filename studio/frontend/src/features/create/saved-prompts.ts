@@ -28,8 +28,17 @@ interface SavedPrompts {
   remove: (entry: PromptEntry) => Promise<void>;
 }
 
-// Bumped by every change and on sign-out, so a list asked for before one never lands after it.
+let session = 0;
 let turn = 0;
+// A list read while one of these is under way may lack it.
+const writes = new Set<Promise<unknown>>();
+
+function write<T>(run: () => Promise<T>): Promise<T> {
+  turn += 1;
+  const running = run().finally(() => writes.delete(running));
+  writes.add(running);
+  return running;
+}
 
 const failed = (what: string, error: unknown) =>
   toast.error(what, {
@@ -38,12 +47,13 @@ const failed = (what: string, error: unknown) =>
 
 export const useSavedPrompts = create<SavedPrompts>((set, get) => {
   const put = async (entry: PromptEntry) => {
-    turn += 1;
+    const asked = session;
     set({ entries: [entry, ...get().entries] });
     try {
-      await savePromptEntry(entry);
+      await write(() => savePromptEntry(entry));
       return true;
     } catch (error) {
+      if (asked !== session) return false;
       set({ entries: get().entries.filter(({ id }) => id !== entry.id) });
       failed("Could not save the prompt", error);
       return false;
@@ -53,10 +63,17 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
     entries: [],
     loaded: false,
     load: async () => {
-      const asked = turn;
+      const asked = session;
       try {
-        const entries = await listPromptEntries();
-        if (asked === turn) set({ entries, loaded: true });
+        let entries: PromptEntry[];
+        let read: number;
+        do {
+          await Promise.allSettled(writes);
+          if (asked !== session) return;
+          read = turn;
+          entries = await listPromptEntries();
+        } while (read !== turn);
+        if (asked === session) set({ entries, loaded: true });
       } catch {
       }
     },
@@ -83,11 +100,12 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
       });
     },
     remove: async (entry) => {
-      turn += 1;
+      const asked = session;
       set({ entries: get().entries.filter(({ id }) => id !== entry.id) });
       try {
-        await deletePromptEntry(entry.id);
+        await write(() => deletePromptEntry(entry.id));
       } catch (error) {
+        if (asked !== session) return;
         set({ entries: [entry, ...get().entries] });
         failed("Could not remove the prompt", error);
         return;
@@ -101,7 +119,7 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
 
 if (typeof window !== "undefined")
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
-    turn += 1;
+    session += 1;
     useSavedPrompts.setState({ entries: [], loaded: false });
   });
 

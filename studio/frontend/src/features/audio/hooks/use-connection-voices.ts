@@ -26,7 +26,6 @@ export function useConnectionVoices(
   providerId: string,
   model: string,
 ): ConnectionVoice[] {
-  // Backend ignores the browser-only off switch.
   const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const revision = useExternalProvidersStore((s) => {
     const c = s.providers.find((p) => p.id === providerId);

@@ -426,7 +426,6 @@ export function TtsRailFields({
                 { value: "cpu", label: "CPU RAM" },
               ]}
             />
-            {/* Phrased as the next load: another client may have loaded the model on the other device. */}
             <p className="text-ui-12 leading-normal text-muted-foreground">
               {audioDevice === "cpu"
                 ? "New loads go into system RAM instead of the GPU. Slower to generate, and no GPU memory is used."
@@ -702,7 +701,6 @@ const HistoryClipRow = memo(function HistoryClipRow({
 }) {
   const { clip, actions } = menuProps;
   return (
-    // Shell, not a button: the dots menu is a button and cannot nest.
     <div
       {...actions.tileProps(clip.id)}
       className={cn(

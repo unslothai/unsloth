@@ -153,7 +153,6 @@ export function ModelSettingsBar({
   settings: ModelSettings;
   current: FormSettings;
   changed: boolean;
-  /** Only the size was picked: Reset has nothing to undo, but it can be saved. */
   newSize: boolean;
   onApply: (recipe: Recipe) => void;
 }) {

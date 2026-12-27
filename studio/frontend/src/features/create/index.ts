@@ -34,6 +34,7 @@ export {
   CreatePanel,
   RatioGlyph,
   RatioTiles,
+  TOOL_STAGE_PANE,
   TOOL_STRIP_PANE,
   WallControls,
 } from "./create-layout";

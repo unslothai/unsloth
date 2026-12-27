@@ -52,7 +52,7 @@ export interface StripFilter<T extends string> {
   icon: IconSvgElement;
 }
 
-function MenuIcon({ icon }: { icon: IconSvgElement }) {
+export function MenuIcon({ icon }: { icon: IconSvgElement }) {
   return <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />;
 }
 

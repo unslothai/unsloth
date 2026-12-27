@@ -185,6 +185,7 @@ import {
   RatioTiles,
   StopRing,
   TOOL_RAIL_OVER,
+  TOOL_RAIL_PANE,
   TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
@@ -930,7 +931,6 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
-  // A provider counts no steps, and it does not say that it denoises.
   if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your picture…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
@@ -939,6 +939,11 @@ function wallStepLabel(p: DiffusionGenerateProgress): string {
   if ((p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return genStepLabel(p);
   const left = p.eta_seconds ? ` · ${formatEta(p.eta_seconds)}` : "";
   return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
+}
+
+function wallSteps(p: DiffusionGenerateProgress | null): WallPending["steps"] {
+  if (!p || (p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return undefined;
+  return [Math.min(p.step, p.total_steps), p.total_steps];
 }
 
 const wholeStep = (p: DiffusionGenerateProgress | null) => p;
@@ -990,7 +995,8 @@ function RunWall({
         id: `pending-${index}`,
         ratio,
         label: step ? wallStepLabel(step) : "Starting…",
-        progress: step ? step.fraction : null,
+        progress: step && step.fraction > 0 ? step.fraction : null,
+        steps: wallSteps(step),
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
     [left, ratio, step, preview],
@@ -2806,6 +2812,7 @@ export function ImagesPage({
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
+  const fullWidth = useCreateView((s) => s.fullWidth);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
     if (galleryCache.srcById.has(image.id) || galleryCache.inflight.has(image.id)) return;
@@ -3024,7 +3031,6 @@ export function ImagesPage({
       return false;
     }
     restoredRecipe.current = null;
-    // Newer than a pick still loading, whose defaults and rollback must not land on it.
     if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     if (comesHome) {
       setExternalModelId(null);
@@ -6003,7 +6009,6 @@ export function ImagesPage({
     localRun.current = true;
     setPickedDuringRun(false);
     setStageView("result");
-    // Preparing the pictures can hold the page longer than a double click.
     startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
@@ -7410,7 +7415,7 @@ export function ImagesPage({
         onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
         back={pageMode === "train"}
       >
-        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} train={tools.apart} />}
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -7442,7 +7447,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER, !wallShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE, !wallShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7458,7 +7463,7 @@ export function ImagesPage({
                 if (file) void importSettingsFromFile(file);
               }}
             />
-            <ToolRail {...tools} floating={true} dataTour="images-tools" />
+            <ToolRail {...tools} floating={fullWidth} dataTour="images-tools" />
             {!wallShown && (
               <PictureStrip
                 active={active}
@@ -7557,7 +7562,7 @@ export function ImagesPage({
             </div>
             <div
               className={cn(
-                "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] pl-[var(--tool-rail,0px)] pr-[var(--tool-strip,0px)]",
+                "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] px-[var(--tool-strip,0px)]",
                 wallShown && "hidden",
               )}
             >
@@ -8538,7 +8543,6 @@ export function ImagesPage({
                             <Input
                               value={sel.id}
                               autoFocus={i === focusLoraRow}
-                              // One-shot, so a later row mounting at this index (recipe restore) stays unfocused.
                               onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
                               list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                               placeholder="owner/name or owner/name:file.safetensors"

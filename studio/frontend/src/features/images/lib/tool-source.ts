@@ -3,7 +3,6 @@
 
 import type { WorkflowId } from "../workflows";
 
-/** Never replaces an upload on the stage, nor when the open tool is pressed again. */
 export const toolTakesStage = ({
   next,
   open,

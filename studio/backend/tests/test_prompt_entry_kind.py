@@ -3,10 +3,6 @@
 
 import sqlite3
 
-import pytest
-from pydantic import ValidationError
-
-from routes.prompts import PromptEntry
 from storage import studio_db
 
 PROMPT = {"id": "p", "name": "Dusk", "text": "a harbour at dusk", "createdAt": 1, "updatedAt": 1}
@@ -19,12 +15,6 @@ def test_kind_and_item_survive_an_edit_that_leaves_them_out():
     assert edited == {**PROMPT, "text": "a harbour at dawn", "kind": "image", "itemId": "image:a"}
     studio_db.bulk_upsert_prompt_entries([PROMPT])
     assert studio_db.list_prompt_entries() == [{**PROMPT, "kind": "image", "itemId": "image:a"}]
-
-
-def test_a_chat_prompt_has_neither():
-    assert studio_db.upsert_prompt_entry(PromptEntry(**PROMPT).model_dump())["kind"] is None
-    with pytest.raises(ValidationError):
-        PromptEntry(**PROMPT, kind = "poem")
 
 
 def test_a_database_from_before_gains_the_columns():

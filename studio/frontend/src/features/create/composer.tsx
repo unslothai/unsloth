@@ -71,12 +71,10 @@ export function promptBox(
   );
 }
 
-/** Start and Stop replace each other: a key press on one would leave the focus nowhere. */
 export function keepPlace(event: MouseEvent<HTMLElement>) {
   if (event.detail === 0) promptBox(event.currentTarget)?.focus();
 }
 
-/** A removed row takes the pressed key's focus along: hand it to the next row, else to the prompt. */
 export function keepQueuePlace(event: MouseEvent<HTMLElement>) {
   const pressed = (event.target as Element).closest("button");
   if (event.detail !== 0 || !pressed) return;
@@ -173,7 +171,6 @@ export function ComposerPrompt({
             {save && typed && (
               <SavePromptButton
                 {...save}
-                // Its foot on the first line's baseline.
                 className="create-pop -mt-1 @max-[30rem]/composer:hidden"
               />
             )}
@@ -237,7 +234,6 @@ export function ComposerPopover({
         side="top"
         align="start"
         sideOffset={8}
-        // Focusing the first field would open its hint.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus();

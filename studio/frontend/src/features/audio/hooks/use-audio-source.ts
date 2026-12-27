@@ -198,7 +198,6 @@ export function useAudioSource({
 
   const pickFile = useCallback(
     async (file: File | Blob, name?: string) => {
-      // A recording still going would later take the place of this file.
       if (recorderRef.current) {
         discardRecording.current = true;
         recorderRef.current.stop();

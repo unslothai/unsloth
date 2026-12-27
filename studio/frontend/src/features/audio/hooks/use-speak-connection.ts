@@ -105,7 +105,6 @@ export function useSpeakConnection(active: boolean) {
   const setModelId = useCallback(
     (next: string | null) => {
       const provider = (id: string | null) => models.find((model) => model.id === id)?.providerId;
-      // One provider's voice means nothing to another.
       if (next && provider(next) !== provider(modelId)) setVoice("");
       setModel(next);
     },

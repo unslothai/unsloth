@@ -34,7 +34,12 @@ let queue: Promise<unknown> = Promise.resolve();
 let waiting = 0;
 
 async function ask(init?: RequestInit): Promise<ExampleMarks> {
-  const response = await authFetch(ENDPOINT, init);
+  const asked = session;
+  const response = await authFetch(ENDPOINT, init, {
+    beforeRetry: () => {
+      if (asked !== session) throw new Error("Signed out");
+    },
+  });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return ((await response.json()) as { examples: ExampleMarks }).examples;
 }

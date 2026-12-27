@@ -18,29 +18,41 @@ export type { SavedModelSettings };
 
 const ENDPOINT = "/api/settings/media-model-settings";
 
+let session = 0;
 let loading: Promise<void> | null = null;
 // One request at a time, or an older answer could land last and win.
 let queue: Promise<unknown> = Promise.resolve();
 
 function request(init?: RequestInit): Promise<void> {
+  const asked = session;
+  const check = () => {
+    if (asked !== session) throw new Error("Signed out");
+  };
   const run = queue.then(async () => {
-    const response = await authFetch(ENDPOINT, init);
+    check();
+    const response = await authFetch(ENDPOINT, init, {
+      beforeRetry: check,
+    });
     if (!response.ok) throw new Error(`Request failed (${response.status})`);
-    setSavedSettings(await response.json());
+    const answer = await response.json();
+    check();
+    setSavedSettings(answer);
   });
   queue = run.catch(() => undefined);
   return run;
 }
 
 export function loadSavedModelSettings(): Promise<void> {
+  const asked = session;
   loading ??= request().catch(() => {
-    loading = null;
+    if (asked === session) loading = null;
   });
   return loading;
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
+    session += 1;
     loading = null;
     setSavedSettings(null);
   });
@@ -51,6 +63,7 @@ async function write(
   model: string,
   settings: SavedModelSettings | null,
 ): Promise<boolean> {
+  const asked = session;
   try {
     await request({
       method: "PUT",
@@ -59,6 +72,7 @@ async function write(
     });
     return true;
   } catch {
+    if (asked !== session) return false;
     toast.error(
       settings
         ? "Could not save this model's settings"

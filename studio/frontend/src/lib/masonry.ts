@@ -4,11 +4,9 @@
 const MIN_RATIO = 0.5;
 const MAX_RATIO = 2.6;
 
-/** Width over height, kept from the extremes that would fill a column or vanish in it. */
 export const tileRatio = (ratio: number) =>
   Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio || 1));
 
-/** Each tile goes under the shortest column so far, the leftmost of equals. */
 export function intoColumns(
   heights: readonly number[],
   count: number,

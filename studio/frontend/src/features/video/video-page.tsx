@@ -67,6 +67,7 @@ import {
   RatioGlyph,
   RatioTiles,
   TOOL_RAIL_OVER,
+  TOOL_RAIL_PANE,
   ToolBar,
   ToolRail,
   WallControls,
@@ -624,6 +625,10 @@ function RunWall({
                   ? genStepLabel(step, hasAudio)
                   : "Starting…",
               progress: queued ? null : drawn(step),
+              steps:
+                !queued && step && !step.provider && drawn(step) !== null
+                  ? [Math.min(step.step, step.total), step.total]
+                  : undefined,
               preview: preview ? (step?.preview ?? undefined) : undefined,
             },
           ]
@@ -1455,6 +1460,7 @@ function VideoGenerator({
   });
   const [savedSeed, setSavedSeed] = useState<number | null>(null);
   const setViewing = useCreateView((s) => s.setViewing);
+  const fullWidth = useCreateView((s) => s.fullWidth);
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
   // The page stays mounted across tab switches, so only a true unmount flips this.
   const isMounted = useRef(true);
@@ -2125,7 +2131,6 @@ function VideoGenerator({
   useEffect(() => {
     restoreStatusRef.current = status;
   }, [status]);
-  // Load a clip's recipe back into the form inputs.
   const restoreSettings = useCallback(
     (video: VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">) => {
       if (video.conditioning === "restyle") {
@@ -4644,7 +4649,6 @@ function VideoGenerator({
       style={railRootStyle}
       className="diffusion-surface media-header-layout @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
-      {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
       <CreateNews kind="video" active={active} />
       <OrderClipsDialog ask={active ? orderAsk : null} onClose={() => setOrderAsk(null)} />
@@ -4717,7 +4721,7 @@ function VideoGenerator({
         back={pageMode !== "create"}
       >
         {pageMode === "create" && status?.loaded && !hosted && <LoadedModelDetails status={status} />}
-        {pageMode === "create" && <WallControls kind="video" train={tools.apart} />}
+        {pageMode === "create" && <WallControls kind="video" />}
       </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
@@ -4751,9 +4755,9 @@ function VideoGenerator({
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
             data-tour="video-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", TOOL_RAIL_OVER)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE)}
           >
-            <ToolRail {...tools} floating={true} dataTour="video-tools" />
+            <ToolRail {...tools} floating={fullWidth} dataTour="video-tools" />
             <input
               ref={importFileRef}
               type="file"
