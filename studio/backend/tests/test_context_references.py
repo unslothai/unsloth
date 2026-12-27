@@ -465,3 +465,125 @@ def test_long_names_that_look_alike_when_shortened_are_all_counted():
         row for row in out[0]["content"].split("\n") if row.startswith("- The user attached")
     )
     assert line.count("…") + int(line.split(" and ")[1].split()[0]) == 30
+
+
+FRENCH = "Always answer in French. " + "The hall is old and wide. " * 1200
+GERMAN = "Correction: always answer in German, not French."
+
+
+def _chat(*typed):
+    rows = [{"role": "system", "content": "s"}]
+    for text in typed:
+        rows += [{"role": "user", "content": text}, {"role": "assistant", "content": "ok"}]
+    return rows
+
+
+def _order(out, *texts):
+    system = out[0]["content"]
+    places = [system.index(text) for text in texts]
+    assert places == sorted(places), system
+    return system
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_parts_stand_where_their_message_stood(saved):
+    def fit(messages, **more):
+        options = dict(context_length = 8000, max_tokens = 2000, count_tokens = _count, **more)
+        if saved:
+            return fit_checkpoint_context(messages, can_reset = True, **options)
+        return fit_keeping_requests(fit_rolling_context, messages, **options)
+
+    first = "Never name the client Holm."
+    prices = "Give all prices in francs. " + "The yard is small and dry. " * 1200
+    chat = _chat("See these.\n" + _files(0, 2), first, FRENCH, GERMAN, prices, "Say it in crowns.")
+    chat += [{"role": "assistant", "content": "a " * 16000}, {"role": "user", "content": "go on"}]
+    lines = (first, "answer in French.", GERMAN, "prices in francs.", "in crowns.", "file_1.txt")
+    out, info = fit(chat)
+    assert info["dropped_messages"] and info["prompt_tokens_after"] == _count(out)
+    system = _order(out, *lines)
+    assert _block_items(system) == ["See these.", first, GERMAN, "Say it in crowns."]
+    bare = without_notes(out)[0]["content"]
+    assert _block_items(bare) == _block_items(system) and "- Parts of" not in bare
+    assert "file_1" not in bare and bare.endswith("\n</carried_forward>")
+    # Through a second compaction that reads the block only, and one of the whole chat.
+    last = "Correction: Holm may be named."
+    more = [
+        *_chat(last)[1:],
+        {"role": "assistant", "content": "a " * 16000},
+        {"role": "user", "content": "go"},
+    ]
+    for messages in ([*out, *more], [*chat, *more]):
+        again, info = fit(messages)
+        assert info["dropped_messages"]
+        _order(again, *lines[:-1], last, lines[-1])
+
+
+def test_a_tool_loop_keeps_the_place_of_the_parts():
+    source = _chat(FRENCH, GERMAN)
+    source += [
+        {"role": "assistant", "content": "a " * 16000},
+        {"role": "user", "content": "Run it."},
+    ]
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    turns = [
+        {"role": "assistant", "content": "a " * 9000, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "r " * 4000},
+        {"role": "assistant", "content": "", "tool_calls": [{**call, "id": "d"}]},
+        {"role": "tool", "tool_call_id": "d", "content": "done"},
+    ]
+    options = dict(context_length = 8000, max_tokens = 2000, count_tokens = _count, can_reset = True)
+    out, _ = fit_checkpoint_context(source, **options)
+    system = _order(out, "answer in French.", GERMAN)
+    again, info = fit_checkpoint_context(
+        [*out, *turns], checkpoint_source = [*source, *turns], **options
+    )
+    assert info["checkpoint_started"]
+    _order(again, "answer in French.", GERMAN)
+    # The next question fits the whole chat again.
+    chat = [
+        *source,
+        *turns,
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "go"},
+    ]
+    later, _ = fit_checkpoint_context(
+        chat,
+        sticky_dropped = info["dropped_messages"],
+        sticky_exchanges = info["boundary_exchanges"],
+        sticky_notes = info["boundary_notes"],
+        **options,
+    )
+    assert _order(later, "answer in French.", GERMAN) == again[0]["content"]
+
+
+def test_an_old_rule_does_not_stand_without_the_message_that_changed_it():
+    # So many later rules that the short line with the change is not kept.
+    rules = [f"Never paint the {i}th door of the yard." for i in range(60)]
+    lost = "Please write in Dutch now, French is too hard."
+    chat = _chat("Hello. " + FRENCH + " You must keep the red key.", "ok then", lost, *rules)
+    chat += [{"role": "assistant", "content": "a " * 16000}, {"role": "user", "content": "go on"}]
+    out, _ = fit_checkpoint_context(
+        chat, context_length = 8000, max_tokens = 2000, count_tokens = _count, can_reset = True
+    )
+    system = out[0]["content"]
+    assert lost not in _block_items(system)
+    _order(
+        out, "answer in French.", "red key.\u201d; later about it: \u201cPlease write in Dutch now"
+    )
+
+
+def test_a_change_without_room_takes_its_sentence_along():
+    text = "Hello there. Always answer in French. " + "The hall is old. " * 200 + "Thank you."
+    assert "in French" in _parts(text, 60)
+    assert "in French" not in _parts(text, 60, ("French is out: " + "write it in Dutch, " * 30,))
+
+
+def test_a_block_with_the_parts_at_its_end_is_read_too():
+    from core.inference.checkpoint import render_checkpoint
+
+    parts = ("- Parts of a longer message of the user: \u201cAlways answer in French.\u201d", ())
+    block = render_checkpoint([GERMAN, "Be\n\n  brief."], notes = [parts])
+    assert block.endswith(parts[0] + "\n</carried_forward>")
+    assert _block_items(block) == [GERMAN, "Be\n\n  brief."]
+    kept = render_checkpoint([GERMAN, "Be\n\n  brief."])
+    assert without_notes([{"role": "system", "content": block}])[0]["content"] == kept

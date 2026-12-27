@@ -56,6 +56,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A line and what the user said after it: it stands behind the last kept line that is not among these.
+_Note = tuple[str, Collection[str]]
+
 # "rolling" is the old window policy, kept as an escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
 _INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
@@ -175,7 +178,7 @@ def _only_asks(text: str) -> bool:
     )
 
 
-def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
+def _later_about(texts: dict[int, str], least: float = _ABOUT) -> Callable[[int], list[int]]:
     """For a request the later statements on its subject, the one that is most about it first."""
     first: dict[int, set[str]] = {}
     subjects: dict[int, set[str]] = {}
@@ -206,7 +209,7 @@ def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
                 continue
             share = len(words) / len(subjects[index])
             # An older one counts when it tells of something else or is more about the subject.
-            if share >= _ABOUT and (words - seen or share > max(about)[0]):
+            if share >= least and (words - seen or share > max(about)[0]):
                 about.append((share, index))
                 seen |= words
         return [index for _, index in sorted(about, reverse = True)[:_MAX_ABOUT]]
@@ -416,13 +419,17 @@ def render_checkpoint(
     *,
     searchable: Optional[bool] = True,
     client_history: bool = False,
-    notes: list[str] = (),
+    notes: Sequence[_Note] = (),
 ) -> str:
     if not items and not notes:
         return ""
     # Indented so `_block_items` reads a multi-line instruction as one bullet.
     lines = [f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items]
-    lines = "\n".join([*lines, *notes])
+    for line, later in reversed(notes):
+        lines.insert(
+            max((i for i, item in enumerate(items, 1) if item not in later), default = 0), line
+        )
+    lines = "\n".join(lines)
     tail = _SEARCHABLE if searchable else _NOT_KEPT if searchable is None else _NOT_SEARCHABLE
     if client_history:
         tail = "The client is responsible for retaining the original transcript."
@@ -436,25 +443,26 @@ _BLOCK = re.compile(
 )
 
 
-def _block_items(text: str) -> list[str]:
+def _block_lines(text: str) -> list[str]:
     """Re-parses a prior block, as its turns are gone; only we write a real closing tag."""
-    items: list[str] = []
+    found: list[list[str]] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
         # Not splitlines: only a newline is indented, and pasted text can hold other line breaks.
         for line in body.split("\n"):
             if line.startswith("- "):
-                if current:
-                    items.append("\n".join(current))
-                current = None if line.startswith((_FILES, _PARTS)) else [line[2:]]
+                current = [line]
+                found.append(current)
             elif current is not None and line.startswith(_CONTINUATION):
                 current.append(line[len(_CONTINUATION) :])
-            elif current:
-                items.append("\n".join(current))
+            else:
                 current = None
-        if current:
-            items.append("\n".join(current))
-    return [item for item in map(_said, items) if item]
+    return ["\n".join(lines) for lines in found]
+
+
+def _block_items(text: str) -> list[str]:
+    lines = (line for line in _block_lines(text) if not line.startswith((_FILES, _PARTS)))
+    return [item for line in lines if (item := _said(line[2:]))]
 
 
 def _said(item: str) -> str:
@@ -795,7 +803,7 @@ def _with_block(
     estimate_message: Callable[[dict], int],
     restated: set[int] = frozenset(),
     client_history: bool = False,
-    notes: list[str] = (),
+    notes: Sequence[_Note] = (),
 ) -> tuple[list[dict], str]:
     alive = {id(message) for message in kept} | restated
     evicted = [message for message in messages if id(message) not in alive]
@@ -827,9 +835,11 @@ def _with_block(
     return _append_to_system(kept, text), text
 
 
-# Two lines at the end of the block: the files the user attached, and the rules of a message too long to carry.
+# Two more kinds of line: the files the user attached, and the rules of a message too long to carry.
 _FILES, _PARTS = "- The user attached these files", "- Parts of a longer message of the user: "
-_NOTES = re.compile(f"\n(?:{_FILES}|{_PARTS})")
+# What changes a quoted sentence stands beside it; a sentence is short, so it must share more than a message.
+_LATER, _SAME = "; later about it: ", 0.2
+_NOTES = re.compile(f"\n(?:{_FILES}|{_PARTS})[^\n]*")
 _FIND = " (search_conversation finds what they say)"
 _MAX_FILES, _FILES_TOKENS, _PARTS_TOKENS = 8, 120, 200
 _NAME_CHARS, _SENTENCE_CHARS = 62, 240
@@ -889,11 +899,17 @@ def _tokens(text: str) -> int:
 
 
 @lru_cache(maxsize = 8)
-def _parts(text: str, limit: int) -> str:
-    """The message in ``limit`` tokens: where it starts and ends, its rules, then its shortest sentences."""
+def _parts(
+    text: str,
+    limit: int,
+    later: tuple[str, ...] = (),
+) -> str:
+    """The message in ``limit`` tokens: where it starts and ends, its rules, then its shortest sentences.
+    A sentence stands with what the user said ``later`` about it, or not at all: that may change it."""
     # A rule said again stands where it was said last.
     sentences = dict.fromkeys(part.strip() for part in reversed(_SENTENCE_END.split(text)))
     sentences = [part for part in reversed(sentences) if _WORD.search(part)]
+    later = [part.strip() for text in later for part in _SENTENCE_END.split(text) if part.strip()]
 
     def rank(index: int) -> tuple:
         part = sentences[index]
@@ -901,14 +917,20 @@ def _parts(text: str, limit: int) -> str:
         inside = 0 < index < len(sentences) - 1
         return inside, not _ADDRESSED.search(part), not rule, len(part), index
 
-    chosen, left = {}, limit - _tokens(_PARTS)
+    chosen, changes, left = {}, set(), limit - _tokens(_PARTS)
     for index in sorted(range(len(sentences)), key = rank):
         part = sentences[index]
         if len(part) > _SENTENCE_CHARS:
             part = part[:_SENTENCE_CHARS].rsplit(" ", 1)[0] + " …"
         cost = _tokens(part) + 1
+        if cost > left:
+            continue
+        new = set(_later_about(dict(enumerate([sentences[index], *later])), _SAME)(0)) - changes
+        cost += sum(_tokens(later[i - 1]) + 1 for i in new)
+        cost += _tokens(_LATER) if new and not changes else 0
         if cost <= left:
             chosen[index] = part
+            changes |= new
             left -= cost
         if left < 8:
             break
@@ -916,7 +938,12 @@ def _parts(text: str, limit: int) -> str:
     for index in sorted(chosen):
         told += ("" if not told else " " if index == last + 1 else " … ") + chosen[index]
         last = index
-    return _PARTS + _quote(told) if told else ""
+    if not told:
+        return ""
+    told = _PARTS + _quote(told)
+    return told + (
+        _LATER + ", ".join(_quote(later[i - 1]) for i in sorted(changes)) if changes else ""
+    )
 
 
 def _notes(
@@ -925,46 +952,60 @@ def _notes(
     budget: int,
     estimate_message: Callable[[dict], int],
     searchable = None,
-) -> list[str]:
+) -> list[_Note]:
     """What the carried lines cannot hold of the dropped messages of the user."""
     alive = {id(message) for message in kept}
     given = {id(message) for message in messages}
     # A look-up or a notice joined to a kept message makes a copy of it.
     copies = [_text_of(m) for m in kept if m.get("role") == "user" and id(m) not in given]
     names: dict[str, None] = {}
-    older, long, carried = 0, [], set()
+    # Of the messages too long: the first one often holds the rules of the whole chat, the last one the newest.
+    older, long = 0, []
+    said: list[str] = []
     prior = next((_text_of(m) for m in messages if m.get("role") in ("system", "developer")), "")
-    for line in "\n".join(_BLOCK.findall(prior)).split("\n"):
+    for line in _block_lines(prior):
         if line.startswith(_PARTS):
-            long.append(line)
-            carried.add(line)
+            long = [*long[:1], (line, len(said))]
         elif line.startswith(_FILES):
             names.update(dict.fromkeys(re.findall("“[^”]*”", line)))
             older += sum(map(int, _OLDER_FILES.findall(line)))
+        else:
+            said.append(_said(line[2:]))
+    carried = {line for line, _ in long}
     for message in messages:
         if message.get("role") != "user" or id(message) in alive:
             continue
         # Most turns are short and without a marker: they are not cleaned once more.
         raw = _text_of(message)
         if 2 * len(raw) < budget and "<" not in raw and "[" not in raw:
+            if long:
+                said.append(_user_text(message).strip())
             continue
-        if any(raw in copy for copy in copies) or not is_substantive(message, min_chars = 0):
+        if not is_substantive(message, min_chars = 0):
             continue
+        stands = any(raw in copy for copy in copies)
         text = _user_text(message)
-        for name in _attached_names(text):
+        for name in [] if stands else _attached_names(text):
             names.pop(name, None)
             names[name] = None
         attachment = _ATTACHMENT.search(text)
         typed = (text[: attachment.start()] if attachment else text).strip()
+        item = _neutralise(typed)
         if not typed and attachment and attachment.group(1) == "pasted_text":
             # A long paste is the message when nothing was typed beside it.
-            long.append(attachment.group(0).partition("\n")[2].rpartition("\n")[0])
-        elif typed and estimate_message({"role": "user", "content": _neutralise(typed)}) > budget:
-            long.append(typed)
-    # The first one often holds the rules of the whole chat, the last one the newest.
-    long = long[:1] + long[1:][-1:]
+            typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
+        elif not typed or estimate_message({"role": "user", "content": item}) <= budget:
+            said.append(item)
+            continue
+        if not stands:
+            long = [*long[:1], (typed, len(said))]
     limit = min(_PARTS_TOKENS, budget // 2 // max(1, len(long)))
-    lines = [text if text in carried else _parts(text, limit) for text in long]
+    lines = []
+    for text, at in long:
+        later = said[at:]
+        if text not in carried:
+            text = _parts(text, limit, tuple(later))
+        lines.append((text, later))
     newest = [_shortened(name) for name in list(names)[-_MAX_FILES:]]
     while newest:
         older_now = older + len(names) - len(newest)
@@ -973,18 +1014,16 @@ def _notes(
             f" and {older_now} older" if older_now else ""
         )
         if _tokens(line) <= min(_FILES_TOKENS, budget * 2 // 5):
-            lines.append(line)
+            lines.append((line, ()))
             break
         newest = newest[1:]
-    return [line for line in lines if line]
+    return [(line, later) for line, later in lines if line]
 
 
 def _plain(block: str) -> str:
     """The block without its notes; a line of the user starts with its own prefix or is indented."""
-    bare = _NOTES.split(block, maxsplit = 1)[0]
-    if bare == block:
-        return block
-    return f"{bare}\n{_CLOSE}" if f"\n- {_SAID}" in bare else ""
+    bare = _NOTES.sub("", block)
+    return bare if bare == block or f"\n- {_SAID}" in bare else ""
 
 
 def without_notes(messages: list[dict]) -> list[dict]:
@@ -1029,7 +1068,7 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
     estimate_message = kwargs.get("estimate_message", estimate_message_tokens)
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
-    def with_requests(kept: list[dict], notes: list[str] = ()) -> list[dict]:
+    def with_requests(kept: list[dict], notes: Sequence[_Note] = ()) -> list[dict]:
         projected, block = _with_block(messages, kept, budget, None, estimate_message, notes = notes)
         return projected if block else kept
 
@@ -1280,7 +1319,7 @@ def fit_checkpoint_context(
         in protected_message_ids
     )
 
-    notes: list[str] = []
+    notes: list[_Note] = []
     notes_size = 0
 
     def _project(
@@ -1403,7 +1442,7 @@ def fit_checkpoint_context(
                     high = mid
         return *settled, retained
 
-    def _notes_of(kept: list[dict]) -> list[str]:
+    def _notes_of(kept: list[dict]) -> list[_Note]:
         return (
             []
             if pinned_instruction
@@ -1418,12 +1457,11 @@ def fit_checkpoint_context(
         added = _notes_of(fitted) if tokens < line else []
         if not added or (recovering_thought and not block):
             return projected, block, tokens
-        text = (
-            block.removesuffix(_CLOSE) + "\n".join([*added, _CLOSE])
-            if block
-            else render_checkpoint(
-                [], searchable = _resolved(searchable), client_history = client_history, notes = added
-            )
+        text = render_checkpoint(
+            _block_items(block),
+            searchable = _resolved(searchable),
+            client_history = client_history,
+            notes = added,
         )
         candidate = _append_to_system(projected, text)
         try:

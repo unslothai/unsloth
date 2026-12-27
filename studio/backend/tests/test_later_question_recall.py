@@ -826,7 +826,7 @@ def test_the_notes_of_the_kept_block_take_no_room_from_the_passages(chat):
     from core.inference.checkpoint import render_checkpoint, without_notes
 
     two = next(room for room in range(20, 2000, 10) if _step(recall_budget_tokens = room)["recalled"])
-    notes = ["- The user attached these files: “a.txt”, “b.txt”"]
+    notes = [("- The user attached these files: “a.txt”, “b.txt”", ())]
     sent = [{"role": "system", "content": "s\n\n" + render_checkpoint(["Be short."], notes = notes)}]
     cost = _count(sent) - _count(without_notes(sent))
     assert cost > 0
