@@ -18085,6 +18085,15 @@ def _qwen4_q4_k_xl_prompts(
     )
 
 
+def _qwen4_iq3_xxs_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _is_qwen4_iq3_xxs(cmd)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and (not _lends_kv(env) or _kv_lend_keep_pinned_launch(cmd, env))
+        and _prompts_from_ram_with_room(cmd, env)
+    )
+
+
 def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     try:
         pool, graphs = (int(env.get(name) or 0) for name in _PROMPT_ROOM_ENVS)
@@ -19688,6 +19697,18 @@ _PIN_OPT_INS = (
         _QWEN4_ARCHS,
         requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
         when = functools.partial(_qwen4_q4_k_xl_prompts, ubatch = "1536"),
+        host = _x86_64_linux,
+        free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
+        cuda_sms = frozenset({89}),
+    ),
+    # The same card held to 11,705 MiB free: 8K prompts 1.07x, 27K 1.04x, 32K 1.06x (2026-12-27).
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_iq3_xxs_prompts,
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
         cuda_sms = frozenset({89}),
