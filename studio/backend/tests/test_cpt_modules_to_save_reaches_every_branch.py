@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each adapter branch must forward modules_to_save, or CPT embed_tokens/lm_head silently freeze."""
-
 import ast
 import os
 
@@ -15,7 +13,6 @@ TRAINER = os.path.join(
 
 
 def _peft_calls():
-    """Every get_peft_model call, plus the peft_kwargs dict that feeds one."""
     tree = ast.parse(open(TRAINER, encoding = "utf-8").read())
     fn = next(
         n

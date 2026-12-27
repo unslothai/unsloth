@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 type Learn = (
   providerType: string,
@@ -21,10 +22,7 @@ let compareName: (id: string) => string;
 let setProviders: (providers: unknown[]) => void;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const names = await vite.ssrLoadModule(
     "/src/features/chat/model-display-names.ts",
   );

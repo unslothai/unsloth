@@ -13,7 +13,11 @@ import {
 } from "./manual-dataset-options";
 import { isLocalTrainingModelSelection } from "./model-selection";
 import { isUntrainableModelFormat } from "./model-support";
+import { grpoValidationError } from "./grpo-config";
+import { preferenceValidationError } from "./preference-config";
 import {
+  isGrpoSupported,
+  isTextDataset,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
@@ -49,7 +53,7 @@ function isTrainingConfigSupportedOnDevice(
   );
 }
 
-/** A Mac Clef (or Clef-head LLM) trainer reads its own audio rows; elsewhere, and for Laya, they train as text. */
+/** Only a Mac Clef or Clef-head LLM trainer reads audio rows; elsewhere they train as text. */
 function hasChatAudioRows(
   config: TrainingConfigState,
   deviceType?: string,
@@ -67,8 +71,7 @@ export function hasIncompatibleTrainingModalities(
 ): boolean {
   return (
     (!config.isVisionModel && config.isDatasetImage === true) ||
-    // Unknown means tokenizer_config.json was unreadable (gated, offline), not that audio is
-    // missing; let the run fail on the real download error.
+    // Unknown means tokenizer_config.json was unreadable, not that audio is missing.
     (!config.audioCapabilityUnknown &&
       !config.isAudioModel &&
       hasChatAudioRows(config, deviceType))
@@ -193,14 +196,11 @@ export function validateTrainingConfig(
     };
   }
   if (config.modelFormat === "gguf") {
-    // A GGUF trains a LoRA on its frozen packed weights; full finetuning and CPT have no packed path.
     if (config.trainingMethod !== "lora" && config.trainingMethod !== "qlora") {
       return { ok: false, errorKey: "studio.modelPicker.reasonGgufNeedsLora" };
     }
   } else if (isUntrainableModelFormat(config.modelFormat)) {
-    // Adapter format is valid when continuing LoRA / CPT from a saved adapter (#13140).
-    // Decision and embedding runs build a fresh adapter, so they need a base.
-    // Only a saved local adapter folder is continued; a Hub adapter repo is not yet.
+    // LoRA/CPT can continue a saved local adapter (not Hub ones yet); decision/embedding runs need a base.
     if (
       !isAdapterMethod(config.trainingMethod) ||
       !isLocalTrainingModelSelection({
@@ -233,6 +233,56 @@ export function validateTrainingConfig(
       ok: false,
       errorKey: "studio.training.validation.learningRatePositive",
     };
+  }
+  if (config.loraVariant === "pissa" && config.trainingMethod === "qlora") {
+    return { ok: false, errorKey: "studio.params.pissaNeeds16bit" };
+  }
+  if (
+    config.trainingMethod !== "full" &&
+    config.loraPlusRatio != null &&
+    (!Number.isFinite(config.loraPlusRatio) ||
+      config.loraPlusRatio <= 0 ||
+      config.loraPlusRatio > 1024)
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.loraPlusRatioRange",
+    };
+  }
+  if (config.trainingMethod === "grpo") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      !isTextDataset(config) ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
+    }
+    const grpoError = grpoValidationError(
+      config.grpo,
+      config.batchSize,
+      config.gradientAccumulation,
+      config.contextLength,
+    );
+    if (grpoError) {
+      return { ok: false, errorKey: grpoError };
+    }
+  }
+  if (config.trainingMethod === "preference") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      !isTextDataset(config) ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };
+    }
+    const preferenceError = preferenceValidationError(
+      config.preference,
+      config.batchSize,
+      config.contextLength,
+    );
+    if (preferenceError) {
+      return { ok: false, errorKey: preferenceError };
+    }
   }
   if (
     config.trainingMethod === "cpt" &&

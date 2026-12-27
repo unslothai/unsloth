@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Training SDPA on cuDNN attention pads the sequence to a length bucket (bounded cuDNN plans)."""
 
 import types
 

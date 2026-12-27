@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native (sd.cpp) MOSS-Image: the assets sd-cli is handed (FLUX.2 small-decoder VAE, Qwen3.5-9B, and the
-tokenizer.json sd.cpp's MOSS conditioner requires on --tokenizer), the generic optional --tokenizer plumbing, and
-the routing rule that a MOSS GGUF loads only natively, from a build that carries the architecture."""
-
 from __future__ import annotations
 
 import struct
@@ -69,7 +65,6 @@ def test_the_family_row_carries_the_native_assets():
     assert sd_cpp_text_encoders_for(fam, _REPO, _GGUF) == (_TE,)
     assert fam.sd_cpp_tokenizer == _TOKENIZER
     assert fam.sd_cpp_arch_marker == "MOSS-Image"
-    # The Base GGUF resolves to the same row and fetches the same (identical) companions.
     assert detect_family("unsloth/MOSS-Image-Base-GGUF") is fam
 
 
@@ -167,7 +162,6 @@ def test_a_moss_gguf_goes_native_even_on_a_gpu_host(monkeypatch, tmp_path, backe
 def test_a_build_without_moss_is_refused_not_sent_to_diffusers(monkeypatch, tmp_path):
     _set_device(monkeypatch, "cuda")
     _set_runnable(monkeypatch)
-    # Installs off: the resident pre-975 build is what this host has.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_INSTALL", "0")
     _set_binary(monkeypatch, _binary(tmp_path, "sd-cli-old", marker = False))
     fam = _moss()
@@ -185,7 +179,7 @@ def test_an_explicit_diffusers_pick_of_a_moss_gguf_is_refused(monkeypatch):
     fam = _moss()
     with pytest.raises(ValueError, match = "Diffusers cannot load a moss-image GGUF"):
         r.refuse_engine_pick(fam, engine = "diffusers", model_kind = "gguf")
-    # The pipeline repo on diffusers is fine where diffusers can build it (transformers >= 5.3).
+    # Diffusers can build the pipeline repo with transformers >= 5.3.
     monkeypatch.setattr(r, "family_pipeline_available", lambda _fam: True)
     r.refuse_engine_pick(fam, engine = "diffusers", model_kind = "pipeline")
 
@@ -195,7 +189,6 @@ def test_an_explicit_diffusers_pick_of_a_moss_gguf_is_refused(monkeypatch):
     [("UNSLOTH_DIFFUSION_SD_CPP", "0"), ("UNSLOTH_DIFFUSION_ENGINE", "diffusers")],
 )
 def test_the_native_disable_wins_and_diffusers_refuses_the_gguf(monkeypatch, env, value):
-    # The operator's switch is honoured as everywhere else; the diffusers loader then refuses the GGUF before eviction.
     monkeypatch.setenv(env, value)
     _set_device(monkeypatch, "cuda")
     assert r.predict_engine(_moss(), model_kind = "gguf") == ENGINE_DIFFUSERS
@@ -207,7 +200,7 @@ def test_the_native_disable_wins_and_diffusers_refuses_the_gguf(monkeypatch, env
 
 @pytest.mark.parametrize("repo, gguf", _PICKS)
 def test_the_route_validation_passes_a_gguf_native_can_take(monkeypatch, tmp_path, repo, gguf):
-    # Diffusers validation runs before routing: pass a GGUF bound for sd.cpp, refuse it once native cannot take it.
+    # Diffusers validation runs before routing, so it must pass a GGUF bound for sd.cpp.
     from core.inference.diffusion import DiffusionBackend
 
     _set_device(monkeypatch, "cuda")

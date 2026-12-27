@@ -8,6 +8,7 @@ import stat
 import os
 import sys
 import tarfile
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -16,7 +17,6 @@ import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = PACKAGE_ROOT / "studio" / "install_whisper_prebuilt.py"
-# The installer imports install_llama_prebuilt from studio/, so put it on sys.path.
 _STUDIO_DIR = str(MODULE_PATH.parent)
 if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
@@ -103,7 +103,6 @@ def _llama_host(
     rocm_gfx: str | None = None,
     macos_version: tuple[int, int] | None = None,
 ):
-    """A fake install_llama_prebuilt HostInfo, as llama_detect_host would return."""
     lowered = machine.lower()
     return M.llama.HostInfo(
         system = system,
@@ -199,7 +198,6 @@ def test_parse_manifest_ok_and_basic_selection():
 
 
 def test_select_artifact_never_picks_fat_gpu_bundles():
-    # Pre-slim fat GPU bundles are dead shapes: cuda/rocm selects nothing, never the fat artifact.
     manifest = M.parse_manifest(
         _manifest(
             [
@@ -231,7 +229,6 @@ def _add_file(
 
 
 def _build_cpu_bundle(tmp_path: Path, host: HostInfo) -> tuple[Path, str, str]:
-    """Build a fake CPU bundle archive with a dummy server + lib; return (path, name, sha256)."""
     asset = M.whisper_asset_name(RELEASE_TAG, host, "cpu")
     archive = tmp_path / asset
     server_name = M.server_binary_name(host)
@@ -251,9 +248,6 @@ def _install_env(
     sha256,
     backend_in_manifest = "cpu",
 ):
-    """Wire monkeypatches so install_prebuilt runs fully offline against a local
-    archive, injecting the release bundle + checksum index (the checksum trust
-    model) via the single fetch_release_for_install seam."""
     manifest = M.parse_manifest(
         _manifest(
             [_artifact(host.whisper_os, host.whisper_arch, backend_in_manifest, asset, sha256)]
@@ -293,7 +287,7 @@ def test_install_produces_colocated_layout_and_marker(tmp_path, monkeypatch):
     server = install_dir / "build" / "bin" / "whisper-server"
     assert server.is_file()
     if sys.platform != "win32":
-        assert server.stat().st_mode & 0o111  # +x, POSIX only
+        assert server.stat().st_mode & 0o111
     assert (install_dir / "build" / "bin" / "libwhisper.so").is_file()
     assert (install_dir / "build" / "bin" / "libggml-base.so").is_file()
     marker = json.loads((install_dir / M.METADATA_FILENAME).read_text())
@@ -365,7 +359,7 @@ def test_busy_lock_maps_to_exit_busy(tmp_path, monkeypatch):
 
 
 def test_resolve_mode_keeps_stdout_json_only(tmp_path, monkeypatch, capsys):
-    # --resolve-prebuilt stdout must be exactly the JSON line (setup.sh parses it); logs go to stderr.
+    # setup.sh parses --resolve-prebuilt stdout, so it must be exactly the JSON line.
     host = _cuda_host()
     bin_dir = _fake_llama_bin(tmp_path)
     monkeypatch.setattr(
@@ -448,7 +442,6 @@ def test_main_maps_unexpected_error_to_exit_error(tmp_path, monkeypatch):
 
 
 def test_resolve_mode_unexpected_error_reports_unavailable(monkeypatch, capsys):
-    # A probe crash maps to prebuilt_available=False, reported as unresolved.
     host = _host("linux", "x64")
     monkeypatch.setattr(M, "detect_host", lambda: host)
 
@@ -467,8 +460,6 @@ def test_resolve_mode_unexpected_error_reports_unavailable(monkeypatch, capsys):
 
 
 def test_resolve_mode_separates_incompatible_from_unresolved(monkeypatch, capsys):
-    """The probe's negative answer must say WHY, as the install path already does
-    (exit 2 against exit 1). Flattened, a network blip reads as a pairing gap."""
     monkeypatch.setattr(M, "detect_host", lambda: _host("linux", "x64"))
 
     def incompatible(repo, *, published_release_tag = None):
@@ -482,8 +473,6 @@ def test_resolve_mode_separates_incompatible_from_unresolved(monkeypatch, capsys
 
 
 def test_resolve_mode_reports_an_ordinary_fallback_as_unresolved(monkeypatch, capsys):
-    """An unsupported platform, a malformed manifest, a checksum failure:
-    _slim_release_incompatibility excludes those, so they are not a pairing gap."""
     monkeypatch.setattr(M, "detect_host", lambda: _host("linux", "x64"))
 
     def fallback(repo, *, published_release_tag = None):
@@ -496,7 +485,6 @@ def test_resolve_mode_reports_an_ordinary_fallback_as_unresolved(monkeypatch, ca
 
 
 def test_rocm_gfx_override_implies_has_rocm():
-    # --rocm-gfx alone must enable ROCm and clear NVIDIA.
     base = _host("linux", "x64", has_usable_nvidia = True)
     out = M.apply_host_overrides(base, rocm_gfx = "gfx1100")
     assert out.has_rocm is True
@@ -523,7 +511,7 @@ def _fake_llama_bin(
     if backend_module:
         (bin_dir / backend_module).write_bytes(b"ggml-backend-old")
     (bin_dir / "libggml-cpu-x64.so").write_bytes(b"ggml-cpu-old")
-    (bin_dir / "libllama.so").write_bytes(b"not-ggml")  # must never be linked
+    (bin_dir / "libllama.so").write_bytes(b"not-ggml")
     return bin_dir
 
 
@@ -545,8 +533,6 @@ def _slim_artifact(**extra) -> dict:
 
 
 def _slim_manifest(slim_extra: dict | None = None) -> dict:
-    """The transition-release shape: a slim bundle beside the published fat CPU
-    bundle (the pinned pre-slim escape hatch)."""
     artifacts = [
         _artifact("linux", "x64", "cpu", CPU_ASSET, "a" * 64),
         _slim_artifact(**(slim_extra or {})),
@@ -617,7 +603,6 @@ def test_slim_selected_when_all_pairing_checks_pass(tmp_path, monkeypatch):
     ],
 )
 def test_slim_pairing_failure_falls_back_to_pinned_cpu(tmp_path, monkeypatch, runtime, slim_extra):
-    # A failed pairing degrades to the release's published fat CPU bundle.
     bin_dir = _fake_llama_bin(tmp_path)
     monkeypatch.setattr(M, "installed_llama_runtime", lambda: runtime(bin_dir))
     artifact, backend, used_fallback = M.select_artifact_with_fallback(
@@ -628,7 +613,6 @@ def test_slim_pairing_failure_falls_back_to_pinned_cpu(tmp_path, monkeypatch, ru
 
 
 def test_slim_missing_accel_module_rides_the_cpu_module(tmp_path, monkeypatch):
-    # No libggml-cuda.so: the cuda pairing fails and the cpu retry still serves the slim bundle.
     bin_dir = _fake_llama_bin(tmp_path, backend_module = None)
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "cuda13-newer")
@@ -704,7 +688,7 @@ WIN_GPU_BUNDLES = [
     ("rocm", "ggml-hip.dll", {"has_rocm": True, "rocm_gfx": "gfx1150"}),
     ("cuda", "ggml-cuda.dll", {"has_usable_nvidia": True}),
     ("vulkan", "ggml-vulkan.dll", {}),
-    # The exemption keys on what the paired bin dir holds; a GPU bundle's ggml-cpu.dll has no libomp.
+    # The libomp exemption keys on the paired bin dir's contents, not on the requested backend.
     ("cpu", "ggml-hip.dll", {}),
 ]
 
@@ -713,7 +697,7 @@ WIN_GPU_BUNDLES = [
 def test_windows_gpu_slim_does_not_require_cpu_only_libomp(
     tmp_path, monkeypatch, backend, module, host_kwargs
 ):
-    # The shared Windows manifest lists OpenMP only the cpu bundle ships; GPU bundles never import it.
+    # The shared Windows manifest lists libomp, which only the cpu bundle's ggml imports.
     bin_dir = tmp_path / "llama.cpp" / "build" / "bin" / "Release"
     bin_dir.mkdir(parents = True)
     for name in ("ggml.dll", "ggml-base.dll", "ggml-cpu.dll", module):
@@ -729,10 +713,9 @@ def test_windows_gpu_slim_does_not_require_cpu_only_libomp(
     assert chosen == backend and used_fallback is False
 
 
-# "" is an upstream-sourced install, which carries no bundle_profile.
+# An empty profile is an upstream-sourced install.
 @pytest.mark.parametrize("profile", ["windows-cpu-x64", ""])
 def test_windows_cpu_bundle_still_requires_manifest_libomp(tmp_path, monkeypatch, profile):
-    # A cpu bundle's ggml imports libomp, so a missing DLL must fail the pairing.
     bin_dir = tmp_path / "llama.cpp" / "build" / "bin" / "Release"
     bin_dir.mkdir(parents = True)
     for name in ("ggml.dll", "ggml-base.dll", "ggml-cpu-haswell.dll"):
@@ -747,7 +730,6 @@ def test_windows_cpu_bundle_still_requires_manifest_libomp(tmp_path, monkeypatch
 
 
 def test_linux_slim_still_requires_manifest_libomp(tmp_path, monkeypatch):
-    # x64 ggml really imports its bundled libomp; the arm64 exemption must not widen here.
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-cuda")
@@ -760,7 +742,6 @@ def test_linux_slim_still_requires_manifest_libomp(tmp_path, monkeypatch):
 
 
 def test_linux_arm64_gpu_slim_drops_manifest_libomp(tmp_path, monkeypatch):
-    # The manifest names libomp for the *cpu* bundle's ggml; CUDA imports GNU libgomp.
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-cuda")
@@ -776,7 +757,6 @@ def test_linux_arm64_gpu_slim_drops_manifest_libomp(tmp_path, monkeypatch):
 
 
 def test_linux_arm64_gpu_slim_keeps_libomp_when_ggml_really_imports_it(tmp_path, monkeypatch):
-    """The published arm64 Vulkan bundle really does import libomp, unlike CUDA."""
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-vulkan.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-vulkan")
@@ -793,7 +773,6 @@ def test_linux_arm64_gpu_slim_keeps_libomp_when_ggml_really_imports_it(tmp_path,
 def test_linux_arm64_gpu_slim_keeps_libomp_when_only_the_backend_module_imports_it(
     tmp_path, monkeypatch
 ):
-    """The module is dlopen'd after startup, so a core-only check calls this clean."""
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-cuda")
@@ -816,7 +795,6 @@ def test_linux_arm64_gpu_slim_keeps_libomp_when_only_the_backend_module_imports_
 
 
 def test_linux_arm64_exemption_fails_closed_without_elf_tools(tmp_path, monkeypatch):
-    """Dropping it here is unrecoverable: the loader error goes to DEVNULL."""
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-cuda")
@@ -831,7 +809,6 @@ def test_linux_arm64_exemption_fails_closed_without_elf_tools(tmp_path, monkeypa
 
 
 def test_linux_arm64_exemption_fails_closed_on_partial_elf_inspection(tmp_path, monkeypatch):
-    # One unreadable library makes the answer unknown; the rest are not a clean bill.
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-cuda")
@@ -850,7 +827,7 @@ def test_linux_arm64_exemption_fails_closed_on_partial_elf_inspection(tmp_path, 
 
 
 def test_linux_arm64_libomptarget_is_not_llvm_openmp(tmp_path, monkeypatch):
-    # libomptarget is a different library; a prefix match would read it as libomp.
+    # A prefix match would mistake libomptarget for libomp.
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "linux-cuda")
@@ -900,7 +877,6 @@ def test_linux_arm64_gpu_module_must_be_a_file(tmp_path, monkeypatch):
     [("windows", "x64"), ("windows", "arm64"), ("macos", "arm64"), ("linux", "x64")],
 )
 def test_elf_inspection_never_runs_off_linux_arm64(tmp_path, monkeypatch, os_key, arch):
-    # readelf/objdump are usually absent off linux; this pins the short circuit.
     bin_dir = _fake_llama_bin(tmp_path, backend_module = "libggml-cuda.so")
     monkeypatch.setattr(M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, ""))
     calls = []
@@ -941,7 +917,6 @@ def test_windows_rocm_slim_still_requires_ggml_runtime(tmp_path, monkeypatch, mi
     bin_dir.mkdir(parents = True)
     for name in {"ggml.dll", "ggml-base.dll", "ggml-hip.dll"} - {missing_name}:
         (bin_dir / name).write_bytes(b"ggml")
-    # HIP DLLs every ROCm bundle ships are not the ggml backend module.
     for name in ("amdhip64_7.dll", "hipblas.dll", "libhipblaslt.dll"):
         (bin_dir / name).write_bytes(b"runtime")
     monkeypatch.setattr(M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, ""))
@@ -994,7 +969,6 @@ MAC_SLIM_ASSET = "whisper-v1.9.1-unsloth.1-macos-arm64-slim.tar.gz"
 
 
 def _fake_llama_bin_macos(tmp_path: Path) -> Path:
-    """The dylib names the live llama macos bundle ships (core + cpu + metal)."""
     bin_dir = tmp_path / "llama.cpp" / "build" / "bin"
     bin_dir.mkdir(parents = True, exist_ok = True)
     for name in (
@@ -1035,11 +1009,10 @@ def test_slim_selected_for_metal_and_cpu_on_macos(tmp_path, monkeypatch, backend
         _macos_slim_manifest(), host, backend
     )
     assert artifact["asset"] == MAC_SLIM_ASSET
-    assert effective == backend  # the accel identity, never "slim"
+    assert effective == backend
 
 
 def test_macos_auto_backends_route_to_slim(tmp_path, monkeypatch):
-    # auto -> metal on Apple Silicon, cpu on Intel macs; both must pick slim.
     bin_dir = _fake_llama_bin_macos(tmp_path)
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, SLIM_LLAMA_TAG, "macos-metal-arm64")
@@ -1101,7 +1074,7 @@ def test_slim_release_tag_skew_has_distinct_compatibility_error(tmp_path, monkey
         M.select_artifact_with_fallback(manifest, _cuda_host(), "cuda")
 
 
-# A newer llama build that keeps the same ggml commit as SLIM_LLAMA_TAG.
+# Same ggml commit as SLIM_LLAMA_TAG.
 NEWER_LLAMA_TAG = "b10079-mix-fb3d4ca"
 
 
@@ -1109,15 +1082,14 @@ NEWER_LLAMA_TAG = "b10079-mix-fb3d4ca"
     "installed,required,pairs",
     [
         (SLIM_LLAMA_TAG, SLIM_LLAMA_TAG, True),
-        (NEWER_LLAMA_TAG, SLIM_LLAMA_TAG, True),  # newer build, same ggml commit
-        ("b10069-mix-0000000", SLIM_LLAMA_TAG, False),  # same build, different ggml
+        (NEWER_LLAMA_TAG, SLIM_LLAMA_TAG, True),
+        ("b10069-mix-0000000", SLIM_LLAMA_TAG, False),
         (SLIM_LLAMA_TAG, None, False),
-        ("b10069", "b10069", True),  # tag without -mix-, exact only
-        ("b10070", "b10069", False),  # tag without -mix-, no shared key
+        ("b10069", "b10069", True),
+        ("b10070", "b10069", False),
     ],
 )
 def test_llama_runtime_pairs_falls_back_to_mix_suffix(installed, required, pairs):
-    # No tree ids either side, so the legacy suffix comparison applies.
     assert M.llama_runtime_pairs(installed, required) is pairs
 
 
@@ -1128,7 +1100,7 @@ FORK_REPO = "acme-fork/llama.cpp"
 
 @pytest.fixture(autouse = True)
 def _offline_published_tree_lookup(monkeypatch):
-    """Block the published-tree lookup network; clear its module-level cache, which outlives monkeypatch."""
+    """The module-level manifest cache outlives monkeypatch, so clear it."""
     M._PUBLISHED_LLAMA_MANIFEST_CACHE.clear()
 
     def unreachable(url):
@@ -1140,11 +1112,10 @@ def _offline_published_tree_lookup(monkeypatch):
     M._PUBLISHED_LLAMA_MANIFEST_CACHE.clear()
 
 
-# The autouse fixture replaces _download_host_json_once; keep the real one captured at import.
+# Captured at import because the autouse fixture replaces _download_host_json_once.
 _REAL_DOWNLOAD_HOST_JSON_ONCE = M._download_host_json_once
 
 
-# Real releases: same -mix-2c8b9c1 suffix, but genuinely different ggml trees.
 SUFFIX_SHARED_A = "b10173-mix-2c8b9c1"
 SUFFIX_SHARED_B = "b10181-mix-2c8b9c1"
 TREE_A = "8f3c6e197debb027f500df9f76e710e137f9fe68"
@@ -1154,15 +1125,12 @@ TREE_B = "e96ffb0e063f66952b0c54796a74755b6041c867"
 @pytest.mark.parametrize(
     "installed,required,installed_tree,required_tree,pairs",
     [
-        # A shared -mix- suffix is not a shared ggml.
         (SUFFIX_SHARED_A, SUFFIX_SHARED_B, TREE_A, TREE_B, False),
-        # Different suffixes, same ggml: ABI-identical.
         ("b10241-mix-89aa77b", "b10225-mix-345e1e3", TREE_A, TREE_A, True),
         # A missing tree falls back to the suffix only if the release publishes none either.
         (SUFFIX_SHARED_A, SUFFIX_SHARED_B, None, TREE_B, True),
         (SUFFIX_SHARED_A, SUFFIX_SHARED_B, TREE_A, None, True),
         (SUFFIX_SHARED_A, SUFFIX_SHARED_B, "", "", True),
-        # An exact tag pairs before trees are consulted.
         (SUFFIX_SHARED_A, SUFFIX_SHARED_A, TREE_A, TREE_B, True),
     ],
 )
@@ -1248,7 +1216,6 @@ def test_published_ggml_tree_ignores_a_manifest_without_a_usable_tree(monkeypatc
 
 
 def test_published_ggml_tree_survives_an_unreachable_release(monkeypatch):
-    # Fail closed to the old comparison rather than stranding a valid install.
     def boom(url):
         raise OSError("network down")
 
@@ -1281,7 +1248,6 @@ def test_published_tree_is_not_consulted_when_both_trees_are_known(monkeypatch):
     [
         ({"published_repo": LLAMA_REPO}, LLAMA_REPO),
         ({"published_repo": LLAMA_REPO, "binary_repo": LLAMA_REPO}, LLAMA_REPO),
-        # Binaries from another repo: the fork's tree does not describe them, so the marker tree is unset.
         ({"published_repo": LLAMA_REPO, "binary_repo": "ggml-org/llama.cpp"}, None),
         ({"binary_repo": LLAMA_REPO}, None),
         ({}, None),
@@ -1306,7 +1272,6 @@ def test_pairing_does_not_infer_a_tree_for_non_fork_binaries(monkeypatch):
 
     monkeypatch.setattr(M, "_download_host_json_once", record)
     assert M.llama_runtime_pairs(SUFFIX_SHARED_A, SUFFIX_SHARED_B, installed_repo = None) is True
-    # A lone required tree cannot decide the pairing, so nothing is probed.
     assert fetched == []
 
 
@@ -1338,7 +1303,6 @@ def test_installed_llama_ggml_tree_absent_is_none(tmp_path, prepare):
 
 
 def test_slim_pairs_across_llama_build_bump_with_same_ggml(tmp_path, monkeypatch):
-    # A newer llama build with the same ggml commit is ABI-identical and must still select slim.
     bin_dir = _fake_llama_bin(tmp_path)
     monkeypatch.setattr(
         M, "installed_llama_runtime", lambda: (bin_dir, NEWER_LLAMA_TAG, "cuda13-newer")
@@ -1372,7 +1336,7 @@ def test_link_ggml_runtime_hardlinks_every_ggml_library(tmp_path):
         source, dest = bin_dir / name, whisper_bin / name
         assert dest.is_file() and not dest.is_symlink()
         assert dest.stat().st_ino == source.stat().st_ino
-    assert not (whisper_bin / "libllama.so").exists()  # only ggml libraries wire over
+    assert not (whisper_bin / "libllama.so").exists()
 
 
 def test_link_ggml_runtime_copy_fallback(tmp_path, monkeypatch):
@@ -1389,7 +1353,6 @@ def test_link_ggml_runtime_copy_fallback(tmp_path, monkeypatch):
 
 
 def test_link_ggml_runtime_hardlinks_dylibs(tmp_path):
-    # macOS wiring: the libggml* glob must take the .dylib names too.
     bin_dir = _fake_llama_bin_macos(tmp_path)
     whisper_bin = tmp_path / "whisper.cpp" / "build" / "bin"
     linked = M.link_ggml_runtime(bin_dir, whisper_bin)
@@ -1415,7 +1378,6 @@ def test_link_ggml_runtime_fails_closed_on_empty_runtime(tmp_path):
 
 
 def test_link_ggml_runtime_wires_windows_libomp(tmp_path):
-    # clang windows-arm64 ggml-base.dll imports the bundled libomp140.aarch64.dll; wire it beside the exe.
     bin_dir = tmp_path / "llama_bin"
     bin_dir.mkdir()
     for name in ("ggml.dll", "ggml-base.dll", "ggml-cpu.dll", "libomp140.aarch64.dll"):
@@ -1428,7 +1390,6 @@ def test_link_ggml_runtime_wires_windows_libomp(tmp_path):
 
 
 def test_link_ggml_runtime_wires_linux_libomp(tmp_path):
-    # clang linux-arm64 libggml-base.so NEEDS the bundled libomp.so.5, never on the host.
     bin_dir = tmp_path / "llama_bin"
     bin_dir.mkdir()
     for name in ("libggml.so.0", "libggml-base.so.0", "libggml-cpu-armv8.0_1.so", "libomp.so.5"):
@@ -1465,7 +1426,7 @@ def test_rocm_runtime_wires_complete_windows_dll_overlay(tmp_path):
         "rocblas.dll",
         "hipblaslt.dll",
         "hsa-runtime64.dll",
-        # The Windows ROCm archive can carry transitive DLLs without hip/roc/amd in the name.
+        # Windows ROCm archives can carry transitive DLLs without hip/roc/amd in the name.
         "runtime-support.dll",
     }
     for name in dlls:
@@ -1557,7 +1518,7 @@ def test_rocm_runtime_rejects_an_empty_rocblas_kernel_catalog(tmp_path):
 
 
 def _gfx103x_llama_bin(tmp_path: Path) -> Path:
-    """gfx103X layout: hipBLASLt builds no kernels for RDNA2, so its missing catalog is expected."""
+    """hipBLASLt builds no kernels for RDNA2 (gfx103X), so its missing catalog is expected."""
     llama_bin = _fake_llama_bin(tmp_path, backend_module = "libggml-hip.so")
     for name in ("libamdhip64.so.7", "libhipblas.so.3", "librocblas.so.5", "libhipblaslt.so.1"):
         (llama_bin / name).write_bytes(name.encode())
@@ -1568,7 +1529,6 @@ def _gfx103x_llama_bin(tmp_path: Path) -> Path:
 
 
 def test_rocm_runtime_wires_rocblas_when_hipblaslt_ships_no_kernels(tmp_path):
-    # gfx1030 bundles ship no hipblaslt catalog; that must not fail the whisper update.
     llama_bin = _gfx103x_llama_bin(tmp_path)
     whisper_bin = tmp_path / "whisper-bin"
 
@@ -1651,7 +1611,6 @@ def test_rocm_runtime_catalog_copy_fallback(tmp_path, monkeypatch):
     reason = "os.access(X_OK) is always true on Windows, so the guard is POSIX only",
 )
 def test_existing_install_requires_executable_server(tmp_path, monkeypatch):
-    # The sidecar refuses a non-executable server via os.access(X_OK), so it must reinstall.
     host = _host("linux", "x64")
     selection = object()
     monkeypatch.setattr(M.core, "existing_install_matches", lambda *a: True)
@@ -1667,7 +1626,6 @@ def test_existing_install_requires_executable_server(tmp_path, monkeypatch):
 
 
 def test_existing_slim_install_requires_wired_libraries(tmp_path, monkeypatch):
-    # Vanished hardlinked ggml files (llama dir deleted) must reinstall.
     host = _host("linux", "x64")
     monkeypatch.setattr(M.core, "existing_install_matches", lambda *a: True)
     server = tmp_path / "build" / "bin" / "whisper-server"
@@ -1695,11 +1653,11 @@ def test_existing_slim_install_requires_wired_libraries(tmp_path, monkeypatch):
     "runtime_dirs, current",
     [
         (["hipblaslt", "rocblas"], True),
-        (["rocblas"], True),  # gfx1030 and friends ship rocblas only
-        ([], False),  # rocblas is load-bearing, never optional
+        (["rocblas"], True),
+        ([], False),
         (["hipblaslt"], False),
         (["rocblas", "unexpected"], False),
-        ("rocblas", False),  # not a list: hand-edited or truncated marker
+        ("rocblas", False),
     ],
 )
 def test_existing_rocm_install_accepts_the_catalogs_the_target_has(
@@ -1736,7 +1694,6 @@ def test_existing_rocm_install_accepts_the_catalogs_the_target_has(
 def test_existing_rocm_install_reinstalls_over_an_empty_catalog_on_disk(
     tmp_path, monkeypatch, empty
 ):
-    # A marker naming a catalog still needs files in it on disk.
     host = _host("linux", "x64", has_rocm = True, rocm_gfx = "gfx1030")
     monkeypatch.setattr(M.core, "existing_install_matches", lambda *a: True)
     bin_dir = tmp_path / "build" / "bin"
@@ -1774,7 +1731,6 @@ def test_link_ggml_runtime_libomp_alone_is_not_a_pairing(tmp_path):
 
 
 def _build_slim_bundle(tmp_path: Path, host: HostInfo) -> tuple[Path, str]:
-    """Slim archive per the CI contract: whisper-server + libwhisper only."""
     archive = tmp_path / SLIM_ASSET
     with tarfile.open(archive, "w:gz") as tar:
         _add_file(tar, M.server_binary_name(host), b"#!/bin/sh\necho whisper\n", mode = 0o755)
@@ -1841,7 +1797,6 @@ def test_slim_install_wires_links_and_marker(tmp_path, monkeypatch):
     assert marker["install_kind"] == "slim"
     assert marker["paired_llama_tag"] == SLIM_LLAMA_TAG
     assert marker["linked_from"] == str(llama_bin)
-    # The sidecar launch guard verifies exactly these names.
     assert marker["linked_libraries"] == [
         "libggml-base.so.0",
         "libggml-cpu-x64.so",
@@ -1850,6 +1805,28 @@ def test_slim_install_wires_links_and_marker(tmp_path, monkeypatch):
     ]
     assert marker["runtime_wiring_version"] == M.SLIM_RUNTIME_WIRING_VERSION
     assert marker["linked_runtime_directories"] == []
+
+
+@pytest.mark.parametrize("custom_root", [True, False])
+def test_an_install_shares_the_owner_marker_of_the_llama_beside_it(
+    tmp_path, monkeypatch, custom_root
+):
+    host = _cuda_host()
+    archive, sha256 = _build_slim_bundle(tmp_path, host)
+    monkeypatch.setattr(M, "detect_host", lambda: host)
+    monkeypatch.setattr(
+        M, "download_file", lambda url, destination: destination.write_bytes(archive.read_bytes())
+    )
+    _slim_install_env(monkeypatch, tmp_path, host, sha256 = sha256)
+    llama_dir = tmp_path / "llama.cpp"
+    llama_dir.mkdir(exist_ok = True)
+    if custom_root:
+        (llama_dir / ".unsloth-studio-owned").touch()
+
+    install_dir = tmp_path / "whisper.cpp"
+    for force in (False, True):
+        assert M.install_prebuilt(install_dir, backend = "cuda", force = force) == M.EXIT_SUCCESS
+        assert (install_dir / ".unsloth-studio-owned").is_file() is custom_root
 
 
 def test_slim_rocm_install_pairs_a_runtime_without_a_hipblaslt_catalog(tmp_path, monkeypatch):
@@ -1898,7 +1875,6 @@ def test_slim_rocm_install_pairs_a_runtime_without_a_hipblaslt_catalog(tmp_path,
 
 
 def test_slim_links_survive_a_llama_dir_swap(tmp_path, monkeypatch):
-    # Hardlinks must keep the OLD inodes after the llama dir is replaced.
     host = _cuda_host()
     archive, sha256 = _build_slim_bundle(tmp_path, host)
 
@@ -2018,6 +1994,32 @@ def test_whisper_tag_selects_matching_published_upstream(monkeypatch):
     assert payload["prebuilt_available"] is True
     assert payload["release_tag"] == pinned.release_tag
     assert payload["upstream_tag"] == "v1.9.0"
+
+
+@pytest.mark.parametrize("status, fetched", [(None, 3), (404, 20)])
+def test_a_dead_connection_ends_the_release_search_early(monkeypatch, status, fetched):
+    asked = []
+
+    def manifest(url):
+        asked.append(url)
+        if status is None:
+            raise urllib.error.URLError("connection refused")
+        raise urllib.error.HTTPError(url, status, "missing", None, None)
+
+    monkeypatch.setattr(
+        M, "_published_release_tags", lambda repo: [f"v1.9.0-unsloth.{n}" for n in range(20)]
+    )
+    monkeypatch.setattr(M, "_download_host_json", manifest)
+    with pytest.raises(M.PrebuiltFallback) as info:
+        M._release_plan_for_host(
+            _host("linux", "x64"),
+            published_repo = "unslothai/whisper.cpp",
+            published_release_tag = None,
+            whisper_tag = "v1.9.0",
+            requested_backend = "cpu",
+        )
+    assert len(asked) == fetched
+    assert ("internet connection" in str(info.value)) == (status is None)
 
 
 def test_macos_walks_back_to_newest_compatible_release(monkeypatch):
@@ -2142,7 +2144,6 @@ def test_resolver_reports_metal_slim_on_macos(tmp_path, monkeypatch, capsys):
     assert payload["requested_backend"] == "metal"
 
 
-# No-network re-check: marker plus at most one HEAD, and still notices a moved llama runtime.
 def _installed_cpu_tree(
     tmp_path,
     monkeypatch,
@@ -2190,8 +2191,7 @@ def _whisper_check(install_dir, host, **overrides) -> bool:
 
 
 def test_a_hyphenated_upstream_pin_keeps_its_suffix_when_matching_packagings(monkeypatch):
-    """v1.9.2-rc1-unsloth.2 packages v1.9.2-rc1, not v1.9.2: cutting the packaged tag at
-    its first hyphen left the newer revision out and reported the recorded one current."""
+    """Cutting v1.9.2-rc1-unsloth.N at its first hyphen would lose the rc1 upstream suffix."""
     releases = [
         {"tag_name": "v1.9.2-unsloth.5", "published_at": "2026-03-01T00:00:00Z"},
         {"tag_name": "v1.9.2-rc1-unsloth.2", "published_at": "2026-02-01T00:00:00Z"},
@@ -2200,7 +2200,6 @@ def test_a_hyphenated_upstream_pin_keeps_its_suffix_when_matching_packagings(mon
     monkeypatch.setattr(M.llama, "github_releases", lambda _repo, max_pages = 1: releases)
     newest = M._api_newest_release_tag_for_upstream("r/w", "v1.9.2-rc1", "v1.9.2-rc1-unsloth.1")
     assert newest == "v1.9.2-rc1-unsloth.2"
-    # A plain pin takes neither a longer tag starting with it nor a prerelease of it.
     releases.append({"tag_name": "v1.9.20-unsloth.1", "published_at": "2026-04-01T00:00:00Z"})
     releases.append({"tag_name": "v1.9.2-rc1-unsloth.9", "published_at": "2026-05-01T00:00:00Z"})
     assert (
@@ -2222,7 +2221,6 @@ def test_whisper_current_install_needs_no_release_fetch(tmp_path, monkeypatch):
 def test_whisper_keep_paths_reject_an_empty_server_and_a_marker_without_a_fingerprint(
     tmp_path, monkeypatch
 ):
-    """The keep check rejects zero-byte servers and markers without a fingerprint, as the full path does."""
     import json
 
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
@@ -2253,15 +2251,12 @@ def test_whisper_keep_paths_reject_an_empty_server_and_a_marker_without_a_finger
 def test_whisper_marker_fields_edited_under_a_kept_fingerprint_take_the_full_path(
     tmp_path, monkeypatch
 ):
-    """Marker-only check recomputes the fingerprint from the marker's fields, so an edited tag
-    reinstalls."""
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     marker_path = install_dir / M.METADATA_FILENAME
     original = marker_path.read_text(encoding = "utf-8")
     payload = json.loads(original)
     assert isinstance(payload.get("fingerprint_coverage"), dict)
     assert M.core.marker_install_fingerprint(payload) == payload["install_fingerprint"]
-    # release_tag moved over the old asset: a tag-only comparison would pass this.
     edited = dict(payload)
     edited["release_tag"] = "v9.9.9-unsloth.1"
     marker_path.write_text(json.dumps(edited), encoding = "utf-8")
@@ -2302,8 +2297,6 @@ def test_whisper_marker_fields_edited_under_a_kept_fingerprint_take_the_full_pat
 
 
 def test_whisper_second_install_run_downloads_and_fetches_nothing(tmp_path, monkeypatch):
-    """The end-to-end shape: a repeat install_prebuilt is now a marker read, not a
-    release fetch followed by a fingerprint comparison."""
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     fetches = {"n": 0}
     real_fetch = M.fetch_release_for_install
@@ -2348,9 +2341,6 @@ def test_whisper_a_pinned_release_tag_answers_without_a_lookup(tmp_path, monkeyp
 
 
 def test_whisper_an_upstream_pin_still_takes_a_newer_packaging_revision(tmp_path, monkeypatch):
-    """The fork publishes several packaging revisions of one upstream tag and the full
-    path takes the newest that matches, so an upstream pin is current only when the
-    installed release is also the newest one; a wrong pin is refused outright."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     listed = {"tags": [RELEASE_TAG]}
     monkeypatch.setattr(
@@ -2370,7 +2360,6 @@ def test_whisper_an_upstream_pin_still_takes_a_newer_packaging_revision(tmp_path
     assert _whisper_check(install_dir, host, whisper_tag = "v1.0.0") is False
     listed["tags"] = [RELEASE_TAG, RELEASE_TAG[:-1] + "2"]
     assert _whisper_check(install_dir, host, whisper_tag = UPSTREAM_TAG) is False
-    # A newer UPSTREAM version being the repository's latest changes nothing for a pin.
     listed["tags"] = [RELEASE_TAG, "v9.9.9-unsloth.1"]
     assert _whisper_check(install_dir, host, whisper_tag = UPSTREAM_TAG) is True
 
@@ -2389,8 +2378,6 @@ def test_whisper_full_check_request_declines_the_fast_path(tmp_path, monkeypatch
 
 @pytest.mark.skipif(os.name == "nt", reason = "os.chmod cannot clear an execute bit Windows lacks")
 def test_whisper_a_damaged_tree_is_not_current(tmp_path, monkeypatch):
-    """installed_tree_is_intact is the shared on-disk half, so the fast path refuses
-    exactly what the slow path would have repaired."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     server = M.installed_server_path(install_dir, host)
     assert _whisper_check(install_dir, host) is True
@@ -2409,9 +2396,6 @@ def test_whisper_no_marker_is_not_current(tmp_path, monkeypatch):
 
 
 def _wire_from_llama(install_dir: Path, name: str) -> Path:
-    """Give the slim marker the wiring it claims: one library hardlinked out of a llama bin
-    dir, which is what link_ggml_runtime really leaves behind. The pairing backfill verifies
-    the wiring before recording anything, so a marker that merely SAYS "slim" is not enough."""
     source_dir = install_dir.parent / "llama.cpp" / "build" / "bin"
     source_dir.mkdir(parents = True, exist_ok = True)
     source = source_dir / name
@@ -2441,7 +2425,6 @@ def _slim_marker(install_dir: Path, **overrides) -> None:
 
 
 def test_a_slim_install_whose_llama_runtime_moved_is_not_current(tmp_path, monkeypatch):
-    """Slim whisper installs hardlink llama's ggml libraries, so a llama update invalidates them."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _slim_marker(install_dir)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-abc")
@@ -2479,7 +2462,6 @@ def test_installed_paired_runtime_tree_reads_the_live_llama_marker(monkeypatch):
 
 
 def test_the_whisper_reuse_path_backfills_the_paired_ggml_tree(tmp_path, monkeypatch):
-    """Reuse backfills the ggml tree on old slim installs instead of refetching every update."""
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     _slim_marker(install_dir, paired_llama_ggml_tree = None)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-abc")
@@ -2492,8 +2474,6 @@ def test_the_whisper_reuse_path_backfills_the_paired_ggml_tree(tmp_path, monkeyp
 
 
 def test_the_whisper_backfill_never_rewrites_a_recorded_tree(tmp_path, monkeypatch):
-    """The whisper backfill adds a missing pairing record but never rewrites one: a recorded tree
-    was written against its llama runtime, which the pre-check must notice if it moved."""
     install_dir, _host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _slim_marker(install_dir)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-def")
@@ -2503,7 +2483,6 @@ def test_the_whisper_backfill_never_rewrites_a_recorded_tree(tmp_path, monkeypat
 
 
 def test_a_fat_install_gains_no_pairing_record(tmp_path, monkeypatch):
-    """Only slim bundles hardlink anything, so a fat marker must stay a fat marker."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-abc")
     M._backfill_slim_pairing_record(install_dir)
@@ -2511,16 +2490,13 @@ def test_a_fat_install_gains_no_pairing_record(tmp_path, monkeypatch):
     assert "paired_llama_ggml_tree" not in marker
 
 
-# An offline lookup over a healthy install must report 'kept', not 'failed'.
 KEPT_LINE = "whisper.cpp update unavailable, existing prebuilt kept"
-# The substring setup.sh and setup.ps1 already grep to choose that wording for llama.cpp.
+# setup.sh and setup.ps1 grep this substring to choose the "kept" wording.
 KEPT_GREP = "keeping the existing complete install"
 FAILED_LINE = "prebuilt install failed"
 
 
 def _no_network(monkeypatch, *, release_error = None):
-    """Blocks every network answer and clears env pins, which must never be answered by keeping a tree."""
-
     def no_head(_repo):
         raise OSError("github.com unreachable")
 
@@ -2540,8 +2516,7 @@ def _no_network(monkeypatch, *, release_error = None):
 
 
 def _cli_install(capsys, install_dir, *extra) -> tuple[int, str]:
-    """Through main(), so the exit status the setup scripts branch on is what is asserted:
-    the false failure line is printed by setup.sh for any status that is not 0, 2 or 3."""
+    """Goes through main() because setup.sh prints a failure for any exit status other than 0, 2 or 3."""
     rc = M.main(["--install-dir", str(install_dir), "--backend", "cpu", *extra])
     captured = capsys.readouterr()
     return rc, captured.out + captured.err
@@ -2559,7 +2534,6 @@ def test_an_unreachable_lookup_keeps_a_validated_install(tmp_path, monkeypatch, 
     assert rc == M.EXIT_SUCCESS
     assert KEPT_LINE in output
     assert KEPT_GREP in output
-    # llama.cpp's wording for WHY, so update_flow reads both installers the same way.
     assert "prebuilt update reason: could not fetch release" in output
     assert FAILED_LINE not in output
     assert calls["n"] == 1
@@ -2567,8 +2541,6 @@ def test_an_unreachable_lookup_keeps_a_validated_install(tmp_path, monkeypatch, 
 
 
 def test_whisper_an_asset_for_another_architecture_is_not_current(tmp_path, monkeypatch):
-    """The marker's asset name carries the platform tokens; a bundle for another
-    architecture is not intact on this host whatever the tree looks like."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     marker_path = install_dir / M.METADATA_FILENAME
     marker = json.loads(marker_path.read_text(encoding = "utf-8"))
@@ -2580,8 +2552,7 @@ def test_whisper_an_asset_for_another_architecture_is_not_current(tmp_path, monk
 
 
 def test_a_rate_limited_release_fetch_still_keeps_the_install(tmp_path, monkeypatch, capsys):
-    """fetch_json turns an HTTP 403/429 from api.github.com into RuntimeError, not
-    URLError; the keep path has to read that shape too."""
+    """fetch_json raises RuntimeError, not URLError, for an HTTP 403/429 from api.github.com."""
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
 
@@ -2604,7 +2575,6 @@ def test_a_rate_limited_release_fetch_still_keeps_the_install(tmp_path, monkeypa
 def test_a_raw_network_error_from_the_release_fetch_still_keeps_the_install(
     tmp_path, monkeypatch, capsys
 ):
-    """A raw URLError from the release fetch must still keep the install, not fail as unexpected."""
     import urllib.error
 
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
@@ -2634,8 +2604,6 @@ def test_a_raw_network_error_from_the_release_fetch_still_keeps_the_install(
     reason = "os.access(X_OK) is always true on Windows, so the unusable-tree half is POSIX only",
 )
 def test_an_unreachable_lookup_still_fails_on_a_broken_install(tmp_path, monkeypatch, capsys):
-    """Fail-open is the right answer for a tree that cannot serve dictation, with a message pointing
-    to browser and Transformers STT; only evidence a previous run left may replace it."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     marker_path = install_dir / M.METADATA_FILENAME
     recorded = marker_path.read_bytes()
@@ -2662,7 +2630,6 @@ def test_an_unreachable_lookup_still_fails_on_a_broken_install(tmp_path, monkeyp
 
 
 def test_the_kept_path_refuses_a_mismatched_ggml_pairing(tmp_path, monkeypatch, capsys):
-    """Kept path refuses a mismatched ggml pairing; only the recorded tree can notice it."""
     install_dir, _host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _slim_marker(install_dir)
     _no_network(monkeypatch)
@@ -2678,7 +2645,6 @@ def test_the_kept_path_refuses_a_mismatched_ggml_pairing(tmp_path, monkeypatch, 
     assert FAILED_LINE in output
     assert KEPT_LINE not in output
 
-    # A slim marker written before the pairing was recorded cannot claim one either.
     _slim_marker(install_dir, paired_llama_ggml_tree = None)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-abc")
     rc, output = _cli_install(capsys, install_dir)
@@ -2687,8 +2653,7 @@ def test_the_kept_path_refuses_a_mismatched_ggml_pairing(tmp_path, monkeypatch, 
 
 
 def test_a_pairing_gap_still_reports_itself(tmp_path, monkeypatch, capsys):
-    """The one lookup failure that answered: exit 2 makes setup print installed versus required tags
-    and ask for paired releases; keeping the install would hide the skew."""
+    """A pairing gap must exit 2 so setup reports it; keeping the install would hide the skew."""
     install_dir, _host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
     rc, output = _cli_install(capsys, install_dir)
@@ -2708,7 +2673,6 @@ def test_a_pairing_gap_still_reports_itself(tmp_path, monkeypatch, capsys):
 
 
 def test_an_explicit_release_request_is_never_answered_by_keeping(tmp_path, monkeypatch, capsys):
-    """Explicit release requests fail rather than keep; --has-rocm and --rocm-gfx are exempt."""
     install_dir, _host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
     rc, output = _cli_install(capsys, install_dir, "--rocm-gfx", "gfx1151")
@@ -2726,7 +2690,6 @@ def test_an_explicit_release_request_is_never_answered_by_keeping(tmp_path, monk
 
 
 def test_both_setup_scripts_report_the_kept_install_as_kept():
-    """Whisper kept-install arm must use the llama wording verbatim, so one step matcher covers both."""
     kept = "update unavailable, existing prebuilt kept"
     token = "keeping the existing complete install"
     sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
@@ -2742,8 +2705,6 @@ def test_both_setup_scripts_report_the_kept_install_as_kept():
 
 
 def test_whisper_a_release_pin_does_not_excuse_a_wrong_upstream_pin(tmp_path, monkeypatch):
-    """The full path refuses a pinned release whose bundle targets another upstream version, so the
-    shortcut checks the upstream pin even when the release is pinned too."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     monkeypatch.setattr(
         M.llama,
@@ -2765,7 +2726,6 @@ def test_whisper_a_release_pin_does_not_excuse_a_wrong_upstream_pin(tmp_path, mo
 def test_an_unreachable_lookup_keeps_a_cpu_install_asked_for_with_cpu_fallback(
     tmp_path, monkeypatch, capsys
 ):
-    """--cpu-fallback counts as a backend request, so an offline update still keeps the CPU install."""
     install_dir, _host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
     rc, output = _cli_install(capsys, install_dir, "--cpu-fallback")
@@ -2775,7 +2735,6 @@ def test_an_unreachable_lookup_keeps_a_cpu_install_asked_for_with_cpu_fallback(
 
 
 def test_the_whisper_backfill_is_written_under_the_install_lock(tmp_path, monkeypatch):
-    """Marker backfill runs under the install lock, so a concurrent release swap is not overwritten."""
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     _slim_marker(install_dir, paired_llama_ggml_tree = None)
     monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda: "ggml-abc")
@@ -2813,16 +2772,12 @@ def test_the_whisper_backfill_is_written_under_the_install_lock(tmp_path, monkey
 
 
 def test_whisper_an_upstream_pin_without_the_v_prefix_is_the_same_pin(tmp_path, monkeypatch):
-    """The full selector treats v1.9.2 and 1.9.2 as one tag (_normalized_upstream_tag);
-    a raw comparison sent every such pin down the release listing on every update."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     assert _whisper_check(install_dir, host, whisper_tag = UPSTREAM_TAG) is True
     assert _whisper_check(install_dir, host, whisper_tag = UPSTREAM_TAG.lstrip("v")) is True
 
 
 def test_whisper_a_bundle_needing_a_newer_macos_is_not_intact(tmp_path, monkeypatch):
-    """A restore onto an older same-architecture Mac keeps the platform tokens and execute bit, but
-    the recorded min_os makes the intact check refuse it, as the selector would."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     marker_path = install_dir / M.METADATA_FILENAME
     marker = json.loads(marker_path.read_text(encoding = "utf-8"))
@@ -2847,9 +2802,6 @@ def test_whisper_a_bundle_needing_a_newer_macos_is_not_intact(tmp_path, monkeypa
 
 
 def test_a_failing_compatibility_listing_keeps_an_intact_install(tmp_path, monkeypatch, capsys):
-    """On macOS the newest release can be fetched and still not pair with this host, and
-    the listing that follows is a second API seam; a 403 there is a lookup that could
-    not answer, not a failed update."""
     install_dir, host, calls = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
 
@@ -2864,9 +2816,7 @@ def test_a_failing_compatibility_listing_keeps_an_intact_install(tmp_path, monke
 
 
 def test_force_compile_lets_a_lookup_failure_reach_the_source_build(tmp_path, monkeypatch, capsys):
-    """setup.sh runs the opt-in source build only after this installer exits nonzero; a
-    lookup failure kept as success under UNSLOTH_WHISPER_FORCE_COMPILE=1 would take that
-    path away, so the switch counts as an explicit request."""
+    """setup.sh runs the opt-in source build only after this installer exits nonzero."""
     install_dir, host, _calls = _installed_cpu_tree(tmp_path, monkeypatch)
     _no_network(monkeypatch)
 
@@ -2881,8 +2831,6 @@ def test_force_compile_lets_a_lookup_failure_reach_the_source_build(tmp_path, mo
 
 
 def test_whisper_fast_path_accepts_a_recorded_macos_walk_back(tmp_path, monkeypatch):
-    """Marker-only check accepts a recorded macOS walk-back, but not after an OS upgrade or newer
-    release."""
     install_dir, _, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     marker = {
         "release_tag": "old",
@@ -2935,7 +2883,6 @@ def test_the_marker_records_the_platform_it_was_selected_for(tmp_path, monkeypat
 
 
 def test_a_custom_repository_asset_name_is_judged_by_the_recorded_platform(tmp_path, monkeypatch):
-    """Custom-repo asset names are judged by the recorded os/arch, with fork naming only for old markers."""
     install_dir, host, _ = _installed_cpu_tree(tmp_path, monkeypatch)
     os_token, arch_token = M.host_platform_tokens(host)
     _rewrite_marker(install_dir, asset = "server-bundle.tar.gz")
@@ -2944,7 +2891,6 @@ def test_a_custom_repository_asset_name_is_judged_by_the_recorded_platform(tmp_p
         install_dir, asset = "server-bundle.tar.gz", arch = "arm64" if arch_token != "arm64" else "x64"
     )
     assert _whisper_check(install_dir, host) is False
-    # No recorded platform: the fork's naming is the only evidence, and this has none.
     _rewrite_marker(install_dir, asset = "server-bundle.tar.gz", os = None, arch = None)
     assert _whisper_check(install_dir, host) is False
     _rewrite_marker(
@@ -2973,7 +2919,6 @@ def _macos_pairing_gap(
     installed_llama_tag: str,
     llama_repo: str | None = "unslothai/llama.cpp",
 ) -> list[str]:
-    """The newest whisper.cpp release pairs with b10069; llama.cpp is installed at another build."""
     newest = _paired_macos_release(SLIM_LLAMA_TAG)
     monkeypatch.setattr(
         M,
@@ -3007,8 +2952,6 @@ def _plan_on_macos(published_repo: str = "unslothai/whisper.cpp"):
 
 
 def test_macos_does_not_walk_back_when_llama_is_ahead_of_every_whisper_release(monkeypatch):
-    """macOS does not walk back when llama.cpp is ahead of every whisper.cpp release, since no older
-    release pairs with a newer llama.cpp; listing and fetching them finds nothing."""
     listed = _macos_pairing_gap(monkeypatch, "b10080-mix-0000000")
     with pytest.raises(M.LlamaPairingGapError, match = SLIM_LLAMA_TAG):
         _plan_on_macos()
@@ -3016,7 +2959,6 @@ def test_macos_does_not_walk_back_when_llama_is_ahead_of_every_whisper_release(m
 
 
 def test_macos_still_walks_back_when_llama_is_behind_the_newest_whisper_release(monkeypatch):
-    # An older whisper.cpp release may pair with the older llama.cpp still installed.
     listed = _macos_pairing_gap(monkeypatch, "b10060-mix-0000000")
     with pytest.raises(ReleaseCompatibilityError, match = SLIM_LLAMA_TAG):
         _plan_on_macos()
@@ -3045,9 +2987,7 @@ def test_an_unparsable_llama_tag_keeps_the_walk(monkeypatch):
 
 
 def test_macos_still_walks_back_when_the_tags_pair_but_selection_failed_otherwise(monkeypatch):
-    # b10079 shares b10069's ggml, so the pairing holds and the miss is about the runtime's files
-    # (none at /nowhere); an older release may need fewer of them, so the build numbers alone
-    # must not stop the walk.
+    # NEWER_LLAMA_TAG still pairs; an older release may need fewer runtime files, so the walk continues.
     listed = _macos_pairing_gap(monkeypatch, NEWER_LLAMA_TAG)
     with pytest.raises(PrebuiltFallback) as raised:
         _plan_on_macos()
@@ -3056,8 +2996,7 @@ def test_macos_still_walks_back_when_the_tags_pair_but_selection_failed_otherwis
 
 
 def test_a_custom_release_repo_keeps_the_walk_when_llama_is_ahead(monkeypatch):
-    # Only our releases are published in llama.cpp build order; another repo may hold an older
-    # release that pairs with a newer llama.cpp.
+    # Another repo may hold an older release that pairs with a newer llama.cpp.
     listed = _macos_pairing_gap(monkeypatch, "b10080-mix-0000000")
     with pytest.raises(M.LlamaPairingGapError):
         _plan_on_macos("someone/whisper.cpp")
@@ -3066,7 +3005,6 @@ def test_a_custom_release_repo_keeps_the_walk_when_llama_is_ahead(monkeypatch):
 
 @pytest.mark.parametrize("llama_repo", ["someone/llama.cpp", None])
 def test_a_llama_runtime_from_another_repo_keeps_the_walk(monkeypatch, llama_repo):
-    # Its build numbers say nothing about the ggml trees our whisper.cpp releases were built on.
     listed = _macos_pairing_gap(monkeypatch, "b10080-mix-0000000", llama_repo)
     with pytest.raises(M.LlamaPairingGapError):
         _plan_on_macos()
@@ -3077,7 +3015,6 @@ SAME_BUILD_REMIX_TAG = "b10069-mix-1111111"
 
 
 def _serve_llama_manifests(monkeypatch, generated_at: dict[str, str | None]) -> list[str]:
-    """Serve each llama.cpp release manifest with its generated_at_utc; record every fetch."""
     fetched: list[str] = []
 
     def fake(url):
@@ -3092,7 +3029,6 @@ def _serve_llama_manifests(monkeypatch, generated_at: dict[str, str | None]) -> 
 
 
 def test_macos_does_not_walk_back_when_llama_is_a_newer_remix_of_the_same_build(monkeypatch):
-    """No older whisper.cpp release can pair with a newer re-mix of the build the newest one needs."""
     listed = _macos_pairing_gap(monkeypatch, SAME_BUILD_REMIX_TAG)
     fetched = _serve_llama_manifests(
         monkeypatch,
@@ -3101,16 +3037,13 @@ def test_macos_does_not_walk_back_when_llama_is_a_newer_remix_of_the_same_build(
     with pytest.raises(M.LlamaPairingGapError, match = SLIM_LLAMA_TAG):
         _plan_on_macos()
     assert listed == []
-    # One manifest per llama.cpp tag compared, never a re-fetch.
     assert len(fetched) == 2 and len(set(fetched)) == 2
 
 
 @pytest.mark.parametrize(
     "generated_at",
     [
-        # The installed mix is the older one: an older whisper.cpp release may name it exactly.
         {SLIM_LLAMA_TAG: "2026-12-09T06:35:50Z", SAME_BUILD_REMIX_TAG: "2026-12-09T03:16:40Z"},
-        # Order unknown (manifest unreachable or without a timestamp): keep the walk.
         {SLIM_LLAMA_TAG: "2026-12-09T03:16:40Z"},
         {SLIM_LLAMA_TAG: None, SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
         {SLIM_LLAMA_TAG: "not a time", SAME_BUILD_REMIX_TAG: "2026-12-09T06:35:50Z"},
@@ -3124,6 +3057,93 @@ def test_macos_still_walks_back_for_a_same_build_mix_not_known_to_be_newer(
     with pytest.raises(PrebuiltFallback):
         _plan_on_macos()
     assert listed == ["unslothai/whisper.cpp"]
+
+
+def _releases_built_for(monkeypatch, tmp_path, whisper_os, llama_tags, installed_llama_tag):
+    tags = [f"v1.9.6-unsloth.{len(llama_tags) - n}" for n in range(len(llama_tags))]
+    libraries = {
+        "linux": ["libggml.so.1", "libggml-cpu.so"],
+        "windows": ["ggml.dll", "ggml-cpu.dll"],
+    }[whisper_os]
+    for name in libraries:
+        (tmp_path / name).write_bytes(b"x")
+    bundles = {
+        tag: _release_for_selection(
+            tag,
+            "v1.9.6",
+            _slim_artifact(
+                os = whisper_os,
+                asset = f"whisper-{tag}-{whisper_os}-x64-slim",
+                requires_llama_tag = llama_tag,
+                requires_ggml_sonames = libraries[:1],
+            ),
+        )
+        for tag, llama_tag in zip(tags, llama_tags)
+    }
+    monkeypatch.setattr(
+        M, "installed_llama_runtime", lambda *a, **k: (tmp_path, installed_llama_tag, "")
+    )
+    monkeypatch.setattr(M, "installed_llama_ggml_tree", lambda *a, **k: None)
+    monkeypatch.setattr(M, "installed_llama_tree_repo", lambda *a, **k: "unslothai/llama.cpp")
+    monkeypatch.setattr(M, "published_llama_ggml_tree", lambda *a, **k: None)
+    monkeypatch.setattr(
+        M,
+        "fetch_release_for_install",
+        lambda repo, *, published_release_tag = None: (
+            bundles[published_release_tag or tags[0]],
+            {},
+        ),
+    )
+    monkeypatch.setattr(M, "_published_release_tags", lambda repo: tags)
+    fetched: list[str] = []
+
+    def fetch(repo, tag):
+        fetched.append(tag)
+        return bundles[tag]
+
+    monkeypatch.setattr(M, "_fetch_release_candidate", fetch)
+    return fetched
+
+
+def _plan_for(whisper_os, published_release_tag = None):
+    return M._release_plan_for_host(
+        _host(whisper_os, "x64"),
+        published_repo = "unslothai/whisper.cpp",
+        published_release_tag = published_release_tag,
+        whisper_tag = "latest",
+        requested_backend = "cpu",
+        verify_checksums = False,
+    )
+
+
+@pytest.mark.parametrize("whisper_os", ["linux", "windows"])
+def test_an_older_llama_gets_the_whisper_release_built_for_it(monkeypatch, tmp_path, whisper_os):
+    _releases_built_for(
+        monkeypatch,
+        tmp_path,
+        whisper_os,
+        ["b300-mix-ccccccc", "b200-mix-bbbbbbb", "b100-mix-aaaaaaa"],
+        "b200-mix-bbbbbbb",
+    )
+    assert _plan_for(whisper_os).bundle.release_tag == "v1.9.6-unsloth.2"
+    with pytest.raises(M.LlamaPairingGapError):
+        _plan_for(whisper_os, "v1.9.6-unsloth.3")
+
+
+@pytest.mark.parametrize("whisper_os", ["linux", "windows"])
+def test_the_walk_stops_once_releases_are_older_than_the_installed_llama(
+    monkeypatch, tmp_path, whisper_os
+):
+    fetched = _releases_built_for(
+        monkeypatch,
+        tmp_path,
+        whisper_os,
+        ["b300-mix-ccccccc", "b200-mix-bbbbbbb", "b100-mix-aaaaaaa", "b090-mix-9999999"],
+        "b150-mix-1111111",
+    )
+    with pytest.raises(M.LlamaPairingGapError, match = "b300-mix-ccccccc"):
+        _plan_for(whisper_os)
+    assert fetched == ["v1.9.6-unsloth.3", "v1.9.6-unsloth.2"]
 
 
 def test_the_ggml_tree_and_the_build_time_share_one_manifest_fetch(monkeypatch):

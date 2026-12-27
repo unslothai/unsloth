@@ -137,6 +137,30 @@ def _worker(rank, world, port, out, case):
             kwargs["batched"] = case["batched"]
         if case.get("distributed_ns"):
             kwargs["distributed_ns"] = True
+        # Per weight: column-major update or not (layout shows only if local rows > 1).
+        layouts = {"whole": {}, "sharded": {}}
+        ptrs = {p.data_ptr(): ("whole", i) for i, p in enumerate(whole) if p.ndim >= 2}
+        ptrs.update(
+            {M._local_of(p).data_ptr(): ("sharded", i) for i, p in enumerate(shards) if p.ndim >= 2}
+        )
+        foreach_add, add = torch._foreach_add_, torch.Tensor.add_
+
+        def record(t, o):
+            if torch.is_tensor(o) and t.data_ptr() in ptrs and o.ndim == 2 and o.size(0) > 1:
+                side, i = ptrs[t.data_ptr()]
+                layouts[side].setdefault(i, set()).add(o.stride(-1) != 1)
+
+        def recorded_foreach(targets, other, *args, **kwargs):
+            if isinstance(other, (list, tuple)):
+                for t, o in zip(targets, other):
+                    record(t, o)
+            return foreach_add(targets, other, *args, **kwargs)
+
+        def recorded(self, other, *args, **kwargs):
+            record(self, other)
+            return add(self, other, *args, **kwargs)
+
+        torch._foreach_add_, torch.Tensor.add_ = recorded_foreach, recorded
         reference = M.UnslothMuon(_groups(whole), **kwargs)
         sharded = M.UnslothMuon(_groups(shards), **kwargs)
         comms, bumped = [], []
@@ -153,14 +177,64 @@ def _worker(rank, world, port, out, case):
                 sharded.step()
             bumped.append(all(p._version > v for p, v in zip(shards, versions)))
             comms.append((comm.get_total_counts(), M._SHARDED_CALLS["rounds"] - before["rounds"]))
+        # 1-D oracle is AdamW on the same shard; whole-tensor elementwise ops can round differently.
+        adamw = next((g for g in sharded.param_groups if not g.get("use_muon")), None)
+        local, own = {}, {}
+        for i, p in enumerate(shards):
+            if p.ndim >= 2 or adamw is None:
+                continue
+            ref = (
+                distribute_tensor(_params()[keep[i]].clone(), mesh, p.placements).to_local().clone()
+            )
+            ref = torch.nn.Parameter(ref)
+            opt = torch.optim.AdamW(
+                [ref],
+                lr = adamw["lr"],
+                betas = adamw["betas"],
+                eps = adamw["eps"],
+                weight_decay = adamw["weight_decay"],
+                foreach = False,
+            )
+            for step in range(STEPS):
+                ref.grad = distribute_tensor(
+                    _grads(step)[keep[i]].clone(), mesh, p.placements
+                ).to_local()
+                opt.step()
+            local[i], own[i] = M._local_of(p).detach().clone(), ref.detach().clone()
+        chunk_exact = {}
+        for i, p in enumerate(shards):
+            if p.ndim < 2:
+                continue
+            buf_whole = torch.zeros(SHAPES[keep[i]])
+            buf_local = torch.zeros_like(M._local_of(p))
+            exact = True
+            for step in range(STEPS):
+                g_whole = _grads(step)[keep[i]]
+                g_local = distribute_tensor(g_whole.clone(), mesh, p.placements).to_local()
+                buf_whole.lerp_(g_whole, 1 - MOMENTUM)
+                buf_local.lerp_(g_local, 1 - MOMENTUM)
+                pairs = [(buf_whole, buf_local)]
+                if case["nesterov"]:
+                    pairs.append(
+                        (g_whole.lerp(buf_whole, MOMENTUM), g_local.lerp(buf_local, MOMENTUM))
+                    )
+                for w, l in pairs:
+                    exact &= torch.equal(
+                        distribute_tensor(w.clone(), mesh, p.placements).to_local(), l
+                    )
+            chunk_exact[i] = exact
         torch.save(
             {
+                "local": local,
+                "own": own,
+                "chunk_exact": chunk_exact,
                 "whole": [p.detach().clone() for p in whole],
                 "sharded": [p.detach().full_tensor() for p in shards],
                 "comms": comms,
                 "bumped": bumped,
                 "calls": dict(M._SHARDED_CALLS),
                 "keep": keep,
+                "layouts": layouts,
             },
             os.path.join(out, f"r{rank}.pt"),
         )
@@ -189,6 +263,19 @@ def _launch(world, case):
         return [torch.load(os.path.join(tmp, f"r{r}.pt")) for r in range(world)]
 
 
+def _assert_like_one_process(results):
+    whole_params = results[0]["whole"]
+    for r in results:
+        for i, (whole, sharded) in enumerate(zip(whole_params, r["sharded"])):
+            if whole.ndim < 2:
+                assert torch.equal(r["local"][i], r["own"][i]), tuple(whole.shape)
+                assert (whole - sharded).norm() <= 1e-6 * whole.norm(), tuple(whole.shape)
+            elif all(q["chunk_exact"][i] for q in results):
+                assert torch.equal(whole, sharded), tuple(whole.shape)
+            else:
+                assert (whole - sharded).norm() <= 1e-5 * whole.norm(), tuple(whole.shape)
+
+
 CASES = {
     "fsdp2_w2": (2, dict(nesterov = True)),
     "fsdp2_w2_plain_momentum": (2, dict(nesterov = False)),
@@ -209,9 +296,14 @@ def test_row_shards_step_like_one_process(name):
     results = _launch(world, case)
     oracle = _oracle(case["nesterov"])
     first = results[0]
+    _assert_like_one_process(results)
+    # Strided and contiguous CPU adds can round differently on Windows, so layouts must match.
     for r in results:
-        for whole, sharded in zip(first["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+        layouts = r["layouts"]
+        assert layouts["sharded"] and all(
+            layouts["sharded"][i] == layouts["whole"][i] for i in layouts["sharded"]
+        ), layouts
+    assert any(True in v for v in first["layouts"]["whole"].values()), first["layouts"]
     start = _params()
     for i, (whole, ref) in enumerate(zip(first["whole"], oracle)):
         if whole.ndim < 2:
@@ -250,7 +342,6 @@ def test_kill_switch_takes_dtensor_collectives_each_iteration():
     ],
 )
 def test_overlapped_reply_matches_serial(world, case):
-    # Local expert stacks step while the last owner reply is in flight: same weights as applying it first.
     overlapped = _launch(world, case)
     serial = _launch(world, dict(case, serial = True))
     for a, b in zip(overlapped, serial):
@@ -262,13 +353,10 @@ def test_overlapped_reply_matches_serial(world, case):
 
 @pytest.mark.parametrize("free_mb, deferred", [(1e-6, False), (1e6, True)])
 def test_reply_overlap_only_when_the_local_step_fits(free_mb, deferred):
-    # A tight budget applies the last owner reply before the local expert stacks step (freeing it first); an
-    # ample one overlaps them. Same weights either way.
     results = _launch(2, dict(nesterov = True, free_mb = free_mb))
     for r in results:
         assert r["calls"]["deferred_replies"] == (STEPS if deferred else 0), r["calls"]
-        for whole, sharded in zip(results[0]["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+    _assert_like_one_process(results)
 
 
 def test_reply_tail_guard_and_planner_price(monkeypatch):
@@ -296,35 +384,32 @@ def test_reply_tail_guard_and_planner_price(monkeypatch):
     assert M.local_stacks_peak_bytes(counts) == max(
         2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4), M._ns_stack_bytes(2, 16, 24, 4, 4)[0]
     )
-    # One wide fp16 matrix: fp32 input, fp32 normalized copy and its fp16 cast (80 MiB), not the 68 MiB stack form.
+    # Not the 68 MiB stack form: fp32 input, fp32 normalized copy and fp16 cast make 80 MiB.
     assert M.local_stacks_peak_bytes({((1024, 8192), torch.float16): 1}) >= 80 << 20
 
 
 def test_replicated_dtensor_keeps_the_serial_reply_order():
-    # A replicated DTensor leftover sends the group through the per-matrix fallback (whole stacked outputs, no
-    # chunk cap): the reply is applied first even with ample memory.
+    # A replicated DTensor forces the per-matrix fallback (no chunk cap): reply applied first.
     shapes = [s for s in SHAPES if len(s) != 3]
     case = dict(nesterov = True, shapes = shapes, replicated = [(48, 48)], free_mb = 1e6)
     results = _launch(2, case)
     for r in results:
         assert r["calls"]["deferred_replies"] == 0, r["calls"]
-        for whole, sharded in zip(results[0]["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+    _assert_like_one_process(results)
 
 
 def test_unbatched_keeps_the_serial_reply_order():
-    # Unbatched steps stack whole expert outputs (no chunk cap): never deferred, and the planner prices no tail.
-    for r in _launch(2, dict(nesterov = True, batched = False, free_mb = 1e6)):
+    # Unbatched steps have no chunk cap: never deferred, no tail priced.
+    results = _launch(2, dict(nesterov = True, batched = False, free_mb = 1e6))
+    for r in results:
         assert r["calls"]["deferred_replies"] == 0, r["calls"]
-        for whole, sharded in zip(r["whole"], r["sharded"]):
-            assert torch.equal(whole, sharded)
+    _assert_like_one_process(results)
     M = _load()
     shapes = [s for s in SHAPES if len(s) == 2]
     assert M.owner_gather_peak_bytes(shapes, 2, "cpu", batched = False, reply_tail = True) == 0
 
 
 def test_deferred_flush_runs_each_finish_once_in_order():
-    # _graph_step flushes before building a CUDA graph plan; the caller's flush after the step then runs nothing.
     M = _load()
     ran = []
     deferred = M._Deferred()
@@ -335,7 +420,7 @@ def test_deferred_flush_runs_each_finish_once_in_order():
 
 
 def test_distributed_ns_keeps_the_serial_reply_order():
-    # distributed_ns gathers world-sized buffers the local estimate does not price: never deferred.
+    # distributed_ns gathers world-sized buffers the local estimate does not price.
     for r in _launch(2, dict(nesterov = True, distributed_ns = True, free_mb = 1e6)):
         assert r["calls"]["deferred_replies"] == 0, r["calls"]
         for whole, sharded in zip(r["whole"], r["sharded"]):
@@ -343,7 +428,7 @@ def test_distributed_ns_keeps_the_serial_reply_order():
 
 
 def test_earlier_mesh_replies_land_before_the_next_mesh():
-    # Several owner meshes (or CPU-offloaded shards): only the last reply may stay in flight.
+    # Across several owner meshes only the last reply may stay in flight.
     M = _load()
 
     class Shard:

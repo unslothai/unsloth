@@ -11,6 +11,7 @@ import {
 import { usePinnedModelsStore } from "@/features/model-picker";
 import { translate } from "@/i18n";
 import { type GalleryKind, notifyGalleryChanged } from "@/lib/gallery-flags";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   type LibraryFolder,
   type LibraryItem,
@@ -147,16 +148,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         if (edits !== editsBefore) return get().refresh();
         const favorites = useLibraryFavoritesStore.getState().adopt(
           favoritesStart,
-          new Set(items.filter((item) => item.favorite).map((item) => item.id)),
+          new Set(
+            items.flatMap(({ id, favorite, versions = [] }) => (favorite ? [id, ...versions] : [])),
+          ),
         );
         snapshots += 1;
+        const before = get();
         set({
-          items: items.map((item) =>
-            favorites.has(item.id) === item.favorite
-              ? item
-              : { ...item, favorite: !item.favorite },
+          items: keepUnchanged(
+            items.map((item) =>
+              favorites.has(item.id) === item.favorite
+                ? item
+                : { ...item, favorite: !item.favorite },
+            ),
+            before.items,
           ),
-          folders,
+          folders: keepUnchanged(folders, before.folders),
           status: "ready",
           error: null,
         });
@@ -191,6 +198,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         (state) => ({ items: state.items.filter((item) => item.id !== id) }),
         async () => {
           const epoch = getAuthSessionEpoch();
+          let versions: string[];
           try {
             if (model) {
               await deleteFineTunedModel({
@@ -204,18 +212,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
             if (id.startsWith("attachment:")) {
               await prepareChatAttachmentDeletion(id.split(":").slice(2).join(":"));
             }
-            await deleteLibraryItem(id, fingerprint);
+            versions = await deleteLibraryItem(id, fingerprint);
           } finally {
             star.settle();
           }
           // Another account's chats can hold an attachment of this id.
           if (getAuthSessionEpoch() !== epoch) return;
-          const [kind, messageId, ...rest] = id.split(":");
+          const kind = id.split(":", 1)[0]!;
           const gallery = GALLERIES[kind];
           if (gallery) notifyGalleryChanged(gallery);
-          if (kind === "attachment" && messageId && rest.length > 0) {
+          if (kind !== "attachment") return;
+          set((state) => ({ items: state.items.filter((item) => !versions.includes(item.id)) }));
+          for (const version of versions) {
+            useLibraryFavoritesStore.getState().mark(version, false).settle();
+            const [, messageId, ...rest] = version.split(":");
             emitChatAttachmentDeleted({
-              messageId: decodeURIComponent(messageId),
+              messageId: decodeURIComponent(messageId!),
               attachmentId: rest.join(":"),
             });
           }

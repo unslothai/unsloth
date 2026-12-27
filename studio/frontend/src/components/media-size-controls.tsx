@@ -27,8 +27,6 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-/** Output size controls shared by the Images and Video Create panels. */
-
 // Landscape ratios; Flip mirrors them to portrait.
 export const ASPECT_RATIOS: Record<string, [number, number]> = {
   "1:1": [1, 1],
@@ -58,7 +56,6 @@ export function matchAspect(
   return { key: found ? found[0] : "custom", portrait: height > width };
 }
 
-/** Aspect ratio select with the flip-orientation button beside it. */
 export function AspectRatioSelect({
   value,
   onValueChange,
@@ -74,7 +71,6 @@ export function AspectRatioSelect({
   onFlip: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-  // Items listed ahead of the ratios (Video's "Match source").
   extraItems?: ReactNode;
 }) {
   return (
@@ -106,7 +102,6 @@ export function AspectRatioSelect({
             aria-label="Flip width and height"
             onClick={onFlip}
           >
-            {/* Arrows turn with the orientation, showing which way it flips. */}
             <HugeiconsIcon
               icon={ArrowLeftRightIcon}
               className={cn(
@@ -124,7 +119,6 @@ export function AspectRatioSelect({
   );
 }
 
-/** A width or height box: type a value, or pick one of `options` from the chevron menu. */
 export function DimensionSelect({
   icon,
   label,
@@ -144,7 +138,7 @@ export function DimensionSelect({
   options: number[];
   snap: (value: number) => number;
 }) {
-  // Typing is held in a draft so a half-entered number is not snapped mid-keystroke.
+  // A draft, so a half-entered number is not snapped mid-keystroke.
   const [draft, setDraft] = useState(String(value));
   const [lastValue, setLastValue] = useState(value);
   if (value !== lastValue) {

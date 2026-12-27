@@ -55,15 +55,15 @@ test("migrates the complete legacy Qwen3.8 default snapshot", () => {
 
   assert.deepEqual(migrated.migratedModelIds, [QWEN38]);
   assert.equal(
-    migrated.settings.inferenceParamsByModel?.[QWEN38]?.presencePenalty,
-    1.5,
+    migrated.settings.inferenceParamsByModel?.[QWEN38]?.temperature,
+    1,
   );
   assert.equal(migrated.settings.inferenceParamsByModel?.[QWEN38]?.minP, 0);
   assert.equal(migrated.settings.inferenceParams?.presencePenalty, 0);
   assert.equal(migrated.settings.inferenceParams?.minP, 0.01);
   assert.deepEqual(migrated.patch, {
     inferenceParamsByModel: {
-      [QWEN38]: { minP: 0, presencePenalty: 1.5 },
+      [QWEN38]: { temperature: 1, minP: 0 },
     },
   });
 });
@@ -86,8 +86,8 @@ test("preserves context-derived token budgets while migrating sampling", () => {
       maxTokens,
     );
     assert.deepEqual(migrated.patch?.inferenceParamsByModel?.[QWEN38], {
+      temperature: 1,
       minP: 0,
-      presencePenalty: 1.5,
     });
   }
 });
@@ -118,18 +118,22 @@ test("migrates temperature and top-p for a non-thinking session", () => {
 });
 
 test("also repairs the same auto-generated snapshot for Qwen3.5 and Qwen3.6", () => {
-  for (const modelId of [
-    "unsloth/Qwen3.5-9B-GGUF",
-    "unsloth/Qwen3.6-27B-MTP-GGUF",
-  ]) {
+  for (const [modelId, presencePenalty] of [
+    ["unsloth/Qwen3.5-9B-GGUF", 1.5],
+    ["unsloth/Qwen3.6-27B-MTP-GGUF", 0],
+  ] as const) {
     const migrated = migrateLegacyQwenDefaults(
       settingsFor(modelId),
       modelId,
       true,
     );
     assert.equal(
+      migrated.settings.inferenceParamsByModel?.[modelId]?.temperature,
+      1,
+    );
+    assert.equal(
       migrated.settings.inferenceParamsByModel?.[modelId]?.presencePenalty,
-      1.5,
+      presencePenalty,
     );
   }
 });
@@ -146,8 +150,8 @@ test("migrates only the active model when several legacy Qwen rows are saved", (
 
   assert.deepEqual(migrated.migratedModelIds, [QWEN38]);
   assert.equal(
-    migrated.settings.inferenceParamsByModel?.[QWEN38]?.presencePenalty,
-    1.5,
+    migrated.settings.inferenceParamsByModel?.[QWEN38]?.temperature,
+    1,
   );
   assert.deepEqual(
     migrated.settings.inferenceParamsByModel?.[qwen36Small],
@@ -169,24 +173,24 @@ test("normalizes a case-insensitive saved key to the active checkpoint", () => {
 
   assert.deepEqual(migrated.migratedModelIds, [QWEN38]);
   assert.equal(
-    migrated.settings.inferenceParamsByModel?.[QWEN38]?.presencePenalty,
-    1.5,
+    migrated.settings.inferenceParamsByModel?.[QWEN38]?.temperature,
+    1,
   );
   // The server merge only sets keys, so a dropped alias would stay legacy and replay later.
   assert.equal(
-    migrated.settings.inferenceParamsByModel?.[lowerCaseKey]?.presencePenalty,
-    1.5,
+    migrated.settings.inferenceParamsByModel?.[lowerCaseKey]?.temperature,
+    1,
   );
   assert.deepEqual(migrated.patch?.inferenceParamsByModel?.[lowerCaseKey], {
+    temperature: 1,
     minP: 0,
-    presencePenalty: 1.5,
   });
   assert.deepEqual(
     migrated.patch?.inferenceParamsByModel?.[QWEN38],
     {
       ...LEGACY_SNAPSHOT,
+      temperature: 1,
       minP: 0,
-      presencePenalty: 1.5,
     },
   );
 });
@@ -252,8 +256,8 @@ test("external checkpoints are decoded before the family is matched", () => {
   const settings = settingsFor(encoded);
   const migrated = migrateLegacyQwenDefaults(settings, encoded, true);
   assert.equal(
-    migrated.patch?.inferenceParamsByModel?.[encoded]?.presencePenalty,
-    1.5,
+    migrated.patch?.inferenceParamsByModel?.[encoded]?.temperature,
+    1,
   );
 });
 
@@ -306,7 +310,7 @@ test("preserves a global-only install's context-derived token budget", () => {
 
   assert.equal(migrated.settings.inferenceParams?.maxTokens, 32768);
   assert.equal(migrated.patch?.inferenceParams?.maxTokens, undefined);
-  assert.equal(migrated.patch?.inferenceParams?.presencePenalty, 1.5);
+  assert.equal(migrated.patch?.inferenceParams?.temperature, 1);
 });
 
 test("preserves customized optional fields in a global-only snapshot", () => {

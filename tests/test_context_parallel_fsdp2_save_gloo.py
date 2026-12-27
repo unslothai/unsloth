@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainer.save_model of a LoRA model under FSDP2 + context parallelism, two gloo ranks on CPU.
-
-Unsloth installs a ParallelismConfig for the (dp_shard, cp) mesh. transformers < 5 dispatches
-save_model on that config before FSDP, skipping the full state dict gather, so PEFT is handed DTensor
-shards and fails. The patched save_model must write whole adapter tensors equal to the unsharded ones,
-and put back the config that was there before the CP trainer installed its own.
-"""
+"""transformers < 5 save_model with a ParallelismConfig skips the FSDP state dict gather."""
 
 from __future__ import annotations
 
@@ -32,7 +26,7 @@ def _free_port():
 
 
 def _accelerator_less_import():
-    # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU-only runners.
+    # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU.
     if torch.cuda.is_available():
         return
     import importlib.util
@@ -80,7 +74,7 @@ def _worker(
             fsdp_plugin = types.SimpleNamespace(state_dict_type = state_dict_type),
         )
         if user_config:
-            # A dp_shard only ParallelismConfig the user passed: still non-None for transformers 4.x.
+            # This config is still non-None for transformers 4.x.
             from accelerate.parallelism_config import ParallelismConfig
             state.parallelism_config = ParallelismConfig(dp_shard_size = 2)
         user = state.parallelism_config
@@ -123,6 +117,8 @@ def _worker(
         trainer.model = trainer.model_wrapped = model
         trainer.is_fsdp_enabled = True
         trainer.is_deepspeed_enabled = False
+        # transformers >= 5.23 reads this in _save.
+        trainer.is_distributed_loading_by_transformers = False
         trainer.processing_class = trainer.data_collator = None
         trainer.args = types.SimpleNamespace(
             output_dir = out_dir, should_save = rank == 0, push_to_hub = False, save_safetensors = True
@@ -133,7 +129,6 @@ def _worker(
         full_state_dicts = []
 
         def get_state_dict(model, *args, **kwargs):
-            # Accelerator.get_state_dict gathers the whole model, frozen base weights included.
             full_state_dicts.append(1)
             return Accelerator.get_state_dict(trainer.accelerator, model, *args, **kwargs)
 
@@ -145,7 +140,6 @@ def _worker(
             result["error"] = None
         except Exception as e:
             result["error"] = f"{type(e).__name__}: {e}"
-        # The CP save_model installs its config only while it runs (_cp_state_scope), then puts the user's back.
         result["config_kept"] = state.parallelism_config is user
         result["full_state_dicts"] = len(full_state_dicts)
         dist.barrier()
@@ -153,7 +147,6 @@ def _worker(
             from safetensors.torch import load_file
 
             path = os.path.join(out_dir, "adapter_model.safetensors")
-            # A save that silently writes nothing must fail the count, not crash the rank.
             saved = load_file(path) if os.path.exists(path) else {}
             equal = 0
             for name, ref in reference.items():
@@ -208,9 +201,7 @@ def _parallelism_config_dispatched_first():
 )
 @pytest.mark.parametrize("state_dict_type", ["FULL_STATE_DICT", "SHARDED_STATE_DICT"])
 def test_save_model_adapter_export_gathers_only_adapter(tmp_path, state_dict_type):
-    # transformers < 5 exported the adapter for either plugin setting through the parallelism_config
-    # branch; clearing the config sent it to the FSDP branch, which writes nothing for a sharded
-    # setting and otherwise gathers the frozen base model to rank 0 before PEFT drops it.
+    # On transformers < 5, clearing the config takes the FSDP branch, which mishandles adapter export.
     results = _run(tmp_path, False, state_dict_type)
     assert results[0]["lora_tensors"] == 4
     assert results[0]["saved_whole_and_equal"] == 4

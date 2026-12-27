@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/i18n";
@@ -16,13 +17,16 @@ export function GreetingsEditor({
   alternates,
   onFirstMes,
   onAlternates,
+  assistant = false,
 }: {
   firstMes: string;
   alternates: string[];
   onFirstMes: (text: string) => void;
   onAlternates: (alternates: string[]) => void;
+  assistant?: boolean;
 }) {
   const t = useT();
+  const label = assistant ? t("characters.assistants.opening") : t("characters.editor.greetings");
   const [current, setCurrent] = useState(0);
   const greetings = [firstMes, ...alternates];
 
@@ -34,10 +38,13 @@ export function GreetingsEditor({
   return (
     <EditorCard>
       <div className="flex flex-col gap-1">
-        <h2 className="text-ui-15 font-semibold text-foreground">{t("characters.editor.greetings")}</h2>
-        <p className="text-ui-13 text-muted-foreground">{t("characters.editor.greetingsHint")}</p>
+        <h2 className="text-ui-15 font-semibold text-foreground">{label}</h2>
+        <p className="text-ui-13 text-muted-foreground">
+          {assistant ? t("characters.assistants.openingHint") : t("characters.editor.greetingsHint")}
+        </p>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={t("characters.editor.greetings")}>
+      {assistant && alternates.length === 0 ? null : (
+      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={label}>
         {greetings.map((_, index) => (
           <button
             key={index}
@@ -53,6 +60,7 @@ export function GreetingsEditor({
             {index === 0 ? t("characters.editor.mainGreeting") : t("characters.editor.alternateGreeting", { number: index })}
           </button>
         ))}
+        {assistant ? null : (
         <Button
           type="button"
           variant="ghost"
@@ -67,13 +75,15 @@ export function GreetingsEditor({
           <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
           {t("characters.editor.addGreeting")}
         </Button>
+        )}
       </div>
+      )}
       <div className="relative">
         <Textarea
           value={greetings[current] ?? ""}
-          placeholder={t("characters.editor.greetingPlaceholder")}
-          aria-label={t("characters.editor.greetings")}
-          className="max-h-[55vh] min-h-36 font-sans text-ui-15 leading-relaxed"
+          placeholder={assistant ? t("characters.assistants.openingPlaceholder") : t("characters.editor.greetingPlaceholder")}
+          aria-label={label}
+          className={cn("max-h-[55vh] font-sans text-ui-15 leading-relaxed", assistant ? "min-h-20" : "min-h-36")}
           onChange={(event) => setText(current, event.target.value)}
         />
         {current > 0 ? (

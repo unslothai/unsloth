@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * A wrong TRUE silently runs a different server, so every field is tested both ways.
- * The structural test fails when a PerModelConfig field is added unclassified.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -17,7 +12,6 @@ const { residentRuntimeMatchesConfig: matchesWithStanding } = await import(
   "../src/features/chat/lib/resident-config-match.ts"
 );
 
-/** Four fields are not per-model; unset resolves to the shipped standing defaults. */
 const STANDING = {
   speculativeType: null,
   gpuMemoryMode: "auto" as const,
@@ -54,13 +48,12 @@ const BLANK = {
   chatTemplateOverride: null,
 };
 
-/** Measured against a running Unsloth: a default CUDA load reports auto / -1 / 0 / null / false. */
 const ACCELERATORS: Record<string, Record<string, unknown>> = {
   "nvidia-cuda": {
     gpu_memory_mode: "auto",
     gpu_layers: -1,
     n_cpu_moe: 0,
-    // An unset pick resolves to Automatic, so a non-null pool would make BLANK disagree.
+    // An unset pick is Automatic, so a non-null pool would make BLANK disagree.
     requested_gpu_ids: null,
     tensor_parallel: false,
   },
@@ -71,7 +64,7 @@ const ACCELERATORS: Record<string, Record<string, unknown>> = {
     requested_gpu_ids: null,
     tensor_parallel: false,
   },
-  // A CPU host echoes the requested invocation, so a default load still reports auto / -1.
+  // A CPU host echoes the request, so a default load reports auto / -1.
   "cpu-only": {
     gpu_memory_mode: "auto",
     gpu_layers: -1,
@@ -333,7 +326,6 @@ for (const [accelerator, base] of Object.entries(ACCELERATORS)) {
     });
 
     test(`[${accelerator}] ${field.key} pinned against a status that omits it is a reload`, () => {
-      // Never agreement: a field the server cannot report is one this cannot verify.
       const status = { ...base, ...field.live?.status } as Record<
         string,
         unknown
@@ -345,7 +337,7 @@ for (const [accelerator, base] of Object.entries(ACCELERATORS)) {
           ...field.live?.config,
           [field.key]: field.same,
         }),
-        // tensorParallel has no unset state: false agrees with a status omitting the flag.
+        // tensorParallel has no unset state: false agrees with an omitted flag.
         field.key === "tensorParallel" ? field.same === false : false,
       );
     });
@@ -353,7 +345,6 @@ for (const [accelerator, base] of Object.entries(ACCELERATORS)) {
 }
 
 test("placement compares as an order on a multi-GPU host, not as a set", () => {
-  // Picker order is the order the backend pins, so a reorder must restart the runner.
   assert.equal(
     residentRuntimeMatchesConfig(
       { ...ACCELERATORS["amd-rocm"], requested_gpu_ids: [0, 1] },
@@ -378,7 +369,6 @@ test("placement compares as an order on a multi-GPU host, not as a set", () => {
 });
 
 test("automatic placement is a request of its own, not a wildcard", () => {
-  // Automatic is not "whatever is running": a server on chosen GPUs must reload.
   for (const ids of [null, undefined]) {
     assert.equal(
       residentRuntimeMatchesConfig(
@@ -398,7 +388,7 @@ test("automatic placement is a request of its own, not a wildcard", () => {
 });
 
 test("a CPU-only host distinguishes zero offloaded layers from automatic", () => {
-  // Under manual, gpu_layers 0 means all-CPU and -1 means auto, so 0 is not absent.
+  // Under manual, gpu_layers 0 means all-CPU and -1 means auto.
   assert.equal(
     residentRuntimeMatchesConfig(
       { ...ACCELERATORS["cpu-only"], gpu_memory_mode: "manual", gpu_layers: 0 },
@@ -423,7 +413,6 @@ test("a CPU-only host distinguishes zero offloaded layers from automatic", () =>
 });
 
 test("a config stored by an older Unsloth does not throw and does not over-adopt", () => {
-  // Old localStorage blobs lack keys: optional ones adopt, missing tensorParallel reloads.
   const legacyBlobs = [
     {
       customContextLength: null,
@@ -463,13 +452,12 @@ test("an empty pinned pool is Automatic, not a demand for no GPUs", () => {
       { ...ACCELERATORS["nvidia-cuda"], requested_gpu_ids: [0, 1] },
       { ...BLANK, selectedGpuIds: [] },
     ),
-    // set() treats [] as pinned; recorded, not endorsed, since the panel writes null.
+    // [] counts as pinned; recorded, not endorsed, since the panel writes null.
     false,
   );
 });
 
 test("every PerModelConfig field is either compared or deliberately excluded", () => {
-  // A new setting not classified here is one an adopted pick would drop silently.
   const source = readSrc(
     "features/model-picker/model-config/per-model-config.ts",
   );
@@ -484,21 +472,23 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
 
   const compared = new Set(FIELDS.map((field) => field.key));
   const excluded = new Set([
-    // A client-side generation cap: no status echoes it, so it cannot force a reload.
+    // A client-side cap that no status echoes.
     "maxSeqLength",
     "enginePrecision",
     "engineParallelism",
     "engineKvCacheDtype",
     "engineSeed",
     "engineGpuMemoryUtilization",
-    // Compared ahead of the table, against the status's requested load_in_4bit.
+    // Compared ahead of the table for Strata.
+    "engineMtp",
+    "engineParallelRequests",
+    // Compared ahead of the table with requested load_in_4bit.
     "loadIn4bit",
-    // Qualifies selectedGpuIds rather than adding a dimension of its own: it is read, as
-    // the reconciler's namespace argument, but /status has no field to compare it against.
+    // Only read as the reconciler's namespace; /status has no field to compare.
     "selectedGpuIndexKind",
-    // Compared through standing.splitRatio, which the caller seeds from it.
+    // Compared through standing.splitRatio.
     "tensorSplit",
-    // NPU picks never adopt a resident: loadNpuModel always reaches /load, which compares them.
+    // NPU picks never adopt: loadNpuModel always reaches /load, which compares these.
     "npuPowerMode",
     "npuPrefillChunkLen",
     "npuImgPreResize",
@@ -547,7 +537,6 @@ for (const engine of ["vllm", "sglang"] as const) {
 
 for (const engine of ["vllm", "sglang"] as const) {
   test(`${engine}: an unpicked GPU matches the backend's first visible GPU`, () => {
-    // Studio restricted to GPUs 2 and 3: the backend loads an unpicked engine on 2, not 0.
     const status = { engine, is_gguf: false, requested_gpu_ids: [2], gpu_ids: [2] };
     const config = { ...BLANK, engine };
     const withDefault = (defaultEngineGpuIds: number[]) =>

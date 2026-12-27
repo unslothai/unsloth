@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 unified editing: the reference / edit dispatch, image order and alpha, output
-geometry, count limits and the localized-edit layers, against the real generate() with a pipeline
-double whose signature matches QwenImage21Pipeline's."""
+"""The pipeline double's signature must match QwenImage21Pipeline's."""
 
 from __future__ import annotations
 
@@ -29,7 +27,7 @@ from .test_diffusion_backend import (  # noqa: F401
 
 
 class _Fake21Pipe(_FakePipe):
-    """QwenImage21Pipeline's call signature: ``image`` list, explicit size, ``output_resolution``."""
+    """Signature must match QwenImage21Pipeline's."""
 
     def __call__(
         self,
@@ -66,7 +64,7 @@ class _Fake21Pipeline:
 
 
 def _images(call) -> list:
-    """The ``image`` argument as a list: one image goes to the pipeline bare, as upstream accepts."""
+    """One image goes to the pipeline bare, as upstream accepts."""
     image = call["image"]
     return image if isinstance(image, list) else [image]
 
@@ -479,14 +477,12 @@ def test_condition_images_count_toward_working_memory():
     four = estimate_image_runtime_mib(
         width = 1024, height = 1024, condition_pixels = int(4 * 1024 * 1024 * weight)
     )
-    # Measured: about 2.5 GiB per 1024-square reference on top of the output's own.
+    # About 2.5 GiB per 1024-square reference on top of the output's own.
     assert 4 * 2400 <= four - base <= 4 * 2900
 
 
 def test_offloaded_vision_tower_builds_position_embeddings_on_the_compute_device():
-    """Under leaf-level group offload Qwen3-VL read ``pos_embed.weight.device`` while the weight was
-    still on the CPU, so every image-conditioned call on a streamed encoder died with a device
-    mismatch. The pin moves the result to ``grid_thw``'s device, per instance."""
+    """Qwen3-VL under leaf-level group offload read pos_embed.weight.device while the weight was on CPU."""
     from core.inference.diffusion_memory import _pin_vision_embedding_device
 
     class _Out:
@@ -518,8 +514,7 @@ def test_offloaded_vision_tower_builds_position_embeddings_on_the_compute_device
     [((4096, 256), 512), ((256, 4096), 512), ((20000, 10), 1024), ((4096, 256), 2048)],
 )
 def test_an_elongated_source_matches_to_a_size_the_request_accepts(source, resolution):
-    """4096x256 at the 512 tier rounded to 2048x128, which the API refuses (both sides >= 256).
-    The short side now stays at the minimum and the long side is capped at the family's bound."""
+    """The short side stays at the 256 minimum and the long side is capped at the family's bound."""
     for name in ("Qwen/Qwen-Image-2.1", "Tongyi-MAI/Z-Image-Turbo"):
         fam = detect_family(name)
         w, h = cond.match_source_size(fam, source, resolution)

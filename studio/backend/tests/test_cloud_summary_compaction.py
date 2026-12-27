@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Long chats on a cloud connection are summarised, not cut: the summary fit, its fallback,
-/compact, the per-connection trigger and the retry after a provider's overflow refusal."""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +15,10 @@ from starlette.requests import Request
 import routes.inference as ri
 from core.inference import cloud_compaction
 from core.inference import external_provider as ep_mod
-from core.inference.context_window import estimate_message_tokens_without_unpriced_media
+from core.inference.context_window import (
+    estimate_message_tokens_without_unpriced_media,
+    prompt_budget,
+)
 from core.inference.providers import PROVIDER_REGISTRY
 from storage import studio_db
 
@@ -53,7 +53,7 @@ class _SummarisingHandler(_Handler):
     overflow_chars: int | None = None
     summary_finish_reason = "stop"
     summary_text = _SUMMARY
-    summary_delay_s = 0.0
+    summary_stalls = False
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -77,8 +77,10 @@ class _SummarisingHandler(_Handler):
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
         else:
-            if summary:
-                time.sleep(self.summary_delay_s)
+            if summary and self.summary_stalls:
+                self.rfile.read(1)  # returns once the client hangs up
+                self.close_connection = True
+                return
             payload = _sse(self.summary_text, self.summary_finish_reason) if summary else _sse("ok")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -108,7 +110,7 @@ class _LongSummaryAfterCutOff(_CutOffOnce):
 
 
 class _StalledSummary(_SummarisingHandler):
-    summary_delay_s = 1.0
+    summary_stalls = True
 
 
 class _SlowlyStreamedSummary(_SummarisingHandler):
@@ -335,20 +337,27 @@ def test_a_cut_off_summary_is_not_asked_for_again_until_compact():
     assert studio_db.list_chat_thread_summaries(thread)
 
 
-def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
+def _limit_first_line(monkeypatch) -> None:
+    """Keep 3 s: the limit also covers delivering the request, so a tighter one flakes on a busy machine."""
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 3.0)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+
+
+def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
     thread = _saved_thread("thread-timed-out-summary")
     chat = _long_chat()
     options = dict(thread_id = thread, **_SMALL_TRIGGER)
-    chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
     assert summaries
     [truncation] = _truncations(chunks)
     assert truncation["summary_failed"] is True and "summarized" not in truncation
 
     later = [*chat, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]
-    chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
     assert summaries == []
     assert sent["messages"][-1]["content"] == "next"
     [truncation] = _truncations(chunks)
@@ -432,7 +441,7 @@ class _VerySlowlyStreamedSummary(_SlowlyStreamedSummary):
 
 def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_DECODE_TOKENS_PER_S", 1_000.0)
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_DECODE_TOKENS_PER_S", 500.0)
     thread = _saved_thread("thread-slow-decoder")
     chunks, summaries, [sent] = _bodies(
         _VerySlowlyStreamedSummary, thread_id = thread, **_SMALL_TRIGGER
@@ -441,7 +450,7 @@ def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     [truncation] = _truncations(chunks)
     assert truncation["summarized"] is True and not truncation.get("summary_failed")
     assert cloud_compaction.summary_total_timeout(None) == 0.3
-    assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(4.096)
+    assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(8.192)
 
 
 @pytest.fixture(params = [False, True], ids = ["native", "py310"])
@@ -674,8 +683,8 @@ _COMPACT_CUSTOM = dict(
 )
 def test_a_failed_compact_tells_the_client_why(handler, reason, monkeypatch):
     monkeypatch.setattr(ri, "_ui_stream_events_enabled", lambda request: True)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+    if reason == "timed_out":
+        _limit_first_line(monkeypatch)
     thread = _saved_thread(f"thread-compact-fails-{reason}")
     chat = _long_chat()
     chunks, summaries, [sent] = _bodies(handler, messages = chat, thread_id = thread, **_COMPACT_CUSTOM)
@@ -1142,13 +1151,42 @@ def test_a_percent_applies_to_the_window_a_self_hosted_server_reports(monkeypatc
     real = ri._fit_external_context
 
     def spy(messages, payload, **kwargs):
-        seen["threshold"] = payload.compaction_threshold
+        seen["budget"] = prompt_budget(payload.compaction_threshold, payload.max_tokens)
         return real(messages, payload, **kwargs)
 
     monkeypatch.setattr(ri, "_fit_external_context", spy)
     chat = [{"role": "user", "content": "hello"}]
     _proxy("vllm", chat, context_overflow = "truncate_oldest", compaction_percent = 50)
-    assert seen["threshold"] == 20_000
+    assert seen["budget"] == 20_000
+
+
+@pytest.mark.parametrize(
+    "window, percent, expected", [(262_144, None, 196_608), (2_000_000, 90, 1_800_000)]
+)
+def test_compaction_reserves_reply_space_above_the_prompt_trigger(
+    monkeypatch, window, percent, expected
+):
+    async def served(self, model):
+        return window
+
+    monkeypatch.setattr(ep_mod.ExternalProviderClient, "served_context_window", served)
+    seen = {}
+    real = ri._fit_external_context
+
+    def spy(messages, payload, **kwargs):
+        seen["budget"] = prompt_budget(payload.compaction_threshold, payload.max_tokens)
+        return real(messages, payload, **kwargs)
+
+    monkeypatch.setattr(ri, "_fit_external_context", spy)
+    chat = [{"role": "user", "content": "hello"}]
+    _proxy(
+        "vllm",
+        chat,
+        context_overflow = "truncate_oldest",
+        max_tokens = None,
+        compaction_percent = percent,
+    )
+    assert seen["budget"] == expected
 
 
 def test_a_prompt_squeezed_by_fixed_overhead_summarises_up_to_the_newest_turn():
@@ -1226,7 +1264,6 @@ def test_a_summarised_chat_recalls_the_exact_wording_the_newest_turn_asks_for(
 def test_a_reused_summary_still_recalls_for_the_newest_turn(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
-    # An archived thread runs the recall loop, which stops early on a client that reads as gone.
     _client_stays(monkeypatch)
     thread = "thread-summary-recall-reuse"
     chat = _recall_chat(thread)
@@ -1237,12 +1274,171 @@ def test_a_reused_summary_still_recalls_for_the_newest_turn(
         {"role": "user", "content": "Check the cardiology report again for the telefono."},
     ]
     chunks, summaries, [sent] = _bodies(
-        _SummarisingHandler, messages = later, thread_id = thread, **_SMALL_TRIGGER
+        _SummarisingHandler,
+        messages = later,
+        thread_id = thread,
+        max_tool_calls_per_message = 0,
+        **_SMALL_TRIGGER,
     )
     assert summaries == []
     assert "055 794 3321" in str(sent["messages"][-1]["content"])
     [truncation] = _truncations(chunks)
     assert truncation["recalled_chunks"] > 0
+
+
+def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offered(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-prefix-cache"
+    chat = _recall_chat(thread)
+    _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
+    turn2 = [
+        *chat,
+        {"role": "assistant", "content": "I cannot see one."},
+        {"role": "user", "content": "Check the cardiology report again for the telefono."},
+    ]
+    chunks2, summaries2, [sent2] = _bodies(
+        _SummarisingHandler, messages = turn2, thread_id = thread, **_SMALL_TRIGGER
+    )
+    turn3 = [
+        *turn2,
+        {"role": "assistant", "content": "Still checking."},
+        {"role": "user", "content": "What else did the cardiology report mention?"},
+    ]
+    chunks3, summaries3, [sent3] = _bodies(
+        _SummarisingHandler, messages = turn3, thread_id = thread, **_SMALL_TRIGGER
+    )
+    assert summaries2 == [] and summaries3 == []
+    for sent, chunks in ((sent2, chunks2), (sent3, chunks3)):
+        tool_names = {(t.get("function") or {}).get("name") for t in (sent.get("tools") or ())}
+        assert "search_conversation" in tool_names
+        assert "<recalled_conversation>" not in json.dumps(sent["messages"])
+        [truncation] = _truncations(chunks)
+        assert "recalled_chunks" not in truncation
+    assert sent3["messages"][: len(sent2["messages"])] == sent2["messages"]
+
+
+def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-resent"
+    chat = _recall_chat(thread)
+    _, [_], _ = _bodies(
+        _SummarisingHandler,
+        messages = chat,
+        thread_id = thread,
+        max_tool_calls_per_message = 0,
+        **_SMALL_TRIGGER,
+    )
+    sent = []
+    for turn in range(12):
+        chat = [
+            *chat,
+            {"role": "assistant", "content": f"Answer {turn}. " + "word " * 150},
+            {"role": "user", "content": f"What else did the report say, part {turn}?"},
+        ]
+        _, summaries, [body] = _bodies(
+            _SummarisingHandler,
+            messages = chat,
+            thread_id = thread,
+            max_tool_calls_per_message = 0,
+            **_SMALL_TRIGGER,
+        )
+        if summaries:
+            break
+        assert "<recalled_conversation>" in body["messages"][-1]["content"]
+        sent.append(body["messages"])
+    assert len(sent) >= 3
+    for before, after in zip(sent, sent[1:]):
+        assert "<recalled_conversation>" in json.dumps(before)
+        assert after[: len(before)] == before
+    assert summaries
+
+
+def test_a_saved_summary_reclaims_prompt_room_for_fresh_recall(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    from core.inference.context_window import estimate_messages_tokens_conservative
+
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-replace"
+    chat = _recall_chat(thread)
+    options = dict(thread_id = thread, max_tool_calls_per_message = 0)
+    _, [_], [first] = _bodies(
+        _SummarisingHandler, messages = chat, compact_context = True, context_window = 64_000, **options
+    )
+    assert "<recalled_conversation>" in first["messages"][-1]["content"]
+    follow_up = [
+        {"role": "assistant", "content": "Let me check."},
+        {"role": "user", "content": "Which number is on the cardiology report?"},
+    ]
+    # The saved summary and its old recall still fit, but a second passage cannot fit beside it.
+    tokens = estimate_messages_tokens_conservative([*first["messages"], *follow_up])
+    _, summaries, [sent] = _bodies(
+        _SummarisingHandler,
+        messages = [*chat, *follow_up],
+        context_window = tokens + 256 + 20,
+        max_tokens = 256,
+        **options,
+    )
+    assert not summaries
+    assert "055 794 3321" in sent["messages"][-1]["content"]
+    assert estimate_messages_tokens_conservative(sent["messages"]) <= tokens + 20
+
+
+@pytest.mark.parametrize("reserve, ratio", [(0, None), (8, None), (0, 0.9), (8, 0.9)])
+def test_a_small_recall_reserve_does_not_disable_fresh_lookup(
+    rag_home, rag_conn, stub_embeddings, monkeypatch, reserve, ratio
+):
+    from core.rag import config as rag_config
+
+    _client_stays(monkeypatch)
+    monkeypatch.setattr(rag_config, "CONVERSATION_RECALL_RESERVE_TOKENS", reserve)
+    thread = f"thread-summary-small-reserve-{reserve}-{ratio}"
+    chat = _recall_chat(thread)
+    for turn in range(2):
+        _, summaries, [sent] = _bodies(
+            _SummarisingHandler,
+            messages = chat,
+            thread_id = thread,
+            max_tool_calls_per_message = 0,
+            compaction_headroom_ratio = ratio,
+            **_SMALL_TRIGGER,
+        )
+        assert len(summaries) == (1 if turn == 0 else 0)
+        assert "055 794 3321" in sent["messages"][-1]["content"]
+        chat = [
+            *chat,
+            {"role": "assistant", "content": "Let me check."},
+            {"role": "user", "content": "Which number is on the cardiology report?"},
+        ]
+
+
+def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    from test_cloud_evict_compaction import _RefusesToolsHandler
+
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-refused-tools"
+    chat = _recall_chat(thread)
+    _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
+    later = [
+        *chat,
+        {"role": "assistant", "content": "I cannot see one."},
+        {"role": "user", "content": "Check the cardiology report again for the telefono."},
+    ]
+    chunks, summaries, chats = _bodies(
+        _RefusesToolsHandler, messages = later, thread_id = thread, **_SMALL_TRIGGER
+    )
+    assert summaries == []
+    refused, resent = chats
+    assert refused.get("tools") and not resent.get("tools")
+    assert "<recalled_conversation>" not in json.dumps(refused["messages"])
+    assert "055 794 3321" in str(resent["messages"][-1]["content"])
+    assert not [c for c in chunks if "error" in c]
 
 
 def _long_system_prompt_chat(thread: str) -> list[dict]:
@@ -1308,15 +1504,12 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Every chat connection: native Anthropic and OpenAI have their own tests, Lemonade is a managed
-# engine. Subscription logins (an `auth_kind`: the ChatGPT and GitHub Copilot subscriptions) need a
-# saved login and route to a fixed host, so this proxy cannot point them at the fake server.
+# Native and managed engines are excluded; subscription logins use fixed hosts.
+_NATIVE_PATHS = {"anthropic", "openai", "lemonade", "claude_agent"}
 _SUMMARISED_PROVIDERS = sorted(
     name
     for name, info in PROVIDER_REGISTRY.items()
-    if not info.get("decisions_only")
-    and not info.get("auth_kind")
-    and name not in {"anthropic", "openai", "lemonade"}
+    if not info.get("decisions_only") and not info.get("auth_kind") and name not in _NATIVE_PATHS
 )
 
 
@@ -1325,8 +1518,7 @@ def test_the_summarised_set_skips_only_subscription_logins_and_native_paths():
     skipped -= set(_SUMMARISED_PROVIDERS)
     assert {"openai_codex", "github_copilot"} <= skipped
     assert all(
-        PROVIDER_REGISTRY[name].get("auth_kind") or name in {"anthropic", "openai", "lemonade"}
-        for name in skipped
+        PROVIDER_REGISTRY[name].get("auth_kind") or name in _NATIVE_PATHS for name in skipped
     ), skipped
     assert "openrouter" in _SUMMARISED_PROVIDERS and "custom" in _SUMMARISED_PROVIDERS
 
@@ -1868,3 +2060,222 @@ def test_an_overflow_resuming_a_tool_turn_keeps_its_newest_result_whole():
         continue_final_message = True,
     )
     assert chat[-2]["content"] in json.dumps(chats[-1]["messages"])
+
+
+def _persist_thread_turns(
+    thread_id: str,
+    messages: list[dict],
+    *,
+    last_truncation: dict | None = None,
+) -> None:
+    _saved_thread(thread_id)
+    non_system = [m for m in messages if m.get("role") not in ("system", "developer")]
+    parent_id = None
+    for index, message in enumerate(non_system):
+        msg_id = f"{thread_id}-m{index}"
+        row: dict = {
+            "id": msg_id,
+            "threadId": thread_id,
+            "parentId": parent_id,
+            "role": message["role"],
+            "content": [{"type": "text", "text": str(message["content"])}],
+            "createdAt": index + 2,
+        }
+        if last_truncation is not None and index == len(non_system) - 1:
+            row["metadata"] = {"custom": {"contextTruncation": last_truncation}}
+        studio_db.upsert_chat_message(row)
+        parent_id = msg_id
+
+
+def _numbered_chat(pairs: int, words_per_turn: int = 80) -> list[dict]:
+    chat: list[dict] = [{"role": "system", "content": "Answer in French."}]
+    for i in range(pairs):
+        chat.append({"role": "user", "content": f"TURN_U_{i}: " + "alpha " * words_per_turn})
+        chat.append({"role": "assistant", "content": f"TURN_A_{i}: " + "beta " * words_per_turn})
+    chat.append({"role": "user", "content": "TURN_U_LATEST: short question"})
+    return chat
+
+
+def test_post_summary_trim_does_not_erode_live_turns_across_subsequent_turns(monkeypatch):
+    """The two synthetic summary turns must not push the replayed boundary 2 turns deeper each turn."""
+    _client_stays(monkeypatch)
+    thread = _saved_thread("thread-post-summary-sticky-erosion")
+    chat = _numbered_chat(pairs = 10, words_per_turn = 320)
+    body = [m for m in chat if m["role"] != "system"]
+    covered = 10
+    cloud_compaction.save_summary(
+        thread, covered = body[:covered], summary = _SUMMARY, model = "a-model", manual = False
+    )
+    _persist_thread_turns(thread, chat)
+
+    fit_opts = dict(
+        thread_id = thread,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 4_500,
+        context_window = 64_000,
+        max_tokens = 128,
+    )
+    chunks1, _, [sent1] = _bodies(_CutOffSummary, messages = chat, **fit_opts)
+    [trunc1] = _truncations(chunks1)
+    assert "summarized" not in trunc1
+    assert trunc1["fits"] is True
+    assert trunc1["dropped_messages"] > 0
+    assert trunc1["boundary_messages"] == covered + trunc1["dropped_messages"]
+    anchor1 = trunc1["boundary_anchor"]
+    assert len(_turns(sent1)) >= 3
+    assert anchor1 and any(anchor1 in str(m["content"]) for m in _turns(sent1))
+
+    chat_t2 = [
+        *chat,
+        {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
+        {"role": "user", "content": "TURN_U_NEXT: hi"},
+    ]
+    _persist_thread_turns(thread, chat_t2[:-1], last_truncation = trunc1)
+
+    chunks2, _, [sent2] = _bodies(_CutOffSummary, messages = chat_t2, **fit_opts)
+    [trunc2] = _truncations(chunks2)
+    kept2 = _turns(sent2)
+    assert any(anchor1 in str(m["content"]) for m in kept2), (
+        f"sticky boundary eroded past anchor {anchor1!r}: "
+        f"turn1 boundary={trunc1['boundary_messages']}, turn2 boundary={trunc2['boundary_messages']}, "
+        f"kept_first={kept2[0]['content'][:40]!r}"
+    )
+    assert trunc2["boundary_messages"] == trunc1["boundary_messages"]
+    assert trunc2["boundary_anchor"] == anchor1
+    assert trunc1["summary_covered"] == covered and trunc2["summary_covered"] == covered
+
+
+def test_post_summary_trim_boundary_is_not_replayed_on_local_model_switch(monkeypatch):
+    """A local model withholds the cloud summary, so a post-summary boundary must not replay there."""
+    from core.inference import llama_cpp
+
+    _client_stays(monkeypatch)
+    thread = _saved_thread("thread-post-summary-local-switch")
+    chat = _numbered_chat(pairs = 10, words_per_turn = 320)
+    body = [m for m in chat if m["role"] != "system"]
+    covered = 10
+    cloud_compaction.save_summary(
+        thread, covered = body[:covered], summary = _SUMMARY, model = "a-model", manual = False
+    )
+    _persist_thread_turns(thread, chat)
+
+    chunks1, _, _ = _bodies(
+        _CutOffSummary,
+        messages = chat,
+        thread_id = thread,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 4_500,
+        context_window = 64_000,
+        max_tokens = 128,
+    )
+    [trunc1] = _truncations(chunks1)
+    assert "summarized" not in trunc1
+    assert trunc1["boundary_messages"] > covered
+
+    full_after_turn1 = [
+        *chat,
+        {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
+        {"role": "user", "content": "TURN_U_LOCAL: now on local GGUF"},
+    ]
+    _persist_thread_turns(thread, full_after_turn1[:-1], last_truncation = trunc1)
+
+    assert llama_cpp._sticky_compaction_details(
+        thread, full_after_turn1, context_policy = "rolling", can_reset = False
+    ) == (0, False, False)
+    assert llama_cpp._sticky_compaction_details(
+        thread, full_after_turn1, context_policy = "checkpoint", can_reset = False
+    ) == (0, False, False)
+
+
+def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evict(monkeypatch):
+    """A newer summary covering an older post-summary anchor must not evict the old count on top."""
+    _client_stays(monkeypatch)
+    thread = _saved_thread("thread-post-summary-advance-past-anchor")
+    chat = _numbered_chat(pairs = 12, words_per_turn = 320)
+    body = [m for m in chat if m["role"] != "system"]
+    covered1 = 6
+    cloud_compaction.save_summary(
+        thread, covered = body[:covered1], summary = _SUMMARY, model = "a-model", manual = False
+    )
+    _persist_thread_turns(thread, chat)
+
+    fit_opts = dict(
+        thread_id = thread,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 4_500,
+        context_window = 64_000,
+        max_tokens = 128,
+    )
+    chunks1, _, _ = _bodies(_CutOffSummary, messages = chat, **fit_opts)
+    [trunc1] = _truncations(chunks1)
+    boundary1 = trunc1["boundary_messages"]
+    assert boundary1 > covered1
+
+    # Six fresh pairs overflow the threshold on their own, so turn 2 always trims past the new summary.
+    fresh = []
+    for i in range(100, 106):
+        fresh.append({"role": "user", "content": f"TURN_U_{i}: " + "gamma " * 320})
+        fresh.append({"role": "assistant", "content": f"TURN_A_{i}: " + "delta " * 320})
+    chat_t2 = [
+        *chat,
+        {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
+        *fresh,
+        {"role": "user", "content": "TURN_U_LAST: short"},
+    ]
+    _persist_thread_turns(thread, [*chat, chat_t2[len(chat)]], last_truncation = trunc1)
+    body_t2 = [m for m in chat_t2 if m["role"] != "system"]
+    covered2 = boundary1 + 2
+    assert covered2 <= len(body) + 1
+    cloud_compaction.save_summary(
+        thread, covered = body_t2[:covered2], summary = _SUMMARY, model = "a-model", manual = False
+    )
+
+    # Replaying boundary1 on top of the new summary would wipe every post-summary turn.
+    chunks2, _, [sent2] = _bodies(_CutOffSummary, messages = chat_t2, **fit_opts)
+    [trunc2] = _truncations(chunks2)
+    assert "summarized" not in trunc2
+    assert any("TURN_U_105:" in str(m["content"]) for m in _turns(sent2))
+    assert 0 < trunc2["dropped_messages"] < boundary1
+    assert trunc2["summary_covered"] == covered2
+
+
+def test_legacy_sqlite_post_summary_row_without_summary_covered_does_not_erode_on_cloud_turn(
+    monkeypatch,
+):
+    """Rows saved before summary_covered existed must not erode either."""
+    _client_stays(monkeypatch)
+    thread = _saved_thread("thread-legacy-post-summary-row")
+    chat = _numbered_chat(pairs = 10, words_per_turn = 320)
+    body = [m for m in chat if m["role"] != "system"]
+    covered = 10
+    cloud_compaction.save_summary(
+        thread, covered = body[:covered], summary = _SUMMARY, model = "a-model", manual = False
+    )
+    _persist_thread_turns(thread, chat)
+
+    fit_opts = dict(
+        thread_id = thread,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 4_500,
+        context_window = 64_000,
+        max_tokens = 128,
+    )
+    chunks1, _, _ = _bodies(_CutOffSummary, messages = chat, **fit_opts)
+    [trunc1] = _truncations(chunks1)
+    legacy_trunc = {k: v for k, v in trunc1.items() if k != "summary_covered"}
+    assert "summary_covered" not in legacy_trunc
+    anchor1 = legacy_trunc["boundary_anchor"]
+
+    chat_t2 = [
+        *chat,
+        {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
+        {"role": "user", "content": "TURN_U_NEXT: hi"},
+    ]
+    _persist_thread_turns(thread, chat_t2[:-1], last_truncation = legacy_trunc)
+
+    chunks2, _, [sent2] = _bodies(_CutOffSummary, messages = chat_t2, **fit_opts)
+    [trunc2] = _truncations(chunks2)
+    assert any(anchor1 in str(m["content"]) for m in _turns(sent2))
+    assert trunc2["boundary_messages"] == legacy_trunc["boundary_messages"]
+    assert trunc2["boundary_anchor"] == anchor1
+    assert trunc2["summary_covered"] == covered

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -15,9 +16,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
+import { useCharacterPreferences } from "../../preferences-store";
 import { emptyLorebook, newLorebookEntry, parseKeyList } from "../../prompt/lorebook";
 import type { Lorebook, LorebookEntry, LorebookPosition } from "../../types";
 import { ClampedNumberInput } from "../clamped-number-input";
@@ -57,6 +60,8 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
   }
 
   const shown = value.entries.slice(0, limit);
+  // An unset limit shows the default it follows; typing a value sets the book's own.
+  const defaults = useCharacterPreferences();
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end gap-3">
@@ -66,7 +71,7 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
           <ClampedNumberInput
             min={1}
             max={100}
-            value={value.scan_depth}
+            value={value.scan_depth || defaults.loreScanDepth}
             className="h-8 w-24"
             onChange={(scan_depth) => onChange({ ...value, scan_depth })}
           />
@@ -76,7 +81,7 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
           <ClampedNumberInput
             min={64}
             step={64}
-            value={value.token_budget}
+            value={value.token_budget || defaults.loreBudget}
             className="h-8 w-28"
             onChange={(token_budget) => onChange({ ...value, token_budget })}
           />
@@ -91,7 +96,7 @@ export function LorebookEditor({ book, onChange }: { book: Lorebook | null; onCh
           {t("characters.lorebook.empty")}
         </p>
       ) : (
-        <ul className="flex flex-col gap-2" data-testid="lorebook-entries">
+        <ul className="flex flex-col divide-y divide-border/60" data-testid="lorebook-entries">
           {shown.map((entry, index) => {
             const uid = uids[index] ?? `entry-pending-${index}`;
             return (
@@ -139,22 +144,25 @@ function LorebookEntryRow({
   const t = useT();
   const label = entry.comment || entry.keys.join(", ") || t("characters.lorebook.untitled");
   return (
-    <li className="rounded-2xl bg-muted/55 dark:bg-card">
-      <div className="flex items-center gap-3 px-3.5 py-2.5">
+    <li>
+      <div className="flex items-center gap-3 py-3">
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
           aria-expanded={expanded}
           onClick={onToggle}
         >
-          <HugeiconsIcon
-            icon={ArrowDown01Icon}
-            strokeWidth={1.75}
-            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !expanded && "-rotate-90")}
-          />
           <span className={cn("truncate text-ui-14 font-medium", !entry.enabled && "text-muted-foreground line-through")}>
             {label}
           </span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={1.75}
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform",
+              !expanded && "-rotate-90 rtl:rotate-90",
+            )}
+          />
           {entry.constant ? (
             <span className="shrink-0 rounded-full bg-primary/12 px-2 py-0.5 text-ui-11 font-semibold text-primary">
               {t("characters.lorebook.alwaysOn")}
@@ -168,7 +176,7 @@ function LorebookEntryRow({
         />
       </div>
       {expanded ? (
-        <div className="flex flex-col gap-3 border-t border-border/60 px-3.5 pb-3.5 pt-3">
+        <div className="flex flex-col gap-3 pb-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-ui-12 text-muted-foreground">
               {t("characters.lorebook.label")}

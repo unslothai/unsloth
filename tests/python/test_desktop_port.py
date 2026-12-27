@@ -50,7 +50,9 @@ def desktop_port_binary(tmp_path_factory):
         + "fn owned_ports(port: Option<u16>) -> Vec<u16> { let owner = Owner(9123);"
         + owner_prefix
         + "ports}\n"
-        + "fn main() { match launch_port(8888) { Ok(port) => { "
+        + "fn main() { desktop_port::init_launch_saved_port("
+        + 'std::env::var_os("TEST_CONFIG_DIR").map(std::path::PathBuf::from).as_deref()); '
+        + "match launch_port(8888) { Ok(port) => { "
         + 'println!("{}", backend_args(port).join("|")); '
         + 'println!("{}", desktop_candidate_ports().map(|p| p.to_string()).collect::<Vec<_>>().join(",")); '
         + 'if std::env::args().nth(1).as_deref() == Some("owner") { '
@@ -69,11 +71,18 @@ def desktop_port_binary(tmp_path_factory):
     return binary
 
 
-def _run(binary, value):
+def _run(
+    binary,
+    value,
+    config_dir = None,
+):
     env = os.environ.copy()
     env.pop("UNSLOTH_DESKTOP_PORT", None)
+    env.pop("TEST_CONFIG_DIR", None)
     if value is not None:
         env["UNSLOTH_DESKTOP_PORT"] = value
+    if config_dir is not None:
+        env["TEST_CONFIG_DIR"] = str(config_dir)
     return subprocess.run([str(binary)], env = env, capture_output = True, text = True)
 
 
@@ -116,3 +125,33 @@ def test_portless_owner_uses_its_recorded_request_after_env_is_removed(desktop_p
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == str(list(range(9123, 9144)))
+
+
+def _saved(tmp_path, text):
+    (tmp_path / "desktop-port-v1").write_text(text, encoding = "utf-8")
+    return tmp_path
+
+
+def test_saved_port_reaches_child_argv_and_discovery(desktop_port_binary, tmp_path):
+    for _ in range(2):
+        result = _run(desktop_port_binary, None, _saved(tmp_path, "19000\n"))
+        assert result.returncode == 0, result.stderr
+        argv, ports = result.stdout.strip().splitlines()
+        assert argv == "studio|--api-only|-H|127.0.0.1|-p|19000"
+        discovered = [int(port) for port in ports.split(",")]
+        assert discovered == list(range(19000, 19021)) + list(range(8888, 8909))
+
+
+def test_environment_wins_over_saved_port(desktop_port_binary, tmp_path):
+    result = _run(desktop_port_binary, "9123", _saved(tmp_path, "19000"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == "studio|--api-only|-H|127.0.0.1|-p|9123"
+
+
+@pytest.mark.parametrize("text", ["", "abc", "80", "6000", "65535"])
+def test_invalid_saved_port_falls_back_to_default(desktop_port_binary, tmp_path, text):
+    result = _run(desktop_port_binary, None, _saved(tmp_path, text))
+    assert result.returncode == 0, result.stderr
+    argv, ports = result.stdout.strip().splitlines()
+    assert argv == "studio|--api-only|-H|127.0.0.1|-p|8888"
+    assert [int(port) for port in ports.split(",")] == list(range(8888, 8909))

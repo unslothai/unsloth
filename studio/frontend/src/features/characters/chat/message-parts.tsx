@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { useLocale, useT } from "@/i18n";
 import { formatMessageDate } from "@/lib/format-message-date";
 import { messageTimestamp, replyFinishedTimestamp } from "@/lib/message-timestamp";
@@ -16,35 +17,39 @@ import { ActionText } from "../components/action-text";
 import { toggleOnStage } from "../stage-focus";
 import { hiddenRoleplayTurnKind, roleplayMetaOf } from "../meta";
 import { stripSpeakerPrefix } from "../prompt/build";
-import { tidyCharacterDisplay } from "../prompt/display";
+import { cleanReplyText, tidyCharacterDisplay } from "../prompt/display";
+import { type ChatAvatarStyle, useCharacterPreferences } from "../preferences-store";
 import { useCharactersStore } from "../store";
 import { useCharacterChat } from "./character-chat-context";
 
-/** The speaking character's name, so a reply's leading "Name:" can be hidden. */
 const CharacterSpeakerNameContext = createContext<string | null>(null);
 
 function isTextPart(aui: ReturnType<typeof useAui>): boolean {
   try {
     return aui.part().getState().type === "text";
   } catch {
-    // A part that went stale mid-render: show it unchanged.
     return false;
   }
 }
 
-/** Inside a framed character reply, which shows the response model in its name line. */
 export function useInCharacterReply(): boolean {
   return useContext(CharacterSpeakerNameContext) !== null;
 }
 
-/** A character reply's text part without the leading "Name:" the chat already shows; reasoning keeps its own lines. */
 export function useCharacterReplyText(text: string): string {
   const aui = useAui();
   const speakerName = useContext(CharacterSpeakerNameContext);
-  return speakerName && isTextPart(aui) ? tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName)) : text;
+  const trimIncomplete = useCharacterPreferences((s) => s.trimIncomplete);
+  const collapseBlankLines = useCharacterPreferences((s) => s.collapseBlankLines);
+  const finished = useAuiState(({ message }) => message.status?.type !== "running");
+  const thread = useCharacterChat();
+  if (!speakerName || !isTextPart(aui)) return text;
+  if (thread?.soloAssistant) return stripSpeakerPrefix(text, speakerName);
+  const shown = tidyCharacterDisplay(stripSpeakerPrefix(text, speakerName));
+  // A streaming reply is never trimmed: its last sentence isn't done.
+  return cleanReplyText(shown, { collapseBlankLines, trimIncomplete: trimIncomplete && finished });
 }
 
-/** When this message was written (a reply: when it finished), with the full date on hover. */
 function MessageTime({ className }: { className?: string }) {
   const t = useT();
   const locale = useLocale();
@@ -70,16 +75,15 @@ function MessageTime({ className }: { className?: string }) {
   );
 }
 
-/** Who said this reply: its stamped speaker, else the chat's only character. */
 function useReplySpeaker() {
   const thread = useCharacterChat();
   const isGroup = Boolean(thread?.isGroup);
-  // Strings, not the record: a selector must return a stable value or the store re-renders forever.
+  // Selectors must return stable values, or the store re-renders forever.
   const speakerId = useAuiState(({ message, thread: state }) => {
     const meta = roleplayMetaOf(message);
     if (meta?.kind === "reply") return meta.speakerId;
     if (!isGroup || message.index < 1) return null;
-    // A reply saved without its speaker (an older run) answers the turn marker before it.
+    // An older reply without a speaker answers the turn marker before it.
     const previous = roleplayMetaOf(state.messages[message.index - 1]);
     return previous?.kind === "turn" ? previous.speakerId : null;
   });
@@ -113,16 +117,19 @@ function SpeakerFrame({
   speakerId?: string;
   children: ReactNode;
 }) {
+  const portraits = useCharacterPreferences((s) => s.chatAvatars !== "hidden");
   return (
     <div
       className={cn(
-        "relative min-h-[calc(4rem*var(--ui-space-scale,1))] pl-[calc(3.75rem*var(--ui-space-scale,1))] max-sm:pl-[calc(3.25rem*var(--ui-space-scale,1))]",
+        "relative",
+        portraits &&
+          "min-h-[calc(4rem*var(--ui-space-scale,1))] pl-[calc(3.75rem*var(--ui-space-scale,1))] max-sm:pl-[calc(3.25rem*var(--ui-space-scale,1))]",
         "[&_.aui-assistant-message-content_em]:text-[color-mix(in_oklab,currentColor_62%,transparent)] [&_.aui-user-message-content_em]:text-[color-mix(in_oklab,currentColor_62%,transparent)]",
         className,
       )}
       data-speaker={speakerId}
     >
-      {portrait}
+      {portraits ? portrait : null}
       <div className="mb-1 flex h-[calc(1.25rem*var(--ui-space-scale,1))] items-center gap-2">{name}</div>
       {children}
     </div>
@@ -130,14 +137,60 @@ function SpeakerFrame({
 }
 
 const FRAME_PORTRAIT =
-  "absolute left-0 top-0 aspect-[3/4] w-[calc(3rem*var(--ui-space-scale,1))] rounded-[12px] text-[1.05rem] shadow-[0_1px_3px_rgb(0_0_0/0.14)] max-sm:w-[calc(2.5rem*var(--ui-space-scale,1))] max-sm:rounded-[10px]";
+  "absolute left-0 top-0 w-[calc(3rem*var(--ui-space-scale,1))] text-[1.05rem] shadow-[0_1px_3px_rgb(0_0_0/0.14)] max-sm:w-[calc(2.5rem*var(--ui-space-scale,1))]";
+const FRAME_SHAPE: Record<ChatAvatarStyle, string> = {
+  portrait: "aspect-[3/4] rounded-[12px] max-sm:rounded-[10px]",
+  square: "aspect-square rounded-[10px] max-sm:rounded-[8px]",
+  circle: "aspect-square rounded-full",
+  hidden: "",
+};
 
-/** Wraps a reply in a character chat: portrait and name above the text, prefix stripping below. */
+function useFramePortraitClass(): string {
+  const style = useCharacterPreferences((s) => s.chatAvatars);
+  return cn(FRAME_PORTRAIT, FRAME_SHAPE[style]);
+}
+
+function SpeakerModelBadge() {
+  const t = useT();
+  const model = useAuiState(({ message }) => {
+    const meta = roleplayMetaOf(message);
+    return meta?.kind === "reply" ? (meta.model ?? "") : "";
+  });
+  const fallback = useAuiState(({ message }) => {
+    const meta = roleplayMetaOf(message);
+    return meta?.kind === "reply" && meta.modelFallback === true;
+  });
+  if (!model) return null;
+  return (
+    <span
+      data-testid="reply-model"
+      data-fallback={fallback || undefined}
+      title={fallback ? t("characters.speakerModel.fallbackTip") : model}
+      className={cn(
+        "min-w-0 max-w-[calc(16rem*var(--ui-space-scale,1))] truncate rounded-full bg-muted px-2 text-ui-12 leading-5 text-muted-foreground",
+        fallback && "border border-dashed border-muted-foreground/40 bg-transparent",
+      )}
+    >
+      {model}
+    </span>
+  );
+}
+
+function useHasSpeakerModel(): boolean {
+  return useAuiState(({ message }) => {
+    const meta = roleplayMetaOf(message);
+    return meta?.kind === "reply" && Boolean(meta.model);
+  });
+}
+
 export function CharacterReplyFrame({ children }: { children: ReactNode }) {
   const t = useT();
+  const portraitClass = useFramePortraitClass();
+  const timestamps = useCharacterPreferences((s) => s.timestamps);
   const speaker = useReplySpeaker();
   const thread = useCharacterChat();
   const aui = useAui();
+  const hasSpeakerModel = useHasSpeakerModel();
   if (!speaker) return <>{children}</>;
   const character = speaker.character;
   return (
@@ -152,9 +205,10 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
               name: speaker.name,
               hasAvatar: Boolean(character?.hasAvatar),
               avatarRev: character?.avatarRev ?? 0,
+              assistant: character?.assistant,
             }}
             label={character && thread ? t("characters.chat.showOnStage", { name: speaker.name }) : speaker.name}
-            className={FRAME_PORTRAIT}
+            className={portraitClass}
             onClick={
               character && thread
                 ? () =>
@@ -178,9 +232,9 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
             >
               {character ? speaker.name : `${speaker.name} · ${t("characters.chat.deleted")}`}
             </span>
-            <MessageTime />
-            {/* With "Response model" on, the model shows after the time; the floating badge would sit on the name. */}
-            <MessageResponseModelBadge className="min-w-0" />
+            {timestamps ? <MessageTime /> : null}
+            {/* The floating model badge would sit on the name. */}
+            {hasSpeakerModel ? <SpeakerModelBadge /> : <MessageResponseModelBadge className="min-w-0" />}
           </>
         }
       >
@@ -192,7 +246,8 @@ export function CharacterReplyFrame({ children }: { children: ReactNode }) {
 
 export function PersonaMessageFrame({ children }: { children: ReactNode }) {
   const thread = useCharacterChat();
-  // Speaking as the account itself shows the account's own avatar.
+  const portraitClass = useFramePortraitClass();
+  const timestamps = useCharacterPreferences((s) => s.timestamps);
   const profileAvatar = useUserProfileStore((s) => s.avatarDataUrl);
   if (!thread) return <>{children}</>;
   const { persona } = thread;
@@ -205,7 +260,7 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
           subject={persona}
           imageUrl={persona.id ? undefined : profileAvatar}
           label={persona.name}
-          className={FRAME_PORTRAIT}
+          className={portraitClass}
         />
       }
       name={
@@ -213,7 +268,7 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
           <span className="truncate text-ui-14 font-semibold text-foreground" data-testid="persona-tag">
             {persona.name}
           </span>
-          <MessageTime />
+          {timestamps ? <MessageTime /> : null}
         </>
       }
     >
@@ -222,7 +277,6 @@ export function PersonaMessageFrame({ children }: { children: ReactNode }) {
   );
 }
 
-/** The hidden bookkeeping turn this message is (the opening or a group turn marker), else null. */
 export function useHiddenRoleplayTurn(): "opening" | "turn" | null {
   return useAuiState(({ message }) => hiddenRoleplayTurnKind(message));
 }
@@ -234,7 +288,6 @@ function CharacterUserText() {
 
 const CHARACTER_USER_PARTS = { Text: CharacterUserText };
 
-/** In a character chat, *actions* in the user's own messages read as italics too. */
 export function useCharacterUserParts(): typeof CHARACTER_USER_PARTS | undefined {
   return useCharacterChat() ? CHARACTER_USER_PARTS : undefined;
 }

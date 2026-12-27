@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import threading
+import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Optional
@@ -26,14 +27,12 @@ except Exception:
     LLGUIDANCE_VERSION = None
 
 SUPPORTED_RESPONSE_FORMAT_TYPES = ("text", "json_object", "json_schema")
+GRAMMAR_FORMAT_TYPE = "grammar"
 
 MISSING_ENGINE_MESSAGE = (
     "response_format needs a grammar engine, and llguidance did not load. Install or repair "
     "it with `pip install llguidance==1.8.0`, or load a GGUF model to use llama.cpp's."
 )
-
-# json_object promises an object, not any JSON value; spelled canonically to share a grammar.
-_JSON_OBJECT_SCHEMA = '{"type":"object"}'
 
 _PRELUDE_MAX_TOKENS = 4000
 
@@ -55,6 +54,7 @@ class GrammarDesyncError(RuntimeError):
 class ConstraintSpec:
     grammar: str
     schema_json: Optional[str] = None
+    gbnf: Optional[str] = None
     reasoning_close: Optional[str] = None
     reasoning_close_marker: Optional[str] = None
 
@@ -75,7 +75,10 @@ class ConstraintSpec:
                     "document. Send the request with thinking disabled, or load a GGUF "
                     "build of this model."
                 )
-            grammar = _cached_grammar(self.schema_json, prelude_close = self.reasoning_close)
+            if self.gbnf is not None:
+                grammar = _cached_gbnf_grammar(self.gbnf, prelude_close = self.reasoning_close)
+            else:
+                grammar = _cached_grammar(self.schema_json, prelude_close = self.reasoning_close)
         else:
             grammar = self.grammar
         return GrammarConstraint(
@@ -83,6 +86,7 @@ class ConstraintSpec:
             tokenizer,
             allows_reasoning = in_reasoning,
             strips_special_tokens = strips_special_tokens,
+            json_document = self.gbnf is None,
         )
 
 
@@ -102,6 +106,7 @@ def build_constraint(
         tokenizer,
         reasoning_markers = markers,
         reply_keeps_special_tokens = reply_keeps_special_tokens,
+        accepts_grammar = True,
     )
     if spec is None:
         return None
@@ -120,13 +125,17 @@ def constraint_spec_from_response_format(
     *,
     reasoning_markers = None,
     reply_keeps_special_tokens: bool = False,
+    accepts_grammar: bool = False,
 ) -> Optional[ConstraintSpec]:
+    """``accepts_grammar`` admits the route's GBNF form, which public validation never does."""
     if response_format is None:
         return None
     if not isinstance(response_format, dict):
         raise ResponseFormatError("response_format must be an object with a 'type' field")
     format_type = response_format.get("type")
-    if format_type not in SUPPORTED_RESPONSE_FORMAT_TYPES:
+    if format_type not in SUPPORTED_RESPONSE_FORMAT_TYPES and not (
+        accepts_grammar and format_type == GRAMMAR_FORMAT_TYPE
+    ):
         raise ResponseFormatError(
             f"unsupported response_format type {format_type!r}; supported: "
             + ", ".join(SUPPORTED_RESPONSE_FORMAT_TYPES)
@@ -141,7 +150,11 @@ def constraint_spec_from_response_format(
     if not LLGUIDANCE_AVAILABLE:
         raise ResponseFormatError(MISSING_ENGINE_MESSAGE)
 
-    if format_type == "json_object":
+    gbnf = schema_json = None
+    if format_type == GRAMMAR_FORMAT_TYPE:
+        gbnf = response_format.get("grammar")
+        grammar = grammar_from_gbnf(gbnf)
+    elif format_type == "json_object":
         supplied = response_format.get("schema")
         if supplied is not None:
             supplied = _require_schema_object(
@@ -150,14 +163,17 @@ def constraint_spec_from_response_format(
                 "JSON Schema object",
             )
         # Absent, null and empty mean this format's own object promise, not llguidance's any-JSON `{}`.
-        schema_json = _JSON_OBJECT_SCHEMA if not supplied else _canonical_schema_json(supplied)
+        schema_json = _canonical_schema_json(supplied or {"type": "object"})
     else:
         schema_json = _canonical_schema_json(_json_schema_from_response_format(response_format))
+    if schema_json is not None:
+        grammar = _cached_grammar(schema_json, prelude_close = None)
 
     markers = tuple(reasoning_markers) if reasoning_markers else None
     return ConstraintSpec(
-        grammar = _cached_grammar(schema_json, prelude_close = None),
+        grammar = grammar,
         schema_json = schema_json,
+        gbnf = gbnf,
         reasoning_close = _marker_reference(
             tokenizer, markers[1], reply_keeps_special_tokens = reply_keeps_special_tokens
         )
@@ -198,15 +214,90 @@ def grammar_from_gbnf(gbnf: str) -> str:
     """A llama.cpp GBNF grammar as an llguidance one."""
     if not LLGUIDANCE_AVAILABLE:
         raise ResponseFormatError(MISSING_ENGINE_MESSAGE)
-    digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
+    try:
+        digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError as exc:
+        raise ResponseFormatError(f"invalid grammar: {exc}") from exc
     return _memoized(f"{LLGUIDANCE_VERSION}:gbnf:{digest}", lambda: _compile_gbnf(gbnf))
 
 
-def _compile_gbnf(gbnf: str) -> str:
-    from llguidance.gbnf_to_lark import gbnf_to_lark
+_GBNF_ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
 
+
+def _gbnf_to_lark(gbnf: str) -> str:
+    from llguidance import gbnf_to_lark as converter
+
+    class Parser(converter.GrammarParser):
+        def _parse_char(self, pos):
+            if pos.peek(2) == "\\-":
+                return "\\-", pos.advance(2)
+            char, end = super()._parse_char(pos)
+            if char[:2] in ("\\x", "\\u", "\\U"):
+                return f"\\x{{{int(char[2:] or '0', 16):x}}}", end
+            return char, end
+
+    def references(node):
+        for child in node.children():
+            if isinstance(child, converter.RuleRefNode):
+                yield child
+            yield from references(child)
+
+    rules = Parser().parse(gbnf)
+    # llguidance's converter reserves "start" for the root and folds case, unlike llama.cpp.
+    names = {name: name if name == "root" else f"r{i}_{name}" for i, name in enumerate(rules)}
+    for rule in rules.values():
+        for ref in references(rule):
+            if ref.name not in names:
+                raise ValueError(f"rule '{ref.name}' is not defined")
+            ref.name = names[ref.name]
+        rule.name = names[rule.name]
+    rules = {rule.name: rule for rule in rules.values()}
+    converter.resolve(rules)
+    pending = [rule.alternatives for rule in rules.values()]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, converter.LiteralNode):
+            chars = re.findall(r"\\x\{\w+\}|\\.|.", node.value, re.S)
+            text = "".join(map(_gbnf_char, chars)).encode("utf-16", "surrogatepass")
+            text = json.dumps(text.decode("utf-16", "surrogatepass"), ensure_ascii = False)[1:-1]
+            node.value = text.replace("\x7f", "\\u007f")  # The lark lexer rejects a raw DEL.
+        elif isinstance(node, converter.RegexNode):
+            node.rx = "(?s:.)" if node.rx == "." else _gbnf_class_regex(node.rx)
+        elif isinstance(node, converter.RepetitionNode):
+            if isinstance(node.node, converter.RepetitionNode):
+                node.node = converter.SequenceNode([node.node])
+        pending.extend(node.children())
+    ordered = sorted(rules.values(), key = lambda rule: rule.order)
+    return "%llguidance {}\n\n" + "\n\n".join(str(rule) for rule in ordered) + "\n"
+
+
+def _gbnf_char(token: str) -> str:
+    if token.startswith("\\x{"):
+        return chr(int(token[3:-1], 16))
+    if token.startswith("\\"):
+        return _GBNF_ESCAPES.get(token[1], token[1])
+    return token
+
+
+def _gbnf_class_regex(rx: str) -> str:
+    """A GBNF class read item by item as llama.cpp reads it, so llguidance sees no ``&&``/``--``."""
+    tokens = re.findall(r"\\x\{\w+\}|\\.|.", rx[1:-1], re.S)
+    negated = tokens[:1] == ["^"]
+    items, i = [], int(negated)
+    while i < len(tokens):
+        ranged = i + 2 < len(tokens) and tokens[i + 1] == "-"
+        first, last = (ord(_gbnf_char(t)) for t in (tokens[i], tokens[i + 2 if ranged else i]))
+        i += 3 if ranged else 1
+        if first <= last:
+            items.append(f"\\x{{{first:x}}}-\\x{{{last:x}}}")
+    if not items and len(tokens) > negated:  # llama.cpp reads descending ranges as empty.
+        items, negated = ["\\x{0}-\\x{10ffff}"], not negated
+    return ("[^" if negated else "[") + "".join(items) + "]"
+
+
+def _compile_gbnf(gbnf: str) -> str:
     try:
-        grammar = _llg.LLMatcher.grammar_from_lark(gbnf_to_lark(gbnf))
+        grammar = _llg.LLMatcher.grammar_from_lark(_gbnf_to_lark(gbnf))
     except Exception as exc:
         raise ResponseFormatError(f"invalid grammar: {exc}") from exc
     error = _llg.LLMatcher.validate_grammar(grammar)
@@ -263,8 +354,10 @@ class GrammarConstraint:
         *,
         allows_reasoning: bool = False,
         strips_special_tokens: bool = False,
+        json_document: bool = False,
     ):
         self._grammar = grammar
+        self._json_document = json_document
         self._tokenizer = tokenizer
         self._matcher = None
         self._bitmask = None
@@ -276,6 +369,7 @@ class GrammarConstraint:
         self._settled = None
         self._drafted = []
         self._deferred = {}
+        self._resumed = None
         self.allows_reasoning = allows_reasoning
 
     def _bind(self, n_vocab: int) -> None:
@@ -294,6 +388,17 @@ class GrammarConstraint:
         error = matcher.get_error()
         if error:
             raise ResponseFormatError(f"response_format grammar rejected: {error}")
+        if self._resumed:
+            resumed = self._resumed.lstrip()
+            for text in dict.fromkeys((resumed, _unescaped(resumed))):
+                continued = matcher.deep_copy()
+                if continued.consume_tokens(ll_tokenizer.greedy_tokenize(text)):
+                    matcher = continued
+                    break
+            else:
+                raise ResponseFormatError(
+                    "response_format cannot continue the partial assistant message as a document"
+                )
         self._matcher = matcher
         self._bitmask = _llg_mlx.allocate_token_bitmask(1, n_vocab)
 
@@ -307,6 +412,11 @@ class GrammarConstraint:
         self._forbid_stripped_ids()
         masked = _llg_mlx.apply_token_bitmask(logits.reshape(1, -1), self._bitmask)
         return masked.reshape(logits.shape)
+
+    def resume(self, text: str) -> None:
+        # llama-server resumes a partial JSON document; a raw grammar applies to new tokens only.
+        if self._json_document:
+            self._resumed = text
 
     def stops_on(self, ids) -> None:
         """The ids the decode loop really ends on, when the tokenizer alone cannot say."""
@@ -423,8 +533,7 @@ def make_grammar_logits_processor(constraint: GrammarConstraint):
             import mlx.core as mx
 
             unseen = None if seen is None else tokens[seen:]
-            # Queued apart, so reading the new tokens waits for the last sample but not for this forward,
-            # which then runs on the GPU while the host advances the matcher and fills the mask.
+            # Queued apart so reading tokens does not wait for this forward.
             if unseen is not None:
                 mx.async_eval(unseen)
             mx.async_eval(logits)
@@ -459,9 +568,233 @@ _CACHE_LOCK = threading.Lock()
 
 def _canonical_schema_json(schema: dict) -> str:
     try:
-        return json.dumps(schema, sort_keys = True, separators = (",", ":"))
+        sent = json.loads(json.dumps(schema))
+        options = sent.get("x-guidance")
+        if options is None or isinstance(options, dict):
+            sent["x-guidance"] = {"lenient": True, **(options or {})}
+        shaped = _in_llama_cpp_shape(json.loads(json.dumps(sent)))
+        sent_json, shaped_json = (
+            json.dumps(_canonical_key_order(s), separators = (",", ":")) for s in (sent, shaped)
+        )
     except (TypeError, ValueError) as exc:
         raise ResponseFormatError(f"response_format schema is not JSON-serializable: {exc}")
+    try:
+        _cached_grammar(shaped_json, prelude_close = None)
+    except ResponseFormatError:
+        # The llama.cpp shape can make a composed schema unsatisfiable: serve it as sent.
+        return sent_json
+    return shaped_json
+
+
+_SUBSCHEMA_KEYS = frozenset(
+    {"additionalProperties", "items", "prefixItems", "additionalItems", "anyOf", "oneOf", "allOf"}
+    | {"not", "if", "then", "else", "contains", "propertyNames"}
+)
+_SUBSCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
+_BUILT_KEYS = frozenset({"additionalProperties", "items", "prefixItems", "anyOf", "oneOf", "allOf"})
+_BUILT_KEYS |= {"properties"}
+_STRING_KEYWORDS = frozenset({"pattern", "minLength", "maxLength"})
+_LITERALS = frozenset({"const", "enum"})
+_CHOOSES = frozenset({"$ref", "anyOf", "oneOf", "allOf"})
+_DEFINITION = re.compile(r"#/(\$defs|definitions)/[^/]+")
+_KEEPS_OPEN = frozenset({"additionalProperties", "minProperties"})
+_INTERSECTING = frozenset({"allOf", "anyOf", "oneOf", "$ref", "patternProperties"})
+_INTERSECTED = _KEEPS_OPEN | {"properties", "required", "type"}
+_INTERSECTED |= {"items", "prefixItems", "minItems", "maxItems"}
+_ENFORCED_KEYS = _BUILT_KEYS | {"patternProperties", "additionalItems"}
+_UUID = "-".join(f"[0-9a-fA-F]{{{n}}}" for n in (8, 4, 4, 4, 12))
+_LLAMA_CPP_FORMATS = ("date", "time", "date-time", "uuid", *(f"uuid{i}" for i in range(1, 6)))
+
+
+def _canonical_key_order(node):
+    if not isinstance(node, dict):
+        return node
+    canonical = {}
+    for key, child in sorted(node.items()):
+        if key in _SUBSCHEMA_MAP_KEYS and isinstance(child, dict):
+            names = child.items() if key == "properties" else sorted(child.items())
+            child = {name: _canonical_key_order(sub) for name, sub in names}
+        elif key in _SUBSCHEMA_KEYS:
+            child = (
+                [_canonical_key_order(sub) for sub in child]
+                if isinstance(child, list)
+                else _canonical_key_order(child)
+            )
+        canonical[key] = child
+    return canonical
+
+
+def _in_llama_cpp_shape(schema: dict) -> dict:
+    _hoist_references(schema)
+    shapeable = _shapeable(schema)
+    # Before 2020-12, llguidance reads a tuple only as an items array.
+    legacy = re.search(r"draft-0|2019-09", str(schema.get("$schema", ""))) is not None
+    for node in shapeable:
+        _shape_node(node, legacy)
+        if "type" not in node and not _CHOOSES & node.keys():
+            implied = _implied_type(node)
+            if implied is not None:
+                node["type"] = implied
+        declared, required = node.get("properties"), node.get("required")
+        required = required if isinstance(required, list) else []
+        if isinstance(declared, dict) and not _KEEPS_OPEN & node.keys():
+            if set(required) <= declared.keys():
+                node["additionalProperties"] = False
+        if isinstance(declared, dict):
+            node["properties"] = dict(
+                sorted(declared.items(), key = lambda kv: kv[0] not in required)
+            )
+    return schema
+
+
+def _shapeable(schema: dict) -> list:
+    # Shape only nodes reached solely as llama.cpp builds them; shaping changes every use.
+    def edges(node):
+        plain, built, other = _plain(node), [], []
+        for key in _ENFORCED_KEYS & node.keys():
+            value = node[key]
+            if key in _SUBSCHEMA_MAP_KEYS:
+                value = list(value.values()) if isinstance(value, dict) else []
+            children = value if isinstance(value, list) else [value]
+            (built if plain and key in _BUILT_KEYS - {"allOf"} else other).extend(children)
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            if ref != "#" and not _DEFINITION.fullmatch(ref):
+                raise LookupError(ref)
+            (built if plain else other).append(
+                schema if ref == "#" else _resolve_pointer(schema, ref)
+            )
+        return [c for c in built if isinstance(c, dict)], [c for c in other if isinstance(c, dict)]
+
+    try:
+        seen, pending, reached = {}, [schema], []
+        while pending:
+            node = pending.pop()
+            if id(node) not in seen:
+                seen[id(node)] = node
+                built, other = edges(node)
+                pending += built
+                reached += other
+        tainted, pending = set(), reached
+        while pending:
+            node = pending.pop()
+            if id(node) not in tainted:
+                tainted.add(id(node))
+                pending += sum(edges(node), [])
+    except LookupError:  # A reference this walk cannot follow may reach any node.
+        return []
+    return [n for n in seen.values() if id(n) not in tainted and _plain(n)]
+
+
+def _plain(node: dict) -> bool:
+    parts, items = _INTERSECTING & node.keys(), node.get("items")
+    return not (
+        _LITERALS & node.keys()
+        or (parts and (len(parts) > 1 or _INTERSECTED & node.keys()))
+        or ("prefixItems" in node and (items is True or isinstance(items, dict)))
+    )
+
+
+def _unescaped(text: str) -> str:
+    def literal(match):
+        try:
+            char = json.loads(f'"{match.group(0)}"')
+        except ValueError:
+            return match.group(0)
+        if char in '"\\':
+            return "\\" + char
+        plain = " " <= char != "\x7f" and not "\ud800" <= char <= "\udfff"
+        return char if plain else match.group(0)
+
+    pair = r"u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+    return re.sub(rf"\\(?:{pair}|u[0-9a-fA-F]{{4}}|.)", literal, text)
+
+
+def _hoist_references(schema: dict) -> None:
+    # Copy a non-definition reference target into $defs, so shaping its origin cannot change it.
+    defs, names, pending = schema.get("$defs"), {}, list(_subschemas(schema))
+    if any("$id" in node for node in pending[1:]):
+        return
+    while pending:
+        node = pending.pop()
+        ref = node.get("$ref")
+        if not isinstance(ref, str) or not ref.startswith("#/") or _DEFINITION.fullmatch(ref):
+            continue
+        if ref not in names:
+            target = _resolve_pointer(schema, ref)
+            if not isinstance(target, (dict, bool)):
+                continue
+            if not isinstance(defs, dict):
+                defs = schema["$defs"] = {}
+            names[ref] = next(f"ref{i}" for i in range(len(defs) + 1) if f"ref{i}" not in defs)
+            defs[names[ref]] = json.loads(json.dumps(target))
+            if isinstance(defs[names[ref]], dict):
+                pending.extend(_subschemas(defs[names[ref]]))
+        node["$ref"] = f"#/$defs/{names[ref]}"
+
+
+def _resolve_pointer(schema: dict, ref: str):
+    node = schema
+    # RFC 6901 section 6: percent-decode the fragment before splitting it into tokens.
+    for part in urllib.parse.unquote(ref[2:]).split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        else:
+            return None
+    return node
+
+
+def _shape_node(node: dict, legacy: bool) -> None:
+    items = node.get("items")
+    tuple_items = items if isinstance(items, list) else node.get("prefixItems")
+    if legacy and items is False:
+        tuple_items = None
+    if isinstance(tuple_items, list) and isinstance(node.get("maxItems"), int):
+        tuple_items = tuple_items[: node["maxItems"]]
+    minimum = node.get("minItems", 0)
+    if isinstance(tuple_items, list) and isinstance(minimum, int) and minimum <= len(tuple_items):
+        if isinstance(items, list) or legacy:
+            node.update(items = tuple_items, additionalItems = False)
+        else:
+            node.update(prefixItems = tuple_items, items = False)
+        node["minItems"] = len(tuple_items)
+        node.pop("maxItems", None)
+    uuid = _known_format(node) and node["format"].startswith("uuid")
+    if uuid and not ({"pattern"} | _CHOOSES) & node.keys():
+        # llguidance knows no uuid1 to uuid5 format, which llama.cpp reads as uuid.
+        node["pattern"] = f"^{_UUID}$"
+        del node["format"]
+
+
+def _known_format(node: dict) -> bool:
+    return node.get("format") in _LLAMA_CPP_FORMATS
+
+
+def _implied_type(node: dict) -> Optional[str]:
+    if "properties" in node or node.get("additionalProperties", True) is not True:
+        return "object"
+    if {"items", "prefixItems"} & node.keys():
+        return "array"
+    if _STRING_KEYWORDS & node.keys() or _known_format(node):
+        return "string"
+    return None
+
+
+def _subschemas(node: dict):
+    yield node
+    for key, value in node.items():
+        if key in _SUBSCHEMA_MAP_KEYS and isinstance(value, dict):
+            children = value.values()
+        elif key in _SUBSCHEMA_KEYS:
+            children = value if isinstance(value, list) else (value,)
+        else:
+            continue
+        for child in children:
+            if isinstance(child, dict):
+                yield from _subschemas(child)
 
 
 def _cached_grammar(schema_json: str, *, prelude_close: Optional[str]) -> str:
@@ -493,21 +826,45 @@ def _compile_grammar(schema_json: str, prelude_close: Optional[str]) -> str:
         if prelude_close is None:
             grammar = _llg.LLMatcher.grammar_from_json_schema(schema_json)
         else:
-            # No textual closer in reasoning (the route splits there); a {0,N} bound here exhausts llguidance's lexer.
-            closer_rx = re.escape(prelude_close).replace("/", "\\/")
-            grammar = (
-                "%llguidance {}\n"
-                "start: prelude doc\n"
-                f"prelude: prelude_text {prelude_close}\n"
-                f"prelude_text[max_tokens={_PRELUDE_MAX_TOKENS}]: "
-                f"/(.|\\n)*/ & ~/(.|\\n)*{closer_rx}(.|\\n)*/\n"
-                f"doc: %json {schema_json}\n"
-            )
+            grammar = _prelude_lark(prelude_close) + f"doc: %json {schema_json}\n"
     except Exception as exc:
         raise ResponseFormatError(f"unsupported JSON Schema: {exc}") from exc
     error = _llg.LLMatcher.validate_grammar(grammar)
     if error:
         raise ResponseFormatError(f"unsupported JSON Schema: {error}")
+    return grammar
+
+
+def _prelude_lark(prelude_close: str) -> str:
+    # No textual closer in reasoning (the route splits there); a {0,N} bound exhausts the lexer.
+    closer_rx = re.escape(prelude_close).replace("/", "\\/")
+    return (
+        "%llguidance {}\n"
+        "start: prelude doc\n"
+        f"prelude: prelude_text {prelude_close}\n"
+        f"prelude_text[max_tokens={_PRELUDE_MAX_TOKENS}]: "
+        f"/(.|\\n)*/ & ~/(.|\\n)*{closer_rx}(.|\\n)*/\n"
+    )
+
+
+def _cached_gbnf_grammar(gbnf: str, *, prelude_close: str) -> str:
+    digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
+    key = f"{LLGUIDANCE_VERSION}:gbnf:{prelude_close}:{_PRELUDE_MAX_TOKENS}:{digest}"
+    return _memoized(key, lambda: _compile_gbnf_after_prelude(gbnf, prelude_close))
+
+
+def _compile_gbnf_after_prelude(gbnf: str, prelude_close: str) -> str:
+    grammar = json.dumps(
+        {
+            "grammars": [
+                {"lark_grammar": _prelude_lark(prelude_close) + "doc: @gbnf\n"},
+                {"name": "gbnf", "lark_grammar": grammar_from_gbnf(gbnf)},
+            ]
+        }
+    )
+    error = _llg.LLMatcher.validate_grammar(grammar)
+    if error:
+        raise ResponseFormatError(f"invalid grammar: {error}")
     return grammar
 
 

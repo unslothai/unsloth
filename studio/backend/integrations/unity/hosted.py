@@ -70,14 +70,7 @@ def configured() -> bool:
 
 
 def authorized() -> bool:
-    account = current_account()
-    return (
-        configured()
-        and get_tool_policy() is not False
-        and account.is_owner
-        and account.credential_gen is not None
-        and not account.via_api_key
-    )
+    return configured() and get_tool_policy() is not False and current_account().is_signed_in_owner
 
 
 def is_server(server: dict) -> bool:
@@ -158,7 +151,7 @@ def call(
         )
     except _MCPCancelled:
         return "Error: Unity tool cancelled."
-    except TimeoutError:
+    except asyncio.TimeoutError:
         return "Error: Unity tool timed out."
     except Exception:
         return "Error: Unity's MCP server could not reach the hosted Editor. Check the Unity project and retry."
