@@ -251,6 +251,25 @@ IN_RECORDED_STEP = [False]
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
 
+# Radeon chips that were timed: outside training the LoRA joins the base product before it is rounded.
+_EVAL_LORA_ARCHS = ("gfx1201",)
+
+
+@functools.cache
+def _eval_joins_lora(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return False
+    if os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _EVAL_LORA_ARCHS
+
+
 def _token_in_one_launch(module, x, bias):
     """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
     if not _ON_ROCM:
@@ -846,9 +865,12 @@ class UnslothGGUFLinear(nn.Linear):
         if (
             not self.training
             and x.is_cuda
-            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+            and (
+                (_ON_ROCM and not _eval_joins_lora(x.device))
+                or not getattr(gguf_ops(), "fused_bias_per_value", True)
+            )
         ):
-            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # A Radeon that was not timed. An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1159,12 +1181,30 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`."""
-        if not self.module.training:
+        """alpha * XA @ Bt + X @ D(W).t(). Outside training only timed Radeon chips give the kernels a `delta`."""
+        joins = (
+            not self.module.training
+            and _eval_joins_lora(X.device)
+            and not (torch.is_grad_enabled() or _compiling())
+            and W is not None
+            and not _is_transposed(W)
+        )
+        if not self.module.training and not joins:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
-        if W is not None and _is_transposed(W):
+        if joins:
+            # Into delta in place: with a bias, F.linear copies it first.
+            weight = _cached_weight(
+                self.packed,
+                self.ggml_type,
+                self.shape,
+                X.dtype,
+                self.module._inverse_permutation(),
+                _rows(X),
+            )
+            result = delta.addmm_(X, weight.t())
+        elif W is not None and _is_transposed(W):
             result = self.dgrad_accum(X, W.t(), delta)
         else:
             result = GgufPackedState.matmul(self, X, W, delta = delta)

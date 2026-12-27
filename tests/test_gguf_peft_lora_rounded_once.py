@@ -120,10 +120,63 @@ def test_eval_declines_on_radeon_and_with_an_older_zoo(training, monkeypatch):
     monkeypatch.setattr(gp, "_ON_ROCM", False)
     assert layer._unsloth_lora_add(x) is not None
     monkeypatch.setattr(gp, "_ON_ROCM", True)
-    assert (layer._unsloth_lora_add(x) is not None) == training
+    for timed in (False, True):
+        monkeypatch.setattr(gp, "_eval_joins_lora", lambda device, timed = timed: timed)
+        assert (layer._unsloth_lora_add(x) is not None) == (training or timed)
     monkeypatch.setattr(gp, "_ON_ROCM", False)
     ops.fused_bias_per_value = False
     assert (layer._unsloth_lora_add(x) is not None) == training
+
+
+@pytest.mark.parametrize(
+    "arch, rocm, switch, joins",
+    [
+        ("gfx1201", True, None, True),
+        ("gfx1201:xnack-", True, "1", True),
+        ("gfx1201", True, "0", False),
+        ("gfx1100", True, None, False),
+        ("", False, None, False),
+    ],
+)
+def test_which_cards_join_in_evaluation(arch, rocm, switch, joins, monkeypatch):
+    monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device: types.SimpleNamespace(gcnArchName = arch)
+    )
+    monkeypatch.delenv("UNSLOTH_GGUF_EVAL_LORA_FIRST", raising = False)
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_GGUF_EVAL_LORA_FIRST", switch)
+    assert gp._eval_joins_lora.__wrapped__(torch.device("cuda", 0)) is joins
+    assert gp._eval_joins_lora.__wrapped__(torch.device("cpu")) is False
+
+
+@pytest.mark.parametrize("permute", [False, True])
+@pytest.mark.parametrize("timed", [False, True])
+def test_fused_kernels_outside_training(timed, permute, monkeypatch):
+    """FastLanguageModel's prompts: lora_first of the packed state."""
+    layer = _gguf("Q4_K", permute).eval()
+    monkeypatch.setattr(gp, "_eval_joins_lora", lambda device: timed)
+    joined, dense = [], gp._cached_weight
+    monkeypatch.setattr(gp, "_cached_weight", lambda *args: joined.append(1) or dense(*args))
+    _, x, _, exact, dy = _tensors(layer)
+    g = torch.Generator().manual_seed(2)
+    XA, Bt = (torch.randn(*s, generator = g) for s in ((M, 8), (8, N)))
+    delta = XA @ Bt
+    XA = (XA * exact.abs().mean() * 4e-4 / delta.std()).to(BF16)
+    delta = XA.float() @ Bt.float()
+    state, W = layer.mxfp4_quant_state(), layer.weight_packed
+    with torch.no_grad():
+        y = state.lora_first(x, W, XA, Bt.to(BF16), 1.0)
+        out = torch.empty_like(y)
+        assert state.lora_first(x, W, XA, Bt.to(BF16), 1.0, out = out) is out and torch.equal(out, y)
+    assert len(joined) == (2 if timed else 0)
+    kept = _kept(y, exact, delta)
+    assert (0.8 < kept < 1.2) if timed else kept < 0.6
+    # The gradient of the input, and evaluation with gradients on, keep their path.
+    with torch.no_grad():
+        state.lora_first(dy, W.t(), XA, torch.randn(8, K).to(BF16), 1.0)
+    state.lora_first(x, W, XA, Bt.to(BF16), 1.0)
+    assert len(joined) == (2 if timed else 0)
 
 
 def test_peft_forward_uses_it(tmp_path, monkeypatch):
