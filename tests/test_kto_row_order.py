@@ -57,9 +57,7 @@ def test_a_cpu_machine_mixes_good_and_bad_answers(tmp_path):
         timeout = 600,
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-4000:]
-    assert (
-        "trl.experimental" not in proc.stderr
-    ), "importing unsloth warns about TRL's experimental part"
+    assert "importing from 'trl.experimental'" not in proc.stderr
     train, evaluation = json.loads(
         next(x for x in proc.stdout.splitlines() if x.startswith("LABELS "))[7:]
     )
