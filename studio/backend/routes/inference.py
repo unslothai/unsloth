@@ -46923,19 +46923,14 @@ async def _studio_embeddings(
             raise HTTPException(
                 status_code = 400, detail = f"'dimensions' is not supported by {label}."
             )
-        source = usage_cap.LOCAL
-        if rag_config.is_connection_model(model_name) and usage_cap.enabled():
-            from core.rag.embed_connection import resolve_connection_model
-            provider, _ = resolve_connection_model(model_name)
-            source = usage_cap.source_of(provider["base_url"])
-        # Cancelling the HTTP request doesn't stop this worker or release its charge.
-        with usage_cap.ModelCall(source, {"prompt": inputs}) as metered:
-            vectors, identity = rag_embeddings.encode_with_identity(
-                inputs, model_name = model_name, normalize = True
-            )
-            prompt_tokens = sum(token_counts)
-            metered.read({"usage": {"prompt_tokens": prompt_tokens}})
-            return vectors, identity, prompt_tokens, limit
+        prompt_tokens = sum(token_counts)
+        vectors, identity = rag_embeddings.encode_with_identity(
+            inputs,
+            model_name = model_name,
+            normalize = True,
+            **({"prompt_tokens": prompt_tokens} if usage_cap.enabled() else {}),
+        )
+        return vectors, identity, prompt_tokens, limit
 
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):

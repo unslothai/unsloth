@@ -1499,14 +1499,23 @@ def encode_with_identity(
     *,
     model_name: str | None = None,
     normalize: bool = True,
+    prompt_tokens: int | None = None,
 ):
     """Take identity from the vectors' own encode: a concurrent swap could mislabel them."""
+    from core.inference import usage_cap
+
     _served_by.backend = None
     _served_by.llama_identity = None
-    vectors = encode(texts, model_name = model_name, normalize = normalize)
+    name = model_name or config.effective_embedding_model()
+    # Connections meter each provider batch, including partial runs.
+    local = len(texts) and usage_cap.enabled() and not config.is_connection_model(name)
+    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": texts}) if local else nullcontext()
+    with meter as call:
+        vectors = encode(texts, model_name = model_name, normalize = normalize)
+        if call and prompt_tokens:
+            call.read({"usage": {"prompt_tokens": prompt_tokens}})
     served = getattr(_served_by, "backend", None)
     served_identity = getattr(_served_by, "llama_identity", None)
-    name = model_name or config.effective_embedding_model()
     if served is None:
         return vectors, embedding_identity(name)
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)

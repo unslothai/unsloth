@@ -458,6 +458,19 @@ def test_accounts_have_their_own_limit_and_count():
     assert used() == 0
 
 
+def test_running_counts_follow_the_studio_home(monkeypatch, tmp_path):
+    limit()
+    use(30, 20)
+    assert used() == 50
+    with monkeypatch.context() as other:
+        other.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "other"))
+        assert not settled().plan.active
+        limit()
+        use(10, 5)
+        assert used() == 15
+    assert used() == 50
+
+
 def test_api_keys_and_background_work_share_the_account_count():
     limit(100)
     run_as(as_api_caller(SIGNED_IN), use, 30, 30)

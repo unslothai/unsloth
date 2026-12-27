@@ -27,6 +27,7 @@ import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -7193,10 +7194,26 @@ def _settings_reader(db_path: Path) -> _SettingsReader | None:
     return current
 
 
+def usage_home_key():
+    studio = os.getenv("UNSLOTH_STUDIO_HOME") or os.getenv("STUDIO_HOME")
+    return (studio, None, None) if studio else (None, os.getenv("UNSLOTH_HOME"), os.getenv("HOME"))
+
+
+@lru_cache(maxsize = 1)
+def _owner_usage_path(home: tuple) -> Path:
+    return studio_db_path()
+
+
+on_wal_keeper_closed(_owner_usage_path.cache_clear)
+
+
 @contextmanager
 def usage_connection(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
-    path = studio_db_path()
-    ensure_account_dir(path.parent)
+    if is_owner_context():
+        path = _owner_usage_path(usage_home_key())
+    else:
+        path = studio_db_path()
+        ensure_account_dir(path.parent)
     reader = _settings_reader(path)
     with _settings_reader_lock:
         borrowed = (

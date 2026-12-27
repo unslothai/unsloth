@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from auth.authentication import get_current_subject
 from core.inference import usage_cap
 from core.inference.orchestrator import InferenceOrchestrator
+from core.rag import embeddings as rag
+from core.rag.embeddings import encode, encode_with_identity
 from routes import inference
 from . import test_chat_generation_runs_connections as durable
 from . import test_kimi_k3_provider as kimi
@@ -62,8 +64,21 @@ def test_decisions_charge_the_report_or_estimate_the_questions(kind, upstream, m
 @pytest.mark.parametrize("kind", ["studio", "gguf", "connection"])
 def test_embeddings_charge_the_serving_model_once(studio_embedder, kind):
     resident = kind == "gguf"
+    studio_embedder.setattr(rag, "encode_with_identity", encode_with_identity)
+    studio_embedder.setattr(rag, "embedding_identity", lambda _: embeddings.IDENTITY)
     if kind == "connection":
         from core.rag import embed_connection
+        from .test_rag_embed_connection import _server, _vectors
+
+        def provider(request, n):
+            response = _vectors(request, n).json()
+            return httpx.Response(200, json = {**response, "usage": {"prompt_tokens": 17}})
+
+        calls, http = _server(provider)
+        studio_embedder.setattr(embed_connection, "_remote_http_client", lambda: http)
+        backend = embed_connection.ConnectionEmbeddingBackend()
+        studio_embedder.setattr(rag, "encode", encode)
+        studio_embedder.setattr(rag, "_get_backend", lambda _: backend)
 
         studio_embedder.setattr(
             embeddings.rag_config, "effective_embedding_model", lambda: "connection:provider/model"
@@ -71,7 +86,10 @@ def test_embeddings_charge_the_serving_model_once(studio_embedder, kind):
         studio_embedder.setattr(
             embed_connection,
             "resolve_connection_model",
-            lambda _: ({"base_url": "https://example.org"}, "model"),
+            lambda _: (
+                {"id": "provider", "provider_type": "custom", "base_url": "https://example.org"},
+                "model",
+            ),
         )
         studio_embedder.setattr(inference, "_request_may_use_saved_provider_key", lambda _: True)
 
@@ -95,12 +113,26 @@ def test_embeddings_charge_the_serving_model_once(studio_embedder, kind):
         ),
     )
     source = "cloud" if kind == "connection" else "local"
-    limit(separate = True, local_cap = 9, cloud_cap = 9)
+    limit(separate = True, local_cap = 9, cloud_cap = 34)
     body = {"input": ["alpha", "beta"]}
     assert embeddings._http_error({**body, "dimensions": 4}).status_code == 400
     assert used(source) == 0
     assert embeddings._call(body)["usage"]["prompt_tokens"] == 9
-    assert used(source) == 9
+    if kind == "connection":
+        from core.rag import retrieval, ingestion
+
+        assert used(source) == 17
+        name = embeddings.rag_config.effective_embedding_model()
+        retrieval._query_vector("third", name)
+        assert used(source) == 34
+        with pytest.raises(usage_cap.TokenLimitReached):
+            ingestion._embed_pass(["fourth"], name)
+        assert len(calls) == 2
+    else:
+        assert used(source) == 9
+        if kind == "studio":
+            with pytest.raises(usage_cap.TokenLimitReached):
+                encode_with_identity(["document"], model_name = embeddings.MODEL)
     assert embeddings._http_error(body).status_code == 429
 
 

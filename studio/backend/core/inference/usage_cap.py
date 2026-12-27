@@ -7,7 +7,6 @@ import asyncio
 import functools
 import json
 import math
-import os
 import re
 import sqlite3
 import time
@@ -29,7 +28,7 @@ from auth.hashing import hash_password, verify_password
 from core.scheduled_tasks.schedule import resolve_timezone
 from loggers import get_logger
 from storage import usage_cap_db as db
-from storage.studio_db import on_wal_keeper_closed, usage_connection as connection
+from storage.studio_db import on_wal_keeper_closed, usage_connection as connection, usage_home_key
 from utils.account_context import current_account, current_account_id, run_as
 from utils.hf_endpoint import is_loopback_host
 
@@ -589,10 +588,7 @@ class _FollowedStream(httpx.SyncByteStream, httpx.AsyncByteStream):
 
 
 def _account_key():
-    return (
-        os.getenv("UNSLOTH_STUDIO_HOME") or os.getenv("STUDIO_HOME") or os.getenv("UNSLOTH_HOME"),
-        current_account_id(),
-    )
+    return usage_home_key(), current_account_id()
 
 
 def enabled() -> bool:
