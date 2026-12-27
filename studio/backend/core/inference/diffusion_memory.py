@@ -1830,11 +1830,29 @@ def with_other_programs(memory: DeviceMemory) -> DeviceMemory:
     )
 
 
+def _loaded_chat_servers() -> set[int]:
+    """Pids of loaded chat servers; one holding its lock (an unload, or part of a load) is skipped, not waited for."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    pids = set()
+    for backend in module._serving_backends_snapshot() if module is not None else ():
+        if backend._lock.acquire(blocking = False):
+            try:
+                if backend.is_loaded:
+                    pids.add(int(backend._process.pid))
+            finally:
+                backend._lock.release()
+    return pids
+
+
 def _only_other_programs_hold(memory: DeviceMemory) -> bool:
-    """WDDM: free plus what other programs hold is the idle card, so nothing of ours is still coming back."""
     if memory.free_mib is None or memory.total_mib is None:
         return False
-    others = other_programs_mib()
+    try:
+        from utils.hardware import linux_staying_bytes
+        staying = linux_staying_bytes(_loaded_chat_servers)
+    except Exception:  # noqa: BLE001
+        return False
+    others = other_programs_mib() if staying is None else staying // (1024 * 1024)
     return others > 0 and memory.free_mib + others >= _settle_idle_mib(memory.total_mib)
 
 
