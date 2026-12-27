@@ -1622,6 +1622,7 @@ class ToolLoopController:
         self._same_contents = self._same_content = 1
         self._awaiting_user = False
         self._asked_user = False
+        self._pictures: Any = None
 
     @property
     def asked_user(self) -> bool:
@@ -1642,11 +1643,32 @@ class ToolLoopController:
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
-        self._batch_names_a_tool = any(
+        names = [
             self.resolved_tool_name((call.get("function") or {}).get("name"))
-            in self._allowed_tool_names
             for call in tool_calls or ()
-        )
+        ]
+        self._batch_names_a_tool = any(name in self._allowed_tool_names for name in names)
+        self._pictures = None
+        if names.count("generate_image") > 1:
+            from .chat_media_swap import PictureBatch
+            self._pictures = PictureBatch()
+
+    def before_tool(self, decision: ToolCallDecision) -> None:
+        """In the tool's own thread: only a further picture runs while the chat model is away."""
+        if self._pictures is None:
+            return
+        if decision.tool_name == "generate_image":
+            from .chat_media_swap import picture_batch
+            picture_batch.set(self._pictures)
+        else:
+            self._pictures.close(None)
+
+    def end_batch(self, timeout: float | None = 1.0) -> bool:
+        """False while the chat model is still on its way back after the reply's pictures."""
+        if self._pictures is not None and not self._pictures.close(timeout):
+            return False
+        self._pictures = None
+        return True
 
     def is_answer_sign(self, name: Any) -> bool:
         return (

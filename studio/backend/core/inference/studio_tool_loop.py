@@ -2322,6 +2322,7 @@ async def _stream_with_studio_tools(
                 sent_tools = active_tools,
                 analyses = python_analyses,
             ) -> str:
+                controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
                     "timeout": None if tool_call_timeout >= 9999 else tool_call_timeout,
@@ -2529,6 +2530,8 @@ async def _stream_with_studio_tools(
         for started in started_fetches.values():
             await _settle_started_stream(started, cancel_event)
         started_fetches.clear()
+        while not await asyncio.to_thread(controller.end_batch):
+            yield _SSE_KEEPALIVE
 
         yield _status_sse("")
 

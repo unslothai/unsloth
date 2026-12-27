@@ -2075,6 +2075,7 @@ def run_safetensors_tool_loop(
                 _analyses = python_analyses,
                 _read = _started_read,
             ):
+                tool_controller.before_tool(_decision)
                 kwargs = dict(
                     cancel_event = cancel_event,
                     timeout = eff_timeout,
@@ -2278,6 +2279,8 @@ def run_safetensors_tool_loop(
                 batch_mcp_images.append(_completion_images)
                 batch_image_calls.append((len(conversation) - 1, decision))
 
+        while not tool_controller.end_batch():
+            yield {"type": "heartbeat"}
         # The turn that ends the loop offers no tools again, so do not ask for a retry there.
         over_cap_final = bool(over_cap) and (
             tool_controller.force_final_answer
