@@ -3746,7 +3746,7 @@ VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
 _IGPU_SMALL_SHARE_MIB = 8192
 # Left free beside the weights: a 2048 px picture took up to 10.5 GB with a decode in one piece.
 _IGPU_RESIDENT_ROOM_MIB = 12288
-# An encoder on the GPU changes the picture; a 2048 px decode in one piece took 6 GB of the RAM left to Windows.
+# A GPU encoder changes the picture; a 2048 px decode in one piece took 6 GB of the RAM left to Windows.
 _IGPU_RESIDENT_FLAGS = (
     *_SHARED_GPU_FLAGS,
     sd_cpp_args_mod.LEGACY_DIFFUSION_FA,
@@ -3776,7 +3776,6 @@ def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
 
 
 def _igpu_reserved_mib() -> int:
-    """Memory the firmware keeps for the only AMD GPU, outside the RAM the system reports; 0 if small."""
     try:
         if sys.platform == "win32":
             from core.inference.llama_cpp import LlamaCppBackend
@@ -3784,7 +3783,7 @@ def _igpu_reserved_mib() -> int:
         else:
             from core.inference.video_minimax_h3 import amdgpu_vram_reading
             size = amdgpu_vram_reading()[1]
-    except Exception as exc:  # noqa: BLE001 -- unread counts as shared RAM
+    except Exception as exc:  # noqa: BLE001
         logger.debug("sd_cpp.placement: reserved GPU memory unreadable: %s", exc)
         return 0
     mib = int(size or 0) >> 20
@@ -3810,20 +3809,17 @@ def _vulkan_card_free_mib(
 
 
 def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
-    """Offloading would only copy the weights between two parts of the same RAM and fill the smaller one."""
     from core.inference.diffusion_memory import _user_budget_reserve_mib
     from core.inference.sd_cpp_multigpu import file_mib
     from core.inference.video_minimax_h3 import vulkan_device_is_amd
 
     reserved = _igpu_reserved_mib()
-    # Asks only whether UNSLOTH_SD_CPP_VAE_GPU keeps the decode off the GPU.
     if not reserved or not sd_cpp_args_mod.gpu_vae_tile_size(reserved, 0):
         return False
     row = _vulkan_card_row(binary)
-    # Linux: the reserved memory can be a Radeon card's beside the Intel GPU sd.cpp uses.
+    # On Linux the reserved memory can be a Radeon's beside the Intel GPU sd.cpp uses.
     if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
         return False
-    # A lowered VRAM Budget keeps the offload that can enforce it.
     if (
         _user_budget_reserve_mib(reserved) > 0
         or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
@@ -3835,7 +3831,7 @@ def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
     free = _igpu_reserved_free_mib(row, reserved)
     spare = _offload_host_spare_mib(files)
     if not dit or spare is None or spare + weights < 0:
-        return False  # the text encoder does not fit the RAM
+        return False
     fits = weights + _IGPU_RESIDENT_ROOM_MIB <= free
     logger.info(
         "sd_cpp.placement: %s MiB of weights %s the %s MiB free in the GPU's own %s MiB",
@@ -3976,7 +3972,6 @@ def _steps_only_on_card(state: Any) -> Any:
         return state
     files, binary = state.files, getattr(state.server, "binary", None)
     if resident:
-        # Without the weights' copy in RAM the decode moves alone.
         at = flags.index("--vae-tile-size")
         size = _cpu_vae_tile_size(files, binary, getattr(state.family, "name", None))
         flags[at : at + 2] = ["--vae-tile-size", str(int(size))] if size else []

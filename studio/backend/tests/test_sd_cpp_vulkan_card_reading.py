@@ -190,12 +190,10 @@ RESIDENT = (
 
 @pytest.fixture
 def shared_pc(pc, monkeypatch):
-    """load(own GiB, ...) on a PC whose chip has ``own`` of the memory for itself and 32 GB are left for the system."""
     from core.inference import sd_cpp_multigpu, video_minimax_h3
 
     sizes = {"/m/k.gguf": 4577, "/m/v.sft": 320, "/m/l.gguf": 4796}
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
-    # Reads the RAM of the machine that runs the test.
     monkeypatch.setattr(bk, "_offload_would_exhaust_host_ram", lambda *a, **k: False)
     monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: True)
 
@@ -227,7 +225,6 @@ def shared_pc(pc, monkeypatch):
 @pytest.mark.parametrize("system", ["win32", "linux"])
 def test_a_model_stays_in_the_memory_the_chip_has_for_itself(shared_pc, system):
     flags, _ = shared_pc(96, system)
-    # The text encoder still runs on the processor: a GPU encoder draws another picture.
     assert flags == RESIDENT
 
 
@@ -237,7 +234,6 @@ def test_the_tile_does_not_follow_the_free_ram_of_the_moment(shared_pc):
 
 @pytest.mark.parametrize("missing, fits", [(4_897, True), (4_898, False)])
 def test_the_text_encoder_has_to_fit_the_ram(shared_pc, missing, fits):
-    # Short by the weights that stay on the GPU: there is room for the encoder alone.
     flags, _ = shared_pc(96, spare_mib = -missing)
     assert (flags == RESIDENT) is fits
 
@@ -264,7 +260,6 @@ def test_a_small_share_with_little_ram_left_decodes_on_the_processor(shared_pc):
 
 @pytest.mark.parametrize("used, stays", [(700, True), (20_000, False)])
 def test_another_program_in_that_memory_is_counted(shared_pc, used, stays):
-    # 4,897 MiB of weights and the room for a 2048 px picture.
     flags, _ = shared_pc(32, used = used)
     assert ("--offload-to-cpu" not in flags) is stays
 
@@ -312,7 +307,6 @@ def test_the_switch_restores_the_offload_there_too(shared_pc, monkeypatch):
 
 
 def test_the_decode_of_an_offload_counts_only_free_ram(monkeypatch):
-    # The Ryzen AI Max+ 395 with 96 of 128 GB for the graphics, read on 2026-12-26.
     monkeypatch.setattr(bk, "_offload_host_spare_mib", lambda _files: 7_596)
     row = {**_row(0, 108_844, igpu = True), "total_mib": 114_573}
     monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: [row]))
