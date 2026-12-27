@@ -2152,6 +2152,13 @@ class TestMinimaxM3:
         text = block.replace(f"{_M3_NS}</content>", "", 1)
         assert self._heal(text, [tool]) == ([], text)
 
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    def test_single_item_in_an_unresolved_union_is_not_guessed(self, union):
+        spec = {union: [{"type": "string"}, {"type": "object"}]}
+        tool = _client_tool("edit", {"options": spec})
+        text = _m3_block(("edit", _m3("options", _m3("item", "x"))))
+        assert self._heal(text, [tool]) == ([], text)
+
     def test_empty_elements_keep_their_declared_types(self):
         tool = _client_tool(
             "edit",

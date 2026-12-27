@@ -369,6 +369,8 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
     if not text.startswith(closer, end):
         return None
     if depth and kind != "object" and all(key == "item" for key, _ in fields):
+        if kind != "array" and (schema is not None or len(fields) == 1):
+            return None
         return [value for _, value in fields], end + len(closer)
     args = dict(fields)
     if len(args) != len(fields):
