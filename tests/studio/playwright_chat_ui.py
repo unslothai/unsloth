@@ -750,6 +750,10 @@ def parse_rgb(s):
 
 
 def exercise_floating_monitor_geometry(page):
+    # The swap row appears once the machine swaps, so a busy runner grew the card between readings.
+    page.add_style_tag(
+        content = '[data-testid="floating-monitor-swap"] { display: none !important; }'
+    )
     monitor = page.get_by_test_id("floating-monitor")
     monitor.wait_for(state = "visible", timeout = 10_000)
     monitor_handle = page.get_by_test_id("floating-monitor-drag-handle")

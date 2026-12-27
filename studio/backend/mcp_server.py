@@ -13,6 +13,7 @@ from studio_mcp.profile import AGENT, CHAT, CallerProfile
 from studio_mcp.surface import compact_schema, render, render_schema
 from studio_mcp.tool_access import StudioToolAccess
 from studio_mcp.tools import (
+    apps,
     audio,
     cancel,
     data,
@@ -58,6 +59,7 @@ TOOL_MODULES = (
     training,
     export,
     library,
+    apps,
     cancel,
 )
 

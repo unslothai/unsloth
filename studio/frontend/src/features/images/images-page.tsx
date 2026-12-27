@@ -2117,6 +2117,13 @@ export function ImagesPage({
     lorasRef.current = loras;
     sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
+  const typedLoraId = useRef("");
+  const applyLoraRecipe = (spec: { id: string }) => {
+    const recipe = loraPresetRecipe([spec], sortedLoras);
+    if (!recipe) return;
+    setSteps(recipe.steps);
+    setGuidance(recipe.guidance);
+  };
   const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
@@ -7725,8 +7732,14 @@ export function ImagesPage({
                         <Input
                           value={sel.id}
                           autoFocus={i === focusLoraRow}
-                          // One-shot, so a recipe restore mounting a row here stays unfocused.
-                          onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
+                          // One-shot, so a recipe restore mounting a row at this index stays unfocused.
+                          onFocus={() => {
+                            typedLoraId.current = sel.id;
+                            if (i === focusLoraRow) setFocusLoraRow(null);
+                          }}
+                          onBlur={() => {
+                            if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
+                          }}
                           list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                           placeholder="owner/name or owner/name:file.safetensors"
                           spellCheck={false}
@@ -7770,11 +7783,7 @@ export function ImagesPage({
                         onAdd={(spec, focusRow) => {
                           setFocusLoraRow(focusRow ? loras.length : null);
                           setLoras((prev) => [...prev, spec]);
-                          const preset = loraPresetRecipe([spec], sortedLoras);
-                          if (preset) {
-                            setSteps(preset.steps);
-                            setGuidance(preset.guidance);
-                          }
+                          applyLoraRecipe(spec);
                         }}
                       />
                     )}

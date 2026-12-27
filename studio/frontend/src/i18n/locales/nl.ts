@@ -779,6 +779,7 @@ export const nl = {
     sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
+    quoted: "Deze aanroep staat woord voor woord in een bestand, pagina of bericht van deze chat.",
   },
   askUser: {
     label: "Vraag",
@@ -961,7 +962,7 @@ export const nl = {
     title: "Invoerveld",
     draftPreview: "Opgemaakte voorvertoning tijdens typen",
     draftPreviewDescription:
-      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet.",
+      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet. Verzonden berichten worden ook opgemaakt weergegeven.",
     richPaste: "Opgemaakte tekst plakken",
     richPasteDescription: "Plakt links, tabellen en opmaak als Markdown. {shortcut} plakt platte tekst. Volledige rich-text-editor volgt binnenkort.",
     showContext: "Gebruik van contextvenster",
@@ -1701,6 +1702,8 @@ export const nl = {
       askChanges: "Vragen vóór wijzigingen",
       askAlways: "Altijd vragen",
       allowAlways: "Altijd toestaan",
+      shareAgents: "Delen met agents",
+      shareAgentsHint: "Agents die via MCP verbonden zijn, zoals Claude Code, kunnen deze app gebruiken zonder de inloggegevens te zien. Tools die op “Vragen” staan, kunnen ze niet uitvoeren.",
       allSettings: "Alle instellingen",
       saveAnyway: "Toch opslaan",
       slackAccess: "Slack-machtigingen",
@@ -5243,6 +5246,8 @@ export const nl = {
         exportModel: "Model exporteren",
         listMedia: "Opgeslagen media",
         voices: "Stemmen",
+        findAppTools: "App-tools zoeken",
+        useAppTool: "Gedeelde apps gebruiken",
         cancel: "Werk annuleren",
       },
       toolDescriptions: {
@@ -5268,6 +5273,8 @@ export const nl = {
         exportModel: "Een getraind model exporteren, bijvoorbeeld naar GGUF.",
         listMedia: "Opgeslagen afbeeldingen, audio en video's bekijken.",
         voices: "Stemmen tonen, opslaan, hernoemen of verwijderen.",
+        findAppTools: "Opzoeken wat de apps kunnen die je met agents deelt.",
+        useAppTool: "Een tool uitvoeren van een app die je met agents deelt.",
         cancel: "Lopend werk stoppen, zoals een training of een export.",
       },
     },

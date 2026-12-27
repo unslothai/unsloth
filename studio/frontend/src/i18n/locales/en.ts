@@ -710,6 +710,7 @@ export const en = {
     sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
+    quoted: "This call stands word for word in a file, page or message of this chat.",
   },
   askUser: {
     label: "Question",
@@ -870,7 +871,7 @@ export const en = {
     title: "Composer",
     draftPreview: "Formatted preview while typing",
     draftPreviewDescription:
-      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change.",
+      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change. Sent messages are shown formatted too.",
     richPaste: "Rich text paste",
     richPasteDescription: "Pastes links, tables and formatting as Markdown. {shortcut} pastes plain text. Full rich text composer coming soon.",
     showContext: "Context window usage",
@@ -1594,6 +1595,8 @@ export const en = {
       askChanges: "Ask before changes",
       askAlways: "Always ask",
       allowAlways: "Always allow",
+      shareAgents: "Share with agents",
+      shareAgentsHint: "Agents connected over MCP, such as Claude Code, can use this app without seeing its login. They can't run tools set to Ask.",
       allSettings: "All settings",
       saveAnyway: "Save anyway",
       yours: "Your connected apps",
@@ -4922,6 +4925,8 @@ export const en = {
         exportModel: "Export model",
         listMedia: "Saved media",
         voices: "Voices",
+        findAppTools: "Find app tools",
+        useAppTool: "Use shared apps",
         cancel: "Cancel work",
       },
       toolDescriptions: {
@@ -4947,6 +4952,8 @@ export const en = {
         exportModel: "Export a trained model, for example to GGUF.",
         listMedia: "Browse saved images, audio and videos.",
         voices: "List, save, rename or delete saved voices.",
+        findAppTools: "Look up what the apps you share with agents can do.",
+        useAppTool: "Run a tool of an app you share with agents.",
         cancel: "Stop running work, such as a training run or an export.",
       },
     },

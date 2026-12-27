@@ -125,6 +125,7 @@ import {
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
   extractCreatedFiles,
+  folderSession,
   isSandboxFileList,
   isSandboxToolResult,
   type SandboxFile,
@@ -609,6 +610,11 @@ import {
 } from "./chat-generation-api";
 import { isDurableRunCandidate, turnRequiresLegacyStream } from "./durable-gate";
 import {
+  forgetPageBoundReply,
+  stopRepliesWaitingOnThisPage,
+  trackPageBoundReply,
+} from "../utils/page-bound-replies";
+import {
   evictedSlotsFrom,
   resyncEvicted,
   toastEvicted,
@@ -630,7 +636,14 @@ function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = tr
   return [ASK_USER_TOOL_NAME];
 }
 
-function resumableLegacyStream(): { id: string; stop: () => void } {
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", (event) => {
+    // A persisted page can come back and answer.
+    if (!event.persisted) stopRepliesWaitingOnThisPage(useChatRuntimeStore.getState().toolConfirmations);
+  });
+}
+
+function resumableLegacyStream(runId: string): { id: string; stop: () => void } {
   const id = newResumableStreamId();
   let refreshed = false;
   const stop = async (attempt = 0): Promise<void> => {
@@ -652,6 +665,7 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
     }
     if (attempt < 20) setTimeout(() => void stop(attempt + 1), Math.min(1_000 * 2 ** attempt, 30_000));
   };
+  trackPageBoundReply(runId, () => void stop());
   return { id, stop: () => void stop() };
 }
 
@@ -6020,7 +6034,10 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
+          ? withSandboxAttachmentPaths(
+              survivingMessages,
+              sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
+            )
           : { messages: survivingMessages, sandboxAttachments: [] };
       let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {
@@ -6800,6 +6817,7 @@ export function createOpenAIStreamAdapter(
         generationToolCallId?: string;
         toolApprovalId?: string;
         mcpConnection?: string;
+        quotedCall?: boolean;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -8132,7 +8150,7 @@ export function createOpenAIStreamAdapter(
                     kvCacheHint,
                     runtime.keepRunningWhenTabClosed === true &&
                       !turnRequiresLegacyStream(requestPayload)
-                      ? { resumable: resumableLegacyStream() }
+                      ? { resumable: resumableLegacyStream(cancelId) }
                       : undefined,
                   );
             const canPublish = createStreamPublishGate();
@@ -8692,6 +8710,7 @@ export function createOpenAIStreamAdapter(
                   );
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
+                  const quotedCall = toolEvent.quoted_call === true;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8699,7 +8718,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, ...(quotedCall ? { quotedCall } : {}) } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8747,6 +8766,7 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
+                        quotedCall,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);
@@ -10102,6 +10122,7 @@ export function createOpenAIStreamAdapter(
         if (!keepMinPRecovery) minPRecoveryGuard?.dispose();
         // Always release both ids, or a claimed run with a dead stream is never recovered.
         releaseLiveGenerationRun(cancelId);
+        forgetPageBoundReply(cancelId);
         if (generationRunId) releaseLiveGenerationRun(generationRunId);
         if (
           generationRunId &&
