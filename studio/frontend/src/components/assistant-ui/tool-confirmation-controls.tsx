@@ -178,6 +178,7 @@ export function ToolConfirmationControls({
   const selectionActive = useChatNavigationStore((s) => s.selectionActive);
   const keyboardReady =
     !disclosure &&
+    !quoted &&
     chatActive &&
     !fullAccessOpen &&
     soleRequest &&

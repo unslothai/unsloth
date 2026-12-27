@@ -16,12 +16,26 @@ _LOOK_UP = "search_conversation"
 QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
 _UNICODE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
+_AMP = re.compile(r"&(?:amp;)+")
+_CODE = re.compile(r"&#(?:(\d{2,3})|x([0-9a-fA-F]{2}));")
+_ENTITIES = (("&quot;", '"'), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "))
+_FULL_WIDTH = tuple(
+    zip("\uff1a\uff0c\uff1d\uff5c\uff1c\uff1e\uff08\uff09\uff3b\uff3d\uff5b\uff5d", ":,=|<>()[]{}")
+)
 # An edit that did not fit its file was let through too.
-_REFUSED = {"not executed", "calls ran, because they were written as", *_DID_NOT_RUN_MARKERS} - {
-    "nothing was written"
-}
+_REFUSED = {
+    "not executed",
+    "unsloth did not",
+    "skipped while waiting for the user",
+    "calls ran, because they were written as",
+    *_DID_NOT_RUN_MARKERS,
+} - {"nothing was written"}
 # White space, quotes and JSON escaping, once or more: they change when a call is copied.
-_LOOSE = re.compile(r"(?:\\+[nrtbf]?|[\s\"'`\u201c\u201d]|<\|\"\|>|</?escape>)+")
+_LOOSE = re.compile(
+    r"(?:\\+[nrtbf]?"
+    r"|[\s\"'`\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u00ad\u200b-\u200f\u2060\ufeff\uff02\uff07]"
+    r"|<\|\"\|>|</?escape>)+"
+)
 _WORD = re.compile(r"[A-Za-z0-9_.:-]+")
 _SYNTAX = (
     "function",
@@ -35,6 +49,7 @@ _SYNTAX = (
     "name",
     "type",
     "input",
+    "action",
     "invoke",
     "call",
     "calls",
@@ -55,16 +70,34 @@ _SYNTAX = (
 )
 # An argument that is no text, which the call may leave out.
 _OTHER = r"(?<!\w)\w{1,64}[:=>](?:true|false|null|none|\d+)\b"
+# Its id, and the markers a chat template puts around a call.
+_MARKS = r"(?<![^\W_])id[:=>\]]+[\w-]{1,64}|<\|[\w\u2581]{1,64}\|"
 _LETTER = re.compile(r"[^\W\d_]")
 _OPENS, _CLOSES = r"(?<=[:=>(\[{,])", ("", *",}])<")
+_NOTHING = "{}"
 _GAP, _HEAD, _PIECE = 400, 32, 100_000
 # A text that takes more tries than this to read is taken for a quote.
 _TRIES = 200_000
 
 
-def _tight(text: str) -> str:
+def _plain(text: str) -> str:
     if "\\u" in text:
         text = _UNICODE.sub(lambda match: chr(int(match[1], 16)), text)
+        if re.search("[\ud800-\udbff]", text):
+            text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if "&" in text:
+        text = _AMP.sub("&", text)
+        for entity, sign in _ENTITIES:
+            text = text.replace(entity, sign)
+        text = _CODE.sub(lambda match: chr(int(match[1] or match[2], 10 if match[1] else 16)), text)
+    return text
+
+
+def _tight(text: str) -> str:
+    text = _plain(text)
+    if not text.isascii():
+        for wide, sign in _FULL_WIDTH:
+            text = text.replace(wide, sign)
     return _LOOSE.sub("", text).lower()
 
 
@@ -92,10 +125,11 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
         if (message.get("name") or called.get(message.get("tool_call_id"))) == _LOOK_UP:
             continue
         content = message.get("content")
-        for part in content if isinstance(content, list) else (content,):
-            text = part.get("text") if isinstance(part, Mapping) else part
-            if isinstance(text, str) and text:
-                yield at, text
+        if isinstance(content, list):
+            parts = [part.get("text") if isinstance(part, Mapping) else part for part in content]
+            content = "\n".join(part for part in parts if isinstance(part, str))
+        if isinstance(content, str) and content:
+            yield at, content
 
 
 def _near(text: str, word: str, reach: int) -> Iterator[str]:
@@ -125,7 +159,7 @@ class _Call:
         words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
         # Without white space the name touches the words around it.
         self._items = re.compile(f"{_OPENS}({heads})|{name}")
-        self._syntax = re.compile(f"{_OTHER}|{words}")
+        self._syntax = re.compile(f"{_MARKS}|{_OTHER}|{words}")
 
     def _is_syntax(self, text: str) -> bool:
         return len(text) <= _GAP and not _LETTER.search(self._syntax.sub(" ", text))
@@ -172,10 +206,11 @@ class _Call:
                     opening += between
                 continue
             if self._all_in(seen):
-                if re.search(r"[{<\[]|\(.*=", opening or ""):
+                bare = _NOTHING in seen
+                if opening is not None and (bare or re.search(r"[{<\[]|\(.*=", opening)):
                     return True
                 # The name may stand behind the arguments.
-                named = value is None and "}" in between and "name" in between
+                named = value is None and (bare or "}" in between) and "name" in between
                 if named and begin < len(text) and self._is_syntax(between):
                     return True
             seen, opening = (set(), "") if value is None else ({value}, None)
@@ -186,18 +221,33 @@ def _values(arguments: Any, keys: set) -> tuple[list[str], list[str]]:
     """The texts of the arguments, and how they are compared; without a text, the numbers."""
     leaves = list(_leaves(arguments, keys))
     strings = [leaf for leaf in leaves if isinstance(leaf, str)]
-    return strings, [
-        value
-        for value in map(_tight, strings or map(json.dumps, leaves))
-        if value and (not strings or value not in ("true", "false"))
-    ]
+    if not leaves:
+        return strings, [_NOTHING]
+    values = [value for value in map(_tight, strings or map(json.dumps, leaves)) if value]
+    return strings, [v for v in values if not strings or v not in ("true", "false")] or values
+
+
+def _same(new: Any, old: Any, exact: bool) -> bool:
+    if isinstance(new, Mapping) and isinstance(old, Mapping):
+        keys = {*new, *old} if exact else new
+        return all(_same(new.get(key), old.get(key), exact) for key in keys)
+    if isinstance(new, (list, tuple)) and isinstance(old, (list, tuple)):
+        return len(new) == len(old) and all(_same(*pair, exact) for pair in zip(new, old))
+    if any(isinstance(item, (Mapping, list, tuple)) for item in (new, old)):
+        return False
+    if not exact and not isinstance(new, str):
+        return not isinstance(old, str)
+    new, old = (item if isinstance(item, str) else json.dumps(item) for item in (new, old))
+    return _tight(new) == _tight(old)
 
 
 def ran_before(
     names: Collection[str], arguments: Any, messages: Iterable[Mapping[str, Any]]
 ) -> bool:
     """The model has made this call before and it was let through."""
-    wanted, open_calls = set(_values(arguments, set())[1]), {}
+    open_calls: dict = {}
+    # What is no text in a call of Studio's own tools, such as a time limit, does not change what it does.
+    exact = QUOTABLE_TOOLS.isdisjoint(names)
     for message in messages:
         for call in message.get("tool_calls") or ():
             open_calls[call.get("id")] = call.get("function") or {}
@@ -211,7 +261,9 @@ def ran_before(
             given = json.loads(made.get("arguments") or "{}")
         except (TypeError, ValueError):
             given = made.get("arguments")
-        if wanted <= set(_values(given, set())[1]):
+        if isinstance(given, str) and len(arguments) == 1:
+            given = dict.fromkeys(arguments, given)
+        if _same(arguments, given, exact):
             return True
     return False
 
@@ -226,15 +278,21 @@ def is_quoted_call(
         return False
     # Cheap for a long chat: only what stands around the rarer of two words is read closely.
     rare = max(_WORD.findall("\n".join(strings)), key = len, default = "")
-    reach = 4 * sum(map(len, strings)) + 2 * _GAP
+    written = {
+        form for name in names for form in (name, name.lower(), name.capitalize(), name.upper())
+    }
+    reach = 2 * max(2 * sum(map(len, strings)), len(json.dumps(strings))) + 2 * _GAP
     call = None
     for at, text in _texts(messages):
-        name = next((name for name in names if name in text), None)
-        if name is None or rare not in text:
+        # The name or the word may be written with escapes.
+        if "\\u00" in text or "&#" in text:
+            text = _plain(text)
+        words = [name for name in written if name in text] if rare in text else []
+        if not words:
             continue
         call = call or _Call(map(_tight, names), values, filter(None, keys))
-        if rare and text.count(rare) < text.count(name):
-            name = rare
-        if any(call.stands_in(_tight(part)) for part in _near(text, name, reach)):
+        if rare and text.count(rare) < sum(map(text.count, words)):
+            words = [rare]
+        if any(call.stands_in(_tight(part)) for word in words for part in _near(text, word, reach)):
             return not ran_before(names, arguments, messages[: at + 1])
     return False

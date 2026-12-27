@@ -2214,7 +2214,8 @@ class ToolLoopController:
         elif decision.action == "schema_needed":
             self.release_mcp_listing = True
         elif decision.action == "quoted":
-            if any(call.action == "quoted" for call in self._history[: self._batch_start]):
+            earlier = self._history[: self._batch_start]
+            if any(call.action == "quoted" and call.key == decision.key for call in earlier):
                 self._force_final_answer = True
         # After the rounds end any repeat is final, so a later call in the batch cannot offer a tool again.
         if decision.action == "duplicate" and self._force_final_answer:

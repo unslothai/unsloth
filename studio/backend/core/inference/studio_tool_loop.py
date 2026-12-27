@@ -1938,6 +1938,7 @@ async def _stream_with_studio_tools(
                 for message in conversation
                 if isinstance(message, dict) and message.get("role") == "system"
             ]
+            extend_live_branch()
             conversation[:] = [
                 *system_messages,
                 compaction_message,

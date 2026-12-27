@@ -21,6 +21,7 @@ function label(node: Node): unknown {
 }
 
 function harness({ owner = true, disclosure = false, quoted = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
+  const shortcuts: Array<{ enabled: boolean }> = [];
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [];
   const values: unknown[] = [];
   let index = 0, epoch = 0;
@@ -89,7 +90,7 @@ function harness({ owner = true, disclosure = false, quoted = false, grantedThre
           values ? `${key} ${Object.values(values).join(",")}` : key,
       },
       "@/features/settings": {
-        COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: () => {},
+        COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: (_id: string, _run: unknown, options: { enabled: boolean }) => { shortcuts.push(options); },
       },
       "@/features/chat/side-chat-focus": { useChatShortcutClaims: () => () => true },
       "@/features/chat": {
@@ -111,7 +112,7 @@ function harness({ owner = true, disclosure = false, quoted = false, grantedThre
     return element;
   };
   return {
-    render, get, requests, grants, state, alwaysApps,
+    render, get, requests, shortcuts, grants, state, alwaysApps,
     setAnswer: (next: () => Promise<boolean>) => { answer = next; },
     changeAccount: () => { epoch += 1; },
     runEffects: () => { for (const effect of effects) effect(); },
@@ -202,6 +203,11 @@ test("a quoted call waits for a press on its own card", async () => {
     assert.deepEqual(h.requests, []);
     assert.equal(controls(nodes), "Allow|Deny");
     assert.ok(nodes.some((node) => node.props["data-slot"] === "quoted-call"));
+  }
+  for (const quoted of [false, true]) {
+    const h = harness({ quoted });
+    h.render("python");
+    assert.deepEqual(h.shortcuts.map((shortcut) => shortcut.enabled), [!quoted, !quoted]);
   }
 });
 
