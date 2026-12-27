@@ -392,9 +392,14 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
     return context_length - min(requested, max(1, context_length // 4))
 
 
-def reply_lends(context_length: int, max_tokens: Optional[int]) -> int:
-    """What a prompt may borrow of the room kept for the reply."""
-    return (context_length - prompt_budget(context_length, max_tokens)) // 4
+def reply_lends(
+    context_length: int,
+    max_tokens: Optional[int],
+    prompt_tokens: int = 0,
+) -> int:
+    """What a prompt may still borrow of the room kept for the reply."""
+    target = prompt_budget(context_length, max_tokens)
+    return (context_length - target) // 4 - max(0, prompt_tokens - target)
 
 
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.

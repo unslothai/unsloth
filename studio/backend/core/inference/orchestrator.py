@@ -3566,7 +3566,11 @@ class InferenceOrchestrator:
                     prompt_budget(context_length, fit_max_tokens), compaction_headroom_ratio
                 )
                 - int(truncation.get("prompt_tokens_after") or 0),
-                lent = reply_lends(context_length, fit_max_tokens),
+                lent = reply_lends(
+                    context_length,
+                    fit_max_tokens,
+                    int(truncation.get("prompt_tokens_after") or 0),
+                ),
                 # A rescued refusal may evict messages; archive them without recall.
                 recall_done = (recall_done and not released) or not truncation["fits"],
                 recall_budget_tokens = recall_budget,
