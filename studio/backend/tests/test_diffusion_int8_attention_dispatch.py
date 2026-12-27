@@ -334,6 +334,80 @@ def test_auto_leaves_a_two_expert_wan_alone_and_keeps_a_one_expert_wan(card, mon
     assert D.two_expert_pipeline(pipe) and not D.two_expert_pipeline(one)
 
 
+@pytest.mark.parametrize(
+    "arch, platform, quantized, routed",
+    [
+        ("gfx1151", "linux", True, 8),
+        ("gfx1151", "linux", False, 0),
+        ("gfx1151", "win32", True, 0),
+        ("gfx1201", "linux", True, 0),
+    ],
+)
+def test_a_two_expert_wan_takes_it_on_ryzen_ai_max_with_quantized_weights(
+    card, monkeypatch, arch, platform, quantized, routed
+):
+    pipe = _Pipe(_wan_dit())
+    pipe.transformer_2 = _wan_dit()
+    for dit in (pipe.transformer, pipe.transformer_2):
+        dit.set_attention_backend("native")
+        if quantized:
+            linear = dit.blocks[0].ffn.net[2]
+            linear.weight = torch.nn.Parameter(
+                torch.zeros_like(linear.weight, dtype = torch.int8), requires_grad = False
+            )
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, arch)
+    monkeypatch.setattr(
+        D, "ROCM_AUTO_DITS", {(arch, platform): frozenset({"WanTransformer3DModel"})}
+    )
+    monkeypatch.setattr(D.sys, "platform", platform)
+    assert D.install(pipe, _TARGET) == routed
+    assert D.routed_count(pipe) == routed
+    pipe.transformer_2 = None
+    D.remove(pipe)
+    assert D.install(pipe, _TARGET) == 4
+
+
+@pytest.mark.parametrize("second", [True, False])
+@pytest.mark.parametrize("first", [True, False])
+def test_every_decider_judges_each_of_two_experts_by_its_own_weights(
+    card, monkeypatch, first, second
+):
+    from core.inference.video import _SecondDiTView
+
+    def quantize(dit, on):
+        linear = dit.blocks[0].ffn.net[2]
+        dtype = torch.int8 if on else torch.bfloat16
+        linear.weight = torch.nn.Parameter(linear.weight.detach().to(dtype), requires_grad = False)
+
+    pipe = _Pipe(_wan_dit())
+    pipe.transformer_2 = _wan_dit()
+    ms = {4096: {"incumbent": 20.0, "int8": 9.0}}
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0, "ms": ms}, impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    judged = []
+    monkeypatch.setattr(I, "install_int8_attention", lambda dit, **k: judged.append(dit) or 0)
+
+    def check(wanted):
+        dits = (pipe.transformer, pipe.transformer_2)
+        for dit, on in zip(dits, wanted):
+            dit.set_attention_backend("native")
+            quantize(dit, on)
+        for view, seen in ((pipe, wanted), (_SecondDiTView(pipe), wanted[1:])):
+            assert D.settles_without_flash(view, _TARGET) == all(seen)
+            judged.clear()
+            I.install_auto(view, _TARGET)
+            assert [d is view.transformer for d in judged] == [True] * seen[0]
+            assert D.install(view, _TARGET) == 4 * sum(seen)
+            routed = [D.routed_count(_Pipe(d)) for d in dits]
+            assert routed == [4 * on for on in wanted]
+
+    check((first, second))
+    pipe.transformer_2 = _wan_dit()
+    check((first, not second))
+
+
 def test_the_unset_speed_rule_leaves_wan_as_on_base(card, monkeypatch):
     assert (
         D.SPEED_UNSET_DITS
