@@ -20279,7 +20279,8 @@ class DiffusionBackend:
                             f"tensor parallelism cannot run adapter {name}: {why}"
                         )
                     lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
-            lora_files.set_adapter_weights(pipe, names, weights)
+                # inside: the room is priced from the active adapters
+                lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:

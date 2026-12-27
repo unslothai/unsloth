@@ -431,6 +431,18 @@ def test_a_larger_picture_makes_more_room_for_a_kept_lora(rig, monkeypatch):
     assert lm.KEPT_ATTR not in vars(rig.pipe)
 
 
+def test_every_picked_lora_is_active_when_the_room_is_priced(rig, monkeypatch):
+    from core.inference import diffusion_lora_memory as lm
+
+    seen = []
+    active = lambda m: {  # noqa: E731
+        n for layer in m.modules() if hasattr(layer, "lora_A") for n in layer.active_adapters
+    }
+    monkeypatch.setattr(lm, "forward_mib", lambda m: seen.append(active(m)) or 1)
+    rig.apply([("a", 1.0), ("b", 0.6)])
+    assert seen == [{"a", "b"}]
+
+
 def test_a_copy_made_for_another_reason_stays_in_ram(rig):
     _drop_resident_copies(rig.encoder)
     rig.apply([("a", 1.0)])
