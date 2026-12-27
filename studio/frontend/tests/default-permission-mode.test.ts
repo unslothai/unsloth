@@ -496,5 +496,40 @@ test("invalid saved choices allow nothing", async () => {
     browser.store.set(ALWAYS_PREFIX + bad, "1");
   }
   browser.store.set(ALWAYS_PREFIX + '["a:b","terminal"]', "broken");
+  browser.store.set(ALWAYS_PREFIX + '["a:b","python"]', "Infinity");
+  browser.store.set(ALWAYS_PREFIX + '["a:b","read_file"]', "1.5");
   assert.equal((await load("always-allow-bad"))().alwaysAllowToolsBySession.size, 0);
+});
+
+test("a delayed storage event neither revives a revoked tool nor rescans an already synced window", async () => {
+  const state = await load("approval-events");
+  state().allowToolAlways("_default:a", "terminal");
+  state().allowToolAlways("_default:b", "terminal");
+  const [a, b] = savedKeys();
+  browser.store.delete(a);
+  browser.store.delete(b);
+  browser.fireWindowEvent("storage", { key: a, newValue: null });
+  const cleared = state().alwaysAllowToolsBySession;
+  assert.equal(cleared.size, 0);
+  browser.fireWindowEvent("storage", { key: b, newValue: "1" });
+  assert.equal(state().alwaysAllowToolsBySession, cleared);
+  browser.store.set(b, "2");
+  browser.fireWindowEvent("storage", { key: b, newValue: null });
+  assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:b"]);
+});
+
+test("the saving window drops evicted grants but keeps memory-only choices", async () => {
+  for (let i = 0; i < 500; i++) {
+    browser.store.set(ALWAYS_PREFIX + JSON.stringify([`p:${i}`, "terminal"]), String(i + 1));
+  }
+  const state = await load("approval-limit");
+  state().allowToolAlways("p:0", "mcp__app__send", "conn");
+  state().allowToolAlways("p:500", "terminal");
+  assert.equal(savedKeys().length, 500);
+  assert.deepEqual([...state().alwaysAllowToolsBySession.get("p:0")!], [["mcp__app__send", "conn"]]);
+  assert.equal(state().alwaysAllowToolsBySession.get("p:500")?.get("terminal"), "");
+  browser.store.set(ALWAYS_PREFIX + '["p:0","terminal"]', "1");
+  const reopened = (await load("approval-limit-on-open"))().alwaysAllowToolsBySession;
+  assert.equal(reopened.size, 500);
+  assert.equal(reopened.has("p:0"), false);
 });

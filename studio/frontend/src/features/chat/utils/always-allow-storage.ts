@@ -20,7 +20,7 @@ function canSave(scope: string, tool: string, connection: string, temporary?: Re
 
 function grantKeys(): string[] {
   const keys: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
+  for (let i = 0, n = localStorage.length; i < n; i++) {
     const key = localStorage.key(i);
     if (key?.startsWith(ALWAYS_ALLOW_PREFIX)) keys.push(key);
   }
@@ -36,12 +36,35 @@ function parseKey(key: string): [string, string] | undefined {
   } catch { /* malformed key */ }
 }
 
-export function loadAlwaysAllowed(current?: Grants, temporary?: ReadonlyMap<string, unknown>): Grants {
+function savedAt(key: string): number {
+  const raw = localStorage.getItem(key);
+  const time = Number(raw);
+  return Number.isSafeInteger(time) && time > 0 && String(time) === raw ? time : 0;
+}
+
+function recentFirst(keys: string[]) {
+  return keys.map(key => ({ key, time: savedAt(key) })).sort((a, b) => b.time - a.time);
+}
+
+export function loadAlwaysAllowed(
+  current?: Grants,
+  temporary?: ReadonlyMap<string, unknown>,
+  changedKey?: string | null,
+): Grants {
   const grants: Grants = new Map();
   try {
-    for (const key of grantKeys()) {
+    // One reset sends one event per key. The first refresh can cover the whole batch.
+    if (current && changedKey) {
+      const pair = parseKey(changedKey);
+      if (!pair) return current;
+      const allowed = current.get(pair[0])?.get(pair[1]) === "";
+      if (allowed === Boolean(savedAt(changedKey))) return current;
+    }
+    const keys = grantKeys();
+    const recent = keys.length > MAX_GRANTS ? recentFirst(keys).slice(0, MAX_GRANTS).map(item => item.key) : keys;
+    for (const key of recent) {
       const pair = parseKey(key);
-      if (!pair || !canSave(pair[0], pair[1], "", temporary) || !(Number(localStorage.getItem(key)) > 0)) continue;
+      if (!pair || !canSave(pair[0], pair[1], "", temporary) || !savedAt(key)) continue;
       const [scope, tool] = pair;
       grants.set(scope, (grants.get(scope) ?? new Map()).set(tool, ""));
     }
@@ -59,15 +82,26 @@ export function loadAlwaysAllowed(current?: Grants, temporary?: ReadonlyMap<stri
 }
 
 // Independent keys: a concurrent grant must never rewrite another window's revocation.
-export function rememberTool(scope: string, tool: string, connection: string, temporary: ReadonlyMap<string, unknown>): void {
+export function rememberTool(
+  scope: string, tool: string, connection: string,
+  temporary: ReadonlyMap<string, unknown>, next: Grants,
+): void {
   if (!canSave(scope, tool, connection, temporary)) return;
   try {
     localStorage.setItem(ALWAYS_ALLOW_PREFIX + JSON.stringify([scope, tool]), String(Date.now()));
+    if (localStorage.length <= MAX_GRANTS) return;
     const keys = grantKeys();
     if (keys.length <= MAX_GRANTS) return;
-    const ages = keys.map(key => ({ key, time: Number(localStorage.getItem(key)) || 0 }));
-    ages.sort((a, b) => a.time - b.time);
-    for (const { key } of ages.slice(0, -MAX_GRANTS)) localStorage.removeItem(key);
+    for (const { key } of recentFirst(keys).slice(MAX_GRANTS)) {
+      localStorage.removeItem(key);
+      const pair = parseKey(key);
+      if (!pair || next.get(pair[0])?.get(pair[1]) !== "" || !canSave(pair[0], pair[1], "", temporary)) continue;
+      const [session, name] = pair;
+      const tools = new Map(next.get(session));
+      tools.delete(name);
+      if (tools.size) next.set(session, tools);
+      else next.delete(session);
+    }
   } catch { /* memory only */ }
 }
 

@@ -7464,9 +7464,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => {
       const current = state.alwaysAllowToolsBySession.get(sessionId);
       if (current?.get(toolName) === connection) return state;
-      rememberTool(sessionId, toolName, connection, temporaryChatSettings);
       const next = new Map(state.alwaysAllowToolsBySession);
       next.set(sessionId, new Map(current ?? []).set(toolName, connection));
+      rememberTool(sessionId, toolName, connection, temporaryChatSettings, next);
       return { alwaysAllowToolsBySession: next };
     }),
   forgetToolsAllowed: (toolPrefix) =>
@@ -8151,7 +8151,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key.startsWith(ALWAYS_ALLOW_PREFIX)) {
       useChatRuntimeStore.setState((state) => ({
-        alwaysAllowToolsBySession: loadAlwaysAllowed(state.alwaysAllowToolsBySession, temporaryChatSettings),
+        alwaysAllowToolsBySession: loadAlwaysAllowed(state.alwaysAllowToolsBySession, temporaryChatSettings, event.key),
         chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + (event.newValue === null ? 1 : 0),
       }));
       return;
