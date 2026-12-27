@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _launch_plan_harness as H  # noqa: E402
+from _sparse_file import extend_sparse  # noqa: E402
 
 import core.inference.llama_cpp as L  # noqa: E402
 
@@ -46,7 +47,7 @@ def test_who_gets_it(tmp_path, monkeypatch, switch, short_dgx_spark, grows):
 def test_what_the_plan_leaves(tmp_path):
     projector = tmp_path / "mmproj.gguf"
     with open(projector, "wb") as f:
-        f.truncate(1200 << 20)
+        extend_sparse(f, 1200 << 20)
     pictures = ["--mmproj", str(projector)]
     # The launch that left 0.95 to 1.47 GiB on a DGX Spark.
     assert L._planned_ram_left_mib([*CMD, "--fit-target", "2563", *pictures]) == 1539
