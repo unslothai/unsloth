@@ -59453,10 +59453,11 @@ async def _generate_diffusion_image_run(
         if request.detailer is not None
         else None
     )
-    # An edit naming no size matches Image 1, not the schema's 1024 square default.
-    size_omitted = request.workflow == "edit" and not (
-        {"width", "height"} & request.model_fields_set
-    )
+    # An edit naming no size matches Image 1, not the schema's 1024 square default. An edit-only model
+    # needs no workflow field; for img2img no size is that same default.
+    size_omitted = (
+        request.workflow == "edit" or (request.workflow is None and request.init_image is not None)
+    ) and not ({"width", "height"} & request.model_fields_set)
     txt2img_size_omitted = (
         request.workflow is None
         and request.init_image is None

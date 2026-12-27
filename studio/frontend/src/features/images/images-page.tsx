@@ -7424,7 +7424,9 @@ export function ImagesPage({
                     hint={
                       imageWord === "Picture"
                         ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
-                        : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
+                        : maxExtras === 0
+                          ? "The image to edit. Describe the change in the instruction below."
+                          : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
                     }
                   >
                     <ImageDropzone value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
