@@ -1739,6 +1739,9 @@ def _model_parallel_refuses_save(method):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             model = args[0] if args else kwargs.get("model", kwargs.get("self"))
+            if isinstance(model, torch.nn.Module):
+                from .models._decode_promote import whole_layers_for_export
+                whole_layers_for_export(model)
             if model is not None and _is_unsloth_pipeline_parallel(model):
                 # UNSLOTH_PP_SIZE: the whole model is put back on every rank and rank 0 exports; refused otherwise.
                 _refuse_model_parallel_export(model, method)
@@ -12206,6 +12209,9 @@ def patch_saving_functions(model, vision = False):
             quant_state = nullcontext()
             warn_expert_lora_servers(self)
         else:
+            from .models._decode_promote import whole_layers_for_export
+
+            whole_layers_for_export(self)
             quant_state = _save_bare_params4bit_quant_state(self)
             args, kwargs = _with_bare_params4bit_state_dict(self, original, args, kwargs)
         if kwargs.get("safe_serialization", True) is None:

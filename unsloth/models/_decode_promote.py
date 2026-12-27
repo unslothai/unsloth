@@ -523,6 +523,13 @@ def demote_for_training(model):
     return moved, nbytes
 
 
+def whole_layers_for_export(model):
+    """A generate that caches routed experts leaves other experts' rows in the stacks, and an older unsloth_zoo gives
+    those stacks to an export."""
+    if cached_experts(model) is not None:
+        demote_for_training(model)
+
+
 def _after_out_of_memory(swapper):
     """Host RAM layers first retry with the larger floor; otherwise promotion stays off for the process."""
     if (

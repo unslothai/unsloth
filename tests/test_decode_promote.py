@@ -871,6 +871,44 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
+@pytest.mark.parametrize("keyword", [False, True])
+def test_an_export_after_a_generate_reads_whole_layers(monkeypatch, keyword):
+    from unsloth import save
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    sw, seen = _ExpertSwapper(layers = 12), []
+    sw.lift_experts({})
+    model = _Model(sw)
+    export = save._model_parallel_refuses_save("save_pretrained_merged")(
+        lambda model: seen.append(sw._experts)
+    )
+    export(model = model) if keyword else export(model)
+    assert seen == [None]
+
+
+def test_save_pretrained_of_a_whole_model_after_a_generate_reads_whole_layers(
+    monkeypatch, tmp_path
+):
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from unsloth.save import patch_saving_functions
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 8,
+            hidden_size = 8,
+            intermediate_size = 8,
+            num_hidden_layers = 1,
+            num_attention_heads = 1,
+        )
+    )
+    patch_saving_functions(model)
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    model.save_pretrained(tmp_path)
+    assert sw._experts is None
+
+
 @pytest.mark.parametrize(
     "platform, hip, value, on",
     [
