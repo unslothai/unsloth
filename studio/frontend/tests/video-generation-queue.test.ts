@@ -120,7 +120,7 @@ test("a batch member resumes its own progress without adopting the parent", asyn
 
 test("Cancel while rendering names the followed clip, so a successor of the account is never stopped", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.match(page, /const videoId = queuedVideoId \?\? genVideoId\.current \?\? undefined;[\s\S]{0,200}stopFollowed\(videoId\)/);
+  assert.match(page, /stopFollowed\(queuedVideoId \?\? genVideoId\.current \?\? undefined\)/);
   assert.doesNotMatch(page, /cancelVideoGeneration\((queuedVideoId \?\? undefined)?\)/);
 });
 
