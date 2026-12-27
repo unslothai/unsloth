@@ -19,11 +19,8 @@ interface ApiLlamaCppPathSettings {
   source: LlamaCppPathSettings["source"];
   editable: boolean;
   available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   resolved_binary: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   environment_variable: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
 }
 

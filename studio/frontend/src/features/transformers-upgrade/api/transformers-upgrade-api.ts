@@ -10,21 +10,13 @@ import type {
 } from "../types";
 
 interface TransformersUpgradeCheckResponse {
-  // biome-ignore lint/style/useNamingConvention: API schema
   requires_transformers_upgrade?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   transformers_upgrade?: TransformersUpgradeInfo | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   requires_trust_remote_code?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   custom_code_fallback?: boolean | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   latest_tier_active?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   forces_16bit?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   sidecar_keeps_4bit?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   install_breaks_exact_resume?: boolean;
 }
 
