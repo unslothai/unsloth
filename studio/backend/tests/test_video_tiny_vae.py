@@ -109,9 +109,9 @@ def _fake_vae(z_dim):
 
 def test_draft_decode_swaps_and_restores_vae_decode(tmp_path):
     path = _random_checkpoint(tmp_path, 16, 1, "d.safetensors")
-    model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float32)
+    model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float64)
     vae = _fake_vae(16)
-    # Multiples of 1/64 survive the scaling below without rounding, which random weights would amplify.
+    # Multiples of 1/64 survive the scaling below exactly; random weights would amplify any rounding.
     norm = torch.randn(1, 16, 2, 3, 3).mul(64).round().div(64)
     with TV.TinyVaeDraftDecode(vae, model) as ctx:
         assert ctx.engaged
@@ -119,7 +119,8 @@ def test_draft_decode_swaps_and_restores_vae_decode(tmp_path):
         (video,) = vae.decode(norm * 2.0 + 0.5, return_dict = False)
     assert ctx.calls == 1
     assert video.shape == (1, 3, 5, 24, 24)
-    torch.testing.assert_close(video, model.decode(norm) * 2 - 1, atol = 1e-6, rtol = 1e-6)
+    direct = model.decode(norm.double()).float()
+    torch.testing.assert_close(video, direct * 2 - 1, atol = 1e-6, rtol = 1e-6)
     assert vae.decode(norm, return_dict = False)[0] == "full"
     assert "decode" not in vae.__dict__
 
