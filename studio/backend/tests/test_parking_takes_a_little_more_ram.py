@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""With several slots, waiting chats are parked in RAM. Where the usual share of RAM just misses a full context for each,
-parking takes a little more instead of being switched off."""
+"""If the usual share of RAM just misses a full context per chat, parking takes more."""
 
 import sys
 
@@ -18,7 +17,7 @@ def _facts(plan):
 
 
 def check(tmp_path, cases, switch, **profile):
-    """cases: (model, card, PC, slots, MiB of RAM available) -> (context, --preempt-ram) with the switch off and on."""
+    """(model, card, PC, slots, free MiB) -> (context, parked RAM), off, on"""
     profiles = {
         f"park{i}": {"n_parallel": slots, "avail_mib": ram, **profile}
         for i, (_, _, _, slots, ram) in enumerate(cases)
@@ -40,7 +39,6 @@ def test_auto_keeps_its_context_and_the_parked_chats(tmp_path):
     cases = {
         ("gemma4_26b_a4b_q4kxl", 24, 32, 2, 25600): ((154624, 0), (154624, 3734)),
         ("gemma4_26b_a4b_q4kxl", 24, 64, 4, 43008): ((208384, 0), (208384, 8352)),
-        # Far too little RAM, and RAM for all: nothing changes.
         ("gemma4_26b_a4b_q4kxl", 24, 32, 2, 12288): ((154624, 0), (154624, 0)),
         ("gemma4_26b_a4b_q4kxl", 24, 64, 4, 60416): ((208384, 12056), (208384, 12056)),
     }
@@ -49,7 +47,6 @@ def test_auto_keeps_its_context_and_the_parked_chats(tmp_path):
 
 @linux
 def test_a_little_more_free_vram_no_longer_ends_parking(tmp_path):
-    # With a little less free memory the context is shorter and the chats were parked already.
     cases = [
         ("gemma4_12b_q4kxl", 16, 64, 30720, 14784, {"n_parallel": 2, "total_mib": 16384}),
         ("gemma4_26b_a4b_q4kxl", 24, 32, 28160, 19232, {"total_mib": 20480}),
@@ -87,10 +84,8 @@ def test_the_wider_share_only_fills_the_gap_and_leaves_the_reserve():
             wide = wide,
         )
 
-    # Two parked chats need 2 x (4,000 + 64) = 8,128 MiB.
     assert mib(4000, 40000) == mib(4000, 40000, wide = False) == 10000
     assert mib(4000, 32000, wide = False) == 0
     assert mib(4000, 32000) == 8128
     assert mib(4000, 29000) == 0, "more than the wider share"
-    # 15% of the PC's RAM stays free first.
     assert mib(4000, 32000, total = 32000 * 5) == 0

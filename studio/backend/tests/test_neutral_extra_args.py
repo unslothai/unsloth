@@ -11,6 +11,7 @@ pytestmark = pytest.mark.xdist_group("test_neutral_extra_args")
 
 _GEMMA_AMD = "rocm-win|gemma4_26b_a4b_q4kxl|v24|g4|r64|"
 _NEMO = "cuda-linux|nemochonk_95b_a7b_q4kxl|v%d|g4|r64|"
+_NEMO_WIN = "cuda-win|nemochonk_95b_a7b_q4kxl|v16|g4|r64|"
 _NEUTRAL = {
     "metrics": ["--metrics"],
     "sampling": ["--temp", "0.7", "--seed=-1"],
@@ -45,6 +46,7 @@ def plans(tmp_path_factory):
     profiles["field"] = {**auto, "cache_ram": 0}
     cells = [_GEMMA_AMD + k for k in ("auto", *profiles)]
     cells += [_NEMO % card + k for card in (16, 24) for k in ("auto", "metrics", "threads")]
+    cells += [_NEMO_WIN + k for k in ("auto", "metrics")]
     return H.plan_variants(
         tmp_path_factory.mktemp("plans"), [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
     )[0]
@@ -74,11 +76,13 @@ def test_a_neutral_argument_costs_no_context(plans):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_nemochonk_on_16_gb_stays_as_it_was(plans):
-    auto, metrics, threads = (_facts(plans[_NEMO % 16 + k]) for k in ("auto", "metrics", "threads"))
-    assert metrics[:4] == threads[:4] != auto[:4]
-    assert metrics[2] == "draft-mtp" and auto[2] != "draft-mtp"
-    assert _facts(plans[_NEMO % 24 + "metrics"]) == _facts(plans[_NEMO % 24 + "auto"])
+def test_nemochonk_on_16_gb_keeps_its_expert_cache(plans):
+    # The cache writes 1.7 to 2.6x as fast there as the drafter that keeps it out.
+    for card in (_NEMO % 16, _NEMO_WIN, _NEMO % 24):
+        assert plans[card + "metrics"][2][1:].count("--moe-cache-mib") == 1
+        assert _facts(plans[card + "metrics"]) == _facts(plans[card + "auto"])
+    # An argument that Studio cannot judge still plans carefully.
+    assert _facts(plans[_NEMO % 16 + "threads"])[2] == "draft-mtp"
 
 
 def test_the_planner_asks_only_for_arguments_that_plan():
@@ -103,5 +107,5 @@ def test_the_planner_asks_only_for_arguments_that_plan():
         else:
             continue
         bare += [n.lineno for n in asked if isinstance(n, ast.Name) and n.id == "extra_args"]
-    # The paravirtual placement check and the NemoChonk exception mean any argument.
-    assert len(bare) == 2, f"use args_that_plan(extra_args): lines {bare}"
+    # The paravirtual placement check means any argument.
+    assert len(bare) == 1, f"use args_that_plan(extra_args): lines {bare}"

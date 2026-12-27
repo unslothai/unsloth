@@ -5044,7 +5044,8 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     if os.environ.get(VRAM_BUDGET_ENV):
         vram = float(os.environ[VRAM_BUDGET_ENV])
     elif dev.type == "cuda" and torch.cuda.is_available():
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
         vram = free / 1e9
     host = None
     if os.environ.get(HOST_BUDGET_ENV):

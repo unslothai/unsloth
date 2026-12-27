@@ -1,32 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Turn a red parity verdict into something a reviewer can judge in ten seconds.
+"""Pair the two arms' screenshots for the actions that a red parity verdict called out.
 
-A red verdict currently hands a reader `msg22(assistant):17334->17334c` and nothing else. Two hex
-digests and a character count cannot answer the only question anybody has, which is whether the
-change is real; so the cost of a false alarm is that somebody re-runs the job, and the cost of a
-true one is that somebody has to reproduce it by hand. This pairs the two arms' screenshots for
-exactly the actions the verdict called out.
+A pair names its arm, action and cell in the picture. The halves are padded onto one canvas, never
+scaled. Each prints its scroll offset; different offsets are labelled MISMATCHED. An action with
+one image is reported as a missing half.
 
-WHAT MAKES A PAIR HONEST, and every one of these is a way a clean-looking pair proves nothing:
-
-  IT MUST NAME ITS SIDE.        Both arms share one fixture, one film and one seeded thread. The
-                                image carries nothing that says which build it is, so the arm, the
-                                action and the cell are burned into the picture rather than left
-                                in the filename, where a copy or a reorder loses them.
-  IT MUST NOT BE SCALED.        Equalising two heights by scaling makes the shorter half larger
-                                and the pair looks retouched; a genuine one-line difference then
-                                reads as a layout change. Both halves are padded onto one canvas.
-  SCROLL MUST BE COMPARABLE.    Two shots at different offsets look exactly like a UI change. The
-                                offsets are recorded at capture time and printed on each half, and
-                                a pair whose offsets disagree is labelled MISMATCHED rather than
-                                presented as a comparison.
-  A MISSING HALF IS NOT A PAIR. An action that ran on one arm and not the other has one image.
-                                That is reported as a missing half, never silently rendered as a
-                                single picture the reader will take for both.
-
-Pillow is optional. Without it the shots are still collected and copied out under their labelled
-names, and the absence of the composite is stated rather than skipped over.
+Without Pillow the labelled shots are copied out and the missing composite is stated.
 """
 
 from __future__ import annotations
