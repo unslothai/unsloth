@@ -3480,31 +3480,32 @@ def _direct_gguf_for_variant(
 
 
 def is_hf_gguf_folder(name: str) -> bool:
-    """A plain owner/name-GGUF that `hf download --local-dir owner/name-GGUF` made a folder of. The name
-    still means the repo for every size the folder lacks, unless it holds a model in another format."""
-    folder = Path(name)
-    if (
-        name.count("/") != 1
-        or "gguf" not in folder.name.lower()
-        or not (folder / ".cache" / "huggingface").is_dir()
-    ):
+    """Only a chat GGUF download may share its name with a Hub repo."""
+    if name.count("/") != 1 or "gguf" not in name.partition("/")[2].lower():
         return False
     from hub.utils.paths import is_valid_repo_id
     from utils.account_context import is_owner_context
     from utils.utils import _LOADABLE_WEIGHT_SUFFIXES
 
-    return (
-        is_valid_repo_id(name)
-        and is_owner_context()
-        and not any(
-            os.path.splitext(file)[1].lower() in _LOADABLE_WEIGHT_SUFFIXES - {".gguf"}
-            for file in os.listdir(folder)
-        )
-    )
+    if not is_owner_context() or not is_valid_repo_id(name):
+        return False
+    folder = Path(name)
+    try:
+        if not (folder / ".cache" / "huggingface").is_dir():
+            return False
+        other = _LOADABLE_WEIGHT_SUFFIXES - {".gguf"}
+        if any(os.path.splitext(file)[1].lower() in other for file in os.listdir(folder)):
+            return False
+    except OSError:
+        return False
+    from hub.services.models.catalog_classification import _gguf_path_task
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS
+
+    return _gguf_path_task(folder, (name,)) in CHAT_GGUF_TASKS
 
 
 def _hf_folder_gguf(name: str, gguf_variant: Optional[str]):
-    """The file of this size in such a folder: None when the folder lacks it, False when there is no such folder."""
+    """False keeps normal routing; None selects the repo; a filename selects the folder."""
     if not is_hf_gguf_folder(name):
         return False
     from hub.services.models.gguf_variants import _will_serve
@@ -3515,9 +3516,9 @@ def _hf_folder_gguf(name: str, gguf_variant: Optional[str]):
     return found if _will_serve(found) else None
 
 
-def gguf_source_name(name: str, gguf_variant: Optional[str]) -> str:
-    """`owner/name:hub`, which is no path, for a size that the folder of that name lacks."""
-    return f"{name}:hub" if _hf_folder_gguf(name, gguf_variant) is None else name
+def gguf_source_name(name: str, gguf_variant: Optional[str]) -> Optional[str]:
+    # None asks the offline guard to probe the Hub even though the directory exists.
+    return None if _hf_folder_gguf(name, gguf_variant) is None else name
 
 
 def _find_local_gguf_by_variant(

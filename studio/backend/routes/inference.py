@@ -97,9 +97,8 @@ from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
-from utils.models.model_config import _ACTIVE_SIZE_RE
+from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
 from utils.models.checkpoints import is_full_finetune_output
-from utils.models.model_config import gguf_source_name
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,

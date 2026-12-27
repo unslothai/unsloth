@@ -261,6 +261,8 @@ def test_without_the_hub_and_the_cache_the_folder_alone_answers(cached_repo, off
     ],
 )
 def test_other_marked_folders_stay_the_whole_answer(cached_repo, monkeypatch, name, file):
+    from utils.models.model_config import gguf_source_name
+
     _hub_lists(monkeypatch, "qwen-image-2.1-Q8_0.gguf", "model-Q8_0.gguf")
     (_cancelled_local_dir_download(cached_repo, name) / file).write_bytes(b"GGUF")
 
@@ -268,6 +270,21 @@ def test_other_marked_folders_stay_the_whole_answer(cached_repo, monkeypatch, na
 
     assert response.resolved_locally is True
     assert _on_device(response) == ({"Q4_K_M": True} if file.endswith(".gguf") else {})
+    assert gguf_source_name(name, "Q8_0") == name
+
+
+def test_unreadable_folder_is_not_a_hub_request(folder_size, monkeypatch):
+    from utils.models.model_config import is_hf_gguf_folder
+
+    original = os.listdir
+
+    def listdir(path):
+        if Path(path) == Path(REPO):
+            raise PermissionError
+        return original(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    assert not is_hf_gguf_folder(REPO)
 
 
 def test_a_folder_made_by_hand_stays_the_whole_answer(cached_repo):

@@ -2169,9 +2169,7 @@ async def get_gguf_variants_answer(
                 False, account_access.authorize_download, repo_id, "model", hf_token
             )
     answered_from: list[Optional[str]] = [None]
-    # A repo id naming a directory is answered by it alone, or a GGUF-less dir evicts it.
     answered_locally = [False]
-    beside_folder = [False]
     # Read by the route before its own cache walk, which this listing does not cover.
     cache_authorized = [True]
     variant_context_sources: dict[str, str] = {}
@@ -2179,7 +2177,9 @@ async def get_gguf_variants_answer(
     hub_model_info: list = []
     locally_proven: list[Optional[frozenset]] = [None]
 
-    def _compute(local_path: Optional[str] = local_path) -> GgufVariantsResponse:
+    def _compute(
+        local_path: Optional[str] = local_path, *, repo_only: bool = False
+    ) -> GgufVariantsResponse:
         nonlocal hub_listing
         repo_cache_dir = (
             None if is_local_path(repo_id) else _repo_cache_dir_for_request(repo_id, local_path)
@@ -2470,7 +2470,7 @@ async def get_gguf_variants_answer(
             probe = Path(local_id).expanduser()
             # Same rule as the loader: a cancelled `hf download --local-dir <repo id>` folder is not the model.
             if is_local_path(repo_id) or (
-                probe.exists() and not is_unfinished_hf_local_dir(repo_id) and not beside_folder[0]
+                not repo_only and probe.exists() and not is_unfinished_hf_local_dir(repo_id)
             ):
                 local_target = probe
         except OSError:
@@ -3288,7 +3288,7 @@ async def get_gguf_variants_answer(
                 )
         return answer
 
-    def _compute_response() -> GgufVariantsResponse:
+    def _compute_response(*, repo_only: bool = False) -> GgufVariantsResponse:
         skip = is_local_path(repo_id) or not _is_valid_repo_id(repo_id)
         # Apply the listing's authorization, or a 200 with an empty folder reveals a cached private repo.
         if not skip and hub_cached_read_refused(
@@ -3306,7 +3306,7 @@ async def get_gguf_variants_answer(
                 original_local = answered_locally[0]
                 original_proven = locally_proven[0]
                 try:
-                    scoped = _compute(str(snapshot))
+                    scoped = _compute(str(snapshot), repo_only = repo_only)
                 finally:
                     locally_proven[0] = original_proven
                     answered_from[0] = original_source
@@ -3336,7 +3336,7 @@ async def get_gguf_variants_answer(
             )
             sources = cached_gguf_sources(repo_id, scoped_ready = _scoped_quant_ready)
         try:
-            response = _compute()
+            response = _compute(repo_only = repo_only)
         except Exception as exc:
             if sources and (prefer_local_cache or offline or hf_error_status(exc) is None):
                 response = GgufVariantsResponse(repo_id = repo_id, variants = [])
@@ -3440,25 +3440,19 @@ async def get_gguf_variants_answer(
         )
 
     def _compute_with_folder() -> GgufVariantsResponse:
-        """An `hf download` folder of this name answers for the sizes it holds, the repo for the others."""
-        from hub.services.models.catalog_classification import _gguf_path_task
-        from hub.utils.gguf_sources import CHAT_GGUF_TASKS
         from utils.models.model_config import is_hf_gguf_folder
 
-        # The media pages open such a folder by its name themselves.
-        if not is_hf_gguf_folder(repo_id) or (
-            _gguf_path_task(repo_id, (repo_id,)) not in CHAT_GGUF_TASKS
-        ):
+        if not is_hf_gguf_folder(repo_id):
             return _compute_response()
-        # A row pinned to a cached copy loads from that copy only.
-        beside_folder[0] = bool(local_path and cached_repo_ref_for_path(local_path))
+        if local_path and local_path != repo_id:
+            return _compute_response(repo_only = bool(cached_repo_ref_for_path(local_path)))
         folder = _compute_response()
-        if not answered_locally[0] or (local_path and local_path != repo_id):
+        if not answered_locally[0]:
             return folder
         contexts = dict(variant_context_sources)
-        beside_folder[0], answered_locally[0], answered_from[0] = True, False, None
+        answered_locally[0], answered_from[0] = False, None
         try:
-            repo = _compute_response()
+            repo = _compute_response(repo_only = True)
         except Exception:
             repo = GgufVariantsResponse(repo_id = repo_id, variants = [])
         rows = {v.quant.lower(): v for v in repo.variants}
@@ -3471,12 +3465,13 @@ async def get_gguf_variants_answer(
         for key, v in held.items():
             variant_context_sources[key] = str(Path(repo_id).absolute() / v.filename)
         rows.update(held)
-        ready = [v for v in rows.values() if v.downloaded and not v.partial]
+        variants = list(rows.values())
+        ready = [v for v in variants if v.downloaded and not v.partial]
         return repo.model_copy(
             update = {
-                "variants": list(rows.values()),
+                "variants": variants,
                 "has_vision": repo.has_vision or folder.has_vision,
-                "default_variant": _default_variant_key(ready or list(rows.values()), repo_id),
+                "default_variant": _default_variant_key(ready or variants, repo_id),
             }
         )
 
