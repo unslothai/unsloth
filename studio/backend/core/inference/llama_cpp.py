@@ -17484,6 +17484,14 @@ def _qwen4_q4_k_xl_prompts(
     )
 
 
+def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "LLAMA_KV_LEND" in env
+        and _extra_args_requests_mtp(cmd, env)
+        and _qwen4_q4_k_xl_prompts(cmd, env, ubatch = "1536")
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -18564,6 +18572,26 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
         cuda_sms = frozenset({89}),
+    ),
+    # An RTX 5060 Ti held to 10,600 / 11,705 MiB free, 8K prompts 1.38x / 1.25x (2026-12-26).
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_q4_k_xl_lending_mtp_prompts,
+            host = _x86_64_linux,
+            free_mib = _KV_LEND_FREE_MIB,
+            cuda_sms = frozenset({120}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for name, requires in (
+            ("LLAMA_MOE_PROMPT_CHAIN", ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
+            ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
+        )
     ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
     _PinOptIn(
