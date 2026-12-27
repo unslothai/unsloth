@@ -34,6 +34,7 @@ def _run(
     q_len = 6,
     backend = ad.XFORMERS,
     causal_mask = None,
+    dtype = torch.bfloat16,
     **config,
 ):
     calls = []
@@ -41,8 +42,9 @@ def _run(
     def fake(name):
         def kernel(Q, *args, **kwargs):
             calls.append(name)
-            if name == "xformers" and Q.shape[-1] % 8 != 0:
-                raise NotImplementedError("query.shape[-1] % 8 != 0")
+            multiple = 4 if Q.dtype == torch.float32 else 8
+            if name == "xformers" and Q.shape[-1] % multiple != 0:
+                raise NotImplementedError(f"query.shape[-1] % {multiple} != 0")
             return torch.zeros_like(Q)
 
         return kernel
@@ -52,8 +54,8 @@ def _run(
     monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None, raising = False)
     torch.manual_seed(0)
     # bf16: an fp32 Q would take the fp32-model SDPA route on sm_100+ hosts regardless.
-    Q = torch.randn(1, 4, q_len, head_dim, dtype = torch.bfloat16)
-    K, V = (torch.randn(1, 4, 6, head_dim, dtype = torch.bfloat16) for _ in range(2))
+    Q = torch.randn(1, 4, q_len, head_dim, dtype = dtype)
+    K, V = (torch.randn(1, 4, 6, head_dim, dtype = dtype) for _ in range(2))
     context = ad.AttentionContext(
         bsz = 1,
         q_len = q_len,
@@ -109,3 +111,11 @@ def test_supported_head_dim_keeps_its_kernel(monkeypatch, q_len, family, backend
 def test_unaligned_head_dim_never_swaps_in_different_attention(monkeypatch, case):
     with pytest.raises(NotImplementedError):
         _run(monkeypatch, head_dim = 2, **case)
+
+
+@pytest.mark.parametrize("rejects_fp32", [False, True])  # True: sm_100+ runs fp32 calls in bf16
+@pytest.mark.parametrize("head_dim", [2, 12])
+def test_fp32_keeps_xformers_for_multiples_of_four(monkeypatch, head_dim, rejects_fp32):
+    monkeypatch.setattr(ad, "_xformers_rejects_fp32", lambda device: rejects_fp32)
+    calls, _, _ = _run(monkeypatch, head_dim = head_dim, dtype = torch.float32)
+    assert calls == (["xformers"] if head_dim == 12 and not rejects_fp32 else [])

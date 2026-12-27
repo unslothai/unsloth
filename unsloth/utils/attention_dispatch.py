@@ -2925,8 +2925,13 @@ def _run_attention(
         XFORMERS,
     ):
         backend = SDPA
-    # xformers' GPU kernels raise unless head_dim % 8 == 0; flash-attn pads such heads itself.
-    if backend == XFORMERS and Q.shape[-1] % 8 != 0 and _sdpa_replaces_xformers(config, context):
+    # xformers raises unless head_dim is a multiple of 8 (4 in fp32); flash-attn pads such heads itself.
+    if (
+        backend == XFORMERS
+        and Q.shape[-1] % 8 != 0
+        and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
+        and _sdpa_replaces_xformers(config, context)
+    ):
         backend = SDPA
 
     int32_groups = None
