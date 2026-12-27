@@ -32,6 +32,7 @@ import sys
 import threading
 import weakref
 import time
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -273,6 +274,7 @@ from .diffusion_memory import (
     ACTIVATION_TILE,
     DeviceMemory,
     ImageActivationShortfallError,
+    RequestAdvice,
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
@@ -311,6 +313,7 @@ from .diffusion_memory import (
     apu_pool_takes,
     shared_pool_memory,
     replans_on_apu_pool,
+    other_programs_mib,
     request_device_memory,
     ApuPoolReplan,
     scoped_allow_oversized_load,
@@ -563,6 +566,7 @@ from .diffusion_te_vision import (
     family_drops_vision_tower,
     vision_tower_skipped,
 )
+from . import diffusion_lora_changes as lora_changes
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -1611,6 +1615,8 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     import torch
 
     lora_files.set_kron_weights(pipe, weights)
+    if lora_changes.held(pipe):
+        invalidate_cfg_replica(pipe, "the LoRA's norm and bias changes got a new strength")
 
     if not _pinned_lora_scales_ready(pipe):
         setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
@@ -1801,6 +1807,9 @@ def _image_variant_hint(
     return " ".join(parts)
 
 
+UPSCALE_MAX_SIDE = 2048
+
+
 def _is_source_sized(workflow: str, family: Any = None) -> bool:
     if workflow == "edit":
         return family is None or bool(getattr(family, "edit", False))
@@ -1883,6 +1892,13 @@ def _release_prefix_kv(pipe: Any) -> None:
             logger.debug("diffusion.prefix_kv: %d MiB released before decode", released >> 20)
     except Exception as exc:  # noqa: BLE001 - a memory saving only
         logger.debug("diffusion.prefix_kv: release failed: %s", exc)
+
+
+def _upscale_target(width: int, height: int, factor: float) -> tuple[int, int]:
+    # Multiples of 16: VAE downsample + patch.
+    w, h = width * factor, height * factor
+    fit = min(1.0, UPSCALE_MAX_SIDE / max(w, h))
+    return tuple(max(16, int(round(x * fit / 16.0)) * 16) for x in (w, h))
 
 
 def _compile_shape_dims(
@@ -2189,6 +2205,8 @@ FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
 ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
 # "0": a multi-image Qwen-Image-2.1 request (tensor parallel, or INT8 on one card) goes back to one batched call.
 QWEN21_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL"
+# "0": a multi-image FLUX.2 Klein request on a Mac goes back to one batched call of all its rows.
+FLUX2_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX2_ROWS_SERIAL"
 
 
 def _generation_chunks(
@@ -2452,6 +2470,7 @@ class _LoadState:
     # Unified memory only: frees the text encoders during each denoise.
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
+    discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
 
 
 @dataclass
@@ -3326,34 +3345,34 @@ def _guard_vae_card(
             **guard_kwargs,
             "device_memory": reclaimable_snapshot_device_memory(guard_target),
         }
-    verdict = raise_on_image_activation_shortfall(**vae_kwargs)
-    if verdict.action != ACTIVATION_TILE or restore_vae is not None:
-        return None, False
-    restore, tiled = engage_vae_tiling(pipe, logger = logger)
-    try:
-        if not tiled and not verdict.overridden:
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
-        elif (
-            int(vae_kwargs.get("batch_size") or 1) > 1
-            and vae_kwargs.get("vae_sliced")
-            and not verdict.overridden
-            and not vae_is_sliced(getattr(pipe, "vae", None))
-        ):
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
-    except ValueError:
-        # The refusal: the caller never receives the handle, so undo the tiling here.
-        if restore is not None:
-            restore()
-        raise
-    except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
-        (logger or get_logger(__name__)).warning(
-            "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
-        )
-    except BaseException:
-        if restore is not None:
-            restore()
-        raise
-    return restore, tiled
+        verdict = raise_on_image_activation_shortfall(**vae_kwargs)
+        if verdict.action != ACTIVATION_TILE or restore_vae is not None:
+            return None, False
+        restore, tiled = engage_vae_tiling(pipe, logger = logger)
+        try:
+            if not tiled and not verdict.overridden:
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
+            elif (
+                int(vae_kwargs.get("batch_size") or 1) > 1
+                and vae_kwargs.get("vae_sliced")
+                and not verdict.overridden
+                and not vae_is_sliced(getattr(pipe, "vae", None))
+            ):
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
+        except ValueError:
+            # The refusal: the caller never receives the handle, so undo the tiling here.
+            if restore is not None:
+                restore()
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
+            (logger or get_logger(__name__)).warning(
+                "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
+            )
+        except BaseException:
+            if restore is not None:
+                restore()
+            raise
+        return restore, tiled
 
 
 def _guard_layer_cards(
@@ -3422,7 +3441,7 @@ def _guard_layer_cards(
                         )
             except Exception:  # noqa: BLE001 - the reading above still decides
                 pass
-        if need > int(free):
+        if need > int(free) and need > int(free) + other_programs_mib(int(ordinal)):
             raise ImageActivationShortfallError(
                 f"Generating at {guard_kwargs.get('width')}x{guard_kwargs.get('height')} needs about "
                 f"{need / 1024:.2f} GB of working memory on cuda:{int(ordinal)}, which runs part of the model split "
@@ -4507,7 +4526,9 @@ def _deferred_profile_headroom_short(state: Any) -> Optional[str]:
             _deferred_peak_now(dev),
             int(getattr(state.pipe, _DEFERRED_EAGER_PEAK_ATTR, 0) or 0),
         )
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(dev)
         capacity = int(free) + int(torch.cuda.memory_reserved(dev)) + int(mapped_bytes(dev.index))
     except Exception:  # noqa: BLE001 - unreadable: engage as before
         return None
@@ -5138,9 +5159,18 @@ def _guard_refuses(guard_kwargs: dict) -> bool:
 GUARD_STREAM_ENV = "UNSLOTH_DIFFUSION_GUARD_STREAM"
 
 
+def guard_streams_enabled() -> bool:
+    return (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
     """Resident MiB to stream so a refused request fits; 0 if none to stream or it cannot fit."""
-    if (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+    if not guard_streams_enabled():
         return 0
     verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
     need = verdict.tiled_needed_mib if verdict.tiled_needed_mib is not None else verdict.needed_mib
@@ -5150,6 +5180,14 @@ def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
 
     short = int(need) + DEFAULT_BASE_OVERHEAD_MIB - int(verdict.budget_mib)
     return short if 0 < short <= resident_group_mib(pipe) else 0
+
+
+def _advise_without_streaming(guard_kwargs: dict) -> dict:
+    """The resident weights would not move: a refusal must not suggest a size that needs them moved."""
+    advice = guard_kwargs.get("advice")
+    if advice is None:
+        return guard_kwargs
+    return {**guard_kwargs, "advice": replace(advice, streamable_mib = 0)}
 
 
 def _stream_before_refusal(
@@ -5169,11 +5207,13 @@ def _stream_before_refusal(
                 pipe, short, logger, reason = "a request the size check would refuse", device = device
             )
             if more is None:
+                guard_kwargs = _advise_without_streaming(guard_kwargs)
                 break
             # last out, first back: the denoiser returns before the encoders
             mine = more if mine is None else chained_restore(more, mine)
             guard_kwargs = rebuild()
             if resident_group_mib(pipe) >= resident:
+                guard_kwargs = _advise_without_streaming(guard_kwargs)
                 break
     except Exception:
         if mine is not None:
@@ -6318,6 +6358,27 @@ def _qwen21_int8_one_card(state: Any) -> bool:
         and getattr(state, "kind", None) != "gguf"
         and not _zimage_rows_spread(getattr(state, "pipe", None))
     )
+
+
+def _denoiser_on_mps(pipe: Any) -> bool:
+    try:
+        param = next(iter(pipe.transformer.parameters()), None)
+        return param is not None and param.device.type == "mps"
+    except Exception:  # noqa: BLE001 - unknown device
+        return False
+
+
+def _mac_rows_alone(state: Any, guidance: Any) -> bool:
+    """Four 1024 px images, one call against four, M5 Max: Qwen-Image-2.1-Turbo 55.0 / 50.6 s, Klein 4B 15.4 / 14.4 s."""
+    pipe = getattr(state, "pipe", None)
+    name = getattr(getattr(state, "family", None), "name", None)
+    if name == "flux.2-klein":
+        # Not measured: the KV pipeline, whose steps carry the reference cache, and guided base models.
+        if type(pipe).__name__ == "Flux2KleinKVPipeline" or not _flux2_klein_distilled(pipe):
+            return False
+    elif name != "qwen-image-2.1":
+        return False
+    return not _rows_guided(state.family, guidance) and _denoiser_on_mps(pipe)
 
 
 def _race_found_groups_faster(state: Any) -> bool:
@@ -9143,6 +9204,10 @@ class DiffusionBackend:
                     or None
                 )
                 discovered = bool(kwargs["text_encoder_files"])
+                from .same_media_load import encoder_stamps
+
+                # Before the plan and the downloads, so a file replaced during the load counts as changed.
+                discovered_stamps = encoder_stamps(kwargs["text_encoder_files"] or ())
             # Claimed before a byte moves, so the cache-delete guard sees a Hub component repo.
             from .diffusion_comfy_components import hub_repo_ids
 
@@ -9171,6 +9236,7 @@ class DiffusionBackend:
             )
             if discovered and component_overrides is not None:
                 component_overrides.discovered = True
+                component_overrides.discovered_stamps = discovered_stamps
                 component_overrides.te_quant_request = kwargs.get("text_encoder_quant")
             kwargs["_component_overrides"] = component_overrides
             replaced = tuple(component_overrides.components) if component_overrides else ()
@@ -12761,8 +12827,10 @@ class DiffusionBackend:
         text_encoder_quant_requested = text_encoder_quant
         from .diffusion_comfy_components import active_component_overrides
 
+        discovered_encoders = {}
         discovered_components = active_component_overrides()
         if discovered_components is not None and discovered_components.discovered:
+            discovered_encoders = discovered_components.discovered_stamps
             text_encoder_quant_requested = discovered_components.te_quant_request
         text_encoder_quant, text_encoder_quant_auto = resolve_te_quant_request(
             text_encoder_quant, getattr(fam, "te_quant_auto", None)
@@ -17011,6 +17079,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
                             Path(single_file_path).name if single_file_path else None,
@@ -18957,7 +19026,7 @@ class DiffusionBackend:
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
     ) -> Optional[str]:
-        """Pre-download unified-memory refusal; checks total capacity, so a resident model is ignored."""
+        """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
             return None
         declared_files = list(declared_files or ())
@@ -19014,6 +19083,15 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
+        if (
+            message is not None
+            and kind == "gguf"
+            and sys.platform.startswith("linux")
+            and getattr(target, "backend", None) == "rocm"
+        ):
+            # As for video, credit the RAM a model being replaced can give back.
+            from .diffusion_memory import replaceable_ram_mib
+            plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
         if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
         return message
@@ -19869,7 +19947,11 @@ class DiffusionBackend:
                 if streams or memory.is_unified
                 else None
             )
-            if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
+            if (
+                short is not None
+                and no_room
+                and (resident or (memory.free_mib or 0) + other_programs_mib() > size_mib)
+            ):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(
                 getattr(state, "kind", None), getattr(state, "transformer_quant", None)
@@ -20193,7 +20275,7 @@ class DiffusionBackend:
                 if not lora_files.kron_only_selection(pipe):
                     cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
                 # The scale mirror skips LoKR buffers, so LoKR or misaligned layers rebuild the replica.
-                kron = lora_files.kron_names(pipe)
+                kron = lora_files.kron_names(pipe) or lora_changes.held(pipe)
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
@@ -21072,6 +21154,7 @@ class DiffusionBackend:
                 pipe = state.pipe
                 fam = state.family
                 init_pil = mask_pil = None
+                advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
                 ref_extra: list = []
@@ -21174,17 +21257,15 @@ class DiffusionBackend:
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )
                     iw, ih = init_pil.size
-                    # Multiples of 16: VAE downsample + patch.
                     factor = max(1.0, min(float(upscale), 4.0))
-                    tw_f, th_f = iw * factor, ih * factor
-                    max_side = 2048
-                    fit = min(1.0, max_side / max(tw_f, th_f))
-                    tw = max(16, int(round(tw_f * fit / 16.0)) * 16)
-                    th = max(16, int(round(th_f * fit / 16.0)) * 16)
+                    tw, th = _upscale_target(iw, ih, factor)
+                    advice_size = dict(
+                        entered = (iw, ih), renders = lambda w, h: _upscale_target(w, h, factor)
+                    )
                     if max(tw, th) <= max(iw, ih):
                         raise ValueError(
                             f"Upscale would not enlarge this image: its longest side "
-                            f"({max(iw, ih)}px) already meets the {max_side}px output limit. "
+                            f"({max(iw, ih)}px) already meets the {UPSCALE_MAX_SIDE}px output limit. "
                             f"Use a smaller source image."
                         )
                     if upscale_model:
@@ -21518,8 +21599,12 @@ class DiffusionBackend:
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
                 if rows_alone and state.family.name == "flux.2-klein":
-                    rows_alone = rows_pairs = _flux2_rows_pairable(
-                        state, guidance, steps, width, height
+                    rows_pairs = _flux2_rows_pairable(state, guidance, steps, width, height)
+                    # Several edits in one call are not measured on a Mac.
+                    rows_alone = rows_pairs or (
+                        workflow == "txt2img"
+                        and _hires_pass is None
+                        and _mac_rows_alone(state, guidance)
                     )
                 zimage_pairs = (
                     rows_alone
@@ -21628,6 +21713,16 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
+                    if _hires_pass is not None and _hires_pass.refine:
+                        size_is_fixed = True
+                    else:
+                        probe_size = (512, 512)
+                        size_is_fixed = init_pil is not None and probe_size != _compile_shape_dims(
+                            workflow, types.SimpleNamespace(size = probe_size), *probe_size, fam
+                        )
+                    if size_is_fixed:
+                        # another source image renders at the same size
+                        advice_size = dict(renders = lambda w, h: (guard_width, guard_height))
                     guard_batch = 1 if any_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
@@ -21745,15 +21840,20 @@ class DiffusionBackend:
                         te_yield_mib = int(getattr(te_yield, "released_mib", 0) or 0)
                         te_bg_left = _chain_restores(te_bg_left, te_yield)
 
-                    def _flux3_denoise_mib(rows: int) -> Optional[int]:
+                    def _flux3_denoise_mib(
+                        rows: int,
+                        w: int = guard_width,
+                        h: int = guard_height,
+                        extra_images: int = len(ref_extra),
+                    ) -> Optional[int]:
                         return _flux3_guard_denoise_mib(
                             fam,
                             state,
                             guard_target,
                             init_pil is not None,
-                            len(ref_extra),
-                            guard_width,
-                            guard_height,
+                            extra_images,
+                            w,
+                            h,
                             rows,
                             prompt_bytes = max(
                                 (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
@@ -21779,6 +21879,40 @@ class DiffusionBackend:
                             guard_batch,
                             streams = self._cn_streams,
                             quadratic = guard_quadratic,
+                        )
+
+                    def _request_prices(
+                        w: int, h: int, pictures: int, detail: Optional[int]
+                    ) -> dict:
+                        """The guard's prices for another size or fewer input pictures: a refusal checks its advice."""
+                        fewer = max(0, pictures - 1)
+                        pixels = _guard_condition_pixels(
+                            fam,
+                            init_pil is not None,
+                            fewer,
+                            detail or ref_resolution,
+                            ref_sizes[:fewer],
+                        )
+                        if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
+                            pixels = fewer * EDIT_EXTRA_IMAGE_AREA
+                        if layer_count:
+                            pixels += (layer_count + 1) * w * h
+                        held = [init_pil, *ref_extra][:pictures] if guard_kv_mib else []
+                        return dict(
+                            condition_pixels = pixels,
+                            persistent_mib = held
+                            and reference_kv_cache_mib(pipe, held, batch_size = guard_batch),
+                            conditioned_denoise_mib = guard_flux3_denoise
+                            and _flux3_denoise_mib(guard_batch, w, h, fewer),
+                            controlnet_mib = guard_controlnet_mib
+                            and _controlnet_request_mib(
+                                pipe,
+                                w,
+                                h,
+                                guard_batch,
+                                streams = self._cn_streams,
+                                quadratic = guard_quadratic,
+                            ),
                         )
 
                     def _guard_kwargs() -> dict:
@@ -21811,6 +21945,23 @@ class DiffusionBackend:
                             controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
                             conditioned_denoise_mib = guard_flux3_denoise,
+                            advice = RequestAdvice(
+                                pictures = 0 if init_pil is None else 1 + len(ref_extra),
+                                lower_details = sorted(
+                                    (
+                                        d
+                                        for d in getattr(fam, "reference_resolutions", ()) or ()
+                                        if d < (ref_resolution or 0)
+                                    ),
+                                    reverse = True,
+                                ),
+                                prices = _request_prices,
+                                streamable_mib = resident_group_mib(state.pipe)
+                                if guard_streams_enabled()
+                                else 0,
+                                multiple = int(getattr(fam, "dimension_multiple", 16) or 16),
+                                **advice_size,
+                            ),
                             logger = logger,
                         )
 
@@ -23113,12 +23264,13 @@ class DiffusionBackend:
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
+        mac = _mac_rows_alone(state, guidance)
         env = (
             ZIMAGE_ROWS_SERIAL_ENV
             if zimage
             else QWEN21_ROWS_SERIAL_ENV
             if qwen21
-            else FLUX2_PAIRS_ENV
+            else (FLUX2_ROWS_SERIAL_ENV if mac else FLUX2_PAIRS_ENV)
             if flux2
             else FLUX3_ROWS_SERIAL_ENV
         )
@@ -23136,13 +23288,17 @@ class DiffusionBackend:
         ):
             return False
         one_card = qwen21 and not _qwen21_rows_tp(pipe) and _qwen21_int8_one_card(state)
-        if qwen21 and (
-            not _zimage_rows_nvidia(pipe)
-            or not (one_card or _qwen21_rows_tp(pipe))
-            or _rows_guided(family, guidance)
+        if (
+            qwen21
+            and not mac
+            and (
+                not _zimage_rows_nvidia(pipe)
+                or not (one_card or _qwen21_rows_tp(pipe))
+                or _rows_guided(family, guidance)
+            )
         ):
             return False
-        if flux2 and not _flux2_rows_pairable(state, guidance):
+        if flux2 and not (mac or _flux2_rows_pairable(state, guidance)):
             return False
         try:
             policy = self.request_batching() or {}

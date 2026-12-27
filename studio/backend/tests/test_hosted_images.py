@@ -204,6 +204,8 @@ def chat(monkeypatch, tmp_path):
     chat_media_swap.request_image_model.reset(token)
     loop.call_soon_threadsafe(loop.stop)
     thread.join(5)
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.close()
 
 
 def test_chat_draws_and_then_edits_with_a_connected_model(chat):
@@ -230,7 +232,7 @@ def test_chat_edits_a_picture_the_user_attached(chat):
     try:
         assert "edit_image" not in str(generate_image_tool.connected_image_schema("m"))
         assert "attached-1" in str(generate_image_tool.edit_picture_schema())
-        # The connection may be the owner's, so no user is told that it is their own account.
+        # The connection may be the owner's, so the schema must not say "own account".
         assert "own account" not in str(generate_image_tool.connected_image_schema("m"))
         run({"prompt": "make it night", "edit_image": "attached-2"})
         assert calls[0][0].init_image == second and calls[0][0].workflow == "edit"
@@ -297,7 +299,7 @@ def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
 
 
 def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
-    from core.inference import chat_media_swap, generate_image_tool
+    from core.inference import chat_media_swap, generate_image_tool, image_gallery, temporary_media
     from routes import inference as routes
 
     run, calls, _workdir = chat
@@ -310,12 +312,17 @@ def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
         return done
 
     monkeypatch.setattr(routes, "_external_image_generation", refuse_the_third)
+    monkeypatch.setattr(temporary_media, "_saved", lambda _: False)
+    temporary = temporary_media.temporary_chat.set("unsaved")
     token = chat_media_swap.connected_orders.set([])
     try:
         said = [run({"prompt": "a fox"}) for _ in range(12)]
     finally:
         chat_media_swap.connected_orders.reset(token)
+        temporary_media.temporary_chat.reset(temporary)
     assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY == 10
+    assert not image_gallery.list_images()
+    assert "in the Images gallery" not in said[-1]
     assert said[9].startswith("Generated") and not said[-1].startswith("Error")
     assert "ordered 10 pictures from gpt-image-2.6-flare" in said[-1] and "9 arrived" in said[-1]
     assert "in their next message" in said[-1]
@@ -615,7 +622,6 @@ def _slow_provider(
     provider,
     fail = False,
 ):
-    """Connects a stand-in that holds each order until ``answer`` is set."""
     orders, answer = [], asyncio.Event()
 
     async def handler(request):
@@ -744,7 +750,6 @@ def test_a_chat_stopped_after_the_order_still_saves_the_picture(page, monkeypatc
         drawing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await drawing
-        # What the chat's Stop asks to tell the user.
         assert page.routes._external_image_progress() == {"arriving": 1}
         answer.set()
         await asyncio.gather(*page.routes._external_image_saves)

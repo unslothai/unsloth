@@ -1982,7 +1982,7 @@ export function ImagesPage({
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
-  // A connected run; a run followed after a reload has no known sequence.
+  // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
@@ -2152,6 +2152,13 @@ export function ImagesPage({
     lorasRef.current = loras;
     sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
+  const typedLoraId = useRef("");
+  const applyLoraRecipe = (spec: { id: string }) => {
+    const recipe = loraPresetRecipe([spec], sortedLoras);
+    if (!recipe) return;
+    setSteps(recipe.steps);
+    setGuidance(recipe.guidance);
+  };
   const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
@@ -3400,7 +3407,6 @@ export function ImagesPage({
     [dropFromStrip],
   );
 
-  // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
   const [paintRound, setPaintRound] = useState(0);
   const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
@@ -4176,7 +4182,6 @@ export function ImagesPage({
         const followed = connectionRun.current?.sequence;
         const p = await getGenerateProgress(followed);
         if (isMounted.current) watchFinished(p.finished);
-        // Another run took its place in the answer: this page's own is over.
         const over = !p.active || (followed !== undefined && p.run !== followed);
         if (!over) connectionRun.current = p.target ? { sequence: p.run ?? undefined } : null;
         if (over) {
@@ -8061,8 +8066,14 @@ export function ImagesPage({
                         <Input
                           value={sel.id}
                           autoFocus={i === focusLoraRow}
-                          // One-shot, so a recipe restore mounting a row here stays unfocused.
-                          onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
+                          // One-shot, so a recipe restore mounting a row at this index stays unfocused.
+                          onFocus={() => {
+                            typedLoraId.current = sel.id;
+                            if (i === focusLoraRow) setFocusLoraRow(null);
+                          }}
+                          onBlur={() => {
+                            if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
+                          }}
                           list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                           placeholder="owner/name or owner/name:file.safetensors"
                           spellCheck={false}
@@ -8106,11 +8117,7 @@ export function ImagesPage({
                         onAdd={(spec, focusRow) => {
                           setFocusLoraRow(focusRow ? loras.length : null);
                           setLoras((prev) => [...prev, spec]);
-                          const preset = loraPresetRecipe([spec], sortedLoras);
-                          if (preset) {
-                            setSteps(preset.steps);
-                            setGuidance(preset.guidance);
-                          }
+                          applyLoraRecipe(spec);
                         }}
                       />
                     )}

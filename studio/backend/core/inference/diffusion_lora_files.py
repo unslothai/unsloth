@@ -660,9 +660,14 @@ def _qwen21_kohya_rename(pipe: Any, raw: dict) -> Optional[dict]:
     return out
 
 
-def _load_qwen21(pipe: Any, path: str, name: str) -> None:
-    raw = read_lora_file(path)
-    if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
+def _load_qwen21(
+    pipe: Any,
+    path: str,
+    name: str,
+    layers: Optional[dict] = None,
+) -> None:
+    raw = read_lora_file(path) if layers is None else layers
+    if layers is None and not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
         # A zero alpha is kohya's alpha = rank; diffusers would scale by 0.
         filled = _one_spelling(path, QWEN21_FAMILY)
         if filled is None:
@@ -1084,6 +1089,29 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
         raise ValueError(f"{name}: none of its LoRA keys name a layer of this model")
 
 
+def _one_prefix(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
+    """A FLUX.2 file with ``diffusion_model.`` and ``transformer.`` layers: diffusers converts all or none."""
+    from .diffusion_lora_changes import FLUX2_FAMILIES
+
+    if family not in FLUX2_FAMILIES:
+        return None
+    keys = _source_keys(path if layers is None else layers)
+    if not all(any(k.startswith(p) for k in keys) for p in ("transformer.", "diffusion_model.")):
+        return None
+    from diffusers.loaders.lora_conversion_utils import (
+        _convert_non_diffusers_flux2_lora_to_diffusers,
+    )
+
+    state = _down_up_names(read_lora_file(path)) if layers is None else layers
+    state = normalize_lora(state, family, _rewrite_metadata(path))
+    done = {k: state.pop(k) for k in list(state) if k.startswith("transformer.")}
+    converted = _convert_non_diffusers_flux2_lora_to_diffusers(state)
+    twice = sorted(done.keys() & converted.keys())
+    if twice:
+        raise LoraFileError(f"LoRA key {twice[0]} names a layer another key already adapts")
+    return {**converted, **done}
+
+
 def _zimage_native_blocks(keys: list) -> Optional[set]:
     """None when a block has both native and split to_* names, which would be two deltas."""
     native = {m.group(1) for m in map(_ZIMAGE_NATIVE.match, keys) if m is not None}
@@ -1168,7 +1196,8 @@ def _remember_requires_grad(pipe: Any) -> None:
 def _restore_requires_grad(pipe: Any) -> None:
     for root in _lora_components(pipe):
         for param in root.parameters():
-            if param.__dict__.pop(REQUIRES_GRAD_ATTR, False) and param.is_leaf:
+            wanted = param.__dict__.pop(REQUIRES_GRAD_ATTR, False)
+            if wanted and param.is_leaf and not param.is_inference():
                 param.requires_grad_(True)
 
 
@@ -1468,7 +1497,33 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         raise LoraSelectionError(f"{name} {why}") from exc
 
 
+def _split_changes(
+    pipe: Any, path: str, name: str, family: Optional[str]
+) -> tuple[dict, Optional[dict]]:
+    from . import diffusion_lora_changes as lora_changes
+
+    if family not in lora_changes.FAMILIES or not any(
+        map(lora_changes.is_change, _source_keys(path))
+    ):
+        return {}, None
+    changes, layers = lora_changes.split(pipe.transformer, read_lora_file(path), name, family)
+    return changes, _down_up_names(layers)
+
+
 def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
+    from . import diffusion_lora_changes as lora_changes
+
+    changes, layers = _split_changes(pipe, path, name, family)
+    _load_layers(pipe, path, name, family, layers)
+    if changes:
+        lora_changes.attach(pipe, name, changes)
+
+
+def _load_layers(
+    pipe: Any, path: str, name: str, family: Optional[str], layers: Optional[dict]
+) -> None:
+    """``layers``: the file without its norm and bias changes, or None to read ``path``."""
+    from . import diffusion_lora_changes as lora_changes
     from .diffusion_lora_addmm import install as _install_lora_addmm
     from .diffusion_lora_addmm import prepare as _prepare_lora_sum
 
@@ -1481,7 +1536,7 @@ def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> Non
         _load_ideogram4(pipe, path, name)
         return
     if family == QWEN21_FAMILY:
-        _load_qwen21(pipe, path, name)
+        _load_qwen21(pipe, path, name, layers)
         return
     if family in FLUX3_FAMILIES:
         _load_flux3(pipe, path, name)
@@ -1489,15 +1544,19 @@ def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> Non
     if family == ZIMAGE_FAMILY and _load_zimage(pipe, path, name):
         return
     if family not in NORMALIZED_FAMILIES:
-        state = _one_spelling(path, family)
+        state = _one_prefix(path, family, layers)
+        if state is None and layers is not None:
+            state = normalize_lora(layers, family, _rewrite_metadata(path))
+        if state is None:
+            state = _one_spelling(path, family)
         if state is None:
             state = _fill_missing_alphas(path)
         _load_lora_weights(pipe, path if state is None else state, name)
         _require_loaded(pipe, name)
         return
-    raw = read_lora_file(path)
-    if _diffusers_misreads(list(raw)):
-        raw = _down_up_names(raw)
+    whole = read_lora_file(path) if layers is None else layers
+    raw = _down_up_names(whole) if _diffusers_misreads(list(whole)) else whole
+    raw = lora_changes.drop_unread_factors(raw, family, name)
     dotted = _dotted_kohya_keys(pipe, raw, family)
     if family == "krea-2":
         dotted = krea2_drop_unused_projections(dotted, pipe.transformer)
@@ -1513,6 +1572,7 @@ def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> Non
     if plain:
         # A file needing no rewrite loads by path: diffusers reads lora_alpha / rank from its metadata, not a dict.
         unchanged = not lokr and plain.keys() == raw.keys() and all(plain[k] is raw[k] for k in raw)
+        unchanged = unchanged and layers is None and raw is whole
         if not unchanged and (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() not in (
             "0",
             "off",
@@ -1591,7 +1651,12 @@ def set_adapter_weights(pipe: Any, names: list, weights: list) -> None:
     kron_only = pipe.__dict__.get(KRON_ONLY_ATTR, set())
     pairs = [(n, w) for n, w in zip(names, weights) if n not in kron_only]
     if pairs or not kron_only:
-        pipe.set_adapters([n for n, _w in pairs], adapter_weights = [w for _n, w in pairs])
+        import torch
+
+        # A streamed render leaves inference tensors, on which PEFT may set requires_grad only in this mode.
+        streamed = any(p.is_inference() for r in _lora_components(pipe) for p in r.parameters())
+        with torch.inference_mode(streamed):
+            pipe.set_adapters([n for n, _w in pairs], adapter_weights = [w for _n, w in pairs])
 
 
 def kron_only_selection(pipe: Any) -> bool:
@@ -1601,12 +1666,19 @@ def kron_only_selection(pipe: Any) -> bool:
 
 
 def set_kron_weights(pipe: Any, weights: dict) -> None:
+    from . import diffusion_lora_changes as lora_changes
+    lora_changes.set_weights(pipe, weights)
     for adapter_name, adapters in pipe.__dict__.get(KRON_ATTR, {}).items():
         for adapter in adapters:
             adapter.set_weight(float(weights.get(adapter_name, 0.0)))
 
 
-def unload_adapters(pipe: Any) -> None:
+def unload_adapters(pipe: Any, *, keep_changes: bool = False) -> None:
+    """``keep_changes``: the layers were merged, the norm and bias changes stay applied."""
+    from . import diffusion_lora_changes as lora_changes
+
+    if not keep_changes:
+        lora_changes.remove(pipe)
     roots = _kron_roots(pipe)
     for adapters in pipe.__dict__.pop(KRON_ATTR, {}).values():
         for adapter in adapters:

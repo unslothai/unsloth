@@ -15,6 +15,7 @@ import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
+import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
 import { type SurfaceEntry, type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 import { maxZoomFor } from "./media-kind";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
@@ -54,8 +55,7 @@ export type ChatDock = "minimized" | "composer" | "expanded";
 
 export type RequestEdits = (prompt: string, file?: File) => void;
 
-/** false means the composer rejected the marks and explains why, so keep them. */
-export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[]) => Promise<boolean>;
+export type SendAnnotations = (annotations: DocumentAnnotations, files?: File[], place?: SandboxHtmlTarget) => Promise<boolean>;
 
 export type AttachToChat = (file: File) => Promise<boolean>;
 

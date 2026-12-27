@@ -33,9 +33,7 @@ export function forgetConnectionRun(id: string): void {
 }
 
 export interface Order<T> {
-  /** Rejects as cancelled once left. */
   result: Promise<T>;
-  /** The provider has the order and Studio saves its images: stop waiting, and report only a failure. */
   leave: () => void;
 }
 
@@ -60,7 +58,6 @@ export function stillOrderedNotice(count: number): string {
 
 export const ORDERED_NOTICE = { id: "images-still-ordered", duration: 10_000 } as const;
 
-/** What a chat says after Stop while a connected model was drawing. The server hears of the Stop a moment later. */
 export async function chatStillOrderedNotice(
   temporary: boolean,
   pause = () => new Promise<void>((done) => setTimeout(done, 700)),
@@ -73,7 +70,6 @@ export async function chatStillOrderedNotice(
   return null;
 }
 
-/** Calls `onArrived` whenever images of a stopped run came in; ends when none is left or `active` says so. */
 export async function watchArrivingImages(
   onArrived: () => void,
   active: () => boolean,

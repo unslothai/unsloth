@@ -17,7 +17,6 @@ from typing import Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from auth.storage import get_or_create_credential_encryption_key
-from storage.studio_db import connect_studio_db
 from utils.paths import ensure_dir, studio_db_path
 
 logger = logging.getLogger(__name__)
@@ -66,6 +65,9 @@ def reset_schema_state_for_tests() -> None:
 
 
 def get_connection() -> sqlite3.Connection:
+    # Not at import: unsealing at startup must not make hub_settings open and migrate studio.db.
+    from storage.studio_db import connect_studio_db
+
     db_path = studio_db_path()
     ensure_dir(db_path.parent)
     conn = connect_studio_db(db_path, timeout = 5.0)

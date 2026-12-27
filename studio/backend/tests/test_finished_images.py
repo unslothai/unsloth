@@ -592,7 +592,7 @@ def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypa
 
     server.img_gen = img_gen
     monkeypatch.setattr(backend, "_restart_server_with_vram_headroom", lambda *_args: (server, "4"))
-    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args: None)
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args, **_kwargs: None)
     result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
     assert refused == [8]
     assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]

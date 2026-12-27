@@ -661,6 +661,7 @@ def test_the_underscore_split_mode_spelling_is_read(args, want):
         ([], False, False),
     ],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_fit_sized_is_reported_only_where_the_spawn_can_price(
     tmp_path, extras, caps_fit_target, fit_sized
 ):
@@ -688,6 +689,7 @@ def test_device_extras_a_gpu_ids_pin_strips_do_not_block_the_report(tmp_path):
 
 
 @pytest.mark.parametrize("pin, reserved", [("CUDA0,CUDA1", False), ("CUDA0", True)])
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_multi_device_draft_pin_is_not_reported_as_reserved(tmp_path, pin, reserved):
     backend, gguf = _past_one_card(tmp_path)
     seen = h.spy_fit_sized(backend)
@@ -715,6 +717,7 @@ def test_an_unpinned_multi_card_vulkan_launch_gets_no_positional_reserve(tmp_pat
         ([*_BOTH, "--device-draft", "CUDA1"], False, True),
     ],
 )
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_planning_reports_only_a_draft_pin_the_spawn_resolves(tmp_path, extras, vulkan, reserved):
     backend, gguf = h.cards(tmp_path, vulkan = vulkan)
     seen = h.spy_fit_sized(backend)

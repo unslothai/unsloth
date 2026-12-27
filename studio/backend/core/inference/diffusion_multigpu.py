@@ -24,6 +24,7 @@ import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from . import diffusion_card_trial as card_trial
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
@@ -4750,6 +4751,7 @@ class CfgParallelRouter:
     """A predicted odd branch is used only if the real call passes identical tensors and equal plain values."""
 
     _unsloth_cfg_router_layer = True
+    modality = "diffusion"
 
     def __init__(
         self,
@@ -4878,6 +4880,8 @@ class CfgParallelRouter:
                 self.logger.warning(
                     "diffusion.multigpu: CFG-parallel disabled (%s); one card from here", reason
                 )
+            if self.replica is not None:
+                media_load_ids.forget_key(self.modality)
         self.drop_replica()
         if self.stats["replica_failures"] and self.secondary.type == "cuda":
             # a replica that ran out of memory leaves its blocks cached on the borrowed card
@@ -6550,6 +6554,7 @@ def install_cfg_parallel(
     *,
     offload_policy: str,
     logger: Any = None,
+    modality: str = "diffusion",
 ) -> Optional[str]:
     """Arm CFG-parallel; the replica is built lazily. Returns the decline reason or None."""
     selection = current_selection()
@@ -6693,6 +6698,7 @@ def install_cfg_parallel(
                     denoiser, primary = primary, secondary = f"cuda:{best}", logger = logger
                 )
                 router.inner = graph
+                router.modality = modality
                 router.automatic_idle_only = automatic
                 router.load_cards = 1 + len(selection.secondaries)
                 # this load's own encoders must not count as another process's use at the build's idle check
