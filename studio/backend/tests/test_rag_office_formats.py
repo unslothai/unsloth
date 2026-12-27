@@ -1030,10 +1030,16 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
             "</a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>",
             "ppt/slides/_rels/slide1.xml.rels": f'<Relationships {REL}><Relationship Id="rId3" Target="../charts/chart1.xml"/></Relationships>',
             "ppt/charts/chart1.xml": f"<c:chartSpace {C}><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Sales zebramarker</a:t></a:r></a:p></c:rich></c:tx></c:title>"
-            f"<c:plotArea><c:barChart>{series('Q1', (1200, 900))}{series('Q2', (1300, 950))}</c:barChart></c:plotArea></c:chart></c:chartSpace>",
+            f"<c:plotArea><c:barChart>{series('Q1', (1200, 900))}{series('Q2', (1300, 950))}</c:barChart>"
+            "<c:valAx><c:title><c:tx><c:strRef><c:f>Sheet1!$E$2</c:f>"
+            f"<c:strCache>{pt(0, 'USD thousands')}</c:strCache></c:strRef></c:tx></c:title></c:valAx>"
+            "</c:plotArea></c:chart></c:chartSpace>",
         },
     )
-    assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
+    assert (
+        _text(path)
+        == "Sales zebramarker\nUSD thousands\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
+    )
 
 
 @pytest.mark.parametrize(

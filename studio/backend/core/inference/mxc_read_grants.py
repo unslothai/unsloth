@@ -33,7 +33,7 @@ _CONTAINER_INHERIT = 0x2
 _INHERIT_ONLY = 0x8
 _INHERITED = 0x10
 _lock = threading.Lock()
-# Folder identities that passed this process's credential scan; a replacement rescans.
+# Identities that passed this process's credential scan; a replacement rescans.
 _scanned: dict[str, dict[str, int] | None] = {}
 _refused: dict[str, dict[str, int] | None] = {}
 
@@ -71,7 +71,7 @@ def _transaction():
             lock = FileLock(str(path) + ".lock", timeout = LOCK_TIMEOUT_SECONDS)
             lock.acquire()
         except Timeout as exc:
-            # Another Studio process is still granting: its tree may be half propagated.
+            # Another process is still granting: its tree may be half propagated.
             raise ReadGrantError(
                 f"another Unsloth process holds the MXC read-grant record: {exc}"
             ) from exc
@@ -399,7 +399,7 @@ def _revoke_recorded_root(record: dict, key: str) -> str:
 
 
 def _ensure_root(record: dict, root: str) -> bool:
-    """Raises ReadGrantError when a grant may be half propagated and cannot be settled."""
+    """Raises when a grant may be half propagated and cannot be settled."""
     key = os.path.normcase(root)
     entry = record.get(key)
     pending = entry is not None and entry.get("state") == "pending"
@@ -485,7 +485,7 @@ def _ensure_root(record: dict, root: str) -> bool:
             f"the MXC read grant on {root} failed ({output}) and the folder changed"
         )
     if _root_untouched(root):
-        # E.g. Store Python under WindowsApps (TrustedInstaller): rollback is refused too.
+        # E.g. Store Python under WindowsApps: rollback is refused too.
         record.pop(key, None)
         _save_quietly(record)
         _refused[key] = identity
@@ -610,7 +610,7 @@ def hold_for_request(request, held: WorkloadLease | None, *, tried: bool) -> Wor
 
 
 def refresh_saved_switches() -> None:
-    """Another Studio process may have just turned a switch off."""
+    """Another Studio process may have turned a switch off."""
     try:
         from utils.mxc_isolation_settings import forget_cached_setting
         forget_cached_setting()

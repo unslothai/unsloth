@@ -113,6 +113,7 @@ import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { type SideChatMessage, sentTokens, sideChatTurns, withLongerFiles } from "../lib/side-chat";
 import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
+import { kbRagScope } from "../utils/rag-source";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
@@ -120,10 +121,12 @@ import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
   IMAGE_SENTINEL_TOOLS,
+  PICTURE_CHAT_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
   extractCreatedFiles,
+  folderSession,
   isSandboxFileList,
   isSandboxToolResult,
   type SandboxFile,
@@ -332,6 +335,7 @@ import {
 import { unmarkedFolder } from "../hooks/use-chat-projects";
 import {
   clampReasoningEffortToLevels,
+  reasoningEffortOnLoad,
   reasoningIsOn,
   researchReasoningRequested,
   externalMaxOutputTokensNeedsConnectionCap,
@@ -355,8 +359,10 @@ import { connectAppTool } from "../utils/connect-app";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import { useCreateImageStore } from "../stores/create-image-store";
 import {
+  connectedGeneratorForTurn,
   createImageGeneratorForTurn,
   createImageModelReady,
   localCreateImageSwapAllowed,
@@ -394,6 +400,8 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  chatOwnsReasoningEffort,
+  reasoningEffortSaved,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -412,6 +420,7 @@ import {
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
@@ -608,6 +617,11 @@ import {
 } from "./chat-generation-api";
 import { isDurableRunCandidate, turnRequiresLegacyStream } from "./durable-gate";
 import {
+  forgetPageBoundReply,
+  stopRepliesWaitingOnThisPage,
+  trackPageBoundReply,
+} from "../utils/page-bound-replies";
+import {
   evictedSlotsFrom,
   resyncEvicted,
   toastEvicted,
@@ -619,17 +633,30 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-function askUserTool(messages: Parameters<typeof userTexts>[0], interactive = true): string[] {
-  if (!interactive || !useChatPreferencesStore.getState().followUpQuestions) return [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role !== "user") continue;
-    if (askUserSkipped(messageText(messages[i].content), translate("askUser.skipMessage"))) return [];
-    break;
-  }
-  return [ASK_USER_TOOL_NAME];
+function askUserTool(interactive = true): string[] {
+  return interactive && useChatPreferencesStore.getState().followUpQuestions ? [ASK_USER_TOOL_NAME] : [];
 }
 
-function resumableLegacyStream(): { id: string; stop: () => void } {
+// The tool stays listed: without it the server would read the whole chat again.
+function noQuestionsField(
+  messages: Parameters<typeof userTexts>[0],
+  queued: boolean,
+  interactive: boolean,
+): { no_questions?: "skipped" | "queued" } {
+  if (!askUserTool(interactive).length) return {};
+  const last = [...messages].reverse().find((message) => message.role === "user");
+  if (last && askUserSkipped(messageText(last.content), translate("askUser.skipMessage"))) return { no_questions: "skipped" };
+  return queued ? { no_questions: "queued" } : {};
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", (event) => {
+    // A persisted page can come back and answer.
+    if (!event.persisted) stopRepliesWaitingOnThisPage(useChatRuntimeStore.getState().toolConfirmations);
+  });
+}
+
+function resumableLegacyStream(runId: string): { id: string; stop: () => void } {
   const id = newResumableStreamId();
   let refreshed = false;
   const stop = async (attempt = 0): Promise<void> => {
@@ -651,6 +678,7 @@ function resumableLegacyStream(): { id: string; stop: () => void } {
     }
     if (attempt < 20) setTimeout(() => void stop(attempt + 1), Math.min(1_000 * 2 ** attempt, 30_000));
   };
+  trackPageBoundReply(runId, () => void stop());
   return { id, stop: () => void stop() };
 }
 
@@ -2623,7 +2651,6 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
-  rawMessages = messages,
 ): Promise<Record<string, unknown>> {
   const state = withChatMaxTokens(useChatRuntimeStore.getState(), threadId);
   const {
@@ -2716,7 +2743,7 @@ export async function buildLocalTokenCountExtras(
       ...computerTools,
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-      ...askUserTool(rawMessages),
+      ...askUserTool(),
       ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
@@ -2730,7 +2757,7 @@ export async function buildLocalTokenCountExtras(
       ? {
           rag_scope: {
             ...(ragEnabled && ragSource.type === "kb"
-              ? { kb_id: ragSource.kbId }
+              ? kbRagScope(ragSource)
               : ragEnabled && threadId
                 ? { thread_id: threadId }
                 : {}),
@@ -3336,6 +3363,22 @@ function autoLoadReasoningEnabled(
     previousEnabled: false,
     reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
   });
+}
+
+function autoLoadReasoningEffort(loadResp: LoadModelResponse, ...modelIds: string[]) {
+  const live = useChatRuntimeStore.getState().reasoningEffort;
+  const { reasoningStyle, reasoningEffortLevels, reasoningEffortDefault } =
+    reasoningCapsFromLoad(loadResp);
+  if (reasoningStyle === "enable_thinking" || chatOwnsReasoningEffort()) return live;
+  return (
+    localReasoningEffort(modelIds, reasoningEffortLevels, reasoningEffortDefault) ??
+    reasoningEffortOnLoad(
+      live,
+      reasoningEffortLevels,
+      reasoningEffortDefault,
+      !reasoningEffortSaved(),
+    )
+  );
 }
 
 function withLoadRecommendedSampling(
@@ -4402,6 +4445,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, modelPath, loadedModelId, candidate.id),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
@@ -4429,6 +4473,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, modelPath, loadedModelId, candidate.id),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
@@ -4748,6 +4793,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         useChatRuntimeStore.setState({
           ...loadedModelState(loadResp),
           reasoningEnabled,
+          reasoningEffort: autoLoadReasoningEffort(loadResp, DEFAULT_CHAT_MODEL_REPO),
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           // n_parallel was omitted; a staged override would seem applied and be resent.
           nParallel: null,
@@ -5014,7 +5060,7 @@ async function deepResearchRunSettings(
     runtime.ragEnabled || projectRagEnabled
       ? {
           ...(runtime.ragEnabled && runtime.ragSource.type === "kb"
-            ? { kb_id: runtime.ragSource.kbId }
+            ? kbRagScope(runtime.ragSource)
             : runtime.ragEnabled
               ? { thread_id: threadId }
               : {}),
@@ -5806,7 +5852,10 @@ export function createOpenAIStreamAdapter(
           description: "This reply is text only. Pick one from + > Create image.",
         });
       };
-      if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
+      const connectedGenerator = createImageOn ? connectedGeneratorForTurn() : null;
+      if (connectedGenerator) {
+        createImageGenerator = connectedGenerator;
+      } else if (createImageOn && !isExternalRequest && localCreateImageSwapAllowed()) {
         createImageGenerator = await createImageGeneratorForTurn();
         // An Eject during the read wins.
         if (!useCreateImageStore.getState().enabled) createImageEnabled = false;
@@ -6019,7 +6068,10 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
+          ? withSandboxAttachmentPaths(
+              survivingMessages,
+              sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
+            )
           : { messages: survivingMessages, sandboxAttachments: [] };
       let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {
@@ -6731,6 +6783,7 @@ export function createOpenAIStreamAdapter(
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
         modelStamp,
+        queued: queuedRunSettings ? true : undefined,
         ...reasoningDurationTracker.metadata(),
         resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
         openaiCodexReasoning: codexReasoningLedger,
@@ -6799,6 +6852,8 @@ export function createOpenAIStreamAdapter(
         generationToolCallId?: string;
         toolApprovalId?: string;
         mcpConnection?: string;
+        quotedCall?: boolean;
+        paidPicture?: PaidPicture;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -7354,6 +7409,18 @@ export function createOpenAIStreamAdapter(
         for (const { toolCallId, toolApprovalId } of toolCallParts) {
           if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
         }
+        if (
+          isExternalModelId(createImageGenerator) &&
+          toolCallParts.some((part) => PICTURE_CHAT_TOOLS.has(part.toolName) && part.result === undefined)
+        ) {
+          const temporary = !!resolvedThreadId && isThreadIncognito(resolvedThreadId);
+          void import("@/features/images/connection-run")
+            .then(async ({ chatStillOrderedNotice, ORDERED_NOTICE }) => {
+              const notice = await chatStillOrderedNotice(temporary);
+              if (notice) toast.info(notice, ORDERED_NOTICE);
+            })
+            .catch(() => {});
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -7656,7 +7723,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                      ...askUserTool(!options.pairId),
                       ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
@@ -7673,6 +7740,7 @@ export function createOpenAIStreamAdapter(
                         ? 9999
                         : runtime.toolCallTimeout * 60,
                     background_tool_calls: offersBackgroundTasks(resolvedThreadId),
+                    ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // Except browser/computer use, send false, not omitted: launchers default UNSLOTH_TOOL_CALL_NUDGE to 1 (#9686).
                     nudge_tool_calls: stepwiseTools ? runtime.nudgeToolCalls : false,
@@ -7690,7 +7758,7 @@ export function createOpenAIStreamAdapter(
                       ? {
                           rag_scope: {
                             ...(ragEnabled && ragSource.type === "kb"
-                              ? { kb_id: ragSource.kbId }
+                              ? kbRagScope(ragSource)
                               : ragEnabled && resolvedThreadId
                                 ? { thread_id: resolvedThreadId }
                                 : {}),
@@ -7888,7 +7956,7 @@ export function createOpenAIStreamAdapter(
                     ...computerTools,
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
-                    ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                    ...askUserTool(!options.pairId),
                     ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,
@@ -7897,7 +7965,7 @@ export function createOpenAIStreamAdapter(
                     ? {
                         rag_scope: {
                           ...(ragEnabled && ragSource.type === "kb"
-                            ? { kb_id: ragSource.kbId }
+                            ? kbRagScope(ragSource)
                             : ragEnabled && resolvedThreadId
                               ? { thread_id: resolvedThreadId }
                               : {}),
@@ -7932,6 +8000,7 @@ export function createOpenAIStreamAdapter(
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
                   background_tool_calls: offersBackgroundTasks(resolvedThreadId),
+                  ...noQuestionsField(messages, !!queuedRunSettings, !options.pairId),
                 }
               : // Explicit false keeps UI-off tools off; --enable-tools still overrides it
                 { enable_tools: false }),
@@ -7948,7 +8017,7 @@ export function createOpenAIStreamAdapter(
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
-                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator);
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, useCreateImageStore.getState().askBeforePaid);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
@@ -8131,7 +8200,7 @@ export function createOpenAIStreamAdapter(
                     kvCacheHint,
                     runtime.keepRunningWhenTabClosed === true &&
                       !turnRequiresLegacyStream(requestPayload)
-                      ? { resumable: resumableLegacyStream() }
+                      ? { resumable: resumableLegacyStream(cancelId) }
                       : undefined,
                   );
             const canPublish = createStreamPublishGate();
@@ -8202,7 +8271,9 @@ export function createOpenAIStreamAdapter(
                     threadKey,
                     admissionStatus.reason === "context_capacity"
                       ? translate("settings.chat.admissionContextCapacity")
-                      : translate("settings.chat.admissionServingSlot"),
+                      : admissionStatus.reason === "context_full"
+                        ? translate("settings.chat.admissionContextFull")
+                        : translate("settings.chat.admissionServingSlot"),
                     serverCancel,
                   );
                 } else {
@@ -8689,8 +8760,10 @@ export function createOpenAIStreamAdapter(
                     toolEvent.arguments_text,
                     toolArgs,
                   );
+                  const paidPicture = paidPictureFrom(toolEvent.paid_picture);
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
+                  const quotedCall = toolEvent.quoted_call === true;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8698,7 +8771,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, paidPicture, ...(quotedCall ? { quotedCall } : {}) } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8746,6 +8819,8 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
+                        quotedCall,
+                        paidPicture,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);
@@ -9627,7 +9702,10 @@ export function createOpenAIStreamAdapter(
         if (savedReply) {
           yield {
             content: savedReply.content as ChatModelRunResult["content"],
-            metadata: { custom: savedReply.metadata },
+            metadata: {
+              custom: savedReply.metadata,
+              timing: savedReply.metadata?.timing as MessageTiming | undefined,
+            },
           };
           return;
         }
@@ -10101,6 +10179,7 @@ export function createOpenAIStreamAdapter(
         if (!keepMinPRecovery) minPRecoveryGuard?.dispose();
         // Always release both ids, or a claimed run with a dead stream is never recovered.
         releaseLiveGenerationRun(cancelId);
+        forgetPageBoundReply(cancelId);
         if (generationRunId) releaseLiveGenerationRun(generationRunId);
         if (
           generationRunId &&

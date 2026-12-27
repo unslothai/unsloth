@@ -10,14 +10,16 @@ import weakref
 
 import httpx
 
+from core.inference.steady_http import SteadyAsyncClient
+
 _LIMITS = httpx.Limits(max_connections = 64, max_keepalive_connections = 32)
 
 
 def _new_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(limits = _LIMITS, trust_env = False)
+    return SteadyAsyncClient(limits = _LIMITS, trust_env = False)
 
 
-# httpx transports bind to the first loop.
+# Transports bind to the first loop.
 _clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
     weakref.WeakKeyDictionary()
 )

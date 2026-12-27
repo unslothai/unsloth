@@ -50,6 +50,6 @@ export async function notifyRendererReady(): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("renderer_ready");
   } catch {
-    // Older shells lack this command.
+    // Older shells lack it
   }
 }

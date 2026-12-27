@@ -97,5 +97,5 @@ def test_every_reference_call_site_crops_to_the_grid():
         for n in ast.walk(ast.parse(inspect.cleandoc("\n" + src)))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     ]
-    assert "resize_reference" not in calls
-    assert calls.count("prepare_reference") == 2
+    assert not {"resize_reference", "prepare_reference"} & set(calls)
+    assert calls.count("prepare_references") == 2

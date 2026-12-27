@@ -21,7 +21,7 @@ export function NonModalDropdownMenu({
   children: ReactNode | (() => ReactNode);
 } & Omit<ComponentProps<typeof DropdownMenuContent>, "children">) {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // `open` gates the guard: content outlives the close, and a leftover guard eats the next click.
+  // Content outlives close; a leftover guard eats the next click.
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState(false);
   if (open && !opened) setOpened(true);
@@ -62,7 +62,7 @@ export function NonModalDropdownMenu({
             triggerRef.current?.focus({ preventScroll: true });
           }}
         >
-          {/* Guard stays armed after unmount: `arm` registers on `document`. */}
+          {/* Guard outlives unmount: `arm` registers on `document`. */}
           {open ? <MenuDismissGuard triggerRef={triggerRef} /> : null}
           {typeof children === "function" ? children() : children}
         </DropdownMenuContent>

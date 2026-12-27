@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep in sync with studio/backend/auth/terminal_prompt.py."""
-
 from __future__ import annotations
 
 import os
 import sys
 from typing import Callable, TextIO
 
-# Keep in sync with MIN_PASSWORD_LENGTH in studio/backend/auth/storage.py, which models/auth.py enforces.
+# As storage.py
 MIN_PASSWORD_LENGTH = 8
 
 SUPPLIED_PASSWORD_ENV = "UNSLOTH_STUDIO_PASSWORD"
@@ -19,13 +17,7 @@ _SUBMIT_CHARS = ("\r", "\n")
 
 
 class PromptUnattended(Exception):
-    """A terminal is attached but nobody answered before the deadline.
-
-    A pty is not a person: ``tmux new -d`` / ``docker run -dt`` allocate a real
-    foreground pty nobody reads, so isatty() is True on both streams and the read
-    never returns. Callers that must not block a launch treat this as a refusal.
-    Mirror of studio/backend/auth/terminal_prompt.py -- keep the two in sync.
-    """
+    """No key"""
 
 
 def _wait_for_first_key(timeout: float) -> bool:
@@ -108,7 +100,6 @@ def _read_masked_posix(
             termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
             if first_key_timeout is not None and not _wait_for_first_key(first_key_timeout):
                 raise PromptUnattended
-            # errors=replace: text-mode read(1) can raise or yield a lone surrogate that crashes pbkdf2.
             decoder = codecs.getincrementaldecoder(sys.stdin.encoding or "utf-8")("replace")
             submitted = False
             while not submitted:

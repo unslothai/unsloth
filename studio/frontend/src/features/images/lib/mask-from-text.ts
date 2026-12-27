@@ -74,11 +74,16 @@ export interface SegmentRequest {
 }
 
 export interface AppliedMask {
-  key: number;
+  image: string;
   dataUrl: string;
   additive: boolean;
   /** Replace found nothing: the painter holds a null mask, not a blank PNG. */
   empty?: boolean;
+  marks?: boolean;
+}
+
+export function maskBelongs(mask: AppliedMask, image: string, annotate: boolean): boolean {
+  return mask.image === image && annotate === (mask.marks === true);
 }
 
 export const DEFAULT_SEGMENTER_LABEL = "SAM 3";

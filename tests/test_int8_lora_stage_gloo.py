@@ -127,6 +127,27 @@ def test_small_micro_batches_keep_the_base(model, env, tmp_path):
     )
 
 
+def test_int8_by_name_converts_where_the_automatic_choice_would_not(model, tmp_path):
+    env = dict(ENV, UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS = "100000")
+    kw = dict(trainer = "sft", dtype = "auto", args = dict(max_steps = 2))
+    auto = script.train(str(tmp_path), "auto", model, "pp=2", 2, env = ENV, **kw)
+    named = script.train(
+        str(tmp_path),
+        "named",
+        model,
+        "pp=2",
+        2,
+        env = env,
+        loaded = True,
+        load = dict(float8_training = "int8_lora"),  # what load_in_8bit = "int8" becomes
+        **kw,
+    )
+    assert _layers(named) == _layers(auto) and sum(_layers(named)) == BASES - 1
+    for a, b in zip(named, auto):
+        assert a["loss"] == b["loss"]
+    assert _far(named, dict(grads = [script.merged(auto, "grads", 0)])) == 0.0
+
+
 def test_a_resumed_run_keeps_the_decision(model, tmp_path):
     args = dict(save_strategy = "steps", save_steps = 1, max_steps = 1)
     kw = dict(trainer = "sft", dtype = "auto")

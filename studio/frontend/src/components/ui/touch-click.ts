@@ -3,7 +3,7 @@
 
 import type * as React from "react";
 
-/** Uses pointerType: the media query mislabels hybrid devices. Keyboard clicks give "". */
+/** Keyboard clicks give "". */
 export function isTouchClick(event: React.MouseEvent): boolean {
   const pointerType = (event.nativeEvent as Partial<PointerEvent>).pointerType;
   if (typeof pointerType === "string") return pointerType === "touch";

@@ -13,7 +13,7 @@ from typing import BinaryIO, Callable
 import numpy as np
 from anyio import CapacityLimiter, to_thread
 
-from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames
+from core.inference.audio_inputs import AudioInputError, _av_open, _decoded_frames, load_av
 
 # As WAVEFORM_BARS and computePeaks in the frontend's waveform-peaks.ts.
 BARS = 240
@@ -130,8 +130,7 @@ def _level(samples: np.ndarray) -> float:
 
 
 def _decoded_peaks(handle: BinaryIO) -> np.ndarray:
-    import av
-
+    av = load_av()
     levels, starts = array("d"), array("q")
     total = 0
     handle.seek(0)

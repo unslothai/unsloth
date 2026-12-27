@@ -17,8 +17,7 @@ os.environ["PYTHONWARNINGS"] = "ignore"
 # PCI_BUS_ID matches nvidia-smi order; set before CUDA contexts.
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
-# Same ROCm AOTriton opt-in as unsloth/__init__.py, for a backend that defers importing torch;
-# spawned workers inherit it. `setdefault` preserves an explicit override, including "0".
+# Same ROCm AOTriton opt-in as unsloth/__init__.py, for a backend that defers importing torch; spawned workers inherit it.
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
 # Desktop GUI env drops AMD HSA_OVERRIDE_GFX_VERSION and USE_CK, which HSA reads at first GPU use.
@@ -448,6 +447,11 @@ if _STUDIO_ROOT_RESOLVED != _LEGACY_STUDIO_ROOT or _MASTER_ROOT is not None:
 
     mark_managed_llama_cpp_path(_MANAGED_LLAMA_CPP_PATH)
 
+from utils.network_settings import apply_network_settings as _apply_network_settings
+
+_apply_network_settings()
+del _apply_network_settings
+
 # huggingface_hub reads HF_ENDPOINT at import, unvalidated.
 from utils.hub_settings import apply_hub_settings as _apply_hub_settings
 
@@ -542,6 +546,7 @@ from routes import (
     external_import_router,
     inference_router,
     inference_studio_router,
+    mcp_agent_apps_router,
     mcp_servers_router,
     mcp_servers_public_router,
     openai_fine_tuning_router,
@@ -566,6 +571,7 @@ from routes.llama_compat import is_engine_probe_path, router as llama_compat_rou
 from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
+from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
@@ -587,8 +593,11 @@ from hub.utils.download_registry import (
     reap_orphan_workers as reap_hub_orphan_workers,
     terminate_active_downloads as terminate_hub_downloads,
 )
+from routes.network_settings import router as network_settings_router
 from routes.settings import router as settings_router
+from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
+from routes.backup import router as backup_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -830,9 +839,9 @@ def _start_post_warm_thread() -> bool:
 
 
 def _stop_post_warm_thread() -> None:
-    """Retire whatever worker is current; never wait for it. Joining would hold shutdown for the rest of the ML
-    stack import, the stall this path exists to avoid; bumping the generation suffices, since the worker
-    re-reads it after its join."""
+    """Never join the worker: that would hold shutdown for the rest of the ML stack import; bumping
+    the generation suffices, since the worker re-reads it after its join.
+    """
     global _post_warm_generation
     with _post_warm_lock:
         _post_warm_generation += 1
@@ -926,7 +935,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
-        from core.inference import temporary_media
+        from core.inference import image_gallery, temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -935,6 +944,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                 return
             run_as(account, chat_originals.sweep, True)
             run_as(account, temporary_media.sweep)
+            run_as(account, image_gallery.sweep_uploads)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1181,6 +1191,9 @@ async def lifespan(app: FastAPI):
     from core.external_import.sync import sync_loop as external_import_sync_loop
 
     app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
+    from core.backup.jobs import backup_loop
+
+    app.state.backup_task = asyncio.create_task(backup_loop())
 
     # Initialize RSA key pair for API key encryption (external providers).
     _install_key_pair()
@@ -1288,7 +1301,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    for _task_name in ("idle_unload_task", "external_import_sync_task"):
+    for _task_name in ("idle_unload_task", "external_import_sync_task", "backup_task"):
         _idle_task = getattr(app.state, _task_name, None)
         if _idle_task is not None:
             _idle_task.cancel()
@@ -1326,6 +1339,10 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(_stop_tool_tasks)
     except Exception as exc:
         logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
+
+    from core.inference.llama_keepwarm import purge_kv_resume
+
+    await asyncio.to_thread(purge_kv_resume)
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,
@@ -1472,7 +1489,7 @@ _IS_COLAB = os.path.isdir("/content") and (
 def _reportable_hf_endpoints(request) -> dict:
     from utils.hub_settings import saved_only_endpoints
 
-    # The owner-only settings route guards saved endpoints; browsers use the relay.
+    # Saved endpoints are owner-only; browsers use the relay.
     hidden = saved_only_endpoints()
     reported = {}
     for key, value in (
@@ -1795,7 +1812,7 @@ _VIDEO_RESTYLE_UPLOAD_PATHS = (
     "/api/inference/video/restyle",
     "/api/inference/video/restyle/preview",
 )
-# The route caps RAG document uploads and FastAPI spools them: no buffering here.
+# The route caps RAG uploads and FastAPI spools them: no buffering here.
 _RAG_DOCUMENT_UPLOAD_RE = _re.compile(
     r"^/api/rag/(?:(?:knowledge-bases|threads|projects)/[^/]+/documents|extract-text)/?$"
 )
@@ -1846,7 +1863,7 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
         if _rag_config.MAX_UPLOAD_BYTES <= 0:
             return sys.maxsize
         return upload_request_limit_bytes(_rag_config.MAX_UPLOAD_BYTES)
-    # Trailing slash arrives before redirect_slashes, so it needs the same cap.
+    # Trailing slash arrives before redirect_slashes: same cap.
     if path.startswith(_DATASET_UPLOAD_PASSTHROUGH_PREFIXES) or path.rstrip("/") in (
         _DIFFUSION_DATASET_UPLOAD_PATH,
         _OPENAI_FILES_UPLOAD_PATH,
@@ -2270,7 +2287,7 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
                 _cors_request_host.reset(token)
 
     def _allowed_at_launch_or_tunnel(self, origin: str) -> bool:
-        # The tunnel admits ONE origin; api-only stays locked to the Tauri app.
+        # Tunnel admits ONE origin; api-only stays locked to the Tauri app.
         published = getattr(self.remote_access_state, "cloudflare_url", None)
         if published:
             tunnel_origin = _origin_of(published)
@@ -2365,6 +2382,7 @@ app.include_router(inference_studio_router, prefix = "/api/inference", tags = ["
 app.include_router(video_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_restyle_router, prefix = "/api/inference", tags = ["inference"])
+app.include_router(media_catalog_updates_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
@@ -2380,9 +2398,12 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
+app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_agent_apps_router, prefix = "/api/mcp/agent-apps", tags = ["mcp"])
 app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
@@ -2404,6 +2425,7 @@ app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
+app.include_router(backup_router, prefix = "/api/backup", tags = ["backup"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
 app.include_router(training_history_router, prefix = "/api/train", tags = ["training-history"])
 app.include_router(hub_inventory_router, prefix = "/api/hub", tags = ["hub"])
@@ -2565,7 +2587,7 @@ async def liveness_check():
         "status": "alive",
         "service": "Unsloth UI Backend",
         "desktop_protocol_version": 1,
-        # Keep synced with studio/src-tauri/src/preflight/version.rs and desktop-capabilities.
+        # Must match studio/src-tauri/src/preflight/version.rs and desktop-capabilities.
         "desktop_manageability_version": 2,
         "supports_desktop_auth": True,
         "supports_desktop_backend_ownership": True,
@@ -2650,7 +2672,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
-        # Deliberately unauthenticated: an endpoint URL is no host fingerprint.
+        # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),
         **_modelscope_page_links(),
@@ -2666,7 +2688,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         ),
         **({"desktop_owner": owner} if (owner := _desktop_owner()) else {}),
     }
-    # Older launchers fall back to this route: set the warm marker here too.
+    # Older launchers fall back to this route: needs the warm marker.
     if _torch_warm_in_progress():
         base["torch_warm_in_progress"] = True
     if _inference_active():
@@ -2680,7 +2702,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     if not subject:
         return base
 
-    # Re-read: a forced re-detect can land during bearer await.
+    # Re-read: a re-detect can land during bearer await.
     snapshot = _hardware_snapshot()
     if _superseded_by_mlx_repair(snapshot):
         mlx_repairing = True
@@ -2688,7 +2710,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
 
     platform_map = {"darwin": "mac", "win32": "windows", "linux": "linux"}
     device_type = platform_map.get(sys.platform, sys.platform)
-    # Separate from device_type: Intel Macs spill to system RAM; Apple Silicon has one pool.
+    # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
@@ -2707,8 +2729,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         # Keep authed: reason fingerprints the host.
         authed["chat_only"] = snapshot[0]
         authed["chat_only_reason"] = snapshot[1]
-        # Developer mode's CPU video opt-in, so the sidebar can keep the Video row navigable on a
-        # CPU-only host that opted in. Read only on that host: everywhere else it cannot matter.
+        # Developer mode's CPU video opt-in: keeps the sidebar's Video row navigable on a CPU-only host.
         authed["video_cpu_opt_in"] = False
         if snapshot[0] and snapshot[1] == "no_gpu":
             try:
@@ -3104,6 +3125,15 @@ def _probe_dense_quant_schemes() -> list[str]:
         return []
 
 
+def _probe_image_gguf_vulkan() -> bool:
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_engine_router import image_gguf_vulkan_only
+        return image_gguf_vulkan_only(resolve_diffusion_device_target().backend)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _probe_slow_media_rows() -> dict[str, bool]:
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
@@ -3168,6 +3198,32 @@ def _probe_media_cards() -> dict[str, dict]:
         return {}
 
 
+_IMAGE_GGUF_VULKAN_REPROBE_S = 60.0
+_image_gguf_vulkan: Optional[bool] = None
+_image_gguf_vulkan_probed_at: Optional[float] = None
+
+
+def _refresh_image_gguf_vulkan() -> None:
+    """On Windows the probe can wait for PowerShell, so it runs on a thread; only the first answer is awaited."""
+    global _image_gguf_vulkan_probed_at
+    now = time.monotonic()
+    if (
+        _image_gguf_vulkan_probed_at is not None
+        and now - _image_gguf_vulkan_probed_at < _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        return
+    _image_gguf_vulkan_probed_at = now
+
+    def probe() -> None:
+        global _image_gguf_vulkan
+        _image_gguf_vulkan = _probe_image_gguf_vulkan()
+
+    thread = threading.Thread(target = probe, name = "image-gguf-vulkan-probe", daemon = True)
+    thread.start()
+    if _image_gguf_vulkan is None:
+        thread.join(1.0)
+
+
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3181,6 +3237,7 @@ def _refresh_dense_quant_capability() -> bool:
     global _media_gguf_limits
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
+    _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
     _media_cards = _probe_media_cards()
     _media_gguf_limits = _probe_media_gguf_limits()
@@ -3317,7 +3374,7 @@ def _nvfp4_diffusion_enabled() -> bool:
 
 
 def _checkpoint_quant_formats() -> list[str]:
-    """CUDA only: nvidia-smi sees cards that CPU-only torch or a device mask cannot load on."""
+    """CUDA only: nvidia-smi sees cards CPU-only torch or a device mask cannot load on."""
     try:
         from utils.hardware import get_device
         from utils.hardware.hardware import _backend_label
@@ -3331,7 +3388,7 @@ def _checkpoint_quant_formats() -> list[str]:
 
 
 def _lora_precision_support(probe: bool = True) -> Optional[dict]:
-    """LoRA precision verdicts: None pending, {} nothing to gate; probe=False just reads child's answer."""
+    """None pending, {} nothing to gate; probe=False just reads child's answer."""
     try:
         from utils.hardware import hardware
 
@@ -3499,13 +3556,13 @@ def get_system_info(
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
+    from utils.system_disk import cached_models_disk_usage, system_disk_usage
+
     try:
-        disk = psutil.disk_usage(os.path.abspath(os.sep))
+        disk = system_disk_usage()
     except Exception as e:
         logger.debug(f"Failed to get disk usage: {e}")
         disk = None
-
-    from utils.system_disk import cached_models_disk_usage
 
     models_disk = cached_models_disk_usage()
 
@@ -3530,7 +3587,7 @@ def get_system_info(
         logger.debug(f"Failed to get boot time: {e}")
         boot_time = None
 
-    # Metadata versions: a 3s poll must never import heavy ML libs.
+    # A 3s poll must never import ML libs.
     from importlib.metadata import PackageNotFoundError, version as pkg_version
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
@@ -3570,6 +3627,7 @@ def get_system_info(
         **export_capability(),
         **video_capability(),
         "dense_quant_supported": _dense_quant_supported(),
+        "image_gguf_vulkan": _image_gguf_vulkan is True,
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
@@ -3581,7 +3639,7 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         "int8_full_finetuning": _int8_full_finetuning(),
-        # Default on: older clients send no flag and await the verdict here.
+        # Default on: older clients send no flag but await the verdict.
         "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
@@ -3741,7 +3799,7 @@ def get_hardware_info(
         )
         devices = devices or dedicated
         if dedicated:
-            # No free figure: LoRA/QLoRA picker reads it; torch can't train on this card.
+            # No free figure: LoRA/QLoRA picker reads it; torch can't train here.
             gpu_summary = {
                 "gpu_name": dedicated[0].get("name"),
                 "vram_total_gb": dedicated[0].get("memory_total_gb"),
@@ -3787,7 +3845,7 @@ def _strip_crossorigin(html_bytes: bytes) -> bytes:
 
 
 def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
-    """Callers must send the returned nonce in _CSP_SCRIPT_NONCE_HEADER so CSP allows the script."""
+    """Callers must send the returned nonce in _CSP_SCRIPT_NONCE_HEADER for CSP."""
     import json as _json
     import secrets as _secrets
 
@@ -3800,7 +3858,7 @@ def _inject_bootstrap(html_bytes: bytes, app: FastAPI):
     if installation_has_managed_accounts():
         return html_bytes, None
 
-    # Desktop shell never reads it; any local process can fetch this page on loopback.
+    # Desktop shell never reads it; any local process can fetch this page.
     if _desktop_owner() is not None:
         return html_bytes, None
 
@@ -3839,7 +3897,6 @@ def _is_same_origin_request(request: Request) -> bool:
     origin = request.headers.get("origin")
     if origin is None:
         return True
-    # RFC 6454 6.1: empty Origin is invalid.
     if not origin:
         return False
     if origin == "null":
@@ -3924,7 +3981,7 @@ _INDEX_ROOT_SCRIPT_SRC = _re.compile(rb'(<script\b[^>]*?\ssrc=")(/(?!/)[^"?#]+)(
 
 
 def _root_file_version(stat_result: os.stat_result) -> str:
-    # inode + ctime catch same-size, mtime-restoring copies (cp -p, rsync -a).
+    # inode + ctime catch same-size, mtime-restoring copies.
     return _root_file_version_of(
         stat_result.st_size, stat_result.st_mtime_ns, stat_result.st_ino, stat_result.st_ctime_ns
     )
@@ -4066,7 +4123,7 @@ def _match_assets_before_api_routes(app: FastAPI) -> None:
     routes.insert(position, mount)
 
 
-# No fetch handler, and caches stay: another app's caches are not Studio's to clear.
+# No fetch handler; caches stay: another app's are not ours to clear.
 _RETIRING_SERVICE_WORKER = (
     'self.addEventListener("install", () => self.skipWaiting());\n'
     'self.addEventListener("activate", (event) => event.waitUntil(self.registration.unregister()));\n'
@@ -4163,7 +4220,7 @@ def setup_frontend(
         if is_engine_probe_path(full_path):
             raise HTTPException(status_code = 404, detail = "API endpoint not found")
 
-        # Retire another app's service worker; the app shell would keep it alive.
+        # The app shell would keep another app's service worker alive.
         if request.headers.get("service-worker") == "script":
             return Response(
                 content = _RETIRING_SERVICE_WORKER,
@@ -4177,7 +4234,7 @@ def setup_frontend(
     return True
 
 
-# Must run after every module-level route is registered; later routes stay unguarded.
+# Must run after every module-level route; later routes stay unguarded.
 from utils.route_prefix_guard import install_route_prefix_guards  # noqa: E402
 
 install_route_prefix_guards(app.router.routes)

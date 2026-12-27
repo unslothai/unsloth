@@ -434,7 +434,7 @@ def give_up_room(pipe: Any) -> bool:
         return False
     needed = sum(sum(_chunks(store.tensor_bytes, 2 * store.entries)) for store in stores)
     if any(store.whole for store in stores):
-        budget = (_free_host_mib(needed >> 20) - _HOST_RESERVE_MIB) << 20
+        budget = (_free_host_mib(pipe, needed >> 20) - _HOST_RESERVE_MIB) << 20
     else:
         budget = sum(store.budget for store in stores)
     if needed > budget:
@@ -447,13 +447,14 @@ def give_up_room(pipe: Any) -> bool:
     return True
 
 
-def _free_host_mib(host_mib: int) -> int:
+def _free_host_mib(pipe: Any, host_mib: int) -> int:
     from . import diffusion_memory as dm
 
-    free = dm._available_system_memory_mib() or 0
+    keep = dm._mapped_denoiser_mib(pipe)
+    free = dm._allocatable_host_memory_mib(keep) or 0
     if host_mib + _HOST_RESERVE_MIB > free:
         dm.release_pinned_host_memory()
-        free = dm._available_system_memory_mib() or 0
+        free = dm._allocatable_host_memory_mib(keep) or 0
     return free
 
 
@@ -605,7 +606,11 @@ def _undo(pipe: Any, stack: Any) -> None:
     if stack is not None:
         stack.__dict__.pop(_ACTIVE_ATTR, None)
     # Page-locking again takes seconds: keep the chunks unless system memory is short.
-    if spilled and (dm._available_system_memory_mib() or 0) < host_mib + _HOST_RESERVE_MIB:
+    if (
+        spilled
+        and (dm._allocatable_host_memory_mib(dm._mapped_denoiser_mib(pipe)) or 0)
+        < host_mib + _HOST_RESERVE_MIB
+    ):
         from .diffusion_cuda_graph import release_when_capture_idle
         release_when_capture_idle(dm.release_pinned_host_memory)
 
@@ -673,12 +678,17 @@ def admit(
         if stack is None:
             stores[0].layers = entries // branches
         host_mib = sum(sum(store.chunks()) for store in spilled) >> 20
-        free_host = _free_host_mib(host_mib)
+        free_host = _free_host_mib(pipe, host_mib)
     except Exception as exc:  # noqa: BLE001 - the check's own answer stands
         logger.debug("diffusion.host_prefix: not priced (%s)", exc)
         return None, None
     if host_mib + _HOST_RESERVE_MIB > free_host:
         message = verdict.message
+        if refused and memory is not (whole := dm.with_other_programs(memory)):
+            again = {k: v for k, v in guard_kwargs.items() if k != "logger"}
+            again["device_memory"] = whole
+            if dm.image_activation_verdict(**again).action != dm.ACTIVATION_REFUSE:
+                return None, None
         if not refused:
             if stack is not None:
                 return None, None
@@ -686,8 +696,8 @@ def admit(
                 return None, _keep_whole(pipe, entries, need.tensor_bytes, branches)
             message = (
                 f"This edit needs about {need.on_card / 1024:.1f} GB of memory on the graphics card, "
-                f"but only {memory.free_mib / 1024:.1f} GB is free. Use fewer input images, a lower reference detail "
-                f"or a smaller size{', or turn guidance off' if branches > 1 else ''}."
+                f"but only {memory.free_mib / 1024:.1f} GB is free. Use {'fewer input images, ' * (len(pictures) > 1)}"
+                f"a lower reference detail or a smaller size{', or turn guidance off' if branches > 1 else ''}."
             )
         logger.error("diffusion.memory: refusing oversized generation: %s", message)
         raise dm.ImageActivationShortfallError(

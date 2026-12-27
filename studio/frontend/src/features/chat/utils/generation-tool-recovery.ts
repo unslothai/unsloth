@@ -17,6 +17,7 @@ import {
   mergedToolCallArgumentsText,
   toolCallArgumentsText,
 } from "../tool-call-arguments";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import type { CarriedPart } from "./chat-generation-recovery";
 import {
   newDeepResearchHandoff,
@@ -140,6 +141,8 @@ export type RecoveredToolConfirmations = {
     sessionId: string,
     toolName?: string,
     mcpConnection?: string,
+    quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   resolve: (partId: string) => void;
 };
@@ -179,6 +182,8 @@ export function createGenerationToolRecovery(
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
         typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
+        part?.quotedCall === true,
+        paidPictureFrom(part?.paidPicture),
       );
     }
   };
@@ -215,7 +220,7 @@ export function createGenerationToolRecovery(
     parsedSources.set(card, { result: card.result, sources });
     return sources;
   };
-  // Drop rebuildable sources; withSources re-appends them.
+  // withSources re-adds dropped sources.
   const rebuildableSourceIds = new Set(
     carried.flatMap(({ part }) => {
       const card = searchCard(part);
@@ -244,7 +249,7 @@ export function createGenerationToolRecovery(
     const part = record(entry.part);
     return part?.type === "tool-call" && part.result === undefined;
   });
-  // Id-less cards need one slot each, or all but the last stay running forever.
+  // Id-less cards need one slot each, or all but the last run forever.
   let savedIdless = 0;
   for (const entry of savedPending) {
     const id = record(entry.part)?.backendToolCallId;
@@ -269,7 +274,7 @@ export function createGenerationToolRecovery(
         }
         if (!pending) continue;
       }
-      // Re-read: tool_end can fold this card during the await.
+      // tool_end can fold this card during the await.
       if (record(entry.part)?.result !== undefined) continue;
       armApproval(entry, approvalId, session);
     }
@@ -500,7 +505,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection, paidPicture: event.paid_picture, ...(event.quoted_call === true ? { quotedCall: true } : {}) }
           : {}),
         toolName,
         args,

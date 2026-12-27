@@ -36,7 +36,7 @@ export function useDiffusionTrainingStatus(active: boolean): {
       settled.current = isDiffusionTrainingSettled(next);
       setStatus(next);
     } catch {
-      /* best-effort; failed polls should not surface errors while the tab is open */
+      /* best-effort */
     }
   }, []);
 

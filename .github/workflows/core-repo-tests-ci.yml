@@ -181,6 +181,7 @@ jobs:
               tests/python/test_gkd_fused_linear_jsd.py
               tests/python/test_gkd_generated_token_count.py
               tests/python/test_gkd_liger_objective.py
+              tests/python/test_gold_token_count.py
               tests/python/test_gpt_oss_final_return_token.py
               tests/python/test_gptoss_harmony_developer_block.py
               tests/python/test_gpu_init_ldconfig_guard.py
@@ -193,6 +194,7 @@ jobs:
               tests/python/test_grpo_update_sampling_params.py
               tests/python/test_import_without_bitsandbytes.py
               tests/python/test_load_probe_memo.py
+              tests/python/test_loader_shared_resolution.py
               tests/python/test_mistral_template_parity.py
               tests/python/test_mistral_tools_chat_template.py
               tests/python/test_mlx_public_trainer_api.py
@@ -294,6 +296,7 @@ jobs:
               tests/test_dp*.py
               tests/test_gra*.py
               tests/test_m[!u]*.py
+              tests/test_sh*.py
               tests/test_w*.py
               tests/test_y*.py
               --deselect tests/test_model_registry.py::test_model_registration
@@ -343,7 +346,7 @@ jobs:
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
-          # About a quarter of each of the four above.
+          # About a fifth of each of the four above.
           - shard: rest-5
             selection: >-
               tests/test_int*.py
@@ -351,7 +354,6 @@ jobs:
               tests/test_bl*[!o]o.py
               tests/test_laz*.py
               tests/test_rl*[!o].py
-              tests/test_sh*.py
               tests/test_to*.py
               tests/test_bnb*.py
               tests/test_qat*.py

@@ -1713,10 +1713,12 @@ async def generate_answer(
             def release(*_: Any) -> None:
                 activity.finish(request.scope)
                 if mcp_thread is not None:
+                    from core.inference.llama_cpp import forget_chats
                     from core.inference.tools import close_mcp_thread_sessions
 
                     # Off the loop: past the cleanup queue's cap a close runs inline.
                     loop.run_in_executor(None, close_mcp_thread_sessions, mcp_thread)
+                    forget_chats(current_account_id(), [mcp_thread])
                 if producer is None:
                     end_in_process_request(request.scope, answered = False)
 

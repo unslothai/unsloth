@@ -1,35 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metadata-only compatibility preflight for a diffusion pick.
-
-A FLUX.2 GGUF only carries the transformer; its size (``inner_dim``) has to agree with the companion
-diffusers base repo the loader assembles around it. ``assert_flux2_gguf_matches_base`` already
-catches a mismatch, but it opens the downloaded checkpoint, so it fires from inside
-``load_pipeline`` -- after the prefetch pulled ~19 GB of base shards and after the resident pipeline
-was torn down to make room.
-
-This module answers the same question from metadata alone: one HTTP range request for the first few
-hundred KiB of the GGUF, where its tensor table lives. That is cheap enough to run at SELECTION time
-(``/images/download-plan``) and again on the pre-eviction path, so the refusal lands before a byte
-moves and before anything is unloaded.
-
-Fail-open throughout, deliberately: an unreadable or truncated header, a base repo outside the size
-table, an offline host, a server that ignores Range all yield "no opinion", and the load proceeds
-with the loader's own guard as the backstop. A false positive here would refuse a pick that works,
-which is strictly worse than the download this saves. (A known ungated MIRROR of a base is not an
-exception: it is byte-identical to what it copies, ``canonical_base`` maps it back, and it is
-checked like its upstream.)
+"""Metadata-only compatibility preflight for a diffusion pick: a FLUX.2 GGUF's inner_dim must agree
+with its companion diffusers base repo. assert_flux2_gguf_matches_base checks that only after
+the ~19 GB base download and the teardown of the resident pipeline; this reads just the GGUF
+header by range request, before either. Fail-open: an unreadable header, a base outside the size
+table or an offline host yields no opinion, since refusing a pick that works is worse than the
+download saved.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from hub.utils.hf_tokens import (
     ANONYMOUS_CACHE_IDENTITY,
@@ -293,6 +282,61 @@ def _read_gguf_header(
     return bytes(buffer[:max_bytes])
 
 
+_FLUX2_WIDTHS = (3072, 4096, 6144)
+
+
+def _safetensors_flux2_inner_dim(
+    repo_id: str, filename: str, token: Optional[str], local: Optional[str]
+) -> Optional[int]:
+    """A sixth of the ROWS of ``..double_stream_modulation_img.lin.weight``: packed 4-bit files halve its columns."""
+    try:
+        if local is not None:
+            from .diffusion_content import _read_safetensors_header
+            shapes = (_read_safetensors_header(local) or ({}, {}))[0]
+        else:
+            from huggingface_hub import HfApi
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, filename, token = token)
+            shapes = {name: info.shape for name, info in meta.tensors.items()}
+    except Exception:  # noqa: BLE001 -- offline, gated or odd: the loader's own check still runs
+        return None
+    for name, shape in shapes.items():
+        if name.endswith(
+            (
+                "double_stream_modulation_img.lin.weight",
+                "double_stream_modulation_img.linear.weight",
+            )
+        ):
+            rows = int(shape[0]) if len(shape) == 2 else 0
+            return rows // 6 if rows // 6 in _FLUX2_WIDTHS and rows % 6 == 0 else None
+    return None
+
+
+def klein_base_for_pick(
+    fam: Any,
+    base: str,
+    repo_id: str,
+    gguf_filename: Optional[str],
+    hf_token: Optional[str] = None,
+    *,
+    allow_network: bool = True,
+) -> str:
+    """``base``, or the klein base of the file's own width: fine-tunes of the 9B rarely say 9B in their name."""
+    if getattr(fam, "name", None) != "flux.2-klein" or not gguf_filename:
+        return base
+    want = flux2_base_inner_dim(base or fam.base_repo)
+    if want is None:
+        return base
+    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token, allow_network = allow_network)
+    if got not in (None, want) and allow_network:
+        got = _revalidated_inner_dim(repo_id, gguf_filename, hf_token, got)
+    if got in (None, want):
+        return base
+    fits = [b for b in (fam.base_repo, *fam.named_variant_bases) if flux2_base_inner_dim(b) == got]
+    leaf = Path(str(gguf_filename)).name.lower()
+    undistilled = "klein-base" in (base or "").lower() or "base" in re.split(r"[^a-z0-9]+", leaf)
+    return next((b for b in fits if ("klein-base" in b.lower()) == undistilled), base)
+
+
 def flux2_inner_dim_for_pick(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -300,7 +344,7 @@ def flux2_inner_dim_for_pick(
     *,
     allow_network: bool = True,
 ) -> Optional[int]:
-    if not repo_id or not gguf_filename or not gguf_filename.lower().endswith(".gguf"):
+    if not repo_id or not str(gguf_filename or "").lower().endswith((".gguf", ".safetensors")):
         return None
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, gguf_filename)
@@ -310,7 +354,9 @@ def flux2_inner_dim_for_pick(
             return _INNER_DIM_CACHE[key]
     if local is None and not allow_network:
         return None
-    if local is not None:
+    if gguf_filename.lower().endswith(".safetensors"):
+        inner_dim = _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, local)
+    elif local is not None:
         inner_dim = gguf_flux2_inner_dim_from_header(_read_local_header(local))
         if inner_dim is None:
             inner_dim = gguf_flux2_inner_dim(local)
@@ -335,6 +381,8 @@ def _revalidated_inner_dim(
     live = _hub_revision(repo_id, gguf_filename, token)
     if live is None or live == cached:
         return got
+    if gguf_filename.lower().endswith(".safetensors"):
+        return _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, None)
     return gguf_flux2_inner_dim_from_header(_read_gguf_header(repo_id, gguf_filename, token))
 
 
@@ -527,6 +575,99 @@ def assert_flux2_pick_compatible(
         raise ValueError(reason)
 
 
+_SAFETENSORS_HEADER_CACHE: dict[tuple, tuple[tuple[dict, dict], float]] = {}
+
+
+def _safetensors_header_for_pick(
+    repo_id: str, filename: str, hf_token: Optional[str], allow_network: bool
+) -> tuple[dict[str, tuple[str, tuple]], dict]:
+    token = normalize_token(hf_token)
+    local = _local_gguf_path(repo_id, filename)
+    key = (repo_id, filename, _token_fingerprint(token), _file_identity(local))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        memo = _SAFETENSORS_HEADER_CACHE.get(key)
+        if memo is not None and now < memo[1]:
+            return memo[0]
+    try:
+        if local is not None:
+            from .diffusion_comfy_quant import _read_header
+
+            header = _read_header(str(local))[0]
+            metadata = header.pop("__metadata__", None) or {}
+            tensors = {
+                name: (str(v.get("dtype")), tuple(v.get("shape") or ()))
+                for name, v in header.items()
+            }
+        elif allow_network:
+            from huggingface_hub import HfApi
+
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, filename, token = token)
+            metadata = getattr(meta, "metadata", None) or {}
+            tensors = {name: (str(v.dtype), tuple(v.shape)) for name, v in meta.tensors.items()}
+        else:
+            return {}, {}
+    except Exception:  # noqa: BLE001 -- fails open; cached so later checks do not wait again
+        tensors, metadata = {}, {}
+    found = (tensors, metadata)
+    with _CACHE_LOCK:
+        if len(_SAFETENSORS_HEADER_CACHE) >= _HEADER_PREFIX_CACHE_MAX:
+            _SAFETENSORS_HEADER_CACHE.clear()
+        _SAFETENSORS_HEADER_CACHE[key] = (found, now + _SPEECH_REMOTE_TTL_SECONDS)
+    return found
+
+
+_FP8_DTYPES = ("F8_E4M3", "F8_E5M2", "F8_E4M3FNUZ", "F8_E5M2FNUZ")
+
+
+def _plain_fp8_ram_refusal(name: str, header: dict[str, tuple[str, tuple]]) -> Optional[str]:
+    from .diffusion_small_host import HOST_RAM_CHECK_ENV, host_ram_check_disabled, host_ram_mib
+
+    if any(k.endswith((".weight_scale", ".scale_weight", ".comfy_quant")) for k in header):
+        return None
+    prefix = "model.diffusion_model."
+    if not any(k.startswith(prefix) for k in header):
+        prefix = ""
+    widened = sum(
+        2 * math.prod(shape)
+        for k, (dtype, shape) in header.items()
+        if dtype in _FP8_DTYPES and k.startswith(prefix)
+    )
+    if not widened or host_ram_check_disabled():
+        return None
+    total_mib = host_ram_mib()[0]
+    if total_mib is None or widened <= total_mib * 1024 * 1024:
+        return None
+    return (
+        f"{name} needs {widened / 1024**3:.0f} GB of system RAM, because its FP8 weights are widened to 16 bits "
+        f"while it loads, and this computer has {total_mib / 1024:.0f} GB. Pick a GGUF, a scaled FP8 or an INT8 "
+        f"file of this model instead, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
+    )
+
+
+def single_file_pick_refusal(
+    repo_id: str,
+    filename: Optional[str],
+    hf_token: Optional[str] = None,
+    allow_network: bool = True,
+    *,
+    widens_plain_fp8: Optional[Callable[[], bool]] = None,
+) -> Optional[str]:
+    """``widens_plain_fp8`` may import diffusers, which takes seconds: asked only for a file that would be refused."""
+    if not repo_id or not str(filename or "").lower().endswith(".safetensors"):
+        return None
+    from .diffusion_comfy_quant import foreign_quant_error
+
+    header, metadata = _safetensors_header_for_pick(repo_id, filename, hf_token, allow_network)
+    name = Path(str(filename)).name
+    reason = foreign_quant_error(header, name, metadata)
+    if reason is None and widens_plain_fp8 is not None:
+        reason = _plain_fp8_ram_refusal(name, header)
+        if reason is not None and not widens_plain_fp8():
+            return None
+    return reason
+
+
 def _flux3_pipeline_index(
     repo_id: str, token: Optional[str], allow_network: bool
 ) -> Optional[dict]:
@@ -631,6 +772,7 @@ def assert_flux3_pick_compatible(
 
 def _reset_inner_dim_cache() -> None:
     with _CACHE_LOCK:
+        _SAFETENSORS_HEADER_CACHE.clear()
         _INNER_DIM_CACHE.clear()
         _SPEECH_ARCH_CACHE.clear()
         _HEADER_PREFIX_CACHE.clear()

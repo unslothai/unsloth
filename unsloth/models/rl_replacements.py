@@ -991,27 +991,46 @@ def dpo_trainer_data_collator_vision_keys(call_args, extra_args):
     )
 
 
-def _unsloth_dpo_is_vision_model(model, processing_class):
-    # TRL 0.22 checks MODEL_FOR_VISION_2_SEQ only, which on transformers 4.x leaves out models such as Gemma3.
+def _unsloth_dpo_is_vision_model(
+    model,
+    processing_class,
+    train_dataset = None,
+):
+    # TRL before 0.29 asks the model type alone, but a vision model can come with a plain tokenizer for text rows.
     from transformers.models.auto import modeling_auto
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)
-    if model_type in getattr(modeling_auto, "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES", {}):
-        return True
-    if model_type not in getattr(modeling_auto, "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES", {}):
+    if not any(
+        model_type in getattr(modeling_auto, names, {})
+        for names in (
+            "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES",
+            "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES",
+        )
+    ):
         return False
-    return (
+    if (
         getattr(processing_class, "image_processor", None) is not None
         and getattr(processing_class, "tokenizer", None) is not None
-    )
+    ):
+        return True
+    if train_dataset is not None:
+        columns = getattr(train_dataset, "column_names", None) or next(iter(train_dataset), {})
+        if "image" in columns or "images" in columns:
+            raise ValueError(
+                "Unsloth: the dataset has an `image` or `images` column, but the trainer got a plain tokenizer, so the "
+                "model would not see the pictures. Pass the model's processor as `processing_class`, or remove the "
+                "column to train on text only."
+            )
+    return False
 
 
 def dpo_trainer_vision_model_detection(function_name, function):
     if function_name != "__init__":
         return function
-    return function.replace(
-        "self.is_vision_model = model.config.model_type in MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES.keys()",
-        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class)",
+    return re.sub(
+        r"self\.is_vision_model = model\.config\.model_type in MODEL_FOR_(?:VISION_2_SEQ|IMAGE_TEXT_TO_TEXT)_MAPPING_NAMES\.keys\(\)",
+        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class, train_dataset)",
+        function,
     )
 
 
@@ -1213,11 +1232,23 @@ def _unsloth_dpo_copy_policy_into_reference(
 
 
 def _unsloth_complete_reference_adapter(model):
-    # TRL fills its "ref" adapter by matching ".default.", missing PEFT ParameterDict names ending in ".default".
+    # PEFT gives "ref" per-expert Linears, not a stack, so copy the policy's stack slice by slice.
     if "ref" not in (getattr(model, "peft_config", None) or {}):
         return
     with torch.no_grad():
         for name, param in model.named_parameters():
+            if name.endswith((".lora_A.default.weight_stack", ".lora_B.default.weight_stack")):
+                owner = model.get_submodule(name.rsplit(".", 1)[0])
+                projs = getattr(owner, "_unsloth_stack_projs", None)
+                if projs is not None:
+                    attr = name.rsplit(".", 3)[1]
+                    for i, proj in enumerate(projs):
+                        getattr(proj, attr)["ref"].weight.copy_(param[i])
+                    continue
+            if ".default." in name:
+                model.get_parameter(name.replace(".default.", ".ref.")).copy_(param)
+                continue
+            # PEFT ParameterDict names end in ".default".
             if not name.endswith(".default"):
                 continue
             try:
@@ -1226,6 +1257,17 @@ def _unsloth_complete_reference_adapter(model):
                 continue
             if ref is not param and ref.shape == param.shape:
                 ref.copy_(param)
+    model._unsloth_trainer_ref = True
+
+
+def _unsloth_drop_trainer_reference(model):
+    # Their reference is the base model; a DPO / KTO copy would also enter the checkpoints and come back on resume.
+    if getattr(model, "_unsloth_trainer_ref", False) and "ref" in model.peft_config:
+        model.delete_adapter("ref")
+
+
+def rl_trainer_drop_trainer_reference(call_args, extra_args):
+    return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
 
 
 def preference_trainer_complete_reference_adapter(function_name, function):
@@ -1233,11 +1275,11 @@ def preference_trainer_complete_reference_adapter(function_name, function):
     if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
         return function
     return re.sub(
-        r"(?m)^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n"
+        r"(?m)^(?P<add>(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n)"
         r"(?P=indent)for name, param in model\.named_parameters\(\):\n"
         r"(?:(?P=indent)[ \t]+[^\n]*\n)*?"
         r"(?P=indent)[ \t]+ref_param\.data\.copy_\(param\.data\)[ \t]*\n",
-        lambda m: m[0] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
+        lambda m: m["add"] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
         function,
         count = 1,
     )
@@ -1338,6 +1380,9 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
+for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
+    RL_PRE_ITEMS[_rl_trainer].append(inspect.getsource(_unsloth_drop_trainer_reference))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
@@ -2050,11 +2095,8 @@ def sft_trainer_compute_loss(function_name, function):
                 )
                 loss = per_token_loss.sum() / torch.as_tensor(num_tokens).clamp(min = 1)
                 if self.args.average_tokens_across_devices and num_items_in_batch is not None:
-                    # As TRL / Trainer: tensor parallel ranks share one batch, so they do not count.
-                    tp_size = (
-                        self.get_tp_size() if callable(getattr(self, "get_tp_size", None)) else 1
-                    )
-                    loss = loss * (self.accelerator.num_processes // max(int(tp_size or 1), 1))
+                    from unsloth.models._utils import counted_processes
+                    loss = loss * counted_processes(self)
                 aux_loss = getattr(outputs, "aux_loss", None)
                 if getattr(self, "aux_loss_enabled", False) and aux_loss is not None:
                     # Eval accumulates nothing, and Trainer sets the attribute only inside the training loop (#2464).
@@ -6829,7 +6871,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 pass
 
             output_embeddings = unwrapped_model.get_output_embeddings()
-            lm_head = output_embeddings.weight
+            _head_weight = getattr(
+                output_embeddings, "unsloth_scoring_weight", lambda: output_embeddings.weight
+            )
+            lm_head = _head_weight()
             lm_head_bias = getattr(output_embeddings, "bias", None)
             if lm_head_bias is not None and not UNSLOTH_ZOO_HAS_HEAD_BIAS:
                 import warnings
@@ -6869,7 +6914,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 if _zero3_head is not None:
                     head_weight, head_bias = _zero3_head
                 else:
-                    head_weight = output_embeddings.weight
+                    head_weight = _head_weight()
                     head_bias = getattr(output_embeddings, "bias", None)
                 if UNSLOTH_ZOO_HAS_HEAD_BIAS:
                     kwargs["lm_head_bias"] = head_bias
@@ -8044,7 +8089,7 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
-    weight = getattr(head, "weight", None)
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
         return True
@@ -9063,7 +9108,8 @@ def _unsloth_grpo_sample_weight(
     if exclude:
         grouped = _unsloth_grpo_zero_constant_objectives(grouped, grouped)
         variance = nan_variance(grouped, 1).squeeze(1)
-        group_keep = ~torch.isclose(variance.sqrt(), torch.zeros_like(variance))
+        # nan, fewer than two scored completions, is dropped: TRL gives such a group no advantage.
+        group_keep = variance.sqrt() > 1e-8
     else:
         group_keep = torch.ones(grouped.shape[0], dtype = torch.bool, device = grouped.device)
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
@@ -11006,6 +11052,9 @@ def _unsloth_gkd_layout(source):
         return None
     if "return (loss, student_outputs) if return_outputs else loss" not in source:
         return None
+    # A TRL that already scales by processes must not also get _unsloth_gkd_token_share's factor.
+    if "num_processes" in source or "average_tokens_across_devices" in source:
+        return None
     calls = re.findall(
         r"self\.generalized_jsd_loss\(student_logits=shifted_student_logits, "
         r"teacher_logits=shifted_teacher_logits, labels=shifted_labels, beta=self\.beta"
@@ -11298,6 +11347,61 @@ def _unsloth_gkd_right_align(
     ):
         aligned[key] = value.gather(1, index)
     return aligned
+
+
+def _unsloth_gkd_jsd_counts(self, device):
+    counts = self.__dict__.get("_unsloth_gkd_jsd_counts_cache", None)
+    if counts is None:
+        logits = torch.eye(2, 1024, device = device).unsqueeze(0)
+        labels = torch.zeros((1, 2), dtype = torch.long, device = device)
+        try:
+            one, two = (
+                self.generalized_jsd_loss(
+                    student_logits = logits,
+                    teacher_logits = logits.flip(-1),
+                    labels = labels,
+                    beta = self.beta,
+                    num_items_in_batch = torch.tensor(items, device = device),
+                )
+                for items in (1, 2)
+            )
+            counts = bool(one != 0) and bool(torch.isclose(one, 2 * two))
+        except Exception:
+            counts = False
+        self._unsloth_gkd_jsd_counts_cache = counts
+    return counts
+
+
+def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
+    """Factor for a GKD loss when tokens are counted: TRL skips Trainer.compute_loss, which would apply it."""
+    labels = inputs["labels"] if "labels" in inputs else None
+    if labels is None or num_items_in_batch is None or getattr(self.args, "n_gpu", 1) > 1:
+        return inputs, None
+    processes = 1
+    if getattr(self.args, "average_tokens_across_devices", False):
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
+    if layout["num_items_in_batch"]:
+        if processes == 1 or not (
+            getattr(self, "use_liger_gkd_loss", False)
+            or _unsloth_gkd_jsd_supported(type(self))
+            or _unsloth_gkd_jsd_counts(self, labels.device)
+        ):
+            return inputs, None
+        return inputs, torch.tensor(float(processes))
+    if (
+        not getattr(self, "model_accepts_loss_kwargs", False)
+        or not _unsloth_gkd_jsd_supported(type(self))
+        or bool((labels[:, 0] != -100).any())  # a collator that leaves the prompts in the labels
+    ):
+        return inputs, None
+    if layout["shift"] == "prompt" and labels.shape[0] > 1:
+        # TRL cuts every row at the longest prompt and loses the first answer tokens of the others.
+        inputs = dict(inputs, prompts = inputs["input_ids"][:, :1])
+    share = (labels[:, 1:] != -100).sum() / torch.as_tensor(
+        num_items_in_batch, device = labels.device
+    ).clamp_min(1)
+    return inputs, share * processes
 
 
 def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
@@ -11661,18 +11765,24 @@ def gkd_trainer_compute_loss(function_name, function):
     wrapper = textwrap.indent(
         "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
         "    # Unsloth: chunked generalized JSD over hidden states; TRL's own loss below is the fallback.\n"
-        "    if not return_outputs:\n"
-        f"        inputs = _unsloth_gkd_right_align(\n"
-        f"            inputs, {layout!r}, getattr(self, 'use_liger_gkd_loss', False),\n"
+        f"    layout = {layout!r}\n"
+        "    if return_outputs:\n"
+        "        share = None\n"
+        "        if layout['num_items_in_batch']:\n"
+        "            share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)[1]\n"
+        "        if share is not None and not torch.is_grad_enabled():\n"
+        "            # evaluate() averages the ranks' losses: each returns the mean of its own batch.\n"
+        "            share = num_items_in_batch = None\n"
+        "        loss, outputs = self._unsloth_trl_compute_loss(\n"
+        "            model, inputs, return_outputs=True, num_items_in_batch=num_items_in_batch,\n"
         "        )\n"
-        "        loss = _unsloth_gkd_chunked_loss(\n"
-        f"            self, model, inputs, num_items_in_batch, {layout!r},\n"
-        "        )\n"
-        "        if loss is not None:\n"
-        "            return loss\n"
-        "    return self._unsloth_trl_compute_loss(\n"
-        "        model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch,\n"
-        "    )\n",
+        "        return (loss if share is None else loss * share.to(loss.device)), outputs\n"
+        "    inputs, share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)\n"
+        "    inputs = _unsloth_gkd_right_align(inputs, layout, getattr(self, 'use_liger_gkd_loss', False))\n"
+        "    loss = _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout)\n"
+        "    if loss is None:\n"
+        "        loss = self._unsloth_trl_compute_loss(model, inputs, num_items_in_batch=num_items_in_batch)\n"
+        "    return loss if share is None else loss * share.to(loss.device)\n",
         indent,
     )
     return wrapper + "\n" + renamed
@@ -11698,6 +11808,8 @@ for _gkd_item in (
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
     _unsloth_gkd_right_align,
+    _unsloth_gkd_jsd_counts,
+    _unsloth_gkd_token_share,
     _unsloth_no_kv_cache_kwargs,
     _unsloth_gkd_chunked_loss,
     _unsloth_prepare_frozen_teacher,
@@ -11719,6 +11831,70 @@ RL_PRE_ITEMS["gkd_trainer"].append(
     "except Exception:\n"
     "    _unsloth_fused_linear_jsd = None\n"
 )
+
+
+def _unsloth_gold_share(self, inputs, num_items_in_batch):
+    """Factor for GOLD's mean loss of a micro-batch, which the Trainer adds up undivided once it counts tokens."""
+    if (
+        num_items_in_batch is None
+        or not torch.is_grad_enabled()
+        or getattr(self, "xtoken_loss_fn", None) is not None
+        or "labels" not in inputs
+        or getattr(self.args, "n_gpu", 1) > 1
+    ):
+        return None
+    window = getattr(self, "_buffered_inputs", None)
+    # Before TRL 1.0 each step writes its own answers, so nothing knows the total of the update in advance.
+    unknown_total = not window and (self.lmbda > 0 or self.seq_kd)
+    if unknown_total or (self.use_uld_loss and self.teacher_tokenizer is not None):
+        return 1 / getattr(
+            self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
+        )
+    count = lambda x: (x["labels"][:, 1:] != -100).sum()
+    processes = self.accelerator.num_processes
+    # TRL repeats each batch per step, so the Trainer's count is too high and does not know the student's answers.
+    if window and all("labels" in x for x in window):
+        cached = self.__dict__.get("_unsloth_gold_window")
+        if cached is None or cached[0] is not window:
+            total = sum(count(x) for x in window)
+            if self.args.average_tokens_across_devices:
+                total = self.accelerator.reduce(total, reduction = "sum")
+            cached = self._unsloth_gold_window = (window, total)
+        num_items_in_batch = cached[1]
+    else:
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
+    share = count(inputs) / torch.as_tensor(
+        num_items_in_batch, device = inputs["labels"].device
+    ).clamp_min(1)
+    return share * (processes if self.args.average_tokens_across_devices else 1)
+
+
+def gold_trainer_compute_loss(function_name, function):
+    if function_name != "compute_loss" or "_unsloth_trl_compute_loss" in function:
+        return function
+    renamed, n = re.subn(
+        r"\bdef compute_loss\(", "def _unsloth_trl_compute_loss(", function, count = 1
+    )
+    if n != 1:
+        return function
+    indent = re.search(r"^([ \t]*)def compute_loss\(", function, flags = re.MULTILINE).group(1)
+    wrapper = textwrap.indent(
+        "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
+        "    share = _unsloth_gold_share(self, inputs, num_items_in_batch)\n"
+        "    if share is None:\n"
+        "        return self._unsloth_trl_compute_loss(model, inputs, return_outputs, num_items_in_batch)\n"
+        "    result = self._unsloth_trl_compute_loss(model, inputs, return_outputs)\n"
+        "    loss = result[0] if return_outputs else result\n"
+        "    loss = loss * (share.to(loss.device) if torch.is_tensor(share) else share)\n"
+        "    return (loss, result[1]) if return_outputs else loss\n",
+        indent,
+    )
+    return wrapper + "\n" + renamed
+
+
+RL_FUNCTIONS["gold_trainer"].append(gold_trainer_compute_loss)
+RL_PRE_ITEMS["gold_trainer"].append(inspect.getsource(_unsloth_gold_share))
 
 
 # ORPO / CPO: anything the chunked head does not reproduce exactly runs TRL's body.
