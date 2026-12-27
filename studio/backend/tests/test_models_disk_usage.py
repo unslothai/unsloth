@@ -215,3 +215,66 @@ def test_clear_and_recheck_expire_the_models_disk(fresh_cache, monkeypatch, act)
     system_disk._readings["default"] = (time.monotonic(), {"free_gb": 5})
     act(cache_inventory)
     assert system_disk._readings["default"] == (None, {"free_gb": 5})
+
+
+_Statvfs = namedtuple("_Statvfs", "f_flag f_blocks")
+
+
+def test_system_disk_path_uses_root_when_writable(monkeypatch):
+    monkeypatch.setattr(system_disk.sys, "platform", "linux")
+    monkeypatch.setattr(system_disk.os, "statvfs", lambda p: _Statvfs(0, 1000))
+    assert system_disk.system_disk_path() == os.path.abspath(os.sep)
+
+
+def test_system_disk_path_falls_back_on_readonly_root_linux(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    rdonly = getattr(os, "ST_RDONLY", 1)
+    root = os.path.abspath(os.sep)
+
+    def fake_statvfs(path):
+        if str(path) == root:
+            return _Statvfs(rdonly, 10)
+        if str(path) == str(home):
+            return _Statvfs(0, 100000)
+        return _Statvfs(rdonly, 10)
+
+    monkeypatch.setattr(system_disk.sys, "platform", "linux")
+    monkeypatch.setattr(system_disk.os, "statvfs", fake_statvfs)
+    monkeypatch.setenv("HOME", str(home))
+    assert system_disk.system_disk_path() == str(home)
+
+
+def test_system_disk_path_skips_readonly_home_and_uses_var_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    rdonly = getattr(os, "ST_RDONLY", 1)
+
+    def fake_statvfs(path):
+        if str(path) == "/var/home":
+            return _Statvfs(0, 100000)
+        return _Statvfs(rdonly, 10)
+
+    monkeypatch.setattr(system_disk.sys, "platform", "linux")
+    monkeypatch.setattr(system_disk.os, "statvfs", fake_statvfs)
+    monkeypatch.setattr(
+        system_disk.os.path,
+        "isdir",
+        lambda p: str(p) in (str(home), "/var/home"),
+    )
+    monkeypatch.setenv("HOME", str(home))
+    assert system_disk.system_disk_path() == "/var/home"
+
+
+def test_system_disk_path_keeps_root_off_linux(monkeypatch):
+    rdonly = getattr(os, "ST_RDONLY", 1)
+    monkeypatch.setattr(system_disk.sys, "platform", "darwin")
+    monkeypatch.setattr(system_disk.os, "statvfs", lambda p: _Statvfs(rdonly, 10))
+    assert system_disk.system_disk_path() == os.path.abspath(os.sep)
+
+
+def test_models_disk_dedupes_against_fallback_system_disk(second_drive, monkeypatch):
+    # On immutable Linux where system_disk_path() falls back to the writable drive,
+    # an HF cache on that same drive must not produce a duplicate models_disk card.
+    monkeypatch.setattr(system_disk, "system_disk_path", lambda: str(second_drive))
+    assert system_disk.models_disk_usage(second_drive / "hf" / "hub") is None

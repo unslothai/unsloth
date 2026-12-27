@@ -3,6 +3,7 @@
 
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,35 @@ from typing import Optional
 _SAME_POOL_SLACK = 1 << 30
 _TTL_S = 30.0
 _FIRST_WAIT_S = 0.5
+
+
+def system_disk_path() -> str:
+    """Path to stat for the System Disk card.
+
+    On immutable/atomic Linux (OSTree, Bazzite, Fedora Silverblue, etc.), `/` is a tiny
+    read-only image mount (e.g. 0.04 GB / 100% full). Fall back to a writable user path
+    (`$HOME`, `/var/home`, `/var`) so the card reports real usable space.
+    """
+    root = os.path.abspath(os.sep)
+    if not sys.platform.startswith("linux"):
+        return root
+    try:
+        st = os.statvfs(root)
+    except OSError:
+        return root
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if not (st.f_flag & st_rdonly):
+        return root
+    for candidate in (os.path.expanduser("~"), "/var/home", "/var"):
+        if not candidate or not os.path.isdir(candidate):
+            continue
+        try:
+            cand_st = os.statvfs(candidate)
+        except OSError:
+            continue
+        if not (cand_st.f_flag & st_rdonly) and cand_st.f_blocks > 0:
+            return candidate
+    return root
 
 
 def _hub_cache() -> Optional[Path]:
@@ -46,7 +76,7 @@ def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
         return None
     try:
         target, device = _locate(Path(os.path.realpath(cache)))
-        root = Path(os.path.abspath(os.sep))
+        root = Path(system_disk_path())
         if device == _device(root):
             return None
         usage = shutil.disk_usage(target)
