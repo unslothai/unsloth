@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's INT8 attention kernel (``unsloth_int8``): switches, per-card configs, the processor route and its
-fallbacks on CPU; the kernel against a plain-torch model of itself, spills, CUDA graphs and torch.compile on CUDA."""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,13 +24,13 @@ from core.inference import diffusion_int8_attention_cuda as K
 
 @pytest.fixture(autouse = True)
 def _no_recorded_graph():
-    """A test that fakes a capture leaves no recorded graph behind (it freezes every later plan's decision)."""
+    """A faked capture must not leave a recorded graph, which freezes every later plan's decision."""
     I._GRAPHED[0] = False
     yield
     I._GRAPHED[0] = False
 
 
-# dynamic shared memory one block may ask for, and registers per SM, per capability
+# Max dynamic shared memory per block by capability, and registers per SM.
 SHARED_LIMIT = {
     (7, 5): 64 * 1024,
     (8, 0): 163 * 1024,
@@ -45,8 +42,7 @@ SM_REGISTERS = 65536
 
 
 def _cuda_config(head_dim: int = 128):
-    """The CUDA kernel config this card runs (its own entry or the nearest-family fallback), so a newly eligible
-    card runs the kernel tests instead of skipping them; None off NVIDIA CUDA."""
+    """Includes the nearest-family fallback, so newly eligible cards run the kernel tests."""
     if not torch.cuda.is_available() or I._is_rocm():
         return None
     return I.device_config(torch.cuda.current_device(), head_dim, "cuda")
@@ -58,12 +54,12 @@ needs_kernel = pytest.mark.skipif(
 
 
 def _card_dtype():
-    """bf16 from sm80 on this card, else fp16: sm75 has no bf16 for Inductor or fused SDPA."""
+    """sm75 has no bf16 for Inductor or fused SDPA."""
     return torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
 
 
 def _card_sdpa() -> str:
-    """The native backend the H3 blocks keep: cuDNN attention needs sm80, sm75 takes the default SDPA pick."""
+    """cuDNN attention needs sm80."""
     return "_native_cudnn" if torch.cuda.get_device_capability() >= (8, 0) else "native"
 
 
@@ -105,8 +101,7 @@ def reference_quantise(
     vc = None,
     vg = None,
 ):
-    """The quantisers' math in fp64. The per-channel K mean (over every kstep-th key) and V centre / gain (over
-    every key) are computed here, or passed in (what the kernels computed) to compare the rounding alone."""
+    """fp64 quantiser math; pass the kernels' mean, centre and gain to compare rounding alone."""
     B, Sq, H, D = q.shape
     Sk = k.shape[1]
     bn = config["bn"]
@@ -164,9 +159,7 @@ def reference_quantise(
 
 
 def reference_v_range(vh, vstep, nvc, vrows):
-    """Per-head (centre, gain, clip) in fp64: full channel range, unless at least half the channels
-    exceed SINK_RATIO (2) x their range without the largest-|v| chunk; then robust range widened
-    by SINK_MARGIN (2), at most full range, clipped."""
+    """Full channel range, unless half the channels exceed 2x the range without the largest-|v| chunk."""
     BH, Sk, D = vh.shape
     lo, hi = vh[:, ::vstep].amin(1), vh[:, ::vstep].amax(1)
     vc, vg = 0.5 * (hi + lo), (0.5 * (hi - lo)).clamp_min(1e-12)
@@ -175,9 +168,7 @@ def reference_v_range(vh, vstep, nvc, vrows):
     chunks = F.pad(vh, (0, 0, 0, pad)).view(BH, nvc, vrows, D)
     cmax = torch.where(live, chunks, torch.full_like(chunks, -1e300)).amax(2)
     cmin = torch.where(live, chunks, torch.full_like(chunks, 1e300)).amin(2)
-    sink = (
-        torch.where(live, chunks.abs(), torch.full_like(chunks, -1.0)).amax((2, 3)).argmax(1)
-    )  # first max
+    sink = torch.where(live, chunks.abs(), torch.full_like(chunks, -1.0)).amax((2, 3)).argmax(1)
     keep = torch.ones(BH, nvc, dtype = torch.bool, device = vh.device)
     keep[torch.arange(BH), sink] = False
     hir = torch.where(keep[:, :, None], cmax, torch.full_like(cmax, -1e300)).amax(1)
@@ -190,8 +181,7 @@ def reference_v_range(vh, vstep, nvc, vrows):
 
 
 def reference_residuals(vh, vc, vg, clip):
-    """(rcnt, ridx, rres) of the residual job: per clipping head, the keys whose (v - centre) / gain leaves [-1, 1]
-    by more than 1/16 (SINK_MIN) in some channel, in key order, and the part clipped off."""
+    """Per clipping head, keys leaving [-1, 1] by over 1/16 (SINK_MIN), and their clipped-off parts."""
     BH, Sk, D = vh.shape
     x = (vh - vc[:, None, :]) / vg[:, None, :]
     res = x - x.clamp(-1, 1)
@@ -208,7 +198,6 @@ def reference_residuals(vh, vc, vg, clip):
 
 
 def emulate(p):
-    """What the CUDA kernel computes from ``quantise``'s output, in plain torch."""
     config = p["config"]
     B, Sq, Sk, H, D = p["shape"]
     bn = config["bn"]
@@ -287,8 +276,6 @@ def test_alias_is_a_native_pick_with_the_overlay(monkeypatch):
 
 
 def _variants(config: dict) -> list:
-    """The kernels a table entry compiles: the one of short calls, the one from ``long_keys`` keys on, and the
-    sink-path kernel when the entry gives that one other orderings (``sinks``)."""
     out = []
     for keys in (0, 10**9):
         for sinks in (False, True):
@@ -323,8 +310,6 @@ def test_every_config_fits_its_card():
 
 
 def test_unlisted_newer_arch_gets_the_nearest_lower_config_that_fits():
-    """An NVIDIA arch newer than a measured one is offered the nearest LOWER measured config (raced and verified on
-    the card like any other); below every listed card, or with too little shared memory, nothing."""
     sm90 = 227 * 1024
     for cap, want in (
         ((9, 0), (8, 9)),
@@ -338,20 +323,17 @@ def test_unlisted_newer_arch_gets_the_nearest_lower_config_that_fits():
         for head_dim in (64, 128):
             src, config = I.nearest_kernel_config(cap, head_dim, sm90)
             assert src == want and config == I.KERNEL_CONFIGS[want][head_dim], (cap, head_dim)
-    for cap in I.KERNEL_CONFIGS:  # a listed card keeps its own entry
+    for cap in I.KERNEL_CONFIGS:
         assert I.nearest_kernel_config(cap, 128, 1)[1] == I.kernel_config(cap, 128)
     assert I.nearest_kernel_config((7, 0), 128, sm90) == (None, None)
     assert I.nearest_kernel_config((9, 0), 96, sm90) == (None, None)
     assert I.nearest_kernel_config(None, 128) == (None, None)
-    # sm89's head-dim-128 tile needs 99 KB: a 64 KB part skips to the next lower card whose tile fits (sm75's)
+    # sm89's head-dim-128 tile needs 99 KB, so a 64 KB part falls back to sm75's.
     src, config = I.nearest_kernel_config((9, 0), 128, 64 * 1024)
     assert src == (7, 5) and I.shared_bytes(128, config) <= 64 * 1024
 
 
 def test_long_overrides_apply_from_long_keys_on():
-    """A table entry may name another block shape for long sequences: ``select_config`` applies ``long`` from
-    ``long_keys`` keys on and returns a plain config either way (one compiled kernel). sm80 at head dim 128 and
-    sm89 at head dim 64 run 4 warps per block below 4608 keys and 8 from there on; no other entry has overrides."""
     with_long = {
         (capability, head_dim)
         for capability, table in I.KERNEL_CONFIGS.items()
@@ -377,10 +359,6 @@ def test_long_overrides_apply_from_long_keys_on():
 
 
 def test_sink_orderings_reach_only_the_sink_kernel(monkeypatch):
-    """sm89 at head dim 128 gives its sink-path kernel other product / copy orderings (L4: 1.3-1.9% per call
-    sustained at 4096-4608 tokens, the plain kernel is not faster with them). They name another compiled kernel, move
-    no output bit, and ``UNSLOTH_DIFFUSION_INT8_ATTENTION_SINK_ORDER=0`` keeps the shipped one; no other entry has
-    them."""
     monkeypatch.delenv(I.SINK_ORDER_ENV, raising = False)
     with_sinks = {
         (capability, head_dim)
@@ -406,7 +384,6 @@ def test_sink_orderings_reach_only_the_sink_kernel(monkeypatch):
     assert hash(I._config_key(entry)) is not None and I._config_key(entry) != I._config_key(plain)
     monkeypatch.setenv(I.SINK_ORDER_ENV, "0")
     assert I.kernel_variant(entry, True) == plain
-    # an override never sets anything but the orderings
     odd = dict(plain, sinks = {"wpc": 4, "qkw": 1})
     monkeypatch.delenv(I.SINK_ORDER_ENV)
     assert I.kernel_variant(odd, True) == dict(plain, qkw = 1)
@@ -414,7 +391,6 @@ def test_sink_orderings_reach_only_the_sink_kernel(monkeypatch):
 
 @needs_kernel
 def test_sink_orderings_do_not_change_the_output():
-    """The sink-path kernel with and without the table's orderings: the same bits (sinks and fold on)."""
     entry = _cuda_config(128)
     base = I.kernel_variant(entry, False)
     other = (
@@ -437,8 +413,7 @@ def test_sink_orderings_do_not_change_the_output():
 
 
 def test_sm75_has_its_own_config():
-    """A T4 has int8 tensor cores: it gets a config (it ran native attention before), sized for sm75's 64 KB of
-    shared memory per SM. Q operands read from global memory (qreg 2) take no shared memory."""
+    """qreg 2 reads Q operands from global memory, taking no shared memory."""
     for head_dim in I.HEAD_DIMS:
         config = I.kernel_config((7, 5), head_dim)
         assert config is not None
@@ -469,7 +444,7 @@ def _nvrtc_ok() -> bool:
 
 
 def _nvrtc_archs() -> set:
-    """The real architectures this NVRTC can target (NVRTC 12.6 has no sm_120)."""
+    """NVRTC 12.6 has no sm_120."""
     import ctypes
 
     lib = K.nvrtc()
@@ -531,9 +506,7 @@ def test_op_off_cuda_is_native_attention():
 
 
 def _cpu_inductor_missing() -> str:
-    """Why Inductor cannot compile a CPU graph on this host ("" when it can). Its CPU backend builds C++ with the
-    host compiler; Windows has none unless MSVC's ``cl`` is on PATH (the gfx1151 Windows runners have none), and a
-    missing compiler fails every CPU graph with "Compiler: cl is not found", whatever the graph."""
+    """Windows has no C++ compiler for Inductor's CPU graphs unless MSVC's cl is on PATH."""
     try:
         from torch._inductor.cpp_builder import get_cpp_compiler
     except Exception:  # noqa: BLE001 -- an older layout: let the test say what happens
@@ -550,8 +523,7 @@ def _cpu_inductor_missing() -> str:
 @pytest.mark.parametrize("heads_first", [False, True], ids = ["bshd", "heads_first"])
 @pytest.mark.parametrize("dynamic", [False, True], ids = ["static", "dynamic"])
 def test_the_native_fallback_keeps_the_fake_layout_under_inductor(sdpa, heads_first, dynamic):
-    """Native fallback must return contiguous [B, S, H, D], not SDPA permuted [B, H, S, D]: Inductor
-    asserts those strides and opcheck misses them; only a compiled graph catches it."""
+    """Inductor asserts contiguous [B, S, H, D] strides from the fallback; opcheck misses them."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     I.int8_attention_op()
@@ -638,8 +610,6 @@ def _fake_cuda(
 
 
 def test_the_card_check_also_probes_sharp_attention(monkeypatch):
-    """The on-card check runs the probe a second time with q and k scaled up (the scores of late DiT blocks) and
-    refuses a kernel whose output there is not finite or not close to fp32 attention."""
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     sharp_q = 1.6 * I.SHARP_GAIN / 2
 
@@ -671,7 +641,6 @@ def test_the_card_check_also_probes_sharp_attention(monkeypatch):
 
 
 def test_no_probability_is_packed_unclamped():
-    """Every probability goes through the clamp to 255 before it is rounded and packed into a byte."""
     source = K.KERNEL_SOURCE
     assert "fminf(ex2(x), 255.0f)" in source
     assert (
@@ -685,7 +654,6 @@ def test_no_probability_is_packed_unclamped():
 
 
 def test_native_p_reaches_the_kernel_as_a_define():
-    """native_p is a per-card key that becomes the NATIVE_P define; a config without it compiles the MAGIC_F path."""
     base = {"bn": 128, "wpc": 8, "nq": 1, "stages": 2}
     assert "NATIVE_P" not in I.kernel_defines(128, base)
     assert I.kernel_defines(128, dict(base, native_p = 1))["NATIVE_P"] == 1
@@ -718,7 +686,6 @@ def test_native_p_kill_switch_compiles_the_magic_path(monkeypatch, off):
 
 
 def test_native_p_switch_is_part_of_the_race_namespace(monkeypatch):
-    """A race decided with native_p on is not reused with it off (the persisted namespace carries the switch)."""
     monkeypatch.delenv(I.NATIVE_P_ENV, raising = False)
     assert I._library_versions()["native_p"] is True
     monkeypatch.setenv(I.NATIVE_P_ENV, "0")
@@ -777,7 +744,7 @@ extern "C" __global__ void p_sweep(unsigned long long* bad) {
 @needs_kernel
 @pytest.mark.parametrize("native_p", (1, 2))
 def test_native_p_packs_the_same_bytes_for_every_float(native_p):
-    """All 2^32 fp32 inputs but NaN pack the MAGIC_F bytes; a truncating sweep must disagree (the check can fail)."""
+    """A truncating sweep must disagree, which shows the check can fail."""
     capability = torch.cuda.get_device_capability()
     stream = torch.cuda.current_stream().cuda_stream
     bad = {}
@@ -801,7 +768,6 @@ def test_native_p_packs_the_same_bytes_for_every_float(native_p):
 
 @needs_kernel
 def test_native_p_does_not_change_the_output():
-    """The card's kernel with native_p 0 and 1, sink path (fold on) and plain: the same bits."""
     entry = _cuda_config(128)
     for mode in (I.MODE_RACE, I.MODE_MAIN):
         for keys in (300, 1039):
@@ -819,8 +785,6 @@ ORDERINGS = ("qkw", "pvw", "spread")
 
 
 def test_the_orderings_reach_the_kernel_as_defines():
-    """qkw, pvw and spread are per-card keys that become compile-time defines; configs without them
-    compile the kernel as before; head dim 128 sets all three on sm120 and two on sm75."""
     tuned = {((12, 0), 128): {"QKW": 1, "PVW": 8, "SPREAD": 5}, ((7, 5), 128): {"QKW": 1, "PVW": 8}}
     for capability in sorted(SHARED_LIMIT):
         for head_dim in I.HEAD_DIMS:
@@ -833,9 +797,6 @@ def test_the_orderings_reach_the_kernel_as_defines():
 
 @pytest.mark.skipif(not _nvrtc_ok(), reason = "NVRTC ships with the CUDA builds of torch")
 def test_the_orderings_keep_the_products_and_refuse_bad_combinations():
-    """Each ordering compiles to the same number of tensor-core products and tile copies and adds no int <-> float
-    conversion; spread needs qkw, pvw an even divisor of the channel blocks, and a one-stage kernel has no next
-    tile to spread."""
     arch = max(a for a in _nvrtc_archs() if a in (80, 86, 89, 120))
     base = {"bn": 128, "wpc": 8, "nq": 1, "stages": 2}
 
@@ -915,7 +876,7 @@ def test_install_scope_incumbent_and_refusals(monkeypatch):
     )
     assert n == 1 and [m.processor._unsloth_int8 for m in dit.blocks] == [True, False, False, False]
     assert seen == [(2, 128, "sage_hub", True)]
-    # below every listed card (a newer unlisted one is offered the nearest listed config): no kernel, nothing installed
+    # Below every listed card there is no config, so nothing is installed.
     _fake_cuda(monkeypatch, capability = (7, 0), found = {"ok": True, "min_tokens": 0})
     assert I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.bfloat16) == 0
     _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
@@ -947,7 +908,7 @@ def test_request_hook_needs_the_name_or_the_switch(monkeypatch):
 def test_request_hook_checks_fp16_on_sm75_when_the_target_names_no_dtype(
     monkeypatch, capability, dtype
 ):
-    """sm75 has no bf16, so its pipelines run fp16: that is the dtype the card check has to pass in."""
+    """sm75 has no bf16, so its pipelines run fp16, which the card check must receive."""
     _fake_cuda(monkeypatch, capability = capability, found = {"ok": True, "min_tokens": 0})
     checked = []
     inner = I.verdict
@@ -979,10 +940,6 @@ def test_the_method_stays_close_to_fp32_attention(shape, bn):
 
 @pytest.mark.parametrize("sinks", [(1,), (1030, 1031)])
 def test_the_method_keeps_v_resolved_past_attention_sinks(sinks):
-    """A V key 60 std out in most channels (an attention sink: the first text tokens of a joint sequence) draws almost no
-    attention but set every channel's range, so every other key lost its resolution: the method's error against
-    fp32 was several times that of the same call without it. Now the head clips the sink's stats chunk to the range
-    of the others and adds the clipped-off part back exactly: the error stays at the sink-free level."""
     shape = (1, 1100, 2, 128)
     q, k, v = I.probe_inputs("cpu", torch.float32, *shape[1:])
     plain = reference_quantise(q, k, v, {"bn": 128, "wpc": 1, "nq": 1, "stages": 1})
@@ -1013,8 +970,6 @@ def test_statistics_cover_every_key():
 
 
 def test_the_quantisers_read_only_aligned_rows():
-    """The quantisers load 16 bytes at a time: a tensor goes in as it is when its last-dim stride is 1 and every
-    row starts on a 16-byte boundary (packed QKV views do), and as a contiguous copy otherwise."""
     H, D = 2, 64
     packed = torch.zeros(1, 9, 3 * H * D, dtype = torch.bfloat16)
     for view in packed.chunk(3, dim = -1):
@@ -1033,8 +988,6 @@ def test_the_quantisers_read_only_aligned_rows():
 
 
 def test_a_launch_plan_is_keyed_by_everything_it_depends_on(monkeypatch):
-    """The launch arithmetic of a call is done once per signature: the same shape, dtypes, strides, config and
-    scale find the plan again (the config by value: the per-card table hands out copies), any other call does not."""
     H, D = 2, 64
     config = {"bn": 128, "wpc": 4, "nq": 2, "stages": 2}
     packed = torch.zeros(1, 9, 3 * H * D, dtype = torch.bfloat16)
@@ -1057,7 +1010,6 @@ def test_a_launch_plan_is_keyed_by_everything_it_depends_on(monkeypatch):
 
 
 def test_v_range_over_every_key_keeps_a_short_sequence_accurate(monkeypatch):
-    """V range over every 8th key gives too small gains and 4x the error; over every key it is accurate."""
     q, k, v = I.probe_inputs("cpu", torch.float32, 16, 2, 128)
     v = v.clone()
     v[:, 3] *= 30.0
@@ -1198,7 +1150,7 @@ def _h3_inputs(
 
 @pytest.fixture
 def _active_backend():
-    # Skip, not error, where diffusers is missing (the backend CPU job), as _h3() does for the test body.
+    # Skip, not error, where diffusers is missing (the backend CPU job).
     _AttentionBackendRegistry = pytest.importorskip(
         "diffusers.models.attention_dispatch"
     )._AttentionBackendRegistry
@@ -1214,8 +1166,7 @@ def test_strided_processor_routes_flagged_calls_to_the_op(monkeypatch, _active_b
     h3, A = _h3()
     model = _tiny_h3(h3)
     model.set_attention_backend("_native_math")
-    # a processor with no backend dispatches to the registry's active one, which diffusers 0.43 no longer sets in
-    # set_attention_backend
+    # diffusers 0.43 no longer sets the registry's active backend in set_attention_backend.
     _AttentionBackendRegistry.set_active_backend(AttentionBackendName("_native_math"))
     stock = copy.deepcopy(model)
     assert A.install_strided_attention(model) == 3
@@ -1313,8 +1264,6 @@ def _h3_image():
 
 
 def test_the_unset_switch_keeps_the_kernel_off_the_h3_image_blocks(monkeypatch):
-    """MiniMax-H3-Image: the block race picks the kernel on L4 / G4 / A100, which then renders 6-13% slower end to
-    end, so with the switch unset the blocks keep their backend with no check or race; forcing still routes them."""
     import logging
 
     H = _h3_image()
@@ -1433,8 +1382,6 @@ def test_checkpoint_race_times_the_kernel_on_a_block(monkeypatch, _active_backen
 
 
 def test_checkpoint_attention_races_each_backend_once(monkeypatch, _active_backend):
-    """SageAttention's own race is not timed on DiT blocks the kernel takes without a race (its switch is 1), and the
-    kernel's block race (which times native, SageAttention and the kernel) decides SageAttention as well."""
     import logging
 
     from core.inference import diffusion_attention as D
@@ -1529,8 +1476,7 @@ def test_checkpoint_attention_races_each_backend_once(monkeypatch, _active_backe
 
 
 class _ClockedAttention:
-    """An attention module on a card whose clock steps once: every call takes its backend's cost times 1.0 before the
-    ``step``-th call and ``after`` from it on. CUDA events read the same virtual clock."""
+    """Each call costs its backend's cost times 1.0 before call `step`, `after` from it on, on a virtual clock."""
 
     COST = {"native": 10.0, "sage": 9.4, "kernel": 8.8}
 
@@ -1597,8 +1543,6 @@ def test_gfx1151_times_only_two_arms_at_2k(monkeypatch):
 @pytest.mark.parametrize("after", [0.85, 1.15])
 @pytest.mark.parametrize("kernel", [False, True])
 def test_checkpoint_race_decision_does_not_follow_a_clock_step(monkeypatch, after, kernel):
-    """SageAttention is 6% faster than native here and the kernel 6% faster than SageAttention: wherever in the race
-    the card's clock steps by 15% either way, the race keeps SageAttention, and the kernel wins against it."""
     H = _h3_image()
     _, total = _clocked_race(monkeypatch, 10**6, 1.0, kernel)
     for step in range(total + 1):
@@ -1610,8 +1554,6 @@ def test_checkpoint_race_decision_does_not_follow_a_clock_step(monkeypatch, afte
 
 
 class _StreamedAttention(_ClockedAttention):
-    """Host-resident attention that only runs while ``_weights_on`` has staged it."""
-
     COST = {"native": 10.0, "sage": 10.0}
 
     def __init__(self):
@@ -1677,7 +1619,6 @@ def _streamed_race(monkeypatch, device):
 
 
 def test_a_fully_streamed_dit_races_its_first_block_on_the_card(monkeypatch):
-    """A fully streamed DiT still races (staged block) and decides as a resident layout: a tie keeps native."""
     found, attn = _streamed_race(monkeypatch, "cuda")
     assert found is not None and found["staged"] and not found["keep"]
     assert found["ms"] == [10.0 * 4396 / 4396] * 2
@@ -1695,7 +1636,6 @@ def test_a_fully_streamed_dit_races_its_first_block_on_the_card(monkeypatch):
 
 
 def test_streamed_weights_come_back_to_the_host_after_the_race():
-    """``_weights_on`` restores the same host tensors, also when the body raises."""
     H = _h3_image()
     m = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.LayerNorm(4))
     m[0].register_buffer("scale", torch.ones(4))
@@ -1714,12 +1654,7 @@ def test_streamed_weights_come_back_to_the_host_after_the_race():
 
 
 def _fake_linear(in_features, out_features, device):
-    """An nn.Linear whose weights are fake tensors on ``device``, built inside an active FakeTensorMode.
-
-    ``nn.Linear(..., device="cuda:N")`` initialises its weights, and on a CPU-only torch build the fake
-    ``uniform_`` reaches CUDA's generator and raises "PyTorch is not linked with support for cuda devices";
-    moving a fake CUDA tensor that requires grad aborts the process there. Inference weights carry no grad,
-    so these are plain uninitialised fakes and the test runs on any build."""
+    """Real CUDA Linears fail or abort on CPU-only torch builds, so use no-grad fake tensors built from meta."""
     lin = torch.nn.Linear(in_features, out_features, device = "meta")
     lin.weight = torch.nn.Parameter(
         torch.empty(out_features, in_features, device = device), requires_grad = False
@@ -1729,9 +1664,7 @@ def _fake_linear(in_features, out_features, device):
 
 
 def test_streamed_weights_on_another_card_are_staged_too(monkeypatch):
-    """A tensor on cuda:0 is staged when the race runs on cuda:1; one already on the stage card stays put."""
     from torch._subclasses.fake_tensor import FakeTensorMode
-
     H = _h3_image()
     with FakeTensorMode(allow_non_fake_inputs = True):
         m = _fake_linear(4, 4, "cuda:0")
@@ -1742,7 +1675,7 @@ def test_streamed_weights_on_another_card_are_staged_too(monkeypatch):
             assert m.bias.device == torch.device("cuda", 1)
             assert m.scale is scale
         assert m.weight.device == torch.device("cuda", 0)
-        # ``cuda`` without an index is the current card (the race enters ``torch.cuda.device`` first).
+        # `cuda` without an index means the current card.
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
         with H._weights_on(m, torch.device("cuda")):
             assert m.weight.device == torch.device("cuda", 1)
@@ -1750,7 +1683,6 @@ def test_streamed_weights_on_another_card_are_staged_too(monkeypatch):
 
 
 def test_install_races_a_fully_streamed_dit_on_its_device(monkeypatch):
-    """``install_checkpoint_attention`` passes the load device so a fully streamed DiT is raced."""
     H = _h3_image()
     seen: list = []
 
@@ -1856,8 +1788,6 @@ def _sink_case(
     sinks,
     seed = 0,
 ):
-    """q / k / v of ``_case`` with attention sinks in V: the keys ``sinks`` 120 out in most channels (the first text
-    tokens of a joint sequence carry such values) on every other head."""
     q, k, v = _case(shape, dtype, seed = seed)
     g = torch.Generator(device = "cuda").manual_seed(seed + 1)
     v = v.clone()
@@ -1874,9 +1804,7 @@ def _sink_case(
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 @pytest.mark.parametrize("sinks", [(4097, 4098), (1,), (2, 3)])
 def test_attention_sinks_keep_the_rest_of_v_resolved(head_dim, sinks):
-    """A few V keys 60x out set the range of every key: sink heads clip that chunk and add the
-    clipped parts back after the kernel; error within 4x of no sinks (3.1x at most on T4, A100,
-    L4; 5.5x or more with the range over every key); heads without sinks keep the full range."""
+    """Sink keys set every key's V range; sink heads clip that chunk and add the clipped parts back after."""
     shape = (1, 4128, 4, head_dim)
     dtype = _card_dtype()
     config = _cuda_config(head_dim)
@@ -1910,8 +1838,7 @@ def test_attention_sinks_keep_the_rest_of_v_resolved(head_dim, sinks):
 @needs_kernel
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 def test_more_clipped_keys_than_one_staging_pass(head_dim):
-    """A head with more clipped keys than unsloth_i8resid stages at once (32) adds them back in several passes: the
-    kernel still matches its torch model, and the keys are the bumped ones, in key order."""
+    """unsloth_i8resid stages 32 clipped keys at once, so more than 32 take several passes."""
     shape = (1, 2100, 2, head_dim)
     sinks = tuple(range(3, 3 + 40))
     q, k, v = _sink_case(shape, _card_dtype(), sinks, seed = 7)
@@ -1929,9 +1856,6 @@ def test_more_clipped_keys_than_one_staging_pass(head_dim):
 @needs_kernel
 @pytest.mark.parametrize("with_sinks", [False, True])
 def test_a_plan_keeps_the_sink_path_only_where_its_first_calls_clipped(with_sinks, monkeypatch):
-    """A launch plan's first calls take the attention-sink path and report whether a head clipped; from its
-    SINK_DECIDE_AT-th call a plan without sinks runs the kernels without that path, with the same bits (no head of it
-    clips), and one with sinks keeps it where it wins its race (here: always)."""
     monkeypatch.setattr(I, "_sink_race", lambda *a: True)
     shape = (1, 700, 4, 128)
     config = _cuda_config(128)
@@ -1961,7 +1885,7 @@ def test_a_plan_keeps_the_sink_path_only_where_its_first_calls_clipped(with_sink
         and plan["calls"] == I.SINK_DECIDE_AT + 1
         and plan["checks"] == []
     )
-    # the attention launches: the last call only is past the decision
+    # Only the last call here is past the sink decision.
     assert launched.count("sink") == I.SINK_DECIDE_AT - (0 if with_sinks else 1)
     assert launched.count("base") == (0 if with_sinks else 1)
     assert torch.equal(out, first)
@@ -1969,8 +1893,6 @@ def test_a_plan_keeps_the_sink_path_only_where_its_first_calls_clipped(with_sink
 
 @needs_kernel
 def test_a_new_prompt_length_learns_its_own_sinks(monkeypatch):
-    """Plans sharing a DECIDE_BUCKET with a decided sink-free plan learn their own sink verdict from
-    their first sink-path calls; a sink-free verdict never applies to a call with sinks."""
     monkeypatch.setattr(I, "_sink_race", lambda *a, **k: pytest.fail("no sinks: no race"))
     config = _cuda_config(128)
     I.forget_plans()
@@ -1985,9 +1907,6 @@ def test_a_new_prompt_length_learns_its_own_sinks(monkeypatch):
 
 @needs_kernel
 def test_a_plan_whose_sink_path_loses_its_race_runs_torch_attention(monkeypatch):
-    """A plan with attention sinks races the sink path against torch's attention on its deciding call's own inputs
-    (the guarded op's path, _cuda_attention); where the path loses, that call and the next ones run torch's
-    attention."""
     races = []
     monkeypatch.setattr(
         I, "_sink_race", lambda plan, q, k, v, scale, index, **_: races.append(q.shape) or "native"
@@ -2012,8 +1931,6 @@ def test_a_plan_whose_sink_path_loses_its_race_runs_torch_attention(monkeypatch)
 
 @needs_kernel
 def test_the_sink_race_times_the_sink_path_on_the_call(monkeypatch):
-    """_sink_race: the sink path (quantisers, kernel, residual launch) against torch's attention on the call's own
-    inputs, counted toward no decision; its verdict is kept on the plan."""
     shape = (1, 2100, 4, 128)
     q, k, v = _sink_case(shape, _card_dtype(), (1,), seed = 5)
     I.forget_plans()
@@ -2027,7 +1944,7 @@ def test_the_sink_race_times_the_sink_path_on_the_call(monkeypatch):
         and set(plan["sink_error"]) == {"sinks", "plain"}
         and plan["calls"] == calls
     )
-    # the kernels without the sink path are picked only within PLAIN_ERROR_SLACK of its error
+    # Kernels without the sink path are picked only within PLAIN_ERROR_SLACK of its error.
     assert (
         path is not False
         or plan["sink_error"]["plain"] <= I.PLAIN_ERROR_SLACK * plan["sink_error"]["sinks"]
@@ -2035,10 +1952,6 @@ def test_the_sink_race_times_the_sink_path_on_the_call(monkeypatch):
 
 
 def test_the_sink_path_is_decided_by_the_first_calls_of_a_plan(monkeypatch):
-    """_choose_path: every call takes the sink path until the plan's SINK_DECIDE_AT-th; from there only a plan one of
-    whose first SINK_LEARN_CALLS calls clipped keeps it (a clip after them does not count), and a CUDA graph capture
-    keeps what the plan has decided without counting a call."""
-
     class Event:
         def synchronize(self):
             pass
@@ -2058,7 +1971,6 @@ def test_the_sink_path_is_decided_by_the_first_calls_of_a_plan(monkeypatch):
         assert all(paths[: I.SINK_DECIDE_AT + 1 if keeps else I.SINK_DECIDE_AT])
         assert all(path is keeps for path in paths[I.SINK_DECIDE_AT :])
         assert plan["sinks"] is keeps and plan["checks"] == []
-    # a plan with sinks takes the path its race picks: the sink path, the kernels without it, or torch's attention
     for won in (True, False, "native"):
         races = []
         plan = {
@@ -2085,8 +1997,7 @@ def test_the_sink_path_is_decided_by_the_first_calls_of_a_plan(monkeypatch):
 
 
 def test_a_plan_reads_and_decides_no_sinks_while_another_thread_records(monkeypatch):
-    """Event records and waits are prohibited while another thread records a CUDA graph (thread_local capture): there
-    a call's clipped-key count goes unread and the decision waits for a later call, which makes it."""
+    """Event records and waits are prohibited while another thread records a CUDA graph (thread_local capture)."""
     from core.inference import diffusion_cuda_graph as G
 
     class Event:
@@ -2113,9 +2024,6 @@ def test_a_plan_reads_and_decides_no_sinks_while_another_thread_records(monkeypa
 
 
 def test_the_sink_race_keeps_the_faster_path_as_accurate_as_the_sink_path():
-    """_pick_path: the faster of the sink path and the kernels without it, those only within PLAIN_ERROR_SLACK of the
-    sink path's error (Qwen-Image-2.1-Turbo keeps the old kernels where faster, Z-Image-Turbo's sinks keep the path),
-    and torch's attention unless that beats it by RACE_MARGIN."""
     pick = I._pick_path
     near, far = {"sinks": 0.020, "plain": 0.0207}, {"sinks": 0.021, "plain": 0.034}
     assert pick({"incumbent": 1.53, "sinks": 1.40, "plain": 1.30}, near) is False
@@ -2124,7 +2032,6 @@ def test_the_sink_race_keeps_the_faster_path_as_accurate_as_the_sink_path():
     assert pick({"incumbent": 1.25, "sinks": 1.29, "plain": 1.20}, near) is False
     assert pick({"incumbent": 1.25, "sinks": 1.29, "plain": 1.20}, far) == "native"
     assert pick({"incumbent": 1.25, "sinks": 1.29, "plain": 1.24}, near) == "native"
-    # Qwen-Image-2.1-Turbo on G4: the sink path 1.7% faster than the old kernels, as accurate: a near tie keeps the old
     assert (
         pick(
             {"incumbent": 0.8704, "sinks": 0.6017, "plain": 0.6119},
@@ -2132,13 +2039,10 @@ def test_the_sink_race_keeps_the_faster_path_as_accurate_as_the_sink_path():
         )
         is False
     )
-    # the old kernels kept only while they beat torch's attention, else the sink path where it does
     assert pick({"incumbent": 1.0, "sinks": 0.97, "plain": 0.985}, near) is True
 
 
 def test_the_sink_race_never_takes_a_path_with_a_non_finite_error():
-    """A NaN / inf error (a broken output on the deciding call) disqualifies that path: the kernels without the sink
-    path stand alone where theirs is finite, torch's attention where neither is; NaN timings never win."""
     pick, nan, inf = I._pick_path, float("nan"), float("inf")
     fast = {"incumbent": 10.0, "sinks": 4.0, "plain": 5.0}
     assert pick(fast, {"sinks": nan, "plain": 0.02}) is False
@@ -2152,8 +2056,6 @@ def test_the_sink_race_never_takes_a_path_with_a_non_finite_error():
 
 
 def test_a_plan_that_decides_torch_attention_takes_its_bucket_out_of_the_raced_routes(monkeypatch):
-    """Deciding torch attention lifts the token floor of raced routes past DECIDE_BUCKET for good
-    and for the other plans in that bucket; a pipeline load forgets both."""
     from core.inference import diffusion_int8_attention_dispatch as D
 
     class Event:
@@ -2186,7 +2088,7 @@ def test_a_plan_that_decides_torch_attention_takes_its_bucket_out_of_the_raced_r
     }
     assert I._choose_path(plan, race = lambda: "native")[0] == "native"
     assert [p._unsloth_int8_min_tokens for p in procs] == [4352, 2560, 2560]
-    # a processor that replaced a stock one gives it back, so the module's calls compile as before the install
+    # A processor that replaced a stock one gives it back, so calls compile as before the install.
     assert module.processor is stock and strided._unsloth_int8_min_tokens == 2560
     assert route.cards == {0: 4352, 1: 3072} and route.min_tokens == 3072 and not D._DECISIONS
     assert I._decisions() == {("bucket", True): "native"}
@@ -2195,9 +2097,6 @@ def test_a_plan_that_decides_torch_attention_takes_its_bucket_out_of_the_raced_r
 
 
 def test_the_races_time_the_path_of_a_plan_without_sinks(monkeypatch):
-    """Probe timing inside _median_ms takes the sink-free path and counts toward no decision;
-    outside it the plan decides again."""
-
     class Event:
         def __init__(self, **_):
             pass
@@ -2222,8 +2121,6 @@ def test_the_races_time_the_path_of_a_plan_without_sinks(monkeypatch):
 
 @pytest.mark.skipif(not _nvrtc_ok(), reason = "NVRTC ships with the CUDA builds of torch")
 def test_without_sinks_the_kernels_have_no_sink_path():
-    """SINKS compiles the attention-sink path in (two more attention-kernel parameters, the robust V range, the
-    residual job and unsloth_i8resid); without it the kernels have none of it."""
     arch = max(_nvrtc_archs())
     for head_dim in I.HEAD_DIMS:
         config = {"bn": 128, "wpc": 8, "nq": 1, "stages": 2}
@@ -2250,9 +2147,6 @@ def test_without_sinks_the_kernels_have_no_sink_path():
 @needs_kernel
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 def test_a_call_signature_is_planned_once(head_dim):
-    """Two quantiser launches, the kernel and the residual launch, with their grids and arguments worked out on the first call of a
-    signature only; packed views and separate tensors are two signatures with one answer, and the query rows are
-    padded to the kernel's block, no further."""
     shape = (2, 333, 3, head_dim)
     config = _cuda_config(head_dim)
     q, k, v = _case(shape, _card_dtype(), seed = 5, strided = True)
@@ -2279,8 +2173,6 @@ def test_a_call_signature_is_planned_once(head_dim):
 @needs_kernel
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 def test_long_overrides_do_not_change_the_output(head_dim):
-    """The block shape moves no output bit (rows do not see each other, the tile is the same), so the kernel a call
-    gets by its key count agrees with the other one; a call runs the long kernel exactly from long_keys keys on."""
     base = I.select_config(_cuda_config(head_dim), 0)
     entry = dict(base, long_keys = 300, long = {"wpc": 2 if base["wpc"] != 2 else 4})
     for keys in (299, 300, 700):
@@ -2298,8 +2190,6 @@ def test_long_overrides_do_not_change_the_output(head_dim):
 
 @needs_kernel
 def test_inputs_off_the_16_byte_grid_are_copied():
-    """A view whose rows do not start on a 16-byte boundary (here one element into a wider buffer) is read from
-    an aligned copy: the same bits as the aligned call."""
     shape = (1, 200, 2, 128)
     q, k, v = _case(shape, _card_dtype(), seed = 9)
     want = I.int8_attention(q, k, v)
@@ -2315,8 +2205,7 @@ def test_inputs_off_the_16_byte_grid_are_copied():
 @needs_kernel
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 def test_a_long_call_splits_its_quantiser_grids(monkeypatch, head_dim):
-    """A grid holds 65535 blocks along the axis the quantisers' jobs sit on; a call with more jobs than that runs
-    them in several launches, each told its first job. With the limit turned down to three the bits stay the same."""
+    """A grid holds 65535 blocks on the quantisers' job axis; larger calls need several launches."""
     q, k, v = _case((2, 700, 2, head_dim), _card_dtype(), seed = 11)
     want = I.int8_attention(q, k, v)
     monkeypatch.setattr(I, "GRID_LIMIT", 3)
@@ -2337,7 +2226,7 @@ def test_shipped_config_fits(head_dim):
         assert fn.local_bytes <= 64, "the kernel spilled more than a few registers to the stack"
         cap = config.get("max_registers")
         assert cap is None or fn.registers <= cap
-        # at least one block of this config is resident per SM (registers are granted in multiples of 8 per thread)
+        # At least one block must be resident per SM; registers are granted in multiples of 8 per thread.
         assert 32 * config["wpc"] * ((fn.registers + 7) // 8 * 8) <= SM_REGISTERS
         assert I.shared_bytes(head_dim, config) <= SHARED_LIMIT.get(tuple(capability), 99 * 1024)
 
@@ -2359,7 +2248,7 @@ def test_accuracy_against_fp32_attention(shape, dtype):
 
 @needs_kernel
 def test_peaked_and_flat_rows_stay_accurate():
-    # one key dominates half the rows by a wide margin (the online softmax rebases there); the other rows are flat
+    # One key dominates half the rows, so the online softmax rebases there; the other rows are flat.
     q, k, v = I.probe_inputs("cuda", torch.bfloat16, 1500, 4, 128)
     q = q.clone()
     q[:, ::2] = k[:, 700:701] * 6.0
@@ -2370,9 +2259,6 @@ def test_peaked_and_flat_rows_stay_accurate():
 
 @needs_kernel
 def test_a_short_sequence_and_an_isolated_v_value_stay_accurate():
-    """The V range comes from every key: 16 tokens with one key's V thirty times the rest, and 4096 tokens with one
-    V value forty times its channel's range at a key the old every-8th-key statistics never saw."""
-
     def worst_row(got, ref):
         return float(
             F.cosine_similarity(got.float().flatten(0, 2), ref.flatten(0, 2), dim = -1).min()
@@ -2393,8 +2279,7 @@ def test_a_short_sequence_and_an_isolated_v_value_stay_accurate():
 @needs_kernel
 @pytest.mark.parametrize("tokens", [65, 1000])
 def test_padded_keys_get_no_weight_when_the_score_scale_underflows(tokens):
-    """q = 0 and k = 0: both scales sit on their floor and their product underflows to 0. The padded keys of the last
-    tile then scored 0 like every real key and took a share of the weight."""
+    """q = k = 0 makes the score scale underflow to 0; padded keys must still get no weight."""
     g = torch.Generator(device = "cuda").manual_seed(tokens)
     shape = (1, tokens, 2, 128)
     q = torch.zeros(shape, device = "cuda", dtype = torch.bfloat16)
@@ -2411,9 +2296,7 @@ def test_padded_keys_get_no_weight_when_the_score_scale_underflows(tokens):
 @needs_kernel
 @pytest.mark.parametrize("flush_tail", [0, 1])
 def test_the_output_does_not_drift_with_the_key_count(flush_tail):
-    """fp32 in and out, 65536 keys: the kernel against the plain-torch model of itself. With the rounding constant
-    left in the output accumulators until the end, the gap grew with the key count (1.2e-3 here). Both places the
-    constant can come off (the rebase branch, or a block of its own after P.V) are held to it."""
+    """The rounding constant left in the output accumulators makes the error grow with the key count."""
     q, k, v = I.probe_inputs("cuda", torch.float32, 65536, 2, 128, seed = 7)
     q = q[:, :256].contiguous()
     config = dict(_cuda_config(128), flush_tail = flush_tail)
@@ -2428,7 +2311,6 @@ def test_the_output_does_not_drift_with_the_key_count(flush_tail):
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_the_sm75_instructions_give_the_same_bits(head_dim, dtype):
-    """sm75 variants match other cards bit for bit; on a T4 they are compared to the shipped config."""
     q, k, v = I.probe_inputs("cuda", dtype, 2500, 3, head_dim, seed = 5)
     config = {k_: v_ for k_, v_ in _cuda_config(head_dim).items() if k_ != "max_registers"}
     ref = I.int8_attention(q, k, v)
@@ -2456,8 +2338,6 @@ def test_the_sm75_instructions_give_the_same_bits(head_dim, dtype):
 @needs_kernel
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 def test_the_flush_placement_does_not_change_the_output(head_dim):
-    """Both placements remove the constant at the same point of the accumulation (before tile 3, 7, ... here), so
-    the cards that use one or the other give the same bits."""
     q, k, v = I.probe_inputs("cuda", torch.float32, 4500, 2, head_dim, seed = 9)
     config = _cuda_config(head_dim)
     rebase, tail = (
@@ -2482,15 +2362,12 @@ def _plain(config: dict) -> dict:
         (torch.bfloat16, 1039, 1.0, 0.0),
         (torch.float16, 2500, 1.0, 0.0),
         (torch.float32, 16 * 128 * 2 + 5, 1.0, 0.0),  # past two removals of the rounding constant
-        (torch.bfloat16, 3000, 2.0, 6.0),  # late keys far above the early ones: the rebase branch
+        (torch.bfloat16, 3000, 2.0, 6.0),  # late keys far above the early ones: rebase branch
         (torch.bfloat16, 77, 3.0, 0.0),  # one padded tile
     ],
     ids = ["bf16", "fp16", "flush", "rebase", "short"],
 )
 def test_the_orderings_do_not_change_the_output(head_dim, case):
-    """The order the products and the tile copies are issued in gives the bits of the plain order: integer sums
-    are exact and every float accumulator sees the same operations. So a card tuned with them still agrees with
-    the others bit for bit."""
     dtype, tokens, gain, spike = case
     generator = torch.Generator().manual_seed(tokens)
     q, k, v = (torch.randn(2, tokens, 3, head_dim, generator = generator) for _ in range(3))
@@ -2513,7 +2390,7 @@ def test_the_orderings_do_not_change_the_output(head_dim, case):
 
 @needs_kernel
 def test_batch_offsets_past_2_31_elements():
-    """Three batches whose stride is 2^30 elements: the third starts 2^31 elements into the buffer, past int32."""
+    """Batch stride is 2^30 elements, so the third batch starts past int32."""
     stride, S, H, D = 1 << 30, 200, 2, 64
     need = (2 * stride + 3 * S * H * D) * 2
     free, _ = torch.cuda.mem_get_info()
@@ -2573,8 +2450,7 @@ def test_op_runs_the_kernel_only_where_it_was_verified(monkeypatch):
 @pytest.mark.parametrize("gain", [8.0, 16.0])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_large_scores_stay_finite_and_accurate(head_dim, gain, dtype):
-    """q and k as large as a late DiT block's: the score scale times 2^23 is past 2^16, where a tile's largest
-    probability used to round to 256 and wrap to 0 (rows of garbage and non-finite values)."""
+    """Score scale times 2^23 exceeds 2^16, where a tile's top probability once rounded to 256 and wrapped to 0."""
     g = torch.Generator().manual_seed(int(gain) + head_dim)
     shape = (1, 1100, 8, head_dim)
     q = (torch.randn(shape, generator = g) * gain).to("cuda", dtype)
@@ -2602,7 +2478,7 @@ def test_cuda_graph_replay_matches_eager():
     I.int8_attention_op()
     op = torch.ops.unsloth_studio.int8_attention_nhd
     q, k, v = (x.clone() for x in I.probe_inputs("cuda", torch.bfloat16, 1100, 4, 128))
-    for _ in range(3):  # allocator and JIT warm, as before any capture
+    for _ in range(3):  # allocator and JIT warm before capture
         op(q, k, v)
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
@@ -2630,8 +2506,6 @@ needs_two_cards = pytest.mark.skipif(
 @needs_two_cards
 @pytest.mark.parametrize("head_dim", I.HEAD_DIMS)
 def test_each_card_loads_its_own_kernels(head_dim):
-    """A loaded module belongs to the context of one card: each card compiles and loads its own kernels and keeps
-    its own launch plans, and a call runs on the card of its operands whatever the current device is."""
     dtype = _card_dtype()
     there = torch.device("cuda", OTHER)
     calls = {
@@ -2660,8 +2534,6 @@ def test_each_card_loads_its_own_kernels(head_dim):
 
 @needs_two_cards
 def test_the_card_check_counts_for_its_card_only(monkeypatch):
-    """A check passed on one card says nothing about the other: the verdicts and the verified set are per device,
-    and the op keeps native attention on a card until that card passed its own check."""
     monkeypatch.setattr(I, "_VERDICTS", {})
     monkeypatch.setattr(I, "_VERIFIED", set())
     dtype = _card_dtype()
@@ -2684,8 +2556,6 @@ def test_the_card_check_counts_for_its_card_only(monkeypatch):
 
 @needs_two_cards
 def test_a_call_on_another_card_uses_that_cards_stream(monkeypatch):
-    """Every launch of a call goes to the current stream of the card its operands are on, with that card's context
-    current, also while another card is the current device."""
     q, k, v = I.probe_inputs(torch.device("cuda", OTHER), _card_dtype(), 700, 3, 128)
     seen = []
     launch = K.Function.launch
@@ -2721,13 +2591,11 @@ def test_a_call_on_another_card_uses_that_cards_stream(monkeypatch):
 
 @needs_two_cards
 def test_a_cuda_graph_of_another_card_replays_the_call():
-    """A graph captured on the other card holds the quantisers and the kernel: its replay follows new inputs. The
-    capture names a stream of that card: torch's default capture stream is one per process, on the card of the first
-    capture (after one on card 0 a capture here would be empty)."""
+    """torch's default capture stream stays on the first capture's card, so name a stream of this card."""
     there = torch.device("cuda", OTHER)
     dtype = _card_dtype()
     q, k, v = (x.clone() for x in I.probe_inputs(there, dtype, 1100, 4, 128))
-    for _ in range(3):  # allocator and JIT warm, as before any capture
+    for _ in range(3):  # allocator and JIT warm before capture
         I.int8_attention(q, k, v)
     with torch.cuda.device(OTHER):
         torch.cuda.synchronize()
@@ -2740,7 +2608,7 @@ def test_a_cuda_graph_of_another_card_replays_the_call():
                 dst.copy_(src)
             graph.replay()
             torch.cuda.synchronize()
-            # a fallback card records torch's attention (its finite check cannot run while a graph records)
+            # A fallback card records torch's attention.
             fallback = I._fallback_card(OTHER, 128, I.implementation(OTHER, 128))
             assert torch.equal(out, (I.native_attention if fallback else I.int8_attention)(*fresh))
 
@@ -2778,7 +2646,7 @@ def test_h3_strided_processor_runs_the_kernel_on_cuda(_active_backend):
     }
     for name in ("hidden_states", "audio_hidden_states", "encoder_hidden_states"):
         kw[name] = kw[name].to(dtype)
-    # the load hook with a target that names no dtype: it checks the card's own (fp16 on sm75)
+    # A target with no dtype makes the load hook check the card's own.
     target = types.SimpleNamespace(device = "cuda", torch_device = "cuda", dtype = None)
     assert I.install_requested(types.SimpleNamespace(transformer = model), I.BACKEND, target) == 3
     before = I.STATS["int8"]
@@ -2836,8 +2704,6 @@ def test_checkpoint_race_runs_the_kernel_on_a_resident_block(_active_backend):
 
 
 def test_the_eager_call_skips_the_op_and_compile_traces_it(monkeypatch):
-    """``int8_attention_call`` runs the op's body directly in eager, and the custom op under torch.compile
-    (fullgraph: no break)."""
     I.int8_attention_op()
     seen = []
     monkeypatch.setattr(I, "int8_attention_impl", lambda q, k, v: seen.append("impl") or v * 2)
@@ -2856,7 +2722,6 @@ def test_the_eager_call_skips_the_op_and_compile_traces_it(monkeypatch):
     assert torch.equal(fn(q), q * 2 + 1)
     targets = {str(node.target) for node in graphs[0].graph.nodes}
     assert any("int8_attention_nhd" in t for t in targets), targets
-    # a tensor subclass always takes the op
     calls = []
     monkeypatch.setattr(
         I, "int8_attention_impl", lambda q, k, v: calls.append(type(q)) or v.clone()
@@ -2867,7 +2732,6 @@ def test_the_eager_call_skips_the_op_and_compile_traces_it(monkeypatch):
 
 
 def test_tracers_that_look_like_plain_tensors_still_see_the_op(monkeypatch):
-    """A dispatch mode (make_fx, FlopCounterMode) records the op; raw launches would bypass it."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     I.int8_attention_op()
@@ -2896,7 +2760,7 @@ def test_tracers_that_look_like_plain_tensors_still_see_the_op(monkeypatch):
 
 
 def test_torchscript_tracing_records_the_op(monkeypatch):
-    """torch.jit.trace sees plain tensors; tracing the op body would record its allocations but not its launches."""
+    """Tracing the op body would record its allocations but not its launches."""
     I.int8_attention_op()
     monkeypatch.setattr(I, "int8_attention_impl", lambda q, k, v: v.clone())
 
@@ -3019,7 +2883,6 @@ def test_gfx1151_solo_win_needs_its_own_exact_batch_verdict(monkeypatch):
 
 
 def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
-    """Every (query rows, keys, heads, config) the check launches is compiled first, on build threads, never run."""
     from core.inference import diffusion_int8_attention_triton as kernel
     from core.inference import diffusion_native_w8a8_rdna as rdna
 
@@ -3096,7 +2959,7 @@ def test_a_build_thread_compiles_and_never_launches():
             (x,),
         )
         assert calls == [((x, 7), (2, 3), {"D": 128})]
-        # one binary per dtype, option and int specialisation (1, a multiple of 16, other), whatever the shape
+        # One binary per dtype, option and int class (1, multiple of 16, other), whatever the shape.
         calls.clear()
         kernel.BUILD.seen = {}
         for args, meta in (

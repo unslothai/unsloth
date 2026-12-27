@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// The overlay .tsx cannot be imported here, so its new-traffic logic is tested via its plain module.
 import {
   type WatchedEntry,
   type WatchedResponse,
@@ -103,7 +102,6 @@ test("a backend with no clock field keeps the old terminal-is-history seed", () 
 });
 
 test("a browser clock disagreeing with the server's does not replay the backlog", () => {
-  // The cutoff is server time minus a browser duration, so browser clock skew does not matter.
   const opened = observeResponse(
     watchFrom(WATCH_AT),
     snapshot([

@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Validation shared by every reasoning-budget-message persistence boundary."""
-
 from __future__ import annotations
 
 
-# Headroom below the Windows command-line limit and Linux MAX_ARG_STRLEN.
+# Headroom under Windows command-line and Linux MAX_ARG_STRLEN limits.
 MAX_REASONING_BUDGET_MESSAGE_BYTES = 8_192
 
 
 def validate_reasoning_budget_message(value: str) -> str:
-    """Return ``value`` unchanged when it is safe to pass as one argv token."""
     if "\0" in value:
         raise ValueError("llama-server --reasoning-budget-message cannot contain NUL characters.")
     try:

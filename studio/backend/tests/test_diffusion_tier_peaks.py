@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deferred profile's compiled tier priced from its own learned peak, else flat. FLUX.1-schnell bf16 L4 numbers."""
-
 from __future__ import annotations
 
 import types
@@ -69,7 +67,6 @@ def _flat_extra():
 
 
 def test_the_first_compiled_render_keeps_the_flat_estimate(store):
-    """No measurement of the compiled tier yet: the flat estimate stands in (the L4's 3840 MiB release)."""
     pipe = _pipe()
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == _flat_extra() == 3840
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024, tier_peak_mib = None) == 3840
@@ -81,7 +78,6 @@ def test_a_measured_compiled_peak_inside_the_reserve_releases_nothing(store):
 
 
 def test_a_compiled_peak_above_the_reserve_still_streams_the_difference(store):
-    """Compiled buffers can exceed eager: the guard releases exactly what the measured compiled peak needs."""
     pipe = _pipe()
     assert (
         dm.measured_request_extra_mib(pipe, width = 1024, height = 1024, tier_peak_mib = 9984)
@@ -90,7 +86,7 @@ def test_a_compiled_peak_above_the_reserve_still_streams_the_difference(store):
 
 
 def test_a_compiled_peak_below_the_eager_pricing_never_lowers_it(store):
-    """The eager seed at 2 MP (8448 MiB) stands when the compiled tier measured less there."""
+    """The eager seed at 2 MP is 8448 MiB."""
     pipe = _pipe()
     eager = dm.measured_request_extra_mib(
         types.SimpleNamespace(**{k: v for k, v in vars(pipe).items() if k != dm.TIER_MOVED_ATTR}),
@@ -106,7 +102,6 @@ def test_a_compiled_peak_below_the_eager_pricing_never_lowers_it(store):
     [{"_unsloth_peak_static": True}, {"_unsloth_loras": ["a"]}],
 )
 def test_other_invalidations_keep_the_flat_estimate(store, extra):
-    """A VAE saver that did not engage, or runtime LoRA adapters: no tier peak describes the pipeline."""
     pipe = _pipe(**extra)
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024, tier_peak_mib = 4096) == 3840
 
@@ -167,7 +162,7 @@ def _tier_peak(state, **kw):
 
 
 def test_the_eager_peak_never_stands_in_for_the_compiled_tier(store, live):
-    """The whole-module path (#15163) lets the eager key stand in; the request guard reads only the compiled tier."""
+    """The request guard reads only the compiled tier, never the eager stand-in (#15163)."""
     _record(store, EAGER, "off", 3581)
     _record(store, COMPILED, "off", 3581)
     state = _state(_pipe())
@@ -185,8 +180,7 @@ def test_the_compiled_tier_reads_its_own_recorded_peak(store, live):
 
 
 def test_each_graph_mode_answers_only_for_itself(store, live):
-    """A capturing render's peak does not cover the renders after its graph is dropped (measured: 1447 MiB with the
-    graph, 2546 MiB after the drop): a dropped graph prices flat until the eager-compiled renders record."""
+    """A capturing render's peak does not cover renders after its graph is dropped."""
     step = COMPILED.replace("graphs:off", "graphs:step")
     _record(store, step, "default", 1447)
     assert _tier_peak(_state(_pipe(), graph_mode = "off")) is None
@@ -223,20 +217,19 @@ def test_the_identity_follows_the_graph_mode_the_session_keeps(live):
 
 
 def test_a_live_graph_keeps_the_release_it_was_captured_over(live, monkeypatch):
-    """Placement a graph was captured over is held until no graph is live."""
     graphs = {"live": 0, "gen": 0}
     monkeypatch.setattr(dif.cuda_graph, "live_graph_count", lambda index: graphs["live"])
     monkeypatch.setattr(dif.cuda_graph, "capture_generation", lambda index: graphs["gen"])
     state = _state(_pipe())
     assert dif._hold_captured_release(state, 0) == 0
     before = graphs["gen"]
-    graphs.update(live = 1, gen = 1)  # the render captured a graph over a 3840 MiB release
+    graphs.update(live = 1, gen = 1)
     dif._note_captured_release(state, 3840, before)
     assert dif._hold_captured_release(state, 0) == 3840
     assert dif._hold_captured_release(state, 5000) == 5000
     dif._note_captured_release(state, 0, graphs["gen"])
     assert dif._hold_captured_release(state, 0) == 3840
-    graphs["live"] = 0  # dropped
+    graphs["live"] = 0
     assert dif._hold_captured_release(state, 0) == 0
     assert state.pipe._unsloth_captured_release_mib is None
 
@@ -276,9 +269,9 @@ class _Handle:
         (
             _Handle(),
             "step",
-        ),  # armed, before its first capture: the render that captures keeps the key
-        (_Handle(cache = 1, captures = 1), "step"),  # kept
-        (_Handle(cache = 0, captures = 1), "off"),  # captured, then dropped
+        ),  # Armed, before first capture.
+        (_Handle(cache = 1, captures = 1), "step"),
+        (_Handle(cache = 0, captures = 1), "off"),
         (_Handle(poisoned = True), "off"),
         (_Handle(declined = True), "off"),
     ],
@@ -296,12 +289,11 @@ def test_the_tier_graph_mode_is_stable_across_the_first_capture(monkeypatch, han
 
 
 def test_an_engaged_per_block_fallback_keys_its_own_graph_mode(store, live, monkeypatch):
-    """A dropped whole-step graph whose calls now run per-block graphs (``fallback_handle``) is neither ``step`` nor
-    ``off``: it reads and records under its own mode, so a step or off peak never prices it."""
+    """Per-block fallback graphs are keyed apart, so step or off peaks never price them."""
     monkeypatch.setattr(dif.cuda_graph, "live_graph_count", lambda index: 0)
     monkeypatch.setattr(dif, "_tier_graph_mode", _REAL_TIER_GRAPH_MODE)
-    whole = _Handle(cache = 0, captures = 1)  # its own graph dropped
-    whole.fallback_handle = _Handle(cache = 2, captures = 2)  # per-block graphs live
+    whole = _Handle(cache = 0, captures = 1)
+    whole.fallback_handle = _Handle(cache = 2, captures = 2)
     pipe = _pipe(_unsloth_cuda_graphs = (whole,))
     state = _state(pipe)
     state.speed_optims = ("compiled", "cuda_graph")
@@ -309,12 +301,11 @@ def test_an_engaged_per_block_fallback_keys_its_own_graph_mode(store, live, monk
     assert dif._tier_graph_mode(state) == dif.TIER_FALLBACK_GRAPH_MODE
     _record(store, COMPILED, "default", 2546)
     _record(store, COMPILED.replace("graphs:off", "graphs:step"), "default", 1447)
-    assert _tier_peak(state) is None  # neither the off nor the step peak prices it
+    assert _tier_peak(state) is None
     dif._follow_live_graph_mode(state)
     assert pipe._unsloth_peak_identity[1].endswith("graphs:" + dif.TIER_FALLBACK_GRAPH_MODE)
     _record(store, pipe._unsloth_peak_identity[1], "default", 3000)
-    assert _tier_peak(state) == 3584  # its own entry: 3000 x 1.15, rounded up to 256 MiB
-    # not engaged yet (the fallback is only armed): the whole step's own mode
+    assert _tier_peak(state) == 3584  # 3000 x 1.15, rounded up to 256 MiB.
     armed = _Handle()
     armed.fallback_handle = None
     state.cuda_graphs = (armed,)
@@ -323,9 +314,7 @@ def test_an_engaged_per_block_fallback_keys_its_own_graph_mode(store, live, monk
 
 
 def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch):
-    """Text encoders never run inside the denoiser's CUDA graphs: a capture over an encoder-only release holds
-    nothing, so the encoder comes back for the next request; one reaching the denoiser is held whole (the next
-    release streams encoders first)."""
+    """Encoders never run inside denoiser CUDA graphs, so an encoder-only release is not held."""
     import types as _t
 
     graphs = {"live": 0, "gen": 0}
@@ -336,17 +325,16 @@ def test_a_release_of_resident_encoder_groups_only_is_not_held(live, monkeypatch
     monkeypatch.setattr(dm, "_offload_groups", lambda m: groups if m is encoder else [])
     pipe = _pipe(components = {"text_encoder": encoder, "transformer": _t.SimpleNamespace()})
     state = _state(pipe)
-    graphs.update(live = 1, gen = 1)  # a 2048x2048 render captured new graphs over a 15360 MiB release
+    graphs.update(live = 1, gen = 1)
     dif._note_captured_release(state, 15360, 0)
     assert dif._hold_captured_release(state, 0) == 0
-    graphs["gen"] = 2  # a release past the encoders also streamed 2000 MiB of denoiser blocks
+    graphs["gen"] = 2
     dif._note_captured_release(state, 17535, 1)
     assert dif._hold_captured_release(state, 0) == 17535
 
 
 def test_two_encoders_count_the_bytes_they_placed_not_their_rooms(live, monkeypatch):
-    """Rooms are the budget left at each placement (1000 then 800 MiB for 200 + 800 MiB placed): an 1100 MiB release
-    reached the denoiser and is held."""
+    """Rooms are the budget left at each placement, not the bytes placed."""
     import types as _t
 
     graphs = {"live": 1, "gen": 1}

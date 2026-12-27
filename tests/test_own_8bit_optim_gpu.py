@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An installed bitsandbytes' Adam / AdamW on Unsloth's Triton kernels (unsloth/optimizers/own_8bit.py)
-against the same optimizers on bitsandbytes' own kernels (UNSLOTH_OWN_8BIT_OPTIM=0): weights and every
-state tensor bit for bit over 60 steps, per weight and multi-tensor launches, 8-bit and 32-bit state,
-paged state included, 32-bit overrides, NaN gradients, and checkpoints handed across."""
+"""bitsandbytes' Adam / AdamW on Unsloth's Triton kernels against bitsandbytes' own kernels."""
 
 import json
 import os
@@ -24,6 +21,13 @@ NVIDIA_ONLY = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _rocm_routed_arch():
     if torch.version.hip is None or not torch.cuda.is_available():
         return False
@@ -36,9 +40,7 @@ def _rocm_routed_arch():
 ROCM_ONLY = pytest.mark.skipif(
     not _rocm_routed_arch(), reason = "the ROCm route (gfx11 / gfx12 / CDNA)"
 )
-# Largest weight difference from bitsandbytes' own ROCm kernel over the 60 steps, relative to the weight's scale. A
-# 7900 XTX measured at most 3e-7 (float32), 1.2e-4 (float16), 0 (bfloat16); ROCm vs CUDA bitsandbytes differ by
-# 1e-5 / 8e-4 / 4e-3 on the same inputs, for both kernels alike.
+# Max weight difference from bitsandbytes' ROCm kernel, relative to the weight's scale.
 ROCM_MAX_REL = {"float32": 5e-6, "float16": 2e-3, "bfloat16": 1.6e-2}
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -214,7 +216,6 @@ def test_routed_steps_bitwise_equal_to_bitsandbytes():
         if "routed_off" in row:
             assert sum(row["routed_off"].values()) == 0, (name, row)
             assert sum(row["routed_on"].values()) > 0, (name, row)
-    # one launch per step when multi-tensor is on, per weight launches otherwise
     assert out["AdamW8bit/multi1"]["routed_on"]["multi_tensor"] == 60
     assert out["AdamW8bit/multi0"]["routed_on"]["multi_tensor"] == 0
     assert out["AdamW8bit/multi0"]["routed_on"]["8bit"] > 0
@@ -252,10 +253,7 @@ print("OUT " + json.dumps(out))
 
 @ROCM_ONLY
 def test_rocm_routes_adam_within_rounding_of_bitsandbytes():
-    """ROCm: bitsandbytes' 8-bit Adam launches one slow kernel per weight, so Adam / AdamW take Unsloth's Triton
-    launch there too. 8-bit state matches bitsandbytes' ROCm kernel bitwise; weights are not bitwise (IEEE division and
-    square root): every weight stays within rounding of bitsandbytes' own kernel over 60 steps (NaN gradients, bf16 / fp16 / fp32 weights, 8-bit and 32-bit state,
-    paged state)."""
+    """ROCm weights are not bitwise equal to bitsandbytes' because of IEEE division and square root."""
     out = _run_body()
     print(json.dumps(out, indent = 1))
     rows = {k: v for k, v in out.items() if isinstance(v, dict) and "routed_off" in v}
@@ -264,7 +262,7 @@ def test_rocm_routes_adam_within_rounding_of_bitsandbytes():
         assert sum(row["routed_off"].values()) == 0, (name, row)
         assert sum(row["routed_on"].values()) > 0, (name, row)
         for dtype, shape, differing, ulps, states, rel, nonfinite in row["detail"]:
-            # 8-bit state (codes, absmax) depends on the gradients only: bitwise equal to bitsandbytes' ROCm kernel
+            # 8-bit state depends on gradients only, so it must be bitwise equal.
             assert len(states) <= 2 or all(states), (name, dtype, shape, states)
             assert rel <= ROCM_MAX_REL[dtype] and nonfinite == 0, (
                 name,

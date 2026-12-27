@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Patched Online DPO _forward on a tiny model that drops its mask in training like Unsloth's; CPU only."""
-
 import ast
 import importlib.util
 import re
@@ -69,7 +67,7 @@ def _compile(source):
 
 
 def _trl_sources():
-    # Read TRL's file, not the live class: an imported unsloth has already swapped in its patched trainer.
+    # Read TRL's file: an imported unsloth has already patched the live trainer class.
     sources = {"trl-0.18.2": TRL_0_18_FORWARD, "trl-0.22.2": TRL_0_22_FORWARD}
     spec = importlib.util.find_spec("trl")
     if spec is None or not spec.submodule_search_locations:

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load that unloads another model says so once: chat in its own toast, Images and Video on the
-// "Model loaded" toast. Other runtimes are resynced, never the loading one (a self-eject cancels).
+// Other runtimes are resynced, never the loading one, because a self-eject cancels.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -66,7 +65,6 @@ test("the notice names what went and where to load it again", () => {
     assert.deepEqual(lib.evictedNotice(evicted), { title, description });
   }
   assert.equal(lib.evictedNotice([]), null);
-  // Negative control: main's POST answer has no eviction fields, so "Model loaded" stays bare.
   assert.deepEqual(
     lib.evictedToastOptions(lib.evictedSlotsFrom({ loaded: true })),
     {},

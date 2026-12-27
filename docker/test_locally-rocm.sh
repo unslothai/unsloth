@@ -1,24 +1,15 @@
 #!/usr/bin/env bash
-# End-to-end Docker validation for the unsloth-rocm image.
+# End-to-end test of the unsloth-rocm image.
 #
-# Runs three blocks:
-#   1. Host pre-flight (docker, rocm-smi, /dev/kfd accessible)
-#   2. Build the image (no GPU required at build time)
-#   3a. Smoke test: 5-step LoRA on Llama-3.2-1B (~1-2 min)
-#   3b. Real workload: gpt-oss-20B fine-tuning notebook with max_steps=10
-#       (~10 min, needs ~30GB free for the model cache)
+#   1. Host pre-flight   2. Build   3a. LoRA smoke test   3b. gpt-oss-20B notebook (~30GB free)
 #
 # Usage:
-#   bash docker/test_locally-rocm.sh                   # all blocks
-#   bash docker/test_locally-rocm.sh --skip-notebook   # blocks 1-3a only (fast)
-#   bash docker/test_locally-rocm.sh --skip-build      # assume $TAG already built
-#   TAG=my-image:latest bash docker/test_locally-rocm.sh   # name:tag, built via build.sh
-#   HF_TOKEN=hf_xxx bash docker/test_locally-rocm.sh
+#   bash docker/test_locally-rocm.sh --skip-notebook   # 1-3a only (fast)
+#   bash docker/test_locally-rocm.sh --skip-build      # $TAG already built
+#   TAG=my-image:latest HF_TOKEN=hf_xxx bash docker/test_locally-rocm.sh
+#   ROCM_GFX=gfx1151 TAG=unsloth-rocm-strix:test bash docker/test_locally-rocm.sh   # Strix / RDNA4
 #
-# Strix APUs / RDNA4 cards (AMD per-arch wheels, see Dockerfile.rocm):
-#   ROCM_GFX=gfx1151 TAG=unsloth-rocm-strix:test bash docker/test_locally-rocm.sh
-#
-# All output is teed to $LOG_DIR (default ${TMPDIR:-/tmp}/unsloth-rocm-test-<uid>/).
+# LOG_DIR=${TMPDIR:-/tmp}/unsloth-rocm-test-<uid>/
 set -uo pipefail
 
 TAG="${TAG:-unsloth-rocm:test}"
@@ -35,7 +26,7 @@ while [[ $# -gt 0 ]]; do
         --skip-notebook) SKIP_NOTEBOOK=1; shift ;;
         --tag)           TAG="$2"; shift 2 ;;
         --log-dir)       LOG_DIR="$2"; shift 2 ;;
-        --help|-h)       sed -n '2,18p' "$0"; exit 0 ;;
+        --help|-h)       sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "Unknown flag: $1" >&2; exit 2 ;;
     esac
 done
@@ -63,9 +54,7 @@ for _grp in video render; do
     [[ -n "$_gid" ]] && AMD_DEVICE_FLAGS+=(--group-add "$_gid")
 done
 
-# ============================================================================
 # Block 1: pre-flight
-# ============================================================================
 banner "Block 1: host pre-flight"
 
 command -v docker >/dev/null 2>&1 || fail "docker not found on PATH"
@@ -111,9 +100,6 @@ fi
 
 ok "pre-flight done"
 
-# ============================================================================
-# Block 2: build
-# ============================================================================
 if [[ $SKIP_BUILD -eq 1 ]]; then
     warn "skipping build (--skip-build); expecting $TAG to exist"
 else
@@ -132,7 +118,6 @@ else
     BUILD_LOG="$LOG_DIR/build.log"
     echo "  log:           $BUILD_LOG"
 
-    # Through build.sh: it freezes the git refs so a rerun cannot reuse a stale install layer.
     IMAGE_NAME="${TAG%%:*}" TAG="${TAG#*:}" ROCM_VERSION="$ROCM_VERSION" \
         TORCH_INDEX_URL="$TORCH_INDEX_URL" ROCM_GFX="$ROCM_GFX" \
         bash "$BUILD_SH" --rocm 2>&1 | tee "$BUILD_LOG"
@@ -149,9 +134,6 @@ else
     ok "built $TAG"
 fi
 
-# ============================================================================
-# Block 3a: smoke test
-# ============================================================================
 banner "Block 3a: smoke test (5-step LoRA on Llama-3.2-1B)"
 SMOKE_LOG="$LOG_DIR/smoke.log"
 echo "  log: $SMOKE_LOG"
@@ -167,9 +149,6 @@ if ! grep -q "all checks passed" "$SMOKE_LOG"; then
 fi
 ok "smoke test passed"
 
-# ============================================================================
-# Block 3b: gpt-oss-20B fine-tuning notebook
-# ============================================================================
 if [[ $SKIP_NOTEBOOK -eq 1 ]]; then
     warn "skipping gpt-oss-20B notebook (--skip-notebook)"
 else
@@ -248,7 +227,6 @@ INNER
         -v "$HOST_RUN_DIR:/workspace/host" \
         -v "$HOME/.cache/huggingface:/workspace/.cache/huggingface" \
         "${HF_ARGS[@]}" \
-        -e HF_HUB_ENABLE_HF_TRANSFER=1 \
         "$TAG" \
         bash /workspace/host/run_notebook.sh 2>&1 | tee "$GPT_LOG"
     rc=${PIPESTATUS[0]}
@@ -258,8 +236,6 @@ INNER
     ok "gpt-oss-20B notebook completed"
 fi
 
-# ============================================================================
-# ============================================================================
 banner "summary"
 echo "  image:    $TAG"
 echo "  log dir:  $LOG_DIR"

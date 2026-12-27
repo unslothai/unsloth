@@ -137,7 +137,12 @@ def test_a_card_other_programs_fill_keeps_its_plan():
 def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
     profiles = {
         "lend_auto": {"pin_oi_lib": True},
-        "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
+        # Its own plan alone: a failed start of Auto's launch goes back to it, not to a retry.
+        "lend_picked": {
+            "pin_oi_lib": True,
+            "ctx": 131072,
+            "env": {"UNSLOTH_OWN_VALUES_AS_AUTO": "0"},
+        },
         "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
     }
     cell = f"cuda-linux|qwen4_35b_a3b_{quant}|v12|g4|r64|"
@@ -196,7 +201,200 @@ Q4 = "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 FIXED = b"LLAMA_KV_LEND\0%s: KV lend: a MoE cache of %.2f MiB leaves only\0"
 
 
+def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
+    def keep(
+        ctx = 131072,
+        spec = MTP,
+        quant = "UD-IQ3_XXS",
+        env = {},
+        body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)\0LLAMA_KV_LEND_DRAFT",
+        more = ("--ubatch-size", "1536"),
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + body)
+        cmd = _cmd(ctx, *spec, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
+        return lc._qwen4_keep_env(cmd, env, tmp_path)
+
+    assert keep() == {
+        "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+        "LLAMA_KV_LEND_KEEP": "2",
+        "LLAMA_KV_LEND_SHRINK": "1",
+        "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+        "LLAMA_KV_LEND_STEP": "8192",
+    }
+    assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
+    assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
+    assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
+    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
+    assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
+
+
+def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
+    pool, graphs = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB"
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    q8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+
+    def room(
+        ctx = 131072,
+        spec = MTP,
+        quant = "UD-Q4_K_XL",
+        ubatch = "1536",
+        kv = q8,
+        env = {},
+        llama = pool,
+        cuda = graphs,
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + llama.encode() + b"\0")
+        (tmp_path / "libggml-cuda.so.1.2.0").write_bytes(b"\x7fELF\0" + cuda.encode() + b"\0")
+        model = f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf"
+        cmd = _cmd(ctx, *spec, *kv, "--ubatch-size", ubatch, "-m", model)
+        return lc._qwen4_prompt_room_env(cmd, env, tmp_path)
+
+    assert room() == {pool: "384", graphs: "384"}
+    assert room(ubatch = "2048") == room()  # no desktop on the card: 140 -> 376 MiB free
+    assert not room(ctx = 98304) and not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
+    assert not room(kv = ()) and not room(spec = ("--spec-type", "none"))
+    assert not room(llama = "") and not room(cuda = "")
+    for name in (pool, graphs, "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"):
+        assert not room(env = {name: "128"})
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert not room()
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert not room()
+
+
+KEEP = b"MoE cache kept (LLAMA_KV_LEND_KEEP)\0LLAMA_KV_LEND_DRAFT\0LLAMA_MOE_LAYER_MAJOR_POOL_MIB\0"
+
+
+def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    ub = ("--ubatch-size", "1536")
+
+    def lean(
+        ctx = 32768,
+        more = (*MTP, *Q8, *ub),
+        quant = "UD-Q4_K_XL",
+        np = 1,
+        free = 11520,
+        ram = 27 * 1024,
+        env = {},
+        llama = KEEP,
+        cuda = b"GGML_CUDA_GRAPH_RESERVE_MIB",
+        explicit = False,
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + llama)
+        (tmp_path / "libggml-cuda.so.1.2.0").write_bytes(b"\x7fELF\0" + cuda + b"\0")
+        return lc._qwen4_long_context(
+            _cmd(ctx, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf", np = np),
+            env,
+            explicit_ctx = explicit,
+            total_mib = 12288,
+            free_mib = free,
+            available_mib = ram,
+            lib_dir = tmp_path,
+        )
+
+    assert lean() == lean(ram = 48 * 1024 - 1) == (65536, 8192)
+    assert lean(ram = 48 * 1024) == (131072, 20480)
+    assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None) and not lean(free = 11519)
+    assert not lean(ctx = 20480) and not lean(ctx = 49152) and not lean(np = 2)
+    assert not lean(quant = "UD-IQ3_XXS") and not lean(more = (*MTP, *ub))
+    assert not lean(more = (*Q8, *ub, "--spec-type", "none"))
+    assert not lean(more = (*MTP, *Q8, "--ubatch-size", "1024"))
+    for name in (b"MoE cache kept", b"LLAMA_KV_LEND_DRAFT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"):
+        assert not lean(llama = KEEP.replace(name, b"-"))
+    assert not lean(cuda = b"")
+    assert not lean(env = {"LLAMA_KV_LEND_KEEP": "0"})
+    assert not lean(env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "128"})
+    assert lean(ctx = 65536, explicit = True) == (65536, 20480)
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert not lean()
+
+
+@pytest.mark.parametrize("profile", ["auto", "lend_picked"])
+def test_32gb_pcs_plan_64k_and_go_back_when_it_does_not_start(tmp_path, profile):
+    cell = f"cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|{profile}"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            ([cell], {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+            ([cell], {ENV: "0"}, release),
+        ],
+        {"lend_picked": {"ctx": 65536}},
+    )
+    row, _, argv = on[cell]
+    env = row["env_added"]
+    assert argv[argv.index("-c") + 1] == "65536"
+    assert {k: v for k, v in env.items() if k.startswith(("LLAMA_KV_LEND", "LLAMA_SHARE"))} == {
+        "LLAMA_KV_LEND": "8192",
+        "LLAMA_KV_LEND_KEEP": "2",
+        "LLAMA_KV_LEND_SHRINK": "1",
+        "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+        "LLAMA_KV_LEND_STEP": "8192",
+        "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+    }
+    assert env["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == env["GGML_CUDA_GRAPH_RESERVE_MIB"] == "384"
+    if profile != "auto":
+        assert row["retry_env_added"]["LLAMA_KV_LEND"] == "20480"
+        retry = row["retry_argv"]
+        assert retry[retry.index("-c") + 1] == "65536"
+    else:
+        assert "LLAMA_KV_LEND" not in row["retry_env_added"]
+        was = off[cell][2]
+        assert was[was.index("-c") + 1] == "32768"
+        assert [x if i != argv.index("-c") + 1 else "32768" for i, x in enumerate(argv)] == was
+        retry = row["retry_argv"]
+        assert retry[retry.index("-c") + 1] == "32768"
+
+
+def _flag(argv, name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+def test_a_32gb_pc_keeps_64k_when_nothing_else_is_on_the_card(tmp_path):
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "total_mib": 12282}
+    profiles = {
+        "desktop": {**card, "free_mib": 11916},
+        "empty": {**card, "free_mib": 12050},
+        "picked": {**card, "free_mib": 12050, "ctx": 32768, "kv": "q8_0"},
+        "named": {**card, "free_mib": 12050, "extra_args": ("--ubatch-size", "2048")},
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [([cell + p for p in profiles], {}, release), ([cell + "empty"], {ENV: "0"}, release)],
+        profiles,
+    )
+    desktop, empty = (on[cell + p] for p in ("desktop", "empty"))
+    assert _flag(empty[2], "-c") == "65536" and _flag(empty[2], "--ubatch-size") == "1536"
+    assert empty[2] == desktop[2]
+    assert empty[0]["env_added"] == desktop[0]["env_added"]
+    # Without the longer context the larger micro-batch stays.
+    for argv in (off[cell + "empty"][2], on[cell + "picked"][2]):
+        assert _flag(argv, "-c") == "32768" and _flag(argv, "--ubatch-size") == "2048"
+    assert _flag(on[cell + "named"][2], "--ubatch-size") == "2048"
+
+
+def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {ENV: "0"}, release)],
+        {"q8_32k": {"ctx": 32768, "kv": "q8_0"}},
+    )
+    assert "LLAMA_KV_LEND" not in on[cell][0]["env_added"]
+    assert on[cell][2] == off[cell][2]
+
+
 def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     for name, body, want in (
         ("fixed", FIXED, True),
         ("old", b"LLAMA_KV_LEND\0", False),

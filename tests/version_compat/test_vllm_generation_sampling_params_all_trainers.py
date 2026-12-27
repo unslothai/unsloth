@@ -40,7 +40,11 @@ def test_post_init_binds_user_sampling_params():
 
 
 _PROBE = r"""
-import inspect, json, os, sys
+import importlib.util, inspect, json, os, sys
+if importlib.util.find_spec("triton") is None:
+    # Only trainer source is built here. unsloth.models, which a run on a CPU never loads, needs a Triton to import.
+    from unsloth_zoo.stubs.triton_stub import inject_into_sys_modules
+    inject_into_sys_modules()
 import unsloth
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[1]))
 from unsloth.models.rl import _patch_trl_rl_trainers

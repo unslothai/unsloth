@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume of a one-group checkpoint split into two live groups: the scheduler must follow
-(LambdaLR.step raised "zip() argument 2 is shorter than argument 1"). gloo CPU world of 2."""
+"""LambdaLR.step must not fail when FSDP2 resume splits one saved group into two."""
 
 import multiprocessing
 import os

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Host lengths ride the packed batch device move (meta stand-in raises on any read); loss-only eval skips empty_cache."""
+import inspect
 
 import pytest
 
@@ -117,9 +117,8 @@ def _eval_flushes(
 
 
 def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
-    original = getattr(
-        transformers.Trainer.evaluation_loop, "__wrapped__", transformers.Trainer.evaluation_loop
-    )
+    # The batch thread may add another of our wrappers.
+    original = inspect.unwrap(transformers.Trainer.evaluation_loop)
     base = type("BaseTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     head = type("HeadTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     rl_module._patch_loss_only_eval_flush(head)
@@ -131,7 +130,6 @@ def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
     assert head_flushes == 0
     assert head_loss == pytest.approx(base_loss, rel = 0, abs = 0)
 
-    # Kept logits (compute_metrics) still offload and flush as before.
     metric = lambda prediction: {"n": float(len(prediction.predictions))}
     kept_flushes, _ = _eval_flushes(head, monkeypatch, tmp_path, compute_metrics = metric)
     assert kept_flushes == 6

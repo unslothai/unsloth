@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import errno
 import importlib.util
 import io
@@ -95,9 +96,7 @@ def release_plan(
 
 
 def asset_choice(**overrides) -> AssetChoice:
-    """The b9001 linux-cpu upstream asset; `overrides` swaps any field. A `name`
-    override re-derives `url` as https://example.com/<name>, so pass `url` explicitly
-    only when it must differ."""
+    """A `name` override re-derives `url`, so pass `url` only when it must differ."""
     name = overrides.pop("name", "llama-b9001-bin-ubuntu-x64.tar.gz")
     defaults = dict(
         repo = "unslothai/llama.cpp",
@@ -129,9 +128,7 @@ def release_checksums(
     source_commit: str | None = "deadbeef",
     source_sha256: str = "b" * 64,
 ) -> ApprovedReleaseChecksums:
-    """Approved checksums for one unslothai/llama.cpp release: the upstream source
-    archive plus one entry per (asset_name, sha256, origin). source_commit = None
-    means "no source archive approved" and drops that entry."""
+    """source_commit=None drops the source archive entry."""
     artifacts = {}
     if source_commit is not None:
         logical = source_archive_logical_name(upstream_tag)
@@ -856,7 +853,7 @@ def test_activate_install_tree_preserves_symlink_to_resolved_target(
 
 
 def _mounted_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """An install dir that behaves like a volume mounted at it: renaming the dir itself fails with EBUSY."""
+    """Mimics a volume mount: renaming the install dir itself fails with EBUSY."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     (install_dir / "old.txt").write_text("old install\n")
@@ -890,7 +887,6 @@ def _mounted_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_activate_install_tree_swaps_the_contents_of_a_mounted_install_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """#21397: a volume mounted at the install dir cannot be renamed, so its contents are swapped."""
     install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
     inode = install_dir.stat().st_ino
     monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "confirm_install_tree", lambda *_args: None)
@@ -1019,8 +1015,6 @@ def test_activate_install_tree_keeps_rollback_when_restore_fails(
 def _fail_activation_then_restore_rename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy_error: Exception
 ) -> tuple[Path, Path]:
-    """Activation fails for a reason that is *not* disk-related, the restore rename
-    then fails, and the copy back that follows raises ``copy_error``."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     (install_dir / "old.txt").write_text("old install\n")
@@ -1064,8 +1058,7 @@ def _fail_activation_then_restore_rename(
 def test_activate_install_tree_reports_a_recovery_disk_full_as_out_of_space(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_copy_error
 ):
-    """The copy back is the first step that needs free space, so a full disk shows up only there;
-    dropping it would start a source build needing far more room than the failed copy."""
+    """The copy back is the first step needing free space, so a full disk shows up only there."""
     install_dir, staging_dir = _fail_activation_then_restore_rename(
         tmp_path, monkeypatch, make_copy_error()
     )
@@ -1084,8 +1077,6 @@ def test_activate_install_tree_reports_a_recovery_disk_full_as_out_of_space(
 def test_activate_install_tree_keeps_the_activation_error_as_the_cause_when_not_out_of_space(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Only a disk-full recovery failure replaces the cause: an ordinary one still
-    reports the activation error, so the caller keeps its source build fallback."""
     install_dir, staging_dir = _fail_activation_then_restore_rename(
         tmp_path, monkeypatch, OSError(errno.EACCES, "Permission denied")
     )
@@ -1171,8 +1162,7 @@ def test_activate_install_tree_does_not_follow_a_symlink_out_of_the_install(
     with pytest.raises(PrebuiltFallback):
         activate_install_tree(staging_dir, install_dir, linux_host())
 
-    # Every removal and the copy fallback must treat the link as a link; one
-    # dereference would wipe a directory outside the install.
+    # Removals and the copy fallback must not follow the link, or they wipe a directory outside the install.
     assert (outside / "precious.txt").read_text() == "precious\n"
     assert (install_dir / "link-out").is_symlink()
     assert (install_dir / "old.txt").read_text() == "old install\n"
@@ -1484,7 +1474,6 @@ def test_failed_activation_does_not_reclaim_side_paths(
 
 
 def _fail_restore_and_copy(monkeypatch: pytest.MonkeyPatch, install_dir: Path) -> None:
-    """Force both ways of putting the previous install back to fail."""
     original_replace = INSTALL_LLAMA_PREBUILT.os.replace
 
     def flaky_replace(src, dst):
@@ -1530,7 +1519,6 @@ def test_repeated_retention_keeps_exactly_one_previous_install(
 
 
 def _write_usable_install(root: Path, marker: bytes) -> None:
-    """A tree confirm_install_tree accepts, tagged with recognisable bytes."""
     (root / "build" / "bin").mkdir(parents = True, exist_ok = True)
     for name in ("llama-server", "llama-quantize"):
         (root / name).write_bytes(marker)
@@ -1543,7 +1531,6 @@ def _write_usable_install(root: Path, marker: bytes) -> None:
 def test_retention_keeps_a_known_good_install_over_an_unvalidated_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Two failed updates must not replace the last known-good install with a stub."""
     good = b"GOOD-LLAMA-CPP\n"
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
@@ -1797,7 +1784,7 @@ def test_activate_install_tree_keeps_existing_install_when_aside_move_fails(
 
     original_replace = INSTALL_LLAMA_PREBUILT.os.replace
 
-    # EIO, not EXDEV: a cross-device rename is now completed by copy.
+    # EIO, not EXDEV: a cross-device rename is completed by copy.
     def failing_replace(src, dst):
         if Path(src) == install_dir:
             raise OSError(errno.EIO, "Input/output error")
@@ -2081,12 +2068,7 @@ def test_activate_staged_dir_copies_when_replace_hits_busy_lock(
 def test_activate_staged_dir_copy_keeps_soname_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dst_exists: bool
 ):
-    """The EXDEV copy must not turn a bundle's soname chain into duplicate libraries.
-
-    A Linux llama.cpp release ships libllama.so -> libllama.so.0 -> libllama.so.0.3.0
-    (10 such links in b10715), and copytree's default symlinks = False dereferences
-    every one of them into a full copy of the shared library.
-    """
+    """The EXDEV copy must keep soname symlinks, not duplicate the libraries."""
     staging_dir = tmp_path / "llama.cpp.staging-test"
     staging_dir.mkdir()
     real = staging_dir / "libllama.so.0.3.0"
@@ -2095,8 +2077,7 @@ def test_activate_staged_dir_copy_keeps_soname_links(
     (staging_dir / "libllama.so").symlink_to("libllama.so.0")
     dst = tmp_path / "llama.cpp"
     if dst_exists:
-        # os.replace also refuses an EMPTY existing dst cross-device, and the copy
-        # still has to complete there
+        # os.replace also refuses an empty existing dst cross-device; the copy must still complete.
         dst.mkdir()
 
     def cross_device_replace(src, dst_arg):
@@ -2271,7 +2252,6 @@ def test_scrub_env_drops_secrets_and_keeps_runtime_vars():
     ):
         assert cleaned[keep] == raw[keep], f"{keep} must be preserved for the binary"
 
-    # no bare "KEY" marker: benign KEY-containing names survive
     assert is_secret_env_name("API_KEY") is True
     assert is_secret_env_name("SSH_KEYFILE_PATH") is False
     assert is_secret_env_name("PATH") is False
@@ -2516,7 +2496,6 @@ def test_install_prebuilt_falls_back_to_older_release_plan(
 
 
 def _write_entrypoints(install_dir: Path) -> None:
-    """Reuse checks runnability, not existence, so the entrypoints must be executable."""
     runtime_dir = install_dir / "build" / "bin"
     runtime_dir.mkdir(parents = True, exist_ok = True)
     for directory in (install_dir, runtime_dir):
@@ -2529,7 +2508,7 @@ def _write_entrypoints(install_dir: Path) -> None:
 def write_linux_install_shape(install_dir: Path) -> None:
     runtime_dir = install_dir / "build" / "bin"
     _write_entrypoints(install_dir)
-    # After the upstream impl split, llama-server and llama-quantize load these via DT_NEEDED.
+    # llama-server and llama-quantize load these via DT_NEEDED.
     (runtime_dir / "libllama-server-impl.so").write_bytes(b"DLL")
     (runtime_dir / "libllama-quantize-impl.so").write_bytes(b"DLL")
     (runtime_dir / "libllama-common.so.0").write_bytes(b"DLL")
@@ -2555,7 +2534,6 @@ def write_windows_install_shape(
     (runtime_dir / "llama-server.exe").write_bytes(b"MZ")
     (runtime_dir / "llama-quantize.exe").write_bytes(b"MZ")
     if include_shared_runtime:
-        # What a BUILD_SHARED_LIBS bundle carries alongside llama.dll.
         for name in (
             "llama-common.dll",
             "llama-server-impl.dll",
@@ -2571,7 +2549,6 @@ def write_windows_install_shape(
     if include_cuda_dll:
         (runtime_dir / "ggml-cuda.dll").write_bytes(b"DLL")
     if include_cudart_dlls:
-        # cudart bundle DLLs that ship in cudart-llama-bin-win-cuda-*-x64.zip
         (runtime_dir / "cudart64_12.dll").write_bytes(b"DLL")
         (runtime_dir / "cublas64_12.dll").write_bytes(b"DLL")
         (runtime_dir / "cublasLt64_12.dll").write_bytes(b"DLL")
@@ -2670,8 +2647,7 @@ def test_existing_install_matches_plan_windows_cpu_requires_llama_dll(tmp_path: 
 
 
 def test_existing_install_matches_plan_windows_rejects_an_empty_executable(tmp_path: Path):
-    """Windows has no executable-image preflight and an older marker carries no runtime
-    record, so a zero-byte llama-server.exe passed every other check and was reused."""
+    """Windows has no image preflight and old markers no runtime record, so a zero-byte exe needs its own check."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_windows_install_shape(install_dir, include_llama_dll = True)
@@ -2719,7 +2695,6 @@ def test_existing_install_matches_plan_windows_cuda_requires_cuda_dll(tmp_path: 
 
 
 def test_existing_install_matches_plan_windows_cuda_paired_requires_cudart(tmp_path: Path):
-    """A paired cudart bundle (#5106) marks the install stale unless cudart64_* and cublas64_* are on disk."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_windows_install_shape(
@@ -2772,7 +2747,7 @@ def test_existing_install_matches_plan_windows_cuda_paired_requires_cudart(tmp_p
 
 
 def test_existing_install_matches_plan_windows_cuda_unpaired_skips_cudart_check(tmp_path: Path):
-    """With no paired runtime archive, a legacy install lacking cudart must still pass (else reinstall loops)."""
+    """With no paired runtime archive, a legacy install lacking cudart must pass, else reinstall loops."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_windows_install_shape(
@@ -2840,8 +2815,6 @@ def test_arch_fields_do_not_change_the_install_fingerprint(tmp_path: Path):
 
 
 def test_non_rocm_bundles_record_no_mapped_targets(tmp_path: Path):
-    """Only published_rocm_choice_for_host sets the arch fields (issue 7624), so CPU, CUDA, Vulkan
-    and macOS bundles record an empty list and the runtime gate fails open."""
     checksums = release_checksums()
     for kind, asset in (
         ("linux-cpu", "app-b9001-linux-x64-cpu.tar.gz"),
@@ -2868,7 +2841,6 @@ def test_non_rocm_bundles_record_no_mapped_targets(tmp_path: Path):
 
 
 def _rocm_choice(**overrides):
-    """A published ROCm bundle choice, as published_rocm_choice_for_host returns."""
     fields = dict(
         repo = "unslothai/llama.cpp",
         tag = "b10360",
@@ -2887,7 +2859,6 @@ def _rocm_choice(**overrides):
 
 
 def _sync_arch_coverage(install_dir, choice):
-    """sync_marker_selection with only the built-arch coverage in play."""
     INSTALL_LLAMA_PREBUILT.sync_marker_selection(
         install_dir,
         choice = choice,
@@ -2897,9 +2868,7 @@ def _sync_arch_coverage(install_dir, choice):
 
 
 def test_reused_install_backfills_the_arch_coverage(tmp_path: Path):
-    """An install made before mapped_targets existed must gain it on reuse:
-    write_prebuilt_metadata only runs on a real install and the field sits outside the
-    fingerprint, so without the backfill the gate fails open indefinitely (#7624)."""
+    """mapped_targets is outside the fingerprint, so reuse must backfill it or the gate fails open (#7624)."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -2918,7 +2887,6 @@ def test_reused_install_backfills_the_arch_coverage(tmp_path: Path):
 
 
 def test_a_reused_bundle_records_whether_it_is_this_runs_fallback(tmp_path: Path):
-    """A reused fallback must be recorded as one, or the no-network check keeps it forever."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -2944,9 +2912,6 @@ def test_a_reused_bundle_records_whether_it_is_this_runs_fallback(tmp_path: Path
 
 
 def test_reused_install_refreshes_corrected_arch_coverage(tmp_path: Path):
-    """A manifest that corrects mapped_targets for an unchanged asset must reach the
-    marker. Stale coverage is worse than none: too narrow forces a supported GPU to
-    CPU, too wide leaves an unsupported one visible to crash."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -2970,9 +2935,6 @@ def test_reused_install_refreshes_corrected_arch_coverage(tmp_path: Path):
 
 @pytest.mark.parametrize("targets", [None, [], ["", "   "]])
 def test_a_bundle_that_declares_no_arch_leaves_the_marker_alone(tmp_path: Path, targets):
-    """CUDA, Vulkan, CPU and source builds declare no targets. Absent means "this
-    bundle has none", not "clear what is there": reuse requires a fingerprint match,
-    so the asset is the one the marker already describes."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -2991,8 +2953,7 @@ def test_a_bundle_that_declares_no_arch_leaves_the_marker_alone(tmp_path: Path, 
 
 
 def test_arch_coverage_sync_survives_a_missing_or_broken_marker(tmp_path: Path):
-    """It runs after the install is already valid, so it must never raise:
-    an unexpected exit here no longer falls back to a source build."""
+    """The sync runs after the install is valid, so it must never raise."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     _sync_arch_coverage(install_dir, _rocm_choice())
@@ -3005,9 +2966,7 @@ def test_arch_coverage_sync_survives_a_missing_or_broken_marker(tmp_path: Path):
 
 
 def test_every_reuse_path_syncs_the_arch_coverage():
-    """The reuse paths skip write_prebuilt_metadata, so the coverage has to ride the
-    one writer they all share. Source-level because reaching them needs a full install
-    run: pinned on _record_reused_selection, which every reuse path calls."""
+    """Source-level check, since reaching the reuse paths needs a full install run."""
     source = MODULE_PATH.read_text(encoding = "utf-8")
     assert source.count("_record_reused_selection(") == 5
     patch = source[
@@ -3018,7 +2977,6 @@ def test_every_reuse_path_syncs_the_arch_coverage():
 
 @pytest.mark.parametrize("visual_server", [True, False], ids = ["present", "missing"])
 def test_a_published_bundle_owes_its_visual_server(tmp_path, monkeypatch, visual_server):
-    """A published bundle must carry its source label, or an incomplete Vulkan tree reads as valid."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(
         tmp_path, backend = "vulkan", source = "published", visual_server = visual_server
@@ -3033,7 +2991,6 @@ def test_a_published_bundle_owes_its_visual_server(tmp_path, monkeypatch, visual
 
 
 def test_an_upstream_bundle_does_not_owe_a_visual_server(tmp_path, monkeypatch):
-    """Only "published" carries it; requiring it of an upstream tree would source build."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(
         tmp_path, backend = "vulkan", source = "upstream", visual_server = False
@@ -3045,7 +3002,6 @@ def test_an_upstream_bundle_does_not_owe_a_visual_server(tmp_path, monkeypatch):
 
 
 def test_a_reused_install_backfills_the_paired_runtime_asset(tmp_path: Path):
-    """Reuse backfills runtime_asset on older installs, or its cudart trio is never required."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -3069,7 +3025,6 @@ def test_a_reused_install_backfills_the_paired_runtime_asset(tmp_path: Path):
 
 
 def test_a_pair_less_reuse_does_not_invent_a_runtime_asset(tmp_path: Path):
-    """Set, never cleared: a bundle with no pair is one the marker already describes."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -3091,9 +3046,6 @@ def test_a_pair_less_reuse_does_not_invent_a_runtime_asset(tmp_path: Path):
 
 
 def test_marker_rewrite_preserves_arch_fields(tmp_path: Path):
-    """A sync that touches other fields must not drop the arch ones (#7624).
-    sync_marker_selection reads the marker, patches it and writes the whole dict back; a
-    rebuild-from-known-keys version would strip mapped_targets and silently kill the gate."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker_path = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -3146,8 +3098,6 @@ def _cuda_choice(**overrides):
 
 
 def test_write_prebuilt_metadata_records_supported_sms(tmp_path: Path):
-    """The runtime SM gate reads supported_sms from the marker; without it a
-    bundle installed on one GPU fails open when run on another."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     choice = _cuda_choice()
@@ -3193,7 +3143,6 @@ def test_a_bundle_that_declares_no_sms_leaves_the_marker_alone(tmp_path: Path, s
 
 
 def test_existing_install_fingerprint_changes_when_cudart_pair_added(tmp_path: Path):
-    """A pre-#5322 CUDA install must go stale once the choice gains a runtime archive (#5106 fingerprint half)."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_windows_install_shape(
@@ -3500,7 +3449,6 @@ def test_a_busy_install_keeps_the_parked_build_for_the_retry(tmp_path, monkeypat
 
     monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "move_install_dir_aside", locked)
     state["plans"] = [release_plan([cpu], checksums)]
-    # install_prebuilt reports a busy install as its busy exit code.
     with pytest.raises(SystemExit) as busy_exit:
         install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
     assert busy_exit.value.code == INSTALL_LLAMA_PREBUILT.EXIT_BUSY
@@ -3817,8 +3765,6 @@ def test_install_prebuilt_skips_when_older_release_fallback_matches_existing_ins
 @pytest.mark.skipif(os.name == "nt", reason = "the root wrapper is written on POSIX only")
 @pytest.mark.parametrize("name", ["llama-server", "llama-quantize"])
 def test_a_damaged_root_entrypoint_stops_the_release_being_reused(tmp_path: Path, name: str):
-    """Keep decisions read _damaged_entrypoint so a rotten root wrapper forces repair; the launch
-    check must not mark stale a tree the resolver can still run via build/bin."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_linux_install_shape(install_dir)
@@ -4063,7 +4009,6 @@ def add_symlink_to_tar(archive: tarfile.TarFile, name: str, target: str) -> None
 
 
 def test_existing_install_matches_choice_fails_when_install_tree_incomplete(tmp_path: Path):
-    """confirm_install_tree guard rejects installs missing critical files."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_linux_install_shape(install_dir)
@@ -4100,7 +4045,6 @@ def test_existing_install_matches_choice_fails_when_install_tree_incomplete(tmp_
 
 
 def test_existing_install_matches_choice_fails_when_install_tree_incomplete_macos(tmp_path: Path):
-    """confirm_install_tree guard rejects macOS arm64 installs missing critical files."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_macos_install_shape(install_dir)
@@ -4137,7 +4081,6 @@ def test_existing_install_matches_choice_fails_when_install_tree_incomplete_maco
 
 
 def test_existing_macos_install_that_cannot_load_is_not_reused(tmp_path: Path, monkeypatch):
-    """A macOS install that dyld refuses must not be reused just because its fingerprint matches."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_macos_install_shape(install_dir)
@@ -4169,7 +4112,6 @@ def test_existing_macos_install_that_cannot_load_is_not_reused(tmp_path: Path, m
 
 
 def test_paired_runtime_dll_patterns_excludes_executables() -> None:
-    """The paired runtime archive must contribute only CUDA DLLs (no *.exe/*.dll) so it can't overwrite binaries."""
     paired_runtime_dll_patterns = INSTALL_LLAMA_PREBUILT.paired_runtime_dll_patterns
     paired_choice = asset_choice(
         name = "llama-b9001-bin-win-cuda-12.4-x64.zip",
@@ -4211,7 +4153,6 @@ def test_paired_runtime_dll_patterns_excludes_executables() -> None:
 
 
 def test_runtime_overlay_cannot_overwrite_main_archive_payload(tmp_path: Path) -> None:
-    """A malformed runtime archive with llama-server.exe must NOT replace the main archive's binary."""
     install_from_archives = INSTALL_LLAMA_PREBUILT.install_from_archives
 
     work = tmp_path / "work"
@@ -4429,8 +4370,7 @@ def test_linux_runtime_overlay_copies_llama_tool_impl_libraries(tmp_path: Path) 
 def test_macos_install_makes_llama_fit_params_executable(
     tmp_path: Path, bundles_fit_params: bool
 ) -> None:
-    """#12901: the guarded extractor drops archive modes, so the optional Metal
-    probe must be chmod'ed like llama-server, and bundles without it still install."""
+    """#12901: the guarded extractor drops archive modes, so the probe needs chmod."""
     install_from_archives = INSTALL_LLAMA_PREBUILT.install_from_archives
 
     work = tmp_path / "work"
@@ -4480,8 +4420,7 @@ def test_macos_install_makes_llama_fit_params_executable(
 def test_a_reused_install_repairs_a_non_executable_llama_fit_params(
     tmp_path: Path, monkeypatch, skip_path: str
 ) -> None:
-    """#12901: installs made before the fix keep a 0644 probe, and an update on the same
-    release returns before any extraction, so the skip paths must restore the bit."""
+    """#12901: same-release updates skip extraction, so skip paths must restore the probe's exec bit."""
     M = INSTALL_LLAMA_PREBUILT
     install_dir = tmp_path / "llama.cpp"
     helper = install_dir / "build" / "bin" / "llama-fit-params"
@@ -4531,7 +4470,6 @@ def test_a_reused_install_repairs_a_non_executable_llama_fit_params(
 
 
 def test_python_runtime_dirs_covers_cu13_and_library_bin(monkeypatch, tmp_path: Path) -> None:
-    """Installer DLL discovery must scan the same path set as the backend (cu12/cu13/conda layouts + torch/lib)."""
     import site as _site
 
     python_runtime_dirs = INSTALL_LLAMA_PREBUILT.python_runtime_dirs
@@ -4568,7 +4506,6 @@ def _run_validate_prebuilt_choice(
     expected_sha256,
     probe = None,
 ):
-    """Run validate_prebuilt_choice with heavy steps stubbed; return the quantize/server smoke-test call counts."""
     calls = {"quantize": 0, "server": 0}
     server_path = tmp_path / "install" / "build" / "bin" / "llama-server"
     quantize_path = tmp_path / "install" / "build" / "bin" / "llama-quantize"
@@ -4640,7 +4577,7 @@ def _run_vulkan_device_gate(
     listed,
     install_kind = "linux-vulkan",
 ):
-    """validate_prebuilt_choice on a stubbed install; `listed` is what the bundle's --list-devices finds."""
+    """`listed` is what the bundle's --list-devices finds."""
     src = INSTALL_LLAMA_PREBUILT
     server_path = tmp_path / "install" / "build" / "bin" / "llama-server"
     listings = []
@@ -5000,7 +4937,7 @@ def test_gpu_device_gate_skips_hosts_and_bundles_it_does_not_cover(
 
 
 def _fake_dlopen_server(tmp_path: Path) -> Path:
-    """A llama-server that, like a GGML_BACKEND_DL build, lists CUDA0 only when libcudart.so.12 is on LD_LIBRARY_PATH."""
+    """Like a GGML_BACKEND_DL build: lists CUDA0 only if libcudart.so.12 is on LD_LIBRARY_PATH."""
     server = tmp_path / "install" / "build" / "bin" / "llama-server"
     server.parent.mkdir(parents = True, exist_ok = True)
     server.write_text(
@@ -5500,7 +5437,7 @@ def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
 
 def _setup_sh_routing_block() -> str:
     setup_sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
-    # The routing chain ends at the first dedented "    fi" after it.
+    # The routing chain ends at the first dedented " fi" after it.
     start = setup_sh.index(_SETUP_SH_ROUTING_START)
     end = setup_sh.index("\n    fi\n", start)
     return setup_sh[start : end + len("\n    fi\n")]
@@ -5513,7 +5450,6 @@ def _run_setup_sh_routing(
     install_exists: bool,
     explicit_backend: str = "",
 ) -> dict[str, str]:
-    """Drive the real setup.sh exit-code chain with a stubbed helper result."""
     llama_dir = tmp_path / "llama.cpp"
     if install_exists:
         llama_dir.mkdir(parents = True, exist_ok = True)
@@ -5563,14 +5499,6 @@ def _run_setup_sh_routing(
 def test_setup_sh_starts_source_build_only_for_expected_prebuilt_exit(
     tmp_path, status, explicit_backend, expect_source_build, expect_exit
 ):
-    """Behavioural cover for the exit-code routing: runs the real block under bash.
-
-    The previous version compared ``str.index`` offsets, a tautology --
-    ``index(needle, start)`` never returns less than ``start`` -- so it asserted only
-    that three literals appeared in order. The PowerShell side is covered textually by
-    test_setup_scripts_unexpected_exit_branch_never_sets_source_build, which is platform
-    independent.
-    """
     if shutil.which("bash") is None:  # pragma: no cover - CI always has bash
         pytest.skip("bash is required to exercise the setup.sh routing block")
 
@@ -5628,7 +5556,6 @@ def _run_setup_ps1_routing(
     install_exists: bool,
     explicit_backend: str = "",
 ) -> dict[str, str]:
-    """Drive the real setup.ps1 exit-code chain, the mirror of _run_setup_sh_routing."""
     llama_dir = tmp_path / "llama.cpp"
     if install_exists:
         llama_dir.mkdir(parents = True, exist_ok = True)
@@ -5672,17 +5599,6 @@ def _run_setup_ps1_routing(
 @pytest.mark.parametrize("explicit_backend", ["", "cuda", "rocm", "vulkan", "cpu"])
 @pytest.mark.parametrize("status", [0, 1, 2, 3, 4, 5, 137])
 def test_setup_ps1_routing_matches_setup_sh(status, explicit_backend, install_exists, tmp_path):
-    """Windows must route an installer exit exactly as Linux does.
-
-    The assertions above compare SOURCE TEXT, which cannot catch a branch that reads the
-    same and behaves differently (a PowerShell `$false` string, an `exit` that does not
-    propagate, a guard whose variable was never set). Running both and comparing the
-    decision makes "the mirrored setup.ps1 does the same" a measurement, not a claim.
-
-    The decision is two values: the exit code, and whether a source build was queued.
-    Exit 5 must fail closed everywhere, while exit 2 stays the one automatic path
-    allowed to fall back to a compile.
-    """
     if shutil.which("bash") is None:  # pragma: no cover - CI always has bash
         pytest.skip("bash is required to compare against the setup.sh routing block")
 
@@ -5715,7 +5631,6 @@ def test_setup_ps1_routing_matches_setup_sh(status, explicit_backend, install_ex
 
 
 def test_setup_scripts_unexpected_exit_branch_never_sets_source_build():
-    """The new catch-all must fail loudly, not queue a compile, on both platforms."""
     setup_sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
     setup_ps1 = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
 
@@ -5759,7 +5674,7 @@ def test_setup_scripts_unexpected_exit_branch_never_sets_source_build():
     ids = ["rate-limit", "bad-payload", "urlerror", "timeout"],
 )
 def test_release_listing_failure_exits_fallback_not_error(tmp_path, monkeypatch, error):
-    """A network failure listing releases must exit EXIT_FALLBACK: source builds use git, not the API."""
+    """Source builds use git, not the API, so a listing failure may fall back."""
 
     def boom(*args, **kwargs):
         raise error
@@ -5778,7 +5693,7 @@ def test_release_listing_failure_exits_fallback_not_error(tmp_path, monkeypatch,
 
 
 def test_multiline_fallback_reason_logs_one_prefixed_line_each(tmp_path, monkeypatch, capsys):
-    """Each reason line keeps the component prefix so the updater can tell it from the system report."""
+    """The component prefix lets the updater tell reason lines from the system report."""
 
     def boom(*args, **kwargs):
         raise INSTALL_LLAMA_PREBUILT.PrebuiltFallback(
@@ -5808,8 +5723,6 @@ def test_multiline_fallback_reason_logs_one_prefixed_line_each(tmp_path, monkeyp
 
 @pytest.mark.parametrize("status", [403, 429])
 def test_github_api_rate_limit_status_carries_the_token_hint(monkeypatch, status):
-    """GitHub answers an exceeded rate limit with 403 or 429, and the raw
-    "HTTP Error 429: Too Many Requests" says nothing a user can act on."""
     url = "https://api.github.com/repos/unslothai/llama.cpp/releases/tags/b10679-mix-67dfc8b"
 
     def raise_status(_url, **_kw):
@@ -5825,7 +5738,6 @@ def test_github_api_rate_limit_status_carries_the_token_hint(monkeypatch, status
 
 
 def test_non_github_rate_limit_status_is_not_rewritten(monkeypatch):
-    """huggingface.co has its own 429; it must not collect GitHub token advice."""
     url = "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf"
 
     def raise_429(_url, **_kw):
@@ -5930,8 +5842,6 @@ def _complete_existing_llama_install(
 
 
 def test_release_listing_failure_keeps_a_complete_existing_install(tmp_path, monkeypatch):
-    """An unpinned transient update failure must keep a complete local runtime."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -5947,8 +5857,6 @@ def test_release_listing_failure_keeps_a_complete_existing_install(tmp_path, mon
 
 @pytest.mark.skipif(os.name == "nt", reason = "Windows st_mode carries no POSIX mode bits")
 def test_an_offline_keep_repairs_a_non_executable_llama_fit_params(tmp_path, monkeypatch):
-    """#12901: an update that cannot reach the release keeps the tree, so it must repair the probe too."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -5966,8 +5874,6 @@ def test_an_offline_keep_repairs_a_non_executable_llama_fit_params(tmp_path, mon
 
 
 def test_release_listing_failure_does_not_keep_a_non_executable_install(tmp_path, monkeypatch):
-    """Do not keep a tree that fails setup.sh's executable reuse gate."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -5999,8 +5905,6 @@ def _windows_host() -> HostInfo:
 def test_release_listing_failure_does_not_keep_a_gutted_runtime(
     tmp_path, monkeypatch, windows, host, backend
 ):
-    """Do not keep a tree that has lost its runtime payload."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -6041,7 +5945,6 @@ def _listing_failure(monkeypatch, host):
 def test_a_paired_cuda_install_needs_its_cudart_trio(
     tmp_path, monkeypatch, runtime_asset, paired_runtime, kept
 ):
-    """Require the cudart trio only from installs that recorded the paired archive."""
     _listing_failure(monkeypatch, _windows_host)
     install_dir = _complete_existing_llama_install(
         tmp_path,
@@ -6068,7 +5971,6 @@ def test_a_paired_cuda_install_needs_its_cudart_trio(
 def test_a_marker_that_names_no_backend_still_owes_the_shared_payload(
     tmp_path, monkeypatch, windows, host, payload
 ):
-    """Unknown markers still require the platform's shared payload."""
     _listing_failure(monkeypatch, host)
     install_dir = _complete_existing_llama_install(tmp_path, windows = windows, payload = payload)
 
@@ -6081,7 +5983,6 @@ def test_a_marker_that_names_no_backend_still_owes_the_shared_payload(
 
 
 def test_a_stored_backend_choice_the_install_already_satisfies_is_kept(tmp_path, monkeypatch):
-    """Keep a working install that already satisfies its recorded backend."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(tmp_path, backend = "cpu", backend_request = "cpu")
 
@@ -6093,7 +5994,6 @@ def test_a_stored_backend_choice_the_install_already_satisfies_is_kept(tmp_path,
 def test_a_backend_named_on_this_run_still_refuses_to_answer_with_the_old_install(
     tmp_path, monkeypatch
 ):
-    """backend_mandatory is a live instruction, not a stored preference."""
     _listing_failure(monkeypatch, linux_host)
     monkeypatch.setenv("UNSLOTH_LLAMA_CPP_BACKEND", "cpu")
     install_dir = _complete_existing_llama_install(tmp_path, backend = "cpu", backend_request = "cpu")
@@ -6105,7 +6005,6 @@ def test_a_backend_named_on_this_run_still_refuses_to_answer_with_the_old_instal
 
 
 def test_a_stored_backend_the_install_does_not_run_is_not_answered_with_it(tmp_path, monkeypatch):
-    """A recorded request the tree does not satisfy is still exit 5, never a source build."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(
         tmp_path, backend = "cpu", backend_request = "vulkan"
@@ -6125,8 +6024,7 @@ def test_a_stored_backend_the_install_does_not_run_is_not_answered_with_it(tmp_p
 def test_release_listing_failure_does_not_keep_a_corrupt_binary(
     tmp_path, monkeypatch, windows, host
 ):
-    """A truncated llama-server keeps its mode bits, so os.access says yes and ldd on a
-    non-ELF finds nothing. On Windows neither preflight runs at all. execve sees it."""
+    """A truncated llama-server passes os.access and ldd, and Windows runs no preflight; execve catches it."""
     _listing_failure(monkeypatch, host)
     install_dir = _complete_existing_llama_install(
         tmp_path, windows = windows, backend = "cuda" if windows else "cpu", runnable = False
@@ -6142,8 +6040,7 @@ def test_release_listing_failure_does_not_keep_a_corrupt_binary(
 
 
 def test_a_rotten_root_entrypoint_is_not_saved_by_a_healthy_build_bin(tmp_path, monkeypatch):
-    """_find_llama_server_binary searches <install>/llama-server before build/bin, so the
-    root copy is what runs; without a symlink it is a separate file that can rot alone."""
+    """The root llama-server is searched before build/bin and, unless symlinked, can rot alone."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(tmp_path, backend = "cpu", runnable_root = False)
     assert os.access(install_dir / "build" / "bin" / "llama-server", os.X_OK)
@@ -6155,8 +6052,7 @@ def test_a_rotten_root_entrypoint_is_not_saved_by_a_healthy_build_bin(tmp_path, 
 
 
 def test_a_windows_loader_status_is_not_a_successful_probe(tmp_path, monkeypatch):
-    """A missing DLL exits 0xC0000135, which Python reports POSITIVE, so "not negative"
-    reads it as healthy. The payload groups cannot cover it: windows-cpu is only llama.dll."""
+    """A missing DLL exits 0xC0000135, which Python reports as positive, not negative."""
     _listing_failure(monkeypatch, _windows_host)
     monkeypatch.setattr(
         INSTALL_LLAMA_PREBUILT,
@@ -6179,8 +6075,6 @@ def test_a_windows_loader_status_is_not_a_successful_probe(tmp_path, monkeypatch
 def test_a_selection_named_on_this_run_is_not_answered_with_the_old_install(
     tmp_path, monkeypatch, kwargs
 ):
-    """ "auto" asks to re-detect; answering it with the old tree leaves the backend and its
-    marker untouched while reporting success."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(tmp_path, backend = "cpu", backend_request = "cpu")
 
@@ -6199,8 +6093,7 @@ def test_a_selection_named_on_this_run_is_not_answered_with_the_old_install(
     ids = ["has-rocm", "rocm-gfx"],
 )
 def test_forwarded_gpu_detection_is_not_a_selection_change(tmp_path, monkeypatch, kwargs):
-    """setup.sh builds --rocm-gfx/--has-rocm into _PREBUILT_CMD from its own probe and
-    setup.ps1 does the same, so counting them would lose the keep path on every AMD host."""
+    """setup.sh and setup.ps1 forward --rocm-gfx/--has-rocm from probes, so these are not selection changes."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(tmp_path, backend = "cpu")
 
@@ -6210,8 +6103,7 @@ def test_forwarded_gpu_detection_is_not_a_selection_change(tmp_path, monkeypatch
 
 
 def test_the_probe_gets_the_runtime_line_the_marker_recorded(tmp_path, monkeypatch):
-    """binary_env puts the CUDA toolkit on PATH from runtime_line and
-    validate_prebuilt_choice passes it, so probing without it kills a pair-less install."""
+    """binary_env uses runtime_line to put the CUDA toolkit on PATH; pair-less installs need it."""
     _listing_failure(monkeypatch, linux_host)
     seen: list = []
     real_binary_env = INSTALL_LLAMA_PREBUILT.binary_env
@@ -6233,7 +6125,6 @@ def test_the_probe_gets_the_runtime_line_the_marker_recorded(tmp_path, monkeypat
 
 
 def test_a_non_default_published_repo_is_not_answered_with_the_old_install(tmp_path, monkeypatch):
-    """A different release repo is a live choice the old tree cannot satisfy."""
     _listing_failure(monkeypatch, linux_host)
     install_dir = _complete_existing_llama_install(tmp_path, backend = "cpu")
 
@@ -6244,8 +6135,6 @@ def test_a_non_default_published_repo_is_not_answered_with_the_old_install(tmp_p
 
 
 def test_release_listing_failure_does_not_keep_an_unloadable_install(tmp_path, monkeypatch):
-    """Executable is not runnable: a binary whose link graph is broken source builds."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -6277,8 +6166,6 @@ def test_release_listing_failure_does_not_keep_an_unloadable_install(tmp_path, m
 def test_release_listing_failure_does_not_ignore_an_explicit_version(
     tmp_path, monkeypatch, llama_tag, published_release_tag
 ):
-    """A usable older install cannot satisfy an explicit version request."""
-
     def boom(*args, **kwargs):
         raise urllib.error.URLError("connection reset")
 
@@ -6313,8 +6200,6 @@ def test_release_listing_failure_does_not_ignore_an_explicit_version(
     ids = ["typeerror", "attributeerror", "nameerror", "emfile", "enomem", "eacces"],
 )
 def test_release_listing_code_defect_stays_exit_error(tmp_path, monkeypatch, error):
-    """A code defect in the listing stays EXIT_ERROR; only transport-style errors become a fallback."""
-
     def boom(*args, **kwargs):
         raise error
 
@@ -6329,8 +6214,6 @@ def test_release_listing_code_defect_stays_exit_error(tmp_path, monkeypatch, err
 
 
 def test_release_listing_enospc_still_exits_no_space(tmp_path, monkeypatch):
-    """A full disk must exit EXIT_NO_SPACE, never fall back to a source build."""
-
     def boom(*args, **kwargs):
         raise OSError(errno.ENOSPC, "No space left on device")
 
@@ -6348,7 +6231,6 @@ def test_release_listing_enospc_still_exits_no_space(tmp_path, monkeypatch):
 
 
 def test_fallback_survives_a_failing_system_report(tmp_path, monkeypatch):
-    """Diagnostics collected on the way out must not flip EXIT_FALLBACK to EXIT_ERROR."""
     monkeypatch.setattr(
         INSTALL_LLAMA_PREBUILT,
         "_fork_manifest_release_plans",
@@ -6371,7 +6253,6 @@ def test_fallback_survives_a_failing_system_report(tmp_path, monkeypatch):
 
 
 def test_marker_sync_strands_no_temp_file_when_the_first_write_fails(tmp_path, monkeypatch):
-    """ENOSPC during a marker write must not strand a .tmp- file beside the marker."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6419,8 +6300,6 @@ def _checksums(tree, repo = "unslothai/llama.cpp"):
 
 
 def test_recorded_ggml_tree_only_for_binaries_from_that_release():
-    """Only the fork's own bundles carry the fork's ggml tree; an upstream archive must not record it."""
-
     def choice(repo):
         return asset_choice(
             name = "bundle.tar.gz",
@@ -6442,7 +6321,6 @@ def test_recorded_ggml_tree_only_for_binaries_from_that_release():
 
 
 def test_reused_install_backfills_the_ggml_tree(tmp_path):
-    """Reuse must backfill ggml_tree, or slim whisper pairing falls back to the -mix- suffix forever."""
     install_dir = tmp_path / "llama.cpp"
     (install_dir / "build" / "bin").mkdir(parents = True)
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6458,7 +6336,6 @@ def test_reused_install_backfills_the_ggml_tree(tmp_path):
 
 @pytest.mark.parametrize("declared", [None, ""])
 def test_reused_install_keeps_the_ggml_tree_when_the_release_declares_none(tmp_path, declared):
-    """A release with no ggml_tree (upstream ggml-org tags) must not erase one."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6475,12 +6352,7 @@ def test_reused_install_keeps_the_ggml_tree_when_the_release_declares_none(tmp_p
 @pytest.mark.skipif(os.name == "nt", reason = "Windows st_mode carries no POSIX mode bits")
 @pytest.mark.parametrize("mode", [0o444, 0o644, 0o664])
 def test_marker_sync_preserves_the_marker_mode(tmp_path, mode):
-    """A shared install's marker must stay readable by everyone who could read it.
-
-    os.replace keeps the SOURCE file's mode and NamedTemporaryFile is 0600, so a naive
-    atomic refresh would leave UNSLOTH_PREBUILT_INFO.json readable only by whoever ran
-    setup, and other users could no longer recognise or update the shared install.
-    """
+    """os.replace keeps the source mode and NamedTemporaryFile is 0600, which would lock out other users."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6495,7 +6367,6 @@ def test_marker_sync_preserves_the_marker_mode(tmp_path, mode):
 
 
 def test_marker_sync_leaves_a_valid_marker_intact_when_the_write_fails(tmp_path, monkeypatch):
-    """A failed marker refresh must leave the valid marker intact, never a truncated partial file."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6514,7 +6385,6 @@ def test_marker_sync_leaves_a_valid_marker_intact_when_the_write_fails(tmp_path,
 
 
 def test_python_runtime_dirs_skips_an_inaccessible_glob_result(monkeypatch, tmp_path):
-    """A denied entry under a readable site-packages root is skipped rather than aborting discovery."""
     root = tmp_path / "site-packages"
     good = root / "torch" / "lib"
     good.mkdir(parents = True)
@@ -6537,7 +6407,6 @@ def test_python_runtime_dirs_skips_an_inaccessible_glob_result(monkeypatch, tmp_
 
 
 def test_python_runtime_dirs_skips_inaccessible_sys_path_entry(monkeypatch, tmp_path):
-    """A denied sys.path entry must not escape windows_runtime_dirs()."""
     usable = tmp_path / "site-packages"
     (usable / "torch" / "lib").mkdir(parents = True)
 
@@ -6561,7 +6430,6 @@ def test_python_runtime_dirs_skips_inaccessible_sys_path_entry(monkeypatch, tmp_
 
 
 def test_windows_runtime_dirs_skips_inaccessible_program_files(monkeypatch):
-    """%ProgramFiles% is user-controllable, so its stat must not be fatal either."""
     denied = r"C:\Denied Program Files"
 
     real_is_dir = Path.is_dir
@@ -6585,7 +6453,6 @@ def test_windows_runtime_dirs_skips_inaccessible_program_files(monkeypatch):
 
 
 def test_binary_env_linux_skips_inaccessible_inherited_ld_library_path(monkeypatch, tmp_path):
-    """Same class of bug as the Windows PATH fix, on the LD_LIBRARY_PATH side."""
     binary_dir = tmp_path / "llama.cpp"
     binary_dir.mkdir()
     binary_path = binary_dir / "llama-server"
@@ -6617,7 +6484,6 @@ def test_binary_env_linux_skips_inaccessible_inherited_ld_library_path(monkeypat
 
 
 def _reused_choice(install_kind = "linux-cpu"):
-    """The bundle a reuse path re-records the run's selection against."""
     return asset_choice(
         name = "bundle.tar.gz",
         url = "file://bundle",
@@ -6628,7 +6494,6 @@ def _reused_choice(install_kind = "linux-cpu"):
 
 
 def _sync_force_cpu(install_dir, value = True):
-    """sync_marker_selection with only the deliberate-CPU choice in play."""
     INSTALL_LLAMA_PREBUILT.sync_marker_selection(
         install_dir,
         choice = _reused_choice(),
@@ -6638,7 +6503,6 @@ def _sync_force_cpu(install_dir, value = True):
 
 
 def _sync_ggml_tree(install_dir, tree):
-    """sync_marker_selection with only the paired ggml tree in play."""
     INSTALL_LLAMA_PREBUILT.sync_marker_selection(
         install_dir,
         choice = _reused_choice(),
@@ -6661,7 +6525,6 @@ def _sync_ggml_tree(install_dir, tree):
     ],
 )
 def test_marker_sync_survives_a_read_only_marker(tmp_path, kwargs, install_kind, field, expected):
-    """A read-only marker must not fail setup: the rewrite needs the same guard as the read."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6690,7 +6553,6 @@ def test_marker_sync_survives_a_read_only_marker(tmp_path, kwargs, install_kind,
 
 
 def test_marker_sync_never_fails_setup_when_the_write_cannot_land(tmp_path, monkeypatch):
-    """If even the atomic swap is refused, warn and continue -- never abort setup."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     marker = install_dir / "UNSLOTH_PREBUILT_INFO.json"
@@ -6743,7 +6605,6 @@ _VALIDATOR_KEYWORD_ONLY = {
 
 @pytest.mark.parametrize("name", sorted(_VALIDATOR_KEYWORD_ONLY))
 def test_the_validator_stubs_still_model_the_real_signature(name):
-    """A stub that has fallen behind its real function is not a stub."""
     import inspect
 
     real = getattr(INSTALL_LLAMA_PREBUILT, name)
@@ -6759,9 +6620,7 @@ def test_the_validator_stubs_still_model_the_real_signature(name):
 
 
 def test_supported_sms_stays_out_of_the_install_fingerprint():
-    """The CUDA analog of the mapped_targets fingerprint guard. Backfilling
-    supported_sms onto existing markers only works while it is not hashed: in
-    the payload, every install predating the field reinstalls on upgrade."""
+    """Hashing supported_sms would make every install predating the field reinstall on upgrade."""
     base = dict(
         repo = "unslothai/llama.cpp",
         tag = "b9001",
@@ -6793,8 +6652,7 @@ def test_supported_sms_stays_out_of_the_install_fingerprint():
     [("linux-vulkan", "vulkan"), ("linux-cpu", "cpu"), ("linux-rocm", "rocm")],
 )
 def test_a_non_cuda_bundle_declares_no_supported_sms(tmp_path: Path, install_kind, runtime_line):
-    """The runtime gate has no is_vulkan_backend guard and stays inert only because a non-CUDA
-    bundle records an empty supported_sms list, which reads as unknown coverage."""
+    """The runtime gate lacks an is_vulkan_backend guard; empty supported_sms reads as unknown and keeps it inert."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     choice = _cuda_choice(install_kind = install_kind, runtime_line = runtime_line, supported_sms = None)
@@ -6872,8 +6730,6 @@ def _flat(groups: list[list[str]]) -> set[str]:
     ],
 )
 def test_windows_prebuilt_health_requires_the_shared_runtime(install_kind: str):
-    """Requiring only llama.dll let a tree missing llama-common.dll validate and
-    then fail at exec."""
     patterns = _flat(runtime_payload_health_groups(install_kind, source_label = "published"))
     for required in (
         "llama.dll",
@@ -6890,8 +6746,7 @@ def test_windows_prebuilt_health_requires_the_shared_runtime(install_kind: str):
 
 
 def test_windows_source_build_does_not_require_the_shared_runtime():
-    """setup.ps1 builds with -DBUILD_SHARED_LIBS=OFF, so requiring these would
-    fail a healthy tree."""
+    """setup.ps1 builds with -DBUILD_SHARED_LIBS=OFF, so requiring these would fail a healthy tree."""
     patterns = _flat(runtime_payload_health_groups("windows-cpu", source_label = None))
     assert "llama.dll" in patterns
     for absent in (
@@ -6904,7 +6759,6 @@ def test_windows_source_build_does_not_require_the_shared_runtime():
 
 
 def test_windows_upstream_bundles_require_the_shared_runtime_too():
-    """Upstream ggml-org Windows zips are also built with shared libs on."""
     patterns = _flat(runtime_payload_health_groups("windows-cpu", source_label = "upstream"))
     assert "llama-common.dll" in patterns
 
@@ -6937,9 +6791,7 @@ _POST_SPLIT_WINDOWS_PAYLOAD = _PRE_SPLIT_WINDOWS_PAYLOAD + (
 def test_pre_split_upstream_windows_pin_is_not_forced_to_a_source_build(
     tmp_path: Path, tag: str, payload: tuple[str, ...], healthy: bool
 ):
-    """A pinned upstream tag older than b9283 ships no llama-server-impl.dll; requiring
-    it made validate_prebuilt_choice reject a valid downloaded prebuilt and fall back to
-    a costly Windows source build."""
+    """Upstream tags older than b9283 ship no llama-server-impl.dll, and must still validate."""
     install_dir = tmp_path / "llama.cpp"
     runtime_dir = install_dir / "build" / "bin" / "Release"
     runtime_dir.mkdir(parents = True)
@@ -6990,8 +6842,7 @@ def test_existing_install_matches_plan_windows_rejects_missing_llama_common(tmp_
 
 
 def test_a_fresh_windows_install_is_payload_checked_not_just_vulkan():
-    """A source guard: reaching that call needs a real download, but the check
-    has to run where the bundle is unpacked, not only on the reuse path."""
+    """A source guard, since reaching the fresh-install payload check needs a real download."""
     source = MODULE_PATH.read_text(encoding = "utf-8")
     gate = source[source.index("overlaying prebuilt bundle") :]
     gate = gate[: gate.index("preflight_linux_installed_binaries")]
@@ -7017,7 +6868,6 @@ _CUDA_HOST_FIELDS = dict(
 
 
 def _detects(monkeypatch, host: HostInfo) -> None:
-    """What the hardware probes say on THIS run, whatever the install recorded."""
     monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "detect_host", lambda **_k: host)
 
 
@@ -7148,7 +6998,6 @@ def _release(
 
 
 def test_the_api_only_escape_hatch_uses_the_api_notion_of_latest(tmp_path, monkeypatch):
-    """The API-only escape hatch answers latest from the API, ordered by published_at."""
     install_dir = _current_install(tmp_path, monkeypatch)
     monkeypatch.setenv("UNSLOTH_LLAMA_DISABLE_DOWNLOAD_HOST_RESOLVE", "1")
 
@@ -7189,7 +7038,6 @@ def test_the_api_only_escape_hatch_uses_the_api_notion_of_latest(tmp_path, monke
 
 
 def test_a_custom_repo_is_answered_the_way_the_selector_orders_it(tmp_path, monkeypatch):
-    """A custom repo must be ordered by published_at through the API, not by /releases/latest."""
     install_dir = _current_install(tmp_path, monkeypatch, published_repo = "someone/llama.cpp")
 
     def boom(_repo):
@@ -7211,8 +7059,7 @@ def test_a_custom_repo_is_answered_the_way_the_selector_orders_it(tmp_path, monk
 
 
 def test_a_release_payload_this_run_already_has_overrides_the_latest_pointer(tmp_path, monkeypatch):
-    """/releases/latest resolves by make_latest and created_at but macOS orders by published_at; a
-    payload in hand that disagrees with the pointer wins at no request cost."""
+    """/releases/latest and published_at order can disagree; a payload already in hand wins."""
     install_dir = _current_install(tmp_path, monkeypatch)
     monkeypatch.setattr(
         INSTALL_LLAMA_PREBUILT, "_download_host_latest_release_tag", lambda _repo: "release-1"
@@ -7247,8 +7094,7 @@ def test_a_release_payload_this_run_already_has_overrides_the_latest_pointer(tmp
 
 
 def test_an_empty_metadata_memo_never_reaches_the_api(tmp_path, monkeypatch):
-    """The install path leaves _METADATA_MEMO at None; only --resolve-backends fills it,
-    so the cross-check must never turn into a request of its own."""
+    """Only --resolve-backends fills _METADATA_MEMO; the cross-check must never make a request."""
     install_dir = _current_install(tmp_path, monkeypatch)
 
     def boom(_repo, **_k):
@@ -7271,8 +7117,7 @@ def test_a_pinned_release_tag_needs_no_lookup_at_all(tmp_path, monkeypatch):
 
 
 def test_an_upstream_pin_is_answered_by_the_recorded_upstream_tag(tmp_path, monkeypatch):
-    """The marker records the pinned upstream build, and the release installed is the fork's newest
-    packaging of it since the fork can republish; /releases/latest says nothing of pins."""
+    """The fork can republish a pinned upstream build, and /releases/latest says nothing of pins."""
     install_dir = _current_install(tmp_path, monkeypatch)
     marker = json.loads((install_dir / "UNSLOTH_PREBUILT_INFO.json").read_text(encoding = "utf-8"))
 
@@ -7318,9 +7163,6 @@ def test_a_different_repo_or_backend_request_is_not_current(tmp_path, monkeypatc
 
 
 def test_a_marker_written_before_this_existed_takes_the_full_path_once(tmp_path, monkeypatch):
-    """runtime_sha256, runtime_files and host_profile are new keys; without them the
-    marker cannot be verified against itself, against the disk, or against the box it
-    is running on, and guessing yes would keep an install nobody has checked."""
     for missing in ("runtime_sha256", "runtime_files", "install_fingerprint", "host_profile"):
         install_dir = _current_install(tmp_path / missing, monkeypatch, **{missing: None})
         assert _check(install_dir) is False, missing
@@ -7345,8 +7187,6 @@ def test_a_gpu_removed_since_the_install_is_not_current(tmp_path, monkeypatch):
 
 
 def test_a_new_gpu_outside_the_recorded_coverage_is_not_current(tmp_path, monkeypatch):
-    """A bundle carries kernels only for its supported_sms; a card outside that set leaves an
-    install that starts but cannot run a model, which is worse than a reinstall."""
     install_dir = _current_install(
         tmp_path, monkeypatch, install_host = linux_host(**_CUDA_HOST_FIELDS)
     )
@@ -7379,9 +7219,7 @@ def test_a_rocm_gfx_change_is_not_current(tmp_path, monkeypatch):
 
 
 def test_the_recorded_profile_is_the_routed_host_not_the_raw_one(tmp_path, monkeypatch):
-    """The check re-derives the host through route_backend_request, the same no-network
-    routing _select uses. Comparing a raw detect_host against a routed profile would
-    never match and would take the slow path forever."""
+    """Comparing a raw detect_host against the routed profile would never match."""
     install_dir = _current_install(tmp_path, monkeypatch)
     marker = json.loads((install_dir / "UNSLOTH_PREBUILT_INFO.json").read_text(encoding = "utf-8"))
     route = INSTALL_LLAMA_PREBUILT.route_backend_request(
@@ -7393,16 +7231,12 @@ def test_the_recorded_profile_is_the_routed_host_not_the_raw_one(tmp_path, monke
 
 
 def test_a_marker_naming_a_backend_this_platform_cannot_hold_is_not_current(tmp_path, monkeypatch):
-    """A directory copied off another machine keeps its marker. backend "metal" has no
-    Linux install kind, so _kept_install_payload_is_healthy has no shared payload to
-    require and answers yes to a tree it has never seen."""
+    """ "metal" has no Linux install kind, so the payload health check alone would accept this tree."""
     install_dir = _current_install(tmp_path, monkeypatch, backend = "metal")
     assert _check(install_dir) is False
 
 
 def test_a_marker_whose_request_and_backend_disagree_is_not_current(tmp_path, monkeypatch):
-    """A concrete backend request must name the bundle's own backend unless the marker flags it
-    unsatisfied; a bare disagreement was not written by this installer."""
     install_dir = _current_install(tmp_path, monkeypatch, backend_request = "vulkan")
     assert _check(install_dir, backend_request = "vulkan") is False
 
@@ -7413,8 +7247,7 @@ _UNSATISFIED = dict(backend_request = "vulkan", backend_request_unsatisfied = Tr
 def test_an_unsatisfied_choice_read_off_the_marker_does_not_reinstall_every_update(
     tmp_path, monkeypatch
 ):
-    """Nothing moved, so the install on disk is still the one this run would produce. The
-    request stays recorded, owed a retry, not retried here."""
+    """The unsatisfied request stays recorded and owed a retry, but is not retried while nothing moved."""
     install_dir = _current_install(tmp_path, monkeypatch, **_UNSATISFIED)
     assert _check(install_dir, backend_request = "vulkan") is True
     marker = json.loads((install_dir / "UNSLOTH_PREBUILT_INFO.json").read_text(encoding = "utf-8"))
@@ -7422,15 +7255,11 @@ def test_an_unsatisfied_choice_read_off_the_marker_does_not_reinstall_every_upda
 
 
 def test_an_unsatisfied_choice_named_by_this_run_is_re_asserted(tmp_path, monkeypatch):
-    """An explicit --llama-backend vulkan (or Settings) takes the full path, re-asserting the
-    request and failing loudly rather than silently keeping an unrequested bundle."""
     install_dir = _current_install(tmp_path, monkeypatch, **_UNSATISFIED)
     assert _check(install_dir, backend_request = "vulkan", backend_request_mandatory = True) is False
 
 
 def test_an_unsatisfied_choice_is_retried_when_the_release_moves(tmp_path, monkeypatch):
-    """The "something changed" half: a new release republishes the bundles, so the choice
-    gets another go. Same for new hardware, which the host_profile check already covers."""
     install_dir = _current_install(tmp_path, monkeypatch, **_UNSATISFIED)
     monkeypatch.setattr(
         INSTALL_LLAMA_PREBUILT, "_download_host_latest_release_tag", lambda _repo: "release-2"
@@ -7439,8 +7268,7 @@ def test_an_unsatisfied_choice_is_retried_when_the_release_moves(tmp_path, monke
 
 
 def test_an_old_marker_is_read_as_a_satisfied_choice(tmp_path, monkeypatch):
-    """No flag means satisfied, so every install made before the field behaves exactly as
-    it did: a recorded choice that names the installed backend stays current."""
+    """No unsatisfied flag means satisfied, so older installs stay current."""
     install_dir = _current_install(tmp_path, monkeypatch, backend_request = "cpu", backend = "cpu")
     marker = json.loads((install_dir / "UNSLOTH_PREBUILT_INFO.json").read_text(encoding = "utf-8"))
     assert "backend_request_unsatisfied" not in marker
@@ -7449,8 +7277,7 @@ def test_an_old_marker_is_read_as_a_satisfied_choice(tmp_path, monkeypatch):
 
 
 def test_a_truncated_shared_library_is_not_current(tmp_path, monkeypatch):
-    """The payload scan only checks that files exist, so a half-written libggml shared library
-    passes; most CUDA bundle bytes live there and a full disk leaves exactly this shape."""
+    """The payload scan only checks existence, so a half-written shared library passes it."""
     install_dir = _current_install(tmp_path, monkeypatch)
     library = install_dir / "build" / "bin" / "libggml-cpu-x64.so.0"
     assert library.is_file()
@@ -7459,7 +7286,6 @@ def test_a_truncated_shared_library_is_not_current(tmp_path, monkeypatch):
 
 
 def test_the_payload_records_cover_the_bundles_own_allowlist(tmp_path, monkeypatch):
-    """Not just the three binaries: every file runtime_patterns_for_install_kind names."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_linux_install_shape(install_dir)
@@ -7481,8 +7307,6 @@ def test_the_payload_records_cover_the_bundles_own_allowlist(tmp_path, monkeypat
 
 
 def test_the_reuse_path_backfills_what_the_no_network_check_needs(tmp_path, monkeypatch):
-    """Installs from before the new evidence existed would take the slow path on every update, so
-    the reuse path, the only place that sees them, backfills the record once."""
     install_dir = _current_install(
         tmp_path,
         monkeypatch,
@@ -7505,8 +7329,7 @@ def test_the_reuse_path_backfills_what_the_no_network_check_needs(tmp_path, monk
 
 
 def test_an_empty_runtime_record_is_backfilled_like_an_absent_one(tmp_path, monkeypatch):
-    """runtime_file_records answers {} for an unreadable binary; a persisted empty record would fail
-    the no-network check closed forever, so reuse must backfill it."""
+    """runtime_file_records returns {} for an unreadable binary, which reuse must backfill."""
     install_dir = _current_install(tmp_path, monkeypatch, runtime_files = {})
     assert _check(install_dir) is False
     sync_marker_selection(
@@ -7521,8 +7344,7 @@ def test_an_empty_runtime_record_is_backfilled_like_an_absent_one(tmp_path, monk
 
 
 def test_the_backfill_never_overwrites_evidence_a_run_already_recorded(tmp_path, monkeypatch):
-    """Added only, for the hashes: a key already present was written by a run that
-    hashed the bytes, and a reuse decision must not re-bless them."""
+    """Recorded hashes are never overwritten: a reuse decision must not re-bless changed bytes."""
     install_dir = _current_install(tmp_path, monkeypatch)
     before = json.loads((install_dir / "UNSLOTH_PREBUILT_INFO.json").read_text(encoding = "utf-8"))
     (install_dir / "build" / "bin" / "libggml-base.so.0").write_bytes(b"replaced after install")
@@ -7538,7 +7360,6 @@ def test_the_backfill_never_overwrites_evidence_a_run_already_recorded(tmp_path,
 
 
 def test_the_reuse_path_refreshes_a_stale_host_profile(tmp_path, monkeypatch):
-    """Reuse must refresh a stale host profile, or every later update takes the full path."""
     install_dir = _current_install(
         tmp_path, monkeypatch, install_host = linux_host(**_CUDA_HOST_FIELDS)
     )
@@ -7556,8 +7377,6 @@ def test_the_reuse_path_refreshes_a_stale_host_profile(tmp_path, monkeypatch):
 
 
 def test_a_fallback_bundle_is_retried_rather_than_kept(tmp_path, monkeypatch):
-    """A bundle that landed because the preferred one could not be fetched is recorded
-    with prebuilt_fallback_used; the full path is what retries the preferred bundle."""
     install_dir = _current_install(tmp_path, monkeypatch, prebuilt_fallback_used = True)
     assert _check(install_dir) is False
     install_dir = _current_install(tmp_path / "again", monkeypatch, prebuilt_fallback_used = False)
@@ -7565,15 +7384,12 @@ def test_a_fallback_bundle_is_retried_rather_than_kept(tmp_path, monkeypatch):
 
 
 def test_a_release_pin_still_honours_an_upstream_pin(tmp_path, monkeypatch):
-    """The full path checks a pinned release against a concrete UNSLOTH_LLAMA_TAG too."""
     install_dir = _current_install(tmp_path, monkeypatch)
     assert _check(install_dir, published_release_tag = "release-1", llama_tag = "b9001") is True
     assert _check(install_dir, published_release_tag = "release-1", llama_tag = "b9999") is False
 
 
 def test_a_different_cpu_architecture_is_not_current(tmp_path, monkeypatch):
-    """Every GPU field can be equal across an x86_64 and an arm64 box; the profile has
-    to carry the architecture the bundle was built for."""
     assert host_profile(linux_host())["machine"] == "x86_64"
     stale = dict(host_profile(linux_host()), machine = "aarch64")
     install_dir = _current_install(tmp_path, monkeypatch, host_profile = stale)
@@ -7581,15 +7397,11 @@ def test_a_different_cpu_architecture_is_not_current(tmp_path, monkeypatch):
 
 
 def test_a_hand_edited_marker_is_not_trusted(tmp_path, monkeypatch):
-    """The fingerprint is recomputed from the marker's own fields, so a field changed
-    without the fingerprint no longer adds up."""
     install_dir = _current_install(tmp_path, monkeypatch, asset = "some-other-bundle.tar.gz")
     assert _check(install_dir) is False
 
 
 def test_a_truncated_binary_is_not_current(tmp_path, monkeypatch):
-    """The check this replaces started llama-server. Hashing the recorded binaries
-    answers the same question in ~100 ms."""
     install_dir = _current_install(tmp_path, monkeypatch)
     assert _check(install_dir) is True
     (install_dir / "build" / "bin" / "llama-server").write_text("", encoding = "utf-8")
@@ -7633,8 +7445,7 @@ def test_no_marker_at_all_is_not_current(tmp_path, monkeypatch):
 
 
 def test_the_records_cover_both_copies_of_each_binary(tmp_path):
-    """_find_llama_server_binary reaches the root copy first and, without a symlink,
-    the two can rot independently."""
+    """_find_llama_server_binary reaches the root copy first; without a symlink the copies can rot apart."""
     install_dir = tmp_path / "llama.cpp"
     install_dir.mkdir()
     write_linux_install_shape(install_dir)
@@ -7650,8 +7461,7 @@ def test_the_records_cover_both_copies_of_each_binary(tmp_path):
 
 
 def test_the_skip_log_carries_the_string_the_setup_scripts_grep_for(tmp_path, monkeypatch, capsys):
-    """setup.sh and setup.ps1 both match the loose substring "already matches" to
-    report "prebuilt up to date and validated" rather than "installed and validated"."""
+    """setup.sh and setup.ps1 both grep for the substring "already matches"."""
     install_dir = _current_install(tmp_path, monkeypatch)
     assert _check(install_dir) is True
     captured = capsys.readouterr()
@@ -7659,9 +7469,6 @@ def test_the_skip_log_carries_the_string_the_setup_scripts_grep_for(tmp_path, mo
 
 
 def test_a_route_the_caller_already_made_is_not_recomputed(tmp_path, monkeypatch):
-    """Routing runs nvidia-smi and the ROCm probes. install_prebuilt routes once and
-    hands the same answer to this check and to the selector, so an update that does find
-    a new release does not probe the host twice."""
     install_dir = _current_install(tmp_path, monkeypatch)
     route = INSTALL_LLAMA_PREBUILT.route_backend_request(
         backend = "auto",
@@ -7677,8 +7484,7 @@ def test_a_route_the_caller_already_made_is_not_recomputed(tmp_path, monkeypatch
 
 
 def test_the_profile_sees_an_nvidia_adapter_that_is_present_but_not_usable():
-    """Intel and ROCm-less AMD routes go to Vulkan only when no NVIDIA adapter is present at all, so
-    the profile must track has_physical_nvidia apart from has_usable_nvidia."""
+    """Vulkan routing for Intel and ROCm-less AMD depends on has_physical_nvidia, not has_usable_nvidia."""
     host = linux_host(has_intel_gpu = True)
     assert host_profile(host)["has_physical_nvidia"] is False
     with_adapter = dataclasses.replace(host, has_physical_nvidia = True)
@@ -7687,9 +7493,7 @@ def test_the_profile_sees_an_nvidia_adapter_that_is_present_but_not_usable():
 
 
 def test_the_full_path_holds_a_marker_to_the_runtime_files_it_recorded(tmp_path, monkeypatch):
-    """The Linux and macOS preflights read the executable images; Windows has no such
-    probe, so a truncated llama-server.exe used to keep its fingerprint match on the
-    full path and be reused. The recorded sizes and digests answer on every platform."""
+    """Windows has no executable preflight, so the recorded sizes and digests must catch truncation."""
     install_dir = _current_install(tmp_path, monkeypatch)
     monkeypatch.setattr(
         INSTALL_LLAMA_PREBUILT, "preflight_linux_installed_binaries", lambda *a, **k: None
@@ -7715,8 +7519,7 @@ def test_the_full_path_holds_a_marker_to_the_runtime_files_it_recorded(tmp_path,
 
 
 def test_the_api_latest_lookup_scans_the_pages_the_selector_scans(monkeypatch):
-    """published_at ordering: a release drafted early and published late sits on a later
-    page of a big repository, and one page would report an older marker current."""
+    """A release drafted early and published late can sit on a later API page."""
     seen = {}
 
     def fake_releases(repo, max_pages = 0):
@@ -7729,7 +7532,6 @@ def test_the_api_latest_lookup_scans_the_pages_the_selector_scans(monkeypatch):
 
 
 def test_latest_on_an_older_mac_expects_the_pinned_upstream_fallback(monkeypatch):
-    """On an older Mac, latest is the pinned fallback release, so a current install takes the fast path."""
     host = macos_host(macos_version = (15, 5))
     monkeypatch.setattr(
         INSTALL_LLAMA_PREBUILT,
@@ -7759,8 +7561,6 @@ def test_latest_on_an_older_mac_expects_the_pinned_upstream_fallback(monkeypatch
 
 
 def test_a_pinned_upstream_build_expects_the_newest_fork_packaging_of_it(monkeypatch):
-    """The fork can republish a build (b9596-mix-aaa, then b9596-mix-bbb) and the selector installs
-    the newest packaging, so the marker check must ask the same question."""
     M = INSTALL_LLAMA_PREBUILT
     releases = [
         {"tag_name": "b9600-mix-ccc", "published_at": "2026-03-01T00:00:00Z", "id": 3},
@@ -7810,8 +7610,7 @@ def test_a_pinned_upstream_build_expects_the_newest_fork_packaging_of_it(monkeyp
 
 
 def test_a_moved_torch_cuda_preference_declines_the_marker_fast_path(monkeypatch):
-    """torch moving from a CUDA 12 to a CUDA 13 build leaves the GPU and driver, and so
-    the host profile, unchanged; the selector would still reorder the bundles around it."""
+    """A CUDA 12 to 13 torch move leaves the host profile unchanged but reorders bundles."""
     M = INSTALL_LLAMA_PREBUILT
     from types import SimpleNamespace
 
@@ -7899,8 +7698,6 @@ def test_a_moved_torch_cuda_preference_declines_the_marker_fast_path(monkeypatch
 
 
 def test_the_host_profile_carries_the_cuda_runtimes_on_disk(monkeypatch):
-    """CUDA selectors order bundles by the runtimes on disk too; a runtime that appeared since
-    install changes selection with GPU and driver unchanged, so the profile must carry it."""
     M = INSTALL_LLAMA_PREBUILT
     host = linux_host(compute_caps = ["8.9"], has_physical_nvidia = True, has_usable_nvidia = True)
     monkeypatch.setattr(M, "detected_linux_runtime_lines", lambda: (["cuda12"], {}))
@@ -7915,8 +7712,6 @@ def test_the_host_profile_carries_the_cuda_runtimes_on_disk(monkeypatch):
 
 
 def test_the_host_profile_records_the_rocm_runtime_the_upstream_selector_reads(monkeypatch):
-    """resolve_upstream_asset_choice picks among ROCm 6.4 and 7.2 assets by the runtime's
-    major.minor; a profile without it kept the old asset current across a ROCm move."""
     import dataclasses
     from types import SimpleNamespace
 
@@ -7940,7 +7735,6 @@ def test_the_host_profile_records_the_rocm_runtime_the_upstream_selector_reads(m
 
 
 def test_the_marker_fast_path_accepts_a_recorded_macos_walk_back():
-    """A recorded macOS walk-back satisfies the check, but a release newer than the record does not."""
     met = INSTALL_LLAMA_PREBUILT._release_expectation_met
     marker = {"release_tag": "r1", "walked_back_from": "r2", "walked_back_on_macos": "14.7"}
     mac = macos_host(macos_version = (14, 7))
@@ -8022,9 +7816,6 @@ def test_a_late_rocm_listing_failure_keeps_the_vulkan_plan(monkeypatch):
 
 
 def test_a_reused_marker_takes_the_walk_back_this_run_made():
-    """sync_marker_selection: a kept install on a Mac gains the walk-back record a
-    marker written before it existed lacks (both keys), and a plan that no longer
-    walks back retires a stale one."""
     choice = asset_choice(
         name = "llama-b9001-bin-macos-arm64.tar.gz", tag = "r1", source_label = "published"
     )
@@ -8062,9 +7853,7 @@ def test_a_reused_marker_takes_the_walk_back_this_run_made():
     assert retired["walked_back_from"] is None and retired["walked_back_on_macos"] is None
 
 
-# A published bundle can ship without the DiffusionGemma visual-server (b12540's macOS
-# bundles do). Re-extracting that same bundle never backfills it, so without a record
-# every update re-downloaded and re-validated a complete install.
+# Some published bundles lack the visual-server; unrecorded, every update re-downloaded them.
 _NO_VS_MAC = "llama-b12540-mix-c4017f9-bin-macos-arm64.tar.gz"
 
 
@@ -8099,7 +7888,7 @@ def test_a_bundle_without_the_visual_server_is_recorded_and_stops_the_backfill(
     install_dir = tmp_path / "llama.cpp"
     marker_path = _write_published_marker(install_dir, choice.name)
 
-    # No record yet: an install that predates the copy allowlist still gets its one backfill.
+    # An install with no record yet still gets its one backfill.
     assert M.diffusion_visual_server_backfill_needed(install_dir, host, choice) is True
     marker = json.loads(marker_path.read_text(encoding = "utf-8"))
     assert M._diffusion_visual_server_missing_for_marker(install_dir, host, marker) is True
@@ -8110,7 +7899,6 @@ def test_a_bundle_without_the_visual_server_is_recorded_and_stops_the_backfill(
     assert M.diffusion_visual_server_backfill_needed(install_dir, host, choice) is False
     assert M._diffusion_visual_server_missing_for_marker(install_dir, host, marker) is False
 
-    # A later bundle is a different asset, so the record does not hide its backfill.
     newer = _published_mac_choice("llama-b12600-mix-0000000-bin-macos-arm64.tar.gz")
     assert M.diffusion_visual_server_backfill_needed(install_dir, host, newer) is True
     marker["asset"] = newer.name
@@ -8129,7 +7917,6 @@ def test_a_complete_install_is_never_marked_as_missing_the_visual_server(tmp_pat
     before = marker_path.read_bytes()
 
     M.record_visual_server_absence(install_dir, host, choice, _bundle_only(choice))
-    # A marker naming another asset is not this bundle's record either.
     other = _published_mac_choice("other.tar.gz")
     M.record_visual_server_absence(install_dir, host, other, _bundle_only(other))
 
@@ -8137,8 +7924,7 @@ def test_a_complete_install_is_never_marked_as_missing_the_visual_server(tmp_pat
 
 
 def test_a_release_with_a_standalone_visual_server_keeps_its_retry_path(tmp_path: Path) -> None:
-    """A failed fetch of an approved standalone visual-server is transient: recording the
-    absence would stop the next update's backfill, which is what retries that fetch."""
+    """A failed standalone visual-server fetch is transient; recording absence would stop the retry."""
     M = INSTALL_LLAMA_PREBUILT
     host = macos_host()
     choice = _published_mac_choice()
@@ -8151,7 +7937,7 @@ def test_a_release_with_a_standalone_visual_server_keeps_its_retry_path(tmp_path
 
     assert marker_path.read_bytes() == before
     assert M.diffusion_visual_server_backfill_needed(install_dir, host, choice) is True
-    # The Windows twin of a standalone artifact does not count for this macOS host.
+    # The Windows standalone artifact does not count for a macOS host.
     windows_only = (standalone[0] + ".exe", "c" * 64, PREBUILT)
     M.record_visual_server_absence(install_dir, host, choice, _bundle_only(choice, windows_only))
     assert (
@@ -8163,7 +7949,6 @@ def test_a_release_with_a_standalone_visual_server_keeps_its_retry_path(tmp_path
 def test_a_second_update_on_a_bundle_without_the_visual_server_downloads_nothing(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """First install records the absence, so the second update takes the already-matches skip."""
     M = INSTALL_LLAMA_PREBUILT
     host = macos_host()
     choice = _published_mac_choice()
@@ -8222,3 +8007,16 @@ def test_a_second_update_on_a_bundle_without_the_visual_server_downloads_nothing
     assert installs == [
         choice.name
     ], "the second update re-extracted a bundle that has no visual-server"
+
+
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_bundle_rejected_for_libgomp_names_the_package(monkeypatch, tmp_path, missing, named):
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT, "linux_missing_libraries", lambda *a, **k: [missing]
+    )
+    with pytest.raises(PrebuiltFallback, match = f"missing={missing}") as err:
+        INSTALL_LLAMA_PREBUILT.preflight_linux_installed_binaries(
+            [tmp_path / "llama-server", tmp_path / "llama-quantize"], tmp_path, linux_host()
+        )
+    command = "sudo apt-get update && sudo apt-get install -y libgomp1"
+    assert str(err.value).count(command) == named

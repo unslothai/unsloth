@@ -7,7 +7,7 @@ import {
   ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-// Relative with .ts: the node tests import this file and cannot resolve @/.
+// Relative .ts imports: the node tests cannot resolve @/.
 import { ExpandArrowsIcon } from "../../lib/expand-icons.ts";
 import { AiImageIcon } from "../../lib/hugeicons-derived.ts";
 import { ImagesIcon } from "../../lib/hugeicons-derived.ts";
@@ -22,7 +22,7 @@ export type WorkflowId =
   | "reference"
   | "edit";
 
-/** `requires` is the backend workflow id the loaded model must support; null = always. */
+/** `requires` is the backend workflow id the model must support; null = always. */
 export const WORKFLOW_TABS: Array<{
   id: WorkflowId;
   label: string;
@@ -36,7 +36,7 @@ export const WORKFLOW_TABS: Array<{
     label: "Create",
     heading: "Create images",
     requires: null,
-    // Not the pencil: that is the sidebar's New chat icon.
+    // The pencil is New chat's icon.
     icon: AiImageIcon,
     hint: "Generate images from prompts",
   },
@@ -84,7 +84,6 @@ export const WORKFLOW_TABS: Array<{
   },
 ];
 
-/** Create and Edit only: the others need a strength or mask, which servers' /images/edits do not take uniformly. */
 export const CONNECTION_WORKFLOWS: readonly WorkflowId[] = ["create", "edit"];
 
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {

@@ -43,6 +43,7 @@ class ClaudeDesktopStatus(BaseModel):
     running: bool
     model: Optional[str] = None
     local: bool
+    notice: Optional[str] = None
 
 
 class Switch(BaseModel):
@@ -87,12 +88,34 @@ def _running() -> bool:
         return False
 
 
+def _window(model: dict) -> int:
+    return int(model.get("context_length") or model.get("max_context_length") or 0)
+
+
+def _switched_notice(model: Optional[dict]) -> Optional[str]:
+    """Claude Desktop reads its model name and context only at launch."""
+    record = desktop.state()
+    opened, window = record.get("model"), record.get("window")
+    if not model or not opened or not window:
+        return None
+    same = opened == model["id"] or opened.startswith(f"{model['id']}:")
+    if same and window == _window(model):
+        return None
+    return (
+        f"Claude Desktop is still set up for {opened} ({window:,} tokens). Disconnect, then connect "
+        f"again to use {model['id']} ({_window(model):,} tokens)."
+    )
+
+
 def _status(request: Request) -> ClaudeDesktopStatus:
     model = _model()
+    connected = desktop.connected() and desktop.state().get("base") == _base(request)
+    running = _running()
     return ClaudeDesktopStatus(
         installed = desktop.installed(),
-        connected = desktop.connected() and desktop.state().get("base") == _base(request),
-        running = _running(),
+        connected = connected,
+        notice = _switched_notice(model) if connected and running else None,
+        running = running,
         model = model and model["id"],
         local = client_ip.is_direct_local_request(request),
     )
@@ -195,7 +218,7 @@ def _loaded_model() -> tuple[dict, int]:
     model = _model()
     if model is None:
         _fail("Load a model in Studio first.")
-    window = int(model.get("context_length") or model.get("max_context_length") or 0)
+    window = _window(model)
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
     if desktop.compacts_at(window) < desktop.PROMPT_TOKENS:
@@ -230,6 +253,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             username = username,
             name = desktop.KEY_NAME,
             access = "inference",
+            purpose = storage.CLAUDE_DESKTOP_API_KEY_PURPOSE,
             expect_gen = generation,
         )
     except storage.CredentialRotated:
@@ -248,6 +272,8 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             key_row_proof = storage.desktop_key_proof(int(row["id"]), row.get("created_at")),
             username = username,
             studio = _this_studio(),
+            model = model["id"],
+            window = window,
         )
         desktop.open_app(window)
     except OSError as exc:
@@ -269,8 +295,14 @@ def _open(base: str) -> None:
         int(key_id), record.get("key_created_at")
     ):
         _fail("The Claude Desktop key was revoked. Disconnect, then connect again.")
-    _, window = _loaded_model()
+    model, window = _loaded_model()
     try:
+        closed = not desktop.pids()
+    except OSError:
+        closed = False
+    try:
+        if closed:
+            desktop.set_model(record, model["id"], window)
         desktop.open_app(window)
     except OSError as exc:
         _fail(f"Couldn't open Claude Desktop: {exc}")

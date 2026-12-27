@@ -1,0 +1,45 @@
+{
+ "card": {
+  "capability": "8.9",
+  "driver": "cuda13020,nvrm595.84",
+  "mem_gib": 16,
+  "name": "NVIDIA GeForce RTX 4060 Ti",
+  "power_w": "165"
+ },
+ "format": 1,
+ "key": "NVIDIA GeForce RTX 4060 Ti|8.9|mem_gib=16|2.14.1+cu130|13.0|3.8.0|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=True|9c9621df2de3f0f72149",
+ "key_code": "ec4c944e598dcdb84b6e",
+ "library": "1.0.2",
+ "race": {
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 12,
+   "4096": 10,
+   "512": 3
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 12,
+   "4096": 5,
+   "512": 3
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": 5,
+   "4096": 0,
+   "512": 2
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": "unseen",
+   "4096": 8,
+   "512": 3
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 5,
+   "4096": 5,
+   "512": 3
+  }
+ },
+ "race_code": "9b5ac5a50c6ba015be40",
+ "rows": {},
+ "source": {
+  "note": "Two Vast RTX 4060 Ti (165 W, driver 595.84), 2026-12-25: MiniMax-H3 video layer sizes raced with random weights (scripts/r18v_kit/kern.py) and in a Studio load; where they chose differently: the choice timed within 0.8% of the fastest on the first and fastest on the second, for (5376, 5120) and (7168, 5376) at 4096 rows that of the first, (5376, 7168) at 16384 rows left open"
+ }
+}

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block CUDA graphs auto mode under a DeepSpeed engine built by accelerate (gloo, world 2, CPU). The engine
-is enrolled when Accelerator._prepare_deepspeed returns, so ZeRO-0/1/2 ranks agree like DDP ranks (one
-all_reduce in a training forward of the engine) and graphs go on in the same forward on every rank or on none.
-ZeRO-3, optimizer offload, model / sequence parallel and UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED=0 keep them off.
-DeepSpeed itself is not needed: the engine is a stand-in with the attributes Unsloth reads. Compile, timing
-and the CUDA checks are stubbed as in test_block_cudagraphs_auto_ddp_gloo.py."""
+"""Block CUDA graphs auto mode under a stand-in DeepSpeed engine (gloo, world 2, CPU)."""
 
 import multiprocessing
 import os
@@ -42,8 +37,6 @@ class _LooksCuda:
 
 
 class DeepSpeedEngine(torch.nn.Module):
-    """Stand-in for deepspeed.runtime.engine.DeepSpeedEngine (forward = self.module(...))."""
-
     def __init__(
         self,
         module,
@@ -90,8 +83,7 @@ def _stub(bc):
 
 
 def _fake_accelerate():
-    """accelerate.Accelerator with a _prepare_deepspeed that builds the stand-in engine (installed before the
-    module under test loads, as accelerate is in a real run)."""
+    """Installed before the module under test loads, as accelerate is in a real run."""
     accelerate = types.ModuleType("accelerate")
 
     class Accelerator:
