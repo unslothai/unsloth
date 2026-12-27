@@ -8593,11 +8593,10 @@ def _prewarm_base_model_hub_cache(
         if (
             save_method == "merged_16bit"
             and save_directory is not None
-            # The zoo reports GPTQ, AWQ and INT4 bases as not quantized.
             and (base_is_quantized or growth > 1.5)
             and _shares_filesystem(cache_probe, save_directory)
         ):
-            # The merge may hold one more shard: a packed one, or a merged one for float32 and sharded FP8.
+            # The merge may hold one more shard: packed, or merged for float32 and sharded FP8.
             scratch = max(size for _, size in shard_names)
             if float32 or (quant_type == "fp8" and len(shard_names) > 1):
                 scratch *= growth

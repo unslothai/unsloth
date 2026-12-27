@@ -450,15 +450,12 @@ _MXFP4 = (True, "mxfp4")
     "free, kind, dtype, other_disk, push, cached",
     [
         (50, _MXFP4, None, False, False, 0),
-        # Fits only when the zoo reads the packed files from the cache.
         (60, _MXFP4, None, False, False, 0),
         (70, _MXFP4, None, False, False, 1),
         (50, _MXFP4, None, True, False, 1),
         (50, _MXFP4, None, False, True, 1),
-        # GPTQ, AWQ and INT4 report as not quantized.
         (50, (False, None), None, False, False, 0),
         (70, (False, None), None, False, False, 1),
-        # A scale in another shard makes the zoo write an FP8 shard twice.
         (70, (True, "fp8"), None, False, False, 0),
         (80, (True, "fp8"), None, False, False, 1),
         (100, _MXFP4, "float32", False, False, 0),
@@ -476,7 +473,6 @@ def test_the_export_gets_the_disk_before_the_cache(
         base_source = ("unsloth/gpt-oss-20b", False, None, *kind),
     )
     fn.__globals__["_shares_filesystem"] = lambda cache, export: not other_disk
-    # The call as unsloth_generic_save makes it.
     call = next(
         node
         for node in ast.walk(ast.parse(_extract_function("unsloth_generic_save")))
