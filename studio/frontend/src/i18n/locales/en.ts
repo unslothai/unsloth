@@ -710,6 +710,7 @@ export const en = {
     sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
+    quoted: "This call stands word for word in a file, page or message of this chat.",
   },
   askUser: {
     label: "Question",

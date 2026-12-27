@@ -714,6 +714,7 @@ export const ja = {
     sandboxedNoPaths: "OS サンドボックス内で実行されます。指定されたパスは見えません。",
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
+    quoted: "この呼び出しは、このチャットのファイル、ページ、メッセージに一字一句そのまま書かれています。",
   },
   askUser: {
     label: "質問",

@@ -713,6 +713,7 @@ export const ptBR = {
     sandboxedNoPaths: "Fica na sandbox do sistema. Os caminhos citados ficam ocultos.",
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
+    quoted: "Esta chamada aparece palavra por palavra em um arquivo, página ou mensagem deste chat.",
   },
   askUser: {
     label: "Pergunta",

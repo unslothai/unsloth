@@ -713,6 +713,7 @@ export const fr = {
     sandboxedNoPaths: "Reste dans le bac à sable du système. Les chemins cités lui restent cachés.",
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
+    quoted: "Cet appel figure mot pour mot dans un fichier, une page ou un message de cette discussion.",
   },
   askUser: {
     label: "Question",

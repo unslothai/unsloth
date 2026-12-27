@@ -778,6 +778,7 @@ export const pl = {
     sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
+    quoted: "To wywołanie występuje słowo w słowo w pliku, na stronie lub w wiadomości tego czatu.",
   },
   askUser: {
     label: "Pytanie",
