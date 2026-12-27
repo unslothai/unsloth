@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 import structlog
 
 from core.inference.mcp_images import without_image_notes
+from utils.account_context import current_account_id
 
 logger = structlog.get_logger(__name__)
 
@@ -620,18 +621,25 @@ async def collect_summary(
 
 # For unsaved threads, which have no row to keep a summary in.
 _MEMORY_SUMMARIES_MAX = 64
-_memory_summaries: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+_memory_summaries: "OrderedDict[tuple[str, str, str], dict]" = OrderedDict()
 _memory_lock = threading.Lock()
 # Cut-off or timed-out summaries, per model: retrying only grows input. Compact chat still retries.
 _cut_off_summaries: "OrderedDict[tuple[str, Optional[str]], None]" = OrderedDict()
 
 
 def _remember(thread_id: str, record: dict) -> None:
+    key = current_account_id(), thread_id, record["covered_digest"]
     with _memory_lock:
-        _memory_summaries[(thread_id, record["covered_digest"])] = record
-        _memory_summaries.move_to_end((thread_id, record["covered_digest"]))
+        _memory_summaries[key] = record
+        _memory_summaries.move_to_end(key)
         while len(_memory_summaries) > _MEMORY_SUMMARIES_MAX:
             _memory_summaries.popitem(last = False)
+
+
+def _remembered(thread_id: str) -> list[dict]:
+    chat = current_account_id(), thread_id
+    with _memory_lock:
+        return [record for key, record in _memory_summaries.items() if key[:2] == chat]
 
 
 def remember_cut_off(thread_id: Optional[str], model: Optional[str]) -> None:
@@ -694,9 +702,8 @@ def save_summary(
 def thread_has_summaries(thread_id: Optional[str]) -> bool:
     if not thread_id:
         return False
-    with _memory_lock:
-        if any(thread == thread_id for thread, _ in _memory_summaries):
-            return True
+    if _remembered(thread_id):
+        return True
     try:
         from storage import studio_db
         return bool(studio_db.list_chat_thread_summaries(thread_id))
@@ -711,11 +718,10 @@ def without_provider_state(records: list[dict]) -> list[dict]:
 def forget_provider_state(thread_id: Optional[str]) -> None:
     if not thread_id:
         return
+    kept = without_provider_state(_remembered(thread_id))
+    chat = current_account_id(), thread_id
     with _memory_lock:
-        kept = without_provider_state(
-            [r for (thread, _), r in _memory_summaries.items() if thread == thread_id]
-        )
-        for key in [key for key in _memory_summaries if key[0] == thread_id]:
+        for key in [key for key in _memory_summaries if key[:2] == chat]:
             del _memory_summaries[key]
     for record in kept:
         _remember(thread_id, record)
@@ -739,10 +745,7 @@ def stored_summary(
             records.extend(studio_db.list_chat_thread_summaries(thread_id) or [])
         except Exception as exc:  # noqa: BLE001
             logger.warning("cloud_compaction.load_failed", error = str(exc))
-        with _memory_lock:
-            records.extend(
-                record for (thread, _), record in _memory_summaries.items() if thread == thread_id
-            )
+        records.extend(_remembered(thread_id))
     digests: dict[int, str] = {}
 
     def _depth(record: dict) -> tuple[int, bool]:

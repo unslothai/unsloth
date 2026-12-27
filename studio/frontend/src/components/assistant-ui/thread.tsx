@@ -297,7 +297,6 @@ import {
 import {
   NativeAttachmentDragContext,
   useNativeAttachmentTargetKey,
-  useNativeAttachmentOwnerScope,
 } from "@/features/native-intents";
 import { readAttachment, wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
 import {
@@ -696,7 +695,7 @@ import {
 } from "@/hooks/use-composer-rows";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useExpandedComposerFill } from "./use-expanded-composer-fill";
-import { useNativeAttachmentDrain } from "./use-native-attachment-drain";
+import { nativeAttachmentOwner, useNativeAttachmentDrain } from "./use-native-attachment-drain";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
 const PageDragContext = createContext(false);
@@ -3942,8 +3941,10 @@ const Composer: FC<{
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
-  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey();
-  const nativeAttachmentOwnerScope = useNativeAttachmentOwnerScope();
+  const threadListItemRemoteId = useAuiState(
+    ({ threadListItem }) => threadListItem.remoteId,
+  );
+  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey(threadListItemId, threadListItemRemoteId);
   const nativeAttachmentTargetKeyRef = useRef(nativeAttachmentTargetKey);
   nativeAttachmentTargetKeyRef.current = nativeAttachmentTargetKey;
 
@@ -4006,12 +4007,11 @@ const Composer: FC<{
   // A parked send must not fire on a failed drop; assigned below.
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
-  const nativeAttachmentOwner = nativeAttachmentOwnerScope
-    ? JSON.stringify([nativeAttachmentOwnerScope, threadListItemId ?? ""])
-    : threadListItemId ?? "";
+  const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
-    owner: nativeAttachmentOwner,
+    owner: nativeAttachmentOwner(threadListItemId ?? "", draftEpoch, threadListItemRemoteId !== undefined),
+    draftEpoch: threadListItemRemoteId === undefined ? draftEpoch : undefined,
     disabled,
     cancelQueuedSendRef,
   };
@@ -4032,9 +4032,6 @@ const Composer: FC<{
   const hasMaterializingImageAttachments =
     drainingImages || drainingOpenDocuments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
-  const threadListItemRemoteId = useAuiState(
-    ({ threadListItem }) => threadListItem.remoteId,
-  );
   const referenceThreadId = threadId ?? activeThreadId ?? null;
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
@@ -4081,7 +4078,7 @@ const Composer: FC<{
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
-    owner: composerIdentity,
+    owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4249,6 +4246,18 @@ const Composer: FC<{
       writePasteDraft(previousPasteKey, []);
       void keepDraftFiles(previousKey, []);
     }
+    const next = composer.getState();
+    if (
+      previous.incognito &&
+      !incognito &&
+      !shareDraft &&
+      previous.draftThreadId === threadListItemRemoteId &&
+      !isThreadIncognito(threadListItemRemoteId) &&
+      (next.text || next.attachments.length > 0)
+    ) {
+      writeComposerDraft(draftKey, next.text);
+      pasteKeyShownRef.current = draftKey;
+    }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       if (threadListItemRemoteId && isSentTemporaryChat(newChatNonce)) {
         pasteKeyShownRef.current = null;
@@ -4398,7 +4407,7 @@ const Composer: FC<{
       void composer.attachment({ id }).remove();
     }
   }, [incognito, aui]);
-  const restoreDraftFiles = useDraftFiles(composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
+  const restoreDraftFiles = useDraftFiles(requestedThread !== composerIdentity || composerDraftClosed(draftThreadId) ? null : shownDraftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring, cancelHeldSend, Boolean(draftQueryId));
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -7905,9 +7914,13 @@ const ComposerToolsMenu: FC<{
         <PlusFileRows
           files={projectFiles.files}
           onPick={(path) => {
-            const chat = aui.threadListItem().getState().id;
+            const pickOwner = () => {
+              const { id, remoteId } = aui.threadListItem().getState();
+              return detached ? id : nativeAttachmentOwner(id, useChatRuntimeStore.getState().draftEpoch, remoteId !== undefined);
+            };
+            const owner = pickOwner();
             const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
-            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => pickOwner() === owner);
           }}
         />
       </PlusMenuGroup>

@@ -27,6 +27,7 @@ from core.inference.cloud_compaction import (
     is_provider_block,
     names_compacted_block,
 )
+from core.inference.steady_http import SteadyAsyncClient
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.message_content import content_to_text
 from core.inference import openai_codex_auth as codex_auth
@@ -226,11 +227,11 @@ def _estimated_tokens(text: str) -> float:
 def _create_http_client() -> httpx.AsyncClient:
     kwargs = {"timeout": httpx.Timeout(120.0, connect = 20.0), "follow_redirects": False}
     try:
-        return httpx.AsyncClient(**kwargs)
+        return SteadyAsyncClient(**kwargs)
     except (ImportError, ValueError) as exc:
         if "Unknown scheme for proxy URL" not in str(exc) and "socksio" not in str(exc):
             raise
-        return httpx.AsyncClient(**kwargs, trust_env = False)
+        return SteadyAsyncClient(**kwargs, trust_env = False)
 
 
 def _validated_responses_url() -> str:
