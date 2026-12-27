@@ -20,6 +20,7 @@ assert.ok(inputStart >= 0 && inputEnd > inputStart);
 const code = ts.transpileModule(
   `return function render(props) {
   const referenceThreadId = props.threadId;
+  const settingsBlocked = props.inactive === true;
   const threadListItemId = props.runtimeId;
   const composerIdentity = props.runtimeId;
   const requestedThread = props.requested ?? props.runtimeId;
@@ -50,6 +51,7 @@ type Props = {
   incognito: boolean;
   sideChat?: boolean;
   split?: boolean;
+  inactive?: boolean;
   share: boolean;
   temporaryThread?: boolean;
   text: string;
@@ -137,7 +139,6 @@ async function harness(
     createPastedTextFile: (paste: string) => ({ paste }),
     keepDraftFiles: () => Promise.resolve(),
     useDraftFiles: () => {},
-    settingsBlocked: false,
     setDraftFilesRestoring: () => {},
     cancelHeldSend: () => void heldSendDrops++,
     isThreadIncognito: () => props.temporaryThread === true,
@@ -292,6 +293,22 @@ test("a draft edited in Compare drops the send held for this one", async (t) => 
   await h.update();
   assert.equal(h.props.text, "something else");
   assert.equal(h.heldSendDrops(), 1);
+});
+
+test("refocusing a shared draft drops sent pastes and restores new ones once", async () => {
+  const h = await harness({ share: true });
+  await h.paste("first paste");
+  await h.paste("first paste");
+  await h.update({ inactive: true });
+  const key = h.drafts.composerPasteDraftKey("other", true);
+  h.drafts.writePasteDraft(key, ["first paste", "new paste"]);
+  await h.update({ inactive: false });
+  assert.deepEqual(h.props.attachments.map(({ file }) => file.paste), ["first paste", "new paste"]);
+  await h.update({ inactive: true });
+  h.drafts.writePasteDraft(key, []);
+  await h.update({ inactive: false });
+  assert.deepEqual(h.props.attachments, []);
+  h.close();
 });
 
 test("enabling sharing in New chat adopts text and pastes before the debounce", async (t) => {

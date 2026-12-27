@@ -4391,6 +4391,10 @@ const Composer: FC<{
   useEffect(() => {
     const composer = aui.composer();
     if (!composer.getState().isEditing) return;
+    if (shareDraft && settingsBlocked) {
+      restoredPasteScopeRef.current = undefined;
+      return;
+    }
     if (restoredPasteScopeRef.current === draftScope) return;
     restoredPasteScopeRef.current = undefined;
     if (pasteKeyShownRef.current !== shownDraftKey) {
@@ -4416,19 +4420,19 @@ const Composer: FC<{
       restoredPasteScopeRef.current = draftScope;
       return;
     }
-    // The composer can keep pastes across a switch, so restore only those not on screen.
-    const shown = composer
-      .getState()
-      .attachments.flatMap((attachment) => {
-        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
-        return text === undefined ? [] : [text];
-      });
-    const missing = latestPasteDraft(pasteDraftKey).filter((text) => {
-      const at = shown.indexOf(text);
-      if (at === -1) return true;
-      shown.splice(at, 1);
-      return false;
-    });
+    const missing = latestPasteDraft(pasteDraftKey);
+    let removing = false;
+    for (const { id, file } of composer.getState().attachments) {
+      const text = draftPasteOf(file, Boolean(draftQueryId));
+      if (text === undefined) continue;
+      const at = missing.indexOf(text);
+      if (at !== -1) missing.splice(at, 1);
+      else if (shareDraft) {
+        removing = true;
+        void composer.attachment({ id }).remove();
+      }
+    }
+    if (removing) return;
     if (missing.length === 0) {
       restoredPasteScopeRef.current = draftScope;
       return;
@@ -4454,11 +4458,12 @@ const Composer: FC<{
         }
       }
     });
-  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, aui]);
+  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, shareDraft, settingsBlocked, aui]);
   // Keyed on paste ids, not bodies, so typing does not rewrite large pastes to localStorage.
   useEffect(() => {
     if (
       draftScope === INCOGNITO_DRAFT_SCOPE ||
+      (shareDraft && settingsBlocked) ||
       restoredPasteScopeRef.current !== draftScope
     ) {
       return;
@@ -4471,7 +4476,7 @@ const Composer: FC<{
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);
-  }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
+  }, [composerAttachmentSignature, draftScope, pasteDraftKey, shareDraft, settingsBlocked, aui]);
   useEffect(() => {
     if (!incognito) return;
     const composer = aui.composer();
@@ -6774,7 +6779,7 @@ const Composer: FC<{
                 minRows={1}
                 maxRows={maxRows}
                 onHeightChange={handleEditorHeightChange}
-                autoFocus={!disabled}
+                autoFocus={!disabled && !splitOpen}
                 unstable_focusOnRunStart={!inactivePane}
                 unstable_focusOnScrollToBottom={!inactivePane}
                 unstable_focusOnThreadSwitched={!inactivePane}
