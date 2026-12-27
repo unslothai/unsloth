@@ -289,6 +289,7 @@ def test_a_second_start_of_torch_stays_forbidden(windows, monkeypatch, tmp_path,
     for message in (first, "once per process"):
         with pytest.raises(ImportError, match = message):
             importlib.import_module("torch")
+        windows.module.time.now += 60  # a refusal is repeated until then
     sys.modules.pop("torch._C", None)
 
 
