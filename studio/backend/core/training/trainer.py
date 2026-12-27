@@ -1817,6 +1817,7 @@ class UnslothTrainer:
                 # Opens the clip, so a damaged file raises here.
                 example = dataset[idx]
                 text, audio = example.get(text_col), example.get(audio_col)
+                # Read once: torchcodec 0.11 returns a resampled clip 1 ms late on every later read.
                 audio_array = audio["array"] if text and audio is not None else None
                 if audio_array is not None:
                     row = encode_row(example, text, audio_array)

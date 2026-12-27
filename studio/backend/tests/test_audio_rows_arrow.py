@@ -213,3 +213,30 @@ def test_a_failed_row_write_is_not_counted_as_a_bad_clip(csm_trainer, monkeypatc
     monkeypatch.setattr(ArrowRows, "append", full_disk)
     with pytest.raises(OSError, match = "No space left on device"):
         run(3)
+
+
+def test_each_clip_is_decoded_once(csm_trainer, monkeypatch):
+    _, run = csm_trainer
+    reads = []
+
+    class Clip(dict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+        def get(
+            self,
+            key,
+            default = None,
+        ):
+            return self[key] if key in self else default
+
+    row = _Clips.__getitem__
+    monkeypatch.setattr(
+        _Clips,
+        "__getitem__",
+        lambda self, idx: {**row(self, idx), "audio": Clip(row(self, idx)["audio"])},
+    )
+    run(3)
+
+    assert reads.count("array") == 3
