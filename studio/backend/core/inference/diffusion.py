@@ -32,6 +32,7 @@ import sys
 import threading
 import weakref
 import time
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -273,6 +274,7 @@ from .diffusion_memory import (
     ACTIVATION_TILE,
     DeviceMemory,
     ImageActivationShortfallError,
+    RequestAdvice,
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
@@ -1801,6 +1803,9 @@ def _image_variant_hint(
     return " ".join(parts)
 
 
+UPSCALE_MAX_SIDE = 2048
+
+
 def _is_source_sized(workflow: str, family: Any = None) -> bool:
     if workflow == "edit":
         return family is None or bool(getattr(family, "edit", False))
@@ -1883,6 +1888,13 @@ def _release_prefix_kv(pipe: Any) -> None:
             logger.debug("diffusion.prefix_kv: %d MiB released before decode", released >> 20)
     except Exception as exc:  # noqa: BLE001 - a memory saving only
         logger.debug("diffusion.prefix_kv: release failed: %s", exc)
+
+
+def _upscale_target(width: int, height: int, factor: float) -> tuple[int, int]:
+    # Multiples of 16: VAE downsample + patch.
+    w, h = width * factor, height * factor
+    fit = min(1.0, UPSCALE_MAX_SIDE / max(w, h))
+    return tuple(max(16, int(round(x * fit / 16.0)) * 16) for x in (w, h))
 
 
 def _compile_shape_dims(
@@ -5140,9 +5152,18 @@ def _guard_refuses(guard_kwargs: dict) -> bool:
 GUARD_STREAM_ENV = "UNSLOTH_DIFFUSION_GUARD_STREAM"
 
 
+def guard_streams_enabled() -> bool:
+    return (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
     """Resident MiB to stream so a refused request fits; 0 if none to stream or it cannot fit."""
-    if (os.environ.get(GUARD_STREAM_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+    if not guard_streams_enabled():
         return 0
     verdict = image_activation_verdict(**{k: v for k, v in guard_kwargs.items() if k != "logger"})
     need = verdict.tiled_needed_mib if verdict.tiled_needed_mib is not None else verdict.needed_mib
@@ -5152,6 +5173,14 @@ def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
 
     short = int(need) + DEFAULT_BASE_OVERHEAD_MIB - int(verdict.budget_mib)
     return short if 0 < short <= resident_group_mib(pipe) else 0
+
+
+def _advise_without_streaming(guard_kwargs: dict) -> dict:
+    """The resident weights would not move: a refusal must not suggest a size that needs them moved."""
+    advice = guard_kwargs.get("advice")
+    if advice is None:
+        return guard_kwargs
+    return {**guard_kwargs, "advice": replace(advice, streamable_mib = 0)}
 
 
 def _stream_before_refusal(
@@ -5171,11 +5200,13 @@ def _stream_before_refusal(
                 pipe, short, logger, reason = "a request the size check would refuse", device = device
             )
             if more is None:
+                guard_kwargs = _advise_without_streaming(guard_kwargs)
                 break
             # last out, first back: the denoiser returns before the encoders
             mine = more if mine is None else chained_restore(more, mine)
             guard_kwargs = rebuild()
             if resident_group_mib(pipe) >= resident:
+                guard_kwargs = _advise_without_streaming(guard_kwargs)
                 break
     except Exception:
         if mine is not None:
@@ -21071,6 +21102,7 @@ class DiffusionBackend:
                 pipe = state.pipe
                 fam = state.family
                 init_pil = mask_pil = None
+                advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
                 ref_extra: list = []
@@ -21173,17 +21205,15 @@ class DiffusionBackend:
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )
                     iw, ih = init_pil.size
-                    # Multiples of 16: VAE downsample + patch.
                     factor = max(1.0, min(float(upscale), 4.0))
-                    tw_f, th_f = iw * factor, ih * factor
-                    max_side = 2048
-                    fit = min(1.0, max_side / max(tw_f, th_f))
-                    tw = max(16, int(round(tw_f * fit / 16.0)) * 16)
-                    th = max(16, int(round(th_f * fit / 16.0)) * 16)
+                    tw, th = _upscale_target(iw, ih, factor)
+                    advice_size = dict(
+                        entered = (iw, ih), renders = lambda w, h: _upscale_target(w, h, factor)
+                    )
                     if max(tw, th) <= max(iw, ih):
                         raise ValueError(
                             f"Upscale would not enlarge this image: its longest side "
-                            f"({max(iw, ih)}px) already meets the {max_side}px output limit. "
+                            f"({max(iw, ih)}px) already meets the {UPSCALE_MAX_SIDE}px output limit. "
                             f"Use a smaller source image."
                         )
                     if upscale_model:
@@ -21627,6 +21657,16 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
+                    if _hires_pass is not None and _hires_pass.refine:
+                        size_is_fixed = True
+                    else:
+                        probe_size = (512, 512)
+                        size_is_fixed = init_pil is not None and probe_size != _compile_shape_dims(
+                            workflow, types.SimpleNamespace(size = probe_size), *probe_size, fam
+                        )
+                    if size_is_fixed:
+                        # another source image renders at the same size
+                        advice_size = dict(renders = lambda w, h: (guard_width, guard_height))
                     guard_batch = 1 if any_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
@@ -21744,15 +21784,20 @@ class DiffusionBackend:
                         te_yield_mib = int(getattr(te_yield, "released_mib", 0) or 0)
                         te_bg_left = _chain_restores(te_bg_left, te_yield)
 
-                    def _flux3_denoise_mib(rows: int) -> Optional[int]:
+                    def _flux3_denoise_mib(
+                        rows: int,
+                        w: int = guard_width,
+                        h: int = guard_height,
+                        extra_images: int = len(ref_extra),
+                    ) -> Optional[int]:
                         return _flux3_guard_denoise_mib(
                             fam,
                             state,
                             guard_target,
                             init_pil is not None,
-                            len(ref_extra),
-                            guard_width,
-                            guard_height,
+                            extra_images,
+                            w,
+                            h,
                             rows,
                             prompt_bytes = max(
                                 (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
@@ -21778,6 +21823,40 @@ class DiffusionBackend:
                             guard_batch,
                             streams = self._cn_streams,
                             quadratic = guard_quadratic,
+                        )
+
+                    def _request_prices(
+                        w: int, h: int, pictures: int, detail: Optional[int]
+                    ) -> dict:
+                        """The guard's prices for another size or fewer input pictures: a refusal checks its advice."""
+                        fewer = max(0, pictures - 1)
+                        pixels = _guard_condition_pixels(
+                            fam,
+                            init_pil is not None,
+                            fewer,
+                            detail or ref_resolution,
+                            ref_sizes[:fewer],
+                        )
+                        if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
+                            pixels = fewer * EDIT_EXTRA_IMAGE_AREA
+                        if layer_count:
+                            pixels += (layer_count + 1) * w * h
+                        held = [init_pil, *ref_extra][:pictures] if guard_kv_mib else []
+                        return dict(
+                            condition_pixels = pixels,
+                            persistent_mib = held
+                            and reference_kv_cache_mib(pipe, held, batch_size = guard_batch),
+                            conditioned_denoise_mib = guard_flux3_denoise
+                            and _flux3_denoise_mib(guard_batch, w, h, fewer),
+                            controlnet_mib = guard_controlnet_mib
+                            and _controlnet_request_mib(
+                                pipe,
+                                w,
+                                h,
+                                guard_batch,
+                                streams = self._cn_streams,
+                                quadratic = guard_quadratic,
+                            ),
                         )
 
                     def _guard_kwargs() -> dict:
@@ -21810,6 +21889,23 @@ class DiffusionBackend:
                             controlnet_mib = guard_controlnet_mib,
                             persistent_mib = guard_kv_mib,
                             conditioned_denoise_mib = guard_flux3_denoise,
+                            advice = RequestAdvice(
+                                pictures = 0 if init_pil is None else 1 + len(ref_extra),
+                                lower_details = sorted(
+                                    (
+                                        d
+                                        for d in getattr(fam, "reference_resolutions", ()) or ()
+                                        if d < (ref_resolution or 0)
+                                    ),
+                                    reverse = True,
+                                ),
+                                prices = _request_prices,
+                                streamable_mib = resident_group_mib(state.pipe)
+                                if guard_streams_enabled()
+                                else 0,
+                                multiple = int(getattr(fam, "dimension_multiple", 16) or 16),
+                                **advice_size,
+                            ),
                             logger = logger,
                         )
 

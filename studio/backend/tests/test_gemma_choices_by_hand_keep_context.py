@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Gemma 4 keeps its longer context where MTP, a draft length or a micro-batch is chosen by hand. A longer chat needs more
-RAM to be parked: chats that are parked today stay parked."""
+"""Gemma 4 keeps its longer context when MTP or draft is chosen."""
 
 import sys
 
@@ -17,7 +16,7 @@ def _facts(plan):
 
 
 def check(tmp_path, cases, switch, **profile):
-    """cases: (model, card, PC, slots, MiB of RAM available) -> (context, --preempt-ram) with the switch off and on."""
+    """cases: (model, card, PC, slots, RAM MiB) -> (context, --preempt-ram), switch off and on."""
     profiles = {
         f"park{i}": {"n_parallel": slots, "avail_mib": ram, **profile}
         for i, (_, _, _, slots, ram) in enumerate(cases)
