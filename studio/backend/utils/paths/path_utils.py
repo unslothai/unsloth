@@ -761,7 +761,7 @@ _PC_CASE_SENSITIVE = 11
 
 
 def macos_volume_ignores_case(path: str) -> bool:
-    """True if the volume ignores case (APFS/HFS+ unless case-sensitive); also True off macOS."""
+    """Also True off macOS."""
     if sys.platform != "darwin":
         return True
     probe = path

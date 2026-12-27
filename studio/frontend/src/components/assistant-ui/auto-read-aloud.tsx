@@ -49,7 +49,7 @@ export const AutoReadAloud: FC = () => {
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
-      // No speech adapter, or message gone.
+      // No adapter or message.
     }
   }, [aui, active, autoReads]);
 
@@ -61,7 +61,7 @@ export const AutoReadAloud: FC = () => {
     try {
       thread.stopSpeaking();
     } catch {
-      // Already ended.
+      // Ended.
     }
   });
 
@@ -78,7 +78,7 @@ export const AutoReadAloud: FC = () => {
     if (!active || loading || !remoteId || scheduledPending !== remoteId) return;
     const thread = aui.thread();
     const state = thread.getState();
-    // A new runtime is empty before history starts loading.
+    // New runtimes are empty before history loads.
     if (state.messages.length === 0) return;
     const decision = decideAutoRead(state.messages);
     if (decision.kind === "wait") return;
@@ -103,11 +103,11 @@ export const AutoReadAloud: FC = () => {
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
-      // Manual Read aloud still works.
+      // Manual reading still works.
     }
   }, [active, aui, lastId, lastStatus, loading, remoteId, scheduledPending]);
 
-  // Old thread runtimes live on and would speak over the next chat.
+  // Old runtimes would speak over the next chat.
   useEffect(() => {
     let bound: ReturnType<AssistantRuntime["threads"]["getById"]> | null = null;
     try {
@@ -126,7 +126,7 @@ export const AutoReadAloud: FC = () => {
       try {
         if (bound.getState().speech?.messageId === spoken) bound.stopSpeaking();
       } catch {
-        // Thread removed or ended.
+        // Thread gone.
       }
     };
   }, [aui, threadId]);

@@ -9,6 +9,6 @@ _spec = importlib.util.spec_from_file_location(
     __name__, Path(__file__).resolve().parents[3] / "unsloth" / "_linux_cc.py"
 )
 _module = importlib.util.module_from_spec(_spec)
-# Register as core._linux_cc so patches reach the functions callers use.
+# Patches reach the real module.
 sys.modules[__name__] = _module
 _spec.loader.exec_module(_module)

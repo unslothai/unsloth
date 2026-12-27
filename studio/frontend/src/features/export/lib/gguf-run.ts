@@ -22,7 +22,7 @@ export function exportBaseModelLabel(
   return hfCacheRepoId(baseModel) ?? baseModel;
 }
 
-/** GGUF runs default to LoRA: merging into the quantized base and re-quantizing can lose the LoRA. */
+/** Re-quantizing can lose the LoRA. */
 export function defaultGgufTarget(
   current: "model" | "lora",
   ggufRun: boolean,

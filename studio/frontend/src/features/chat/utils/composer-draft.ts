@@ -95,7 +95,6 @@ export function latestPasteDraft(key = PASTE_DRAFT_KEY): string[] {
   return [...perChatPastes.get(key)!];
 }
 
-/** Whether the slot holds text or pastes. */
 export function draftTextWaits(key: string): boolean {
   return latestDraft(key) !== "" || latestPasteDraft(LEGACY_PASTE_DRAFT_PREFIX + slotId(key)).length > 0;
 }
@@ -150,7 +149,6 @@ const MEMORY_OFF_PREFIX = "chat-draft-memory-off:";
 const memoryOff = new Map<string, boolean>();
 const pendingFiles = new Map<string, Promise<readonly File[]>>();
 
-/** Whether this slot's draft was written with Memory off. */
 export function draftMemoryIsOff(key: string): boolean {
   if (!memoryOff.has(key)) memoryOff.set(key, readComposerDraft(MEMORY_OFF_PREFIX + slotId(key)) !== null);
   return memoryOff.get(key)! || pendingFiles.has(key);

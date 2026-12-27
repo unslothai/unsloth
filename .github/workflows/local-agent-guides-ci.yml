@@ -65,7 +65,6 @@ on:
       - 'studio/backend/requirements/**'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/install-unsloth-local/action.yml'
-      # install-unsloth-local uses these frontend dist and uv cache actions.
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
       - '.github/actions/uv-cache-restore/action.yml'
@@ -389,7 +388,6 @@ jobs:
             redacted-configs/
           retention-days: 7
 
-  # Slow, so weekly + dispatch only.
   file-edit:
     name: file-edit (${{ matrix.agent }})
     # Skips main pushes: `connection` already seeds the same cache key.

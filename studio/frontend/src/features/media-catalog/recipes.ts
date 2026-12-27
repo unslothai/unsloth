@@ -266,6 +266,14 @@ function ltxMinor(text: string): number | undefined {
   return undefined;
 }
 
+/** As the backend: a file name comes before its folders, the pick before its repo. */
+function ltxNamedMinor(ids: readonly string[]): number | undefined {
+  return ids
+    .flatMap((id) => modelPathIdentity(id).toLowerCase().split(/[\\/]/).reverse())
+    .map(ltxMinor)
+    .find((minor) => minor !== undefined);
+}
+
 /** As the backend: the first of file, then repo leaf that names a variant decides, distill before dev, full or sft. */
 function ltx25Variant(
   path: string,
@@ -312,8 +320,12 @@ function matchVideo(
   const own = ids
     .map((id) => videoRow(id, family))
     .find((row) => row !== undefined);
+  const row = own ?? (family ? videoRow(family) : undefined);
+  const ltx23 = currentMediaCatalog().recipes?.video.ltx23;
   const match = withFastName(
-    own ?? (family ? videoRow(family) : undefined),
+    row?.match === "ltx" && ltx23 && ltxNamedMinor(ids) === 3
+      ? { ...row, ...ltx23 }
+      : row,
     VIDEO_DEFAULT_GEN,
     () => fastSteps("video", ids, (segment) => videoRow(segment) !== undefined),
   );

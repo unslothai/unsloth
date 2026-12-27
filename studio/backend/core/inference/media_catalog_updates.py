@@ -545,6 +545,7 @@ def built_in_recipes() -> dict[str, Any]:
         },
         "video": {
             "rows": video_rows,
+            "ltx23": video_recipe(*video.LTX23_DEV_DEFAULTS),
             "ltx25": {
                 "distilled": video_recipe(*video.LTX25_DISTILLED_DEFAULTS),
                 "dev": recipe(*video.LTX25_DEV_DEFAULTS, None),

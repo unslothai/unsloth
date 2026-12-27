@@ -108,6 +108,7 @@
    {"match": "hunyuanvideo", "steps": 20, "guidance": 6.0, "fastGuidance": 1.0},
    {"match": "minimax-h3", "steps": 20, "guidance": 1.0, "fastGuidance": 1.0}
   ],
+  "ltx23": {"steps": 30, "guidance": 4.0, "fastGuidance": 1.0},
   "ltx25": {
    "distilled": {"steps": 8, "guidance": 1.0},
    "dev": {"steps": 30, "guidance": 3.0}

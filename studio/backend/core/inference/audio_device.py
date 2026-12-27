@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""auto, cpu or gpu (failed loads retry on CPU); matches RAG_EMBED_DEVICE (core/rag/config.py)."""
+"""Choices match RAG_EMBED_DEVICE (core/rag/config.py)."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def normalize_audio_device(value: Optional[str]) -> str:
 
 
 def audio_device_default() -> str:
-    """Reads UNSLOTH_AUDIO_DEVICE; it does not reach GGUF TTS models: headless callers must send gpu_memory_mode and gpu_layers"""
+    """Does not reach GGUF TTS: headless callers send gpu_memory_mode, gpu_layers"""
     return normalize_audio_device(os.environ.get("UNSLOTH_AUDIO_DEVICE"))
 
 
@@ -88,7 +88,7 @@ def audio_load_runs_on_cpu(
 
 
 def mask_accelerators_for_cpu_audio(env: dict) -> None:
-    """Call before torch import; keep an inherited ROCR mask: clearing it exposes more agents."""
+    """Before torch import; keep ROCR mask: clearing it exposes more agents."""
     from utils.hidden_cuda import hidden_cuda
 
     env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()

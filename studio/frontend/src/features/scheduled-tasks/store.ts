@@ -155,7 +155,7 @@ if (typeof window !== "undefined") {
     const { status, refresh } = useScheduledTasksStore.getState();
     if (status !== "idle") void refresh();
   });
-  // Drop module state at sign-out or the next account sees these tasks.
+  // Else the next account sees these tasks.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     refreshGeneration += 1;
     useScheduledTasksStore.setState({

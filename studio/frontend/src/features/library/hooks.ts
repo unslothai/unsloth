@@ -28,7 +28,7 @@ async function previewSource(
     try {
       return { url: await fetchLibraryStreamUrl(item), streamed: true };
     } catch {
-      // Older servers lack the route: the blob below plays it.
+      // Older servers lack the route.
     }
   }
   const tooLarge = () => new Error(translate("library.preview.tooLargeToPreview"));
@@ -65,7 +65,7 @@ export function useLibraryPreviewUrl(
       cancelled = true;
       void next.then(({ url, streamed }) => !streamed && URL.revokeObjectURL(url), () => {});
     };
-    // `key` covers identity and version; the item object changes on every refresh.
+    // The item object changes on every refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const current = body && state?.key === key ? state : null;

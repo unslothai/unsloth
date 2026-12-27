@@ -1699,7 +1699,12 @@ def default_video_generation_params(
     if family == LTX25_FAMILY:
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
-    recipe = next((row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback)
+    if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
+        recipe = LTX23_DEV_DEFAULTS
+    else:
+        recipe = next(
+            (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
+        )
     if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
         return recipe
     steps = fast_name_steps("video", identifiers, _names_video_model)
@@ -1717,10 +1722,22 @@ def _names_video_model(segment: str) -> bool:
     )
 
 
+# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4 here.
+LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 4.0)
 LTX25_DISTILLED_DEFAULTS: tuple[int, float] = (8, 1.0)
 LTX25_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
 _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_full")
 _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
+
+
+def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
+    """The pick comes before its base repo, and a file name before the folders it lies in."""
+    for identifier in identifiers:
+        for segment in reversed(re.split(r"[\\/]", model_identity(identifier))):
+            version = ltx_name_version(segment)
+            if version is not None:
+                return version
+    return None
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.util
+import faulthandler
 import inspect
 import json
 import os
 import sys
+
+faulthandler.dump_traceback_later(int(os.environ.get("CP_TP_STACKS_AFTER", "600")), exit = True)
 
 out, root, kind, per_device, arch = (
     sys.argv[1],
@@ -220,6 +224,7 @@ if not compiled:  # A counter in a compiled layer adds a guard.
             return _original(*args, **kwargs)
 
         setattr(module, name, counted_mixer)
+grpo = kind in ("grpo", "server")
 if kind == "sft":
     from trl import SFTConfig, SFTTrainer
     class Trainer(SFTTrainer):
@@ -267,6 +272,64 @@ else:
     from trl import GRPOConfig, GRPOTrainer
 
     rewarded, generated, answers = [], [], {}
+    served, synced = [], []
+    server = kind == "server"
+
+    def completion(prompt, nth):
+        seed = sum(map(ord, prompt)) * 10 + nth
+        g = torch.Generator().manual_seed(seed)
+        return torch.randint(4, 500, (4 + seed % 5,), generator = g).tolist()
+
+    one_x = importlib.util.find_spec("trl.generation") is not None
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def init_communicator(self, *args, **kwargs):
+            pass
+
+        def generate(self, prompts, n, **kwargs):
+            served.append(len(prompts) * n)
+            rows = [completion(str(p), i) for p in prompts for i in range(n)]
+            return {
+                "prompt_ids": [p if isinstance(p, list) else tok(p)["input_ids"] for p in prompts],
+                "completion_ids": rows,
+                "logprobs": [[[-1.0] if one_x else 0.0 for _ in row] for row in rows],
+                "logprob_token_ids": [[[t] for t in row] for row in rows],
+            }
+
+        def update_named_param(self, name, tensor):
+            synced.append(name)
+
+        def update_named_params(self, metadata, params):
+            synced.extend(name for name, _ in params)
+
+        def get_server_info(self):
+            return {
+                "model_config": {
+                    "logprobs_mode": "processed_logprobs",
+                    "return_sampling_mask": False,
+                }
+            }
+
+        def reset_prefix_cache(self):
+            pass
+
+    if server:
+        module = sys.modules[GRPOTrainer.__mro__[1].__module__]
+        owners = {
+            module,
+            sys.modules[GRPOTrainer.__module__],
+            sys.modules["trl.trainer.grpo_trainer"],
+        }
+        try:
+            owners.add(importlib.import_module("trl.generation.vllm_generation"))
+        except ImportError:
+            pass
+        for owner in owners:
+            owner.VLLMClient, owner.is_vllm_available = Client, lambda *a, **k: True
+        torch.cuda.current_device = lambda: 0
 
     def reward(prompts, completions, completion_ids, **kwargs):
         rewarded.append(len(completion_ids))
@@ -274,7 +337,8 @@ else:
 
     kwargs = dict(
         common,
-        use_vllm = False,
+        use_vllm = server,
+        **({"vllm_mode": "server"} if server else {}),
         beta = 0.0,
         num_generations = 2,
         max_completion_length = 8,
@@ -307,13 +371,12 @@ else:
         for i in range(len(completions)):
             prompt = str(prompts[i * len(prompts) // len(completions)])
             nth = seen_prompts[prompt] = seen_prompts.get(prompt, -1) + 1
-            seed = sum(map(ord, prompt)) * 10 + nth
-            g = torch.Generator().manual_seed(seed)
-            row = torch.randint(4, 500, (4 + seed % 5,), generator = g)
-            completions[i] = row if isinstance(completions[i], torch.Tensor) else row.tolist()
+            row = completion(prompt, nth)
+            completions[i] = torch.tensor(row) if isinstance(completions[i], torch.Tensor) else row
         return tuple(out)
 
-    trainer._generate_single_turn = recorded
+    if not server:
+        trainer._generate_single_turn = recorded
 
 grads = {}
 
@@ -472,10 +535,11 @@ torch.save(
         seen = sorted(seen),
         exchanges = len(exchanges),
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),
-        generated = generated if kind == "grpo" else None,
-        rewarded = rewarded if kind == "grpo" else None,
-        answers = answers if kind == "grpo" else None,
+        generated = generated if grpo else None,
+        rewarded = rewarded if grpo else None,
+        answers = answers if grpo else None,
         after = after,
+        served = (served, len(synced)) if grpo else None,
         metrics = {
             k: v
             for h in trainer.state.log_history

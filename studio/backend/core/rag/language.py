@@ -22,7 +22,7 @@ _FOREIGN_SHARE = 0.2
 _ENGLISH = frozenset(
     "the and of to in is that for it with as are on be this by or from you not".split()
 )
-# The commonest words of Latin-script languages, minus those that are also English ones.
+# Common words of Latin-script languages, minus English ones.
 _LATIN = (
     {
         word
