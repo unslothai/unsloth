@@ -2182,7 +2182,7 @@ class TestMinimaxM3:
         expected = [("edit", {"options": {"key": "value"}, "paths": ["file"]})]
         assert self._heal(text, [tool]) == (([], text) if schema is False else (expected, ""))
 
-    @pytest.mark.parametrize("value", ["", "true", "-12.5", "1e+20"])
+    @pytest.mark.parametrize("value", ["", "true", "-12.5", "1e+20", _m3("key", "value")])
     def test_untyped_ambiguous_values_stay_text(self, value):
         tool = _client_tool("edit", {"options": {}})
         text = _m3_block(("edit", _m3("options", value)))
