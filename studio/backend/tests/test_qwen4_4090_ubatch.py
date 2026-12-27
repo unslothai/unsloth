@@ -26,7 +26,7 @@ def keeps(monkeypatch):
     def ask(
         free_mib = 23200,
         *,
-        sm = 89,
+        card = "NVIDIA GeForce RTX 4090",
         linux = True,
         backend = "cuda",
         link = 31.5,
@@ -34,7 +34,10 @@ def keeps(monkeypatch):
         **kw,
     ):
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: linux)
-        monkeypatch.setattr(LlamaCppBackend, "_single_cuda_gpu_sm", classmethod(lambda c, i: sm))
+        monkeypatch.setattr(
+            LlamaCppBackend, "_cuda_device_info", staticmethod(lambda: [("", False, 0, card)])
+        )
+        monkeypatch.setattr(LlamaCppBackend, "_resolve_visible_physical_ids", lambda: None)
         monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda s, b = None: backend)
         monkeypatch.setattr(
             LlamaCppBackend, "_planned_gpus_host_link", classmethod(lambda c, g: link)
@@ -59,9 +62,10 @@ def test_the_timed_sizes(keeps):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(sm = 86),  # RTX 3090: timed too, no gain
-        dict(sm = 120),
-        dict(sm = None),
+        dict(card = "NVIDIA GeForce RTX 3090"),  # timed too, no gain
+        dict(card = "NVIDIA RTX 4500 Ada Generation"),
+        dict(card = "NVIDIA GeForce RTX 4090 D"),
+        dict(card = None),
         dict(linux = False),
         dict(backend = "vulkan"),
         dict(link = 7.9),  # PCIe 3 x8 or 4 x4
@@ -80,7 +84,7 @@ def test_nothing_else(keeps, kw):
 
 
 def _card(name, compute, total, free, **more):
-    card = (f"NVIDIA GeForce RTX {name}", compute)
+    card = (f"NVIDIA {name}", compute)
     return {"cuda_card": card, "total_mib": total, "free_mib": free, "width": 16, **more}
 
 
@@ -88,10 +92,11 @@ def _card(name, compute, total, free, **more):
 def plans(tmp_path_factory):
     H.needs_fork()
     profiles = {
-        "f22900": _card("4090", "8.9", 24564, 22900),
-        "f23200": _card("4090", "8.9", 24564, 23200),
-        "f23500": _card("4090", "8.9", 24564, 23500),
-        "r3090": _card("3090", "8.6", 24576, 23200),
+        "f22900": _card("GeForce RTX 4090", "8.9", 24564, 22900),
+        "f23200": _card("GeForce RTX 4090", "8.9", 24564, 23200),
+        "f23500": _card("GeForce RTX 4090", "8.9", 24564, 23500),
+        "r3090": _card("GeForce RTX 3090", "8.6", 24576, 23200),
+        "ada4500": _card("RTX 4500 Ada Generation", "8.9", 24570, 23200),
     }
     cell = "cuda-{}|qwen4_35b_a3b_q4kxl|v24|g4|r64|{}"
     ids = {k: cell.format("linux", k) for k in profiles}
@@ -117,7 +122,7 @@ def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ct
     assert new[0]["env_added"] == fuller[0]["env_added"]
 
 
-@pytest.mark.parametrize("cell", ["f22900", "r3090", "win"])
+@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win"])
 def test_other_launches_do_not_move(plans, cell):
     new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
