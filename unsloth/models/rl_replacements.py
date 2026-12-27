@@ -9097,7 +9097,7 @@ def _unsloth_grpo_sample_weight(
     if exclude:
         grouped = _unsloth_grpo_zero_constant_objectives(grouped, grouped)
         variance = nan_variance(grouped, 1).squeeze(1)
-        # nan, fewer than two scored completions, is dropped too: TRL gives such a group no advantage.
+        # nan, fewer than two scored completions, is dropped: TRL gives such a group no advantage.
         group_keep = variance.sqrt() > 1e-8
     else:
         group_keep = torch.ones(grouped.shape[0], dtype = torch.bool, device = grouped.device)

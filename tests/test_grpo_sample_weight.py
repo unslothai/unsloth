@@ -301,12 +301,12 @@ def test_group_with_one_scored_completion_is_dropped_where_trl_gives_it_no_advan
     rpf[0] = torch.tensor([1.0, 0.0])
     rpf[G:] = torch.tensor([[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [0.0, 0.0]])
     trainer = _trainer("dapo", None)
-    # TRL < 1.6 scores unscored rows 0, so the one scored completion stands out of its group.
+    # TRL < 1.6 scores unscored rows 0, which gives this group variance.
     trainer.multi_objective_aggregation = "sum_then_normalize"
     assert _kept_groups(trainer, rpf, monkeypatch) == [not masks_unscorable, True]
     trainer.multi_objective_aggregation = "normalize_then_sum"
     assert _kept_groups(trainer, rpf, monkeypatch) == [False, True]
-    rpf[0] = torch.nan  # nothing scored
+    rpf[0] = torch.nan
     for aggregation in ("sum_then_normalize", "normalize_then_sum"):
         trainer.multi_objective_aggregation = aggregation
         assert _kept_groups(trainer, rpf, monkeypatch) == [False, True]
