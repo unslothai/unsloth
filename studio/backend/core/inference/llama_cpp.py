@@ -6376,7 +6376,6 @@ class _AsAutoTry(NamedTuple):
     auto_slots: bool = False
     auto_batch: bool = False
     auto_draft: bool = False
-    # The depth set by hand, which Auto's must equal.
     draft_depth: Optional[int] = None
 
 

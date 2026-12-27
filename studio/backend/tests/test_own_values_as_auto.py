@@ -177,7 +177,6 @@ def test_autos_values_by_hand_give_autos_command(plans, cell, own):
 
 def test_a_drafter_by_hand_keeps_the_slots(plans):
     on, off = plans
-    # Auto has more context there with one slot: a drafter set by hand keeps the default four.
     cell = IQ3_24 + "drafter"
     assert _facts(on[IQ3_24 + "auto"])[1:3] == (186112, 1)
     assert on[cell][2] == off[cell][2] and _facts(on[cell])[2] == 4
@@ -362,14 +361,11 @@ def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
         for other in ({"draft_kind": "draft-dflash"}, {"drafter": False, "draft_kind": ""}):
             assert _verdict(L._AsAutoPlan(own, tries), auto._replace(**other), 0) == "own"
             assert not L._AsAutoPlan(own, tries).starts(auto._replace(**other), 0, None)
-    # A drafter that the user's own plan could not start is not Auto's either.
     none = {"drafter": False, "draft_kind": ""}
     assert _verdict(L._AsAutoPlan(own._replace(**none), kind), auto._replace(**none), 0) == "own"
-    # A depth set by hand stays; without one Auto's counts, also where it is the only difference.
     one = auto._replace(draft_depth = 1)
     assert _verdict(L._AsAutoPlan(own, depth), one, 0) == "own"
     assert _verdict(L._AsAutoPlan(own._replace(experts = 0.4), kind), one, 0) == "auto"
-    # Another context than Auto's: the next try keeps the drafter as it was set.
     with pytest.raises(L._AsAutoPlan) as again:
         L._AsAutoPlan(own, (*depth, L._AsAutoTry())).settle(auto, 16384, None)
     assert again.value.tries == (L._AsAutoTry(),)
