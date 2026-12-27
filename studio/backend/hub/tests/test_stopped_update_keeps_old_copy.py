@@ -272,6 +272,26 @@ def test_an_older_copy_that_does_not_match_its_record_stays_partial(cache, damag
     assert set(cache.surfaces().values()) == {"partial"}
 
 
+@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
+def test_an_older_copy_published_without_all_its_shards_stays_partial(cache, copies):
+    cache.listing = UPDATES["split"]
+    first, second = (name for name in cache.listing if name != MMPROJ)
+    old = {name: data for name, data in cache.listing.items() if name != second}
+    for name, data in old.items():
+        cache.place(name, data, copy = copies)
+    cache.manifest(old, OLD)
+    cache.manifest(cache.listing, NEW)
+    for name, data in old.items():
+        cache.place(name, data, copy = copies, commit = NEW)
+    unfinished = cache.repo / "blobs" / f"{_sha(cache.listing[second])}.incomplete"
+    unfinished.write_bytes(b"GGUF")
+    assert set(cache.surfaces().values()) == {"partial"}
+
+    unfinished.unlink()
+    cache.place(second, cache.listing[second], copy = copies, commit = NEW)
+    assert (cache.surfaces(), cache.row().update_available) == (INTACT, False)
+
+
 def test_an_older_copy_without_a_record_is_not_called_whole(cache):
     for name, data in OLD_FILES.items():
         cache.place(name, data)

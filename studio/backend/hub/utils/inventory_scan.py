@@ -1770,7 +1770,7 @@ def whole_recorded_copy(
     snapshot_dir: Optional[Path] = None,
     variant_state = None,
 ) -> tuple:
-    """The recorded files of the newest copy on disk that matches its own revision's record, else ().
+    """The recorded files of the newest complete copy that matches its own revision's record, else ().
 
     Partial signals describe the latest download attempt, so they say nothing about such a copy.
     Looks only at snapshot_dir when given.
@@ -1794,11 +1794,14 @@ def whole_recorded_copy(
     recorded = {**manifest.older_copies, manifest.commit_hash: manifest.expected_files}
     for commit, files in reversed(recorded.items()):
         own = replace(manifest, expected_files = files)
-        if any(
-            snapshot.name == commit and download_manifest.verify_against_disk(own, snapshot).ok
-            for snapshot in snapshots
-        ):
-            return files
+        for snapshot in snapshots:
+            if (
+                snapshot.name == commit
+                and download_manifest.verify_against_disk(own, snapshot).ok
+                # A revision published without all of its shards has a record that is short too.
+                and variant.lower() in map(str.lower, complete_snapshot_variants(str(snapshot)))
+            ):
+                return files
     return ()
 
 
