@@ -56,7 +56,7 @@ export async function* readSseJsonEvents<T>(
         try {
           yield JSON.parse(data) as T;
         } catch {
-          // skip unparseable frames; [DONE] still ends loop
+          // skip unparseable frames
         }
       }
     }

@@ -66,7 +66,7 @@ async def load_with_tensor_fallback(
         "(this model may not support tensor parallelism)",
         label,
     )
-    # Force --split-mode layer (CLI beats env) so LLAMA_ARG_SPLIT_MODE=tensor cannot re-crash it.
+    # CLI beats env: LLAMA_ARG_SPLIT_MODE=tensor cannot re-crash it.
     layer_extras = strip_split_mode_only(extra_args) or []
     success = await attempt_load(False, [*layer_extras, "--split-mode", "layer"])
     if success and on_fallback is not None:

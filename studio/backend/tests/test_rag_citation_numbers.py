@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A passage number names one passage for the whole chat, in the model's text and in the source list."""
+"""A passage number names one passage for the whole chat."""
 
 import json
 

@@ -289,6 +289,7 @@ def test_a_push_address_shows_the_host_git_will_contact(repo):
     repo.git("remote set-url --push --add origin c.test:o/r")
     assert repo.sees("remoteUrl") == ["b.test/o/r, c.test/o/r"]
     assert project_git._redact("fatal: https://me:s@h/x denied") == "fatal: https://h/x denied"
+    assert project_git._redact("fatal: https://me:s@t@h/x denied") == "fatal: https://h/x denied"
 
 
 @posix_only

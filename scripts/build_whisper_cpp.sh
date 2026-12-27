@@ -1,6 +1,5 @@
 #!/bin/sh
-# Build whisper.cpp's whisper-server into the managed Unsloth home, where
-# stt_ggml_sidecar.find_whisper_server_binary looks. Override the tag with WHISPER_CPP_TAG.
+# Build whisper.cpp's whisper-server into the managed Unsloth home, where stt_ggml_sidecar.find_whisper_server_binary looks.
 
 set -eu
 

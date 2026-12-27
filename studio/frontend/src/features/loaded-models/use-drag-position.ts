@@ -73,7 +73,7 @@ function store(key: string, position: DragPosition | null): void {
       localStorage.removeItem(key);
     }
   } catch {
-    // storage unavailable
+    // no storage
   }
 }
 
@@ -172,7 +172,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
-        // Capture is best effort; window listeners below still drive the drag.
+        // The window listeners still drive the drag.
       }
       const box = panel.getBoundingClientRect();
       sessionRef.current = {
@@ -193,7 +193,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     [],
   );
 
-  // One paint per frame via translate3d: trackpads outpace the display and left/top repaints the shadow.
+  // One paint per frame by translate3d: left/top repaints the shadow.
   const applyPending = useCallback(() => {
     const session = sessionRef.current;
     const move = pendingRef.current;
@@ -240,7 +240,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     if (moved && session) {
       const landed = { left: session.lastLeft, top: session.lastTop };
       setPosition(landed);
-      // Persist only user-chosen spots: saving a reclamp would overwrite a large window's spot.
+      // Persist only user-chosen spots, never a reclamp.
       store(storageKey, landed);
     }
     movedRef.current = sentinelAfterSettle(
