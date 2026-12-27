@@ -879,11 +879,11 @@ class UnslothGGUFLinear(nn.Linear):
             not self.training
             and x.is_cuda
             and (
-                (_ON_ROCM and not _eval_joins_lora(x.device))
+                (_ON_ROCM and (_compiling() or not _eval_joins_lora(x.device)))
                 or not getattr(gguf_ops(), "fused_bias_per_value", True)
             )
         ):
-            return None  # A Radeon that was not timed. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # A Radeon that was not timed, or compiled. An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1197,10 +1197,10 @@ class GgufPackedState:
         """alpha * XA @ Bt + X @ D(W).t(). Outside training only timed Radeon chips give the kernels a `delta`."""
         joins = (
             not self.module.training
-            and _eval_joins_lora(X.device)
             and not (torch.is_grad_enabled() or _compiling())
             and W is not None
             and not _is_transposed(W)
+            and _eval_joins_lora(X.device)
         )
         if not self.module.training and not joins:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
