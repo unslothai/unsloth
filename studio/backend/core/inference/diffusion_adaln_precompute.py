@@ -839,13 +839,20 @@ def install(
             for _n, parent, attr, _k in sites
         ]
     )
-    for name, parent, attr, kind in sites:
-        raise_if_load_stopped()
-        orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
-        moved += _to_host(orig, pin)
-        stand = AdaLNTable(orig, name, kind)
-        parent._modules[attr] = stand
-        stands.append(stand)
+    try:
+        for name, parent, attr, kind in sites:
+            raise_if_load_stopped()
+            orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
+            moved += _to_host(orig, pin)
+            stand = AdaLNTable(orig, name, kind)
+            parent._modules[attr] = stand
+            stands.append(stand)
+    except (
+        BaseException
+    ):  # the load goes on without this lever: no stand-in may stay without its state
+        for (_name, parent, attr, _kind), stand in zip(sites, stands):
+            parent._modules[attr] = stand._unsloth_orig
+        raise
     st = _State(model, adapter, sites, stands, pipe)
     st.host_bytes = moved
     try:

@@ -635,6 +635,58 @@ def test_only_a_new_prompt_moves_the_modulation_weights():
     assert ap.COUNTS["weight_passes"] > passes
 
 
+@pytest.mark.parametrize("loras", [False, True])
+def test_an_install_that_fails_halfway_puts_the_layers_back(monkeypatch, loras):
+    """Out of host memory or Stop: the loader goes on with the model as it was."""
+    if loras:
+        model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    else:
+        model, pipe = _flux().to(torch.bfloat16), _pipe(4)
+    calls = _flux_calls(torch.bfloat16)
+    ref, names = _run(model, calls), [n for n, _m in model.named_modules()]
+    real, left = ap._to_host, [2]
+
+    def full(mod, pin):
+        if not left[0]:
+            raise RuntimeError("not enough memory")
+        left[0] -= 1
+        return real(mod, pin)
+
+    monkeypatch.setattr(ap, "_to_host", full)
+    with pytest.raises(RuntimeError, match = "not enough memory"):
+        ap.install(model, pipe, offloaded = True)
+    assert [n for n, _m in model.named_modules()] == names
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+def test_lokr_wrappers_on_a_lora_layer_stay_live():
+    """Two wrappers on one modulation layer: the row is the innermost layer's output, at every strength."""
+    from core.inference import diffusion_lora_files as lf
+
+    built = [_int8_with_loras(_flux, _LORA_FLUX) for _ in range(2)]
+    krons = []
+    for model, _p in built:
+        layer = model.transformer_blocks[0].norm1.linear
+        base = layer.get_base_layer()
+        gen = torch.Generator().manual_seed(3)
+        w1 = torch.randn(2, 2, generator = gen)
+        w2 = torch.randn(base.out_features // 2, base.in_features // 2, generator = gen)
+        krons.append(lf.KronAdapter(model, layer, w1, w2, 0.5))
+    (stock, _sp), (model, pipe) = built
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    wrapper = model.transformer_blocks[0].norm1.linear
+    assert isinstance(wrapper.base_layer.base_layer, ap.AdaLNTable)
+    seen = []
+    for strength in (1.0, 0.0, 0.4):
+        for kron in krons:
+            kron.set_weight(strength)
+        ref, got = _run(stock, calls), _run(model, calls)
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+        seen.append(got[0])
+    assert not any(torch.equal(a, b) for a, b in zip(seen, seen[1:]))
+
+
 def test_dora_modulation_layers_stay_live():
     stock, _p = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
     model, pipe = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
