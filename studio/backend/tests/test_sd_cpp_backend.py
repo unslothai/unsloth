@@ -2624,7 +2624,6 @@ def _redraw_backend(family = "z-image"):
 
 
 def _server_redraw_steps(payload):
-    """sd.cpp src/pipeline/image.cpp, prepare_image_generation_latents: strength to steps, in float32."""
     import numpy as np
 
     steps, strength = payload["sample_params"]["sample_steps"], np.float32(payload["strength"])
@@ -2659,7 +2658,6 @@ def test_native_transform_takes_the_source_shape_and_the_strength():
 def test_native_transform_at_four_steps_still_sees_the_source():
     b, server = _redraw_backend("flux.1")
     b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.75)
-    # All 4 steps would start from pure noise.
     assert _server_redraw_steps(server.payloads[-1]) == 3
 
 

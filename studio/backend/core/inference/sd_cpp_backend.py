@@ -2953,14 +2953,12 @@ _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
 
 
 def _redraw_steps(steps: int, strength: float) -> int:
-    """Steps that run at this strength, counted as the diffusers pipelines count them."""
     from core.inference.diffusion_hires import RULE_FLOW, steps_run
     return max(1, steps_run(steps, strength, RULE_FLOW))
 
 
 def _redraw_request_strength(steps: int, strength: float) -> float:
-    """sd.cpp runs int(steps * strength) + 1 steps, one too many when the product is whole: 4 steps at
-    0.75 start from pure noise and never see the source. Half a step less gives the count we want."""
+    """sd.cpp runs int(steps * strength) + 1 steps; the -0.5 cancels the extra one on whole products."""
     if strength >= 1.0:
         return strength
     return (_redraw_steps(steps, strength) - 0.5) / max(1, int(steps))
@@ -6211,7 +6209,6 @@ class SdCppDiffusionBackend:
                     if extending and redraw.mask is not None and mask_blur is None:
                         redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
                     width, height = redraw.size
-                    # sd.cpp samples only this share of the steps and counts those.
                     sampled = _redraw_steps(steps, redraw.strength)
                     self._gen = _batch_gen((sampled,), batch_size)
                 elif width is None or height is None:
