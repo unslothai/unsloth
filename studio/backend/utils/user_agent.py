@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from typing import NamedTuple, Optional
 
-# Order matters: Chromium browsers also say Chrome and Safari, and iPhones also say Mac OS X.
 _BROWSERS = (
     ("Edg", "Edge"),
     ("OPR/", "Opera"),

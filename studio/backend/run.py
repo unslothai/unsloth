@@ -2700,7 +2700,6 @@ def run_server(
 
     from utils.network_settings import apply_network_settings
 
-    # Before the lookup below, which would otherwise miss a saved proxy.
     apply_network_settings()
     display_host_result = _start_display_host_resolution(host)
 

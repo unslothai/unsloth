@@ -4573,7 +4573,6 @@ export const vi = {
         title: "Tìm kiếm trên web",
         images: "Hình ảnh từ tìm kiếm trên web",
         imagesDescription: "Bao gồm hình ảnh trong kết quả tìm kiếm.",
-        sectionTitle: "Tìm kiếm web",
         results: "Số kết quả mỗi lần tìm",
         resultsDescription: "Nhiều kết quả hơn sẽ dùng nhiều ngữ cảnh của mô hình hơn.",
         blocked: "Trang bị chặn",

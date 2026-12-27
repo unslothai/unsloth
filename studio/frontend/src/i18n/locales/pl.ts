@@ -4617,7 +4617,6 @@ export const pl = {
         title: "Wyszukiwanie w sieci",
         images: "Obrazy z wyszukiwania w sieci",
         imagesDescription: "Uwzględniaj obrazy w wynikach wyszukiwania.",
-        sectionTitle: "Wyszukiwanie w sieci",
         results: "Wyników na wyszukiwanie",
         resultsDescription: "Więcej wyników zajmuje więcej kontekstu modelu.",
         blocked: "Zablokowane witryny",

@@ -4619,7 +4619,6 @@ export const nl = {
         title: "Zoeken op het web",
         images: "Afbeeldingen uit zoeken op het web",
         imagesDescription: "Afbeeldingen opnemen in zoekresultaten.",
-        sectionTitle: "Zoeken op het web",
         results: "Resultaten per zoekopdracht",
         resultsDescription: "Meer resultaten gebruiken meer van de context van het model.",
         blocked: "Geblokkeerde sites",

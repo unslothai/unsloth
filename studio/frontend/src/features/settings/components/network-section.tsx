@@ -11,8 +11,9 @@ import {
 } from "@/components/ui/select";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useState } from "react";
 import { settingsRequest } from "../api/request";
+import { useSettingsForm } from "../hooks/use-settings-form";
 import { SavedTextField } from "./saved-text-field";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
@@ -30,52 +31,24 @@ type NetworkSettings = {
 
 export function NetworkSection(): ReactElement | null {
   const t = useT();
-  const [settings, setSettings] = useState<NetworkSettings | null>(null);
+  const { settings, saving, update } = useSettingsForm<NetworkSettings>(
+    PATH, t("settings.general.network.saveError"),
+  );
   const [pickedCustom, setPickedCustom] = useState(false);
   const [address, setAddress] = useState<string | null>(null);
   const [bypass, setBypass] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    settingsRequest<NetworkSettings>(PATH, "").then(
-      (loaded) => !cancelled && setSettings(loaded),
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   if (!settings) return null;
 
-  const save = async (body: Record<string, unknown>): Promise<boolean> => {
-    setBusy(true);
-    try {
-      setSettings(
-        await settingsRequest<NetworkSettings>(
-          PATH,
-          t("settings.general.network.saveError"),
-          { method: "PUT", body },
-        ),
-      );
-      if ("proxy_mode" in body) {
-        setPickedCustom(false);
-        if (body.proxy_mode !== "custom") {
-          setAddress(null);
-          setBypass(null);
-        }
-      }
-      return true;
-    } catch (error) {
-      toast.error(t("settings.general.network.saveError"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
-      return false;
-    } finally {
-      setBusy(false);
+  const saveMode = async (mode: ProxyMode, url?: string) => {
+    if (!(await update({ proxy_mode: mode, proxy_url: url }))) return false;
+    setPickedCustom(false);
+    if (mode !== "custom") {
+      setAddress(null);
+      setBypass(null);
     }
+    return true;
   };
 
   const test = async () => {
@@ -109,10 +82,10 @@ export function NetworkSection(): ReactElement | null {
   const dirty =
     (address !== null && address.trim() !== settings.proxy_url) ||
     (bypass !== null && bypass.trim() !== savedBypass);
-  const disabled = busy || testing;
+  const disabled = saving || testing;
   const pick = (next: ProxyMode) => {
     if (next === "custom" && !settings.proxy_url) setPickedCustom(true);
-    else void save({ proxy_mode: next });
+    else void saveMode(next);
   };
 
   return (
@@ -169,7 +142,7 @@ export function NetworkSection(): ReactElement | null {
               setDraft={setAddress}
               placeholder="http://proxy.example.com:8080"
               disabled={disabled}
-              onSave={(url) => save({ proxy_mode: url ? "custom" : "system", proxy_url: url })}
+              onSave={(url) => saveMode(url ? "custom" : "system", url)}
             />
           </SettingsRow>
           <SettingsRow
@@ -184,7 +157,7 @@ export function NetworkSection(): ReactElement | null {
               placeholder="intranet.example.com"
               disabled={disabled}
               onSave={(sites) =>
-                save({ proxy_bypass: sites.split(/[\s,]+/).filter(Boolean) })
+                update({ proxy_bypass: sites.split(/[\s,]+/).filter(Boolean) })
               }
             />
           </SettingsRow>

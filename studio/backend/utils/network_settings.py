@@ -18,6 +18,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from loggers import get_logger
 from storage import sqlite_gate
+from utils.account_context import OWNER, run_as
 
 logger = get_logger(__name__)
 
@@ -31,7 +32,6 @@ TEST_TIMEOUT_S = 10.0
 
 _PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _NO_PROXY_ENV = ("NO_PROXY", "no_proxy")
-# "::1" without brackets: httpx refuses to build a client when NO_PROXY holds "[::1]".
 _ALWAYS_BYPASSED = ("localhost", "127.0.0.1", "::1")
 _MAX_BYPASS = 200
 
@@ -67,33 +67,6 @@ def _capture_inherited_env() -> dict[str, str | None]:
     return _inherited_env
 
 
-def _split(value: str, what: str):
-    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
-        raise NetworkSettingsError(f"{what} must not contain spaces.")
-    try:
-        parts = urlsplit(value)
-        host, _ = parts.hostname, parts.port
-    except ValueError:
-        raise NetworkSettingsError(f"{what} is not a valid address.") from None
-    if not host:
-        raise NetworkSettingsError(f"{what} needs a host name.")
-    if not host.isascii():
-        raise NetworkSettingsError(f"{what} must use the xn-- form of an international host name.")
-    if not (_HOST.fullmatch(host) or ":" in host):
-        raise NetworkSettingsError(f"{what} has an invalid host name.")
-    return parts
-
-
-def _origin(parts) -> str:
-    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    return f"{parts.scheme.lower()}://{host}" + (f":{parts.port}" if parts.port else "")
-
-
-def _with_userinfo(url: str, userinfo: str) -> str:
-    scheme, _, rest = url.partition("://")
-    return f"{scheme}://{userinfo}@{rest}" if userinfo else url
-
-
 def _parse_proxy(raw: str, saved: NetworkSettings) -> tuple[str, str]:
     value = raw.strip()
     if not value:
@@ -113,30 +86,45 @@ def _parse_proxy(raw: str, saved: NetworkSettings) -> tuple[str, str]:
         )
     if scheme != "http":
         raise NetworkSettingsError("The proxy address must start with http://.")
-    parts = _split(value, "The proxy address")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise NetworkSettingsError("The proxy address must not contain spaces.")
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise NetworkSettingsError("The proxy address is not a valid address.") from None
+    if not host:
+        raise NetworkSettingsError("The proxy address needs a host name.")
+    if not host.isascii():
+        raise NetworkSettingsError(
+            "The proxy address must use the xn-- form of an international host name."
+        )
+    if not (_HOST.fullmatch(host) or ":" in host):
+        raise NetworkSettingsError("The proxy address has an invalid host name.")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise NetworkSettingsError(
             "The proxy address must end after the port. In a password, write / as %2F, ? as %3F "
             "and # as %23."
         )
-    if not parts.port:
+    if not port:
         raise NetworkSettingsError(
             "The proxy address needs a port, for example http://proxy.example.com:8080."
         )
-    user, password = unquote(parts.username or ""), unquote(parts.password or "")
+    user = quote(unquote(parts.username or ""), safe = "")
+    password = unquote(parts.password or "")
     if password and not user:
         raise NetworkSettingsError("The proxy address has a password but no user name.")
-    url = _with_userinfo(_origin(parts), quote(user, safe = ""))
     if password == MASK:
         old = urlsplit(saved.proxy_url)
         if not saved.proxy_password:
             raise NetworkSettingsError("Enter the proxy password.")
-        if (old.hostname, old.username) != (parts.hostname, urlsplit(url).username):
+        if (old.hostname, old.username) != (host, user or None):
             raise NetworkSettingsError(
                 "Enter the proxy password again: the host or the user name changed."
             )
         password = saved.proxy_password
-    return url, password
+    authority = f"[{host}]" if ":" in host else host
+    return f"http://{user + '@' if user else ''}{authority}:{port}", password
 
 
 def _parse_bypass(entries: list[str]) -> tuple[str, ...]:
@@ -149,13 +137,13 @@ def _parse_bypass(entries: list[str]) -> tuple[str, ...]:
             raise NetworkSettingsError(
                 "To use no proxy for any address, turn the proxy off instead of adding *."
             )
-        host = host.removeprefix("*") if host.startswith("*.") else host
-        if not _is_bypass_host(host.strip("[]")):
+        host = (host[1:] if host.startswith("*.") else host).strip("[]")
+        if not _is_bypass_host(host):
             raise NetworkSettingsError(
                 "Enter each address that skips the proxy as a host name or an IP address. Ranges "
                 "such as 10.0.0.0/8 are not supported."
             )
-        hosts[host.strip("[]")] = None
+        hosts[host] = None
     if len(hosts) > _MAX_BYPASS:
         raise NetworkSettingsError(f"Enter at most {_MAX_BYPASS} addresses that skip the proxy.")
     return tuple(hosts)
@@ -174,12 +162,9 @@ def _is_bypass_host(host: str) -> bool:
 
 
 def _read_stored() -> dict:
-    from utils.account_context import OWNER, run_as
-
     if "storage.studio_db" in sys.modules:
-        from storage.studio_db import get_app_settings
-        return run_as(OWNER, get_app_settings, [SETTINGS_KEY]).get(SETTINGS_KEY) or {}
-    # Startup must not create or migrate studio.db.
+        from storage.studio_db import get_app_setting
+        return run_as(OWNER, get_app_setting, SETTINGS_KEY) or {}
     from utils.paths.storage_roots import studio_db_path
 
     path = run_as(OWNER, studio_db_path)
@@ -192,27 +177,21 @@ def _read_stored() -> dict:
     return (json.loads(row[0]) or {}) if row else {}
 
 
-def _seal(secret: tuple[str, str], value: str) -> str:
-    from storage.credential_secrets import seal
-    return seal(*secret, value) if value else ""
-
-
-def _unseal(secret: tuple[str, str], value: Any) -> str:
-    from storage.credential_secrets import is_sealed, unseal
-    return (unseal(*secret, value) or "") if is_sealed(value) else ""
-
-
 def _load() -> NetworkSettings:
     stored = _read_stored()
     url = value if isinstance(value := stored.get("proxy_url"), str) else ""
     mode = stored.get("proxy_mode")
     if mode not in PROXY_MODES or (mode == CUSTOM and not url):
         mode = SYSTEM
-    password = stored.get("proxy_password")
+    password = ""
+    if value := stored.get("proxy_password"):
+        from storage.credential_secrets import is_sealed, unseal
+        if is_sealed(value):
+            password = unseal(*_PROXY_SECRET, value) or ""
     return NetworkSettings(
         proxy_mode = mode,
         proxy_url = url,
-        proxy_password = _unseal(_PROXY_SECRET, password) if password else "",
+        proxy_password = password,
         proxy_bypass = tuple(h for h in stored.get("proxy_bypass") or () if isinstance(h, str)),
     )
 
@@ -227,12 +206,13 @@ def get_network_settings() -> NetworkSettings:
 
 def _save(settings: NetworkSettings) -> None:
     from storage.studio_db import upsert_app_settings
-    from utils.account_context import OWNER, run_as
+    from storage.credential_secrets import seal
 
+    password = settings.proxy_password
     stored = {
         "proxy_mode": settings.proxy_mode,
         "proxy_url": settings.proxy_url,
-        "proxy_password": _seal(_PROXY_SECRET, settings.proxy_password),
+        "proxy_password": seal(*_PROXY_SECRET, password) if password else "",
         "proxy_bypass": list(settings.proxy_bypass),
     }
     run_as(OWNER, upsert_app_settings, {SETTINGS_KEY: stored}, read_back = False)
@@ -247,7 +227,7 @@ def _proxy_env(settings: NetworkSettings) -> dict[str, str | None]:
     if settings.proxy_mode == DIRECT:
         # "*" also stops clients from falling back to the macOS and Windows system proxies.
         return dict.fromkeys(_PROXY_ENV) | dict.fromkeys(_NO_PROXY_ENV, "*")
-    return {name: inherited[name] for name in (*_PROXY_ENV, *_NO_PROXY_ENV)}
+    return inherited
 
 
 def _write_env(env: Mapping[str, str | None]) -> bool:
@@ -368,14 +348,13 @@ def describe_network_settings(settings: Optional[NetworkSettings] = None) -> dic
 
 def update_network_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
     with _update_lock:
-        # Never overwrite unreadable settings.
-        settings = _changed(_load(), dict(changes))
+        settings = _changed(_load(), changes)
         _save(settings)
         apply_network_settings(settings)
         return describe_network_settings(settings)
 
 
-def _changed(settings: NetworkSettings, changes: dict[str, Any]) -> NetworkSettings:
+def _changed(settings: NetworkSettings, changes: Mapping[str, Any]) -> NetworkSettings:
     if (mode := changes.get("proxy_mode")) is not None:
         if mode not in PROXY_MODES:
             raise NetworkSettingsError("The proxy mode must be system, custom or none.")
@@ -421,7 +400,6 @@ def test_connection() -> dict[str, Any]:
     error = milliseconds = None
 
     def request() -> int:
-        # A bare proxy=None would let HTTPX choose again from the environment.
         with httpx.Client(
             transport = httpx.HTTPTransport(proxy = proxy), timeout = TEST_TIMEOUT_S
         ) as client:

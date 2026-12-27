@@ -243,7 +243,6 @@ def credential_generation_guard(username: str, expect_gen: Optional[str]) -> Ite
 
 _auth_schema_ready: set[tuple[str, int, int, int]] = set()
 
-# The desktop app signs in again on every launch, so all its sign-ins are one device.
 DESKTOP_SESSION_ID = "desktop"
 _SESSION_COLUMNS = ("session_id", "browser", "system", "signed_in_at", "last_used_at")
 
@@ -387,7 +386,6 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         "ELSE lower(hex(randomblob(16))) END WHERE session_id IS NULL",
         (DESKTOP_SESSION_ID,),
     )
-    # Access tokens are stateless; a signed-out device's stay refused until they would have expired.
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS revoked_sessions (
@@ -1601,6 +1599,14 @@ def update_password(
         conn.close()
 
 
+_INSERT_REFRESH_TOKEN = """
+    INSERT INTO refresh_tokens
+        (token_hash, username, expires_at, is_desktop, secret_gen,
+         session_id, browser, system, signed_in_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
 def save_refresh_token(
     token: str,
     username: str,
@@ -1620,12 +1626,7 @@ def save_refresh_token(
         if secret_gen is None:
             secret_gen = _current_generation(conn, username)
         conn.execute(
-            """
-            INSERT INTO refresh_tokens
-                (token_hash, username, expires_at, is_desktop, secret_gen,
-                 session_id, browser, system, signed_in_at, last_used_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+            _INSERT_REFRESH_TOKEN,
             (
                 token_hash,
                 username,
@@ -1775,12 +1776,7 @@ def rotate_refresh_token(
         if session_id is None or (session_id == DESKTOP_SESSION_ID and not is_desktop):
             session_id = new_session_id()
         conn.execute(
-            """
-            INSERT INTO refresh_tokens
-                (token_hash, username, expires_at, is_desktop, secret_gen,
-                 session_id, browser, system, signed_in_at, last_used_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+            _INSERT_REFRESH_TOKEN,
             (
                 _fenced_hash(_hash_token(new_token), username),
                 username,

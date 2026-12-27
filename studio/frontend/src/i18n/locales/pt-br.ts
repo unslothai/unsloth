@@ -4340,7 +4340,6 @@ export const ptBR = {
         images: "Mostrar imagens da busca na web",
         imagesDescription:
           "Inclui imagens nos resultados de busca.",
-        sectionTitle: "Pesquisa na web",
         results: "Resultados por pesquisa",
         resultsDescription: "Mais resultados usam mais do contexto do modelo.",
         blocked: "Sites bloqueados",

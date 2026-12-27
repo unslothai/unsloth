@@ -131,11 +131,9 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.tools.followUpQuestions",
     ],
   );
-  const webSearch = tab.indexOf("<WebSearchSection editable={isOwner}>");
-  assert.deepEqual(
-    labels(tab.slice(webSearch, tab.indexOf("</WebSearchSection>", webSearch))),
-    ["settings.chat.webSearch.images"],
-  );
+  const search = section("settings.chat.webSearch.title");
+  assert.match(search, /isOwner && <WebSearchRows \/>/);
+  assert.deepEqual(labels(search), ["settings.chat.webSearch.images"]);
   assert.deepEqual(labels(section("settings.chat.groups.display.title")), [
     "settings.chat.showLinkPreviews",
     "settings.chat.showResponseModel",

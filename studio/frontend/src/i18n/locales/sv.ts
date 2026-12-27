@@ -4486,7 +4486,6 @@ export const sv = {
         title: "Webbsökning",
         images: "Bilder från webbsökning",
         imagesDescription: "Inkludera bilder i sökresultaten.",
-        sectionTitle: "Webbsökning",
         results: "Resultat per sökning",
         resultsDescription: "Fler resultat tar mer av modellens kontext.",
         blocked: "Blockerade webbplatser",

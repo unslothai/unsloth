@@ -4255,7 +4255,6 @@ export const zhCN = {
         images: "显示网页搜索图片",
         imagesDescription:
           "在搜索结果中包含图片。",
-        sectionTitle: "网页搜索",
         results: "每次搜索的结果数",
         resultsDescription: "结果越多，占用的模型上下文越多。",
         blocked: "屏蔽的网站",

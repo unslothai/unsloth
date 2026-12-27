@@ -4319,7 +4319,6 @@ export const ar = {
         images: "عرض الصور من البحث على الويب",
         imagesDescription:
           "تضمين الصور في نتائج البحث.",
-        sectionTitle: "البحث في الويب",
         results: "عدد النتائج لكل بحث",
         resultsDescription: "كلما زادت النتائج استهلكت جزءًا أكبر من سياق النموذج.",
         blocked: "المواقع المحظورة",

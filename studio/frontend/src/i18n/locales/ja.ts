@@ -4285,7 +4285,6 @@ export const ja = {
         images: "ウェブ検索の画像を表示",
         imagesDescription:
           "検索結果に画像を含めます。",
-        sectionTitle: "ウェブ検索",
         results: "検索ごとの結果数",
         resultsDescription: "結果が多いほど、モデルのコンテキストを多く使います。",
         blocked: "ブロックするサイト",

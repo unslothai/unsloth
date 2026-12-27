@@ -4575,7 +4575,6 @@ export const tr = {
         title: "Web araması",
         images: "Web aramasından görseller",
         imagesDescription: "Arama sonuçlarına görselleri dahil edin.",
-        sectionTitle: "Web araması",
         results: "Arama başına sonuç",
         resultsDescription: "Daha fazla sonuç, modelin bağlamından daha çok yer kullanır.",
         blocked: "Engellenen siteler",

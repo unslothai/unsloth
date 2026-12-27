@@ -1221,7 +1221,6 @@ _http_client = _create_shared_http_client()
 
 
 def rebuild_shared_http_client() -> None:
-    """httpx reads the proxies once. The old client is dropped, not closed: its streams may still run."""
     global _http_client
     _http_client = _create_shared_http_client()
 

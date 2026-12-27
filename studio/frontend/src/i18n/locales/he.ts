@@ -4391,7 +4391,6 @@ export const he = {
         title: "חיפוש באינטרנט",
         images: "תמונות מחיפוש באינטרנט",
         imagesDescription: "כלול תמונות בתוצאות החיפוש.",
-        sectionTitle: "חיפוש באינטרנט",
         results: "תוצאות לכל חיפוש",
         resultsDescription: "יותר תוצאות תופסות יותר מההקשר של המודל.",
         blocked: "אתרים חסומים",

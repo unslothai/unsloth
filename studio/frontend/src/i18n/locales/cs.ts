@@ -4593,7 +4593,6 @@ export const cs = {
         title: "Vyhledávání na webu",
         images: "Obrázky z vyhledávání na webu",
         imagesDescription: "Zahrnout do výsledků vyhledávání obrázky.",
-        sectionTitle: "Vyhledávání na webu",
         results: "Výsledků na hledání",
         resultsDescription: "Více výsledků zabere více kontextu modelu.",
         blocked: "Blokované weby",

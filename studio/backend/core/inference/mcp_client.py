@@ -2617,7 +2617,6 @@ def close_mcp_sessions(
 
 
 def close_mcp_scopes(matches) -> None:
-    """Close every session whose scope ``matches``; one still mid-call closes on its release."""
     _close_sessions_where(lambda key: key[2] and matches(key[2]))
 
 

@@ -4428,7 +4428,6 @@ export const th = {
         title: "ค้นหาเว็บ",
         images: "รูปภาพจากการค้นหาเว็บ",
         imagesDescription: "รวมรูปภาพในผลการค้นหา",
-        sectionTitle: "ค้นหาเว็บ",
         results: "ผลลัพธ์ต่อการค้นหา",
         resultsDescription: "ผลลัพธ์ยิ่งมากยิ่งใช้บริบทของโมเดลมาก",
         blocked: "เว็บไซต์ที่ถูกบล็อก",

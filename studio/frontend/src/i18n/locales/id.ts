@@ -4579,7 +4579,6 @@ export const id = {
         title: "Pencarian web",
         images: "Gambar dari pencarian web",
         imagesDescription: "Sertakan gambar dalam hasil pencarian.",
-        sectionTitle: "Pencarian web",
         results: "Hasil per pencarian",
         resultsDescription: "Lebih banyak hasil memakai lebih banyak konteks model.",
         blocked: "Situs yang diblokir",

@@ -4332,7 +4332,6 @@ export const hi = {
         images: "वेब खोज से छवियाँ दिखाएँ",
         imagesDescription:
           "खोज के नतीजों में छवियाँ शामिल करें।",
-        sectionTitle: "वेब खोज",
         results: "हर खोज के नतीजे",
         resultsDescription: "ज़्यादा नतीजे मॉडल का ज़्यादा कॉन्टेक्स्ट लेते हैं।",
         blocked: "ब्लॉक की गई साइटें",

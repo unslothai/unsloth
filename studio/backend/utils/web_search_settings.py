@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Iterable
 from urllib.parse import urlsplit
+
+from utils.account_context import OWNER, run_as
 
 DEFAULT_MAX_RESULTS = 5
 MAX_MAX_RESULTS = 20
@@ -28,7 +29,6 @@ def _valid_max_results(value: Any) -> bool:
 
 def load() -> WebSearchSettings:
     from storage.studio_db import get_app_settings
-    from utils.account_context import OWNER, run_as
 
     stored = run_as(OWNER, get_app_settings, [_MAX_RESULTS_KEY, _BLOCKED_SITES_KEY])
     max_results = stored.get(_MAX_RESULTS_KEY)
@@ -78,7 +78,6 @@ def blocked_site_reason(url: str, sites: tuple[str, ...]) -> str | None:
 
 def update(changes: dict[str, Any]) -> None:
     from storage.studio_db import upsert_app_settings
-    from utils.account_context import OWNER, run_as
 
     values: dict[str, Any] = {}
     if "max_results" in changes:

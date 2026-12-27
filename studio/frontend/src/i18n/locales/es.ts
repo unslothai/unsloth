@@ -4360,7 +4360,6 @@ export const es = {
         images: "Mostrar imágenes de la búsqueda web",
         imagesDescription:
           "Incluye imágenes en los resultados de búsqueda.",
-        sectionTitle: "Búsqueda web",
         results: "Resultados por búsqueda",
         resultsDescription: "Más resultados ocupan más contexto del modelo.",
         blocked: "Sitios bloqueados",

@@ -4373,7 +4373,6 @@ export const de = {
         images: "Bilder aus der Websuche anzeigen",
         imagesDescription:
           "Bilder in Suchergebnisse aufnehmen.",
-        sectionTitle: "Websuche",
         results: "Ergebnisse pro Suche",
         resultsDescription: "Mehr Ergebnisse belegen mehr vom Kontext des Modells.",
         blocked: "Blockierte Websites",

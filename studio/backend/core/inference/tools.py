@@ -20743,7 +20743,6 @@ def _is_wikipedia_result(result) -> bool:
 
 
 def _saved_search_settings() -> "web_search_settings.WebSearchSettings | None":
-    """None when they cannot be read; the caller must stop, not search as if nothing were set."""
     try:
         return web_search_settings.load()
     except Exception as exc:  # noqa: BLE001 - the tool reports it as its result

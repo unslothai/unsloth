@@ -4342,7 +4342,6 @@ export const en = {
         images: "Images from web search",
         imagesDescription:
           "Include images in search results.",
-        sectionTitle: "Web search",
         results: "Results per search",
         resultsDescription: "More results use more of the model's context.",
         blocked: "Blocked sites",

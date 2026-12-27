@@ -14,16 +14,16 @@ from utils.account_context import current_account
 logger = get_logger(__name__)
 
 
-async def _require_owner(current_subject: str = Depends(get_current_subject)) -> None:
-    await policy.require_owner()
-
-
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
     require_ui_session(via_api_key)
 
 
 router = APIRouter()
-_owner_only = [Depends(_require_owner), Depends(_require_ui_session)]
+_owner_only = [
+    Depends(get_current_subject),
+    Depends(policy.require_owner),
+    Depends(_require_ui_session),
+]
 
 
 class WebSearchSettingsPayload(BaseModel):
@@ -49,7 +49,7 @@ def _response(via_api_key: bool) -> WebSearchSettingsResponse:
     )
 
 
-@router.get("", response_model = WebSearchSettingsResponse)
+@router.get("")
 def get_web_search_settings(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
@@ -57,7 +57,7 @@ def get_web_search_settings(
     return _response(via_api_key)
 
 
-@router.put("", response_model = WebSearchSettingsResponse, dependencies = _owner_only)
+@router.put("", dependencies = _owner_only)
 def update_web_search_settings(
     payload: WebSearchSettingsPayload, current_subject: str = Depends(get_current_subject)
 ) -> WebSearchSettingsResponse:

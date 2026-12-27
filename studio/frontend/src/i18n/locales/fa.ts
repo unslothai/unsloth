@@ -4559,7 +4559,6 @@ export const fa = {
         title: "جستجوی وب",
         images: "تصاویر جستجوی وب",
         imagesDescription: "تصاویر در نتایج جستجو گنجانده شوند.",
-        sectionTitle: "جستجوی وب",
         results: "تعداد نتیجه در هر جستجو",
         resultsDescription: "نتایج بیشتر، بخش بیشتری از زمینهٔ مدل را مصرف می‌کند.",
         blocked: "سایت‌های مسدود",

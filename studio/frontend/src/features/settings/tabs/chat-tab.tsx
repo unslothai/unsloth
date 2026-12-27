@@ -77,7 +77,7 @@ import {
   ContextWindowUsageRow,
 } from "../components/composer-settings";
 import { SettingsSection } from "../components/settings-section";
-import { WebSearchSection } from "../components/web-search-section";
+import { WebSearchRows } from "../components/web-search-section";
 import { useServerSetting } from "../hooks/use-server-setting";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
@@ -858,14 +858,15 @@ export function ChatTab() {
         </SettingsRow>
       </SettingsSection>
 
-      <WebSearchSection editable={isOwner}>
+      <SettingsSection title={t("settings.chat.webSearch.title")}>
+        {isOwner && <WebSearchRows />}
         <SettingsRow
           label={t("settings.chat.webSearch.images")}
           description={t("settings.chat.webSearch.imagesDescription")}
         >
           <Switch checked={searchImages} onCheckedChange={setSearchImages} />
         </SettingsRow>
-      </WebSearchSection>
+      </SettingsSection>
 
       <SettingsSection title={t("settings.chat.groups.display.title")}>
         <SettingsRow

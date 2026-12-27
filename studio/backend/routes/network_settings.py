@@ -16,16 +16,11 @@ from utils.utils import log_and_http_error
 logger = get_logger(__name__)
 
 
-async def _require_owner(current_subject: str = Depends(get_current_subject)) -> None:
-    await policy.require_owner()
-
-
-# A proxy sees where every request goes, so an API key may not set one.
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
     require_ui_session(via_api_key)
 
 
-router = APIRouter(dependencies = [Depends(_require_owner)])
+router = APIRouter(dependencies = [Depends(get_current_subject), Depends(policy.require_owner)])
 
 
 class NetworkSettingsResponse(BaseModel):

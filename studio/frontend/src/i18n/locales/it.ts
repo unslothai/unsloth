@@ -4122,7 +4122,6 @@ export const it = {
         images: "Mostra immagini dalla ricerca web",
         imagesDescription:
           "Include immagini nei risultati di ricerca.",
-        sectionTitle: "Ricerca web",
         results: "Risultati per ricerca",
         resultsDescription: "Più risultati occupano più contesto del modello.",
         blocked: "Siti bloccati",

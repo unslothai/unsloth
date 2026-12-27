@@ -4292,7 +4292,6 @@ export const ko = {
         images: "웹 검색 이미지 표시",
         imagesDescription:
           "검색 결과에 이미지를 포함합니다.",
-        sectionTitle: "웹 검색",
         results: "검색당 결과 수",
         resultsDescription: "결과가 많을수록 모델의 컨텍스트를 더 많이 사용합니다.",
         blocked: "차단된 사이트",

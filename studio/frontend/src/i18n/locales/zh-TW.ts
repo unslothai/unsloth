@@ -4394,7 +4394,6 @@ export const zhTW = {
         title: "網頁搜尋",
         images: "網頁搜尋中的圖片",
         imagesDescription: "在搜尋結果中包含圖片。",
-        sectionTitle: "網頁搜尋",
         results: "每次搜尋的結果數",
         resultsDescription: "結果越多，使用的模型上下文越多。",
         blocked: "封鎖的網站",
