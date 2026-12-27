@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat memory that starts small where the GPU shares the RAM: by itself on a DGX Spark short of RAM, else by switch."""
-
 from __future__ import annotations
 
 import os
@@ -97,7 +95,6 @@ def plans(tmp_path_factory):
         f"spark_{ram}": now("gb10_linux", free_mib = ram // 2, avail_mib = ram)
         for ram in (20000, 40000)
     }
-    # Same free RAM, but the plan leaves over 4 GiB of it.
     profiles["spark_roomy"] = now("gb10_linux", free_mib = 20000, avail_mib = 20000)
     profiles["own_memory"] = {"avail_mib": 12000}
     profiles["strix_20000"] = now("gfx1151_torch", avail_mib = 20000, apu_pool_mib = (18976, 100575))

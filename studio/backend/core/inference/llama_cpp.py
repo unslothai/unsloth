@@ -17896,17 +17896,14 @@ _KV_LEND_STEP_CELLS = 16384
 _KV_LEND_STEP_START_CELLS = 32768
 
 
-# GPU shares the RAM and model + context do not fit: the chat memory starts small and grows with the chat.
 # Unset: DGX Spark, families and RAM left below. "1": wherever it applies, "0": never.
 _SHARED_RAM_KV_GROWS_ENV = "UNSLOTH_SHARED_RAM_KV_GROWS"
 _SHARED_RAM_KV_GROWS_LEFT_MIB = 4096
-# Families that were started this way on a GPU that shares the RAM.
 _SHARED_RAM_KV_GROWS_ARCHS = frozenset({"gemma4"})
 _KV_LEND_ANY_DEVICE_ENV = "LLAMA_KV_LEND_ANY_DEVICE"
 
 
 def _planned_ram_left_mib(cmd: Sequence[str]) -> int:
-    """RAM that --fit leaves beside a server whose GPU shares that RAM; mapped weights give theirs back."""
     try:
         left = int(float(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) or 1024))
         if "--no-mmproj-offload" in cmd:
@@ -17924,7 +17921,6 @@ def _shared_ram_kv_grows_env(
     *,
     short_dgx_spark: bool = False,
 ) -> dict[str, str]:
-    """Env that lets llama.cpp grow the chat memory without an expert cache, {} where it would refuse."""
     switch = _moe_switch(_SHARED_RAM_KV_GROWS_ENV)
     names = ("LLAMA_KV_LEND", _KV_LEND_STEP_ENV, _KV_LEND_ANY_DEVICE_ENV)
     if (
@@ -61442,7 +61438,6 @@ class LlamaCppBackend:
                     and _windows_igpu_spill_maps_enabled()
                 )
 
-                # Weights kept off a GPU that shares the RAM stay in that RAM, unless the file backs them.
                 _ram_sharing_ids = set(_shared_gpu_ids) if is_vulkan_backend else set()
                 if (
                     not is_vulkan_backend
