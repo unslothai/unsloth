@@ -116,7 +116,6 @@ def runs_as_plain_linear(module):
 
 
 def forward_slot(module):
-    """Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it."""
     slots = module.__dict__
     return "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
 
@@ -135,11 +134,9 @@ def _forward_in_16_bit(module, forward, *args, **kwargs):
 
 
 def decode_raw_read_leaves(model):
-    """Layers whose forward torchao FP8 tensors cannot compute or train go back to 16 bit."""
     decoded = 0
     for mixer in model.modules():
         if isinstance(mixer, torch.nn.Linear) and not runs_as_plain_linear(mixer):
-            # DeepSeek-V4's grouped layer (bmm), the routers of Llama 4 and Phi-3.5-MoE.
             modules = [mixer]
         elif _is_mamba_mixer(mixer):
             multiplied = _leaves_multiplied(type(mixer))
@@ -153,7 +150,6 @@ def decode_raw_read_leaves(model):
             if weight is None or not _is_torchao(weight):
                 continue
             if module is mixer and weight.device.type == "meta":
-                # Offloaded: the hook brings the FP8 weight back for every forward.
                 slot = forward_slot(module)
                 run = functools.partial(_forward_in_16_bit, module, getattr(module, slot))
                 setattr(module, slot, run)

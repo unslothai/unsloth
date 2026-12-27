@@ -102,7 +102,7 @@ MOE = dict(OWN, intermediate_size = 64, num_key_value_heads = 2, num_local_exper
 @pytest.mark.parametrize(
     "name, config, fp8",
     [
-        ("Falcon", OWN, True),  # computes what nn.Linear does
+        ("Falcon", OWN, True),
         ("Phimoe", dict(MOE, num_experts_per_tok = 2, pad_token_id = 0), False),
         (
             "Llama4",
@@ -147,7 +147,6 @@ def test_linears_with_their_own_forward_train_after_load_in_fp8(
         _get_torchao_fp8_config("row"),
         filter_fn = lambda m, n: isinstance(m, torch.nn.Linear) and "lm_head" not in n,
     )
-    # Phi-3.5-MoE's router is a plain Linear in transformers 4.
     assert own or name == "Phimoe"
     assert all(type(m.weight.data).__name__ == "Float8Tensor" for m in own)
     if offload:

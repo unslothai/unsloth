@@ -4104,7 +4104,6 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
             continue
         weight = getattr(module, "weight", None)
         own_forward = type(module).forward is not torch.nn.Linear.forward
-        # Falcon's own forward transposes the weight, which no torchao tensor supports.
         if isinstance(getattr(weight, "data", weight), Float8Tensor) or (
             own_forward and _is_torchao(weight)
         ):
