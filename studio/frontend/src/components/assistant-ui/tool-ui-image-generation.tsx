@@ -302,6 +302,7 @@ function GeneratedImagePlaceholder({ label }: { label: string }) {
 
 const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   toolCallId,
+  toolName,
   args,
   result,
   status,
@@ -417,7 +418,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
     (promptOverflowMeasured ? promptCanExpand : promptLikelyNeedsExpansion) &&
     !promptExpanded;
 
-  const runningLabel = "Generating image…";
+  const runningLabel = toolName === "edit_picture" ? "Editing picture…" : "Generating image…";
   const completedLabel = errorText
     ? notGeneratedLabel("Image", errorText)
     : formatGeneratedImageLabel(prompt);

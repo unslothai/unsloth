@@ -5169,6 +5169,22 @@ def _attached_pictures(payload) -> tuple[str, ...]:
     )
 
 
+_MADE_PICTURE = re.compile(r"Generated a \d+x\d+ image[^\n]* saved it as ([\w.-]+\.png)\.")
+
+
+def _last_made_picture(payload) -> Optional[str]:
+    """None once the user attached a newer one."""
+    for message in reversed(payload.messages):
+        content = message.content
+        if message.role == "tool" and isinstance(content, str):
+            if made := _MADE_PICTURE.search(content):
+                return made[1]
+        elif message.role == "user" and isinstance(content, list):
+            if any(getattr(part, "type", None) == "image_url" for part in content):
+                return None
+    return None
+
+
 async def _materialize_sandbox_attachments(payload) -> None:
     enabled = payload.enabled_tools
     if (
@@ -38072,6 +38088,7 @@ async def produce_openai_chat_completions(
     from core.inference.chat_media_swap import (
         attached_pictures,
         connected_orders,
+        last_made_picture,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -38095,6 +38112,7 @@ async def produce_openai_chat_completions(
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
     attached_pictures.set(_attached_pictures(payload))
+    last_made_picture.set(_last_made_picture(payload))
     connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
