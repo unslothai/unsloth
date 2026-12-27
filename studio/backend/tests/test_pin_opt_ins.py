@@ -68,7 +68,6 @@ ALL = (
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_PROMPT_ONE_PASS_MIN",
-    "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -196,6 +195,8 @@ ALL = (
     "GGML_CUDA_HC_PRE_FINE",
     "LLAMA_MOE_CACHE_IDS_IN_PLACE",
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
+    "LLAMA_MOE_CPU_MISS",
+    "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
 )
@@ -4308,10 +4309,11 @@ def _cpu_misses(
     cores = 8,
     logical = 16,
     allowed = None,
+    libs = None,
     **kw,
 ):
     (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
-    binary = _build(at, {"libllama.so.1.1.1": (MISS,)})
+    binary = _build(at, libs or {"libllama.so.1.1.1": (MISS,)})
     monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: cores)
     monkeypatch.setattr(lc.os, "cpu_count", lambda: logical)
     # Windows has no sched_getaffinity.
@@ -4380,6 +4382,58 @@ def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
 
 
 PCIE_4_X8, PCIE_5_X8 = 15.75, 31.5
+
+
+def _cpu_misses_12_gb(
+    tmp_path,
+    monkeypatch,
+    args = (*_from_ram("1536"), *MTP),
+    **kw,
+):
+    kw = {"cores": 6, "logical": 12, "cuda_sm": 86, "gpu_free_mib": (11700,), **kw}
+    kw = {"link_gbps": PCIE_3_X16, **kw, "env": {**LENDS, **kw.get("env", {})}}
+    llama = (MISS, CHAIN, EXPERTS_AT, LAYER, *EXPERT_LIBS["libllama.so.1.1.1"])
+    libs = {"libllama.so.1.1.1": llama, "libggml-cuda.so": EXPERT_LIBS["libggml-cuda.so"]}
+    return _cpu_misses(tmp_path, monkeypatch, args, libs = libs, **kw)
+
+
+def test_the_cpu_computes_missing_experts_of_a_12_gb_rtx_30(tmp_path, linux, x86, monkeypatch):
+    for case in ({}, {"cores": 8, "logical": 16}, {"gpu_free_mib": (10600,)}):
+        assert _cpu_misses_12_gb(tmp_path, monkeypatch, **case) == ("1", "4"), case
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"link_gbps": PCIE_3_X8},
+        {"link_gbps": 31.5},
+        {"link_gbps": None},
+        {"cores": 4, "logical": 8},
+        {"cores": 6, "logical": 6},
+        {"allowed": 5},
+        {"cuda_sm": 89},
+        {"cuda_sm": 120},
+        {"gpu_free_mib": (10240,)},
+        {"gpu_free_mib": (13313,)},
+        {"env": {LAYER: "0"}},
+        {"env": {"GGML_CUDA_HC_STEP_FUSE": "0"}},
+        {"env": {MISS: "0"}},
+        {"env": {PROMOTE: "2"}},
+        {"env": {"LLAMA_ARG_THREADS": "4"}},
+        {"args": [*_from_ram("1536"), *MTP, "--threads", "4"]},
+    ],
+)
+def test_no_cpu_misses_on_other_12_gb_launches(tmp_path, linux, x86, monkeypatch, case):
+    assert _cpu_misses_12_gb(tmp_path, monkeypatch, **case) is None
+
+
+def test_cpu_misses_of_a_12_gb_rtx_30_have_a_switch(tmp_path, linux, x86, monkeypatch):
+    for name in ("UNSLOTH_MOE_CPU_MISS", "UNSLOTH_MOE_CACHE_CPU_SHARE", "UNSLOTH_MOE_PROMPT_CHAIN"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "off")
+            assert _cpu_misses_12_gb(tmp_path, m) is None, name
+
+
 LEND_16 = [
     *MTP,
     "-c",
