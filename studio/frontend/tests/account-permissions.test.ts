@@ -3,6 +3,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { openingTag } from "./helpers/tsx-ast.ts";
+import ts from "./helpers/typescript.mjs";
 import {
   loadWithStubs,
   stubJsxRuntime,
@@ -21,6 +25,7 @@ function permissionUi(
   loginMode = "multi",
   capability: Capability = null,
   sandboxLevel = "high",
+  project: Record<string, unknown> | null = null,
 ) {
   const accountSession = loadWithStubs<{
     useFullAccessAllowed: () => boolean;
@@ -67,8 +72,8 @@ function permissionUi(
       sandboxControls: boolean;
       onOsSandboxMissing?: () => void;
     }) => StubElement;
-    PERMISSION_MODE_OPTIONS: readonly { value: string; label: string }[];
-    permissionModeOption: (mode: string) => { value: string; label: string };
+    PERMISSION_MODE_OPTIONS: readonly { value: string; labelKey: string }[];
+    permissionModeOption: (mode: string) => { value: string; labelKey: string };
     FullAccessConfirmDialog: (props: {
       open: boolean;
       onOpenChange: () => void;
@@ -123,6 +128,10 @@ function permissionUi(
       "@/components/ui/alert-dialog": { AlertDialog: "AlertDialog" },
       "@/components/ui/button": { Button: "Button" },
       "@/components/ui/switch": { Switch: "Switch" },
+      "./chat-project-scope": { useChatProjectScope: () => (project ? "p1" : null) },
+      "./hooks/use-chat-projects": {
+        useChatProjects: () => ({ projects: project ? [{ id: "p1", ...project }] : [] }),
+      },
       "./sandbox-level": loadWithStubs(
         new URL("../src/features/chat/sandbox-level.ts", import.meta.url),
         {},
@@ -188,7 +197,7 @@ test("the stored values keep their order and their names", () => {
   assert.deepEqual(
     ui.component.PERMISSION_MODE_OPTIONS.map((option) => [
       option.value,
-      option.label,
+      enText(option.labelKey),
     ]),
     [
       ["ask", "Ask for approval"],
@@ -203,8 +212,7 @@ test("the stored values keep their order and their names", () => {
 const NO_OS_SANDBOX = { pythonOsIsolated: false, terminalOsIsolated: false, backend: "bubblewrap" };
 const OS_SANDBOX = { pythonOsIsolated: true, terminalOsIsolated: true, backend: "bubblewrap" };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
-// The pick resolves the capability, then defers the popup with setTimeout(0): on a busy runner
-// that lands after a fixed 5ms tick. Wait for the effect itself, bounded, instead of a guess.
+// The pick defers the popup with setTimeout(0), so wait for the effect, not a fixed tick.
 const until = async (done: () => boolean, ms = 2000) => {
   const deadline = Date.now() + ms;
   while (!done()) {
@@ -243,8 +251,7 @@ function sandboxPicker(ui: ReturnType<typeof permissionUi>, onOsSandboxMissing?:
   // Heading (with Learn more beside it), then the levels.
   const [pickerHeading, levels] = content.props.children as [StubElement, StubElement[]];
   const [, learnMore] = pickerHeading.props.children as [StubElement, StubElement];
-  // Listed weakest first; the stub JSX runtime drops keys, so rows go by position.
-  // Disabled leads the list only under Full access.
+  // Rows go by position.
   const order = levels.length === 3 ? ["off", "low", "high"] : ["low", "high"];
   assert.equal(levels.length, order.length);
   const level = (value: string) => levels[order.indexOf(value)];
@@ -277,6 +284,59 @@ for (const [name, capability, level, mode, active, disabled] of [
     assert.equal(picker.level("high").props.disabled, disabled);
   });
 }
+
+for (const [name, project, off] of [
+  ["no project", null, false],
+  ["Unsloth's own folder", { workingFolder: null }, false],
+  ["a picked folder", { workingFolder: "/work/app", sandboxWorkingFolder: false }, true],
+  ["a picked folder that keeps the sandbox", { workingFolder: "/work/app", sandboxWorkingFolder: true }, false],
+] as const) {
+  test(`the High level says where it is off: ${name}`, () => {
+    const ui = permissionUi(true, "auto", "single", OS_SANDBOX, "high", project);
+    const picker = sandboxPicker(ui);
+    const text = `settings.sandbox.${off ? "levelHighFolderShort" : "levelHighShort"}`;
+    const described = (row: StubElement) => {
+      const [column] = row.props.children as [StubElement];
+      return (column.props.children as StubElement[])[1].props.children;
+    };
+    assert.equal(described(picker.level("high")), text);
+    assert.equal(described(picker.level("low")), "settings.sandbox.levelLowShort");
+    // What a screen reader reads on the closed menu.
+    assert.equal((picker.chip.props.children as StubElement[])[3].props.children, text);
+    assert.equal(picker.active, "high"); // the setting itself does not change
+  });
+}
+
+test("the permission menus outside the chat runtime get the chat's project too", () => {
+  const path = "features/chat/chat-page.tsx";
+  const page = ts.createSourceFile(path, readSrc(path), ts.ScriptTarget.Latest, true);
+  const tagName = (node: ts.Node) => openingTag(node)?.tagName.getText(page);
+  const attribute = (node: ts.Node, name: string) =>
+    openingTag(node)
+      ?.attributes.properties.find((entry) => entry.name?.getText(page) === name)
+      ?.getText(page);
+  const scopeOf = (node: ts.Node): string | undefined => {
+    for (let at = node.parent; at; at = at.parent) {
+      if (tagName(at) === "ChatProjectScopeContext.Provider") return attribute(at, "value");
+    }
+  };
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (tagName(node) === "ChatSettingsPanel") found.push(`run settings ${scopeOf(node)}`);
+    if (ts.isJsxExpression(node) && node.expression?.getText(page) === "composer") {
+      found.push(`compare composer ${scopeOf(node)}`);
+    }
+    if (tagName(node) === "CompareShell") found.push(`compare ${attribute(node, "projectId")}`);
+    ts.forEachChild(node, visit);
+  };
+  visit(page);
+  assert.deepEqual(found, [
+    "compare composer value={projectId ?? null}",
+    "compare projectId={projectId}",
+    "compare projectId={projectId}",
+    "run settings value={view.projectId ?? null}",
+  ]);
+});
 
 test("under Full access, Disabled is ticked and picking it or a locked level changes nothing", async () => {
   const ui = permissionUi(true, "full", "single", OS_SANDBOX, "high");

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DDP / FSDP2 ranks saving one tokenizer folder must not re-read each other's half-written config."""
-
 import multiprocessing
 import os
 
@@ -39,7 +37,7 @@ def _case(rank, world, tmp):
         result = original(directory, *args, **kwargs)
         config = os.path.join(directory, "tokenizer_config.json")
         if rank == 1:
-            # Another rank's save truncates the file while this one is still between its write and re-read.
+            # Mimics another rank truncating the file mid-save.
             with open(config, "w"):
                 time.sleep(3)
             result = original(directory, *args, **kwargs)
@@ -100,7 +98,7 @@ def test_ranks_saving_one_tokenizer_folder_do_not_read_each_others_partial_files
     if "skip" in results[0]:
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
     for rank, res in enumerate(results):
-        assert res["added_tokens"] > 0, res  # the fix-up re-read only runs with added tokens
+        assert res["added_tokens"] > 0, res  # the re-read needs added tokens
         assert res["err"] is None, (rank, res["err"])
         assert "added_tokens_decoder" in res["final_keys"], res
         assert res["leftovers"] == [], res

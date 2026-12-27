@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A slow Video eject shows progress, sends one request, and allows retry on failure."""
-
 import os
 from urllib.parse import parse_qs, urlparse
 
@@ -62,16 +60,15 @@ def main():
         menu_eject = page.get_by_role("button", name = "Eject model", exact = True)
         unloading = page.get_by_text("Unloading model", exact = True)
         expect(shortcut).to_be_visible(timeout = 30_000)
-        # The mount probe must have resumed the generation, or the eject parks it behind the held unload.
+        # The generation must have resumed, or the eject parks it behind the held unload.
         expect(page.get_by_role("button").filter(has_text = "Cancel").first).to_be_visible()
 
-        # Two clicks in one event turn also exercise the guard before React updates the DOM.
+        # Two clicks in one turn test the guard before React updates the DOM.
         with page.expect_request("**/api/inference/video/unload"):
             shortcut.evaluate("(el) => { el.click(); el.click(); }")
         expect(unloading).to_be_visible()
-        # A generation finishing during teardown must not clear the indicator.
         generate = {"active": False, "phase": "completed", "step": 4, "total": 4, "video": None}
-        # A visible page polls with ?preview=1, so match the path, not the whole URL.
+        # A visible page polls with ?preview=1, so match the path.
         with page.expect_response(
             lambda r: urlparse(r.url).path == "/api/inference/video/generate-progress"
         ):

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every component a VIDEO load fetches comes from an unsloth/* repo.
-
-The video families name vendor bases (Wan-AI, Lightricks, MiniMaxAI) as their logical identity; the fetch sites swap
-each for the existing unsloth repo that carries its official files byte-identical at upstream paths (the model's -FP8
-repo, or -GGUF; diffusion_families._VIDEO_MIRROR_PAIRS) exactly as the image side does. Only a licence-blocked repo,
-or a model with no unsloth repo at all, may stay outside unsloth/*.
-"""
+"""Every component a video load fetches is from unsloth/*, bar licence-blocked or repo-less models."""
 
 from __future__ import annotations
 
@@ -32,10 +26,7 @@ from core.inference.diffusion_families import (
     upstream_is_gated,
 )
 
-# The ONLY ids a video load may fetch from outside unsloth/*, each with the licence clause that blocks a mirror.
-# HunyuanVideo-1.5 (Tencent Hunyuan Community License): "THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION,
-# UNITED KINGDOM AND SOUTH KOREA AND IS EXPRESSLY LIMITED TO THE TERRITORY" and "You must not use, reproduce, modify,
-# distribute, or display the Tencent Hunyuan Works ... outside the Territory". A public Hub repo cannot honour that.
+# The only licence-blocked ids: HunyuanVideo-1.5's licence excludes the EU, UK and South Korea.
 LICENCE_BLOCKED = frozenset(
     {
         "hunyuanvideo-community/hunyuanvideo-1.5-diffusers-480p_t2v",
@@ -43,7 +34,7 @@ LICENCE_BLOCKED = frozenset(
     }
 )
 
-# No unsloth repo exists for these (no -FP8, no -GGUF), so nothing can carry their files yet.
+# No unsloth -FP8 or -GGUF repo exists for these, so nothing can carry their files yet.
 NO_UNSLOTH_REPO = frozenset(
     {
         "wan-ai/wan2.1-t2v-1.3b-diffusers",
@@ -66,7 +57,6 @@ EXPECTED_VIDEO_PAIRS = {
 
 @pytest.fixture
 def empty_cache(monkeypatch, tmp_path):
-    """A fresh install: nothing cached under any id, mirrors enabled."""
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
     import huggingface_hub.constants as hub_constants
 
@@ -100,14 +90,12 @@ def test_video_mirror_opt_out_keeps_upstream(empty_cache, monkeypatch):
 
 
 def test_video_pairs_stay_out_of_the_image_companion_table():
-    """The image companion table (companion_assets reads it) is unchanged; video ids only feed the id lookups."""
     image_ids = {rid.lower() for pair in _MIRROR_PAIRS for rid in pair}
     assert not image_ids & {rid.lower() for pair in _VIDEO_MIRROR_PAIRS for rid in pair}
     assert len(_MIRROR_PAIRS) == len(_GATED_MIRROR_PAIRS) + len(_UNGATED_MIRROR_PAIRS) == 34
 
 
 def _video_fetch_ids() -> dict[str, str]:
-    """Every Hub id a video load can fetch from, mapped to where it came from."""
     from core.inference import video_ltx2, video_ltx25, video_minimax_h3, video_minimax_h3_te
 
     ids: dict[str, str] = {}
@@ -132,7 +120,6 @@ def _video_fetch_ids() -> dict[str, str]:
 
 
 def test_every_video_fetch_id_resolves_to_unsloth(empty_cache):
-    """Walks the video family table: any fetch id that does not land on unsloth/* fails, bar the licence-blocked."""
     offenders = {}
     for rid, where in _video_fetch_ids().items():
         fetched = prefer_cached_legacy_source(video_mod._video_fetch_repo(rid) or rid)
@@ -145,7 +132,6 @@ def test_every_video_fetch_id_resolves_to_unsloth(empty_cache):
 
 
 def test_licence_blocked_allowlist_is_exact(empty_cache):
-    """The allowlist names only what the table still fetches from outside unsloth/*: a stale entry fails here."""
     outside = {
         rid.lower()
         for rid in _video_fetch_ids()
@@ -176,7 +162,7 @@ def test_ltx25_single_file_release_recognised_under_its_mirror():
 
 
 def test_a_gguf_pick_from_the_ltx25_gguf_repo_keeps_the_diffusers_base():
-    """That repo now also carries the split release's files, but a GGUF picked from it is still a pack load."""
+    """That repo also carries split-release files, but a GGUF picked from it is still a pack load."""
     from core.inference.video_families import detect_video_family, resolve_video_base_repo
     from core.inference.video_ltx25 import is_ltx25_single_file_base, ltx25_default_base
 
@@ -186,13 +172,11 @@ def test_a_gguf_pick_from_the_ltx25_gguf_repo_keeps_the_diffusers_base():
     assert (
         resolve_video_base_repo(fam, None, "unsloth/LTX-2.5-GGUF") == "Lightricks/LTX-2.5-Diffusers"
     )
-    # A DiT picked from the official single-file release still assembles from that release.
     assert ltx25_default_base("Lightricks/LTX-2.5") == "Lightricks/LTX-2.5"
 
 
 def test_the_fp8_repos_still_resolve_their_own_prequant_rows():
-    """The -FP8 repos are both a hosted-checkpoint repo and now a base's file carrier: folding their id onto the
-    upstream base must not change which checkpoint repo a scheme resolves to."""
+    """-FP8 repos host checkpoints and base files; folding their id must not change the checkpoint repo."""
     for fam in vf._FAMILIES:
         for scheme, repo in fam.prequant_repos:
             assert vf.video_family_prequant_repo(
@@ -203,7 +187,6 @@ def test_the_fp8_repos_still_resolve_their_own_prequant_rows():
 
 
 def test_no_video_fetch_reads_a_comfy_or_third_party_repack(tmp_path, monkeypatch):
-    """Even with Comfy-Org and QuantStack repacks cached, H3 and Wan files come from unsloth/*."""
     from core.inference.diffusion_families import legacy_source_repo
     from core.inference.video_minimax_h3 import H3_AUDIO_VAE, H3_VIDEO_VAE, h3_component_source
     from core.inference.video_minimax_h3_te import h3_te_quant_source
@@ -318,8 +301,7 @@ def test_in_flight_load_claims_both_sides_of_a_mirror_pair():
 
 
 def test_h3_vaes_are_read_from_the_official_provenance_paths():
-    """The vae/ copies came from the Comfy-Org repack; the build reads the vae/official/ files made from MiniMaxAI's
-    weights (byte-identical, so released builds reading vae/ keep working)."""
+    """vae/official/ is built from MiniMaxAI's weights; released builds still read vae/."""
     from core.inference.video_minimax_h3 import H3_AUDIO_VAE, H3_VIDEO_VAE
 
     assert H3_VIDEO_VAE == "vae/official/minimax_h3_video_vae_fp16.safetensors"
@@ -327,7 +309,6 @@ def test_h3_vaes_are_read_from_the_official_provenance_paths():
 
 
 def _partial_upstream_cache(root, repo, files):
-    """An upstream snapshot holding ``files`` (some weight, not the whole component set)."""
     folder = root / ("models--" + repo.replace("/", "--"))
     (folder / "refs").mkdir(parents = True, exist_ok = True)
     (folder / "refs" / "main").write_text("a" * 40)
@@ -339,8 +320,6 @@ def _partial_upstream_cache(root, repo, files):
 
 
 def test_assembly_reads_the_repo_the_predownload_staged(empty_cache, monkeypatch):
-    """A partial upstream cache: the exact-name check stages into the mirror, and that choice reaches assembly
-    (the name-less default would flip back to the partial upstream)."""
     import huggingface_hub
 
     upstream = "Lightricks/LTX-2"
@@ -363,7 +342,6 @@ def test_assembly_reads_the_repo_the_predownload_staged(empty_cache, monkeypatch
     assert backend._predownload_base(upstream, None, "pipeline", fetch_choice = choice)
     assert choice == {"repo": "unsloth/LTX-2-FP8"}
 
-    # _run_load forwards it, and load_pipeline / the H3 modular loader take it ahead of the name-less default.
     import inspect
 
     for fn in (
@@ -387,7 +365,6 @@ def test_no_mirror_keeps_an_explicit_checkpoint_in_its_repo(empty_cache, monkeyp
         "unsloth/LTX-2.5-GGUF", "ltx-2.5-Q4_K_M.gguf", None
     )
     assert seen == ["unsloth/LTX-2.5-GGUF"]
-    # Base components still fold back onto the upstream under the opt-out.
     assert video_mod._video_fetch_repo("unsloth/LTX-2.5-FP8") == "Lightricks/LTX-2.5-Diffusers"
 
 
@@ -412,7 +389,6 @@ def test_ltx25_estimate_reads_shard_indexes_from_the_listing_mirror(empty_cache,
 
 
 def _snapshot(root, repo, files):
-    """A cached revision of ``repo`` under ``root`` holding ``files`` (name -> bytes)."""
     folder = root / ("models--" + repo.replace("/", "--"))
     (folder / "refs").mkdir(parents = True, exist_ok = True)
     (folder / "refs" / "main").write_text("b" * 40)
@@ -446,9 +422,7 @@ def test_nameless_choice_prefers_the_complete_mirror_over_a_partial_upstream(
         {"model_index.json": _INDEX, "vae/diffusion_pytorch_model.safetensors": b"v"},
     )
     _snapshot(empty_cache, mirror, _COMPLETE)
-    # Offline assembly has no names: the complete mirror wins over the partial upstream.
     assert video_mod._video_fetch_repo(upstream) == mirror
-    # An equally complete upstream keeps being used.
     _snapshot(empty_cache, upstream, _COMPLETE)
     assert video_mod._video_fetch_repo(upstream) == upstream
 
@@ -476,12 +450,10 @@ def test_nameless_choice_keeps_a_partial_gated_upstream_off_the_vendor_repo(
     monkeypatch.setattr(video_mod, "_can_download", lambda: True)
     partial = {k: v for k, v in _COMPLETE.items() if not k.startswith("transformer/")}
     _snapshot(empty_cache, upstream, partial)
-    # Online, the missing transformer would come from the gated vendor repo: the mirror serves it instead.
     assert video_mod._video_fetch_repo(upstream) == mirror
     # A load that cannot download keeps what is cached (it may read only that part).
     monkeypatch.setattr(video_mod, "_can_download", lambda: False)
     assert video_mod._video_fetch_repo(upstream) == upstream
-    # A whole gated upstream is used as before.
     monkeypatch.setattr(video_mod, "_can_download", lambda: True)
     _snapshot(empty_cache, upstream, _COMPLETE)
     assert video_mod._video_fetch_repo(upstream) == upstream
@@ -495,12 +467,9 @@ def test_h3_index_is_read_from_the_repo_the_base_pull_stages(empty_cache, monkey
         b'{"_class_name": "H3", "transformer": ["diffusers", "T"], "vae": ["diffusers", "V"],'
         b' "text_encoder": ["transformers", "E"]}'
     )
-    # An older upstream cache holding only its index: the plan stages the mirror, so the mirror's index answers.
     _snapshot(empty_cache, upstream, {"modular_model_index.json": index})
     assert video_mod._video_index_repo(upstream) == mirror
-    # Offline with nothing else cached, the upstream's index is all there is.
     assert video_mod._video_index_repo(upstream, local_files_only = True) == upstream
-    # An upstream holding the whole base (its dense text_encoder skipped by an earlier H3 load) is the base itself.
     _snapshot(
         empty_cache,
         upstream,
@@ -521,7 +490,6 @@ def test_offline_ltx23_base_choice_counts_only_the_folders_it_reads(empty_cache,
         b' "transformer": ["diffusers", "LTX2Transformer"], "scheduler": ["diffusers", "S"],'
         b' "text_encoder": ["transformers", "T"], "tokenizer": ["transformers", "Tok"]}'
     )
-    # The upstream holds folders 2.3 never reads from the base; the mirror holds the ones it does.
     _snapshot(
         empty_cache,
         upstream,
@@ -543,7 +511,7 @@ def test_offline_ltx23_base_choice_counts_only_the_folders_it_reads(empty_cache,
         },
     )
     folders = ("scheduler", "text_encoder", "tokenizer")
-    assert video_mod._video_fetch_repo(upstream) == upstream  # the aggregate count
+    assert video_mod._video_fetch_repo(upstream) == upstream
     assert video_mod._video_offline_base_choice(upstream, folders) == mirror
     assert video_mod._video_offline_base_choice("someone/no-mirror", folders) is None
 
@@ -553,7 +521,6 @@ def test_offline_single_file_base_choice_ignores_the_transformer_it_replaces(
 ):
     upstream, mirror = "Lightricks/LTX-2", "unsloth/LTX-2-FP8"
     monkeypatch.setattr(video_mod, "hub_cache_dir", lambda: str(empty_cache))
-    # The upstream holds the transformer a GGUF pick replaces and nothing else; the mirror holds the rest.
     _snapshot(
         empty_cache,
         upstream,
@@ -572,14 +539,12 @@ def test_offline_single_file_base_choice_ignores_the_transformer_it_replaces(
             "scheduler/scheduler_config.json": b"{}",
         },
     )
-    assert video_mod._video_fetch_repo(upstream) == upstream  # the aggregate count ties
+    assert video_mod._video_fetch_repo(upstream) == upstream
     assert video_mod._video_offline_base_choice(upstream, skip = ("transformer",)) == mirror
 
 
 def test_the_download_plan_probes_a_cached_upstream_base_at_its_own_snapshot():
     import inspect
-
-    # The base entry reads the kept upstream snapshot's commit and sizes, as _plan_fetch does for the load.
     assert "_cached_snapshot_plan(fetch_base, [n for n, _ in base_files])" in inspect.getsource(
         video_mod
     )
@@ -631,7 +596,6 @@ def test_h3_component_specs_follow_the_selected_mirror(empty_cache):
         pipe, "MiniMaxAI/MiniMax-H3", "unsloth/MiniMax-H3", local_files_only = False
     )
     assert got == {"transformer": "unsloth/MiniMax-H3", "vae": "unsloth/MiniMax-H3"}
-    # An upstream kept for its complete cache, or a local base, redirects nothing.
     assert not video_mod._h3_mirrored_component_sources(
         pipe, "MiniMaxAI/MiniMax-H3", str(empty_cache), local_files_only = False
     )
@@ -656,7 +620,7 @@ def test_h3_components_open_from_a_snapshot_staged_under_another_cache_root(tmp_
         local_files_only = False,
         staged_dir = staged,
     )
-    # Either side of the mirror pair reads the reused snapshot; a derivative's own encoder keeps its source.
+    # Either side of the mirror pair reads the reused snapshot; a derivative's encoder keeps its source.
     assert got == {"transformer": staged, "scheduler": staged}
     assert video_mod._is_under_dir(str(tmp_path / "a" / "b"), str(tmp_path / "a"))
     assert not video_mod._is_under_dir(staged, str(tmp_path / "live"))
@@ -675,9 +639,6 @@ def test_a_pipeline_load_of_the_ltx25_carrier_is_refused():
         video_mod._detect_load_family("unsloth/LTX-2.5-GGUF", None, None, None, "pipeline")
     with pytest.raises(ValueError, match = "single files"):
         video_mod._detect_load_family("Lightricks/LTX-2.5", None, None, None, "pipeline")
-
-
-# ── the load's fetch plan: one immutable record per role, read by every fetch site and by progress ────────────────
 
 
 def _blob(
@@ -718,9 +679,7 @@ def test_progress_reads_planned_files_by_blob_key_in_the_plan_repo(empty_cache, 
     _blob(
         empty_cache, mirror, "k-old-transformer", b"o" * 50
     )  # a superseded revision's same-named file
-    _blob(
-        empty_cache, mirror, "k-unrelated", b"z" * 500, incomplete = True
-    )  # an abandoned unrelated partial
+    _blob(empty_cache, mirror, "k-unrelated", b"z" * 500, incomplete = True)
     _blob(empty_cache, mirror, "k-index", b"i" * 2)
     _blob(
         empty_cache, mirror, "k-transformer", b"t" * 7, incomplete = True
@@ -741,12 +700,9 @@ def test_progress_reads_planned_files_by_blob_key_in_the_plan_repo(empty_cache, 
 
 
 def test_progress_counts_a_process_unique_partial_past_the_load_baseline(empty_cache, monkeypatch):
-    """The planned shard's live ``<key>.<8 hex>.incomplete`` counts as it grows; a dead attempt's never does."""
     mirror, key = "unsloth/LTX-2-FP8", "c3" * 32
     monkeypatch.setattr(video_mod, "hub_cache_dir", lambda: str(empty_cache))
-    _blob(
-        empty_cache, mirror, f"{key}.0badf00d", b"d" * 60, incomplete = True
-    )  # a cancelled attempt's
+    _blob(empty_cache, mirror, f"{key}.0badf00d", b"d" * 60, incomplete = True)
     plan = {"base": _plan(mirror, [("transformer/model.safetensors", key, 100)])}
     backend = video_mod.VideoBackend()
     backend._loading = video_mod._VideoLoadingState(
@@ -760,7 +716,6 @@ def test_progress_counts_a_process_unique_partial_past_the_load_baseline(empty_c
 
 
 def test_a_poll_lists_each_planned_blobs_dir_once(empty_cache, monkeypatch):
-    """Partials are found from one listing per repo per poll, not one per planned file (polled every 0.5 s)."""
     mirror = "unsloth/LTX-2-FP8"
     monkeypatch.setattr(video_mod, "hub_cache_dir", lambda: str(empty_cache))
     keys = [f"{i:02x}" * 32 for i in range(30)]
@@ -849,13 +804,11 @@ def test_estimate_settles_one_plan_per_role(empty_cache, monkeypatch):
     )
     assert files["model_index.json"] == ("git-model_index.json", 1)
     assert "Model-FP8.safetensors" not in files
-    # An upstream complete in the cache keeps being read, pinned to its own snapshot (not the mirror listing).
     _snapshot(empty_cache, "Lightricks/LTX-2", {name: b"x" for name in files})
     planned.clear()
     backend._estimate_download_bytes(
         "Lightricks/LTX-2", None, "Lightricks/LTX-2", None, "pipeline", planned_files = planned
     )
-    # ...pinned to ITS snapshot's commit, with that snapshot's own sizes (the mirror listing says 3 for the DiT).
     assert planned["base"].repo == "Lightricks/LTX-2" and planned["base"].revision == "b" * 40
     sizes = {name: size for name, _key, size in planned["base"].files}
     assert sizes["transformer/diffusion_pytorch_model.safetensors"] == 1
@@ -898,7 +851,7 @@ def test_predownload_follows_the_plan_repo_and_revision(empty_cache, monkeypatch
 
 
 def test_a_superseded_worker_cannot_rewrite_the_active_plan(empty_cache, monkeypatch):
-    """Only _run_load writes fetch_plan, under its token check; a fetch site has no way to patch it."""
+    """Only _run_load writes fetch_plan, under its token check."""
     import huggingface_hub
 
     monkeypatch.setattr(huggingface_hub, "HfApi", _KeyedApi)
@@ -920,7 +873,6 @@ def test_a_superseded_worker_cannot_rewrite_the_active_plan(empty_cache, monkeyp
 
 
 def test_completeness_needs_weights_beside_a_model_config(empty_cache, monkeypatch):
-    """An interrupted upstream pull that left every component's config but no weights does not tie a full mirror."""
     upstream, mirror = "Lightricks/LTX-2", "unsloth/LTX-2-FP8"
     monkeypatch.setattr(video_mod, "hub_cache_dir", lambda: str(empty_cache))
     _snapshot(
@@ -962,7 +914,7 @@ def test_assembly_opens_the_pinned_checkpoint_and_partner(empty_cache, monkeypat
     assert len(seen) == 2 and seen[0][1] != seen[1][1]
 
 
-# ── invariant: a load touches the Hub only at the (repo, revision) pairs its own plan names ─────────────────────────
+# Invariant: a load touches the Hub only at the (repo, revision) pairs its own plan names.
 
 _GGUF_REPO = "unsloth/Wan2.2-TI2V-5B-GGUF"
 _GGUF_FILE = "Wan2.2-TI2V-5B-Q4_K_M.gguf"
@@ -1000,7 +952,6 @@ class _HubRecorder:
         **_kw,
     ):
         type(self).listings.append((repo, revision))
-        # The checkpoint repo's main advances after the first listing: a re-plan must keep the fetched commit and size.
         moved = (
             revision is None
             and repo in type(self).moving
@@ -1035,7 +986,6 @@ def _lfs_key(name):
 
 
 def _assembly_config_reads(base, empty_cache, monkeypatch):
-    """The base config reads assembly makes by hub id, through the real readers, recorded as (repo, revision)."""
     import diffusers
     import transformers
 
@@ -1061,7 +1011,6 @@ def _assembly_config_reads(base, empty_cache, monkeypatch):
     monkeypatch.setattr(
         "core.inference.diffusion_krea2.remap_rope_parameters", lambda *_a, **_k: None
     )
-    # encoder + VAE configs (supplied components), a prequant DiT's config, the LTX-2.3 config, an LTX-2.5 companion
     diffusion_comfy_components._component_class_and_config(
         "text_encoder",
         "T5EncoderModel",
@@ -1093,7 +1042,6 @@ def _assembly_config_reads(base, empty_cache, monkeypatch):
         resident = False,
     )
     _HubRecorder.config_reads.append((client.config["repo"], client.config.get("revision")))
-    # The LTX-2.5 DiT's single-file config.
     import diffusers.loaders.single_file_utils as sfu
 
     monkeypatch.setattr(sfu, "load_single_file_checkpoint", lambda *_a, **_k: {})
@@ -1111,7 +1059,6 @@ def _assembly_config_reads(base, empty_cache, monkeypatch):
         is_gguf = False,
         hf_token = None,
     )
-    # The LTX-2.3 DiT's single-file config.
     video_ltx2.load_ltx23_transformer(
         {}, base_repo = base, torch_dtype = None, is_gguf = False, hf_token = None
     )
@@ -1151,12 +1098,11 @@ def _walk_a_load(
         return str(path)
 
     monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", _download)
-    # The upstream already holds every base file EXCEPT the dense encoder weights: enough for the reduced plan only.
+    # The upstream holds all but the dense encoder weights: enough for the reduced plan only.
     _snapshot(
         empty_cache, _WAN_UP, {n: b"x" for n in _WAN_FILES if n != "text_encoder/model.safetensors"}
     )
     backend = video_mod.VideoBackend()
-    # The estimate expects a hosted pre-cast encoder; the real fetch then finds it (or falls back).
     monkeypatch.setattr(backend, "_te_prequant_sources", lambda *a, **k: {"text_encoder": object()})
     monkeypatch.setattr(backend, "_te_prequant_hub_files", lambda *a, **k: {"text_encoder": []})
     monkeypatch.setattr(
@@ -1171,7 +1117,7 @@ def _walk_a_load(
         captured.update(kwargs)
         if on_assemble is not None:
             on_assemble(backend)
-        # What assembly does with the plan: re-open the checkpoint where the prefetch pinned it.
+        # Mimics assembly: re-open the checkpoint where the prefetch pinned it.
         import inspect
 
         pin = (
@@ -1182,7 +1128,6 @@ def _walk_a_load(
         backend._resolve_checkpoint_path(kwargs["repo_id"], kwargs["gguf_filename"], None, **pin)
         _assembly_config_reads(kwargs["_base_fetch_repo"], empty_cache, monkeypatch)
         if top_up:
-            # An injection failed: load_pipeline restores the skipped dense weights through this, with its plan.
             backend._top_up_dense_base(
                 kwargs["base_repo"],
                 None,
@@ -1195,7 +1140,7 @@ def _walk_a_load(
 
     monkeypatch.setattr(backend, "load_pipeline", _assemble)
     if predownload_leaves_early:
-        # No scoped pull (a non-diffusers layout, a metadata failure): fetch_choice is never filled.
+        # A non-diffusers layout or a metadata failure leaves fetch_choice unfilled.
         monkeypatch.setattr(backend, "_predownload_base", lambda *a, **k: None)
     backend._load_token = 1
     repo_id, filename = (
@@ -1223,22 +1168,19 @@ def test_every_hub_call_of_a_load_matches_its_plan(
     )
     pinned = {(p.repo, p.revision) for p in plan.values()}
     assert {(repo, rev) for repo, rev, _ in _HubRecorder.downloads} <= pinned
-    # Listings come from mirror repos only, never the vendor id, at the plan commit or before.
     assert {repo for repo, _ in _HubRecorder.listings} <= {_GGUF_REPO, _WAN_MIRROR}
     revisions = {p.revision for p in plan.values()} | {None}
     assert {rev for _, rev in _HubRecorder.listings} <= revisions
     assert captured["_checkpoint_fetch"] == (plan["checkpoint"].repo, plan["checkpoint"].revision)
-    # The total is exactly what the kept plan sums to, after every re-plan.
     assert captured["_expected_bytes"] == sum(
         size for p in plan.values() for _n, _k, size in p.files
     )
-    # Every base config read during assembly hits the plan's base (repo, revision).
     assert len(_HubRecorder.config_reads) == 8
     assert set(_HubRecorder.config_reads) == {(plan["base"].repo, plan["base"].revision)}
     assert captured["_base_fetch_repo"] == plan["base"].repo
     assert captured["_base_fetch_revision"] == plan["base"].revision
     if te_fetch_falls_back:
-        # The dense encoder is back in the pull, which the partial upstream cannot serve: re-planned onto the mirror.
+        # The dense encoder is back in the pull, which the partial upstream cannot serve.
         assert plan["base"].repo == _WAN_MIRROR and plan["base"].revision == "m" * 40
         if not predownload_leaves_early:
             assert any(
@@ -1277,7 +1219,7 @@ def test_an_upstream_split_across_cache_roots_is_not_reused(empty_cache):
     half = len(names) // 2
     _snapshot(empty_cache, upstream, {n: _COMPLETE[n] for n in names[:half]})
     _snapshot(empty_cache / "other", upstream, {n: _COMPLETE[n] for n in names[half:]})
-    # Every name is cached, but no ONE root holds the set: assembly could not open it as one snapshot.
+    # No ONE root holds the whole set, so assembly could not open it as one snapshot.
     assert video_mod._video_fetch_repo(upstream, files = names) == "unsloth/LTX-2-FP8"
 
 
@@ -1336,7 +1278,6 @@ def test_expected_total_counts_identical_blobs_once(empty_cache, monkeypatch):
 
 @pytest.mark.parametrize("te_fetch_falls_back", [False, True])
 def test_roles_sharing_a_repo_share_one_commit(empty_cache, monkeypatch, te_fetch_falls_back):
-    """A repo shared by two roles is listed once, pinned to one commit while its main moves."""
     plan, captured = _walk_a_load(
         empty_cache,
         monkeypatch,
@@ -1356,7 +1297,6 @@ def test_roles_sharing_a_repo_share_one_commit(empty_cache, monkeypatch, te_fetc
 def test_a_dead_partial_of_a_file_the_encoder_fallback_adds_is_not_progress(
     empty_cache, monkeypatch
 ):
-    """A dead partial of the dense encoder an encoder-fallback re-plan adds is not this load's progress."""
     monkeypatch.setattr(_HubRecorder, "hex_keys", True)
     key = _lfs_key("text_encoder/model.safetensors")
     for repo in (_WAN_UP, _WAN_MIRROR):
@@ -1379,7 +1319,6 @@ def test_a_dead_partial_of_a_file_the_encoder_fallback_adds_is_not_progress(
 
 
 def test_a_poll_never_sees_a_replan_before_its_partial_baseline(empty_cache, monkeypatch):
-    """A dead partial of the re-planned dense encoder is in the baseline before a lock-free poll can see the plan."""
     monkeypatch.setattr(_HubRecorder, "hex_keys", True)
     key = _lfs_key("text_encoder/model.safetensors")
     for repo in (_WAN_UP, _WAN_MIRROR):
@@ -1427,7 +1366,6 @@ def test_the_dense_top_up_after_a_failed_injection_stays_on_the_plan(
     )
     pinned = {(p.repo, p.revision) for p in plan.values()}
     assert {(repo, rev) for repo, rev, _ in _HubRecorder.downloads} <= pinned
-    # The top-up pulled the whole unskipped set again, from the plan's base repo at its commit.
     base = (plan["base"].repo, plan["base"].revision)
     assert (
         sum(1 for repo, rev, _ in _HubRecorder.downloads if (repo, rev) == base)
@@ -1436,7 +1374,6 @@ def test_the_dense_top_up_after_a_failed_injection_stays_on_the_plan(
 
 
 def test_a_cached_upstream_plan_describes_its_own_snapshot(empty_cache, monkeypatch):
-    """The mirror's file changed after the upstream was cached: the plan (and so progress) reads the upstream blob."""
     upstream = "Lightricks/LTX-2"
     monkeypatch.setattr(video_mod, "hub_cache_dir", lambda: str(empty_cache))
     folder = empty_cache / ("models--" + upstream.replace("/", "--"))

@@ -16,6 +16,11 @@ _PATH = os.path.join(_ROOT, "unsloth", "optimizers", "state_offload.py")
 _SR_PATH = os.path.join(_ROOT, "unsloth", "optimizers", "bf16_stochastic_rounding.py")
 
 needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+# The staging ring and element ranges are CUDA only; ROCm stays serial.
+_HIP = bool(getattr(torch.version, "hip", None))
+needs_ring = pytest.mark.skipif(
+    _HIP, reason = "the staging ring and element ranges are CUDA only (serial on ROCm)"
+)
 
 
 def _load(path, name):
@@ -158,7 +163,7 @@ def test_budget_keeps_the_largest_weights_and_streams_the_rest(monkeypatch, dtyp
     assert embedding in on_gpu and embedding in off.resident
     assert on_host, "the rest is still streamed"
     assert model[1].weight in on_host
-    assert off.overlapped_steps > 0
+    assert (off.overlapped_steps == 0) if _HIP else (off.overlapped_steps > 0)
     assert off.offloaded_bytes > 0 and off.resident_bytes > 0
 
 
@@ -246,7 +251,9 @@ def test_stochastic_rounding_sequence_with_resident_weights(monkeypatch, fused_r
     assert p1[0] in off1.resident and p1[2] not in off1.resident and p1[3] not in off1.resident
     assert o1.state[p1[0]]["exp_avg"].device.type == "cuda"
     assert o1.state[p1[2]]["exp_avg"].device.type == "cpu"
-    assert off1.overlapped_steps > 0 and off1.sequence is None
+    assert (
+        (off1.overlapped_steps == 0) if _HIP else (off1.overlapped_steps > 0)
+    ) and off1.sequence is None
 
 
 def test_segment_env_parsing(monkeypatch):
@@ -350,6 +357,7 @@ def test_resident_weights_return_their_pinned_host_memory(monkeypatch):
 
 
 @needs_cuda
+@needs_ring
 def test_error_inside_a_segment_leaves_whole_state_on_host(monkeypatch):
     monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
     monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT", raising = False)
@@ -393,6 +401,7 @@ def test_error_inside_a_segment_leaves_whole_state_on_host(monkeypatch):
 
 
 @needs_cuda
+@needs_ring
 def test_sequence_ending_inside_a_ranged_weight_still_matches(monkeypatch):
     monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
     monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT", raising = False)

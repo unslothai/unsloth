@@ -4,7 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# the H/W Winograd routes are taken only when ALLOW_WINOGRAD is True (off by default: bf16 error 1.45-1.48x MIOpen's).
+# H/W Winograd only when ALLOW_WINOGRAD (off: bf16 error 1.45-1.48x MIOpen's); every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -48,6 +48,8 @@ from ._prepack import (
 )
 from ._utils import (
     BLOCK_K,
+    Conv3dIndexRangeError,  # noqa: F401
+    check_launch,
     _alloc_output_3d,
     _conv3d_dims,
     _ensure_layout,
@@ -63,8 +65,7 @@ from ._utils import (
 )
 
 
-# Local: the H/W Winograd routes (bf16 error 1.45-1.48x MIOpen's, direct routes 0.70x) only on opt-in; when False a
-# Winograd-eligible 3x3x3 runs the direct cblocked kernel instead.
+# Winograd is opt-in for its higher bf16 error; when False an eligible 3x3x3 runs the cblocked kernel.
 ALLOW_WINOGRAD = False
 
 
@@ -89,12 +90,7 @@ def _select_3x3x3_ncdhw_method(
     dilation,
     block_c = BLOCK_K,
 ):
-    """Pick the NCDHW 3x3x3 method using shape and architecture heuristics.
-
-    The wave32 policy was fitted conservatively to complete-path measurements
-    on gfx1201, including activation packing. Wave64 retains its conservative
-    fallback until the same sweep can be run on that hardware.
-    """
+    """Wave32 thresholds were fitted on gfx1201, including packing; wave64 keeps a conservative fallback."""
     if not _is_winograd_hw_3d_eligible(3, 3, 3, stride, dilation, C):
         return "general" if C < block_c else "cblocked"
 
@@ -152,13 +148,6 @@ def _resolve_route(
     layout,
     padding = (0, 0, 0),
 ):
-    """Single source of dispatch for conv3d.
-
-    1x1x1 -> specialized channel-GEMM kernel. 3x3x3 -> specialized kernel picked
-    by layout: NCDHW selects among cblocked and two H/W Winograd input paths;
-    NDHWC uses the channels-last kernel. Everything else uses the im2col-free
-    general kernel.
-    """
     if _is_1x1x1_conv(T, R, S, dilation):
         return Route3D.ONE_X_ONE_X_ONE
     if _is_3x3x3_conv(T, R, S) and dilation == (1, 1, 1):
@@ -189,10 +178,7 @@ def conv3d_general(
     layout = "ncdhw",
     padding_mode = "zeros",
 ):
-    """conv3d using the general im2col-free kernel with K-major prepacked
-    weights. Handles any kernel size / stride / padding / dilation in either
-    layout. Safe to call directly: the input is forced into the physical layout
-    the kernel assumes (the kernel computes strides analytically)."""
+    """General im2col-free kernel with K-major prepacked weights; the input is forced into ``layout``."""
     layout = layout.lower()
     if layout not in ("ncdhw", "ndhwc"):
         raise ValueError(f"layout must be 'ncdhw' or 'ndhwc', got '{layout}'")
@@ -201,6 +187,7 @@ def conv3d_general(
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = layout)
     x = _ensure_layout(x, layout)
     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
+    check_launch("GENERAL", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, layout)
     bias_fp32 = _prep_bias(bias)
@@ -245,9 +232,7 @@ def conv3d_1x1x1(
     layout = "ncdhw",
     padding_mode = "zeros",
 ):
-    """conv3d for 1x1x1 kernels — a pure channel-reduction GEMM. Raises
-    ValueError for non-1x1x1. Safe to call directly: the input is forced into
-    the physical layout the kernel assumes."""
+    """A 1x1x1 conv is a pure channel-reduction GEMM."""
     layout = layout.lower()
     if layout not in ("ncdhw", "ndhwc"):
         raise ValueError(f"layout must be 'ncdhw' or 'ndhwc', got '{layout}'")
@@ -261,6 +246,7 @@ def conv3d_1x1x1(
             f"conv3d_1x1x1 requires 1x1x1 kernel with dilation=1, "
             f"got {T}x{R}x{S} dilation={dilation}"
         )
+    check_launch("ONE_X_ONE_X_ONE", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, layout)
     bias_fp32 = _prep_bias(bias)
@@ -298,11 +284,7 @@ def conv3d_ncdhw_cblocked(
     x_blocked = None,
     padding_mode = "zeros",
 ):
-    """NCDHW 3x3x3 conv3d with channel-blocked (NCDHWc) input packing for
-    coalesced channel loads. Raises ValueError for non-3x3x3.
-
-    x_blocked: optional pre-packed NCDHWc input (used by the benchmark to time
-    the kernel without host-side packing); when None the input is packed here."""
+    """Channel-blocked (NCDHWc) packing coalesces channel loads; ``x_blocked`` is optional pre-packed input."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(
@@ -312,6 +294,7 @@ def conv3d_ncdhw_cblocked(
     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
     if not _is_3x3x3_conv(T, R, S):
         raise ValueError(f"conv3d_ncdhw_cblocked requires 3x3x3 kernel, got {T}x{R}x{S}")
+    check_launch("CBLOCKED_NCDHW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
@@ -361,15 +344,14 @@ def conv3d_winograd_hw_f4x3(
     block_k = BLOCK_K,
     padding_mode = "zeros",
 ):
-    """NCDHW 3x3x3 conv3d via 2.5D Winograd (F(4x4,3x3) on H,W + direct depth).
-    Raises ValueError for non-eligible convs (needs 3x3x3, stride=1, dilation=1,
-    C>=4)."""
+    """2.5D Winograd: F(4x4,3x3) on H,W plus direct depth; needs 3x3x3, stride 1, dilation 1, C>=4."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = "ncdhw")
     x = _ensure_layout(x, "ncdhw")
     N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
     _require_winograd_hw_3d_eligible("conv3d_winograd_hw_f4x3", T, R, S, stride, dilation, C)
+    check_launch("WINOGRAD_HW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
@@ -408,13 +390,7 @@ def conv3d_winograd_hw_f4x3_cblocked(
     x_blocked = None,
     padding_mode = "zeros",
 ):
-    """2.5D Winograd with a channel-blocked (NCDHWc) input transform for
-    coalesced channel loads. Same GEMM/output transform as
-    :func:`conv3d_winograd_hw_f4x3`; only the input read changes. Raises
-    ValueError for non-eligible convs.
-
-    x_blocked: optional pre-packed NCDHWc input (used by the benchmark to time
-    the kernel without host-side packing); when None the input is packed here."""
+    """2.5D Winograd with a channel-blocked (NCDHWc) input read; ``x_blocked`` is optional pre-packed input."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(
@@ -425,6 +401,7 @@ def conv3d_winograd_hw_f4x3_cblocked(
     _require_winograd_hw_3d_eligible(
         "conv3d_winograd_hw_f4x3_cblocked", T, R, S, stride, dilation, C
     )
+    check_launch("WINOGRAD_HW_CBLOCKED", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
@@ -475,9 +452,6 @@ def _route_and_run(
     *,
     padding_mode = "zeros",
 ):
-    """Shared dispatch body for conv3d_ncdhw / conv3d_ndhwc: resolve the route
-    once and dispatch to the matching wrapper.
-    """
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = layout)
     x = _ensure_layout(x, layout)
     N, C, D, H, W = x.shape
@@ -548,7 +522,6 @@ def conv3d_ncdhw(
     block_k = BLOCK_K,
     padding_mode = "zeros",
 ):
-    """NCDHW Conv3D with shape-driven specialized-kernel routing."""
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     with torch.cuda.device(x.device):
@@ -574,8 +547,7 @@ def conv3d(
     padding = (0, 0, 0),
     dilation = (1, 1, 1),
 ):
-    """Forward NCDHW 3-D conv (groups 1, zeros padding, no activation), like upstream ``conv3d(..., layout="ncdhw")``.
-    fp16 / bf16 in, same dtype out, fp32 accumulation."""
+    """NCDHW conv, groups 1, zeros padding; fp16 / bf16 in, same dtype out, fp32 accumulation."""
     if x.dtype not in (torch.float16, torch.bfloat16):
         raise ValueError(f"conv3d only supports fp16 and bf16 inputs, got {x.dtype}")
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)

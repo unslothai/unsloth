@@ -1,4 +1,5 @@
-"""'unsloth studio' CLI must default --host to 127.0.0.1. AST-based, no typer/pydantic needed."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""AST-based, so typer and pydantic are not needed."""
 
 import ast
 from pathlib import Path
@@ -7,7 +8,7 @@ _STUDIO_CMD_PY = Path(__file__).resolve().parents[2] / "unsloth_cli" / "commands
 
 
 def _find_typer_option_default(source: str, func_name: str, long_option: str):
-    """Return the typer.Option default for *long_option* in *func_name* (ast.Constant defaults only)."""
+    """Only ast.Constant defaults are returned."""
     tree = ast.parse(source)
     for func_node in ast.walk(tree):
         if not isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -46,7 +47,6 @@ def _find_typer_option_default(source: str, func_name: str, long_option: str):
 
 
 def test_studio_default_host_is_loopback():
-    """`unsloth studio` (studio_default) --host default must be 127.0.0.1."""
     source = _STUDIO_CMD_PY.read_text(encoding = "utf-8")
     host_default = _find_typer_option_default(source, "studio_default", "--host")
     assert (
@@ -58,7 +58,6 @@ def test_studio_default_host_is_loopback():
 
 
 def test_studio_run_host_is_loopback():
-    """`unsloth studio run` --host default must be 127.0.0.1."""
     source = _STUDIO_CMD_PY.read_text(encoding = "utf-8")
     host_default = _find_typer_option_default(source, "run", "--host")
     assert host_default is not None, "Could not find --host typer.Option default in run()"

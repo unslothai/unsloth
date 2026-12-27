@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Remedies must name the violating dependency, not transformers, since --no-deps leaves pip silent."""
+"""Remedies must name the violating dependency; --no-deps leaves pip silent about it."""
 
 from __future__ import annotations
 
@@ -47,8 +47,6 @@ class _Missing(Exception):
 
 
 def _install_env(monkeypatch, requires, installed):
-    """Fakes transformers' requirements and installed versions; any name absent from installed raises."""
-
     def fake_requires(name):
         if name != "transformers":
             raise importlib.metadata.PackageNotFoundError(name)
@@ -114,15 +112,12 @@ def _run_check(caplog):
     ids = ["transformers-4.57.6", "transformers-5.14.1"],
 )
 def test_satisfied_requirements_are_silent(monkeypatch, caplog, requires, installed):
-    """A fully satisfied requirement set says nothing, on 4.57.x and on 5.x."""
     _install_env(monkeypatch, requires, installed)
     assert IF._unsatisfied_transformers_requirements() == []
     assert _run_check(caplog) == []
 
 
 def test_violated_floor_is_reported_and_names_the_dependency(monkeypatch, caplog):
-    """The Kaggle LFM2 break: transformers main wants safetensors>=0.8.0, the
-    image ships 0.7.0. The remedy must upgrade safetensors, not transformers."""
     installed = {
         "transformers": "5.15.0.dev0",
         "huggingface-hub": "1.27.0",
@@ -153,7 +148,6 @@ def test_violated_floor_is_reported_and_names_the_dependency(monkeypatch, caplog
 
 
 def test_string_comparison_trap_is_not_a_false_positive(monkeypatch, caplog):
-    """``0.10.0`` sorts before ``0.8.0`` as a string but satisfies >=0.8.0."""
     _install_env(
         monkeypatch,
         ["safetensors>=0.8.0"],
@@ -192,8 +186,6 @@ def test_prerelease_dependency_satisfying_the_floor_is_not_reported(monkeypatch,
 
 
 def test_inapplicable_environment_markers_are_skipped(monkeypatch, caplog):
-    """Extras and python_version gates that do not apply must not be checked,
-    even when a violating version of the named package is installed."""
     _install_env(
         monkeypatch,
         [
@@ -217,7 +209,6 @@ def test_inapplicable_environment_markers_are_skipped(monkeypatch, caplog):
 
 
 def test_applicable_environment_marker_is_still_checked(monkeypatch, caplog):
-    """The marker filter must not swallow requirements whose marker DOES apply."""
     _install_env(
         monkeypatch,
         ['safetensors>=0.8.0; python_version >= "3.0"'],
@@ -228,7 +219,6 @@ def test_applicable_environment_marker_is_still_checked(monkeypatch, caplog):
 
 
 def test_an_absent_base_requirement_is_reported_like_a_stale_one(monkeypatch, caplog):
-    """Missing base dependencies must be reported like stale ones; transformers' own hint misleads."""
     _install_env(
         monkeypatch,
         ["safetensors>=0.8.0", "typer", "tqdm>=4.27", 'fugashi>=1.0; extra == "ja"'],
@@ -248,7 +238,6 @@ def test_an_absent_base_requirement_is_reported_like_a_stale_one(monkeypatch, ca
 
 
 def test_an_absent_extras_only_package_is_not_reported(monkeypatch, caplog):
-    """Optional extras are opt-in; a package the user is right not to have is silent."""
     _install_env(
         monkeypatch,
         ['torch>=2.2; extra == "torch"', 'jax>=0.4.1; extra == "flax"'],
@@ -259,8 +248,7 @@ def test_an_absent_extras_only_package_is_not_reported(monkeypatch, caplog):
 
 
 def test_unreadable_metadata_is_still_silent(monkeypatch, caplog):
-    """Only PackageNotFoundError counts as absent; any other metadata error means we
-    cannot tell, and guessing would warn about a working install."""
+    """Only PackageNotFoundError counts as absent; guessing on other errors would warn wrongly."""
     _install_env(monkeypatch, ["safetensors>=0.8.0"], {"transformers": "5.15.0.dev0"})
 
     def broken_version(name):
@@ -326,7 +314,6 @@ def test_env_var_silences_the_check(monkeypatch, caplog):
 
 
 def test_runs_against_the_real_environment_without_raising(caplog):
-    """No monkeypatching: the real installed transformers, read from real metadata."""
     result = IF._unsatisfied_transformers_requirements()
     assert isinstance(result, list)
     for entry in result:
@@ -335,7 +322,6 @@ def test_runs_against_the_real_environment_without_raising(caplog):
 
 
 def test_check_is_registered_in_gpu_init():
-    """The check is worthless if nothing calls it at import time."""
     from pathlib import Path
 
     source = Path(IF.__file__).with_name("_gpu_init.py").read_text(encoding = "utf-8")
@@ -344,8 +330,7 @@ def test_check_is_registered_in_gpu_init():
 
 
 def test_check_warns_rather_than_raises_on_a_violation(monkeypatch, caplog):
-    """Deliberate contract: transformers' own (misleading) message still reaches the
-    user, ours lands just before it. A metadata floor must not become a hard stop."""
+    """Must warn, not raise: a metadata floor must not become a hard stop."""
     _install_env(
         monkeypatch,
         ["safetensors>=0.8.0"],
@@ -356,7 +341,7 @@ def test_check_warns_rather_than_raises_on_a_violation(monkeypatch, caplog):
 
 
 def test_a_transformers_stub_in_sys_modules_does_not_break_the_import(monkeypatch, caplog):
-    """find_spec raises when a sys.modules entry has a None __spec__, so the probe must be guarded."""
+    """find_spec raises on a sys.modules entry with no __spec__, so the probe must be guarded."""
     import sys
     import types
 
@@ -370,7 +355,7 @@ def test_a_transformers_stub_in_sys_modules_does_not_break_the_import(monkeypatc
 
 
 def test_check_also_runs_on_the_mlx_branch():
-    """Apple Silicon never reaches _gpu_init, so the check must also be called in the _IS_MLX branch."""
+    """Apple Silicon never reaches _gpu_init, so the _IS_MLX branch must call the check too."""
     import ast
     from pathlib import Path
 

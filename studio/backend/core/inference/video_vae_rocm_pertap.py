@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm only: Conv3d calls whose input or output exceeds 2 GiB (outside autocast) run as one
-Conv2d per temporal tap, fp32 summed with bias once, since stock Conv3d is much slower there
-(gfx1151, torch 2.11, ROCm 7.14); UNSLOTH_VIDEO_VAE_ROCM_PERTAP=0 disables it."""
+"""Windows ROCm: Conv3d over 2 GiB, outside autocast, runs as one Conv2d per temporal tap; stock is much slower."""
 
 from __future__ import annotations
 
@@ -11,18 +9,23 @@ import os
 import sys
 import types
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_ROCM_PERTAP"
-# A call takes the per-tap path when its input or output tensor is larger than this.
+# 0 keeps the stock LTX wrapper, which concatenates the replicated edge frames.
+LTX_EDGES_ENV = "UNSLOTH_VIDEO_VAE_ROCM_LTX_EDGES"
+# Source hash of the diffusers LTX2VideoCausalConv3d.forward the edge offsets reproduce (0.42.1, 0.43.0).
+_LTX_FORWARD_SHA = "cccfd18730efcce3"
 ENGAGE_BYTES = 2**31
-# Output frames per Conv2d batch: the fp32 accumulator of one chunk stays under this.
+# Bounds the fp32 accumulator of one chunk of output frames.
 CHUNK_BYTES = 256 * 2**20
-# Device types the per-tap path runs on (ROCm torch reports "cuda").
+# ROCm torch reports cuda.
 ENGAGE_DEVICE_TYPES = ("cuda",)
 
 _VAE_CLASSES = frozenset({"AutoencoderKLLTX2Video"})
 _MARK = "_unsloth_rocm_pertap"
 _CALLS = "_unsloth_rocm_pertap_calls"
+_EDGE_CALLS = "_unsloth_rocm_ltx_edge_calls"
 
 
 def pertap_disabled() -> bool:
@@ -30,7 +33,7 @@ def pertap_disabled() -> bool:
 
 
 def platform_applies(torch: Any) -> bool:
-    """Windows + ROCm torch (AMD SDK wheels included: the tag may only sit in ``__version__``)."""
+    """AMD SDK wheels may carry the ROCm tag only in __version__."""
     from .rocm_bf16 import is_rocm_torch
     return sys.platform == "win32" and is_rocm_torch(torch)
 
@@ -47,8 +50,8 @@ def pertap_conv3d(
     padding: tuple,
     dilation: tuple,
     groups: int = 1,
+    repeat_left: int | None = None,
 ) -> Any:
-    """Conv3d as one Conv2d per temporal tap (zero padding); fp32 sum, bias once, contiguous."""
     import torch
     import torch.nn.functional as F
 
@@ -61,6 +64,9 @@ def pertap_conv3d(
     B, C, T, H, W = x.shape
     O = int(weight.shape[0])
     tout = _out_size(T, kt, st, 0, dt)
+    if repeat_left is not None:
+        # LTX kT=3, unit temporal stride/dilation, two replicated planes in total.
+        tout = T
     ho = _out_size(H, int(weight.shape[3]), sh, ph, dh)
     wo = _out_size(W, int(weight.shape[4]), sw, pw, dw)
     out = torch.empty((B, O, max(tout, 0), ho, wo), device = x.device, dtype = x.dtype)
@@ -73,7 +79,19 @@ def pertap_conv3d(
         acc = None
         for k in range(kt):
             s = t0 * st + k * dt
-            frames = x[:, :, s : s + st * (n - 1) + 1 : st]  # (B, C, n, H, W)
+            if repeat_left is None:
+                frames = x[:, :, s : s + st * (n - 1) + 1 : st]
+            else:
+                start = s - repeat_left
+                if n == 1:
+                    i = min(max(start, 0), T - 1)
+                    frames = x[:, :, i : i + 1]
+                elif start >= 0 and start + n <= T:
+                    frames = x[:, :, start : start + n]
+                else:
+                    # Only a boundary chunk needs a gather. Clamp handles T=1 and both causalities.
+                    idx = torch.arange(start, start + n, device = x.device).clamp_(0, T - 1)
+                    frames = x.index_select(2, idx)
             frames = frames.transpose(1, 2).reshape(B * n, C, H, W)
             y = F.conv2d(frames, weight[:, :, k], None, (sh, sw), (ph, pw), (dh, dw), groups)
             if acc is None:
@@ -88,7 +106,7 @@ def pertap_conv3d(
     return out
 
 
-# fp16 stays: real LTX-2.3 fp16 decodes on gfx1151 are finite (a synthetic pair can overflow).
+# Real LTX-2.3 fp16 decodes on gfx1151 are finite, so fp16 stays.
 ENGAGE_DTYPES = ("bfloat16", "float16", "float32")
 
 
@@ -103,7 +121,7 @@ def _pertap_eligible(conv: Any, x: Any) -> bool:
     import torch
 
     # is_compiling first: a traced env read guards on the env value and recompiles when it flips
-    if torch.compiler.is_compiling() or pertap_disabled():
+    if _thread_compiling() or pertap_disabled():
         return False
     if x.dim() != 5 or x.device.type not in ENGAGE_DEVICE_TYPES or isinstance(conv.padding, str):
         return False
@@ -142,13 +160,55 @@ def _forward(self: Any, x: Any) -> Any:
     )
 
 
+def _ltx_forward(
+    self: Any,
+    hidden_states: Any,
+    causal: bool = True,
+) -> Any:
+    import torch
+
+    conv = self.conv
+    hooks = torch.nn.modules.module
+    if (
+        not _thread_compiling()
+        and not torch.is_grad_enabled()
+        and type(conv) is torch.nn.Conv3d
+        and getattr(conv.forward, "__func__", None) is _forward
+        and getattr(conv, "_compiled_call_impl", None) is None
+        and not hasattr(conv, "_hf_hook")
+        and not conv._forward_pre_hooks
+        and not conv._forward_hooks
+        and not hooks._global_forward_pre_hooks
+        and not hooks._global_forward_hooks
+        and conv.padding_mode == "zeros"
+        and conv.padding[0] == 0
+        and conv.stride[0] == conv.dilation[0] == 1
+        and self.kernel_size[0] == conv.kernel_size[0] == 3
+        and hidden_states.dim() == 5
+        and hidden_states.shape[2] > 0
+        and hidden_states.numel() * hidden_states.element_size() > ENGAGE_BYTES
+        and _pertap_eligible(conv, hidden_states)
+    ):
+        setattr(conv, _CALLS, getattr(conv, _CALLS, 0) + 1)
+        setattr(self, _EDGE_CALLS, getattr(self, _EDGE_CALLS, 0) + 1)
+        return pertap_conv3d(
+            hidden_states,
+            conv.weight,
+            conv.bias,
+            conv.stride,
+            conv.padding,
+            conv.dilation,
+            conv.groups,
+            repeat_left = 2 if causal else 1,
+        )
+    return type(self).forward(self, hidden_states, causal = causal)
+
+
 def _covered(vae: Any) -> bool:
     return type(vae).__name__ in _VAE_CLASSES and getattr(vae, "decoder", None) is not None
 
 
 def install(vae: Any, logger: Any = None) -> int:
-    """Patch ``vae.decoder``'s Conv3d modules on Windows ROCm; returns how many carry the patch (0 = not installed).
-    Idempotent; skips convs whose forward something else already replaced."""
     if pertap_disabled() or not _covered(vae):
         return 0
     import torch
@@ -167,6 +227,21 @@ def install(vae: Any, logger: Any = None) -> int:
         module.forward = types.MethodType(_forward, module)
         setattr(module, _MARK, True)
         patched += 1
+    if patched and (os.environ.get(LTX_EDGES_ENV) or "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        from .diffusion_vae_noclone import _sha
+        for layer in vae.decoder.modules():
+            if (
+                type(layer).__name__ == "LTX2VideoCausalConv3d"
+                and "forward" not in layer.__dict__
+                and getattr(getattr(layer, "conv", None), _MARK, False)
+                and _sha(type(layer).forward) == _LTX_FORWARD_SHA
+            ):
+                layer.forward = types.MethodType(_ltx_forward, layer)
     if patched and logger is not None:
         logger.info(
             "video.vae_rocm_pertap: %s decoder runs %d Conv3d as per-tap Conv2d when a tensor exceeds %d MiB",
@@ -188,8 +263,14 @@ def install_on_pipe(
 
 
 def pertap_calls(vae: Any) -> int:
-    """How many Conv3d calls in ``vae``'s decoder took the per-tap path since load."""
     decoder = getattr(vae, "decoder", None)
     if decoder is None:
         return 0
     return sum(int(getattr(m, _CALLS, 0)) for m in decoder.modules())
+
+
+def ltx_edge_calls(vae: Any) -> int:
+    decoder = getattr(vae, "decoder", None)
+    if decoder is None:
+        return 0
+    return sum(int(getattr(m, _EDGE_CALLS, 0)) for m in decoder.modules())

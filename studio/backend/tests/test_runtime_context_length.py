@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the shared runtime context-length resolver."""
-
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,13 +58,12 @@ def test_a_module_that_is_itself_a_dict_reads_its_attributes():
 
 
 def test_declared_window_read_from_an_underscore_config():
-    """mlx exposes a checkpoint's config under either name, so both are scanned."""
+    """mlx exposes a checkpoint's config under either name."""
     model = SimpleNamespace(_config = {"max_position_embeddings": 40960})
     assert runtime_context_length(model, 0) == 40960
 
 
 def test_a_placeholder_outer_window_does_not_shadow_the_real_one():
-    """A wrapper carrying 0 / "n/a" must not hide the window on the config below it."""
     model = SimpleNamespace(
         max_position_embeddings = 0,
         args = SimpleNamespace(max_position_embeddings = 40960),
@@ -81,7 +78,7 @@ def test_a_placeholder_outer_window_does_not_shadow_the_real_one():
 
 
 def test_a_config_that_refuses_to_be_read_leaves_the_window_unknown():
-    """PEFT and accelerate wrappers can raise on attribute access, and this runs on every load."""
+    """PEFT and accelerate wrappers can raise on attribute access."""
 
     class _RefusesToLoad:
         @property
@@ -92,7 +89,6 @@ def test_a_config_that_refuses_to_be_read_leaves_the_window_unknown():
 
 
 def test_an_attached_window_wins_without_touching_the_config():
-    """A transformers load always has a requested length, so a raising config is harmless."""
     touched = []
 
     class _RecordsConfigReads:

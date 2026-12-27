@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A pinned cached row loads by path while its picker row keeps the repo id, so ids differ. */
+/** A pinned cached row loads by path but keeps the repo id in the picker. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -44,7 +44,6 @@ test("the load path alone names the resident model", () => {
   );
 });
 
-// windows reports the same directory under either separator and either case
 test("a path naming the same file matches whatever its separators", () => {
   assert.equal(
     residentModelMatchesPick(
@@ -82,7 +81,6 @@ test("a different quant of the same repo is a real reload", () => {
   );
 });
 
-/** A local file load derives its quant label from the filename, which the row never carries. */
 test("a standalone .gguf matches the label the backend derived for it", () => {
   assert.equal(
     residentModelMatchesPick(
@@ -107,7 +105,7 @@ test("a repo row still has to name the resident quant", () => {
   );
 });
 
-/** A newer snapshot reports the same public id, so matching on id alone kept stale weights. */
+/** A newer snapshot reports the same public id. */
 test("a newer snapshot of the resident repo is a real reload", () => {
   assert.equal(
     residentModelMatchesPick(pinnedStatus, {

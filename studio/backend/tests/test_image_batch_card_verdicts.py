@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-request batching admitted per card by a stored G2c verdict (paired upper bound of batched minus solo LPIPS,
-both against a high-precision reference, at most 0.01 over 48 pairs, with the target row bit-identical when only a
-neighbour changes). A card without a verdict keeps today's serial rule."""
-
 from __future__ import annotations
 
 import types
@@ -25,7 +21,11 @@ def _no_local_file(monkeypatch, tmp_path):
 
 def _on_card(monkeypatch, name):
     monkeypatch.setattr(quality, "pipe_device_class", lambda pipe: name)
-    # A word-count tokenizer: "a" and "b" condition to one token, "b c d" to three.
+    # The shipped Anima verdicts were measured on an Auto, bf16 load.
+    monkeypatch.setattr(
+        quality, "pipe_config", lambda pipe: {"precision": "dense", "memory_mode": "auto"}
+    )
+    # Word-count tokenizer: "a" and "b" condition to one token, "b c d" to three.
     return types.SimpleNamespace(
         transformer = object(),
         t5_tokenizer = lambda text, **_: {"input_ids": text.split()},
@@ -64,14 +64,13 @@ def test_anima_fuses_rows_on_a_card_with_a_verdict(monkeypatch, card):
     pipe = _on_card(monkeypatch, card)
     assert batched_forward(record, pipe) is True
     assert adapter_for(record, pipe) is DEFAULT_ADAPTER
-    # The route has no pipe: it lets the engine decide, as for MOSS.
+    # The route has no pipe, so it lets the engine decide.
     assert admits_without_pipe(record) is True
     jobs = [("a", 1), ("a", 2), ("b", 3)]
     assert _generation_chunks(record, jobs, 4, pipe = pipe) == [jobs]
 
 
 def test_anima_chunks_each_conditioned_length_on_its_own(monkeypatch):
-    # One chunk per conditioned-length run.
     from core.inference.diffusion import _generation_chunks
 
     record = _anima()
@@ -121,7 +120,6 @@ def test_anima_engine_policy_follows_the_card(monkeypatch):
         )
         return eng
 
-    # Streamed: a card with a verdict shares calls; one without renders one at a time.
     monkeypatch.setattr("core.inference.diffusion._per_call_activation_scale", lambda state: None)
     assert engine(A100_40, "sequential").request_batching()["mode"] == "any"
     assert engine(OTHER, "sequential").request_batching()["mode"] == "serial"
@@ -135,6 +133,9 @@ def test_a_verdict_lookup_reads_the_pipes_card(monkeypatch):
         return A100_40
 
     monkeypatch.setattr(quality, "pipe_device_class", fake)
+    monkeypatch.setattr(
+        quality, "pipe_config", lambda pipe: {"precision": "dense", "memory_mode": "auto"}
+    )
     pipe = types.SimpleNamespace(transformer = object())
     assert quality.family_card_ok("anima", pipe) is True
     assert calls == [pipe]
@@ -149,7 +150,10 @@ def _sdxl_engine(monkeypatch, card, verdict):
     from test_image_batch_infra import _engine, _verdicts
 
     _verdicts(monkeypatch, {2: verdict})
-    return _engine(device_name = card, family = types.SimpleNamespace(name = "sdxl"))
+    # The shipped SDXL verdict was measured on Low VRAM, unquantized.
+    return _engine(
+        device_name = card, family = types.SimpleNamespace(name = "sdxl"), memory_mode = "low_vram"
+    )
 
 
 NEIGHBOUR_EXACT_WIN = {
@@ -171,15 +175,15 @@ def test_sdxl_seeded_requests_join_a_neighbour_exact_win_on_the_regated_card(mon
 @pytest.mark.parametrize(
     "card, verdict",
     [
-        (OTHER, NEIGHBOUR_EXACT_WIN),  # no G2c verdict on this card
+        (OTHER, NEIGHBOUR_EXACT_WIN),
         (
             "NVIDIA L4",
             dict(NEIGHBOUR_EXACT_WIN, neighbour_exact = False),
-        ),  # the race saw a neighbour move a row
+        ),
         (
             "NVIDIA L4",
             dict(NEIGHBOUR_EXACT_WIN, path = "graph", arm = "batched"),
-        ),  # no verdict for graph replay
+        ),
     ],
 )
 def test_sdxl_seeded_requests_stay_alone_elsewhere(monkeypatch, card, verdict):

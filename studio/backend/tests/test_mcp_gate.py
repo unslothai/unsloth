@@ -303,6 +303,16 @@ def test_other_schemes_and_non_keys_need_a_key(authorization):
     assert response.json() == {"detail": NEED_KEY}
 
 
+def test_an_unset_key_variable_is_named():
+    seed_owner()
+    set_mcp_enabled(True)
+    with TestClient(served(probe_mcp())) as http:
+        for text in ("${UNSLOTH_API_KEY}", "{env:UNSLOTH_API_KEY}", "$UNSLOTH_API_KEY"):
+            response, _result = call_tool(http, {"Authorization": f"Bearer {text}"})
+            assert response.status_code == 401
+            assert text in response.json()["detail"] and "is not set" in response.json()["detail"]
+
+
 def test_a_valid_key_passes_and_a_revoked_one_does_not():
     seed_owner()
     raw_key, row = owner_key()
@@ -654,9 +664,10 @@ def test_a_turned_off_tool_leaves_the_listing_live_and_its_call_is_refused(live_
             )
             assert response.status_code == 200, response.text
 
-        assert listed() == list(tool_names())
+        offered = [name for name in tool_names() if name not in ("find_app_tools", "use_app_tool")]
+        assert listed() == offered
         put(["cancel"])
-        assert listed() == [name for name in tool_names() if name != "cancel"]
+        assert listed() == [name for name in offered if name != "cancel"]
         refused = _rpc(http, cancel, key)
         assert refused["isError"] is True
         assert refused["content"][0]["text"] == (
@@ -664,5 +675,5 @@ def test_a_turned_off_tool_leaves_the_listing_live_and_its_call_is_refused(live_
             "The owner can turn it on in Settings > Agents."
         )
         put([])
-        assert listed() == list(tool_names())
+        assert listed() == offered
         assert "tool_disabled" not in json.dumps(_rpc(http, cancel, key))

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two-card sd-cli split via per-module ``--backend``; sized from nvidia-smi so Studio opens no CUDA context."""
+"""Two-card sd-cli split, sized from nvidia-smi so Studio opens no CUDA context."""
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 from typing import Any, Callable, Optional, Sequence
@@ -14,7 +15,7 @@ from typing import Any, Callable, Optional, Sequence
 DENOISE_HEADROOM_MIB = 2048
 ENCODER_HEADROOM_MIB = 1024
 VAE_DECODE_HEADROOM_MIB = 1536
-# Held back from free MiB: the child's CUDA context (~550 MiB on a T4) plus sd.cpp auto-fit's 512 MiB.
+# Held back from free MiB: the child's CUDA context plus sd.cpp auto-fit's 512 MiB.
 CARD_RESERVE_MIB = 1536
 
 
@@ -24,7 +25,7 @@ class SdCppCardSplit:
     secondary: int
     vae_on_secondary: bool
     reason: str
-    # the diffusion model's blocks across both cards (sd.cpp's own layer split), each card held to its budget
+    # Diffusion blocks are cut across both cards, each held to its budget.
     layer: bool = False
     budgets_mib: tuple[int, int] = (0, 0)
 
@@ -53,7 +54,7 @@ def plan_sd_cpp_split(
     secondary_limits_mib: dict[int, Optional[int]],
     layer_ok: bool = False,
 ) -> tuple[Optional[SdCppCardSplit], str]:
-    """``(split, reason)``. Splits only when one card cannot hold every module; with ``layer_ok`` blocks are cut across both."""
+    """Splits only when one card cannot hold every module."""
     if primary_limit_mib is None:
         return None, f"free memory of cuda:{primary} is unknown"
     if text_encoder_mib <= 0:
@@ -72,7 +73,7 @@ def plan_sd_cpp_split(
     if not limits:
         return None, "no second card with readable free memory"
     best = max(limits, key = lambda o: (limits[o], -o))
-    # each card's room for diffusion blocks; the secondary's is counted after the encoders, the VAE and their working memory
+    # The secondary's room is counted after the encoders, the VAE and their working memory.
     primary_room = primary_limit_mib - DENOISE_HEADROOM_MIB
     secondary_room = (
         limits[best]
@@ -88,7 +89,7 @@ def plan_sd_cpp_split(
         and secondary_room > 0
         and diffusion_mib <= primary_room + secondary_room
     ):
-        # no card holds the diffusion model resident: sd.cpp cuts its blocks in proportion to each card's budget
+        # sd.cpp cuts the diffusion blocks in proportion to each card's budget.
         return (
             SdCppCardSplit(
                 primary = int(primary),
@@ -127,7 +128,6 @@ def plan_sd_cpp_split(
 
 
 def file_mib(path: Optional[str]) -> int:
-    """MiB of a model file; a ``*.index.json`` counts its shards. 0 when unreadable."""
     if not path:
         return 0
     try:
@@ -144,15 +144,25 @@ def file_mib(path: Optional[str]) -> int:
 TEXT_ENCODER_FIELDS: tuple[str, ...] = ("clip_l", "clip_g", "t5xxl", "llm", "llm_vision", "qwen2vl")
 
 
-def card_limit_mib(ordinal: int) -> Optional[int]:
-    """Free MiB minus max(CARD_RESERVE_MIB, VRAM Budget reserve), via nvidia-smi (no CUDA context here). None when unreadable."""
+def card_limit_mib(
+    ordinal: int,
+    *,
+    capped: bool = False,
+    fraction: Optional[float] = None,
+) -> Optional[int]:
+    """``capped``: under a lowered VRAM Budget (``fraction``, else the current one), the ``--max-vram`` the server on
+    this card gets."""
     from .diffusion_device import smi_free_total_mib
     from .diffusion_memory import _user_budget_reserve_mib
 
     free, total = smi_free_total_mib(int(ordinal))
     if free is None:
         return None
-    reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
+    budget_reserve = int(_user_budget_reserve_mib(total or free, fraction) or 0)
+    reserve = max(CARD_RESERVE_MIB, budget_reserve)
+    if capped and budget_reserve:
+        from .sd_cpp_args import GRAPH_CUT_BUDGET_RESERVE_BYTES
+        reserve = budget_reserve + (GRAPH_CUT_BUDGET_RESERVE_BYTES >> 20)
     return max(0, int(free) - reserve)
 
 
@@ -165,7 +175,7 @@ def split_for_load(
     limit_of: Optional[Callable[[int], Optional[int]]] = None,
     logger: Any = None,
 ) -> Optional[SdCppCardSplit]:
-    """Split for this load, else None. Only without offload flags; balanced / low_vram / cpu_offload stay one card."""
+    """Splits only without offload flags; balanced / low_vram / cpu_offload stay on one card."""
     from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
 
     selection = peer_selection(current_selection())
@@ -175,7 +185,7 @@ def split_for_load(
         primary = selection.primary
     if primary is None or int(primary) != int(selection.primary):
         return None
-    limit_of = limit_of or card_limit_mib
+    limit_of = limit_of or functools.partial(card_limit_mib, capped = True)
     if list(offload):
         if logger is not None:
             logger.info("sd_cpp.multigpu: one card (explicit offload %s)", " ".join(offload))
@@ -199,3 +209,142 @@ def split_for_load(
             "sd_cpp.multigpu: %s", split.reason if split is not None else f"one card ({why})"
         )
     return split
+
+
+H3_MULTI_GPU_ENV = "UNSLOTH_H3_NATIVE_MULTI_GPU"
+# sd-server CUDA context plus margin; auto-fit is off here, so CARD_RESERVE_MIB does not apply.
+H3_ENCODER_CARD_RESERVE_MIB = 768
+
+
+def h3_encoder_card_limit_mib(ordinal: int) -> Optional[int]:
+    from .diffusion_device import smi_free_total_mib
+    from .diffusion_memory import _user_budget_reserve_mib
+
+    free, total = smi_free_total_mib(int(ordinal))
+    if free is None:
+        return None
+    reserve = max(H3_ENCODER_CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
+    return max(0, int(free) - reserve)
+
+
+@dataclasses.dataclass(frozen = True)
+class H3EncoderCard:
+    primary: int
+    secondary: int
+    primary_device: str
+    secondary_device: str
+    reason: str
+
+    def flags(self, offload: Sequence[str]) -> list[str]:
+        """sd.cpp prepends *=cpu under --offload-to-cpu, so the later te= wins."""
+        from .sd_cpp_args import device_backend_flags
+
+        if "--clip-on-cpu" in offload:
+            return device_backend_flags(self.primary_device, list(offload))
+        return [
+            *device_backend_flags(
+                self.primary_device, list(offload), te_device = self.secondary_device
+            ),
+            "--params-backend",
+            f"te={self.secondary_device}",
+        ]
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "chosen": "companion_split",
+            "primary": f"cuda:{self.primary}",
+            "secondary": f"cuda:{self.secondary}",
+            "placement": {
+                "diffusion_model": f"cuda:{self.primary}",
+                "text_encoders": f"cuda:{self.secondary}",
+                "vae": f"cuda:{self.primary}",
+                "audio_vae": f"cuda:{self.primary}",
+            },
+            "summary": self.reason,
+        }
+
+
+def plan_h3_encoder_card(
+    *, text_encoder_mib: int, primary: int, secondary_limits_mib: dict[int, Optional[int]]
+) -> tuple[Optional[int], str]:
+    """No streaming fallback on the second card: it gains nothing there, as on the primary."""
+    if text_encoder_mib <= 0:
+        return None, "no text encoder to move"
+    limits = {
+        int(o): int(v)
+        for o, v in secondary_limits_mib.items()
+        if v is not None and int(o) != int(primary)
+    }
+    if not limits:
+        return None, "no second card with readable free memory"
+    best = max(limits, key = lambda o: (limits[o], -o))
+    need = int(text_encoder_mib) + ENCODER_HEADROOM_MIB
+    if need > limits[best]:
+        return None, (
+            f"the text encoder needs {need} MiB resident, cuda:{best} has {limits[best]} MiB after the reserve"
+        )
+    return best, ""
+
+
+def h3_split_for_load(
+    files: Any,
+    *,
+    primary: Optional[int],
+    offload: Sequence[str],
+    memory_mode: Optional[str],
+    device_name_of: Callable[[int], Optional[str]],
+    params_backend_ok: bool,
+    limit_of: Optional[Callable[[int], Optional[int]]] = None,
+    logger: Any = None,
+) -> tuple[Optional[H3EncoderCard], Optional[str]]:
+    from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
+
+    if (os.environ.get(H3_MULTI_GPU_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None, f"{H3_MULTI_GPU_ENV}=0"
+    selection = peer_selection(current_selection())
+    if selection is None or not multigpu_all_enabled() or not selection.secondaries:
+        return None, None
+    if primary is None and selection.automatic:
+        primary = selection.primary
+    if primary is None or int(primary) != int(selection.primary):
+        return None, None
+    if (memory_mode or "auto") not in ("auto", "fast"):
+        return None, f"memory mode '{memory_mode}' keeps one card"
+    if "--clip-on-cpu" in list(offload):
+        return None, "the text encoder runs on the CPU"
+    if not params_backend_ok:
+        return None, "this sd.cpp build has no --params-backend"
+    limit_of = limit_of or h3_encoder_card_limit_mib
+    from .diffusion_memory import vram_budget_scope
+
+    limits = vram_budget_scope("video", load = True)(
+        lambda: {int(o): limit_of(int(o)) for o in selection.secondaries}
+    )()
+    te_mib = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
+    secondary, why = plan_h3_encoder_card(
+        text_encoder_mib = te_mib, primary = int(primary), secondary_limits_mib = limits
+    )
+    if secondary is None:
+        if logger is not None:
+            logger.info("sd_cpp.multigpu: MiniMax-H3 on one card (%s)", why)
+        return None, why
+    primary_device = device_name_of(int(primary))
+    secondary_device = device_name_of(int(secondary))
+    if not primary_device or not secondary_device or primary_device == secondary_device:
+        why = f"cuda:{secondary} has no separate device name in this sd.cpp build"
+        if logger is not None:
+            logger.info("sd_cpp.multigpu: MiniMax-H3 on one card (%s)", why)
+        return None, why
+    split = H3EncoderCard(
+        primary = int(primary),
+        secondary = int(secondary),
+        primary_device = primary_device,
+        secondary_device = secondary_device,
+        reason = (
+            f"multi-GPU: MiniMax-H3 text encoder ({te_mib} MiB) resident on cuda:{secondary} "
+            f"({te_mib + ENCODER_HEADROOM_MIB} of {limits[secondary]} MiB); the denoiser and VAEs on cuda:{primary}"
+        ),
+    )
+    if logger is not None:
+        logger.info("sd_cpp.multigpu: %s", split.reason)
+    return split, None

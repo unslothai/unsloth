@@ -46,6 +46,9 @@ class _Backend:
     def _request_reasoning_kwargs(self, *_args, **_kwargs):
         return None
 
+    def _window_thinking_budget(self, *_args, **_kwargs):
+        return None
+
     def count_chat_tokens(self, *_args, **_kwargs):
         return 2
 
@@ -415,8 +418,7 @@ class _BlockedRespawnBackend(_Backend):
             self.finished.set()
 
 
-# Only a cap: _until returns as soon as the predicate holds. 1 s was too short for a loaded 2-core
-# runner under xdist, where the backend thread's next turn can come later than that.
+# Only a cap: 1 s was too short for loaded xdist runners.
 _UNTIL_TIMEOUT_S = 15
 
 

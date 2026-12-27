@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The pre-tokenized cap scan answers from Arrow lengths when it can, and its verdict
-never differs from the row-by-row pass it short-circuits."""
+"""The Arrow cap scan must match the row pass."""
 
 from __future__ import annotations
 
@@ -49,11 +48,11 @@ def _load_helpers():
 rl, _SOURCE = _load_helpers()
 
 
-def _inlined():
+def _inlined(cap = CAP):
     start = _SOURCE.index('"    def _unsloth_within_cap(_ds):\\n"')
     end = _SOURCE.index('"    def _unsloth_splits_within_cap(_ev):\\n"')
     body = "".join(re.findall(r'^\s*"((?:[^"\\]|\\.)*)"\s*$', _SOURCE[start:end], re.MULTILINE))
-    namespace = {"_unsloth_cap": CAP, "_UNSLOTH_SCAN_ROWS": 1024}
+    namespace = {"_unsloth_cap": cap, "_UNSLOTH_SCAN_ROWS": 1024}
     exec(textwrap.dedent(body.encode().decode("unicode_escape")), namespace)
     return namespace["_unsloth_within_cap"]
 
@@ -165,8 +164,9 @@ def test_both_copies_match_the_row_pass(name):
 
 def test_arrow_never_claims_what_the_rows_deny():
     for name, ds in SHAPES.items():
-        if rl._arrow_within_cap(ds, CAP) is True:
-            assert _row_pass(ds) is True, name
+        verdict = rl._arrow_within_cap(ds, CAP)
+        if verdict is not None:
+            assert _row_pass(ds) is verdict, name
 
 
 def test_a_plain_split_is_answered_without_reading_a_row(monkeypatch):
@@ -181,3 +181,6 @@ def test_a_plain_split_is_answered_without_reading_a_row(monkeypatch):
     monkeypatch.setattr(Dataset, "__getitem__", refuse)
     assert rl.pretokenized_within_cap(ds, CAP) is True
     assert _inlined()(ds) is True
+    # One row over the cap is seen from the lengths too.
+    assert rl.pretokenized_within_cap(ds, 2) is False
+    assert _inlined(cap = 2)(ds) is False

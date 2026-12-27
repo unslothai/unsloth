@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+import base64
+import os
 import re
 import time
 import uuid
@@ -28,8 +30,9 @@ from pydantic import (
 )
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
+from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
-from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,
@@ -43,6 +46,7 @@ from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
+from utils.device_sync_settings import sniff_image_type
 from utils.reasoning_budget import validate_reasoning_budget_message
 
 # A 24 MB reference audio as a base64 data URL, with room for its header.
@@ -70,8 +74,7 @@ def strip_named_quant(request):
 
 
 def resolve_inventory_handle(value: str) -> str:
-    """Turn a `ref:...` inventory identity back into the path it stands for. A reference this
-    process did not issue is left as it arrived. Decides nothing about authorization."""
+    """Decides nothing about authorization."""
     if not isinstance(value, str) or not value.startswith("ref:"):
         return value
     try:
@@ -90,8 +93,6 @@ MlxOffload = Optional[Union[Literal["auto", "off"], float]]
 
 
 def _mlx_offload_amount(value: Any) -> Any:
-    """``None`` (the default, as ``"auto"``), ``"auto"``, ``"off"``, or the fraction to read from
-    disk, in (0, 1]."""
     if value is None or value in ("auto", "off"):
         return value
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
@@ -118,7 +119,16 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine_mtp: Literal["auto", "on", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    engine_parallel_requests: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 64,
+        description = "Requests Strata answers at once (strata launch --parallel). Unset lets Strata fit it.",
+    )
+    engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
         "'vllm' and 'sglang' require an installed optional engine.",
@@ -140,6 +150,13 @@ class LoadRequest(BaseModel):
         description = "Opaque client attempt ID for scoped in-flight cancellation",
     )
 
+    expected_resident: Optional[tuple[str, Optional[str]]] = Field(
+        None,
+        description = "Only load if the model identifier and GGUF variant still match the picker.",
+    )
+    require_idle: bool = Field(
+        False, description = "Refuse this load if the chat server is occupied at admission."
+    )
     force_reload: bool = Field(
         False,
         description = "Start a fresh runtime even when the active settings already match",
@@ -166,7 +183,7 @@ class LoadRequest(BaseModel):
         le = MAX_REQUESTABLE_CONTEXT,
         description = (
             "Maximum sequence length. Send 0 to let a backend that sizes its own window "
-            "(llama.cpp or MLX) choose the context itself."
+            "(llama.cpp, MLX or the Strata engine) choose the context itself."
         ),
     )
     max_seq_length_auto_derived: bool = Field(
@@ -174,6 +191,9 @@ class LoadRequest(BaseModel):
         description = "max_seq_length is the previous load's fitted context, not a user choice",
     )
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
+    mlx_preserve_dtype: bool = Field(
+        False, description = "Use the saved dtype of a dense local MLX checkpoint"
+    )
     is_lora: bool = Field(False, description = "Whether this is a LoRA adapter")
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization variant (e.g. 'Q4_K_M')"
@@ -581,8 +601,7 @@ class LoadRequest(BaseModel):
     )
     @classmethod
     def _no_booleans(cls, value: Any) -> Any:
-        # bool is an int: `true` would launch --batch-size 1 and llama-server aborts (500 not 422).
-        # Kept off the annotation: an Annotated BeforeValidator leaks Field bounds into OpenAPI.
+        # bool is an int, so reject it here; an Annotated BeforeValidator would leak Field bounds into OpenAPI.
         if isinstance(value, bool):
             raise ValueError("Expected a number, got a boolean.")
         return value
@@ -703,8 +722,8 @@ class TranscribeRequest(SttContextSettings):
     )
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers' (default), 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp)",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
+        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -722,8 +741,8 @@ class SttLoadRequest(SttContextSettings):
     model: Optional[str] = Field(None, description = "STT model id; defaults server-side")
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers' (default), 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp)",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
+        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -782,7 +801,16 @@ class ValidateModelRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = "auto"
+    engine_mtp: Literal["auto", "on", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    )
+    engine_parallel_requests: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 64,
+        description = "Requests Strata answers at once (strata launch --parallel). Unset lets Strata fit it.",
+    )
+    engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
@@ -806,6 +834,7 @@ class ValidateModelRequest(BaseModel):
     # Intended load settings so the coexistence check matches the follow-up /load.
     max_seq_length: int = Field(0, ge = 0, le = MAX_REQUESTABLE_CONTEXT)
     load_in_4bit: bool = Field(True)
+    mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
@@ -946,8 +975,11 @@ class ManagedEngineOffer(BaseModel):
     """Optional engines that can run a checkpoint the Default engine cannot."""
 
     quantization: str = Field(..., description = "quant_method from the checkpoint's config.json")
-    engines: List[Literal["vllm", "sglang"]] = Field(
+    engines: List[EngineName] = Field(
         ..., description = "Engines this host can run, in the order to offer them"
+    )
+    names: Dict[str, str] = Field(
+        default_factory = dict, description = "Display name of each offered engine"
     )
 
 
@@ -1052,8 +1084,14 @@ class TransformersUpgradeCheckResponse(BaseModel):
     )
     requires_trust_remote_code: bool = Field(
         False,
+        description = "Whether the repo ships code a load would run (any auto_map), so the "
+        "remote-code consent applies.",
+    )
+    custom_code_fallback: Optional[bool] = Field(
+        None,
         description = "Whether the model can load on the CURRENT transformers through its own "
-        "repo code, so a declined (or unavailable) install still has a path forward.",
+        "repo code, so a declined (or unavailable) install still has a path forward. A tokenizer- "
+        "or processor-only auto_map cannot build a missing architecture.",
     )
     latest_tier_active: bool = Field(
         False,
@@ -1114,6 +1152,11 @@ class ValidateModelResponse(BaseModel):
     requires_trust_remote_code: bool = Field(
         False,
         description = "Whether the model defaults require trust_remote_code to be enabled for loading.",
+    )
+    custom_code_fallback: Optional[bool] = Field(
+        None,
+        description = "With requires_transformers_upgrade: whether the model's own repo code can "
+        "load it on the current transformers instead of installing.",
     )
     requires_security_review: bool = Field(
         False,
@@ -1176,6 +1219,12 @@ class EstimateMemoryRequest(BaseModel):
     model_path: str = Field(..., description = "Model identifier or local path")
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization to price (e.g. Q4_K_M); the picked variant."
+    )
+    engram_precision: Optional[str] = Field(
+        None,
+        max_length = 32,
+        pattern = r"^[A-Za-z0-9_]*$",
+        description = "Standalone Engram table precision to price, if selected.",
     )
     hf_token: Optional[str] = Field(None, description = "Token for gated repositories")
     native_path_lease: Optional[str] = Field(
@@ -1267,6 +1316,14 @@ class EstimateMemoryRequest(BaseModel):
         None,
         description = "Pass-through llama-server flags. Read, not just carried: -c, "
         "-nkvo, --swa-full and the cache-type flags all move this estimate.",
+    )
+
+    load_mode: Optional[Literal["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]] = Field(
+        None,
+        description = (
+            "As /load's load_mode. Decides whether an oversized load on an integrated GPU "
+            "is memory-mapped at launch, which leaves its lookup tables on disk."
+        ),
     )
 
     max_seq_length: Optional[int] = Field(
@@ -1532,8 +1589,8 @@ class EstimateMemoryResponse(BaseModel):
     )
     moe_offload_unmodelled: bool = Field(
         False,
-        description = "True when --n-cpu-moe is set: experts move per-tensor, not "
-        "per-block, so the GPU/host split above ignores it and reads high.",
+        description = "True when a tensor override (-ot, --n-cpu-moe) could not be placed: "
+        "no readable tensor table, or a pattern Python cannot read. The GPU figure may be off.",
     )
     lookup_table_bytes: int = Field(
         0,
@@ -1658,7 +1715,7 @@ class MemoryEstimate(BaseModel):
     layer_count: Optional[int] = Field(None, description = "GGUF block_count, when readable")
     gpu_layers: Optional[int] = Field(None, description = "Layers placed on the GPU, when known")
     moe_offload_unmodelled: bool = Field(
-        False, description = "--n-cpu-moe is set, so the GPU figure reads high"
+        False, description = "A tensor override could not be placed, so the GPU figure may be off"
     )
     lookup_table_bytes: int = Field(
         0, description = "Lookup-only tables in the model file, never charged to the GPU"
@@ -1783,12 +1840,19 @@ class MlxOffloadStatus(BaseModel):
 class _InferenceRuntimeFields(BaseModel):
     """Runtime fields shared by load and status responses."""
 
+    gguf_lora: Optional[str] = Field(
+        None,
+        description = "File name of the LoRA adapter GGUF llama.cpp applies on top of the "
+        "loaded base GGUF (llama-server --lora), or null when the GGUF runs alone.",
+    )
     engine_parallelism: Literal["tensor", "pipeline", "data"] = "tensor"
     engine_precision: Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"] = "auto"
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine_mtp: Literal["auto", "on", "off"] = "auto"
+    engine_parallel_requests: Optional[int] = None
+    engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "
         "'vllm' and 'sglang' denote optional managed engines.",
@@ -1814,6 +1878,7 @@ class _InferenceRuntimeFields(BaseModel):
     speaks: bool = Field(
         False, description = "Whether model can answer a spoken question in its own voice"
     )
+    chat_audio: bool = Field(False, description = "Whether an MLX model hears clips in its chat")
     audio_family: Optional[str] = Field(
         None, description = "Loader family of an audio GGUF model (e.g. kokoro_tts, minimax_music3)."
     )
@@ -1987,8 +2052,7 @@ class _InferenceRuntimeFields(BaseModel):
     reasoning_budget_message: str = Field(
         "", description = "Effective llama-server reasoning-budget exhaustion message."
     )
-    # Echo what the load asked for: the effective pair folds in LLAMA_ARG_THINK_BUDGET* env, which
-    # a client cannot reproduce, so comparing against it reloads forever.
+    # Echoes the request: the effective values fold in env, so comparing against them reloads forever.
     requested_reasoning_budget: int = Field(
         -1, description = "Reasoning token budget this load requested, before the environment."
     )
@@ -2001,7 +2065,11 @@ class _InferenceRuntimeFields(BaseModel):
     )
     preserve_thinking_default: bool = Field(
         False,
-        description = "Default preserve_thinking value resolved for the active model family",
+        description = "Default preserve_thinking value resolved for the active chat template",
+    )
+    reasoning_effort_default: Optional[str] = Field(
+        None,
+        description = "Default reasoning_effort level for the active model family, when it has one",
     )
     supports_tools: bool = Field(
         False,
@@ -2011,8 +2079,22 @@ class _InferenceRuntimeFields(BaseModel):
         None,
         description = (
             "KV cache data type for K and V "
-            "(e.g. 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'f32')"
+            "(e.g. 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'f32') "
+            "as requested; None when the load left it to Auto, even if Auto stepped it down "
+            "(see effective_cache_type_kv)"
         ),
+    )
+    effective_cache_type_kv: Optional[str] = Field(
+        None,
+        description = (
+            "KV cache data type the running llama-server was launched with for K and V: "
+            "the requested one, or the q8_0 Auto stepped to so the context fits; "
+            "None when Studio passed no type (llama.cpp default or an inherited env type)"
+        ),
+    )
+    cache_type_kv_auto_stepped: bool = Field(
+        False,
+        description = "Whether Auto stepped the KV cache below f16 to keep the context",
     )
     is_mlx: bool = Field(False, description = "Whether the active model is served by the MLX backend")
     is_npu: bool = Field(
@@ -2098,6 +2180,9 @@ class _InferenceRuntimeFields(BaseModel):
         description = "Why requested Neural Engine prefill is not active, as unsloth_zoo reports it "
         "(for example no_neural_engine, no_eligible_mlps, no_gain, not_enough_memory or released)",
     )
+    mlx_preserve_dtype: Optional[bool] = Field(
+        None, description = "Whether the MLX load requested saved precision"
+    )
     mlx_fast_verify: Optional[bool] = Field(
         None, description = "Whether MLX Fast Verify is active for the loaded model"
     )
@@ -2136,9 +2221,9 @@ class _InferenceRuntimeFields(BaseModel):
     spec_drafter_kind: Optional[str] = Field(
         None,
         description = (
-            "Which drafter the resolution was about: 'mtp', 'dspark' or "
-            "'dflash' ('eagle3' or 'ngram' too on MLX, where 'mtp' also names a Gemma "
-            "assistant). Needed "
+            "Which drafter the resolution was about: 'mtp', 'dspark', "
+            "'dflash', or 'ngram' for a drafterless n-gram launch ('eagle3' too on MLX, "
+            "where 'mtp' also names a Gemma assistant). Needed "
             "because Auto resolves the kind itself, so speculative_type still "
             "reads 'auto', and a fallback leaves the engaged type at 'default': "
             "neither still says which file the UI should tell the user to fix."
@@ -2155,6 +2240,12 @@ class _InferenceRuntimeFields(BaseModel):
             "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
             "GPU but the drafter's reserve does not, and Auto keeps the context "
             "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
+            "spills so many experts to system RAM that its DSpark sidecar decodes "
+            "slower than no drafter, and the sidecar's reserve would spill more; "
+            "select DSpark in Settings to force it. Qwen3.8-Flash-Next likewise drops "
+            "its separate MTP drafter when its experts spill below the resident-share "
+            "floor; select MTP in Settings to force it. "
             "'mla_mtp_disabled' -> "
             "an Auto-mode policy downgrade: the model is MLA (GLM-5.2 et al.) "
             "whose llama.cpp MTP path runs slower than no speculation, so Auto "
@@ -2165,6 +2256,8 @@ class _InferenceRuntimeFields(BaseModel):
             "only part of it, where the recurrent rollback copies cost more "
             "layers than the drafting wins back -- updating won't help; choose "
             "MTP in Settings to force it. "
+            "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
+            "an MTP drafter. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -2255,6 +2348,13 @@ class _InferenceRuntimeFields(BaseModel):
             "Token embeddings stay here even when every layer is on the GPU."
         ),
     )
+    disk_table_mib: Optional[float] = Field(
+        None,
+        description = (
+            "MiB of host_weights_mib that are a lookup table (Engram / per-layer embeddings) "
+            "llama.cpp reads from disk row by row instead of loading."
+        ),
+    )
     gpu_backend_unavailable: bool = Field(
         False,
         description = (
@@ -2262,6 +2362,10 @@ class _InferenceRuntimeFields(BaseModel):
             "reported none, meaning its GPU backend did not initialise. Separates a "
             "backend failure from a fit that placed no layers; both log 0/M."
         ),
+    )
+    gpu_backend_error: Optional[str] = Field(
+        None,
+        description = "Why gpu_backend_unavailable is set, when Unsloth could establish it.",
     )
     offload_overridden: bool = Field(
         False,
@@ -2359,6 +2463,20 @@ class _InferenceRuntimeFields(BaseModel):
             "when the load left it at the llama.cpp default (or to extra args / env)."
         ),
     )
+    effective_n_batch: Optional[int] = Field(
+        None,
+        description = (
+            "Batch size the running llama-server uses after defaults, extra args, env "
+            "and llama.cpp's context cap; None off GGUF and before a load."
+        ),
+    )
+    effective_n_ubatch: Optional[int] = Field(
+        None,
+        description = (
+            "Micro-batch size the running llama-server uses (capped at the batch size); "
+            "None off GGUF and before a load."
+        ),
+    )
     requested_load_mode: Optional[str] = Field(
         None,
         description = (
@@ -2419,6 +2537,7 @@ class LoadResponse(_InferenceRuntimeFields):
     display_name: str = Field(..., description = "Display name of the model")
     is_lora: bool = Field(False, description = "Whether model is a LoRA adapter")
     is_gguf: bool = Field(False, description = "Whether model is a GGUF model (llama.cpp)")
+    gguf_variant: Optional[str] = Field(None, description = "Loaded GGUF quantization")
     is_local_model: bool = Field(
         False, description = "Whether the loaded model came from a local filesystem path"
     )
@@ -2471,7 +2590,10 @@ class LoadProgressResponse(BaseModel):
         description = (
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
-            "RAM via mmap), 'ready' (llama-server reported healthy), or null "
+            "RAM via mmap), 'downloading' (a managed engine such as Strata is "
+            "downloading the model itself, or the load is fetching the projector "
+            "or drafter named in 'file'; bytes are of that download), 'ready' "
+            "(llama-server reported healthy), or null "
             "when no load is in flight."
         ),
     )
@@ -2486,6 +2608,17 @@ class LoadProgressResponse(BaseModel):
         description = "Total bytes across all GGUF shards for the active model.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
+    file: Optional[str] = Field(
+        None,
+        description = "Name of the projector or drafter file the load is downloading; else null.",
+    )
+    warning: Optional[str] = Field(
+        None,
+        description = (
+            "Advisory recorded before the llama-server launch (the Windows GPU commit warning), "
+            "so the UI can show it while the load runs; null when there is none or once ready."
+        ),
+    )
 
 
 class LlamaFlagCatalogResponse(BaseModel):
@@ -2556,6 +2689,22 @@ class LlamaFlagCatalogResponse(BaseModel):
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
+    kv_cache_context_total: Optional[int] = Field(
+        None, description = "GGUF KV capacity across all slots, in tokens. May include padding."
+    )
+    kv_cache_unified: Optional[bool] = Field(
+        None, description = "Whether parallel GGUF requests share the KV pool."
+    )
+    vram_fit_context_length: Optional[int] = Field(
+        None, description = "Load-time estimate of the context fitting in GPU or Metal memory."
+    )
+    context_sizing_reason: Optional[str] = Field(
+        None, description = "How the GGUF load and parallel slots determine the served window."
+    )
+    load_in_flight: bool = Field(
+        False,
+        description = "A chat load is pending or running, without exposing its model or account.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -2564,8 +2713,18 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         None,
         description = "True when resident_mib is model buffers on the GPUs /api/system reports, false for system RAM (a CPU-only llama.cpp build, an NPU model), null when unknown (Vulkan or SYCL buffers are not parsed).",
     )
+    resident_vulkan_mib: Optional[dict[int, int]] = Field(
+        None,
+        description = "A Vulkan llama.cpp build's device buffers in MiB by Vulkan ordinal (the index of /api/system's inference_gpu devices, whose is_displayed_gpu says which are displayed cards); null off Vulkan.",
+    )
     active_model: Optional[str] = Field(
         None, description = "Currently active model display identifier"
+    )
+    native_load_id: Optional[str] = Field(
+        None, description = "Opaque identity of a native GGUF load whose path cannot be published."
+    )
+    is_embedding: bool = Field(
+        False, description = "Whether the loaded GGUF serves embeddings only, not chat."
     )
     model_identifier: Optional[str] = Field(
         None,
@@ -2669,6 +2828,13 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
             "client need not reload for it. None on a backend too old to report it."
         ),
     )
+    spec_dflash_sidecar_absent: Optional[bool] = Field(
+        None,
+        description = (
+            "The repo publishes no DFlash drafter for this model, so 'drafter_not_found' is "
+            "not a network fault. None on a backend too old to report it."
+        ),
+    )
     tensor_parallel_dropped_by_arch_gate: Optional[bool] = Field(
         None,
         description = (
@@ -2729,11 +2895,33 @@ class TextContentPart(BaseModel):
     text: str
 
 
+_BARE_BASE64_HEAD = re.compile(r"[A-Za-z0-9+/=_\s-]{16,64}")
+
+
+def _sniff_bare_base64_mime(head: str) -> str:
+    compact = "".join(head.split())[:16]
+    try:
+        raw = base64.b64decode(compact[: len(compact) & ~3], altchars = b"-_", validate = True)
+    except ValueError:
+        raw = b""
+    return sniff_image_type(raw) or "image/png"
+
+
 class ImageUrl(BaseModel):
     """Image URL object — supports data URIs and remote URLs."""
 
     url: str = Field(..., description = "data:image/png;base64,... or https://...")
     detail: Optional[Literal["auto", "low", "high", "original"]] = "auto"
+
+    @field_validator("url")
+    @classmethod
+    def _bare_base64_as_data_url(cls, value: str) -> str:
+        # Every backend reads data URLs; only llama-server reads a bare payload.
+        stripped = value.strip()
+        head = stripped[:64]
+        if _BARE_BASE64_HEAD.fullmatch(head):
+            return f"data:{_sniff_bare_base64_mime(head)};base64,{stripped}"
+        return value
 
 
 class ImageContentPart(BaseModel):
@@ -2839,7 +3027,8 @@ class InputAudioContentPart(BaseModel):
     type: Literal["input_audio"]
     input_audio: InputAudio
     studio_replay: Optional[Literal[True]] = Field(
-        None, description = "[x-unsloth] Replay audio on its original user turn for GGUF chat."
+        None,
+        description = "[x-unsloth] Replay audio on its original user turn (GGUF, or MLX on Apple Silicon).",
     )
 
 
@@ -2949,6 +3138,15 @@ class ChatMessage(BaseModel):
             and any(isinstance(part, VideoContentPart) for part in self.content)
         ):
             raise ValueError(f'"video_url" parts are not valid on role="{self.role}" messages.')
+        if (
+            self.role in ("system", "developer")
+            and isinstance(self.content, list)
+            and any(isinstance(part, ImageContentPart) for part in self.content)
+        ):
+            raise ValueError(
+                f'"image_url" parts are not valid on role="{self.role}" messages; '
+                "send the image in a user message."
+            )
 
         if self.role == "tool":
             # OpenAI accepts empty tool results; normalize to "" instead of a 400.
@@ -2975,9 +3173,7 @@ class ThinkingConfig(BaseModel):
 
 
 def resolve_thinking_onto_enable_thinking(request):
-    """Map Anthropic-style ``thinking`` onto the internal ``enable_thinking``. ``enable_thinking`` wins
-    when both are given. Shared with counting, which must resolve the reasoning preamble exactly as
-    the completion does."""
+    """Shared with token counting, which must resolve the reasoning preamble as completion does."""
     if request.thinking is not None and request.enable_thinking is None:
         # Derived, not an x-unsloth override: kept out of model_fields_set so precedence ranks it below nested controls; covers explicit null.
         object.__setattr__(request, "enable_thinking", request.thinking.type == "enabled")
@@ -3031,8 +3227,7 @@ def _normalize_permission_mode(value: Any) -> Any:
 
 
 def _normalize_sandbox_level(value: Any) -> Any:
-    # Unlike permission_mode, an unknown level is a 422: degrading it either way would guess at
-    # the isolation the user picked. Absent or null is "high", today's behaviour.
+    # An unknown level is a 422: degrading it would guess at the isolation the user picked.
     if value is None:
         return "high"
     if isinstance(value, str):
@@ -3061,20 +3256,41 @@ class SandboxAttachment(BaseModel):
     name: str = Field(..., max_length = 1024)
 
 
+_CHAT_NULL_IS_OMITTED_FIELDS = frozenset(
+    {"stream", "temperature", "top_p", "presence_penalty", "frequency_penalty"}
+)
+
+
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request.
 
-    Non-OpenAI extension fields are marked with 'x-unsloth'."""
+    Non-OpenAI extension fields are marked with 'x-unsloth'. A null `stream`, `temperature`,
+    `top_p`, `presence_penalty` or `frequency_penalty` counts as omitted, as in OpenAI's schema."""
 
     model_config = {"extra": "allow"}
     # "off" with the client's own confirm_tool_calls=false: no prompt at all, even without OS isolation.
     _off_confirm_opt_out: bool = PrivateAttr(default = False)
     # Anthropic web_search allowed/blocked domains; server-side only, never a request field.
     _website_policy: Optional[dict] = PrivateAttr(default = None)
+    # The connected llama-server's template, so the token counter prices the date as it is sent.
+    _served_template: Optional[str] = PrivateAttr(default = None)
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
+    _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
+    _scheduled_seed: Optional[int] = PrivateAttr(default = None)
+    _scheduled_pictures: Optional[list] = PrivateAttr(default = None)
+    _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
+    _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
+    expected_native_load_id: Optional[str] = Field(
+        None, exclude = True, description = "Require this native GGUF to still be loaded at admission."
+    )
+    unsloth_background: bool = Field(
+        False,
+        exclude = True,
+        description = "[x-unsloth] Let up to three newer interactive requests pass this queued GGUF request.",
+    )
     model: str = Field(
         "default",
         description = "Model identifier (informational; the active model is used)",
@@ -3137,9 +3353,9 @@ class ChatCompletionRequest(BaseModel):
             "OpenAI function-tool definitions. When provided without `enable_tools=true`, "
             "Unsloth forwards the tools to the backend so the model returns structured "
             "tool_calls for the client to execute (standard OpenAI function calling). "
-            "With `enable_tools=true` on a GGUF model they are offered beside Unsloth's "
-            "tools: Unsloth runs its own tools, and a call to one of these ends the turn as "
-            "tool_calls with finish_reason `tool_calls`."
+            "With `enable_tools=true` they are offered beside Unsloth's tools: Unsloth runs "
+            "its own tools, and a call to one of these ends the turn as tool_calls with "
+            "finish_reason `tool_calls`."
         ),
     )
     tool_choice: Optional[Union[str, dict]] = Field(
@@ -3282,6 +3498,21 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    create_image_server: Optional[str] = Field(
+        None,
+        min_length = 1,
+        description = (
+            "The Unsloth tools MCP server, when the user's Create image switch is on for this "
+            "turn; its generate_image tool gets the Create image hint."
+        ),
+    )
+    temporary_chat: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] The chat thread_id names is not saved: what its tools make for the "
+            "Images, Video and Audio pages and the Library is not listed there until it is."
+        ),
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (
@@ -3297,6 +3528,11 @@ class ChatCompletionRequest(BaseModel):
     mcp_enabled: Optional[bool] = Field(
         None,
         description = "[x-unsloth] When true, append tools from every enabled MCP server to this request's tool list.",
+    )
+    mcp_server_ids: Optional[list[Annotated[str, Field(max_length = 256)]]] = Field(
+        None,
+        max_length = 64,
+        description = "[x-unsloth] Only these MCP servers' tools, when mcp_enabled is true. None means every enabled server.",
     )
     mcp_image: Optional[str] = Field(
         None,
@@ -3358,7 +3594,8 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "[x-unsloth] When false, a tool call identical to one that already "
             "succeeded in this response runs again instead of being answered "
-            "with a duplicate notice. Default on."
+            "with a duplicate notice. A repeated terminal or python command always "
+            "runs again until its output has stopped changing. Default on."
         ),
     )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = Field(
@@ -3425,6 +3662,14 @@ class ChatCompletionRequest(BaseModel):
         ge = 1,
         description = "[x-unsloth] Timeout in seconds for each tool call execution (9999 = no limit).",
     )
+    background_tool_calls: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] With thread_id: a python or terminal call still running at "
+            "tool_call_timeout keeps running in the background instead of being stopped, and the "
+            "model gets a background_task tool to check on, wait for or stop it."
+        ),
+    )
     run_tools_locally: Optional[bool] = Field(
         None,
         description = (
@@ -3465,7 +3710,7 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, thread_id?, default_top_k?, mode?, autoinject?, "
+            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
             "autoinject_min_score?}. Candidate pools and the RRF constant come from "
             "server config. The model never sees this; the server resolves which "
             "documents to search."
@@ -3484,6 +3729,10 @@ class ChatCompletionRequest(BaseModel):
     provider_reasoning_config: Optional[ProviderReasoningConfig] = Field(
         None,
         description = "[x-unsloth] Explicit Custom reasoning dialect; saved provider configuration takes precedence.",
+    )
+    provider_request_usage: bool = Field(
+        False,
+        description = "[x-unsloth] Ask a Custom endpoint for streamed usage; saved provider configuration takes precedence.",
     )
     provider_type: Optional[str] = Field(
         None,
@@ -3536,9 +3785,7 @@ class ChatCompletionRequest(BaseModel):
     @field_validator("enable_prompt_caching", mode = "before")
     @classmethod
     def _coerce_enable_prompt_caching(cls, value: Any) -> Any:
-        """Coerce JSON bool strings back to bool. Widening to Union[bool, str] for
-        Gemini cache names would let `"false"` read as truthy, so canonical bool
-        literals are coerced to keep explicit opt-outs working."""
+        """Bool strings are coerced, else "false" would read as truthy in Union[bool, str]."""
         if isinstance(value, str):
             lowered = value.strip().lower()
             # Pydantic v1 bool table; anything else stays a string (Gemini cachedContent path).
@@ -3567,12 +3814,12 @@ class ChatCompletionRequest(BaseModel):
         ge = 1,
         le = 2_000_000,
         description = (
-            "[x-unsloth] External provider context compaction trigger, in tokens. "
-            "Ignored unless context_overflow "
+            "[x-unsloth] External provider context compaction trigger: the prompt size, "
+            "in tokens, past which the chat compacts. Ignored unless context_overflow "
             "is truncate_oldest, in which case Unsloth asks the same model to "
             "summarise the oldest turns, keeps the recent ones verbatim and "
             "reuses the summary on later turns of a saved thread, so the prompt "
-            "and the reply fit within it before forwarding. If the summary call "
+            "fits under it before forwarding; the reply takes the rest of the window. If the summary call "
             "fails the oldest turns are evicted instead, archived for recall on a saved thread."
         ),
     )
@@ -3588,9 +3835,12 @@ class ChatCompletionRequest(BaseModel):
         ge = 10,
         le = 100,
         description = (
-            "[x-unsloth] The connection's \"Auto-compact at\" share of the model's window, in "
-            "percent. Where Unsloth reads the window from a self-hosted server (no "
-            "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default."
+            '[x-unsloth] "Auto-compact at": the share of the model\'s window, in percent, '
+            "the prompt may fill before the chat compacts (at most 90% is used, so the reply "
+            "keeps room). Where Unsloth reads the window from a self-hosted server (no "
+            "compaction_threshold, or Ollama's loaded num_ctx), it replaces the 75% default. "
+            "Local GGUF engines honour it too with context_overflow=truncate_oldest; unset "
+            "keeps the loaded context minus the reply reserve."
         ),
     )
     compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
@@ -3649,20 +3899,28 @@ class ChatCompletionRequest(BaseModel):
     fast_mode: Optional[bool] = Field(
         None,
         description = (
-            "[x-unsloth] Anthropic fast-mode toggle. On Claude Opus 4.6 / "
-            "4.7 adds the `fast-mode-2026-02-01` beta header and sends "
-            "`speed: 'fast'` for higher OTPS at premium pricing. Silently "
-            "ignored on every other model + provider. See "
-            "https://platform.claude.com/docs/en/build-with-claude/fast-mode"
+            "[x-unsloth] Request priority service for ChatGPT subscription chats "
+            "or fast generation for supported Anthropic models."
         ),
     )
 
+    @model_validator(mode = "before")
+    @classmethod
+    def _null_openai_fields_are_omitted(cls, data: Any) -> Any:
+        # Dropped, not coalesced: model_fields_set must not list them, or recommended sampling is skipped.
+        if isinstance(data, dict) and any(
+            data.get(name, ...) is None for name in _CHAT_NULL_IS_OMITTED_FIELDS
+        ):
+            data = {
+                key: value
+                for key, value in data.items()
+                if value is not None or key not in _CHAT_NULL_IS_OMITTED_FIELDS
+            }
+        return data
+
     @model_validator(mode = "after")
     def _resolve_missing_tool_call_ids(self) -> "ChatCompletionRequest":
-        """Fill missing tool_call_id by walking back to the preceding assistant. OpenAI / Anthropic
-        passthrough require the result id to match the assistant's tool_calls[].id. Prefer
-        function.name match, else first unconsumed tool_call; synth a random id only if none exists.
-        A user turn breaks the lookup."""
+        """Fill a missing tool_call_id from the preceding assistant's tool calls; a user turn breaks the lookup."""
         # One forward pass with an index instead of an O(n^2) backward rescan.
         messages = self.messages
         # The first pass only feeds the second; when every tool_call_id is present there is nothing to do.
@@ -3755,11 +4013,7 @@ class ChatCompletionRequest(BaseModel):
 
     @model_validator(mode = "after")
     def _promote_extra_audio(self) -> "ChatCompletionRequest":
-        """Keep ``audio_base64`` the first clip whenever any clip is attached.
-
-        Every capability, size and routing check keys on that field, so a request carrying
-        only ``extra_audio_base64`` must not slip past them as audio-free.
-        """
+        """Every capability, size and routing check keys on audio_base64, so fill it from extras."""
         extra = [clip for clip in self.extra_audio_base64 or [] if clip]
         if not self.audio_base64 and extra:
             self.audio_base64 = extra.pop(0)
@@ -3783,9 +4037,7 @@ class ChatCompletionRequest(BaseModel):
 
     @model_validator(mode = "after")
     def _fold_full_permission_into_bypass(self) -> "ChatCompletionRequest":
-        """permission_mode='full' is the documented equivalent of
-        bypass_permissions=true, so fold it in before any route guard reads
-        the flag (else a full request would trip the confirm-gate rejections)."""
+        """Fold 'full' into bypass before route guards, else full requests trip confirm-gate rejections."""
         if self.permission_mode == "full":
             self.bypass_permissions = True
         elif self.bypass_permissions:
@@ -3820,6 +4072,10 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
 
     model_config = {"extra": "allow"}
 
+    # Must be declared: extra = "allow" would let a request body set what only the scheduler may.
+    _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
+    _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
+
     model: str = Field(
         "default",
         description = "Model identifier (informational; the active model is used)",
@@ -3829,9 +4085,17 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         description = "Conversation messages in OpenAI chat form",
     )
     max_tokens: Optional[int] = Field(None, ge = 1)
+    reserve_output_tokens: Optional[int] = Field(
+        None,
+        ge = 0,
+        strict = True,
+        description = "Include available_output_tokens and fits_context for this reply budget, "
+        "including reasoning. Checks the rendered prompt without generating.",
+    )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
     compaction_headroom_ratio: Optional[float] = Field(None, ge = 0.0, le = 0.9)
+    compaction_percent: Optional[int] = Field(None, ge = 10, le = 100)
     tools: Optional[list[dict]] = Field(
         None,
         description = "Optional OpenAI tool definitions included in the prompt",
@@ -3848,6 +4112,11 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
     mcp_enabled: Optional[bool] = Field(
         None,
         description = "[x-unsloth] Append tools from every enabled MCP server",
+    )
+    mcp_server_ids: Optional[list[Annotated[str, Field(max_length = 256)]]] = Field(
+        None,
+        max_length = 64,
+        description = "[x-unsloth] Only these MCP servers' tools, when mcp_enabled is true",
     )
     deep_research_armed: Optional[bool] = Field(
         None,
@@ -3941,8 +4210,7 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
 
     @model_validator(mode = "after")
     def _fold_full_permission_into_bypass(self) -> "ChatCountTokensRequest":
-        """Mirrors ChatCompletionRequest: the prompt builders read only the
-        bypass flag, so 'full' has to reach them the same way here."""
+        """Prompt builders read only the bypass flag, so 'full' must set it."""
         if self.permission_mode == "full":
             self.bypass_permissions = True
         elif self.bypass_permissions:
@@ -4232,7 +4500,10 @@ class ResponsesFunctionCallOutputInputItem(BaseModel):
 
     type: Literal["function_call_output"]
     id: Optional[str] = None
-    call_id: str
+    # Codex sends untrusted context (e.g. goal_objective) as a named output with no call_id.
+    call_id: Optional[str] = None
+    name: Optional[str] = None
+    namespace: Optional[str] = None
     output: Union[str, list] = Field(
         ..., description = "String or content-array result of the tool call."
     )
@@ -4456,6 +4727,7 @@ class ResponsesUsage(BaseModel):
     total_tokens: int = 0
     # {"cached_tokens": n}: prompt tokens the server reused from its cache, when it said.
     input_tokens_details: Optional[dict[str, int]] = None
+    output_tokens_details: dict[str, int] = Field(default_factory = lambda: {"reasoning_tokens": 0})
 
 
 class ResponsesResponse(BaseModel):
@@ -4606,6 +4878,16 @@ def _merge_anthropic_system(system: Any, additions: list[str]) -> Any:
 
 def _block_type(block: Any) -> Any:
     return block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+
+
+def _reject_anthropic_system_media(content: Any) -> None:
+    blocks = content if isinstance(content, (list, tuple)) else (content,)
+    for block in blocks:
+        kind = _block_type(block)
+        if kind in ("image", "document"):
+            raise ValueError(
+                f'"{kind}" blocks are not valid in "system"; send them in a user message.'
+            )
 
 
 def _system_note(text: str) -> str:
@@ -4789,6 +5071,12 @@ class AnthropicMessagesRequest(BaseModel):
     _message_ordinals: Optional[list[int]] = PrivateAttr(default = None)
     _omitted_thinking_is_off: bool = PrivateAttr(default = False)
 
+    @field_validator("system")
+    @classmethod
+    def _system_holds_text_only(cls, value):
+        _reject_anthropic_system_media(value)
+        return value
+
     @model_validator(mode = "after")
     def _effort_from_output_config(self) -> "AnthropicMessagesRequest":
         if self.reasoning_effort is not None or not isinstance(self.output_config, dict):
@@ -4828,7 +5116,9 @@ class AnthropicMessagesRequest(BaseModel):
 
         for message in messages:
             if isinstance(message, dict) and message.get("role") == "system":
-                text = _anthropic_content_to_system_text(message.get("content", ""))
+                content = message.get("content", "")
+                _reject_anthropic_system_media(content)
+                text = _anthropic_content_to_system_text(content)
                 changed = True
                 if _is_repeated_claude_style_reminder(text, retained_system):
                     continue
@@ -4894,8 +5184,6 @@ class AnthropicMessagesRequest(BaseModel):
 
     @model_validator(mode = "after")
     def _fold_full_permission_into_bypass(self) -> "AnthropicMessagesRequest":
-        """permission_mode='full' equals bypass_permissions=true (mirrors the
-        Chat Completions request)."""
         if self.permission_mode == "full":
             self.bypass_permissions = True
         elif self.bypass_permissions:
@@ -5081,6 +5369,20 @@ class DiffusionLoadRequest(BaseModel):
         "default (also regional torch.compile where eligible), "
         "max (also TF32 + fused QKV).",
     )
+    local_files_only: bool = Field(
+        False,
+        description = "Load only local or cached model files. Stop if a required file is missing "
+        "instead of downloading it. Applies to this image load only.",
+    )
+    planned_te_bf16_auto: bool = Field(
+        False,
+        description = "Replay the download plan's automatic BF16 encoder on this cache-only load.",
+    )
+    require_cached_text_encoder: Optional[Literal["fp8", "int8"]] = Field(
+        None,
+        description = "Require the selected Qwen-Image-2.1 text encoder to be cached. "
+        "If unavailable, stop the load before downloading any replacement encoder.",
+    )
     text_encoder_quant: Optional[
         Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "nvfp4"]
     ] = Field(
@@ -5219,9 +5521,14 @@ class DiffusionLoadRequest(BaseModel):
     gpu_ids: Optional[List[int]] = Field(
         None,
         description = "CUDA / ROCm physical indices this load may use, or null for automatic. "
-        "Neither engine shards a diffusion checkpoint, so a selection of several cards resolves "
-        "to the one with the most free VRAM. Refused with a 400 when an index does not exist "
-        "here; ignored on XPU / MPS / CPU, which have no applicator for a physical index.",
+        "With several cards the one with the most free VRAM is primary and the others may take "
+        "the text encoders, part of a denoiser too big for one card, or a denoiser copy for the "
+        "guidance pass or a token split; null may do the same on the other visible cards. "
+        "Component placement and the guidance split match one card bit for bit; a batch or token "
+        "split may differ in the last bits (UNSLOTH_DIFFUSION_BATCH_SPLIT=0, "
+        "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET=0 for U-Nets, UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL=0 "
+        "keep those on one card). Refused with a 400 when an index does not exist here; ignored "
+        "on XPU / MPS / CPU, which have no applicator for a physical index.",
     )
 
     @field_validator("lora_fuse", mode = "before")
@@ -5617,6 +5924,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Classifier-free guidance scale. Omitted: the loaded model's default.",
     )
     seed: MediaSeed = Field(None, description = "Seed for reproducibility (random if omitted or -1)")
+    seed_is_random: bool = Field(
+        False,
+        description = "The client drew `seed` itself (the user picked none). The image still uses it, but the request "
+        "may share a batched call with others like a request without a seed.",
+    )
     batch_size: int = Field(
         1, ge = 1, le = 32, description = "Images generated in one forward pass (VRAM-heavy)"
     )
@@ -5715,7 +6027,7 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        max_length = 9,
+        max_length = MAX_REQUEST_IMAGES - 1,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
         "init_image (FLUX.2: 4, Qwen-Image-2.1: 10); more is refused, never truncated.",
@@ -5754,7 +6066,9 @@ class DiffusionGenerateRequest(BaseModel):
         "Omitted applies none and behaves exactly as before. Rejected with a clear message when "
         "the loaded model or its quantisation can't apply ControlNet.",
     )
-    sampler: Optional[Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde"]] = Field(
+    sampler: Optional[
+        Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde", "unipc_2m"]
+    ] = Field(
         None,
         description = "Sampler for this generation, one of the loaded model's status `samplers` ids. "
         "Omitted or 'default' keeps the model's shipped scheduler.",
@@ -5791,7 +6105,8 @@ class DiffusionGenerateRequest(BaseModel):
     variation_seed: Optional[int] = Field(
         None,
         ge = 0,
-        le = 2**32 - 1,
+        # The variation seed saved for image i is base + i, possibly past uint32.
+        le = 2**32 - 1 if os.environ.get("UNSLOTH_SD_WIDE_VARIATION_SEEDS") == "0" else 2**53 - 1,
         description = "Variation seed (AUTOMATIC1111 subseed): the seed's noise is slerped toward this "
         "seed's noise by variation_strength. Omitted with a strength: random. Text-to-image only.",
     )
@@ -5953,6 +6268,10 @@ class DiffusionGenerateRequest(BaseModel):
                 "seed + batch_size - 1 must not exceed 2**53 - 1 so every per-image seed "
                 "stays JSON-safe (lower the seed or the batch_size)"
             )
+        if self.variation_strength and self.variation_seed is not None:
+            count = len(self.prompts or self.seeds or []) or self.batch_size
+            if self.variation_seed + count - 1 > 2**53 - 1:
+                raise ValueError("variation_seed plus the last image index must be JSON-safe")
         return self
 
 
@@ -6005,6 +6324,11 @@ class GalleryImage(BaseModel):
     )
     generation_count: Optional[int] = Field(
         None, description = "Number of images in the timed request; absent on older records"
+    )
+    warmup_render: Optional[bool] = Field(
+        None,
+        description = "True when this was the first render of the load (or the one that engaged the deferred "
+        "compile), so generation_seconds includes one-time compile, kernel tuning and graph capture",
     )
     model: Optional[str] = Field(None, description = "Model repo id that produced it")
     # The load-time BUILD. The repo id alone does not identify a pipeline (quant choice, torchao scheme, baked adapters), so without these a recipe cannot be rebuilt.
@@ -6078,7 +6402,7 @@ class GalleryImage(BaseModel):
     controlnet: Optional[str] = Field(
         None, description = "ControlNet applied, formatted as 'id:control_type:strength'"
     )
-    # Conditioned-workflow settings. The images themselves are NOT persisted (user uploads with their own lifetime), so these say what ran and let the client ask for them back.
+    # The input images are not persisted; these fields record what ran.
     workflow: Optional[str] = Field(
         None,
         description = "Workflow that produced it: txt2img, img2img, inpaint, upscale, edit, "
@@ -6238,6 +6562,10 @@ class ImageQueueJob(BaseModel):
     position: Optional[int] = Field(
         None, description = "0-based place among your queued jobs; null once started"
     )
+    place: Optional[int] = Field(
+        None,
+        description = "0-based place in the whole line, other accounts' jobs included; null once started",
+    )
     prompt: str
     width: int
     height: int
@@ -6367,6 +6695,10 @@ class DiffusionGenerateProgressResponse(BaseModel):
         None, description = "Live latent preview of the image being denoised, as a JPEG data URL"
     )
     preview_seq: int = Field(0, description = "Moves each time a new preview is published")
+    finished: list[str] = Field(
+        default_factory = list,
+        description = "Gallery ids of the images this account's running batch has finished, oldest first",
+    )
     message: Optional[str] = Field(
         None,
         description = "Status text for a phase with no steps (phase 'enhance': 'Enhancing prompt...')",
@@ -6519,6 +6851,12 @@ class DiffusionDownloadPlanResponse(BaseModel):
     checkpoint_bytes: int = Field(
         0, description = "Declared size of the selected checkpoint within required_bytes"
     )
+    planned_te_bf16_auto: bool = Field(
+        False, description = "Auto selected the dense BF16 text encoder for this pipeline."
+    )
+    reused_text_encoder: Optional[Literal["fp8"]] = Field(
+        None, description = "Cached text encoder reused by Auto in place of a new download."
+    )
     incompatible_reason: Optional[str] = Field(
         None,
         description = "Why this pick cannot load as selected (today: a FLUX.2 GGUF paired with a "
@@ -6528,10 +6866,16 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "nothing is known to be wrong -- the check reads metadata only and stays silent on an "
         "unreadable header, an unmapped base or an offline host.",
     )
+    memory_notice: Optional[str] = Field(
+        None,
+        description = "What to know before the download of a pick that loads but runs slowly here: its weights do "
+        "not fit free RAM and are read from disk, or a clip may take an hour or more on its chip. Null when nothing is known.",
+    )
     incompatible_code: Optional[str] = Field(
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
-        "check refused the pick (send allow_oversized_load to attempt it anyway); null otherwise.",
+        "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
+        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -6542,10 +6886,29 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
 
 
+class ChatImageModelRow(BaseModel):
+    name: str
+    repo_id: Optional[str] = Field(None, description = "The Hub repo, for a model in its cache")
+    model_path: str
+    model_kind: Literal["gguf", "single_file", "pipeline"]
+    gguf_filename: Optional[str] = None
+    quant: Optional[str] = None
+    loaded: bool = False
+
+
+class ChatImageModelsResponse(BaseModel):
+    models: List[ChatImageModelRow] = Field(default_factory = list)
+
+
 class DiffusionStatusResponse(BaseModel):
     """Current diffusion backend state."""
 
     chat_swap_available: bool = False
+    chat_swap_model: Optional[str] = Field(
+        None,
+        description = "The image model a chat swap loads when the chat names none. Only answered to "
+        "explicit_image, and only when a swap is available.",
+    )
 
     load_id: Optional[str] = Field(
         None,
@@ -6598,6 +6961,13 @@ class DiffusionStatusResponse(BaseModel):
         "'compiled_sizes' (static compile, only batch sizes already compiled), 'measured' (an idle race measured a faster "
         "shared call on this card: only the winning batch sizes and shapes) or 'serial' (every request renders alone), "
         "with the reason; null when nothing is loaded.",
+    )
+    batch_race: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The batch race Studio runs by itself in idle time for this load's default shape: state "
+        "'pending' (waiting for the first image and an idle spell, or resuming after a request stopped it), 'running', "
+        "'measured' (the batch sizes with a stored verdict) or 'skipped' (with the reason), plus a one-line label; "
+        "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE=0 turns it off.",
     )
     batch_trace: Optional[Dict[str, Any]] = Field(
         None,
@@ -6733,6 +7103,11 @@ class DiffusionStatusResponse(BaseModel):
         "size an edit should default to, or null) and localized_edit_modes. "
         "Null when nothing is loaded.",
     )
+    default_size: Optional[Dict[str, int]] = Field(
+        None,
+        description = "The width and height text-to-image starts at on this load when it is not the family's usual "
+        "size: 512x512 for a load that renders on the CPU. Null = the usual size.",
+    )
     engine: Optional[str] = Field(
         None,
         description = "Active diffusion engine: diffusers | sd_cpp | mlx (opt-in, Apple Silicon)",
@@ -6741,6 +7116,11 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Native sd.cpp execution mode: server (resident sd-server) | oneshot "
         "(per-image sd-cli) | null (diffusers engine)",
+    )
+    parses_prompt_attention: Optional[bool] = Field(
+        None,
+        description = "Native sd.cpp engine only: whether it reads (word:1.2) and [word] in the loaded model's prompts "
+        "as weights (true) or as plain text (false). Null on the other engines and when nothing is loaded.",
     )
     fallback_reason: Optional[str] = Field(
         None,
@@ -6767,6 +7147,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
         "(the binary itself is checked when a load asks for it).",
     )
+    gguf_diffusers_allowed: Optional[bool] = Field(
+        None,
+        description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
+        "engine only. Null unless native_engine_eligible.",
+    )
     lora_via_native: bool = Field(
         False,
         description = "LoRA is unavailable on the current engine for this GGUF, but reloading it on the "
@@ -6789,6 +7174,11 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Why the loaded model cannot apply LoRA adapters on its current engine, shown on the "
         "Images page in place of the LoRA picker. Null when supports_lora is true or nothing is loaded.",
+    )
+    tp_lora: bool = Field(
+        False,
+        description = "Whether the tensor-parallel denoiser runs LoRA adapters as side branches on its shards: "
+        "adapters apply per request (no load-time bake), whatever the transformer quantization.",
     )
     supports_controlnet: bool = Field(
         False,
@@ -6871,6 +7261,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "Textual-inversion embedding format the loaded model takes ('sdxl'), or null when "
         "it takes none. Embeddings are listed by GET /api/models/diffusion-embeddings.",
     )
+    load_notice: Optional[str] = Field(
+        None,
+        description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
     # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
@@ -6891,8 +7285,6 @@ class DiffusionLoadUnloadedResponse(DiffusionStatusResponse):
     outcome: Literal["unloaded"] = Field(..., description = "Always unloaded")
 
 
-# What POST /images/unload answers: the state it left behind without expected_load_id, and with it
-# either that, marked unloaded, or the outcome alone.
 DiffusionUnloadResponse = Union[
     DiffusionLoadUnloadedResponse, MediaUnloadOutcome, DiffusionStatusResponse
 ]
@@ -6919,10 +7311,6 @@ class DiffusionInferenceInfoResponse(BaseModel):
     from the pure auto-policy tables and is safe to fetch before anything is loaded."""
 
     families: List[DiffusionInferenceInfo] = Field(default_factory = list)
-
-
-# ── OpenAI-compatible images API (POST /v1/images/generations) ──
-# OpenAI-compatible images API; GPT-image-only knobs are accepted and ignored. The route parses size and rejects stream.
 
 
 class ImageGenerationRequest(BaseModel):
@@ -7090,7 +7478,11 @@ class AudioSpeechRequest(BaseModel):
         description = "[x-unsloth] What is said in the reference, for models that use it.",
     )
     response_format: Optional[str] = Field(
-        "wav", description = "Output format: wav, mp3, flac, opus, aac or pcm."
+        None,
+        description = (
+            "Output format: wav, mp3, flac, opus, aac or pcm. If omitted, local /v1 requests "
+            "use MP3 when available. Other defaults and explicit null use WAV."
+        ),
     )
     stream_format: Optional[Literal["audio", "sse"]] = Field(
         None, description = "Only 'audio' (the whole file in one response) is supported."
@@ -7128,8 +7520,8 @@ class AudioSpeechRequest(BaseModel):
     )
     provider_id: Optional[str] = Field(
         None,
-        description = "[x-unsloth] Saved connection ID. When set, synthesis is proxied to that "
-        "provider's /audio/speech and model/voice/speed are forwarded as sent.",
+        description = "[x-unsloth] Saved connection ID. When set, Studio synthesizes speech "
+        "using the connection's provider and the requested model, voice, and speed.",
     )
     provider_base_url: Optional[str] = Field(
         None,
@@ -7248,6 +7640,9 @@ class AudioGenerateRequest(ChatCompletionRequest):
     persist: bool = Field(
         True, description = "[x-unsloth] Keep the clip in Audio history. Read aloud sends false."
     )
+    voice: Optional[str] = Field(
+        None, max_length = 200, description = "[x-unsloth] A built-in speaker from audio_voices."
+    )
 
 
 class AudioRunInputs(BaseModel):
@@ -7352,8 +7747,8 @@ class AudioRunRequest(BaseModel):
     )
     provider_id: Optional[str] = Field(
         None,
-        description = "[x-unsloth] Saved connection ID. When set, Speak sends the text to that "
-        "connection's /audio/speech as `model` and the clip is saved to history.",
+        description = "[x-unsloth] Saved connection ID. When set, Speak synthesizes the text on "
+        "that connection with `model` and the clip is saved to history.",
     )
     voice: Optional[str] = Field(
         None, max_length = 256, description = "Voice on the connection named by `provider_id`."
@@ -7534,6 +7929,7 @@ class TranscribeSourceRequest(SttContextSettings):
         ),
     )
     title: Optional[str] = Field(None, max_length = 255, description = "Defaults to the source's name")
+    persist: bool = Field(True, description = "Save the transcript to history")
     provider_id: Optional[str] = Field(
         None,
         max_length = 128,
@@ -7767,8 +8163,7 @@ class VideoJobCreateRequest(BaseModel):
     @field_validator("reference_images", "reference_audios")
     @classmethod
     def _bounded_references(cls, value, info):
-        # Bound each item like last_frame, so a list cannot buffer what one field may not:
-        # a 32 MB image or a 24 MB audio clip, base64-encoded.
+        # Bound each item, so a list cannot buffer what a single field may not.
         image = info.field_name == "reference_images"
         cap = VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES if image else _VIDEO_REFERENCE_AUDIO_MAX_CHARS
         for item in value or []:
@@ -7813,8 +8208,7 @@ class VideoJob(BaseModel):
     seed: Optional[int] = None
     error: Optional[VideoJobError] = None
     remixed_from_video_id: Optional[str] = None
-    # Unsloth Studio extension, while queued: 1-based place in the queue (1 starts next) and the
-    # estimated seconds until it starts (null when there is nothing yet to estimate from).
+    # Unsloth Studio extension, while queued: 1-based queue place (1 is next) and estimated seconds until start.
     queue_position: Optional[int] = None
     eta_seconds: Optional[float] = None
 
@@ -7890,7 +8284,8 @@ class VideoLoadRequest(BaseModel):
         description = "LoRA adapters to BAKE into the denoiser at load time, by discovery id (the same "
         "catalog the Images load reads, family-gated by the adapter's sidecar). Each is merged into the "
         "dense bfloat16 DiT before any quantisation, compile or offload, so changing the set or a weight "
-        "needs a reload. Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
+        "needs a reload (on MiniMax-H3 a load that only changes weights is applied to the loaded model). "
+        "Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
         "pre-quantized denoiser (the dense load peak is paid) and, on MiniMax-H3, pins the released "
         "bfloat16 denoiser. null / empty / all weights 0 = a plain load.",
     )
@@ -7965,14 +8360,13 @@ class VideoLoadRequest(BaseModel):
     transformer_quant: Optional[Literal["auto", "none", "off", "int8", "fp8", "nvfp4", "mxfp8"]] = (
         Field(
             None,
-            description = "Quantise the dense DiT(s) on a full-pipeline load. On a diffusers "
-            "pipeline load the dense bf16 transformer(s) are torchao-quantised in place onto "
-            "the low-precision tensor cores (int8 first on every tier, then fp8 on sm_89+), which is "
-            "faster than running dense bf16. For a dual-expert MoE family (Wan2.2-A14B) BOTH "
-            "experts are quantised with the same scheme. null/none/off keeps the DiT(s) at "
-            "their loaded precision; an explicit scheme forces it. Needs CUDA + bf16; ignored "
-            "on gguf/single_file loads (they carry their own precision). Mirrors the image "
-            "backend's transformer_quant field.",
+            description = "Precision of the DiT(s) on a full-pipeline load. UNSET or auto (the default) "
+            "picks it for this machine: bf16 or int8 by family and card, int8 being read from the hosted "
+            "checkpoint where the family has one and quantised at load otherwise; under Speed off it "
+            "keeps bf16. none/off keeps the DiT(s) at bf16; an explicit scheme forces it. For a "
+            "dual-expert MoE family (Wan2.2-A14B) BOTH experts take the same scheme. Ignored on "
+            "gguf/single_file loads (they carry their own precision). Mirrors the image backend's "
+            "transformer_quant field.",
         )
     )
     text_encoder_quant: Optional[
@@ -8003,10 +8397,14 @@ class VideoLoadRequest(BaseModel):
     gpu_ids: Optional[List[int]] = Field(
         None,
         description = "CUDA / ROCm physical indices this load may use, or null for automatic. "
-        "Neither engine shards a video checkpoint, so a selection of several cards resolves to "
-        "the one with the most free VRAM. Refused with a 400 when an index does not exist here; "
-        "ignored on XPU / MPS / CPU, which have no applicator for a physical index. Mirrors the "
-        "image backend's field.",
+        "With several cards the one with the most free VRAM is primary and the others may take "
+        "the text encoders, part of a denoiser too big for one card, or a denoiser copy for the "
+        "guidance pass or a token split; null may do the same on the other visible cards. "
+        "Component placement and the guidance split match one card bit for bit; a batch or token "
+        "split may differ in the last bits (UNSLOTH_DIFFUSION_BATCH_SPLIT=0, "
+        "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL=0 keep those on one card). Refused with a 400 when "
+        "an index does not exist here; ignored on XPU / MPS / CPU, which have no applicator for a "
+        "physical index. Mirrors the image backend's field.",
     )
 
     @field_validator("loras")
@@ -8096,10 +8494,7 @@ class VideoGenerateRequest(BaseModel):
         "full decode when the tiny decoder is unavailable. Null = the server default (off unless "
         "UNSLOTH_VIDEO_DRAFT_DECODE=1).",
     )
-    # Width/height/num_frames/fps default per loaded family, so they are optional here. These bounds
-    # stay a COARSE family-agnostic outer guard: the enforced rule is the LOADED family's own
-    # (sizes near its presets and the k * frame_step + frame_offset lattice), which the route checks with
-    # validate_video_request_shape. With no model loaded there is no family to judge against.
+    # Coarse family-agnostic bounds; the route enforces the loaded family's own rules.
     width: Optional[int] = Field(
         None,
         ge = 32,
@@ -8203,9 +8598,9 @@ class VideoGenerateRequest(BaseModel):
         None,
         gt = 0.0,
         le = 100.0,
-        description = "Sigma shift of the audio schedule (MiniMax-H3 ships 3.0). Needs the "
-        "Diffusers engine: stable-diffusion.cpp derives the audio schedule against a hardcoded "
-        "3.0, so it has no flag to map this onto. null keeps the released value.",
+        description = "Sigma shift of the audio schedule (MiniMax-H3 ships 3.0). A custom "
+        "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
+        "null keeps the released value.",
     )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
@@ -8282,6 +8677,11 @@ class GalleryVideo(BaseModel):
     )
     flow_shift: Optional[float] = Field(
         None, description = "Video-schedule sigma shift used, for families that expose it"
+    )
+    applied_flow_shift: Optional[float] = Field(
+        None,
+        description = "Static sigma shift the video scheduler ran with (family default included); null when "
+        "explicit sigmas or a dynamic / resolution-dependent schedule decide the grid",
     )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
@@ -8419,7 +8819,14 @@ class VideoLoadProgressResponse(BaseModel):
     """Download/finalize progress for an in-flight video load."""
 
     phase: Optional[
-        Literal["downloading", "finalizing", "saving_chat_context", "ready", "error"]
+        Literal[
+            "downloading",
+            "waiting_for_previous_load",
+            "finalizing",
+            "saving_chat_context",
+            "ready",
+            "error",
+        ]
     ] = Field(None, description = "Load phase; null when idle")
     downloaded_bytes: int = Field(0, description = "Bytes present in the HF cache so far")
     expected_bytes: Optional[int] = Field(
@@ -8512,8 +8919,7 @@ class VideoGenerationDefaults(BaseModel):
     )
     supports_audio_flow_shift: bool = Field(
         False,
-        description = "Whether the ACTIVE engine can honour audio_flow_shift; false on "
-        "stable-diffusion.cpp, which pins the audio schedule at its released value",
+        description = "Whether the active engine can honour a custom audio_flow_shift",
     )
 
 
@@ -8656,10 +9062,23 @@ class VideoStatusResponse(BaseModel):
         default_factory = list,
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none",
     )
+    baked_lora_files: dict[str, str] = Field(
+        default_factory = dict,
+        description = "The file taken from each LoRA repo that the load named without one, by id",
+    )
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the load's LoRA set is folded into the denoiser weights, as the images status reports "
-        "it: baked (merged into the bf16 denoiser at load, the only video LoRA path); null without LoRAs",
+        "it: baked (merged into the bf16 denoiser at load) or side_branch (kept beside the weights); null without LoRAs",
+    )
+    lora_strength_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
+    )
+    switchable_loras: list[str] = Field(
+        default_factory = list,
+        description = "Ids of the LoRAs in this build that a load can leave out or bring back, in this order, without a "
+        "reload; empty when it cannot",
     )
     lora_refusal: Optional[str] = Field(
         None,
@@ -8725,6 +9144,10 @@ class VideoStatusResponse(BaseModel):
         description = "How the loaded model reads prompts, in one or two sentences; null when "
         "it has no tip.",
     )
+    load_notice: Optional[str] = Field(
+        None,
+        description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
     # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
@@ -8740,6 +9163,4 @@ class VideoLoadUnloadedResponse(VideoStatusResponse):
     outcome: Literal["unloaded"] = Field(..., description = "Always unloaded")
 
 
-# What POST /video/unload answers: the state it left behind without expected_load_id, and with it
-# either that, marked unloaded, or the outcome alone.
 VideoUnloadResponse = Union[VideoLoadUnloadedResponse, MediaUnloadOutcome, VideoStatusResponse]

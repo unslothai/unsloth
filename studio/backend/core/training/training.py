@@ -4,6 +4,7 @@
 """Each job runs in a fresh spawn subprocess so transformers versions can switch between jobs."""
 
 from core.inference.inference_gate import pauses_background_embedding
+from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -27,26 +28,26 @@ import platform
 import queue
 import re
 import shutil
+import socket
 import threading
 import time
 import traceback
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from loggers import get_logger
+from loggers.job_errors import log_job_error
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Optional, Tuple, Any, Callable, Union, TYPE_CHECKING, Literal, Iterator
+from typing import Optional, Any, Callable, Union, Literal, Iterator
 
-if TYPE_CHECKING:
-    import matplotlib.pyplot as plt
 from hub.utils.hf_tokens import hf_token_arg
 from utils.hardware import get_device, prepare_gpu_selection
 from utils.native_path_leases import (
     native_path_secret_removed_for_child_start,
     run_without_native_path_secret,
 )
-from utils.paths import is_local_path, outputs_root
+from utils.paths import is_local_path, outputs_root, resolve_tensorboard_dir, tensorboard_root
 from utils.training_runs import drop_non_finite
 from utils.utils import canonical_model_repo_id
 
@@ -67,8 +68,7 @@ _STOP_TIMEOUT_S = _env_int("UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S", 600)
 _CANCEL_TIMEOUT_S = _env_int("UNSLOTH_STUDIO_TRAINING_CANCEL_TIMEOUT_S", 120)
 # Generous: is_run_finished already unwedges the UI, and a post-run wandb sync can legitimately take a while.
 _COMPLETE_EXIT_GRACE_S = _env_int("UNSLOTH_STUDIO_TRAINING_COMPLETE_EXIT_GRACE_S", 120)
-# Also bounded by the stop watchdog above: raising this past _STOP_TIMEOUT_S only waits longer
-# for a worker that gets force-terminated at the watchdog's cap anyway.
+# Raising this past _STOP_TIMEOUT_S does not help: the stop watchdog kills the worker then.
 _SHUTDOWN_STOP_TIMEOUT_S = _env_int("UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S", 120)
 
 # A few short retries so a transient SQLite lock doesn't lose the terminal state.
@@ -84,6 +84,18 @@ XPU_DEVICE_BACKEND = "xpu"
 PAGED_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_8bit"
 ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER = "adamw_bnb_8bit"
 PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER = "paged_adamw_32bit"
+TORCHAO_TRAINING_OPTIMIZER = "adamw_torch_8bit"
+TORCHAO_4BIT_TRAINING_OPTIMIZER = "adamw_torch_4bit"
+TORCHAO_TRAINING_OPTIMIZERS = frozenset(
+    (TORCHAO_TRAINING_OPTIMIZER, TORCHAO_4BIT_TRAINING_OPTIMIZER)
+)
+# transformers builds these from bitsandbytes' Lion8bit / AdEMAMix8bit (Unsloth's stand-in without bitsandbytes).
+LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS = (
+    "lion_8bit",
+    "paged_lion_8bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+)
 # XPU routes even 32-bit optimizer updates to Triton, which needs a SYCL toolchain.
 XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
     (
@@ -91,16 +103,13 @@ XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS = frozenset(
         PAGED_BITSANDBYTES_TRAINING_OPTIMIZER,
         ADAMW_BITSANDBYTES_TRAINING_OPTIMIZER,
         PAGED_32BIT_BITSANDBYTES_TRAINING_OPTIMIZER,
+        *LION_AND_ADEMAMIX_BITSANDBYTES_TRAINING_OPTIMIZERS,
     )
 )
 
-_pyplot = None
-_pyplot_failed = False
-
 
 def _terminate_descendants(pid: int) -> list:
-    """SIGTERM every process *pid* started (recursively) and return them for _reap_descendants.
-    Collected before the worker dies: once it is gone they are re-parented and lost."""
+    """Collect before the worker dies: afterwards its children are re-parented and lost."""
     try:
         import psutil
         descendants = psutil.Process(pid).children(recursive = True)
@@ -130,6 +139,17 @@ def _reap_descendants(descendants: list, timeout: float = 5.0) -> None:
             pass
 
 
+def _sweep_worker_folders(proc) -> None:
+    """Encoded audio rows, S3 downloads: a killed worker cannot remove them. Never raises."""
+    if proc is None or proc.is_alive():
+        return
+    from core.export.orchestrator import _sweep_reap_staging_of
+
+    _sweep_reap_staging_of(proc.pid)
+    # The other ranks of a multi-GPU run own folders under their own pids.
+    _sweep_reap_staging_of(None)
+
+
 @dataclass(frozen = True)
 class TrainingStartRequestRecord:
     start_request_id: str
@@ -155,24 +175,6 @@ class TrainingStatusIdentitySnapshot:
     spawn_in_progress: bool
 
 
-def _load_pyplot():
-    """Deferred so a blocked native wheel (Windows Smart App Control) cannot break server startup."""
-    global _pyplot, _pyplot_failed
-    if _pyplot is not None or _pyplot_failed:
-        return _pyplot
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-
-        _pyplot = plt
-    except Exception as e:
-        _pyplot_failed = True
-        logger.warning("matplotlib unavailable; loss plots disabled", error = str(e))
-    return _pyplot
-
-
 def _coerce_seed(value, default = 3407) -> int:
     """Normalize None / non-int to `default` (transformers.set_seed(None) raises)."""
     if value is None:
@@ -196,14 +198,55 @@ def _coerce_optional_bool(value, default: bool) -> bool:
     return bool(value)
 
 
-def apply_save_strategy(config, save_steps_val):
-    # Save Steps 0 means "no checkpoints"; without an explicit strategy HF defaults to every 500 steps.
+def apply_save_strategy(
+    config,
+    save_steps_val,
+    save_total_limit = 2,
+):
+    # HF otherwise saves every 500 steps.
     if save_steps_val and save_steps_val > 0:
         config["save_steps"] = save_steps_val
         config["save_strategy"] = "steps"
     else:
         config["save_strategy"] = "no"
+    # Stop and Save still writes checkpoints when periodic saving is disabled.
+    if save_total_limit and save_total_limit > 0:
+        config["save_total_limit"] = int(save_total_limit)
     return config
+
+
+def _optimizer_overrides(training_args) -> dict:
+    keys = ("max_grad_norm", "adam_beta1", "adam_beta2")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
+
+
+def _regularization_overrides(training_args) -> dict:
+    """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
+    keys = ("label_smoothing_factor", "neftune_noise_alpha")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k)}
+
+
+def tensorboard_run_dir(training_args) -> Path:
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    return folder
+
+
+def _tensorboard_overrides(training_args) -> dict:
+    """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
+    if not training_args.get("enable_tensorboard", False):
+        return {}
+    from transformers import TrainingArguments
+
+    folder = tensorboard_run_dir(training_args)
+    os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
+    return (
+        {"logging_dir": str(folder)}
+        if "logging_dir" in TrainingArguments.__dataclass_fields__
+        else {}
+    )
 
 
 def _coerce_optional_nonneg_float(name: str, value):
@@ -216,6 +259,13 @@ def _coerce_optional_nonneg_float(name: str, value):
         raise ValueError(f"Unsloth: {name}={value!r} must be a non-negative float or None.")
     if coerced < 0 or not math.isfinite(coerced):
         raise ValueError(f"Unsloth: {name}={coerced} must be finite and >= 0.")
+    return coerced
+
+
+def _coerce_optional_adam_beta(name: str, value):
+    coerced = _coerce_optional_nonneg_float(name, value)
+    if coerced is not None and coerced >= 1:
+        raise ValueError(f"Unsloth: {name}={coerced} must be below 1.")
     return coerced
 
 
@@ -237,6 +287,17 @@ def should_use_mlx_training_backend(*, device: Optional[Any] = None) -> bool:
     return is_apple_silicon_training_platform()
 
 
+def _torchao_usable() -> bool:
+    from core._torchao_stub import _is_windows_rocm, is_stubbed
+
+    # Windows ROCm swaps torchao for a stub whose AdamW8bit() returns None.
+    if is_stubbed("torchao") or _is_windows_rocm():
+        return False
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is not None
+
+
 def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: str) -> Any:
     if not isinstance(optimizer, str):
         return optimizer
@@ -246,6 +307,16 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
         and optimizer_key in XPU_UNSUPPORTED_BITSANDBYTES_OPTIMIZERS
     ):
         return XPU_SAFE_TRAINING_OPTIMIZER
+    if optimizer_key in TORCHAO_TRAINING_OPTIMIZERS and not _torchao_usable():
+        fallback = (
+            XPU_SAFE_TRAINING_OPTIMIZER
+            if device_backend == XPU_DEVICE_BACKEND
+            else DEFAULT_TRAINING_OPTIMIZER
+        )
+        logger.warning(
+            "torchao is unavailable here; training with %s instead of %s", fallback, optimizer
+        )
+        return fallback
     return optimizer
 
 
@@ -296,6 +367,9 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "is_dataset_audio": values.get("is_dataset_audio", False),
         "is_embedding": values.get("is_embedding", False),
         "is_decision": values.get("is_decision", False),
+        "rl_method": values.get("rl_method"),
+        "grpo": values.get("grpo"),
+        "preference": values.get("preference"),
         "model_subfolder": values.get("model_subfolder"),
         "decision_layout": values.get("decision_layout"),
         "decision_head": values.get("decision_head"),
@@ -308,10 +382,13 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "warmup_ratio": values.get("warmup_ratio"),
         "max_steps": values.get("max_steps", 0),
         "save_steps": values.get("save_steps", 0),
+        "save_total_limit": values.get("save_total_limit", 2),
         "weight_decay": values.get("weight_decay", 0.001),
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
         ),
+        "adam_beta1": _coerce_optional_adam_beta("adam_beta1", values.get("adam_beta1")),
+        "adam_beta2": _coerce_optional_adam_beta("adam_beta2", values.get("adam_beta2")),
         "max_grad_value": _coerce_optional_nonneg_float(
             "max_grad_value", values.get("max_grad_value")
         ),
@@ -333,13 +410,33 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "lora_dropout": values.get("lora_dropout", 0.0),
         "target_modules": values.get("target_modules"),
         "gradient_checkpointing": values.get("gradient_checkpointing", "unsloth"),
-        "offload_layers": values.get("offload_layers") or 0,
+        # Keep None unset so the loader or worker applies the default.
+        "offload_layers": values.get("offload_layers"),
         "offload_vram_gb": values.get("offload_vram_gb"),
         "offload_vram_gb_per_device": values.get("offload_vram_gb_per_device"),
+        "offload_expert_lora_lower_rank": bool(values.get("offload_expert_lora_lower_rank")),
         "prefetch_depth": values.get("prefetch_depth") or 2,
+        "gguf_int8_base": values.get("gguf_int8_base") or "auto",
+        "lora_base_precision": values.get("lora_base_precision") or "default",
+        "qat_scheme": values.get("qat_scheme") or None,
+        "qat_distill": values.get("qat_distill"),
+        "full_finetuning_precision": values.get("full_finetuning_precision") or "default",
+        "offload_optimizer_state": bool(values.get("offload_optimizer_state")),
+        "async_checkpoint": bool(values.get("async_checkpoint")),
+        "nvtx_ranges": bool(values.get("nvtx_ranges")),
+        "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
+        "block_cuda_graphs": values.get("block_cuda_graphs") or "auto",
+        "label_smoothing_factor": _coerce_optional_nonneg_float(
+            "label_smoothing_factor", values.get("label_smoothing_factor")
+        ),
+        "neftune_noise_alpha": _coerce_optional_nonneg_float(
+            "neftune_noise_alpha", values.get("neftune_noise_alpha")
+        ),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
+        "use_pissa": bool(values.get("use_pissa")),
+        "loraplus_lr_ratio": values.get("loraplus_lr_ratio"),
         "train_on_completions": values.get(
             "train_on_completions",
             not (
@@ -365,6 +462,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "require_exact_dataset_resource": values.get("require_exact_dataset_resource", False),
         "require_validated_model_snapshot": values.get("require_validated_model_snapshot", False),
         "adapter_base_pin": values.get("adapter_base_pin"),
+        "gguf_file": values.get("gguf_file"),
         "trust_remote_code": values.get("trust_remote_code", False),
         "approved_remote_code_fingerprint": values.get("approved_remote_code_fingerprint"),
         "subject": values.get("subject"),
@@ -473,6 +571,28 @@ def _resolve_model_snapshot(model_name: str, local_path: Optional[str]) -> Optio
     return None
 
 
+def resolve_offline_model_snapshot(
+    model_name: str,
+    local_path: Optional[str],
+    load_in_4bit: bool,
+    *,
+    use_mirror: bool = True,
+) -> Optional[tuple[str, str]]:
+    repo_id = canonical_model_repo_id(model_name)
+    picked = _resolve_model_snapshot(model_name, local_path)
+    if use_mirror:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        from utils.utils import snapshot_is_loadable
+
+        # A 4-bit repo picked for a 16-bit run is loaded from its 16-bit repo.
+        other_mode = not load_in_4bit and repo_id.lower().endswith("-bnb-4bit")
+        if picked is None or other_mode or not snapshot_is_loadable(Path(picked), repo_id):
+            mirrored = cached_mirror_snapshot(repo_id, load_in_4bit)
+            if mirrored is not None:
+                return mirrored
+    return (repo_id, picked) if picked else None
+
+
 def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     resume = bool(config.get("resume_from_checkpoint"))
     model_name = config["model_name"]
@@ -546,7 +666,8 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
     elif model_claimed:
         pinned_repo_id = canonical_model_repo_id(model_name)
         pin = _resolve_model_snapshot(model_name, config.get("model_local_path"))
-        if pin is None:
+        # GGUF snapshots have no config.json, so a None pin is expected here.
+        if pin is None and not config.get("gguf_file"):
             warnings.append(
                 f"Cached copy of {model_name} not found on disk; downloading from Hugging Face."
             )
@@ -701,8 +822,10 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
-    """Deletes only tmp-checkpoint-<step> partials and skips symlinks, so nothing outside output_dir."""
+def _cleanup_cancelled_checkpoints(
+    output_dir: Union[str, os.PathLike], *, partials: bool = True
+) -> None:
+    """Deletes tmp-checkpoint-<step> partials (if ``partials``) and early-stopping snapshots; skips symlinks."""
     if account_is_retired():
         return
     out = Path(output_dir)
@@ -726,24 +849,25 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
     for entry in out.iterdir():
         if not entry.is_dir() or entry.is_symlink():
             continue
-        if not _HF_TMP_CHECKPOINT_RE.match(entry.name):
+        if not (
+            (partials and _HF_TMP_CHECKPOINT_RE.match(entry.name))
+            or entry.name.startswith(EARLY_STOPPING_SNAPSHOT_PREFIX)
+        ):
             continue
         try:
             shutil.rmtree(entry, ignore_errors = False)
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
-    logger.info(
-        "Cancelled-run cleanup removed %d in-flight tmp-checkpoint dir(s) under %s",
-        removed,
-        out,
-    )
+    if removed:
+        logger.info(
+            "Stopped-run cleanup removed %d in-flight dir(s) under %s",
+            removed,
+            out,
+        )
 
 
 _CTX = mp.get_context("spawn")
-
-PLOT_WIDTH = 8
-PLOT_HEIGHT = 3.5
 
 
 @dataclass
@@ -774,8 +898,9 @@ class TrainingProgress:
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
-    # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
-    # from the SFT fields so its step counter never lands in the SFT loss history.
+    # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
+    rl_metrics: Optional[dict] = None
+    # Kept apart from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
 
 
@@ -1116,6 +1241,7 @@ class _MLXTrainerAdapter:
                             and not self.training_progress.is_completed
                         ):
                             self.training_progress.error = "Training process exited unexpectedly"
+                            log_job_error("MLX training", self.training_progress.error)
                     self.is_training = False
                     self._event_queue = None
                     self._stop_queue = None
@@ -1188,10 +1314,12 @@ class _MLXTrainerAdapter:
             self.is_training = False
             return
         if etype == "error":
+            reason = event.get("error") or event.get("message") or "Training failed"
+            log_job_error("MLX training", reason, stack = event.get("stack"))
             self._update_progress(
                 is_training = False,
                 is_completed = False,
-                error = event.get("error") or event.get("message") or "Training failed",
+                error = reason,
             )
             self.is_training = False
             return
@@ -1228,9 +1356,6 @@ def create_mlx_trainer_adapter(*args, **kwargs):
 
 
 class TrainingBackend:
-    """Training orchestration backend: launches a fresh subprocess per job and communicates via
-    mp.Queue."""
-
     FLUSH_THRESHOLD: int = 10
 
     def __init__(self):
@@ -1285,8 +1410,9 @@ class TrainingBackend:
         self.grad_norm_step_history: list = []
         self.eval_loss_history: list = []
         self.eval_step_history: list = []
+        # GRPO: one {step, reward, reward_std, kl, completion_length, rewards} record per logged step.
+        self.rl_metric_history: list = []
         self.eval_enabled: bool = False
-        self.current_theme: str = "light"
 
         self.current_job_id: Optional[str] = None
         self.current_start_request_id: Optional[str] = None
@@ -1316,6 +1442,7 @@ class TrainingBackend:
         self._xet_fallback_used: bool = False
         self._needs_xet_respawn: bool = False
         self._stderr_capture = None
+        self._exit_cause_baseline = None
 
         logger.info("TrainingBackend initialized (subprocess mode)")
 
@@ -1329,6 +1456,7 @@ class TrainingBackend:
             "grad_norm_step_history",
             "eval_loss_history",
             "eval_step_history",
+            "rl_metric_history",
         ):
             getattr(self, name).clear()
         self.current_job_id = self.current_start_request_id = None
@@ -1392,11 +1520,7 @@ class TrainingBackend:
 
     @job_read(lambda self, *args, **kwargs: None)
     def peek_start_request(self, start_request_id: str) -> Optional[TrainingStartRequestRecord]:
-        """The lookup half of reserve_start_request(), with no reservation.
-
-        Returns the record a retry would replay (live or cancellation-tombstoned), refreshing
-        the tombstone TTL as the reserve path does so a retry keeps a cancellation alive, or
-        None when the id is unknown and the caller is free to reserve it."""
+        """Refreshes the tombstone TTL so a retry keeps a cancellation alive."""
         self._require_start_request_account(start_request_id)
         with self._lock:
             self._prune_start_cancel_tombstones_locked()
@@ -1786,8 +1910,7 @@ class TrainingBackend:
         batch_members: Optional[list] = None,
         **kwargs,
     ) -> bool:
-        """before_spawn runs after validation but before GPU auto-selection, so refused starts free
-        nothing."""
+        """before_spawn runs after validation, so refused starts free nothing."""
         with self._lock:
             if not self._start_request_allows_spawn_locked(start_request_id, job_id):
                 logger.info(
@@ -1834,8 +1957,7 @@ class TrainingBackend:
 
         initialize_resource_provenance(config)
 
-        # Explicit gpu_ids are validated here (400 before teardown); auto selection ranks by FREE
-        # VRAM, so it waits until after the VRAM hook clears GPUs.
+        # Auto selection ranks by free VRAM, so it waits until the VRAM hook clears GPUs.
         from utils.hardware import hardware as _hw
 
         gpu_ids = kwargs.get("gpu_ids")
@@ -1856,6 +1978,27 @@ class TrainingBackend:
             gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
+        if config.get("fp8_experts_keep_sm80") is True:
+            # The worker sets UNSLOTH_FP8_EXPERTS_KEEP_SM80 for this run; size the experts Core keeps FP8.
+            gpu_selection_kwargs["fp8_experts_keep_sm80"] = True
+
+        # A GGUF has no config.json or safetensors to size, so price it from its own header.
+        if config.get("gguf_file"):
+            try:
+                from .parallel_plan import gguf_required_gb
+                gguf_gb = gguf_required_gb(
+                    config["gguf_file"],
+                    gpu_selection_kwargs["batch_size"],
+                    gpu_selection_kwargs["max_seq_length"],
+                    gpu_selection_kwargs["lora_rank"],
+                    gpu_selection_kwargs["optimizer"],
+                    gpu_selection_kwargs["gradient_checkpointing"],
+                )
+            except Exception:  # noqa: BLE001 -- an unreadable header leaves the run unpriced, as before
+                gguf_gb = None
+            if gguf_gb is not None:
+                gpu_selection_kwargs["required_override_gb"] = gguf_gb
+                gpu_selection_kwargs["required_override_source"] = "gguf_file"
 
         defer_auto_selection = False
         if should_use_mlx_training_backend(device = _hw.DEVICE):
@@ -1921,6 +2064,13 @@ class TrainingBackend:
             from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
 
             cache_env = get_hf_cache_paths().child_env({})
+            # Before the worker imports torch: Windows ROCm reads the BLAS choice only from the env.
+            from .rocm_blas_env import worker_blas_env
+
+            cache_env.update(worker_blas_env(config, hf_token))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env.update(training_worker_copy_serialize_env())
 
             try:
                 with (
@@ -1930,6 +2080,7 @@ class TrainingBackend:
                     event_queue = _CTX.Queue()
                     stop_queue = _CTX.Queue()
                     self._open_worker_stderr_capture()
+                    self._capture_exit_cause_baseline(config)
 
                     process_args, process_kwargs = account_process_spec(
                         "core.training.worker",
@@ -2037,6 +2188,7 @@ class TrainingBackend:
             self.grad_norm_step_history.clear()
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
+            self.rl_metric_history.clear()
             self.eval_enabled = False
             self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
@@ -2062,8 +2214,7 @@ class TrainingBackend:
             self._xet_fallback_used = False
             self._needs_xet_respawn = False
 
-            # Create the DB run row before the pump consumes events, so it appears in history during model
-            # loading and a fast terminal worker cannot race the pump.
+            # Create the DB row before the pump starts, so a fast terminal worker cannot race it.
             self._ensure_db_run_created()
             if resume_source_run_id and not self._db_run_created:
                 if proc.is_alive():
@@ -2236,6 +2387,7 @@ class TrainingBackend:
                 self.step_history.clear()
                 self.grad_norm_history.clear()
                 self.grad_norm_step_history.clear()
+                self.rl_metric_history.clear()
                 self._needs_xet_respawn = False
                 self._status_start_request_id = None
                 self.parallel_plan = None
@@ -2353,7 +2505,7 @@ class TrainingBackend:
             if self.current_job_id != run_id:
                 return
             if error_message:
-                self._progress.status_message = self._progress.error = error_message
+                self._set_terminal_error(error_message)
             elif status != "completed":
                 self._progress.status_message = "Training stopped."
             # A completed run keeps its message; reaping a wedged worker must not relabel it.
@@ -2470,9 +2622,6 @@ class TrainingBackend:
                         self._run_finalized = False
 
     def stop_for_shutdown(self, timeout: float = _SHUTDOWN_STOP_TIMEOUT_S) -> bool:
-        """Ask a live run to stop and save, then wait for the worker and for the pump's
-        terminal DB write. True once nothing is left to save; False if the stop was refused
-        or the save outlived ``timeout``, in which case the caller's force_terminate() ends it."""
         with self._lock:
             proc = self._proc
             job_id = self.current_job_id
@@ -2506,8 +2655,7 @@ class TrainingBackend:
         return True
 
     def force_terminate(self, target_proc: "Optional[mp.Process]" = None) -> None:
-        """Force-kill the subprocess to reset state; with target_proc only that handle is killed,
-        and a superseded run is a no-op so the watchdog can never kill a fresh worker."""
+        """With target_proc, a superseded run is a no-op: never kill a fresh worker."""
         with self._lock:
             proc = self._proc
             if target_proc is not None and proc is not target_proc:
@@ -2515,8 +2663,7 @@ class TrainingBackend:
             descendants = []
             if proc is not None and proc.is_alive():
                 logger.info("Force-terminating training subprocess (pid=%s)", proc.pid)
-                # First the processes it started: a kernel source build runs in its own session
-                # (so its compilers can be stopped together) and would outlive the worker.
+                # A kernel source build runs in its own session and would outlive the worker.
                 descendants = _terminate_descendants(proc.pid)
                 proc.terminate()
             cancelled = self._cancel_requested
@@ -2533,14 +2680,15 @@ class TrainingBackend:
         if self._pump_thread is not None and self._pump_thread.is_alive():
             self._pump_thread.join(timeout = 8.0)
 
-        if cancelled and output_dir and not account_is_retired():
+        if output_dir and not account_is_retired():
             try:
-                _cleanup_cancelled_checkpoints(output_dir)
+                _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
-                    "Failed to clean up cancelled-run checkpoints under %s",
+                    "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
+        _sweep_worker_folders(proc)
 
     def _handle_stall_event(self, event: dict) -> None:
         """First model-load stall respawns the worker over HTTP; later stalls surface as errors."""
@@ -2572,8 +2720,7 @@ class TrainingBackend:
         if proc is not None and proc.is_alive():
             proc.terminate()
         if not recover:
-            # terminate() is only a request, so arm the same backstop as the other terminal paths. Signal first,
-            # since arming no-ops when a watchdog already watches this proc.
+            # Signal first: arming no-ops when a watchdog already watches this proc.
             self._complete_seen.set()
             self._start_stop_watchdog(
                 cancel = False,
@@ -2620,7 +2767,13 @@ class TrainingBackend:
             cache_env = getattr(self, "_last_hf_cache_env", None)
             if not cache_env:
                 from utils.hf_cache_settings import get_hf_cache_paths
+                from .rocm_blas_env import worker_blas_env
+
                 cache_env = get_hf_cache_paths().child_env({})
+                cache_env.update(worker_blas_env(config))
+            from utils.rocm_pal_env import training_worker_copy_serialize_env
+
+            cache_env = {**cache_env, **training_worker_copy_serialize_env()}
             from utils.hf_cache_settings import child_environment_for_spawn
             from utils.transformers_version import sidecar_swap_in_progress
 
@@ -2678,6 +2831,7 @@ class TrainingBackend:
                         event_queue = _CTX.Queue()
                         stop_queue = _CTX.Queue()
                         self._open_worker_stderr_capture()
+                        self._capture_exit_cause_baseline(config)
                         process_args, process_kwargs = account_process_spec(
                             "core.training.worker",
                             "run_training_process",
@@ -2793,8 +2947,6 @@ class TrainingBackend:
         return bool(self._complete_seen.is_set() or p.is_completed or p.error)
 
     def is_run_finished(self) -> bool:
-        """Liveness lags until the worker exits, so status reads this; GPU guards keep
-        is_training_active."""
         if getattr(self, "_spawn_in_progress", False):
             return False
         with self._lock:
@@ -2871,32 +3023,6 @@ class TrainingBackend:
             from .worker import _output_dir_from_resume_checkpoint
             output_dir = _output_dir_from_resume_checkpoint(resume_from_checkpoint)
         return str(output_dir) if output_dir else None
-
-    @job_read(
-        lambda self, *args, **kwargs: (
-            None,
-            TrainingProgress(status_message = "Busy" if job_busy(self) else "Ready to train"),
-        )
-    )
-    def get_training_status(self, theme: str = "light") -> Tuple:
-        with self._lock:
-            progress = self._progress
-
-        if not (progress.is_training or progress.is_completed or progress.error):
-            return (None, progress)
-
-        plot = self._create_loss_plot(progress, theme)
-        return (plot, progress)
-
-    @job_read(lambda self, *args, **kwargs: None)
-    def refresh_plot_for_theme(self, theme: str) -> "Optional[plt.Figure]":
-        if theme and isinstance(theme, str) and theme in ["light", "dark"]:
-            self.current_theme = theme
-        if self.loss_history:
-            with self._lock:
-                progress = self._progress
-            return self._create_loss_plot(progress, self.current_theme)
-        return None
 
     class _TrainerShim:
         """Minimal shim so routes that access backend.trainer.* still work."""
@@ -2976,21 +3102,27 @@ class TrainingBackend:
                 text = capture.text()
             except Exception:
                 logger.debug("Could not read the training worker stderr sink", exc_info = True)
-        return unexpected_exit_message(
-            getattr(proc, "pid", None),
-            getattr(proc, "exitcode", None),
-            text,
-        )
+        pid = getattr(proc, "pid", None)
+        exitcode = getattr(proc, "exitcode", None)
+        cause = ""
+        try:
+            from utils.worker_exit_cause import explain_worker_exit
+            cause = explain_worker_exit(getattr(self, "_exit_cause_baseline", None), pid, exitcode)
+        except Exception:
+            logger.debug("Could not attribute the training worker exit", exc_info = True)
+        return unexpected_exit_message(pid, exitcode, text, cause)
+
+    def _capture_exit_cause_baseline(self, config: dict) -> None:
+        self._exit_cause_baseline = None
+        try:
+            from utils.worker_exit_cause import capture_baseline
+            self._exit_cause_baseline = capture_baseline(config.get("resolved_gpu_ids"))
+        except Exception:
+            logger.debug("Could not sample worker exit-cause counters", exc_info = True)
 
     @job_pump
     def _pump_loop(self) -> None:
-        """Background thread: consume subprocess events and update state.
-
-        Sole writer of the in-memory progress state that /progress, /status, /metrics and DB history
-        read. If it exited while the worker still ran, the run would burn GPU with events piling up
-        while every surface froze, so no single bad event or transient queue/DB error may end it; it
-        returns only through intended exits (worker gone, respawn handed off, finalized).
-        """
+        """No single bad event or transient queue/DB error may end this loop while the worker runs."""
         self._pump_running = True
         while True:
             if self._proc is None or self._event_queue is None:
@@ -3035,11 +3167,20 @@ class TrainingBackend:
                     return
 
                 with self._lock:
+                    cleanup_output_dir = self._output_dir or self._cancel_cleanup_output_dir
                     report_exit = (
                         self._progress.is_training
                         and not self._should_stop
                         and not self._progress.error
                     )
+                if cleanup_output_dir and not account_is_retired():
+                    try:
+                        _cleanup_cancelled_checkpoints(cleanup_output_dir, partials = False)
+                    except Exception:
+                        logger.exception(
+                            "Failed to clean up early-stopping snapshots under %s",
+                            cleanup_output_dir,
+                        )
                 exit_message = self._unexpected_exit_message(proc) if report_exit else None
                 if exit_message:
                     logger.error("%s", exit_message)
@@ -3062,12 +3203,12 @@ class TrainingBackend:
                     if terminal_payload["clear_output_dir"]:
                         self._output_dir = self._progress.output_dir = None
                     if terminal_payload.get("error_message"):
-                        self._progress.error = terminal_payload["error_message"]
-                        self._progress.status_message = terminal_payload["error_message"]
+                        self._set_terminal_error(terminal_payload["error_message"])
                 self._finalize_run_in_db(**terminal_payload)
             except Exception:
                 logger.exception("Training event pump: finalization after worker exit failed")
             self._pump_running = False
+            _sweep_worker_folders(proc)
             return
 
     def _has_current_resume_checkpoint(self, output_dir, step) -> bool:
@@ -3076,6 +3217,12 @@ class TrainingBackend:
             return False
         from core.training.resume import get_resume_checkpoint_path
         return get_resume_checkpoint_path(output_dir, expected_step = step) is not None
+
+    def _set_terminal_error(self, message: str) -> None:
+        # Callers hold _lock. The watchdog and pump can both finalize: log only a new reason.
+        if message != self._progress.error:
+            log_job_error("training", message, self.current_job_id)
+        self._progress.status_message = self._progress.error = message
 
     def _terminal_finalize_kwargs(self) -> dict:
         with self._lock:
@@ -3151,8 +3298,7 @@ class TrainingBackend:
                     )
 
     def _handle_event(self, event: dict) -> None:
-        """DB I/O happens after the lock is released so status polling is not blocked by slow SQLite
-        writes."""
+        """DB I/O runs after the lock is released, so slow SQLite writes do not block status polling."""
         etype = event.get("type")
         db_action: Optional[str] = None
         db_action_kwargs: dict = {}
@@ -3272,6 +3418,18 @@ class TrainingBackend:
                     else:
                         gn = None
 
+                rl_metrics = event.get("rl_metrics")
+                if isinstance(rl_metrics, dict) and rl_metrics:
+                    self._progress.rl_metrics = rl_metrics
+                    _last_rl = (
+                        self.rl_metric_history[-1]["step"] if self.rl_metric_history else None
+                    )
+                    if step > 0 and (_last_rl is None or step > _last_rl):
+                        self.rl_metric_history.append({"step": step, **rl_metrics})
+                    elif step > 0 and step == _last_rl:
+                        # An evaluation record logged at the step that just trained adds eval_* numbers.
+                        self.rl_metric_history[-1].update(rl_metrics)
+
                 eval_loss = event.get("eval_loss")
                 if eval_loss is not None:
                     try:
@@ -3296,6 +3454,7 @@ class TrainingBackend:
                         "epoch": event.get("epoch"),
                         "num_tokens": event.get("num_tokens"),
                         "elapsed_seconds": event.get("elapsed_seconds"),
+                        "rl_metrics": rl_metrics if isinstance(rl_metrics, dict) else None,
                     }
                 )
 
@@ -3337,7 +3496,13 @@ class TrainingBackend:
                     db_action = "persist_output_dir"
 
             elif etype == "status":
-                self._progress.status_message = event.get("message", "")
+                message = event.get("message") or ""
+                if (
+                    message.startswith("Training drafter")
+                    and message != self._progress.status_message
+                ):
+                    self._progress.drafter = None
+                self._progress.status_message = message
                 self._progress.is_training = True
 
             elif etype == "drafter_progress":
@@ -3345,6 +3510,20 @@ class TrainingBackend:
                     k: event.get(k)
                     for k in ("strategy", "step", "total_steps", "loss", "top1", "state")
                 }
+                if event.get("state") == "generating":
+                    info.update(
+                        completed_prompts = event["completed_prompts"],
+                        total_prompts = event["total_prompts"],
+                    )
+                message = event.get("message")
+                if not message and info["state"] == "training":
+                    # Match the text legacy workers send next, or that status event clears the drafter.
+                    from core.training.drafter import drafter_step_message
+                    message = drafter_step_message(
+                        info["strategy"], info["step"], info["total_steps"]
+                    )
+                if message:
+                    self._progress.status_message = message
                 self._progress.drafter = info
                 self._progress.is_training = True
 
@@ -3518,8 +3697,7 @@ class TrainingBackend:
                 s_per_step = round(d_time / d_steps, 3)
                 if tokens is not None and prev_tokens is not None and tokens > prev_tokens:
                     tok_per_s = round((tokens - prev_tokens) / d_time, 1)
-        # The first logged line reports no throughput on purpose: elapsed_seconds is wall time since the
-        # worker started (imports, download, load, dataset build), and a resumed run's counters are older.
+        # The first logged line reports no throughput on purpose: elapsed_seconds includes startup and loading.
 
         self._last_progress_log_ts = now
         self._last_progress_log_step = step
@@ -3669,8 +3847,7 @@ class TrainingBackend:
                     )
 
     def _flush_metrics_to_db(self, run_id: Optional[str] = None) -> None:
-        """Takes run id, batch and snapshot under the lock, so a racing new run cannot redirect the
-        write."""
+        """Snapshot under the lock, so a racing new run cannot redirect the write."""
         if account_is_retired():
             return
         with self._lock:
@@ -3806,7 +3983,6 @@ class TrainingBackend:
                 clear_output_dir = not event.get("saved", True),
             )
         elif etype == "error":
-            logger.error("Training error for batch member %s: %s", run_id, event.get("error"))
             self._finish_member(run_id, "error", error_message = event.get("error", "Unknown error"))
 
     def _persist_member(
@@ -3883,6 +4059,8 @@ class TrainingBackend:
             if output_dir:
                 member["output_dir"] = output_dir
             clear_output_dir = clear_output_dir or member["cancelled"]
+        if status == "error":
+            log_job_error("batch training", error_message or "Training failed", run_id)
         # Retried like the finalize below: a member that fails before its first step needs its row created.
         for attempt in range(_DB_FINALIZE_RETRIES):
             self._persist_member(run_id, flush = True)
@@ -3970,126 +4148,6 @@ class TrainingBackend:
                     "Training event pump: queue drain failed; finalizing with drained events"
                 )
                 return events
-
-    def _create_loss_plot(
-        self,
-        progress: TrainingProgress,
-        theme: str = "light",
-    ) -> "Optional[plt.Figure]":
-        """Theme-aware training loss plot; returns None when matplotlib is unavailable (loaded lazily)."""
-        plt = _load_pyplot()
-        if plt is None:
-            return None
-        plt.close("all")
-
-        LIGHT_STYLE = {
-            "facecolor": "#ffffff",
-            "grid_color": "#d1d5db",
-            "line": "#16b88a",
-            "text": "#1f2937",
-            "empty_text": "#6b7280",
-        }
-        DARK_STYLE = {
-            "facecolor": "#292929",
-            "grid_color": "#404040",
-            "line": "#4ade80",
-            "text": "#e5e7eb",
-            "empty_text": "#9ca3af",
-        }
-
-        style = LIGHT_STYLE if theme == "light" else DARK_STYLE
-
-        fig, ax = plt.subplots(figsize = (PLOT_WIDTH, PLOT_HEIGHT))
-        fig.patch.set_facecolor(style["facecolor"])
-        ax.set_facecolor(style["facecolor"])
-
-        if self.loss_history:
-            steps = self.step_history
-            losses = self.loss_history
-            scatter_color = "#60a5fa"
-            ax.scatter(
-                steps,
-                losses,
-                s = 16,
-                alpha = 0.6,
-                color = scatter_color,
-                linewidths = 0,
-                label = "Training Loss (raw)",
-            )
-
-            MA_WINDOW = 20
-            window = min(MA_WINDOW, len(losses))
-
-            if window >= 2:
-                cumsum = [0.0]
-                for v in losses:
-                    cumsum.append(cumsum[-1] + float(v))
-
-                ma = []
-                for i in range(len(losses)):
-                    start = max(0, i - window + 1)
-                    denom = i - start + 1
-                    ma.append((cumsum[i + 1] - cumsum[start]) / denom)
-
-                ax.plot(
-                    steps,
-                    ma,
-                    color = style["line"],
-                    linewidth = 2.5,
-                    alpha = 0.95,
-                    label = f"Moving Avg ({ma[-1]:.4f})",
-                )
-
-                leg = ax.legend(frameon = False, fontsize = 9)
-                for t in leg.get_texts():
-                    t.set_color(style["text"])
-
-            ax.set_xlabel("Steps", fontsize = 10, color = style["text"])
-            ax.set_ylabel("Loss", fontsize = 10, color = style["text"])
-
-            if progress.error:
-                title = f"Error: {progress.error}"
-            elif progress.is_completed:
-                loss_str = f"{progress.loss:.4f}" if progress.loss is not None else "--"
-                title = f"Training completed! Final loss: {loss_str}"
-            elif progress.status_message:
-                title = progress.status_message
-            elif progress.step > 0:
-                loss_str = f"{progress.loss:.4f}" if progress.loss is not None else "--"
-                title = f"Epoch: {progress.epoch} | Step: {progress.step}/{progress.total_steps} | Loss: {loss_str}"
-            else:
-                title = "Training Loss"
-
-            ax.set_title(title, fontsize = 11, fontweight = "bold", pad = 10, color = style["text"])
-            ax.grid(True, alpha = 0.4, linestyle = "--", color = style["grid_color"])
-            ax.tick_params(colors = style["text"], which = "both")
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.spines["bottom"].set_color(style["text"])
-            ax.spines["left"].set_color(style["text"])
-        else:
-            display_msg = (
-                progress.status_message
-                if progress.status_message
-                else "Waiting for training data..."
-            )
-            ax.text(
-                0.5,
-                0.5,
-                display_msg,
-                ha = "center",
-                va = "center",
-                fontsize = 16,
-                color = style["empty_text"],
-                transform = ax.transAxes,
-            )
-            ax.set_xticks([])
-            ax.set_yticks([])
-            for spine in ax.spines.values():
-                spine.set_visible(False)
-
-        fig.tight_layout()
-        return fig
 
 
 _training_backend = None

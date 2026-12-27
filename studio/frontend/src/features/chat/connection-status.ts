@@ -20,7 +20,7 @@ export interface ConnectionStatus {
   tone: ConnectionStatusTone;
   label: string;
   detail?: string;
-  /** The provider's own wording, for a tooltip; `detail` is the short form a row has room for. */
+  /** The provider's own wording, for a tooltip; `detail` is the short row form. */
   full?: string;
 }
 
@@ -79,7 +79,8 @@ export function connectionStatus(
 ): ConnectionStatus {
   if (!options.enabled) return { tone: "muted", label: "Off" };
   if (options.checking) return { tone: "muted", label: "Checking" };
-  if (provider.authKind === "chatgpt_oauth") {
+  const subscription = provider.authKind === "chatgpt_oauth" || provider.authKind === "github_oauth";
+  if (subscription) {
     if (provider.authStatus === "reauthorization_required") {
       return {
         tone: "warn",
@@ -91,7 +92,7 @@ export function connectionStatus(
       return {
         tone: "warn",
         label: "Not signed in",
-        detail: "Sign in with ChatGPT.",
+        detail: provider.authKind === "github_oauth" ? "Sign in with GitHub." : "Sign in with ChatGPT.",
       };
     }
   } else if (!provider.hasApiKey && !options.keyOptional) {
@@ -129,11 +130,10 @@ export function connectionStatus(
   }
   return {
     tone: "muted",
-    label: provider.authKind === "chatgpt_oauth" ? "Signed in" : "Ready",
+    label: subscription ? "Signed in" : "Ready",
   };
 }
 
-/** Suggestions the provider still lists; else every model of a short self-hosted list. */
 export function suggestedModelIds(
   seeds: readonly string[],
   listed: readonly string[],

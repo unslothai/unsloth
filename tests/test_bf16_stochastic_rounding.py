@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding for full finetuning. CPU; bitsandbytes on CUDA only."""
-
 import copy
 import importlib.util
 from pathlib import Path
@@ -10,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 STEPS = 30
 
@@ -166,8 +164,7 @@ def test_trainer_hook_enables_unsloth_models_only(sr):
         t.create_scheduler(10)
         return getattr(t.optimizer, "_unsloth_bf16_stochastic_rounding", 0)
 
-    # Full finetuning and LoRA loads (stamped False) both cover their trained bfloat16 weights; a model Unsloth
-    # did not load is left alone.
+    # Full finetuning and LoRA loads (stamped False) are covered; models Unsloth did not load are not.
     assert run(True) == 2 and run(False) == 2
     assert run(None) == 0
 
@@ -204,7 +201,7 @@ def test_bitsandbytes_keeps_the_float32_update(sr, name):
 
 @pytest.mark.parametrize("name", ["AdamW8bit", "AdamW4bit"])
 def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
-    # optim="adamw_torch_8bit" / "adamw_torch_4bit": torchao's own step rounds once its flag is set.
+    # torchao's own 8/4-bit AdamW step rounds stochastically once its flag is set.
     optim = pytest.importorskip("torchao.optim")
     cls = getattr(optim, name)
     g = torch.Generator().manual_seed(0)
@@ -256,6 +253,62 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
     opt = cls([torch.nn.Parameter(weights[0].to(torch.bfloat16))], lr = 1e-5)
     assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 0
     assert not opt.bf16_stochastic_round
+
+
+@pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit"])
+def test_hf_trainer_torchao_optim_rounds_stochastically(sr, optim, tmp_path):
+    # transformers 5 passes bf16_stochastic_round as int 0, not bool; rounding must still engage.
+    pytest.importorskip("torchao.optim")
+    transformers = pytest.importorskip("transformers")
+
+    class Trainer(transformers.Trainer):
+        pass
+
+    sr.patch_trainer_bf16_stochastic_rounding(Trainer)
+    config = transformers.LlamaConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        max_position_embeddings = 64,
+    )
+    ids = [[(k + i) % 128 for i in range(16)] for k in range(4)]
+    rows = [{"input_ids": x, "labels": x} for x in ids]
+
+    def run(optim_args):
+        torch.manual_seed(0)
+        model = transformers.LlamaForCausalLM(config).to(torch.bfloat16)
+        model._unsloth_full_finetuning = True  # what an Unsloth load stamps
+        trained = sum(1 for p in model.parameters() if p.requires_grad)
+        args = transformers.TrainingArguments(
+            output_dir = str(tmp_path / optim / str(optim_args)),
+            optim = optim,
+            optim_args = optim_args,
+            learning_rate = 1e-4,
+            max_steps = 2,
+            per_device_train_batch_size = 2,
+            use_cpu = True,
+            report_to = "none",
+            save_strategy = "no",
+            seed = 3,
+        )
+        trainer = Trainer(model = model, args = args, train_dataset = rows)
+        trainer.train()
+        opt = trainer.optimizer
+        while not type(opt).__module__.startswith("torchao.") and hasattr(opt, "optimizer"):
+            opt = opt.optimizer
+        assert type(opt).__module__.startswith("torchao."), type(opt)
+        return (
+            getattr(opt, "_unsloth_bf16_stochastic_rounding", 0),
+            bool(opt.bf16_stochastic_round),
+            trained,
+        )
+
+    covered, flag, trained = run(None)
+    assert covered == trained and flag, (covered, flag, trained)
+    assert run("bf16_stochastic_round=False")[:2] == (0, False)
 
 
 def test_noncontiguous_weights_are_left_to_the_optimizer(sr):
@@ -311,8 +364,7 @@ def test_resume_draws_what_an_uninterrupted_run_draws(sr):
 
 
 def _inactive_first_resume(sr, opt_fn, device, cut):
-    """3 weights; step 0 only the last has a gradient, step 1 the last two, then all. Run 4 steps straight,
-    or `cut` steps, save weights + optimizer state, and continue in a fresh optimizer: same bits."""
+    """3 weights gain gradients one step apart; a resume after `cut` steps must give the same bits."""
     active = lambda step: range(max(0, 2 - step), 3)
 
     def run(steps, state = None):

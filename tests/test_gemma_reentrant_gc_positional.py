@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Gemma 3n / Gemma 4 force reentrant checkpointing by wrapping gradient_checkpointing_enable. TRL's
-unwrap_model_for_generation (HF generation in GRPO, e.g. with tools=) re-enables it on exit with
-gradient_checkpointing_enable(gradient_checkpointing_kwargs) positionally, so the wrapper must take it positionally."""
 
 import ast
 import json
@@ -44,8 +41,8 @@ def _recorder():
 @pytest.mark.parametrize(
     "call",
     [
-        lambda f, kw: f(kw),  # TRL unwrap_model_for_generation / disable_gradient_checkpointing
-        lambda f, kw: f(gradient_checkpointing_kwargs = kw),  # Trainer
+        lambda f, kw: f(kw),  # TRL calls it positionally
+        lambda f, kw: f(gradient_checkpointing_kwargs = kw),
         lambda f, kw: f(gradient_checkpointing_kwargs = kw, every_n_layers = 1, offload = False),
         lambda f, kw: f(kw, 1, False),
     ],
@@ -56,7 +53,6 @@ def test_wrapper_accepts_positional_and_keyword(call):
     caller_kwargs = {"use_reentrant": False}
     call(wrapper, caller_kwargs)
     assert calls[-1][0] == {"use_reentrant": True}
-    # The caller's dict (often args.gradient_checkpointing_kwargs) is not mutated.
     assert caller_kwargs == {"use_reentrant": False}
 
 
@@ -123,5 +119,5 @@ def test_trl_unwrap_reenables_gemma4(tmp_path):
     out = json.loads(next(l for l in result.stdout.splitlines() if l.startswith("@@@"))[3:])
     assert out["was_gc"] and out["is_gc"], out
     assert out["n_funcs"] > 0, out
-    # The wrapper forces reentrant: the caller's use_reentrant=False must not reach the layers.
+    # The wrapper forces reentrant, overriding the caller's use_reentrant=False.
     assert "False" not in out["use_reentrant"], out

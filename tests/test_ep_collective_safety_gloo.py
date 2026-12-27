@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel collectives (gloo CPU, 2 and 4 ranks): no rank skips a collective its peers enter."""
 
 import multiprocessing
 import os
@@ -44,8 +43,6 @@ def _tb():
 
 
 class _Experts(torch.nn.Module):
-    """A fused experts module (per-slot routing weights)."""
-
     def __init__(self, experts, hidden):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.randn(experts, hidden, hidden))
@@ -97,6 +94,56 @@ def _case_fp16_clip(rank, world, tmp, max_norm):
     }
 
 
+def _case_bf16_clip_transient(
+    rank,
+    world,
+    tmp,
+    norm_type,
+    dtype = torch.bfloat16,
+):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    epn = _epn()
+    tpn = epn._tpn()
+    tpn._SQUARE_SUM_CHUNK = 1 << 12
+    g = torch.Generator().manual_seed(20 + rank)
+    expert = _tagged(epn, torch.zeros(7, 5000, dtype = dtype))
+    if rank == 0:
+        expert.grad = torch.randn(expert.shape, generator = g).to(dtype)
+    shared = torch.nn.Parameter(torch.zeros(9000, dtype = dtype))
+    shared.grad = torch.randn(9000, generator = torch.Generator().manual_seed(99)).to(dtype)
+    before = (
+        None if expert.grad is None else expert.grad.double().clone(),
+        shared.grad.double().clone(),
+    )
+    largest = [0]
+
+    class Track(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(t, torch.Tensor) and t.dtype == torch.float32:
+                    largest[0] = max(largest[0], t.numel())
+            return out
+
+    with Track():
+        norm = float(epn.ep_clip_grad_norm_([expert, shared], 1.0, norm_type = norm_type))
+    return {
+        "norm": norm,
+        "before": before,
+        "after": (None if expert.grad is None else expert.grad.double(), shared.grad.double()),
+        "largest_fp32": largest[0],
+        "numel": (expert.numel(), shared.numel()),
+        "file": epn.__file__,
+    }
+
+
 def _ep_shard(epn, world, rank, E, H):
     import torch.distributed as dist
 
@@ -122,7 +169,7 @@ def _ep_shard(epn, world, rank, E, H):
 
 
 def _case_zero_token(rank, world, tmp):
-    """Odd ranks route zero tokens; every rank's output and the expert grads match one process."""
+    """Odd ranks route zero tokens."""
     epn = _epn()
     E, H, K = 2 * world, 4, 2
     torch.manual_seed(0)
@@ -218,7 +265,6 @@ class _Trainer:
 
 
 def _case_budget_replicas(rank, world, tmp, ep):
-    """ep < world replicas: a step split by UNSLOTH_TOKEN_BUDGET gives the unsplit step's gradients."""
     from test_ep_moe_families_gloo import FAMILIES, _build, _modules, _rows
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
@@ -266,7 +312,6 @@ def _case_budget_replicas(rank, world, tmp, ep):
 
 
 def _case_nonfinite_scaler(rank, world, tmp, ep):
-    """Rank 1 holds an inf expert gradient: poisoned everywhere only under an enabled GradScaler."""
     from test_ep_moe_families_gloo import FAMILIES, _build, _modules
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -291,8 +336,7 @@ def _case_nonfinite_scaler(rank, world, tmp, ep):
 
 
 def _case_nonfinite_no_expert_grads(rank, world, tmp):
-    """fp16 GradScaler: rank 0 has an inf expert gradient, rank 1 no expert gradient at all (none of its experts
-    was routed to) and a finite shared one. Every rank must skip the step, or the shared weights diverge."""
+    """Every rank must skip the step, even one without expert grads, or shared weights diverge."""
     epn = _epn()
     holder = torch.nn.Module()
     holder.expert = _tagged(epn, torch.zeros(3, 4))
@@ -372,7 +416,7 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
@@ -445,7 +489,7 @@ def test_nonfinite_sync_skips_the_step_on_a_rank_without_expert_grads():
     results = _spawn("_case_nonfinite_no_expert_grads", world = 2, timeout = 20)
     _ok(results)
     assert [r["stepped"] for r in results] == [False, False], results
-    assert results[0]["scale"] == results[1]["scale"] == 0.5, results  # both scalers backed off
+    assert results[0]["scale"] == results[1]["scale"] == 0.5, results
 
 
 @pytest.mark.parametrize("tokens", [0, 1, 7, 64])
@@ -522,3 +566,32 @@ def test_ep_wrappers_keep_the_wrapped_signature():
     want = inspect.signature(block.forward)
     epn._guard_bypass(block, types.SimpleNamespace(calls = 0))
     assert inspect.signature(block.forward) == want
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float64])
+@pytest.mark.parametrize("norm_type", [2.0, 3.0, float("inf")])
+def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type, dtype):
+    results = _spawn(
+        "_case_bf16_clip_transient", world = 2, timeout = 60, norm_type = norm_type, dtype = dtype
+    )
+    _ok(results)
+    expert0, shared = results[0]["before"]
+    assert results[1]["before"][0] is None
+    if norm_type == float("inf"):
+        total = max(float(expert0.abs().max()), float(shared.abs().max()))
+    else:
+        total = float(
+            (expert0.abs().pow(norm_type).sum() + shared.abs().pow(norm_type).sum())
+            ** (1.0 / norm_type)
+        )
+    coef = min(1.0, 1.0 / (total + 1e-6))
+    for r in results:
+        assert r["norm"] == pytest.approx(total, rel = 1e-5), (r["norm"], total)
+        for before, after in zip(r["before"], r["after"]):
+            if before is not None:
+                torch.testing.assert_close(
+                    after, (before * coef).to(dtype).double(), rtol = 1e-2, atol = 0
+                )
+    if norm_type == 2.0 and dtype == torch.bfloat16:
+        for r in results:
+            assert r["largest_fp32"] <= 1 << 12, (r["largest_fp32"], r["numel"])

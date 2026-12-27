@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streaming research main-thread cost in Chromium; absolute times do not transfer to WebKitGTK."""
+"""Chromium timings; absolute values do not transfer to WebKitGTK."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ from _playwright_robust import (  # noqa: E402
 )
 
 PORT = int(os.environ.get("SMOKE_PORT", "5183"))
-# Exported-but-empty counts as unset.
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip()
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
 OWNS_SERVER = not _EXTERNAL
@@ -36,11 +35,9 @@ OUT.mkdir(parents = True, exist_ok = True)
 DELTA_COUNT = int(os.environ.get("SMOKE_DELTA_COUNT", "240"))
 DELTA_GAP_MS = int(os.environ.get("SMOKE_DELTA_GAP_MS", "80"))
 
-# The frame pump runs 62/s and a self-chaining rAF loop sits on it; the fixed tree uses ~29/s.
+# The frame pump runs 62/s with a self-chaining rAF loop on it, so budget below that.
 MAX_STREAM_RAF_PER_SECOND = float(os.environ.get("SMOKE_MAX_RAF_PER_S", "45"))
-# Idle measures 0; a few frames of slack cover a settle check at the window edge.
 MAX_IDLE_RAF_PER_2S = int(os.environ.get("SMOKE_MAX_IDLE_RAF", "4"))
-# Measured 132ms to 416ms depending on load; 1000 still fails ten times the report size.
 MAIN_THREAD_STALL_BUDGET_MS = int(os.environ.get("SMOKE_REPORT_STALL_BUDGET_MS", "1000"))
 
 REPORT_SECTION = """
@@ -71,8 +68,7 @@ def until(
     condition: str,
     timeout: int = 5000,
 ) -> None:
-    """Wait for the state a check reads, without failing here: a broken build spends the bound and
-    then fails on the same check. Replaces flat sleeps, which also asserted the runner's speed."""
+    """Never fails here: a broken build fails on the check that follows."""
     try:
         page.wait_for_function(condition, timeout = timeout)
     except PlaywrightTimeout:
@@ -156,11 +152,9 @@ def run() -> dict:
         headless = os.environ.get("SMOKE_HEADLESS", "1") == "1"
         browser = p.chromium.launch(headless = headless, args = chromium_launch_args())
         context = browser.new_context(viewport = {"width": 1440, "height": 900})
-        # Deliberately NOT installing the view-transition killer: it forces
-        # `body { pointer-events: auto !important }`, the symptom under test.
+        # No view-transition killer: it forces body pointer-events auto, hiding the symptom under test.
         context.add_init_script(LONGTASK_INIT)
-        # Without a token and 200s the auth guard redirects to /login mid-run. Anchored on the origin to
-        # skip vite module URLs under src/.../api/.
+        # Without a token and 200s the auth guard redirects to /login; the origin anchor skips vite modules.
         context.add_init_script(
             "localStorage.setItem('unsloth_auth_token', 'research-freeze-smoke');"
         )
@@ -196,8 +190,7 @@ def run() -> dict:
             }""",
             [DELTA_COUNT, DELTA_GAP_MS],
         )
-        # The tail is part of the measurement: re-arming after the last event is the failure mode, so count those
-        # frames rather than stopping the clock. A measurement window, not a readiness wait.
+        # The tail counts too: re-arming after the last event is the failure mode.
         page.wait_for_timeout(1200)
         stream_window_ms = DELTA_COUNT * DELTA_GAP_MS + 1200
         stream_raf = page.evaluate("window.__rafCount")
@@ -220,14 +213,14 @@ def run() -> dict:
         }
 
         page.evaluate("window.__rafCount = 0")
-        page.wait_for_timeout(2000)  # measurement window: rAF callbacks counted over 2 s idle
+        page.wait_for_timeout(2000)
         results["idle_raf_callbacks_per_2s"] = page.evaluate("window.__rafCount")
 
         report = build_report(int(os.environ.get("SMOKE_REPORT_SECTIONS", "40")))
         before = metrics(cdp)
         page.evaluate("window.__longTasks.length = 0")
         clicks_before_report = page.evaluate("window.__research.clicks()")
-        # A synthetic element.click() skips hit testing and would land even with pointer-events stranded.
+        # A synthetic element.click() skips hit testing and lands despite stranded pointer-events.
         page.evaluate(
             """md => {
                 window.__reportStallMs = 0;
@@ -252,8 +245,7 @@ def run() -> dict:
         except Exception as exc:
             report_click_landed = False
             info(f"the click during the report parse never became actionable: {exc!r}")
-        page.wait_for_timeout(3000)  # measurement window: the stall probe samples the whole parse
-        # Disarm only after the window closes, so a stall at its very end is still sampled.
+        page.wait_for_timeout(3000)
         page.evaluate(
             """() => {
                 clearTimeout(window.__reportStallProbe);
@@ -275,8 +267,7 @@ def run() -> dict:
             ),
         }
 
-        # Approval unmounts PlanReview's Dialog while open, and closing the pane unmounts the panel;
-        # either can strand `body { pointer-events: none }`.
+        # Unmounting an open Dialog or the panel can strand body pointer-events: none.
         page.evaluate("window.__research.clearReport()")
         page.evaluate("window.__research.awaitApproval()")
         until(page, f"() => ({DIALOG_OPEN})() && ({BODY_LOCKED})()")
@@ -315,7 +306,6 @@ def run() -> dict:
         until(page, f"() => Boolean(document.querySelector('{SCROLLER}'))")
         frames(page)
         page.evaluate("() => { for (let i = 100; i < 130; i += 1) window.__research.step(i); }")
-        # The state the checks below read: the list overflows and the follow loop has pinned it.
         until(
             page,
             f"() => {{ const el = document.querySelector('{SCROLLER}');"
@@ -392,7 +382,7 @@ def main() -> int:
     modal = results["modal"]
     if not modal["dialog_opened"]:
         failures.append("plan review dialog never opened; the modal checks proved nothing")
-    # A dialog that never took the modal layer strands nothing, so every later check would pass.
+    # A dialog that never took the modal layer strands nothing, so later checks would pass.
     if modal["body_pointer_events_while_open"] != "none":
         failures.append(
             "the plan review dialog never took the modal layer "
@@ -407,7 +397,6 @@ def main() -> int:
         failures.append("a click did not reach its handler after a modal path")
     if not results["report"]["rendered"]:
         failures.append("the report never rendered")
-    # Hit-tested, so stranded pointer-events fails here; a synthetic click would pass on that tree.
     if not results["report"]["click_landed"]:
         failures.append(
             "a real click during the report parse never became actionable; the window was "

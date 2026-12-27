@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 SwiGLU MLP feeding the down projection's act quant from the projection halves (video_minimax_h3_ffn).
-The int8 piece (``producer_linear``) is replaced by the plain modules, so the patched forward has to match the stock
-diffusers ``FeedForward`` bit for bit on CPU, eager and traced; the GPU kernel is checked by its own probe."""
-
 from __future__ import annotations
 
 import sys
@@ -37,7 +33,6 @@ def env(monkeypatch):
 
     monkeypatch.setattr(gemm, "producer_linear", producer)
     downs = set()
-    # only the down projections registered here count as swapped rotated int8 Linears
     monkeypatch.setattr(
         gemm,
         "_swapped_rec",
@@ -85,7 +80,7 @@ def test_patched_mlp_matches_stock(env, mode):
     assert torch.equal(out, ref)
     if mode == "eager":
         gate, value = calls["halves"]
-        # halves of the one projection output, no copy: value first, gate second (diffusers' SwiGLU.chunk order)
+        # Value first, gate second: diffusers' SwiGLU.chunk order.
         assert gate.stride() == value.stride() and gate.stride(-2) == 2 * 96
         assert gate.data_ptr() - value.data_ptr() == 96 * gate.element_size()
     assert ffn.uninstall(h) == 1 and "forward" not in h.ff.__dict__
@@ -126,6 +121,42 @@ def test_per_call_gates_run_stock(env):
     with torch.no_grad():
         assert torch.equal(h(x), ref)
     assert calls["producer"] == 0
+
+
+@pytest.mark.parametrize("mode", ["eager", "compiled"])
+def test_a_lora_that_is_off_keeps_the_fused_path(env, mode, monkeypatch):
+    torch, ffn, build, calls = env
+    pytest.importorskip("peft")
+    from core.inference import diffusion_int8_gemm as gemm
+    from core.inference import video_lora
+
+    # A new process: PEFT's forward is not looked up yet, and a trace cannot.
+    monkeypatch.setattr(gemm, "_PEFT_FWD", [None, False])
+    factors = {"ff.net.2": (torch.randn(4, 96), torch.randn(64, 4))}
+    monkeypatch.setattr(video_lora, "_side_branch_factors", lambda *_a, **_k: factors)
+    h = build()
+    x = _x(torch)
+    with torch.no_grad():
+        ref = h(x)
+        ffn.install(h)
+        down = h.ff.net[2]
+        assert video_lora.attach_side_branch_(h, []) == 1
+        assert h.ff.net[2].base_layer is down
+        run = h
+        if mode == "compiled":
+            torch._dynamo.reset()
+            run = torch.compile(h, backend = "eager")
+        with_lora = run(x)
+        # The LoRA needs the layer's input, which the fused kernel never makes.
+        assert calls["producer"] == 0 and not torch.equal(with_lora, ref)
+        assert video_lora.skip_side_branch_(h, off = True)
+        assert torch.equal(run(x), ref)
+        fused = calls["producer"]
+        assert fused >= 1
+        assert video_lora.skip_side_branch_(h, off = False)
+        assert torch.equal(run(x), with_lora)
+    assert calls["producer"] == fused
+    torch._dynamo.reset()
 
 
 def test_h3_blocks_are_eligible(env):

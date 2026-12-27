@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Visible-region parity: off-screen-only differences must pass, on-screen ones must fail."""
-
 from __future__ import annotations
 
 import sys
@@ -16,7 +14,6 @@ from studiobench.analysis import parity as P  # noqa: E402
 
 
 def _cap(visible: dict[int, str], ever: list[int] | None = None) -> dict:
-    """A visible-region capture. `visible` maps thread ordinal -> digest."""
     return {
         "visible_attempted": True,
         "ever_visible": sorted(ever if ever is not None else visible),
@@ -30,7 +27,6 @@ def _cap(visible: dict[int, str], ever: list[int] | None = None) -> dict:
 
 
 def test_a_difference_that_is_only_off_screen_passes():
-    """An off-screen-only difference must pass, though the structural digest fails it."""
     base = _cap({14: "a", 15: "b", 16: "c"})
     treat = _cap({14: "a", 15: "b", 16: "c"})
     got = P.compare_visible(base, treat)
@@ -39,7 +35,6 @@ def test_a_difference_that_is_only_off_screen_passes():
 
 
 def test_a_difference_inside_the_viewport_still_fails():
-    """Only off-screen differences are exempt; visible ones fail, named by THREAD position."""
     got = P.compare_visible(_cap({14: "a", 15: "b"}), _cap({14: "a", 15: "CHANGED"}))
     assert got["verdict"] == P.DIFFER, got
     assert any("ordinal 15" in m for m in got["moved"]), got["moved"]
@@ -47,21 +42,18 @@ def test_a_difference_inside_the_viewport_still_fails():
 
 
 def test_showing_different_messages_is_itself_a_visible_difference():
-    """Different messages on screen differ visibly even when overlap digests match."""
     got = P.compare_visible(_cap({14: "a", 15: "b"}), _cap({15: "b", 16: "c"}))
     assert got["verdict"] == P.DIFFER
     assert "DIFFERENT MESSAGES on screen" in got["reason"]
 
 
 def test_a_windowed_arm_and_a_full_arm_are_compared_by_thread_position():
-    """Keyed by thread ordinal, not mounted index, so a windowed and a full arm line up on screen."""
     base = _cap({16: "p", 17: "q", 18: "r"})
     treat = _cap({16: "p", 17: "q", 18: "r"})
     assert P.compare_visible(base, treat)["verdict"] == P.MATCH
 
 
 def test_a_visibility_scan_that_saw_nothing_is_not_a_pass():
-    """Two empty scans must not pass: a scan that matched no messages is NOT COMPARABLE, not MATCH."""
     got = P.compare_visible(_cap({}), _cap({}))
     assert got["verdict"] == P.NOT_COMPARABLE, got
     assert "matched no messages" in got["reason"]
@@ -83,7 +75,6 @@ def test_a_missing_capture_is_refused_rather_than_assumed_empty():
 
 
 def test_a_message_seen_mid_action_but_unmounted_by_capture_is_not_counted_as_agreement():
-    """Mid-action messages unmounted at capture are not agreement; verdict is NOT COMPARABLE."""
     base = _cap({14: "a"}, ever = [3, 14])
     treat = _cap({14: "a"}, ever = [3, 14])
     got = P.compare_visible(base, treat)
@@ -95,7 +86,6 @@ def test_a_message_seen_mid_action_but_unmounted_by_capture_is_not_counted_as_ag
 
 
 def test_the_messages_that_could_be_digested_agreeing_is_not_the_claim_this_mode_makes():
-    """Five of six messages agreed is a real observation, not the claim about every message shown."""
     seen = {10: "a", 11: "b", 12: "c", 13: "d", 14: "e"}
     got = P.compare_visible(_cap(seen, ever = [3, *seen]), _cap(seen, ever = [3, *seen]))
     assert got["verdict"] == P.NOT_COMPARABLE, got
@@ -105,14 +95,12 @@ def test_the_messages_that_could_be_digested_agreeing_is_not_the_claim_this_mode
 
 
 def test_a_pair_with_nothing_left_undigested_still_matches_with_an_empty_residue():
-    """A refusal must not leak into unrelated pairs, or the mode could neither pass nor fail."""
     got = P.compare_visible(_cap({14: "a", 15: "b"}), _cap({14: "a", 15: "b"}))
     assert got["verdict"] == P.MATCH, got
     assert got["not_digested"] == []
 
 
 def test_an_undigested_ordinal_never_downgrades_a_difference_that_was_found():
-    """Undigested ordinals withhold a pass but never withdraw a difference already found."""
     base = _cap({14: "a", 15: "b"}, ever = [3, 14, 15])
     treat = _cap({14: "a", 15: "CHANGED"}, ever = [3, 14, 15])
     got = P.compare_visible(base, treat)
@@ -122,15 +110,12 @@ def test_an_undigested_ordinal_never_downgrades_a_difference_that_was_found():
 
 
 def test_a_pair_where_nothing_visible_could_be_digested_is_not_a_pass():
-    """Ordinals unmounted by capture time leave visibility but no content, so not agreement."""
     got = P.compare_visible(_cap({}, ever = [3, 4]), _cap({}, ever = [3, 4]))
     # The zero-length scan control fires first; either refusal is correct, MATCH is not.
     assert got["verdict"] == P.NOT_COMPARABLE, got
 
 
 def test_every_verdict_names_the_claim_it_is_making():
-    """Three modes have meant three different things by "parity" in this file's history, and the
-    difference between them is the difference between a strong result and a weak one."""
     for got in (
         P.compare_visible(_cap({1: "a"}), _cap({1: "a"})),
         P.compare_visible(_cap({1: "a"}), _cap({1: "b"})),
@@ -143,7 +128,6 @@ def test_every_verdict_names_the_claim_it_is_making():
 
 
 def test_the_structural_claim_does_not_promise_a_reading_the_digest_cannot_take():
-    """The structural claim must not promise whole-document parity: the digest misses sidebar and layout."""
     assert "whole-document" not in P.CLAIM_STRUCTURAL
     assert "every element in the DOM" not in P.CLAIM_STRUCTURAL
     assert "thread-structure parity" in P.CLAIM_STRUCTURAL
@@ -153,7 +137,6 @@ def test_the_structural_claim_does_not_promise_a_reading_the_digest_cannot_take(
 
 
 def test_one_viewport_ending_empty_is_a_difference_not_a_refusal():
-    """One viewport ending empty is a DIFFER, not a refusal: losing the whole conversation is real."""
     base = _cap({14: "a", 15: "b"}, ever = [14, 15])
     treat = _cap({}, ever = [14, 15])
     got = P.compare_visible(base, treat)
@@ -163,13 +146,11 @@ def test_one_viewport_ending_empty_is_a_difference_not_a_refusal():
 
 
 def test_both_viewports_ending_empty_is_still_only_a_refusal():
-    """Symmetric loss is not evidence about the arm under test; it is an unusable pair."""
     got = P.compare_visible(_cap({}, ever = [14, 15]), _cap({}, ever = [14, 15]))
     assert got["verdict"] == P.NOT_COMPARABLE, got
 
 
 def test_every_mode_names_the_policy_it_is_judging_against():
-    """Every mode prints its policy beside its claim, and select-all's exemption needs complete copy."""
     from studiobench.analysis import parity as P
 
     assert set(P.POLICY_BY_MODE) == {"structural", "visible", "behaviour"}
@@ -182,7 +163,6 @@ def test_every_mode_names_the_policy_it_is_judging_against():
     assert "can GRANT the off-screen exemption" in P.POLICY_BY_MODE["visible"]
     assert "cannot grant" in P.POLICY_BY_MODE["structural"]
     assert "cannot grant the performance or off-screen exemptions" in P.POLICY_BY_MODE["behaviour"]
-    # It must name the measure (clipboard length over thread text) and disclaim content comparison.
     assert "BY LENGTH" in P.POLICY_BY_MODE["behaviour"]
     assert "does not compare the copied characters" in P.POLICY_BY_MODE["behaviour"]
     assert "records the exemption rather than granting it" in P.POLICY_BY_MODE["behaviour"]
@@ -190,7 +170,6 @@ def test_every_mode_names_the_policy_it_is_judging_against():
 
 
 def test_the_policy_line_is_printed_next_to_every_claim_line():
-    """Needles are derived from the module under test, so a mode with a missing policy line is named."""
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[2] / "sweep" / "ui_parity.py").read_text(
@@ -207,7 +186,6 @@ def test_the_policy_line_is_printed_next_to_every_claim_line():
 
 
 def test_the_mode_names_the_pull_request_template_uses_are_accepted():
-    """Mode names the PR template and report use parse: structural for digest, behavior for behaviour."""
     from studiobench.sweep import ui_parity
 
     source = ui_parity.__file__

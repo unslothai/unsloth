@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_LOG_MOE_LOAD=N: log hard top-k MoE routing load every N optimizer steps.
-
-Hooks the outer model's router logits, so a checkpoint recompute (which reruns layers, never the
-outer forward) counts each micro batch once."""
+"""Opt-in UNSLOTH_LOG_MOE_LOAD=N: log MoE routing load every N optimizer steps, each rank for its own batch."""
 
 __all__ = [
     "MoERoutingLoad",
@@ -13,6 +10,7 @@ __all__ = [
     "moe_load_interval",
 ]
 
+import json
 import os
 import re
 
@@ -20,6 +18,8 @@ import torch
 from transformers import TrainerCallback
 
 _ENV = "UNSLOTH_LOG_MOE_LOAD"
+_DUMP_ENV = "UNSLOTH_LOG_MOE_LOAD_DUMP"
+_EP_SIZES = (2, 4, 8)
 
 
 def moe_load_interval(value = None) -> int:
@@ -85,6 +85,54 @@ def _router_logits(output):
     return logits or None
 
 
+def _rank_max_mean(loads):
+    mean = sum(loads) / len(loads)
+    return max(loads) / mean if mean > 0 else 1.0
+
+
+def _contiguous_rank_loads(counts, ep):
+    """Rank r owns experts [r E / ep, (r + 1) E / ep), as expert parallel places them."""
+    per_rank = len(counts) // ep
+    return [sum(counts[r * per_rank : (r + 1) * per_rank]) for r in range(ep)]
+
+
+def _greedy_rank_loads(counts, ep):
+    """Longest processing time first with E / ep experts per rank: a load-aware placement to compare with."""
+    capacity = len(counts) // ep
+    loads, sizes = [0] * ep, [0] * ep
+    for count in sorted(counts, reverse = True):
+        rank = min((r for r in range(ep) if sizes[r] < capacity), key = lambda r: loads[r])
+        loads[rank] += count
+        sizes[rank] += 1
+    return loads
+
+
+def _expert_parallel_stats(hard):
+    """Busiest rank over mean rank per ep size (max over layers and layer average), and dead experts."""
+    out = {"moe_dead_experts": sum(1 for layer in hard for count in layer if count == 0)}
+    for ep in _EP_SIZES:
+        for name, place in (("rank", _contiguous_rank_loads), ("lpt_rank", _greedy_rank_loads)):
+            ratios = [
+                _rank_max_mean(place(layer, ep))
+                for layer in hard
+                if len(layer) >= ep and len(layer) % ep == 0
+            ]
+            if ratios:
+                out[f"moe_ep{ep}_{name}_max_mean"] = max(ratios)
+                out[f"moe_ep{ep}_{name}_max_mean_avg"] = sum(ratios) / len(ratios)
+    return out
+
+
+def _dump_path(path):
+    try:
+        import torch.distributed as dist
+        if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+            return f"{path}.rank{dist.get_rank()}"
+    except Exception:
+        pass
+    return path
+
+
 class MoERoutingLoad:
     """Per expert and layer hard top-k counts and softmax mass of graph-building forwards."""
 
@@ -112,6 +160,7 @@ class MoERoutingLoad:
         )
         self.tokens = None  # [layers] int64, counted tokens
         self.forwards = 0
+        self.host_hard = None  # per layer lists of hard counts, read back by the last stats()
 
     def attach(self):
         if self.handle is None and len(self) and self.top_k:
@@ -140,7 +189,17 @@ class MoERoutingLoad:
         if logits is None:
             return
         mask = kwargs.get("attention_mask")
-        self.count(logits, mask if torch.is_tensor(mask) and mask.dim() == 2 else None)
+        if not (torch.is_tensor(mask) and mask.dim() == 2):
+            mask = None
+            try:
+                from ..models.moe_router_aux import packed_real_prefix
+            except ImportError:
+                pass
+            else:
+                logits = list(
+                    packed_real_prefix(logits)
+                )  # what the loss counted: no packed filler tail
+        self.count(logits, mask)
 
     @torch.no_grad()
     def count(
@@ -230,10 +289,16 @@ class MoERoutingLoad:
                 aux.reshape(1),
                 self.tokens[:1].to(torch.float64),
                 assignments.reshape(1),
+                *hard_layers,  # exact: counts stay far below 2 ** 53
             ]
         ).tolist()
         hard_ratio, soft_ratio = packed[:layers], packed[layers : 2 * layers]
-        aux, tokens, assignments = packed[2 * layers :]
+        aux, tokens, assignments = packed[2 * layers : 2 * layers + 3]
+        flat, start, host_hard = packed[2 * layers + 3 :], 0, []
+        for h in hard_layers:
+            host_hard.append([int(x) for x in flat[start : start + h.numel()]])
+            start += h.numel()
+        self.host_hard = host_hard
         out = {
             "moe_load_max_mean": max(hard_ratio),
             "moe_load_max_mean_avg": sum(hard_ratio) / layers,
@@ -243,6 +308,7 @@ class MoERoutingLoad:
             "moe_load_tokens": int(tokens),
             "moe_load_assignments": int(assignments),
         }
+        out.update(_expert_parallel_stats(host_hard))
         if per_layer:
             names = self.layers if len(self.layers) == layers else range(layers)
             for name, value in zip(names, hard_ratio):
@@ -257,9 +323,11 @@ class UnslothMoELoadCallback(TrainerCallback):
         self,
         every = 50,
         per_layer = True,
+        dump = None,
     ):
         self.every = max(int(every), 1)
         self.per_layer = per_layer
+        self.dump = (os.environ.get(_DUMP_ENV) or None) if dump is None else dump
         self.counter = None
         self._pending = False
         self._warned = False
@@ -308,6 +376,11 @@ class UnslothMoELoadCallback(TrainerCallback):
                 )
             return
         logs.update(extra)
+        if self.dump and self.counter.host_hard is not None:
+            record = {"step": state.global_step, "layers": self.counter.layers}
+            record["hard"] = self.counter.host_hard
+            with open(_dump_path(self.dump), "a", encoding = "utf-8") as f:
+                f.write(json.dumps(record) + "\n")
         history = getattr(state, "log_history", None)
         if history and history[-1].get("step") == state.global_step and "loss" in history[-1]:
             history[-1].update(extra)

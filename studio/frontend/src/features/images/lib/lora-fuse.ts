@@ -28,9 +28,6 @@ export function loraFuseSelection(
   });
 }
 
-/** Loaded build row for the backend's `lora_fuse` status: whether the attached LoRA set is folded into the weights. */
-// Folding rounds the merged weights once to the denoiser's dtype, so the output is close to, not bit for bit, the
-// unfused one.
 const FUSED_DIFFERS =
   "Fused and unfused output can differ slightly, since the merged weights are rounded once to the model's precision.";
 
@@ -39,10 +36,13 @@ const LORA_FUSE_LABELS: Record<string, { label: string; detail: string }> = {
     label: "Fused",
     detail: `The LoRA set is folded into the denoiser weights, so renders skip the adapter math. ${FUSED_DIFFERS}`,
   },
-  // Video: every LoRA merges into the bf16 denoiser at load.
   baked: {
     label: "Fused at load",
     detail: `The LoRA set was merged into the bf16 denoiser weights at load, before any quantization or compile, so renders skip the adapter math. ${FUSED_DIFFERS}`,
+  },
+  side_branch: {
+    label: "Unmerged (side branch)",
+    detail: "The LoRA set runs as a separate low-rank branch beside the released denoiser weights (bf16 or the hosted int8), so the weights are never rewritten or rounded and every render computes the adapter math.",
   },
   pending: {
     label: "Not fused yet",

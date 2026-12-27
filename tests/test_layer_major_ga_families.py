@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""offload_layers layer-major gradient accumulation decides by the decoder's structure, not its class name: tiny
-random Llama / Qwen3 / Olmo / Gemma 3 vision / Qwen3-VL / Gemma 4 / Qwen3.5 (hybrid linear attention) models through
-transformers.Trainer on CPU with a stand-in block swap. Where a window runs (auto after a measured stall), the logged
-losses and every trained weight are bitwise those of UNSLOTH_OFFLOAD_LAYER_MAJOR = 0; where the structure cannot run
-layer by layer (KV sharing, deepstack visual features between layers, a per-layer input feeding trained weights),
-the step runs the standard way with one printed reason."""
-
 import inspect
 
 import pytest
@@ -154,6 +147,37 @@ def _qwen3_5():
     return transformers.Qwen3_5ForCausalLM(cfg)
 
 
+def _inkling2():
+    """Residual blocks of 2 layers put the third block boundary at layer 4."""
+    try:
+        from transformers.models.inkling2.configuration_inkling2 import Inkling2TextConfig
+        from transformers.models.inkling2.modeling_inkling2 import Inkling2ForCausalLM
+    except ImportError:
+        pytest.skip("this transformers has no Inkling-2")
+    cfg = Inkling2TextConfig(
+        vocab_size = _VOCAB,
+        unpadded_vocab_size = _VOCAB,
+        hidden_size = 32,
+        num_hidden_layers = 6,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        swa_num_attention_heads = 4,
+        swa_num_key_value_heads = 2,
+        swa_head_dim = 8,
+        d_rel = 4,
+        rel_extent = 8,
+        sliding_window_size = 4,
+        n_routed_experts = 4,
+        num_experts_per_tok = 2,
+        moe_intermediate_size = 32,
+        n_layers_per_attn_res_block = 2,
+        eos_token_id = None,
+        tie_word_embeddings = False,
+    )
+    return Inkling2ForCausalLM(cfg)
+
+
 _BUILD = {
     "llama": lambda: _dense("Llama"),
     "qwen3": lambda: _dense("Qwen3"),
@@ -163,11 +187,11 @@ _BUILD = {
     "gemma4": lambda: _gemma4(0),
     "gemma4_kv_shared": lambda: _gemma4(2),
     "qwen3_5": _qwen3_5,
+    "inkling2": _inkling2,
 }
 
 
 def _decoder_layers(model):
-    """The longest ModuleList of decoder layers (the text model's, for a vision model)."""
     best = None
     for module in model.modules():
         if (
@@ -202,7 +226,7 @@ def _build(
             ),
         )
     else:
-        # Full fine-tuning of the decoder (embedding and head frozen: a vision model ties them).
+        # Embedding and head stay frozen because a vision model ties them.
         for name, p in model.named_parameters():
             p.requires_grad_(".layers." in name)
     model.enable_input_require_grads()
@@ -245,8 +269,7 @@ def _text_collate(rows):
 
 
 def _gemma3_image_collate(rows):
-    """Every row starts with one 32 x 32 image (4 image tokens); odd rows of the dataset carry no image so text-only
-    and image micro-batches alternate."""
+    """Odd dataset rows carry no image, so text-only and image micro-batches alternate."""
     if rows[0]["i"] % 2:
         return _text_collate(rows)
     ids, mask = _pad([r["input_ids"] for r in rows], prefix = 4)
@@ -263,7 +286,7 @@ def _gemma3_image_collate(rows):
 
 
 def _qwen3_vl_image_collate(rows):
-    """Each row: one 16 x 16 image, 1 x 4 x 4 patches of 4 x 4 pixels, 4 image tokens after the 2 x 2 merge."""
+    """One 16 x 16 image per row: 4 x 4 pixel patches, 4 image tokens after the 2 x 2 merge."""
     ids, mask = _pad([r["input_ids"] for r in rows], prefix = 4)
     ids[:, :4] = _IMAGE
     g = torch.Generator().manual_seed(int(rows[0]["i"]))
@@ -351,11 +374,9 @@ def _bitwise(base, run):
     ],
 )
 def test_auto_engages_by_structure_bitwise(ga, tmp_path, monkeypatch, capsys, family, lora):
-    """No class list: auto runs windows for every decoder whose layers map hidden states to hidden states (after its
-    two measured steps: 2 windows in 4 steps), bitwise equal to standard accumulation, LoRA and full fine-tuning."""
     mod, engine = ga
     if not mod._engine_rng():
-        # Older engines keep auto to the decoders proven before (they cannot keep undeclared random ops in order).
+        # Without random-draw plans, auto keeps to proven decoders.
         pytest.skip("unsloth_zoo without random-draw plans")
     if family == "gemma4" and not hasattr(engine, "_grad_observable"):
         pytest.skip("unsloth_zoo without frozen per-layer input support")
@@ -369,8 +390,6 @@ def test_auto_engages_by_structure_bitwise(ga, tmp_path, monkeypatch, capsys, fa
 
 
 def test_gemma3_vision_image_and_text_micro_batches_bitwise(ga, tmp_path, monkeypatch):
-    """Gemma 3 with images through the real vision tower (its features enter before the first decoder layer): image
-    and text micro-batches both run in windows, bitwise, with LoRA on the vision tower too."""
     mod, engine = ga
     targets = _TARGETS + ["fc1", "fc2", "out_proj"]
     base = _run(
@@ -382,8 +401,7 @@ def test_gemma3_vision_image_and_text_micro_batches_bitwise(ga, tmp_path, monkey
         collate = _gemma3_image_collate,
         targets = targets,
     )
-    # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
-    # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
+    # The standard run already built compiled graphs, so the first-step compile hold is bypassed.
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
     engine.layer_major_stats(reset = True)
     run = _run(
@@ -401,8 +419,6 @@ def test_gemma3_vision_image_and_text_micro_batches_bitwise(ga, tmp_path, monkey
 
 
 def test_qwen3_vl_deepstack_images_keep_the_step_standard(ga, tmp_path, monkeypatch, capsys):
-    """Qwen3-VL adds visual features to the hidden states after its first decoder layers (deepstack) when a
-    micro-batch has images: those steps run the standard way with one reason (no aborted window), bitwise."""
     mod, engine = ga
     base = _run(mod, tmp_path, monkeypatch, "qwen3_vl", "0", collate = _qwen3_vl_image_collate)
     capsys.readouterr()
@@ -433,8 +449,6 @@ def test_gemma4_kv_sharing_is_refused_with_a_reason(ga, tmp_path, monkeypatch, c
 def test_gemma4_per_layer_input_feeding_trained_weights_is_refused(
     ga, tmp_path, monkeypatch, capsys
 ):
-    """LoRA on Gemma 4's per-layer input projection: that input's gradient now trains a weight, which the window
-    cannot give it, so the window stops with that reason and training continues the standard way, bitwise."""
     mod, engine = ga
     targets = _TARGETS + ["per_layer_model_projection"]
     base = _run(mod, tmp_path, monkeypatch, "gemma4", "0", targets = targets)
@@ -444,6 +458,22 @@ def test_gemma4_per_layer_input_feeding_trained_weights_is_refused(
     out = capsys.readouterr().out
     assert _windows(engine) == 0
     assert "a decoder layer input other than the hidden states needs gradients" in out
+    _bitwise(base, run)
+
+
+@pytest.mark.parametrize("mode", [None, "1"])
+def test_inkling2_block_attention_residuals_are_refused_up_front(
+    ga, tmp_path, monkeypatch, capsys, mode
+):
+    mod, engine = ga
+    base = _run(mod, tmp_path, monkeypatch, "inkling2", "0", targets = ["linear"])
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _run(mod, tmp_path, monkeypatch, "inkling2", mode, targets = ["linear"])
+    out = capsys.readouterr().out
+    assert _windows(engine) == 0
+    assert engine.layer_major_stats()["aborts"] == 0, engine.layer_major_stats()["last_abort"]
+    assert out.count("block attention residuals (n_layers_per_attn_res_block = 2)") == 1, out
     _bitwise(base, run)
 
 
@@ -470,11 +500,16 @@ def test_structural_blocker_reasons(ga):
         assert "num_kv_shared_layers = 2" in mod._structural_blocker(
             shared, _decoder_layers(shared)
         )
+    try:
+        inkling = _build("inkling2", targets = ["linear"])
+    except pytest.skip.Exception:
+        return
+    assert "n_layers_per_attn_res_block = 2" in mod._structural_blocker(
+        inkling, _decoder_layers(inkling)
+    )
 
 
 def test_unsloth_compiled_patches_inside_layers_stay_eligible(ga, monkeypatch):
-    """A forward compiled onto a class by Unsloth's own temporary patches (Gemma 4's TextMLP fp16 clamp) does not
-    refuse windows; a user's torch.compile on a layer's submodule still does."""
     import types
 
     mod, engine = ga

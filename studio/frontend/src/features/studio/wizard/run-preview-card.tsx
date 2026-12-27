@@ -175,8 +175,7 @@ function ResourceNoticeList({
   );
 }
 
-/** The method row is what the user picked: a model routed to the latest-transformers sidecar
- * always loads 16-bit, and with custom code only one dialog path keeps 4-bit. */
+/** The latest-transformers sidecar always loads 16-bit. */
 function TransformersUpgradeNotice(): ReactElement | null {
   const t = useT();
   const { installVersion, fourBitUnavailable, installSwitchesTo16Bit } =
@@ -358,6 +357,7 @@ export function RunPreviewCard({
     learningRate,
     contextLength,
     isDecision,
+    trainingGguf,
   } = useTrainingConfigStore(
     useShallow((s) => ({
       selectedModel: s.selectedModel,
@@ -377,6 +377,7 @@ export function RunPreviewCard({
       learningRate: s.learningRate,
       contextLength: s.contextLength,
       isDecision: s.modelType === "decision",
+      trainingGguf: s.trainingGguf,
     })),
   );
 
@@ -507,6 +508,24 @@ export function RunPreviewCard({
             </>
           }
         />
+        {modelFormat === "gguf" &&
+          trainingGguf &&
+          trainingGguf.model === selectedModel && (
+            <MetaRow
+              label={t("studio.preview.ggufQuant")}
+              title={trainingGguf.file}
+              value={
+                <>
+                  {trainingGguf.quant ?? trainingGguf.file}
+                  {trainingGguf.quant && (
+                    <span className="ml-1.5 text-muted-foreground/70">
+                      · {trainingGguf.file.split("/").pop()}
+                    </span>
+                  )}
+                </>
+              }
+            />
+          )}
         <MetaRow label={t("studio.preview.length")} value={lengthLabel} />
         <MetaRow
           label={t("studio.preview.batch")}

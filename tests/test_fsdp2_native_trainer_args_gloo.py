@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 and the Trainer's constructor arguments, on a gloo CPU world of 2. The real
-`_unsloth_trainer_init` (taken from unsloth/models/_utils.py) wraps transformers' Trainer.__init__:
-
-* an optimizer passed positionally (Trainer's own order) is refused like a keyword one;
-* `model_init` (and with it hyperparameter_search) is refused instead of training unsharded;
-* `save_on_each_node=True` across nodes is refused (only global rank 0 holds the gathered state);
-* a resume of a non-default active PEFT adapter reads `<ckpt>/<adapter>/`, never the root adapter;
-* UNSLOTH_FSDP2=1 on an XPU install with TrainingArguments(use_cpu = True) still shards natively
-  (accelerate runs a CPU Trainer as MULTI_CPU, which drops its FSDP plugin).
-Plus the launcher env: an explicit native backend turns accelerate's FSDP launch env off."""
-
 import multiprocessing
 import os
 
@@ -40,8 +29,6 @@ from test_fsdp2_native_trainer_ckpt_gloo import (  # noqa: E402
 
 
 def _install_wrapped_trainer_init():
-    """Trainer.__init__ wrapped by the `_unsloth_trainer_init` source in _utils.py, with the
-    unrelated helpers it calls stubbed (they need the whole unsloth package)."""
     from transformers import Trainer
 
     if getattr(Trainer, "_test_wrapped", False):
@@ -66,10 +53,9 @@ def _install_wrapped_trainer_init():
         "_replan_auto_offload_safely": noop,
         "_block_swap_for_trainer_backend": noop,
         "_enable_ddp_batched_grad_copy": noop,
-        # _utils.py's module logger; the wrapper warns through it when a best-effort step fails.
         "logger": types.SimpleNamespace(warning_once = noop, warning = noop, info = noop, debug = noop),
     }
-    # Stub every helper the wrapper calls, so a new one (#14404) cannot NameError on all ranks.
+    # Stub every helper the wrapper calls, so a newly added one cannot NameError on all ranks.
     bound = {
         name.id
         for name in ast.walk(fn)
@@ -190,7 +176,6 @@ def _worker(rank, world, port, out, case, tmp, env):
             except RuntimeError as exc:
                 res["error"] = str(exc)
         elif case == "xpu_install_use_cpu":
-            # XPU: UNSLOTH_FSDP2=1 routes to accelerate; use_cpu Trainer reclaims native FSDP2.
             torch.version.cuda = None
             torch.version.hip = None
             torch.version.xpu = "20250101"
@@ -213,6 +198,40 @@ def _worker(rank, world, port, out, case, tmp, env):
             res["sharded"] = native.is_native_fsdp2(trainer.model)
             res["accelerate_fsdp"] = os.environ.get("ACCELERATE_USE_FSDP")
             res["distributed_type"] = str(trainer.accelerator.distributed_type)
+        elif case in ("causal_smoothing", "causal_smoothing_lora"):
+            from transformers import LlamaConfig, LlamaForCausalLM
+            from transformers.trainer_pt_utils import LabelSmoother
+
+            torch.manual_seed(7)
+            model = LlamaForCausalLM(
+                LlamaConfig(
+                    vocab_size = 32,
+                    hidden_size = 32,
+                    intermediate_size = 64,
+                    num_hidden_layers = 2,
+                    num_attention_heads = 4,
+                    num_key_value_heads = 2,
+                )
+            )
+            if case == "causal_smoothing_lora":
+                from peft import LoraConfig, get_peft_model
+                model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"]))
+            args = _targs(os.path.join(tmp, "out"), label_smoothing_factor = 0.1)
+            trainer = Trainer(model = model, args = args)
+            ids = torch.tensor([[1, 5, 7, 9, 2], [1, 8, 3, 2, 0]])
+            labels = ids.masked_fill(ids == 0, -100)
+            loss, outputs = trainer.compute_loss(
+                model, {"input_ids": ids, "labels": labels}, return_outputs = True
+            )
+            reference = torch.nn.functional.cross_entropy(
+                outputs.logits[:, :-1].reshape(-1, 32).double(),
+                labels[:, 1:].reshape(-1),
+                label_smoothing = 0.1,
+            )
+            res["native"] = native.is_native_fsdp2(model)
+            res["stock"] = type(trainer.label_smoother) is LabelSmoother
+            res["error"] = (loss.double() - reference).detach().abs().item()
+            loss.backward()
         elif case == "named_adapter":
             cfg = native.FSDP2Config(param_dtype = torch.float32)
             ckpt = os.path.join(tmp, "ckpt")
@@ -270,6 +289,15 @@ def _run(
     return results
 
 
+@pytest.mark.parametrize("case", ["causal_smoothing", "causal_smoothing_lora"])
+def test_native_causal_label_smoothing_shifts_targets(tmp_path, case):
+    pytest.importorskip("transformers")
+    if case.endswith("_lora"):
+        pytest.importorskip("peft")
+    for rank, r in _run(case, tmp_path).items():
+        assert r["native"] and r["stock"] and r["error"] < 1e-6, (rank, r)
+
+
 def test_positional_optimizer_is_refused(tmp_path):
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
@@ -310,7 +338,6 @@ def test_xpu_install_cpu_trainer_shards_natively(tmp_path):
 
 
 def test_xpu_install_cpu_trainer_shards_natively_without_a_loader(tmp_path):
-    # The import-time installer used to skip the wrapper (and its CPU reclaim) on non-CUDA installs.
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     for rank, r in _run("xpu_install_use_cpu_import_time", tmp_path).items():
@@ -318,9 +345,6 @@ def test_xpu_install_cpu_trainer_shards_natively_without_a_loader(tmp_path):
         assert r["wrapped"] is True, (rank, r)
         assert r["sharded"] is True and r["accelerate_fsdp"] is None, (rank, r)
         assert "MULTI_CPU" in r["distributed_type"], (rank, r)
-
-
-# ---- launcher env (no process group) ----------------------------------------------------------
 
 
 def _load_launch():

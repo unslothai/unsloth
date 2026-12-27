@@ -1,26 +1,37 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bytes of the lookup-only tables (per-layer embeddings / Engram) llama.cpp streams from disk."""
+"""Bytes of lookup-only tables (per-layer embeddings / Engram) llama.cpp streams from disk."""
 
 from __future__ import annotations
 
 import bisect
+import hashlib
+import json
 import os
 import re
 import struct
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Callable, Optional
 
-from core.inference.lookup_tables import LAZY_READ_TENSORS, PLE_TABLE_TENSOR, lazy_read_bytes
+from core.inference.lookup_tables import (
+    LAZY_READ_AUTO_MIN_BYTES,
+    LAZY_READ_TENSORS,
+    PLE_TABLE_TENSOR,
+    lazy_read_bytes,
+)
+from loggers import get_logger
+
+logger = get_logger(__name__)
 
 _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})(\.gguf)$", re.IGNORECASE)
 _SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _STRING, _ARRAY, _UINT32 = 8, 9, 4
 _FIRST_READ = 8 << 20
-# A later split shard carries only the split keys: its header is a few KiB.
+# A later split shard carries only the split keys, so its header is small.
 _SPLIT_SHARD_FIRST_READ = 64 << 10
 MAX_HEADER_BYTES = 64 << 20
 
@@ -32,7 +43,6 @@ class _NeedMore(Exception):
 
 
 def lazy_architecture(arch: Optional[str]) -> bool:
-    """Whether ``arch`` flags a lookup table llama.cpp may read lazily."""
     return bool(arch) and arch in LAZY_READ_TENSORS
 
 
@@ -41,9 +51,7 @@ def parse_header(
     file_size: Optional[int] = None,
     arch_only: bool = False,
 ) -> tuple[Optional[str], dict[str, int]]:
-    """(architecture, {lazy-candidate tensor name: bytes}) from a GGUF v2/v3 header. A quant
-    type gguf predates is sized from the next tensor's offset (or ``file_size``), as the
-    launch scanner does. ``arch_only`` stops at the architecture key."""
+    """A quant type gguf predates is sized from the next tensor offset or file_size, like the launch scanner."""
     from gguf.constants import GGML_QUANT_SIZES
 
     pos = 0
@@ -178,9 +186,27 @@ def header_of_local(path: str) -> tuple[Optional[str], dict[str, int]]:
         return _read_growing(read, file_size = lambda: size)
 
 
+def _lookup_header_of_local(
+    path: str, arch_only: bool = False
+) -> tuple[Optional[str], dict[str, int]]:
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+
+        def read(n: int) -> bytes:
+            f.seek(0)
+            return f.read(n)
+
+        arch, _ = _read_growing(
+            read, first_read = _SPLIT_SHARD_FIRST_READ, file_size = lambda: size, arch_only = True
+        )
+        # An empty or missing arch (later split shard) means read the whole header.
+        if arch_only or (arch and not lazy_architecture(arch)):
+            return arch, {}
+        return _read_growing(read, file_size = lambda: size)
+
+
 def ple_only_local(path: str) -> bool:
-    """Whether a local GGUF holds nothing but the per-layer (PLE / Engram) table, which is how
-    llama.cpp decides a backbone shard may give way to an external ``--ple`` table."""
+    """llama.cpp lets a backbone shard give way to external --ple only if it holds just the PLE table."""
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -193,7 +219,6 @@ def ple_only_local(path: str) -> bool:
 
 
 def shard_names(filename: str) -> list[str]:
-    """Every shard of ``filename`` in order (itself alone when it is not a split)."""
     head, sep, base = str(filename).replace("\\", "/").rpartition("/")
     match = _SPLIT_RE.match(base)
     if not match:
@@ -219,6 +244,78 @@ def _remember(cache: OrderedDict, key, value) -> None:
             cache.popitem(last = False)
 
 
+# Only lazily read architectures are persisted, since their whole header is parsed.
+_SAVED_FILENAME = "gguf-lookup-headers.json"
+# Bump when parse_header reads a file differently.
+_SAVED_VERSION = 1
+_saved: Optional[dict[str, list]] = None
+_saved_path: Optional[str] = None
+
+
+def _saved_file() -> str:
+    from hub.utils.paths import cache_root
+    return os.path.join(cache_root(), _SAVED_FILENAME)
+
+
+def _saved_schema() -> str:
+    tables = sorted((arch, tuple(names)) for arch, names in LAZY_READ_TENSORS.items())
+    return repr((_SAVED_VERSION, LAZY_READ_AUTO_MIN_BYTES, tables))
+
+
+def _saved_key(key: tuple) -> str:
+    return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _load_saved(path: str) -> dict[str, list]:
+    """Call with _lock held."""
+    global _saved, _saved_path
+    if _saved is None or _saved_path != path:
+        entries: dict[str, list] = {}
+        try:
+            with open(path, encoding = "utf-8") as f:
+                data = json.load(f)
+            if data.get("schema") == _saved_schema():
+                entries = {
+                    k: v
+                    for k, v in data["entries"].items()
+                    if isinstance(v, list)
+                    and len(v) == 2
+                    and isinstance(v[0], str)
+                    and type(v[1]) is int
+                    and v[1] >= 0
+                }
+        except (OSError, ValueError, KeyError, AttributeError, RecursionError):
+            entries = {}
+        _saved, _saved_path = entries, path
+    return _saved
+
+
+def _saved_answer(key: tuple) -> Optional[tuple[Optional[str], int]]:
+    try:
+        path = _saved_file()
+        with _lock:
+            hit = _load_saved(path).get(_saved_key(key))
+    except Exception:  # noqa: BLE001 -- no saved answer: read the header
+        return None
+    return (hit[0], hit[1]) if hit is not None else None
+
+
+def _save_answer(key: tuple, answer: tuple[Optional[str], int]) -> None:
+    from utils.image_files import atomic_write_bytes
+    try:
+        path = _saved_file()
+        with _lock:
+            entries = _load_saved(path)
+            entries[_saved_key(key)] = list(answer)
+            while len(entries) > _CACHE_LIMIT:
+                del entries[next(iter(entries))]
+            payload = json.dumps({"schema": _saved_schema(), "entries": entries})
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+            atomic_write_bytes(Path(path), payload.encode("utf-8"), prefix = ".gguf-headers-")
+    except OSError as exc:
+        logger.debug("Could not save GGUF header answers: %s", exc)
+
+
 MAX_SHARDS_READ = 8
 
 
@@ -229,7 +326,7 @@ def _scan_shards(
     max_shards: Optional[int] = MAX_SHARDS_READ,
     known_arch: Optional[str] = None,
 ):
-    """Returns (architecture, table bytes); stops at the first shard that carries the table."""
+    """Stops at the first shard that carries the table."""
     arch: Optional[str] = None
     order = names[:max_shards]
     hinted = lazy_architecture(known_arch) and len(names) > 1
@@ -251,7 +348,6 @@ def _scan_shards(
 
 
 def local_lookup_info(path: Optional[str], mode: str = "auto") -> tuple[Optional[str], int]:
-    """(architecture, table bytes llama.cpp reads lazily under ``mode``) for a local GGUF."""
     if not path:
         return None, 0
     try:
@@ -265,12 +361,18 @@ def local_lookup_info(path: Optional[str], mode: str = "auto") -> tuple[Optional
         hit = _LOCAL_CACHE.get(key)
     if hit is not None:
         return hit
+    saved = _saved_answer(key)
+    if saved is not None:
+        _remember(_LOCAL_CACHE, key, saved)
+        return saved
     try:
-        # Local headers are cheap: every shard, as the launch scanner reads them.
-        answer = _scan_shards(header_of_local, names, mode, max_shards = None)
+        # Scan every local shard, as the launch scanner does.
+        answer = _scan_shards(_lookup_header_of_local, names, mode, max_shards = None)
     except Exception:  # noqa: BLE001 -- unreadable header: price the whole file, as before
         answer = (None, 0)
     _remember(_LOCAL_CACHE, key, answer)
+    if lazy_architecture(answer[0]):
+        _save_answer(key, answer)
     return answer
 
 
@@ -286,7 +388,7 @@ def remote_cached(
     *,
     mode: str = "auto",
 ):
-    """The cached remote answer under lazy ``mode``, keyed on the file's identity (its listed size by default), so a re-upload under the same name is read again."""
+    """Keyed on file identity (listed size by default), so a same-name re-upload is re-read."""
     with _lock:
         hit = _REMOTE_CACHE.get((repo_id.lower(), filename, revision or "", identity, mode))
     if hit is None or hit[1] <= time.monotonic():
@@ -305,7 +407,6 @@ def remote_lookup_info(
     mode: str = "auto",
     known_arch: Optional[str] = None,
 ) -> tuple[Optional[str], int]:
-    """(architecture, lazily read table bytes) from Range reads of a Hub GGUF's header(s)."""
     # Hub repo ids are case-insensitive.
     key = (repo_id.lower(), filename, revision or "", identity, mode)
     hit = remote_cached(repo_id, filename, revision, identity, mode = mode)

@@ -1,24 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 LoRA adapters (PEFT autocast_adapter_dtype = False, or a cast after get_peft_model): the trainer hook
-rounds lora_A / lora_B, DoRA magnitude vectors and expert-stack adapters (target_parameters) stochastically, so a
-small learning rate keeps the float32 adapters' update. CPU, tiny random models; CUDA variants for the fused
-kernels."""
-
 import importlib.util
 from pathlib import Path
 
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 peft = pytest.importorskip("peft")
 pytest.importorskip("transformers")
 
 STEPS = 32
-LR = 1e-5  # far below bfloat16's spacing at lora_A's kaiming-uniform init (about 4e-4)
+LR = 1e-5  # Far below bfloat16's spacing at lora_A's init.
 
 
 @pytest.fixture
@@ -32,8 +27,6 @@ def sr(monkeypatch):
 
 
 class _Experts(torch.nn.Module):
-    """A 3-D expert stack, as MoE models hold gate_up_proj / down_proj."""
-
     def __init__(self):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.randn(4, 64, 64) * 0.05)
@@ -60,7 +53,7 @@ def _model(
     adapters,
     device = "cpu",
 ):
-    """kind: lora | dora | experts. adapters: the trained adapters' dtype (the base stays bfloat16)."""
+    """adapters is the trained adapters' dtype; the base stays bfloat16."""
     from peft import LoraConfig, get_peft_model
 
     torch.manual_seed(0)
@@ -125,12 +118,13 @@ def _train(
     optimizer = torch.optim.AdamW,
     state = None,
     start = 0,
+    seed = 3407,
 ):
-    """The Trainer's order: build the optimizer, create_scheduler (the hook), load a checkpoint, train."""
+    """The Trainer's order: optimizer, create_scheduler (the hook), checkpoint load, train."""
     steps = STEPS if steps is None else steps
     trainer = _trainer_class(sr)()
     trainer.model, trainer.lr_scheduler = model, None
-    trainer.args = type("Args", (), {"seed": 3407})()
+    trainer.args = type("Args", (), {"seed": seed})()
     trainer.optimizer = _optimizer(model, optimizer)
     trainer.create_scheduler(steps)
     if state is not None:
@@ -165,9 +159,9 @@ def _kept(
     kind,
     device = "cpu",
     optimizer = torch.optim.AdamW,
+    seeds = (3407,),
 ):
-    """Per adapter kind (lora_A / lora_B / lora_magnitude_vector): the projection of the bfloat16 adapters'
-    update onto the float32 adapters' update (1 = the expected update kept), and the optimizer."""
+    """Projection of the bfloat16 update onto the float32 update per adapter kind (1 = kept)."""
     key = (kind, device, optimizer, STEPS, LR)
     if (
         key not in _REFERENCE
@@ -178,21 +172,21 @@ def _kept(
         _REFERENCE[key] = {n: w - ref_start[n] for n, w in _trained(ref).items()}
     ref_delta = _REFERENCE[key]
 
-    model = _model(kind, torch.bfloat16, device)
-    start = _trained(model)
-    opt = _train(sr, model, optimizer = optimizer)
-    delta = {n: w - start[n] for n, w in _trained(model).items()}
     kept = {}
-    for part in sorted({_part(n) for n in delta}):
-        names = [n for n in delta if _part(n) == part]
-        x = torch.cat([delta[n].flatten() for n in names])
-        r = torch.cat([ref_delta[n].flatten() for n in names])
-        kept[part] = (x @ r / (r @ r)).item()
+    for seed in seeds:
+        model = _model(kind, torch.bfloat16, device)
+        start = _trained(model)
+        opt = _train(sr, model, optimizer = optimizer, seed = seed)
+        delta = {n: w - start[n] for n, w in _trained(model).items()}
+        for part in sorted({_part(n) for n in delta}):
+            names = [n for n in delta if _part(n) == part]
+            x = torch.cat([delta[n].flatten() for n in names])
+            r = torch.cat([ref_delta[n].flatten() for n in names])
+            kept[part] = kept.get(part, 0.0) + (x @ r / (r @ r)).item() / len(seeds)
     return kept, opt, len(start)
 
 
 def _close(kept, tol):
-    """lora_A / lora_B within tol of the float32 update; DoRA's few magnitude elements are noisier."""
     return all(
         abs(k - 1) < (2 * tol if part == "lora_magnitude_vector" else tol)
         for part, k in kept.items()
@@ -201,9 +195,9 @@ def _close(kept, tol):
 
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_bf16_adapters_keep_the_float32_update(sr, kind):
-    kept, optimizer, trained = _kept(sr, kind)
+    # One seed spreads by about 0.1, so average three.
+    kept, optimizer, trained = _kept(sr, kind, seeds = (3407, 1, 2))
     assert _close(kept, 0.15), kept
-    # Every trained adapter tensor is covered: A, B (and DoRA's magnitude vectors).
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", 0) == trained
     if kind == "dora":
         assert "lora_magnitude_vector" in kept
@@ -211,8 +205,6 @@ def test_bf16_adapters_keep_the_float32_update(sr, kind):
 
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_bf16_adapters_lose_the_update_without_rounding(sr, monkeypatch, kind):
-    """The same harness with the rounding off: round to nearest drops most of lora_A's (and the magnitude
-    vectors') update at this learning rate, so the test above can fail."""
     monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
     kept, optimizer, _ = _kept(sr, kind)
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is None
@@ -227,7 +219,7 @@ def test_bf16_adapters_kill_switch_is_the_stock_step(sr, monkeypatch):
         model = _model("lora", torch.bfloat16)
         if hook:
             opt = _train(sr, model, steps = 3)
-        else:  # no trainer hook at all
+        else:
             opt = _optimizer(model)
             for step in range(3):
                 g = torch.Generator().manual_seed(100 + step)
@@ -277,7 +269,7 @@ def _resume_is_bitwise(
 
 @pytest.mark.parametrize("kind", ["lora", "dora"])
 def test_bf16_adapters_resume_is_bitwise(sr, kind):
-    # cut = 1: lora_A's first gradient is zero (lora_B starts at zero), the resumed run must still agree.
+    # cut = 1: lora_A's first gradient is zero because lora_B starts at zero.
     for cut in (1, 2):
         _resume_is_bitwise(sr, kind, cut = cut)
 
@@ -294,11 +286,10 @@ def _cuda_optimizer(name):
 @pytest.mark.parametrize("name", ["torch", "AdamW8bit"])
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_bf16_adapters_keep_the_float32_update_cuda(sr, name, kind):
-    """CUDA: torch AdamW takes the one-pass kernel, bitsandbytes 8-bit AdamW its fused kernel."""
     optimizer, counter = _cuda_optimizer(name)
     kept, opt, trained = _kept(sr, kind, device = "cuda", optimizer = optimizer)
     assert getattr(opt, "_unsloth_bf16_stochastic_rounding", 0) == trained
-    # Other draws than on CPU, and bitsandbytes quantizes the state of tensors from 4096 elements on.
+    # Looser: CUDA draws differ, and bitsandbytes quantizes state from 4096 elements on.
     assert _close(kept, 0.25), kept
     if sr._triton_ok(torch.device("cuda")):
         assert getattr(opt, counter, 0) > 0, vars(opt).get(counter)
@@ -324,21 +315,17 @@ def test_resolve_lora_dtype(sr):
 
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_cast_lora_adapters_keeps_the_float32_update(sr, kind):
-    """lora_dtype = torch.bfloat16: Unsloth's float32 adapters cast back in place, then covered and rounded."""
     model = _model(kind, torch.float32)
     params = {n: p for n, p in model.named_parameters() if p.requires_grad}
     assert sr.cast_lora_adapters_(model) == len(params)
-    assert all(
-        p is dict(model.named_parameters())[n] for n, p in params.items()
-    )  # Parameter identity kept
+    assert all(p is dict(model.named_parameters())[n] for n, p in params.items())
     assert {p.dtype for p in params.values()} == {torch.bfloat16}
-    assert sr.cast_lora_adapters_(model) == 0  # idempotent
+    assert sr.cast_lora_adapters_(model) == 0
     optimizer = _train(sr, model, steps = 1)
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", 0) == len(params)
 
 
 def test_cast_lora_adapters_leaves_other_trained_weights(sr):
-    """modules_to_save copies and frozen weights keep their dtype; only the adapters are cast."""
     from peft import LoraConfig, get_peft_model
     from transformers import LlamaConfig, LlamaForCausalLM
 
@@ -365,8 +352,6 @@ def test_cast_lora_adapters_leaves_other_trained_weights(sr):
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
 def test_fast_language_model_lora_dtype_bfloat16(monkeypatch, tmp_path):
-    """FastLanguageModel.get_peft_model(lora_dtype = torch.bfloat16) on a tiny Qwen3: bfloat16 adapters, every one
-    stepped by the fused kernel under the HF Trainer; the default keeps float32 adapters and an untouched step."""
     monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
     unsloth = pytest.importorskip("unsloth")
     from transformers import Trainer, TrainingArguments
@@ -417,3 +402,76 @@ def test_fast_language_model_lora_dtype_bfloat16(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match = "lora_dtype"):
         run(lora_dtype = torch.float16)
+
+
+@pytest.mark.parametrize("kind", ["lora", "experts"])
+def test_cast_lora_adapters_keeps_float32_on_a_float16_model(sr, kind):
+    """float16 models keep float32 adapters: GradScaler cannot unscale bfloat16; unscaled ones underflow."""
+    model = _model(kind, torch.float32)
+    for p in model.parameters():
+        if not p.requires_grad:
+            p.data = p.data.to(torch.float16)
+    params = [p for p in model.parameters() if p.requires_grad]
+    assert sr.cast_lora_adapters_(model) == 0
+    assert {p.dtype for p in params} == {torch.float32}
+    for p in model.parameters():
+        if not p.requires_grad:
+            p.data = p.data.to(torch.bfloat16)
+    assert sr.cast_lora_adapters_(model) == len(params)
+    assert {p.dtype for p in params} == {torch.bfloat16}
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
+def test_float16_grad_scaler_cannot_unscale_bfloat16_gradients():
+    """If torch adds bfloat16 unscale, revisit the guard in cast_lora_adapters_."""
+    w = torch.nn.Parameter(torch.ones(4, device = "cuda", dtype = torch.bfloat16))
+    opt = torch.optim.AdamW([w], lr = 1e-3)
+    scaler = torch.amp.GradScaler("cuda")
+    scaler.scale((w.float() * 2).sum()).backward()
+    with pytest.raises(NotImplementedError, match = "BFloat16"):
+        scaler.unscale_(opt)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
+def test_fast_language_model_lora_dtype_bfloat16_float16_model(tmp_path):
+    unsloth = pytest.importorskip("unsloth")
+    from transformers import Trainer, TrainingArguments
+
+    model, _ = unsloth.FastLanguageModel.from_pretrained(
+        "trl-internal-testing/tiny-Qwen3ForCausalLM",
+        max_seq_length = 64,
+        dtype = torch.float16,
+        load_in_4bit = False,
+    )
+    model = unsloth.FastLanguageModel.get_peft_model(
+        model, r = 8, target_modules = ["q_proj", "v_proj", "down_proj"], lora_dtype = torch.bfloat16
+    )
+    adapters = {n: p for n, p in model.named_parameters() if p.requires_grad}
+    assert {p.dtype for p in adapters.values()} == {torch.float32}
+    before = {n: p.detach().clone() for n, p in adapters.items() if "lora_A" in n}
+    ids = torch.randint(0, 100, (8, 32), generator = torch.Generator().manual_seed(0)).tolist()
+    rows = [{"input_ids": x, "labels": x} for x in ids]
+    trainer = Trainer(
+        model = model,
+        args = TrainingArguments(
+            output_dir = str(tmp_path),
+            per_device_train_batch_size = 4,
+            max_steps = 4,
+            learning_rate = 1e-4,
+            fp16 = True,
+            report_to = [],
+            save_strategy = "no",
+            logging_steps = 1,
+            remove_unused_columns = False,
+        ),
+        train_dataset = rows,
+        data_collator = lambda b: {k: torch.tensor([r[k] for r in b]) for k in b[0]},
+    )
+    trainer.train()
+    assert all(
+        torch.isfinite(torch.tensor(h["loss"])) for h in trainer.state.log_history if "loss" in h
+    )
+    moved = sum(bool((adapters[n] != b).any()) for n, b in before.items())
+    assert moved == len(before), f"{moved} of {len(before)} lora_A moved"

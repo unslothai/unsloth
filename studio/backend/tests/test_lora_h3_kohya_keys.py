@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 / H3-Image LoRAs saved by musubi-tuner (kohya ``lora_unet_blocks_0_attn_qkv_proj``, every dot of the
-original module path written as an underscore) read as the same adapter as the dotted original names."""
+"""musubi-tuner's kohya keys write every dot of the module path as an underscore."""
 
 from __future__ import annotations
 
@@ -97,6 +96,52 @@ def test_h3_image_kohya_file_reads_as_the_dotted_one(tmp_path):
     assert "transformer_blocks.0.attn.to_q" in got
 
 
+def test_h3_image_reads_every_layer_of_a_file_in_two_spellings(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    _, dotted = _files(tmp_path)
+    state = {
+        k.replace("lora_down", "lora.down").replace("lora_up", "lora.up") if ".0." in k else k: v
+        for k, v in _state(lambda m: "diffusion_model." + m).items()
+    }
+    save_file(state, str(tmp_path / "mixed.safetensors"))
+    got = h3i.read_lora_deltas([(str(tmp_path / "mixed.safetensors"), 0.7)])
+    _same(got, h3i.read_lora_deltas([(dotted, 0.7)]))
+
+
 def test_an_unknown_kohya_name_is_left_for_the_loader_to_refuse():
     assert video_lora.h3_kohya_module("lora_unet_blocks_0_attn_norm") is None
     assert video_lora.h3_kohya_module("blocks.0.attn.qkv_proj") is None
+
+
+def test_h3_image_time_embedder_kohya_keys_rename_to_diffusers(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    g = torch.Generator().manual_seed(7)
+    state = {}
+    for flat in ("time_embedder_proj_in", "time_embedder_proj_out"):
+        state[f"lora_unet_{flat}.lora_down.weight"] = torch.randn(4, 8, generator = g)
+        state[f"lora_unet_{flat}.lora_up.weight"] = torch.randn(8, 4, generator = g)
+        state[f"lora_unet_{flat}.alpha"] = torch.tensor(2.0)
+    path = tmp_path / "time_embedder.safetensors"
+    save_file(state, str(path))
+    got = h3i.native_lora_deltas(h3i.read_lora_deltas([(str(path), 0.7)]), 1, 128)
+    assert sorted(got) == ["time_embedder.linear_1", "time_embedder.linear_2"]
+
+
+def test_h3_zero_alpha_reads_as_alpha_equal_rank(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    zero = tmp_path / "zero.safetensors"
+    rank_alpha = tmp_path / "rank.safetensors"
+    save_file(_state(lambda m: "lora_unet_" + m.replace(".", "_"), alpha = 0.0), str(zero))
+    save_file(_state(lambda m: "lora_unet_" + m.replace(".", "_"), alpha = 4.0), str(rank_alpha))
+
+    _same(
+        video_lora.read_deltas([(str(zero), 0.7)], family = H3),
+        video_lora.read_deltas([(str(rank_alpha), 0.7)], family = H3),
+    )
+    _same(
+        h3i.native_lora_deltas(h3i.read_lora_deltas([(str(zero), 0.7)]), 1, 128),
+        h3i.native_lora_deltas(h3i.read_lora_deltas([(str(rank_alpha), 0.7)]), 1, 128),
+    )
