@@ -645,3 +645,26 @@ def test_a_compaction_that_removes_a_look_up_keeps_the_same_calls_later(chat):
     before = _own(sent[-1])
     sent, report = chat.say("Thanks.")
     assert not report["checkpoint_started"] and _own(sent[0])[: len(before)] == before
+
+
+def test_the_page_counts_the_prompt_that_goes_on(chat, monkeypatch):
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    chat = chat()
+    chat.say("Read all files.", calls = CALLS)
+    chat.backend._supports_tools, chat.backend._is_diffusion = True, False
+    asked = [*chat.history, {"role": "user", "content": "Bye."}]
+    request = ChatCountTokensRequest(
+        model = "m",
+        messages = asked,
+        thread_id = CHAT,
+        context_overflow = "truncate_oldest",
+        enable_tools = True,
+    )
+    counted, *_ = inference._count_chat_context_tokens(
+        chat.backend, request, asked, TOOLS, None, None
+    )
+    before = _tokens(chat.payloads[-1]["messages"])
+    done = [{"role": "assistant", "content": "Done."}, asked[-1]]
+    assert counted == before + _tokens(done)

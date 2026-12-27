@@ -30,6 +30,7 @@ from core.inference.context_window import (
     _reply_shows_execution,
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
+    estimate_message_tokens,
     prompt_budget,
     source_of,
 )
@@ -1567,8 +1568,8 @@ def fit_as_sent(
     context_length: int,
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
-    estimate_message: Callable[[dict], int],
     checkpoint: bool,
+    estimate_message: Callable[[dict], int] = estimate_message_tokens,
     reserve_tokens: int = 0,
     **_other_fits,
 ) -> Optional[tuple[list[dict], dict]]:
