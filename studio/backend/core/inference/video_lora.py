@@ -483,6 +483,10 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
 
 _LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
 _WAN_BLOCK = re.compile(r"blocks\.\d+\.(?:attn[12]|ffn)\.")
+_H3_BLOCK = re.compile(
+    r"(?:transformer_blocks\.\d+\.(?:attn|ff|adaln_proj)|token_refiner\.refiner_blocks\.\d+\.(?:attn|ff))"
+    r"\.(?:to_[qkv]|to_out\.0|net\.0\.proj|net\.2|linear)$"
+)
 
 
 def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
@@ -505,6 +509,16 @@ def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
+def _not_h3_module(keys: Iterable[str]) -> Optional[str]:
+    for name in _adapted_modules(keys):
+        module = h3_kohya_module(name) or name
+        if _H3_COMMUNITY_MODULE.match(module) or _H3_BLOCK.match(module):
+            continue
+        if "blocks." in module or module.startswith(("layers.", "lora_")):
+            return name
+    return None
+
+
 # huggingface_hub sets no time limit on listing a repo.
 _HUB_PLAN_SECONDS = 15.0
 _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
@@ -514,10 +528,12 @@ def _hub_curve_replaced_target(
     loras: Any,
     family: Optional[str],
     hf_token: Optional[str],
-    find: Any = _curve_replaced_module,
+    find: Any = None,
     task: Optional[str] = None,
 ) -> Optional[str]:
-    """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time."""
+    """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time.
+
+    ``find(file name, keys)`` replaces the search for a layer that hosted int8 lacks."""
     from .diffusion_lora import lora_file_keys, lora_sources
 
     slots = _HUB_PLAN_READERS
@@ -525,11 +541,15 @@ def _hub_curve_replaced_target(
 
     def read() -> None:
         try:
-            names = (
-                find(lora_file_keys(source, hf_token))
-                for source in lora_sources(loras, family = family, hf_token = hf_token, task = task)
-            )
-            out["target"] = next(filter(None, names), None)
+            for source in lora_sources(loras, family = family, hf_token = hf_token, task = task):
+                keys = lora_file_keys(source, hf_token)
+                name = Path(source if isinstance(source, str) else source[1]).name
+                hit = find(name, keys) if find else _curve_replaced_module(keys)
+                if hit:
+                    break
+            else:
+                hit = None
+            out["target"] = hit
         except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
             out["error"] = exc
         finally:
@@ -555,27 +575,41 @@ def _hub_curve_replaced_target(
     return out["target"]
 
 
-def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
-    """An unreadable header is left to the load, which rechecks every layer."""
+def refuse_unusable_loras(
+    fam: Any,
+    loras: Any,
+    hf_token: Optional[str],
+    task: Optional[str] = None,
+) -> None:
+    """Before the model is fetched. An unreadable header is left to the load, which rechecks every layer."""
     from .video_gguf_lora import WAN_FAMILIES
 
     family = getattr(fam, "name", None)
+    label = getattr(fam, "label", None) or family
     if ltx2_lora_keys_enabled(family):
-        finder = _not_ltx2_module
+        other_layer = _not_ltx2_module
     elif family in WAN_FAMILIES:
-        finder = _not_wan_module
+        other_layer = _not_wan_module
+    elif family == _H3_FAMILY:
+        other_layer = _not_h3_module
     else:
         return
-    try:
-        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, finder)
-    except Exception:  # noqa: BLE001
-        return
-    if layer is not None:
-        label = getattr(fam, "label", None) or family
-        raise ValueError(
+
+    def find(name: str, keys: list[str]) -> Optional[str]:
+        layer = other_layer(keys)
+        if layer is None:
+            return _kind_refusal(name, _unbakeable_keys(keys), keys, family)
+        return (
             f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
             f"Pick a LoRA made for {label}."
         )
+
+    try:
+        refusal = _hub_curve_replaced_target(active_specs(loras), family, hf_token, find, task)
+    except Exception:  # noqa: BLE001
+        return
+    if refusal is not None:
+        raise ValueError(refusal)
 
 
 def side_branch_transformer_quant(
@@ -706,9 +740,6 @@ def resolve(
     from core.inference import diffusion_lora
     from core.inference.lora_repo_files import made_for_another
 
-    from . import video_lora_diffs
-    from .video_gguf_lora import WAN_FAMILIES
-
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
         family = family,
@@ -736,17 +767,12 @@ def resolve(
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
             if family == "minimax-h3" and Path(path).name == "adapter.safetensors":
                 _fetch_beside(path, "manifest.json", hf_token, local_files_only)
-            unsupported = _unbakeable_feature(path)
-            if unsupported == _FULL_WEIGHT and family in WAN_FAMILIES:
-                refusal = video_lora_diffs.refusal(r.id, _extra_keys(path))
-                if refusal:
-                    raise diffusion_lora.LoraSelectionError(refusal)
-                continue
-            if unsupported:
-                raise diffusion_lora.LoraSelectionError(
-                    f"'{r.id}' is a {unsupported} adapter; video loads bake plain LoRA deltas into the weights only, so "
-                    "it would merge wrong. Use a plain LoRA adapter."
-                )
+            kind = _unbakeable_feature(path)
+            refusal = kind and _kind_refusal(
+                r.id, kind, diffusion_lora.lora_file_keys(path), family
+            )
+            if refusal:
+                raise diffusion_lora.LoraSelectionError(refusal)
         if _names_no_file(r.id):
             logger.info("video.lora_file: '%s' gave %s", r.id, _file_in_repo(r.path))
             if made_for_another(r.id, _file_in_repo(r.path), task):
@@ -794,30 +820,49 @@ _FULL_WEIGHT = "full-weight (modules_to_save or diff)"
 
 def _unbakeable_feature(path: str) -> Optional[str]:
     """What a plain ``scale * B @ A`` weight bake cannot reproduce; None for a plain adapter."""
+    from .diffusion_lora import lora_file_keys
+
     meta = _file_metadata(path)
     if meta.get("use_dora"):
         return "DoRA"
     if meta.get("lora_bias"):
         return "LoRA-bias"
-    try:
-        from safetensors import safe_open
-        with safe_open(str(path), framework = "pt", device = "cpu") as f:
-            keys = list(f.keys())
-    except Exception:  # noqa: BLE001 - unreadable here fails later with its own error
-        return None
-    if any("lora_magnitude_vector" in k or k.endswith(".dora_scale") for k in keys):
-        return "DoRA"
-    if any(k.endswith((".lora_B.bias", ".lora_B.default.bias", ".lora_up.bias")) for k in keys):
-        return "LoRA-bias"
     if meta.get("fan_in_fan_out"):
         return "fan_in_fan_out"
+    try:
+        return _unbakeable_keys(lora_file_keys(str(path)))
+    except Exception:  # noqa: BLE001 - unreadable here fails later with its own error
+        return None
+
+
+def _unbakeable_keys(keys: Iterable[str]) -> Optional[str]:
+    keys = list(keys)
+    for kind, marks in (
+        ("DoRA", ("lora_magnitude_vector", ".dora_scale")),
+        ("LoRA-bias", (".lora_B.bias", ".lora_B.default.bias", ".lora_up.bias")),
+        ("LoKr", (".lokr_",)),
+        ("LoHa", (".hada_",)),
+    ):
+        if any(mark in key for key in keys for mark in marks):
+            return kind
     # The bake would skip anything but A / B / alpha.
     return _FULL_WEIGHT if any(not k.endswith(_LORA_SUFFIXES) for k in keys) else None
 
 
-def _extra_keys(path: str) -> list[str]:
-    from .diffusion_lora import lora_file_keys
-    return [k for k in lora_file_keys(str(path)) if not k.endswith(_LORA_SUFFIXES)]
+def _kind_refusal(
+    lora_id: str, kind: Optional[str], keys: Iterable[str], family: Optional[str]
+) -> Optional[str]:
+    from . import video_lora_diffs
+    from .video_gguf_lora import WAN_FAMILIES
+
+    if kind == _FULL_WEIGHT and family in WAN_FAMILIES:
+        return video_lora_diffs.refusal(
+            lora_id, [k for k in keys if not k.endswith(_LORA_SUFFIXES)]
+        )
+    return kind and (
+        f"'{lora_id}' is a {kind} file. Studio can use only plain LoRA files for video. "
+        "Pick a plain LoRA version of this file."
+    )
 
 
 def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
