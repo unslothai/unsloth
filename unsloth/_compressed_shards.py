@@ -19,6 +19,10 @@ class CannotStream(Exception):
     """This checkpoint has to go through the loaded model; the message says why."""
 
 
+class MergeIsGone(OSError):
+    """Files of the temporary merge were deleted: no other way to export can read it anymore."""
+
+
 _DTYPES = {
     "BF16": "bfloat16",
     "F16": "float16",
@@ -810,12 +814,18 @@ def _bytes_left(files, taken):
 
 def _free_read_file(files, path, out, needed):
     """Delete a file of the temporary merge that was read to its end, only if the output would not fit without that."""
-    if os.path.islink(path) or shutil.disk_usage(out).free > needed * 1.05 + _DISK_HEADROOM_BYTES:
-        return 0
     if files.open is not None and files.open[0] == path:
         files.close()
-    size = os.path.getsize(path)
-    os.remove(path)
+    try:
+        if (
+            os.path.islink(path)
+            or shutil.disk_usage(out).free > needed * 1.05 + _DISK_HEADROOM_BYTES
+        ):
+            return 0
+        size = os.path.getsize(path)
+        os.remove(path)
+    except OSError:
+        return 0  # Windows: a virus scanner has it open. The rest may still fit.
     return size
 
 
@@ -936,8 +946,7 @@ def export(
     except Exception as e:
         writer.abandon()
         if freed:
-            # Loading the whole model instead needs the files that are gone.
-            raise OSError(
+            raise MergeIsGone(
                 f"the export stopped after the disk was too full to keep the 16-bit files: {type(e).__name__}: {e}"
             ) from e
         raise

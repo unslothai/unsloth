@@ -911,20 +911,71 @@ def test_a_temporary_merge_is_deleted_only_when_the_disk_is_too_full(tmp_path, m
     assert set((tmp_path / "m").glob("*.safetensors")) < set(files)
 
 
-def test_a_failure_after_the_merge_is_gone_is_an_error(tmp_path, monkeypatch, capsys):
+def test_a_merge_file_that_cannot_be_deleted_does_not_stop_the_export(tmp_path, monkeypatch):
+    """Windows, while a virus scanner reads the file."""
+    _llm_compressor()
+    files = _in_shards(tmp_path / "m")
+    want, _ = _run(monkeypatch, tmp_path / "m", tmp_path / "want", "FP8_DYNAMIC")
+    _on_a_disk(monkeypatch, tmp_path, 1000)
+    remove, asked = os.remove, []
+
+    def in_use(path, *args, **kwargs):
+        if Path(path) in files:
+            asked.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", in_use)
+    got, _ = _run(
+        monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--model-is-temporary"
+    )
+    _same(got, want)
+    assert asked and sorted((tmp_path / "m").glob("*.safetensors")) == files
+
+
+@pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "NVFP4A16"])
+@pytest.mark.parametrize("kind", ["qwen3", "qwen3_moe"])
+def test_layers_spread_over_the_files_are_read_before_their_file_goes(
+    tmp_path, monkeypatch, kind, scheme
+):
+    """q, k and v of a layer share one FP4 scale, and lie in different files here."""
+    _llm_compressor()
+    folder = tmp_path / "m"
+    tensors = {}
+    for path in _in_shards(folder, kind):
+        tensors.update(load_file(path))
+        path.unlink()
+    places = {}
+    for i in range(5):
+        part = dict(list(sorted(tensors.items()))[i::5])
+        save_file(part, folder / f"part-{i}.safetensors")
+        places.update(dict.fromkeys(part, f"part-{i}.safetensors"))
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": places}))
+    want, _ = _run(monkeypatch, folder, tmp_path / "want", scheme)
+    _on_a_disk(monkeypatch, tmp_path, 1000)
+    got, _ = _run(monkeypatch, folder, tmp_path / "o", scheme, "--model-is-temporary")
+    _same(got, want)
+    assert [x.name for x in folder.glob("*.safetensors")] == ["part-4.safetensors"]
+
+
+@pytest.mark.parametrize("why", ["no such luck", "CUDA out of memory"])
+def test_a_failure_after_the_merge_is_gone_is_an_error(tmp_path, monkeypatch, capsys, why):
+    """Not the exit code that starts the export again on the CPU: its files are gone."""
     _llm_compressor()
     _in_shards(tmp_path / "m")
     real, _ = _on_a_disk(monkeypatch, tmp_path, 1000)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     quantize, calls = real._quantize, []
 
     def fails(*args):
         calls.append(1)
         if len(calls) == 9:
-            raise ValueError("no such luck")
+            raise ValueError(why)
         return quantize(*args)
 
     monkeypatch.setattr(real, "_quantize", fails)
-    with pytest.raises(OSError, match = "disk was too full.*no such luck"):
-        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--model-is-temporary")
+    flags = ("--model-is-temporary", "--or-cpu")
+    with pytest.raises(OSError, match = f"disk was too full.*{why}"):
+        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", *flags)
     assert "loading the whole model" not in capsys.readouterr().out
     assert not list((tmp_path / "o").glob("*.safetensors"))

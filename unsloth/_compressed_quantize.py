@@ -819,7 +819,8 @@ def main():
     try:
         _export(args)
     except Exception as e:
-        if args.cpu or not _out_of_memory(e):
+        # By name: `_shards` loads its module anew each time.
+        if args.cpu or type(e).__name__ == "MergeIsGone" or not _out_of_memory(e):
             raise
         if args.or_cpu:
             print(

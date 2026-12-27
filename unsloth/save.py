@@ -11186,7 +11186,8 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
-        if os.environ.get("UNSLOTH_EXPORT_FREE_MERGE", "1") != "0" and (
+        free_merge = os.environ.get("UNSLOTH_EXPORT_FREE_MERGE", "1").strip().lower()
+        if free_merge not in ("0", "false", "no", "off") and (
             work_tmp is not None or _TEMPORARY_MERGE.get() == os.path.realpath(local_dir)
         ):
             cmd.append("--model-is-temporary")
