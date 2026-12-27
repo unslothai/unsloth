@@ -4,6 +4,7 @@
 """ROCm varlen that disagrees with its fake kernel must leave the compiled block, not go dense."""
 
 import os
+import sys
 import types
 
 import pytest
@@ -122,3 +123,83 @@ def test_rocm_fp32_rows_keep_the_in_graph_route(monkeypatch, routes):
     varlen, compiled, _, _ = _prepare([3, 5], dtype = torch.float32)
     assert isinstance(varlen, tuple)
     assert compiled == 1
+
+
+def _keep(lengths, window):
+    total = sum(lengths)
+    rows = torch.arange(total)
+    return _block_causal(lengths)[0, 0] & (rows[None, :] > rows[:, None] - (window or total))
+
+
+@pytest.fixture
+def tiled(monkeypatch, routes):
+    """The kernel module with a CPU stand-in that reads the same key ranges; the card's check has passed."""
+    kernels = types.ModuleType(hpa._LH_MODULE)
+    calls = []
+
+    def attention(q, k, v, lo, hi, scale):
+        cols = torch.arange(q.shape[2])
+        keep = (cols[None] >= lo[0][:, None]) & (cols[None] <= hi[0][:, None])
+        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask = keep, scale = scale)
+        return out.transpose(1, 2)
+
+    kernels.large_head_attention = attention
+    monkeypatch.setitem(sys.modules, hpa._LH_MODULE, kernels)
+    monkeypatch.setattr(torch.version, "hip", "7.14")
+    monkeypatch.setattr(hpa, "_varlen_in_graph", lambda *args: False)
+    monkeypatch.setattr(hpa, "_TILED_ROWS_MIN", 4)
+
+    def ready(device_index, dtype, head_dim):
+        calls.append(head_dim)
+        return head_dim == 16
+
+    monkeypatch.setattr(hpa, "_tiled_rows_eager", ready)
+    monkeypatch.setattr(hpa, "_tiled_rows_probe", ready)
+    return calls
+
+
+@pytest.mark.parametrize("window", [None, 3])
+def test_radeon_rows_stay_in_the_block_on_the_tiled_kernel(monkeypatch, routes, tiled, window):
+    lengths = [3, 5, 1]
+    monkeypatch.setattr(hpa, "_static_window", lambda *args: window)
+    monkeypatch.setattr(hpa, "_mask_is_block_causal", lambda *args: True)
+    monkeypatch.setattr(hpa, "_torch_varlen", lambda device: None)  # not needed for these rows
+    varlen, compiled, mask, psl = _prepare(lengths)
+    assert isinstance(varlen, tuple) and compiled == 1
+    module = types.SimpleNamespace(is_causal = True, num_key_value_groups = 1, training = True)
+    q = torch.randn(1, 4, sum(lengths), 16)
+    want = torch.nn.functional.scaled_dot_product_attention(
+        q, q, q, attn_mask = _keep(lengths, window)
+    ).transpose(1, 2)
+    torch._dynamo.reset()
+    fn = torch.compile(
+        lambda q: hpa._sdpa_packed_varlen(
+            module, q, q, q, mask, packed_seq_lengths = psl, **{hpa.BLOCK_VARLEN_KWARG: varlen}
+        )[0],
+        backend = "eager",
+        fullgraph = True,
+    )
+    assert torch.allclose(fn(q), want, atol = 1e-6)
+    torch._dynamo.reset()
+    # Outside a block the same rows take the same kernel.
+    out = hpa._sdpa_packed_varlen(module, q, q, q, mask, packed_seq_lengths = psl)[0]
+    assert torch.allclose(out, want, atol = 1e-6)
+    assert routes == {"dense": 0, "eager_wrapper": 0, "torch_varlen": 0}
+
+
+@pytest.mark.parametrize("change", ["short row", "head size", "dropout", "sdpa asked for"])
+def test_other_radeon_rows_keep_their_route(monkeypatch, routes, tiled, change):
+    layer = _layer(head_dim = 32 if change == "head size" else 16)
+    if change == "short row":
+        monkeypatch.setattr(hpa, "_TILED_ROWS_MIN", 32)
+    if change == "dropout":
+        layer.self_attn.attention_dropout, layer.self_attn.training = 0.1, True
+    if change == "sdpa asked for":
+        monkeypatch.setattr(hpa, "_sdpa_policy_requested", lambda *args: True)
+    mask, psl = _block_causal([3, 5]), torch.tensor([3, 5], dtype = torch.int32)
+    varlen = hpa.block_varlen_kwargs(
+        layer,
+        torch.randn(1, 8, 8, dtype = torch.bfloat16),
+        {"packed_seq_lengths": psl, "attention_mask": mask},
+    )
+    assert varlen == (None if change in ("dropout", "sdpa asked for") else hpa._LEAVE_BLOCK)
