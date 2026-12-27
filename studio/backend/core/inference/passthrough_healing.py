@@ -324,97 +324,71 @@ def _parse_minimax_block(
     return calls
 
 
-# MiniMax-M3 puts its namespace token before every tag and expands object and array values into nested
-# elements, one ``<item>`` per array entry (the template's ``to_xml`` macro).
-_MINIMAX_M3_NS = "]<]minimax[>["
-_MINIMAX_M3_OPEN = _MINIMAX_M3_NS + "<tool_call>"
-_MINIMAX_M3_CLOSE = _MINIMAX_M3_NS + "</tool_call>"
-_MINIMAX_M3_INVOKE_RE = re.compile(re.escape(_MINIMAX_M3_NS) + r'<invoke name="([^"<>]+)">')
-_MINIMAX_M3_INVOKE_CLOSE = _MINIMAX_M3_NS + "</invoke>"
-_MINIMAX_M3_TAG_RE = re.compile(re.escape(_MINIMAX_M3_NS) + r'<([^\s<>/"]+)>')
-_MINIMAX_M3_MAX_DEPTH = 32
+_M3_NS = "]<]minimax[>["
+_M3_TAG = re.compile(re.escape(_M3_NS) + r'<([^\s<>/"]+)>')
+_M3_INVOKE = re.compile(re.escape(_M3_NS) + r'<invoke name="([^"<>]+)">')
 
 
-def _minimax_m3_value(text: str, pos: int, tag: str, depth: int) -> Optional[tuple]:
-    """``(value, end past the closer)`` for the value of ``tag`` opened at ``pos``; None if it never closes."""
-    closer = f"{_MINIMAX_M3_NS}</{tag}>"
-    if depth < _MINIMAX_M3_MAX_DEPTH:
-        nested = _minimax_m3_children(text, pos, closer, depth + 1)
-        if nested is not None:
-            return nested
-    # A text value ends at the first closer, as llama-server's own parser reads it.
-    end = text.find(closer, pos)
-    if end < 0:
+def _m3_value(text: str, pos: int, name: str, depth: int) -> Optional[tuple]:
+    if depth > 32:
         return None
-    return text[pos:end], end + len(closer)
-
-
-def _minimax_m3_children(text: str, pos: int, closer: str, depth: int) -> Optional[tuple]:
-    """Nested elements up to ``closer``: a list when every child is ``<item>``, else a mapping. None
-    when the value is text."""
-    names: list = []
-    values: list = []
-    while True:
-        pos = _WS_RE.match(text, pos).end()
-        if text.startswith(closer, pos):
-            break
-        tag = _MINIMAX_M3_TAG_RE.match(text, pos)
-        if tag is None:
-            return None
-        child = _minimax_m3_value(text, tag.end(), tag.group(1), depth)
+    closer = f"{_M3_NS}</{name}>"
+    start = pos
+    fields = []
+    while tag := _M3_TAG.match(text, _WS_RE.match(text, pos).end()):
+        key = tag.group(1)
+        child = _m3_value(text, tag.end(), key, depth + 1)
         if child is None:
             return None
-        names.append(tag.group(1))
-        values.append(child[0])
-        pos = child[1]
-    if not names:
+        value, pos = child
+        fields.append((key, value))
+    if depth and not fields:
+        end = text.find(closer, start)
+        if end < 0:
+            return None
+        return text[start:end], end + len(closer)
+    end = _WS_RE.match(text, pos).end()
+    if not text.startswith(closer, end):
         return None
-    if all(name == "item" for name in names):
-        return values, pos + len(closer)
-    if len(set(names)) != len(names):
+    if depth and all(key == "item" for key, _ in fields):
+        return [value for _, value in fields], end + len(closer)
+    args = dict(fields)
+    if len(args) != len(fields):
         return None
-    return dict(zip(names, values)), pos + len(closer)
+    return args, end + len(closer)
 
 
-def _parse_minimax_m3_block(
-    block: str,
-    *,
-    id_offset: int,
-    allow_incomplete: bool = True,
-) -> list:
-    """Calls of one ``]<]minimax[>[<tool_call>`` block, arguments in any order. A body it cannot
-    read whole yields fewer calls than invokes, so the caller keeps the block as text."""
-    out: list = []
-    if not block.startswith(_MINIMAX_M3_OPEN):
-        return out
-    pos = len(_MINIMAX_M3_OPEN)
-    while (
-        invoke := _MINIMAX_M3_INVOKE_RE.match(block, _WS_RE.match(block, pos).end())
-    ) is not None:
-        args: dict = {}
-        pos = invoke.end()
-        while True:
-            pos = _WS_RE.match(block, pos).end()
-            if block.startswith(_MINIMAX_M3_INVOKE_CLOSE, pos):
-                pos += len(_MINIMAX_M3_INVOKE_CLOSE)
-                break
-            tag = _MINIMAX_M3_TAG_RE.match(block, pos)
-            value = _minimax_m3_value(block, tag.end(), tag.group(1), 0) if tag else None
-            if value is None or tag.group(1) in args:
-                return out
-            args[tag.group(1)] = value[0]
-            pos = value[1]
+def _parse_minimax_m3_block(block: str, *, id_offset: int, allow_incomplete: bool) -> list:
+    out = []
+    pos = len(_M3_FORMAT.open)
+    while invoke := _M3_INVOKE.match(block, _WS_RE.match(block, pos).end()):
+        result = _m3_value(block, invoke.end(), "invoke", 0)
+        if result is None:
+            return []
+        args, pos = result
         out.append(
             {
                 "id": f"call_{id_offset + len(out)}",
                 "type": "function",
-                "function": {"name": invoke.group(1), "arguments": json.dumps(args)},
+                "function": {"name": invoke.group(1), "arguments": args},
             }
         )
-    # Only the block's closer (or a cut-off end) may follow the last call.
-    if block[_WS_RE.match(block, pos).end() :] not in ("", _MINIMAX_M3_CLOSE):
-        return []
-    return out
+    return out if block[_WS_RE.match(block, pos).end() :] == _M3_FORMAT.close else []
+
+
+_M3_FORMAT = NativeToolFormat(
+    _M3_NS + "<tool_call>",
+    _M3_NS + "</tool_call>",
+    re.compile(re.escape(_M3_NS) + r"<invoke\s"),
+    _parse_minimax_m3_block,
+)
+
+
+def llama_server_native_format(llama_backend: Any) -> Optional[NativeToolFormat]:
+    template = getattr(llama_backend, "chat_template_override", None) or getattr(
+        llama_backend, "chat_template", None
+    )
+    return _M3_FORMAT if isinstance(template, str) and _M3_NS in template else None
 
 
 def _parse_glm_block(
@@ -431,15 +405,6 @@ def _parse_glm_block(
 
 # Most specific marker first.
 _NATIVE_TOOL_FORMATS = (
-    (
-        _MINIMAX_M3_NS,
-        NativeToolFormat(
-            _MINIMAX_M3_OPEN,
-            _MINIMAX_M3_CLOSE,
-            re.compile(re.escape(_MINIMAX_M3_NS) + r"<invoke\s"),
-            _parse_minimax_m3_block,
-        ),
-    ),
     (
         "<minimax:tool_call>",
         NativeToolFormat(
@@ -518,19 +483,6 @@ def native_tool_format(*templates: Any) -> Optional[NativeToolFormat]:
     return None
 
 
-def llama_server_native_format(llama_backend: Any) -> Optional[NativeToolFormat]:
-    """The native format the llama-server passthrough healer reads instead of the generic text forms.
-
-    llama-server parses the model's own call markup, so only MiniMax-M3 is read here: when its parser
-    misses a call, the namespaced block holds the generic ``<tool_call>`` signal, which the generic
-    healer cannot parse and relays as text."""
-    fmt = native_tool_format(
-        getattr(llama_backend, "chat_template_override", None),
-        getattr(llama_backend, "chat_template", None),
-    )
-    return fmt if fmt is not None and fmt.open == _MINIMAX_M3_OPEN else None
-
-
 def _native_block_calls(
     fmt: NativeToolFormat, block: str, allow_incomplete: bool
 ) -> Optional[list]:
@@ -547,8 +499,8 @@ def _native_block_calls(
     def bare(count: Callable[[str], int]) -> int:
         return count(block) - sum(map(count, leaves))
 
-    # MiniMax-M3's own opener and closer hold the generic <tool_call> signal.
-    unwrapped = block.replace(fmt.open, "").replace(fmt.close, "")
+    # M3's namespace precedes the generic <tool_call> marker.
+    unwrapped = block[len(fmt.open) : -len(fmt.close)] if fmt is _M3_FORMAT else block
     if (
         not calls
         or bare(lambda s: len(fmt.call.findall(s))) != len(calls)
@@ -617,6 +569,14 @@ def _heal_native_text(
         )
     except (ValueError, RecursionError):
         lead = 0
+    if fmt is _M3_FORMAT:
+        if not text.rstrip().endswith(fmt.close):
+            return None
+        if text.lstrip().startswith("<mm:think>"):
+            end = text.find("</mm:think>")
+            if end < 0:
+                return None
+            lead = end + len("</mm:think>")
     pos = lead
     while (begin := text.find(fmt.open, pos)) >= 0:
         think = _THINK_OPEN_RE.search(text, pos, begin)
@@ -628,7 +588,7 @@ def _heal_native_text(
             return None
         blocks.append(block)
         pos = block[1]
-    if not blocks:
+    if not blocks or (fmt is _M3_FORMAT and len(blocks) != 1):
         return None
     bounds = [lead, *(edge for begin, end, _calls in blocks for edge in (begin, end)), len(text)]
     outside = "".join(text[a:b] for a, b in zip(bounds[::2], bounds[1::2]))
@@ -1271,7 +1231,12 @@ def _heal_would_promote(
     text: str,
     allowed_tools: set,
     tools: Optional[list] = None,
+    native: Optional[NativeToolFormat] = None,
 ) -> bool:
+    if native is not None:
+        return bool(
+            heal_openai_message_events({"content": text}, allowed_tools, tools, native = native)
+        )
     parsed = parse_tool_calls_from_text(text, allow_incomplete = True)
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
     return bool(_promote(parsed, allowed_tools, tool_schemas = tool_schemas))
@@ -1281,6 +1246,8 @@ def response_has_promotable_calls(
     data: Any,
     allowed_tools: set,
     tools: Optional[list] = None,
+    *,
+    native: Optional[NativeToolFormat] = None,
 ) -> bool:
     """Used to judge a nudge retry: an undeclared hallucinated call is not an improvement."""
     message = _first_choice_message(data)
@@ -1306,7 +1273,7 @@ def response_has_promotable_calls(
     text = message.get("content")
     if not isinstance(text, str):
         return False
-    return _heal_would_promote(text, allowed_tools, tools)
+    return _heal_would_promote(text, allowed_tools, tools, native)
 
 
 _REPEAT_HINT = "The last two identical tool calls returned the same result. Use that result or try a different approach. Repeat only if new information is expected."
@@ -1365,6 +1332,7 @@ def nudge_should_retry(
     tools: Optional[list] = None,
     *,
     messages = None,
+    native: Optional[NativeToolFormat] = None,
 ) -> bool:
     if not allowed_tools:
         return False
@@ -1383,7 +1351,7 @@ def nudge_should_retry(
         ):
             return False
     if _has_heal_signal(text):
-        return not _heal_would_promote(text, allowed_tools, tools)
+        return not _heal_would_promote(text, allowed_tools, tools, native)
     if not messages or messages[-1].get("role") != "user":
         return False
     request = messages[-1].get("content")

@@ -55478,12 +55478,14 @@ async def _anthropic_passthrough_non_streaming(
             response_format = body.get("response_format"),
         )
 
-        # Keep the prompt prefix intact on the nudge retry so the KV cache is reused.
+        native = llama_server_native_format(llama_backend) if _allowed_tools else None
         if (
             _allowed_tools
             and not (answer_stops and stopping_word_from_chunk(data))
             and nudge_enabled(nudge_tool_calls, response_format = body.get("response_format"))
-            and nudge_should_retry(data, _allowed_tools, _healing_tools, messages = body["messages"])
+            and nudge_should_retry(
+                data, _allowed_tools, _healing_tools, messages = body["messages"], native = native
+            )
         ):
             first_data = data
             retry_body = {
@@ -55498,7 +55500,9 @@ async def _anthropic_passthrough_non_streaming(
                 )
                 if retry_resp.status_code == 200:
                     retry_data = retry_resp.json()
-                    if response_has_promotable_calls(retry_data, _allowed_tools, openai_tools):
+                    if response_has_promotable_calls(
+                        retry_data, _allowed_tools, openai_tools, native = native
+                    ):
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                     else:
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, first_data)
@@ -55514,7 +55518,7 @@ async def _anthropic_passthrough_non_streaming(
             disable_parallel_tool_use = disable_parallel_tool_use,
             response_format = response_format,
             parse_think = parse_think,
-            native = llama_server_native_format(llama_backend),
+            native = native,
         )
 
 
@@ -57195,11 +57199,14 @@ async def _openai_passthrough_non_streaming_upstream(
     # Opt-in single-retry nudge keeps the prompt prefix for KV reuse; retry is used only if it yields a usable call.
     usage_aggregated = False
     reasoning_sources = [data]
+    native = llama_server_native_format(llama_backend) if _allowed_tools else None
     if (
         _allowed_tools
         and not (answer_stops and stopping_word_from_chunk(data))
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
-        and nudge_should_retry(data, _allowed_tools, body.get("tools"), messages = body["messages"])
+        and nudge_should_retry(
+            data, _allowed_tools, body.get("tools"), messages = body["messages"], native = native
+        )
     ):
         first_data = data
         retry_body = {
@@ -57217,7 +57224,9 @@ async def _openai_passthrough_non_streaming_upstream(
                 )
             if retry_resp.status_code == 200:
                 retry_data = retry_resp.json()
-                if response_has_promotable_calls(retry_data, _allowed_tools, body.get("tools")):
+                if response_has_promotable_calls(
+                    retry_data, _allowed_tools, body.get("tools"), native = native
+                ):
                     resp = retry_resp
                     data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                 else:
@@ -57254,7 +57263,7 @@ async def _openai_passthrough_non_streaming_upstream(
             _allowed_tools,
             body.get("tools"),
             allow_incomplete = choice.get("finish_reason") != "length",
-            native = llama_server_native_format(llama_backend),
+            native = native,
         ):
             if choice.get("finish_reason") == "stop":
                 choice["finish_reason"] = "tool_calls"

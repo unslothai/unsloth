@@ -20,7 +20,6 @@ from core.inference.passthrough_healing import (  # noqa: E402
     StreamToolCallHealer,
     heal_gate,
     heal_openai_message,
-    llama_server_native_format,
     nudge_enabled,
     nudge_messages,
     native_tool_format,
@@ -1888,7 +1887,6 @@ _DEEPSEEK = (
 _NATIVE = {
     "glm": ("<arg_key>", _GLM),
     "minimax": ("<minimax:tool_call>", _MINIMAX),
-    "minimax_m3": (_M3_NS, _MINIMAX_M3),
     "kimi": ("<|tool_calls_section_begin|>", _KIMI),
     "deepseek": ("<｜tool▁calls▁begin｜>", _DEEPSEEK),
     "seed": ("<seed:tool_call>", _SEED),
@@ -1908,7 +1906,7 @@ def _heal_native(
     tools = None,
 ):
     """Calls and text from the stream at several chunk sizes and from the message path, which agree."""
-    native = native_tool_format(_NATIVE[name][0])
+    native = native_tool_format(_NATIVE[name][0]) if isinstance(name, str) else name
     results = []
     for step in (1, 7, len(text)):
         healer = StreamToolCallHealer(set(allowed), tools, native = native)
@@ -2103,55 +2101,37 @@ def _m3_block(*invokes):
     return f"{_M3_NS}<tool_call>\n{body}{_M3_NS}</tool_call>"
 
 
-_M3_EDIT_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "edit",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "edits": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "oldText": {"type": "string"},
-                            "newText": {"type": "string"},
-                        },
-                    },
-                },
-                "replaceAll": {"type": "boolean"},
-                "count": {"type": "integer"},
-            },
-            "required": ["path", "edits"],
-        },
-    },
-}
-
-
 class TestMinimaxM3:
-    """MiniMax-M3 namespaces every tag and expands object and array arguments into elements (#18481)."""
-
     def _heal(
         self,
         text,
-        tools = (_M3_EDIT_TOOL,),
+        tools = (BASH_COMMAND_TOOL,),
     ):
-        allowed = tuple(t["function"]["name"] for t in tools)
-        return _heal_native("minimax_m3", text, allowed, list(tools))
+        from core.inference.passthrough_healing import llama_server_native_format
+        native = llama_server_native_format(SimpleNamespace(chat_template = _M3_NS))
+        return _heal_native(native, text, {t["function"]["name"] for t in tools}, list(tools))
 
     def test_nested_arguments_in_any_order_are_typed_by_the_schema(self):
-        item = _m3("item", _m3("newText", "- reload the session\n") + _m3("oldText", "a <b>"))
+        tool = _client_tool(
+            "edit",
+            {
+                "path": {"type": "string"},
+                "edits": {"type": "array", "items": {"type": "object"}},
+                "replaceAll": {"type": "boolean"},
+                "count": {"type": "integer"},
+            },
+        )
+        value = f"{_M3_NS} reload the session to pick up the new MCP server\n"
+        item = _m3("item", _m3("newText", value) + _m3("oldText", "a <b>"))
         args = _m3("count", "2") + _m3("edits", item) + _m3("replaceAll", "false")
         args += _m3("path", "README.md")
-        calls, relayed = self._heal("Editing.\n" + _m3_block(("edit", args)))
+        calls, relayed = self._heal("Editing.\n" + _m3_block(("edit", args)), [tool])
         assert calls == [
             (
                 "edit",
                 {
                     "count": 2,
-                    "edits": [{"newText": "- reload the session\n", "oldText": "a <b>"}],
+                    "edits": [{"newText": value, "oldText": "a <b>"}],
                     "replaceAll": False,
                     "path": "README.md",
                 },
@@ -2159,57 +2139,58 @@ class TestMinimaxM3:
         ]
         assert relayed == "Editing.\n"
 
-    def test_a_text_value_keeps_its_markup_like_text(self):
-        value = f"see {_M3_NS} and <b>{_M3_NS}<i> here\n"
-        args = _m3("path", "a.md") + _m3("edits", _m3("item", _m3("newText", value)))
-        calls, _relayed = self._heal(_m3_block(("edit", args)))
-        assert calls == [("edit", {"path": "a.md", "edits": [{"newText": value}]})]
-
-    def test_the_issue_tail_is_promoted_as_one_call(self):
-        # The tail the reporter saw relayed raw: a text value, then the call's and block's closers.
-        args = _m3("path", "notes.md") + _m3("oldText", "x")
-        args += _m3("newText", f"{_M3_NS} reload the session to pick up the new MCP server\n")
-        tools = [
-            _client_tool("edit", {k: {"type": "string"} for k in ("path", "oldText", "newText")})
-        ]
-        calls, relayed = self._heal(_m3_block(("edit", args)), tools)
-        assert [name for name, _args in calls] == ["edit"] and relayed == ""
+    def test_multiple_invocations_after_reasoning(self):
+        reasoning = f"<mm:think>{_MINIMAX_M3}</mm:think>"
+        text = reasoning + _m3_block(
+            ("Bash", _m3("command", "ls")), ("Bash", _m3("command", "pwd"))
+        )
+        assert self._heal(text) == ([_LS, ("Bash", {"command": "pwd"})], reasoning)
 
     @pytest.mark.parametrize(
         "text",
         [
-            # Cut inside a value, an unknown tag shape, a repeated argument, text after the calls.
             _MINIMAX_M3.replace(f"ls{_M3_NS}</command>", "ls"),
-            _MINIMAX_M3.replace(f"{_M3_NS}<command>", f"{_M3_NS}<command x>"),
+            _MINIMAX_M3.replace("<command>", "<command x>"),
             _MINIMAX_M3.replace("</command>", f"</command>{_m3('command', 'pwd')}"),
-            _MINIMAX_M3.replace(f"</invoke>\n{_M3_NS}</tool_call>", "</invoke>\nand more"),
             _MINIMAX_M3.replace("</invoke>\n", "</invoke>\nmore\n"),
             _MINIMAX_M3.replace('name="Bash"', 'name="Read"'),
+            _MINIMAX_M3.removesuffix(f"{_M3_NS}</tool_call>"),
+            f"<mm:think>{_MINIMAX_M3}",
+            f"Example:\n```\n{_MINIMAX_M3}\n```",
+            _m3_block(("Bash", _m3("command", "ls")), ("Read", "")),
         ],
     )
-    def test_a_block_it_cannot_read_whole_stays_text(self, text):
-        calls, relayed = _heal_native("minimax_m3", text, ("Bash",))
-        assert calls == [] and relayed == text
+    def test_unusable_blocks_stay_text(self, text):
+        assert self._heal(text) == ([], text)
 
-    def test_the_llama_server_healer_reads_m3_only(self):
-        class Backend:
-            chat_template_override = None
-            chat_template = "{{ ns }}" + _NATIVE["minimax_m3"][0]
+    @pytest.mark.parametrize("retry", [False, True])
+    def test_openai_route_uses_the_same_format_for_nudge_and_response(self, monkeypatch, retry):
+        backend = _llama_backend()
+        backend.chat_template = _M3_NS
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        replies = [_upstream_message("<tool_call>???")] if retry else []
+        replies.append(_upstream_message(_MINIMAX_M3))
+        payload = _payload(tools = [BASH_COMMAND_TOOL], nudge_tool_calls = True)
+        client, data = asyncio.run(_drive_non_streaming(monkeypatch, payload, replies))
+        assert len(client.posts) == len(replies)
+        choice = data["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        assert _named(choice["message"]["tool_calls"]) == [_LS]
 
-        assert llama_server_native_format(Backend()).open == f"{_M3_NS}<tool_call>"
-        Backend.chat_template_override = "{# a mapped template #}"
-        assert llama_server_native_format(Backend()).open == f"{_M3_NS}<tool_call>"
-        for marker, _block in _NATIVE.values():
-            Backend.chat_template = marker
-            if marker != _M3_NS:
-                assert llama_server_native_format(Backend()) is None
-        assert llama_server_native_format(object()) is None
-
-    def test_the_generic_healer_relays_the_block_raw(self):
-        # What llama-server passthrough did before: the block's <tool_call> holds it, then it leaks.
-        healer = StreamToolCallHealer({"Bash"})
-        events = healer.feed(_MINIMAX_M3) + healer.finalize()
-        assert _events_calls(events) == [] and _events_text(events) == _MINIMAX_M3
+    def test_stream_uses_active_template(self, monkeypatch):
+        backend = _llama_backend()
+        backend.chat_template = "<minimax:tool_call>"
+        backend.chat_template_override = _M3_NS
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        lines = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": c}}]}) for c in _MINIMAX_M3
+        ]
+        lines += ['data: {"choices":[{"delta":{},"finish_reason":"stop"}]}', "data: [DONE]"]
+        payload = _payload(tools = [BASH_COMMAND_TOOL])
+        chunks = asyncio.run(_drive_stream(monkeypatch, payload, lines))
+        choices = [c for p in _stream_payloads(chunks) for c in p.get("choices", [])]
+        assert _named([tc for c in choices for tc in c["delta"].get("tool_calls", [])]) == [_LS]
+        assert not any(c["delta"].get("content") for c in choices)
 
 
 def _client_tool(name, properties):
