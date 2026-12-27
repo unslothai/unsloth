@@ -51884,8 +51884,7 @@ class LlamaCppBackend:
                             )
                         )
                         and not args_that_plan(extra_args)
-                        # NemoChonk on 16 GB keeps its drafter and its longer context with any argument: which launch
-                        # is better there is not measured yet.
+                        # On 16 GB, NemoChonk keeps its drafter with any argument; the better launch is unmeasured.
                         and not (
                             extra_args
                             and getattr(self, "_architecture", None) == "nemochonk"

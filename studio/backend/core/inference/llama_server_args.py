@@ -316,7 +316,7 @@ def iter_flag_values(
 
 
 _CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
-# Flags that change no memory, placement or speed that a plan counts on. A flag missing here is taken to change it.
+# Flags that change no memory, placement or speed a plan counts on. Unlisted flags are taken to change it.
 _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
     {
         "--samplers",

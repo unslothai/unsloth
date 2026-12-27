@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""An extra argument that changes no memory and no placement leaves Auto's plan as it is."""
 
 import sys
 
@@ -31,7 +30,6 @@ _CAUTIOUS = {"threads": ["--threads", "8"], "unknown": ["--not-known-yet"]}
         (["--flash-attn", "off"], ["--flash-attn", "off"]),
         (["--flash-attn", "on", "-fa=off"], ["-fa=off"]),
         (["--new-flag", "--metrics", "7"], ["--new-flag", "7"]),
-        # A value that is missing: the next flag still counts.
         (["--temp", "--no-kv-offload"], ["--temp", "--no-kv-offload"]),
         (["--temp"], ["--temp"]),
     ],
@@ -77,7 +75,7 @@ def test_a_neutral_argument_costs_no_context(plans):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_nemochonk_on_16_gb_stays_as_it_was(plans):
-    # Which of its two launches is better is not measured. Until then an argument keeps the drafter there.
+    # The 16 GB NemoChonk exception: any argument keeps its drafter.
     auto, metrics, threads = (_facts(plans[_NEMO % 16 + k]) for k in ("auto", "metrics", "threads"))
     assert metrics[:4] == threads[:4] != auto[:4]
     assert metrics[2] == "draft-mtp" and auto[2] != "draft-mtp"
@@ -85,7 +83,7 @@ def test_nemochonk_on_16_gb_stays_as_it_was(plans):
 
 
 def test_the_planner_asks_only_for_arguments_that_plan():
-    # A bare "extra_args" in a condition switches an improvement off for --metrics too.
+    # A bare extra_args test would also switch an improvement off for --metrics.
     import ast
     from pathlib import Path
 
@@ -96,7 +94,6 @@ def test_the_planner_asks_only_for_arguments_that_plan():
     bare = []
     for node in ast.walk(load):
         if isinstance(node, ast.BoolOp):
-            # "extra_args or []" only fills in a missing list.
             tail = node.values[-1]
             fills = isinstance(node.op, ast.Or) and isinstance(tail, (ast.List, ast.Tuple))
             asked = [] if fills else node.values
