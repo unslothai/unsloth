@@ -937,4 +937,5 @@ def test_a_message_that_cannot_ask_goes_on_from_the_run(chat, monkeypatch, why):
     listed, asks = asyncio.run(offered("Go on.", **fields))
     after, report = chat.say("Go on.", tools = listed)
     assert not asks and not report["checkpoint_started"]
-    assert after[0][: len(sent[-1])] == sent[-1]
+    before = _own(sent[-1])
+    assert _own(after[0])[: len(before)] == before
