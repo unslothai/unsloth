@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NPU detection, setup and models; all routes but status are owner-only; chat uses inference routes."""
-
 from __future__ import annotations
 
 import asyncio
@@ -47,8 +45,6 @@ async def _require_installation_owner(current_subject: str = Depends(get_current
 
 
 class _Download:
-    """One pull, run off the request so a dropped progress stream does not stop it."""
-
     def __init__(self) -> None:
         self.events: list[dict] = []
         self.finished = False
@@ -68,7 +64,6 @@ class _Download:
         return None
 
     def follow(self):
-        """Every event so far, then each new one, until the pull ends."""
         seen = 0
         while True:
             with self.changed:
@@ -85,15 +80,11 @@ _downloads: dict[str, _Download] = {}
 _downloads_lock = threading.Lock()
 
 
-# Each running delete's model ids; None reserves every model (Storage's Clear).
 _deleting: list[Optional[frozenset[str]]] = []
 
 
 @contextmanager
 def downloads_held(model_ids: Optional[Iterable[str]] = None):
-    """Keeps new pulls of model_ids (every model when None) out while a delete runs. The lock
-    is held only to check and mark, so a pull asked for meanwhile is refused, not blocked.
-    Raises NpuBusy if one of them is already pulling."""
     ids = None if model_ids is None else frozenset(model_ids)
     with _downloads_lock:
         for model_id, job in _downloads.items():
@@ -112,13 +103,11 @@ def _delete_checkpoint(checkpoint: str) -> str:
 
 
 def _forget_storage_size() -> None:
-    """Settings > Storage remembers folder sizes for a minute; a pull or delete changes this one."""
     from utils.cache_inventory import invalidate_cache_size
     invalidate_cache_size("npu_models")
 
 
 def _start_download(npu, model_id: str) -> _Download:
-    """The model's running pull, or a new one; a second request follows the first."""
     with _downloads_lock:
         job = _downloads.get(model_id)
         if job is not None and not job.finished:
@@ -152,7 +141,6 @@ def _start_download(npu, model_id: str) -> _Download:
             with job.changed:
                 job.finished = True
                 job.changed.notify_all()
-            # Followers hold their own reference; nothing else reads a finished pull.
             with _downloads_lock:
                 if _downloads.get(model_id) is job:
                     del _downloads[model_id]
@@ -167,6 +155,14 @@ async def npu_status(current_subject: str = Depends(get_current_subject)):
     if account_access.managed_account():
         return dict(_MANAGED_ACCOUNT_STATUS)
     return await asyncio.to_thread(get_npu_backend().status)
+
+
+@router.get("/compat", dependencies = [Depends(_require_installation_owner)])
+async def npu_compat():
+    """What the installed FastFlowLM runs and the Q4NX converter converts, per architecture and
+    shape. Never starts the runtime; on a supported NPU, installs the pinned converter source if missing."""
+    from core.inference.npu_compat import current
+    return await asyncio.to_thread(current)
 
 
 @router.post("/enable", dependencies = [Depends(_require_installation_owner)])

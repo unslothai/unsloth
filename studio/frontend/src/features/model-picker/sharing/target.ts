@@ -12,6 +12,7 @@ import type { ModelPickTarget } from "../components/model-selector/types";
 import type { ModelConfigHandoffRequest } from "../model-config/model-config-handoff";
 import {
   ggufVariantsMatch,
+  isOllamaMlxModelId,
   isOllamaModelId,
   isStandaloneGgufPath,
   residentModelIdMatches,
@@ -73,6 +74,16 @@ export function isKnownNonGgufModel(
   );
 }
 
+export function isKnownGgufModel(
+  id: string,
+  selection: ModelSelection,
+): boolean {
+  return (
+    id !== "" &&
+    (isStandaloneGgufPath(id) || knownModel(id, selection).isGguf === true)
+  );
+}
+
 export function resolveRunConfigTarget(
   value: SharedRunConfig,
   selection: ModelSelection,
@@ -88,11 +99,17 @@ export function resolveRunConfigTarget(
     lora,
     isGguf: knownFormat,
   } = knownModel(id, selection);
+  const ollamaMlx = isOllamaMlxModelId(id);
+  const mlxLink = value.format === "mlx";
   const singleFile =
-    isStandaloneGgufPath(id) || (Boolean(selectedModel) && isOllamaModelId(id));
-  const isGguf = singleFile || Boolean(value.model) || knownFormat !== false;
+    !mlxLink &&
+    (isStandaloneGgufPath(id) ||
+      (Boolean(selectedModel) && isOllamaModelId(id) && !ollamaMlx));
+  const isGguf =
+    singleFile ||
+    (!mlxLink && !ollamaMlx && (Boolean(value.model) || knownFormat !== false));
   const ggufVariant =
-    isGguf && !singleFile
+    (isGguf || mlxLink) && !singleFile
       ? (value.ggufVariant ??
         (sameModel ? selection.activeGgufVariant : null) ??
         undefined)
@@ -120,6 +137,28 @@ export function resolveRunConfigTarget(
         : {}),
     },
   };
+}
+
+export const MLX_MACHINE_ERROR =
+  "These run settings are for an MLX model, which needs a Mac that runs MLX.";
+
+export function runConfigFormatError(
+  value: SharedRunConfig,
+  target: Pick<ModelConfigHandoffRequest, "id" | "meta">,
+  selection: ModelSelection,
+  servesMlx: boolean,
+): string | null {
+  if (value.format !== "mlx") {
+    return target.meta.isGguf
+      ? null
+      : "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.";
+  }
+  if (!servesMlx) {
+    return MLX_MACHINE_ERROR;
+  }
+  return isKnownGgufModel(target.id, selection)
+    ? "These run settings are for an MLX model. Reopen the link and choose an MLX model."
+    : null;
 }
 
 export function isRunConfigVariantUnresolved(target: ModelPickTarget): boolean {

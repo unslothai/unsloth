@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Estimator and GGUF parser tests; no GPU, network or libraries beyond pytest, so cross-platform."""
-
 import io
 import json
 import struct
@@ -71,7 +69,6 @@ def _runtime_kv_cells(
     slots: int = 1,
     unified: bool = True,
 ) -> int:
-    """Total KV cells allocated by llama.cpp across all streams."""
     slots = max(1, slots)
     padded_ctx = ((n_ctx + 255) // 256) * 256
     streams = 1 if unified else slots
@@ -99,7 +96,6 @@ def _runtime_swa_cells(
 
 
 def _make_gguf_bytes(arch: str, kv_pairs: dict) -> bytes:
-    """Supports only the scalar and simple array metadata that the parser reads."""
     buf = io.BytesIO()
     buf.write(struct.pack("<I", 0x46554747))  # GGUF magic
     buf.write(struct.pack("<I", 3))
@@ -143,7 +139,7 @@ def _backend_from_gguf(
     fields: dict,
     general: dict | None = None,
 ) -> LlamaCppBackend:
-    """general adds general.* keys to exercise the dynamic SWA source-repo hint lookup."""
+    """general adds general.* keys, used by the dynamic SWA source-repo hint lookup."""
     kv = {"general.architecture": arch}
     for k, v in (general or {}).items():
         kv[k] = v
@@ -164,8 +160,6 @@ def _backend_from_gguf(
 
 
 class TestGGUFParserNewFields:
-    """Architecture-aware fields are parsed correctly."""
-
     @pytest.mark.parametrize(
         "field,gguf_key,value",
         [
@@ -173,8 +167,8 @@ class TestGGUFParserNewFields:
             ("_kv_value_length", "attention.value_length", 128),
             ("_sliding_window", "attention.sliding_window", 1024),
             ("_full_attention_interval", "full_attention_interval", 4),
-            ("_kv_lora_rank", "attention.kv_lora_rank", 512),
             ("_key_length_mla", "attention.key_length_mla", 256),
+            ("_value_length_mla", "attention.value_length_mla", 256),
             ("_ssm_inner_size", "ssm.inner_size", 6144),
             ("_ssm_state_size", "ssm.state_size", 128),
             ("_ssm_group_count", "ssm.group_count", 16),
@@ -185,6 +179,7 @@ class TestGGUFParserNewFields:
             ("_expert_shared_feed_forward_length", "expert_shared_feed_forward_length", 512),
             ("_expert_shared_count", "expert_shared_count", 1),
             ("_embedding_length_per_layer_input", "embedding_length_per_layer_input", 256),
+            ("_attn_res_block_size", "attn_res.block_size", 6),
         ],
     )
     def test_field_parsed(self, field, gguf_key, value):
@@ -201,6 +196,7 @@ class TestGGUFParserNewFields:
             "_full_attention_interval",
             "_kv_lora_rank",
             "_key_length_mla",
+            "_value_length_mla",
             "_kv_key_length_swa",
             "_kv_value_length_swa",
             "_ssm_inner_size",
@@ -238,11 +234,14 @@ class TestGGUFParserNewFields:
         )
         assert b._feed_forward_length == 12288
 
+    def test_per_layer_head_count_kept_without_setting_the_scalar(self):
+        b = _backend_from_gguf("inkling2", {"block_count": 3, "attention.head_count": [24, 24, 32]})
+        assert b._n_heads_by_layer == [24, 24, 32]
+        assert b._n_heads is None
+        assert _backend_from_gguf("testarch", {"block_count": 3})._n_heads_by_layer is None
+
 
 class TestArchSwaPatternDefaults:
-    """Bootstrap arch table fires when GGUF reports `sliding_window` but
-    no per-layer pattern (true for every Gemma 2/3/3n/gpt-oss GGUF today)."""
-
     @pytest.mark.parametrize(
         "arch,n_layers,expected_period",
         [
@@ -394,6 +393,7 @@ class TestArchSwaPatternDefaults:
             "full_attention_interval": 6,
             "attention.kv_lora_rank": 512,
             "attention.key_length_mla": 256,
+            "attention.value_length_mla": 256,
             "attention.key_length_swa": 64,
             "attention.value_length_swa": 64,
             "ssm.inner_size": 4096,
@@ -414,6 +414,7 @@ class TestArchSwaPatternDefaults:
         assert b._full_attention_interval == 6
         assert b._kv_lora_rank == 512
         assert b._key_length_mla == 256
+        assert b._value_length_mla == 256
         assert b._kv_key_length_swa == 64
         assert b._kv_value_length_swa == 64
         assert b._ssm_inner_size == 4096
@@ -683,8 +684,6 @@ class TestDynamicSwaResolver:
 
 
 class TestTransformersIntrospection:
-    """Tier 2.5: default-init the matching Config; on failure, parse via inspect."""
-
     def _isolate_cache(self, monkeypatch, tmp_path):
         monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
         monkeypatch.setattr(lc, "_SWA_CACHE", None)
@@ -768,8 +767,6 @@ class TestTransformersIntrospection:
 
 
 class TestGGUFParserReset:
-    """Fields are reset between parses."""
-
     def test_reset_between_parses(self):
         b = _backend_from_gguf(
             "arch1",
@@ -777,6 +774,8 @@ class TestGGUFParserReset:
                 "block_count": 32,
                 "attention.key_length": 128,
                 "attention.kv_lora_rank": 512,
+                "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
                 "attention.head_count_kv": [8, 2],
                 "attention.sliding_window_pattern": [True, False],
                 "attention.key_length_swa": 64,
@@ -805,6 +804,7 @@ class TestGGUFParserReset:
             os.unlink(path)
         assert b._kv_key_length is None
         assert b._kv_lora_rank is None
+        assert b._key_length_mla is None and b._value_length_mla is None
         assert b._n_kv_heads_by_layer is None
         assert b._sliding_window_pattern is None
         assert b._kv_key_length_swa is None
@@ -814,8 +814,6 @@ class TestGGUFParserReset:
 
 
 class TestCanEstimateKV:
-    """Gate logic for all field combinations."""
-
     def test_no_layers_returns_false(self):
         b = LlamaCppBackend()
         b._n_layers = None
@@ -830,7 +828,6 @@ class TestCanEstimateKV:
         assert b._can_estimate_kv()
 
     def test_key_length_alone_insufficient(self):
-        """key_length without value_length is NOT enough."""
         b = LlamaCppBackend()
         b._n_layers = 32
         b._kv_key_length = 128
@@ -868,8 +865,6 @@ class TestCanEstimateKV:
 
 
 class TestMLAEstimation:
-    """MLA: K-only cache using compressed KV latent + RoPE."""
-
     def _mla_backend(self, **overrides):
         defaults = {
             "_n_layers": 61,
@@ -901,14 +896,12 @@ class TestMLAEstimation:
         assert result == expected
 
     def test_mla_fallback_when_no_key_length(self):
-        """No key_length: fall back to kv_lora_rank + key_length_mla."""
         b = self._mla_backend(_kv_key_length = None)
         result = b._estimate_kv_cache_bytes(1000, "f16")
         expected = 61 * _runtime_kv_cells(1000) * 1 * (512 + 192) * 2
         assert result == expected
 
     def test_mla_fallback_no_key_length_mla(self):
-        """No key_length and no key_length_mla: fall back to +64."""
         b = self._mla_backend(_kv_key_length = None, _key_length_mla = None)
         result = b._estimate_kv_cache_bytes(1000, "f16")
         expected = 61 * _runtime_kv_cells(1000) * 1 * (512 + 64) * 2
@@ -925,7 +918,6 @@ class TestMLAEstimation:
         assert b._estimate_kv_cache_bytes(1000, "f16") == expected
 
     def test_mla_uniform_unaffected_by_hybrid_path(self):
-        """An all-attention per-layer array must match the plain layer count."""
         b = self._mla_backend(_n_kv_heads_by_layer = [1] * 61)
         expected = 61 * _runtime_kv_cells(1000) * 1 * 576 * 2
         assert b._estimate_kv_cache_bytes(1000, "f16") == expected
@@ -950,13 +942,11 @@ class TestMLAEstimation:
         assert b._recurrent_state_bytes(4) == rs * 4
 
     def test_recurrent_state_zero_without_kda_dims(self):
-        """Uniform MLA and un-parsed Mamba keep the previous behaviour."""
         assert self._mla_backend()._recurrent_state_bytes() == 0
         b = self._mla_backend(_n_layers = 93, _n_kv_heads_by_layer = [1] * 93)
         assert b._recurrent_state_bytes() == 0
 
     def test_mla_defaults_n_kv_to_1_when_heads_absent(self):
-        """MLA uses n_kv=1 even if n_kv_heads is None (not n_heads)."""
         b = self._mla_backend(_n_kv_heads = None)
         result = b._estimate_kv_cache_bytes(1000, "f16")
         # Uses n_kv_mla=1, NOT n_heads=128
@@ -973,8 +963,6 @@ class TestMLAEstimation:
 
 
 class TestHybridMambaEstimation:
-    """Hybrid Mamba: only attention layers (1 in N) need KV cache."""
-
     def _hybrid_backend(self, **overrides):
         defaults = {
             "_n_layers": 64,
@@ -1010,14 +998,12 @@ class TestHybridMambaEstimation:
         assert b._estimate_kv_cache_bytes(262144, "f16") == expected
 
     def test_hybrid_without_explicit_dims(self):
-        """Fall back to head_dim when key_length/value_length are missing."""
         b = self._hybrid_backend(_kv_key_length = None, _kv_value_length = None)
         head_dim = 5120 // 24
         expected = 16 * 4096 * 4 * 2 * head_dim * 2
         assert b._estimate_kv_cache_bytes(4096, "f16") == expected
 
     def test_fai_zero_safety(self):
-        """full_attention_interval=0 must not ZeroDivisionError."""
         b = self._hybrid_backend(_full_attention_interval = 0)
         result = b._estimate_kv_cache_bytes(4096, "f16")
         expected = 64 * 4096 * 4 * (256 + 256) * 2
@@ -1255,7 +1241,6 @@ class TestSlidingWindowEstimation:
         assert off > on
 
     def test_ctx_smaller_than_window(self):
-        """When context is smaller than the compact allowance, SWA caps at context."""
         b = self._swa_backend(_sliding_window = 8192)
         n_global = max(1, 62 // 4)
         n_swa = 62 - n_global
@@ -1276,8 +1261,6 @@ class TestSlidingWindowEstimation:
 
 
 class TestStandardGQAEstimation:
-    """Standard GQA with explicit key_length/value_length."""
-
     def _gqa_backend(self, **overrides):
         defaults = {
             "_n_layers": 28,
@@ -1299,13 +1282,11 @@ class TestStandardGQAEstimation:
         assert b._estimate_kv_cache_bytes(40960, "f16") == expected
 
     def test_asymmetric_kv_dims(self):
-        """key_length != value_length (some architectures have this)."""
         b = self._gqa_backend(_kv_key_length = 192, _kv_value_length = 64)
         expected = 28 * 4096 * 8 * (192 + 64) * 2
         assert b._estimate_kv_cache_bytes(4096, "f16") == expected
 
     def test_differs_from_legacy(self):
-        """GQA path differs from legacy when key_length != embed//n_heads."""
         b = self._gqa_backend()
         head_dim = 1024 // 16
         gqa_result = b._estimate_kv_cache_bytes(4096, "f16")
@@ -1315,8 +1296,6 @@ class TestStandardGQAEstimation:
 
 
 class TestLegacyEstimation:
-    """Legacy: embed // n_heads, for old GGUFs without new fields."""
-
     def _legacy_backend(self, **overrides):
         defaults = {
             "_n_layers": 32,
@@ -1337,14 +1316,12 @@ class TestLegacyEstimation:
         assert b._estimate_kv_cache_bytes(4096, "f16") == expected
 
     def test_legacy_with_only_n_heads(self):
-        """n_kv_heads is None, falls back to n_heads."""
         b = self._legacy_backend(_n_kv_heads = None)
         head_dim = 4096 // 32
         expected = int(2 * 32 * head_dim * 32 * 4096 * 2)
         assert b._estimate_kv_cache_bytes(4096, "f16") == expected
 
     def test_legacy_identical_to_old_formula(self):
-        """Legacy path matches the pre-PR formula."""
         b = self._legacy_backend()
         n_layers = 32
         n_kv_heads = 8
@@ -1386,7 +1363,6 @@ class TestPathPriority:
     """Confirm: MLA > Hybrid Mamba > SWA > GQA > Legacy."""
 
     def test_mla_takes_priority_over_all(self):
-        """If kv_lora_rank is set, MLA path wins even with other fields present."""
         b = LlamaCppBackend()
         b._n_layers = 61
         b._n_kv_heads = 1
@@ -1403,7 +1379,6 @@ class TestPathPriority:
         assert b._estimate_kv_cache_bytes(1000, "f16") == expected_mla
 
     def test_hybrid_over_swa(self):
-        """Hybrid takes priority over SWA when both fields present."""
         b = LlamaCppBackend()
         b._n_layers = 64
         b._n_kv_heads = 4
@@ -1420,8 +1395,7 @@ class TestPathPriority:
         assert b._estimate_kv_cache_bytes(1000, "f16") == expected_hybrid
 
     def test_all_paths_produce_different_values(self):
-        """With chosen params, each path yields a distinct value."""
-        # embedding_length=768 so legacy head_dim (48) != key_length (256) and MLA != legacy K+V.
+        # embedding_length=768 keeps legacy head_dim (48) != key_length (256), so MLA != legacy.
         params = {
             "_n_layers": 40,
             "_n_kv_heads": 4,
@@ -1468,8 +1442,6 @@ class TestPathPriority:
 
 
 class TestQuantization:
-    """All supported cache_type_kv values scale correctly."""
-
     @pytest.mark.parametrize(
         "cache_type,expected_bpe",
         [
@@ -1500,8 +1472,6 @@ class TestQuantization:
 
 
 class TestEdgeCases:
-    """Boundary conditions and degenerate inputs."""
-
     def test_zero_context(self):
         b = LlamaCppBackend()
         b._n_layers = 32
@@ -1524,7 +1494,6 @@ class TestEdgeCases:
         assert result == int(10 * _runtime_kv_cells(1) * 1 * (64 + 64) * 2)
 
     def test_very_large_context(self):
-        """1M context should not overflow or crash."""
         b = LlamaCppBackend()
         b._n_layers = 10
         b._n_kv_heads = 1
@@ -1558,8 +1527,6 @@ class TestEdgeCases:
 
 
 class TestServerFlags:
-    """Estimator should mirror llama-server CLI flags that change KV size."""
-
     def _swa_backend(self, **overrides):
         defaults = {
             "_n_layers": 26,
@@ -1635,7 +1602,7 @@ class TestServerFlags:
         expected = n_global * ctx * per_token + n_swa * 768 * per_token
         assert result == expected
 
-    # Verified vs llama-server: non-SWA caches partition n_ctx across non-unified streams.
+    # llama-server partitions n_ctx across non-unified streams in non-SWA caches.
 
     def test_gqa_kv_constant_for_aligned_stream_divisions(self):
         b = self._gqa_backend()
@@ -1842,8 +1809,6 @@ class TestServerFlags:
 
 
 class TestParallelSWAScaling:
-    """Per-layer scaling: non-SWA layers use padded per-stream context; unified mode uses one stream."""
-
     def _gqa_backend(self, **overrides):
         defaults = {
             "_n_layers": 28,
@@ -2022,7 +1987,7 @@ class TestParallelSWAScaling:
             assert (swa_unified == swa_separate) is (slots == 1)
 
     def test_matches_empirical_gemma3_270m_formula(self):
-        """Exact match to the measured non-unified formula: 24 + parallel * 15 MiB at ctx 8192."""
+        """Expected non-unified total is 24 + parallel * 15 MiB at ctx 8192."""
         b = LlamaCppBackend()
         b._n_layers = 18
         b._n_kv_heads = 1
@@ -2048,11 +2013,8 @@ class TestParallelSWAScaling:
 
 
 class TestSharedKVLayers:
-    """Trailing shared_kv_layers blocks reuse earlier caches and allocate none; unset means no change."""
-
     def _gemma3n_backend(self, **overrides):
-        # Mirrors google/gemma-3n-E4B-it: 35 layers, 15 shared, SWA window
-        # 1024, period 5 (4 sliding + 1 full repeating).
+        # Mirrors google/gemma-3n-E4B-it: 35 layers, 15 shared, SWA window 1024, period 5.
         defaults = {
             "_n_layers": 35,
             "_n_kv_heads": 4,
@@ -2146,7 +2108,6 @@ class TestSharedKVLayers:
         with_shared = b._estimate_kv_cache_bytes(8192, "f16")
         b._shared_kv_layers = 0
         without_shared = b._estimate_kv_cache_bytes(8192, "f16")
-        # 20/35 = 0.571 of the work; ~43% reduction.
         ratio = with_shared / without_shared
         assert 0.5 < ratio < 0.65
 
@@ -2169,7 +2130,6 @@ class TestSharedKVLayers:
         assert b._estimate_kv_cache_bytes(ctx, "f16") == expected
 
     def test_shared_floors_at_one_layer(self):
-        # Pathological: shared >= n_layers must not zero out the cache.
         b = self._gqa_backend(_shared_kv_layers = 99)
         ctx = 4096
         kv_per = 8 * (128 + 128) * 2
@@ -2207,8 +2167,6 @@ class TestSharedKVLayers:
 
 
 class TestLifecycle:
-    """Init, unload, and reparse field management."""
-
     def test_init_fields_none(self):
         b = LlamaCppBackend()
         for attr in [
@@ -2260,7 +2218,6 @@ class TestLifecycle:
         assert b._n_kv_heads_by_layer is None
 
     def test_end_to_end_synthetic_mla(self):
-        """Round-trip: write GGUF -> parse -> estimate."""
         b = _backend_from_gguf(
             "deepseek2",
             {
@@ -2273,6 +2230,7 @@ class TestLifecycle:
                 "attention.value_length": 512,
                 "attention.kv_lora_rank": 512,
                 "attention.key_length_mla": 192,
+                "attention.value_length_mla": 128,
             },
         )
         assert b._can_estimate_kv()
@@ -2345,7 +2303,7 @@ class TestLifecycle:
         )
         assert b._can_estimate_kv()
         assert b._shared_kv_layers == 15
-        # gemma3n_text bootstrap gives period 5; only the first 20 (n_layers - shared) allocate KV.
+        # Only the first 20 layers (n_layers - shared) allocate KV.
         result = b._estimate_kv_cache_bytes(8192, "f16")
         assert result > 0
         b._shared_kv_layers = 0
@@ -2386,3 +2344,308 @@ class TestLifecycle:
         head_dim = 4096 // 32
         expected = int(2 * 8 * head_dim * 32 * 4096 * 2)
         assert result == expected
+
+
+class TestQwen4IndexerKV:
+    _ARCH = "qwen4exp"
+    _FIELDS = {
+        "block_count": 48,
+        "full_attention_interval": 4,
+        "attention.head_count": 24,
+        "attention.head_count_kv": 2,
+        "attention.key_length": 256,
+        "attention.value_length": 256,
+        "attention.indexer.key_length": 128,
+        "attention.compress_ratios": [0, 0, 0, 4] * 12,
+        "embedding_length": 2560,
+        "ssm.inner_size": 6144,
+        "ssm.state_size": 128,
+        "ssm.group_count": 16,
+        "ssm.conv_kernel": 4,
+    }
+    _KW = dict(n_parallel = 1, kv_unified = True)
+
+    def _pair(
+        self,
+        arch = None,
+        **overrides,
+    ):
+        with_idx = dict(self._FIELDS, **overrides)
+        without = {
+            k: v
+            for k, v in with_idx.items()
+            if k not in ("attention.indexer.key_length", "attention.compress_ratios")
+        }
+        arch = arch or self._ARCH
+        return _backend_from_gguf(arch, with_idx), _backend_from_gguf(arch, without)
+
+    def _extra(
+        self,
+        b,
+        base,
+        n_ctx,
+        cache_type = "f16",
+    ):
+        return b._estimate_kv_cache_bytes(
+            n_ctx, cache_type, **self._KW
+        ) - base._estimate_kv_cache_bytes(n_ctx, cache_type, **self._KW)
+
+    def test_metadata_parsed(self):
+        b, _ = self._pair()
+        assert b._indexer_key_length == 128
+        assert b._compress_ratios == [0, 0, 0, 4] * 12
+
+    def test_matches_llama_cpp_buffers(self):
+        # llama-server -c 32768 -np 1 on this shape logs a 192 MiB indexer KV buffer.
+        b, base = self._pair()
+        assert self._extra(b, base, 32768) == 192 * 1024**2
+
+    def test_scales_with_cache_type_k(self):
+        b, base = self._pair()
+        assert 0 < self._extra(b, base, 65536, "q8_0") < self._extra(b, base, 65536, "f16")
+
+    def test_unpooled_row_is_half(self):
+        b, base = self._pair(**{"attention.compress_ratios": [0] * 48})
+        assert self._extra(b, base, 32768) == 96 * 1024**2
+
+    def test_other_hybrid_arch_unchanged(self):
+        b, base = self._pair(arch = "qwen35moe")
+        assert self._extra(b, base, 32768) == 0
+
+    # llama-server logs 64 MiB attention + 16 MiB indexer KV; the last compress ratio is the nextn block's.
+    _MTP_FIELDS = dict(
+        _FIELDS,
+        block_count = 49,
+        nextn_predict_layers = 1,
+        **{"attention.compress_ratios": [0, 0, 0, 4] * 12 + [4]},
+    )
+
+    def _sidecar_draft_kv(
+        self,
+        ctx = 32768,
+        k = "f16",
+        v = "f16",
+        **kw,
+    ):
+        import os, tempfile
+
+        target, _ = self._pair()
+        fd, path = tempfile.mkstemp(suffix = ".gguf")
+        try:
+            kv = {"general.architecture": self._ARCH}
+            kv.update({f"{self._ARCH}.{key}": val for key, val in self._MTP_FIELDS.items()})
+            os.write(fd, _make_gguf_bytes(self._ARCH, kv))
+            os.close(fd)
+            return target._mtp_draft_kv_bytes(
+                ctx,
+                drafter_path = path,
+                draft_cache_type_k = k,
+                draft_cache_type_v = v,
+                n_parallel = 1,
+                **kw,
+            )
+        finally:
+            os.unlink(path)
+
+    def test_mtp_sidecar_sizes_only_the_nextn_block(self):
+        assert self._sidecar_draft_kv() == (64 + 16) * 1024**2
+
+    def test_separate_draft_mode_keeps_the_whole_trunk(self):
+        # draft-simple runs the drafter's whole 48-layer trunk.
+        full = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+        trunk = full._estimate_kv_cache_bytes(32768, "f16", n_parallel = 1)
+        assert self._sidecar_draft_kv(nextn_only = False) == trunk
+        assert trunk > self._sidecar_draft_kv(nextn_only = True)
+
+    def test_mtp_sidecar_keeps_key_and_value_types_apart(self):
+        # K at q8_0 is 17 MiB attention + 8.5 MiB indexer; V at f16 is 32 MiB.
+        assert self._sidecar_draft_kv(k = "q8_0", v = "f16") == int(57.5 * 1024**2)
+        assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0", flash_attn = False) == int(57.5 * 1024**2)
+        assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0") == int(42.5 * 1024**2)
+
+    # Per cell and slot beyond the f16 KQ mask: (6*ub + 4*128 + 4)/4 + 4 + 16 slack, plus 48.
+    @staticmethod
+    def _qsa(ub, slots = 1):
+        return slots * (-(-(6 * ub + 516) // 4) + 20) + 48
+
+    def test_compute_buffer_grows_with_the_indexer(self):
+        b, _ = self._pair()
+        other, _ = self._pair(arch = "qwen35moe")
+        for ub in (128, 512, 2048):
+            for slots in (1, 4):
+                grow = b._compute_buffer_ctx_bytes(
+                    262144, ub, "f16", n_parallel = slots
+                ) - b._compute_buffer_ctx_bytes(131072, ub, "f16", n_parallel = slots)
+                assert grow == (2 * ub + self._qsa(ub, slots)) * 131072
+            assert other._compute_buffer_ctx_bytes(131072, ub, "f16") == 2 * ub * 131072
+
+    # llama-server CUDA compute buffer slope, bytes per cell, keyed (KV type, ubatch, slots).
+    _MEASURED_SLOPES = {
+        # 48 layers, n_embd 2560
+        "layers48": {
+            ("f16", 512, 1): 1959,
+            ("f16", 2048, 1): 7303,
+            ("q8_0", 512, 1): 4007,
+            ("q8_0", 2048, 1): 9255,
+            ("f16", 512, 2): 2870,
+            ("f16", 2048, 2): 10710,
+            ("f16", 512, 4): 4692,
+            ("f16", 2048, 4): 16980,
+            ("q8_0", 512, 4): 4692,
+            ("f16", 512, 8): 7312,
+        },
+        # 40 layers, n_embd 2048, 16 heads
+        "layers40": {
+            ("f16", 512, 1): 1955,
+            ("f16", 2048, 1): 7331,
+            ("q8_0", 512, 1): 4003,
+            ("q8_0", 2048, 1): 9251,
+            ("f16", 512, 2): 2866,
+            ("f16", 2048, 2): 10546,
+            ("f16", 512, 4): 4688,
+            ("f16", 2048, 4): 16976,
+            ("q8_0", 512, 4): 4688,
+            ("f16", 512, 8): 7308,
+            ("f16", 2048, 8): 29836,
+        },
+    }
+    _SHAPES = {
+        "layers48": {},
+        "layers40": {
+            "block_count": 40,
+            "embedding_length": 2048,
+            "attention.head_count": 16,
+            "attention.compress_ratios": [0, 0, 0, 4] * 10,
+            "ssm.inner_size": 4096,
+        },
+    }
+
+    @pytest.mark.parametrize("shape", ["layers48", "layers40"])
+    def test_compute_slope_matches_llama_cpp_on_both_shapes(self, shape):
+        b, _ = self._pair(**self._SHAPES[shape])
+        for (kv, ub, slots), measured in self._MEASURED_SLOPES[shape].items():
+            grow = b._compute_buffer_ctx_bytes(
+                262144, ub, kv, n_parallel = slots
+            ) - b._compute_buffer_ctx_bytes(131072, ub, kv, n_parallel = slots)
+            per_cell = grow / 131072
+            # One 2-slot point sits 1.2% over the per-slot rate; measured totals stay under the estimate.
+            assert 0.98 * measured <= per_cell, (kv, ub, slots, per_cell, measured)
+            if kv == "f16" and slots <= 4:
+                assert per_cell <= 1.05 * measured, (kv, ub, slots, per_cell, measured)
+            else:
+                # 8 slots and a quantized cache at several slots reuse scratch the rate still counts.
+                assert per_cell <= 1.5 * measured, (kv, ub, slots, per_cell, measured)
+
+    def test_experts_on_host_add_a_flat_compute_reserve(self):
+        # Measured compute buffers exceed the per-cell estimate when experts are on the CPU.
+        b, _ = self._pair()
+        other, _ = self._pair(arch = "qwen35moe")
+        dense, _ = self._pair(**{"attention.compress_ratios": [0] * 48})
+        for ub in (128, 256, 512, 1024):
+            assert b._experts_on_host_compute_bytes(ub) == 512 * 1024**2
+            assert other._experts_on_host_compute_bytes(ub) == 0
+            assert dense._experts_on_host_compute_bytes(ub) == 0
+        assert b._experts_on_host_compute_bytes(None) == 512 * 1024**2
+        assert b._experts_on_host_compute_bytes(2048) == 0
+        assert b._experts_on_host_compute_bytes(4096) == 0
+
+    def test_dense_attention_header_adds_no_indexer_compute(self):
+        # llama.cpp builds the selection graph only on layers with a positive compress ratio.
+        b, _ = self._pair(**{"attention.compress_ratios": [0] * 48})
+        other, _ = self._pair(arch = "qwen35moe")
+        for ub in (128, 2048):
+            assert b._compute_buffer_ctx_bytes(
+                131072, ub, "f16"
+            ) == other._compute_buffer_ctx_bytes(131072, ub, "f16")
+
+    def _with_sidecar(self, fn, **field_overrides):
+        import os, tempfile
+
+        target, _ = self._pair()
+        fd, path = tempfile.mkstemp(suffix = ".gguf")
+        try:
+            kv = {"general.architecture": self._ARCH}
+            fields = dict(self._MTP_FIELDS, **field_overrides)
+            kv.update({f"{self._ARCH}.{key}": val for key, val in fields.items()})
+            os.write(fd, _make_gguf_bytes(self._ARCH, kv))
+            os.close(fd)
+            return fn(target, path)
+        finally:
+            os.unlink(path)
+
+    def test_dense_mtp_block_adds_no_draft_indexer_compute(self):
+        # llama.cpp checks each layer, so a dense nextn block (last entry) adds no indexer compute.
+        ratios = [0, 0, 0, 4] * 12 + [0]
+
+        def grow(target, path):
+            def at(ctx):
+                return target._mtp_draft_compute_bytes(ctx, drafter_path = path, n_ubatch = 2048)
+
+            return at(262144) - at(131072)
+
+        assert (
+            self._with_sidecar(grow, **{"attention.compress_ratios": ratios}) == 2 * 2048 * 131072
+        )
+        assert self._with_sidecar(grow) == (2 * 2048 + self._qsa(2048)) * 131072
+
+    def test_mtp_draft_compute_includes_the_indexer(self):
+        b = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+
+        def grow(ub, **kw):
+            return b._mtp_draft_compute_bytes(
+                1048576, n_ubatch = ub, **kw
+            ) - b._mtp_draft_compute_bytes(524288, n_ubatch = ub, **kw)
+
+        # These rates are above the flat draft floor.
+        for ub in (512, 2048):
+            assert grow(ub) == (2 * ub + self._qsa(ub)) * 524288
+            assert grow(ub, nextn_only = False) == (2 * ub + self._qsa(ub)) * 524288
+        dense = _backend_from_gguf(
+            self._ARCH, dict(self._MTP_FIELDS, **{"attention.compress_ratios": [0] * 49})
+        )
+        assert (
+            dense._mtp_draft_compute_bytes(262144, n_ubatch = 2048)
+            - dense._mtp_draft_compute_bytes(131072, n_ubatch = 2048)
+            == 2 * 2048 * 131072
+        )
+
+    def test_draft_compute_follows_flash_attention(self):
+        b = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+
+        def at(ctx, fa):
+            return b._mtp_draft_compute_bytes(ctx, n_ubatch = 2048, flash_attn = fa)
+
+        off = at(1048576, False) - at(524288, False)
+        on = at(1048576, True) - at(524288, True)
+        assert off - on == 2 * 2048 * 524288
+
+    def test_cpu_pinned_sidecar_charges_its_qsa_scratch_to_the_host(self):
+        def host(target, path):
+            def at(ctx):
+                return target._cpu_resident_draft_bytes(
+                    ctx, drafter_path = path, n_parallel = 1, n_ubatch = 512
+                )
+
+            return at(262144) - at(131072)
+
+        kv_step = (80 * 1024**2) * 4  # nextn KV grows 80 MiB per 32K cells
+        assert self._with_sidecar(host) == kv_step + self._qsa(512) * 131072
+        dense = {"attention.compress_ratios": [0, 0, 0, 4] * 12 + [0]}
+        assert self._with_sidecar(host, **dense) == kv_step
+
+    def test_compute_buffer_selection_mask_is_f32_without_flash_attention(self):
+        b, _ = self._pair()
+        on = b._compute_buffer_ctx_bytes(65536, 512, "f16", flash_attn = True)
+        off = b._compute_buffer_ctx_bytes(65536, 512, "f16", flash_attn = False)
+        other, _ = self._pair(arch = "qwen35moe")
+        generic = other._compute_buffer_ctx_bytes(
+            65536, 512, "f16", flash_attn = False
+        ) - other._compute_buffer_ctx_bytes(65536, 512, "f16", flash_attn = True)
+        assert off - on == generic + 2 * 512 * 65536
+
+    def test_embedded_mtp_head_includes_its_indexer(self):
+        target = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+        draft = target._mtp_draft_kv_bytes(32768, n_parallel = 1)
+        assert draft == (64 + 16) * 1024**2
+        other = _backend_from_gguf("qwen35moe", self._MTP_FIELDS)
+        assert other._mtp_draft_kv_bytes(32768, n_parallel = 1) == 64 * 1024**2

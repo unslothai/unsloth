@@ -1,19 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel on a gloo CPU world vs one process: mixture-of-experts blocks run replicated (attention and
-dense MLPs still sharded), and dropout draws the masks one process would draw."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+import types  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -27,15 +25,12 @@ MOE_LORA = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.do
 
 
 def _seeded_train(model, ids, steps, clip, seed):
-    torch.manual_seed(seed)  # the same RNG state on every rank and in the one-process reference
+    torch.manual_seed(seed)
     model.train()
     return _train(model, ids, steps, clip)
 
 
 class _FusedO:
-    """o_proj through Unsloth's fused LoRA_W (apply_lora_o, as llama.py's attention forward calls it): its
-    lora_dropout runs inside the fused Function, on this rank's row shard of the input."""
-
     def __init__(self, attn):
         self.attn, self.inner = attn, attn.o_proj.forward
         self.busy = False
@@ -121,17 +116,24 @@ def _case_parity(
     }
 
 
-def _case_mean_half(rank, world, tmp, dtype):
+def _case_replica_sync(rank, world, tmp, dtype):
     import torch.distributed as dist
 
+    groups = [dist.new_group(list(range(r, r + 2))) for r in range(0, world, 2)]
+    module = types.SimpleNamespace()
+    module._unsloth_tp_group, module._unsloth_tp_size = groups[rank // 2], 2
     out = {}
     for value in (40000.0, 3.0):
         x = torch.full((4,), value, dtype = getattr(torch, dtype))
-        out[value] = tpn._MeanFromTP.apply(x, dist.group.WORLD, world)
+        x[1:] += (rank % 2) * 2.0**-6 * value
+        x.requires_grad_(True)
+        y, extra = tpn._moe_post_hook(module, (), (x, "router"))
+        y.backward(torch.arange(4.0, dtype = x.dtype))
+        out[value] = (x.detach(), y.detach(), extra, x.grad)
     return out
 
 
-CASES = {"parity": _case_parity, "mean_half": _case_mean_half}
+CASES = {"parity": _case_parity, "replica_sync": _case_replica_sync}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -154,6 +156,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a case that never talks: a rank that leaves first can cut off a joining peer
     finally:
         dist.destroy_process_group()
 
@@ -196,19 +199,21 @@ def _check(results):
     saved_tp, saved_ref = results[0]["saved_tp"], results[0]["saved_ref"]
     assert set(saved_tp) == set(saved_ref)
     for key in saved_ref:
-        # 3 AdamW steps (eps 1e-8) turn fp32 reduction-order noise on tiny expert grads into ~5e-5 here; a
-        # missed or doubled reduction moves weights by ~lr = 1e-2.
+        # fp32 reduction noise is ~5e-5; a missed or doubled reduction gives ~1e-2.
         torch.testing.assert_close(saved_tp[key], saved_ref[key], rtol = 1e-3, atol = 2e-4, msg = key)
     return results[0]
 
 
-@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
-def test_tp2_replicated_mean_does_not_overflow_half(dtype):
-    # 40000 is finite in fp16 but two replicas summed in fp16 are inf: the mean must not overflow.
-    for res in _spawn("mean_half", 2, dtype = dtype):
-        for value, y in res.items():
-            assert y.dtype == getattr(torch, dtype)
-            assert torch.equal(y, torch.full_like(y, value)), (value, y)
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32"])
+def test_tp_replicated_moe_output_is_the_first_replica_bitwise(dtype, world = 4):
+    results = _spawn("replica_sync", world, dtype = dtype)
+    for rank, res in enumerate(results):
+        source = results[rank - rank % 2]
+        for value, (x, y, extra, grad) in res.items():
+            assert y.dtype == getattr(torch, dtype) and extra == "router"
+            assert torch.equal(y, source[value][0]), (rank, value, y, source[value][0])
+            assert torch.isfinite(y).all()
+            assert torch.equal(grad, torch.arange(4.0, dtype = grad.dtype)), (rank, grad)
 
 
 def test_tp2_moe_runs_replicated_and_matches_one_process():
@@ -221,11 +226,11 @@ def test_tp2_moe_runs_replicated_and_matches_one_process():
 @pytest.mark.parametrize(
     "overrides,lora_kwargs",
     [
-        ({}, {"lora_dropout": 0.25}),  # lora_dropout: column input replicated, row input sharded
+        ({}, {"lora_dropout": 0.25}),
         (
             {"attention_dropout": 0.25},
             {"lora_dropout": 0.25},
-        ),  # + eager attention probabilities, per head
+        ),
     ],
     ids = ["lora_dropout", "attention_and_lora_dropout"],
 )
@@ -250,12 +255,8 @@ def test_tp2_attention_dropout_in_a_fused_kernel_is_refused():
 @pytest.mark.parametrize(
     "overrides,kwargs",
     [
-        # Reentrant gradient checkpointing: the attention dropout masks of the no-grad first forward and of the
-        # recompute must both be one process's masks.
         ({"attention_dropout": 0.25}, {"reentrant_checkpointing": True}),
-        # One KV head < tp 2: the replicated key / value projections read the whole (replicated) input.
         ({"num_attention_heads": 4, "num_key_value_heads": 1}, {}),
-        # Unsloth's fused LoRA o_proj (LoRA_W) with lora_dropout: its input is sharded over tp.
         ({}, {"fused_lora_o": True}),
     ],
     ids = ["reentrant_checkpointing", "kv_replicated_lora_dropout", "fused_lora_o_dropout"],

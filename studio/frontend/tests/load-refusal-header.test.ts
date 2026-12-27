@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load refused by "Keep multiple models loaded: Always" reads as that however it arrives: the
-// X-Unsloth-Refusal header (shared with the memory refusal, so its VALUE decides), its dict in a
-// padded body, or only the backend's wording (chat drops headers today).
+// The refusal header is shared with the memory refusal, so its value decides.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -66,7 +64,7 @@ test("the matcher: header value first, then the backend's wording", () => {
     ...refusal.MULTI_MODEL_REFUSAL_MARKERS.map(
       (m): Row => [null, undefined, m, true],
     ),
-    [409, memory, "is set to Always", false], // the shared header's value wins
+    [409, memory, "is set to Always", false],
     [409, undefined, DETAIL, false],
     [409, {}, "", false],
   ];
@@ -77,7 +75,6 @@ test("the matcher: header value first, then the backend's wording", () => {
       `${JSON.stringify(headers)} ${message}`,
     );
   }
-  // The LoadModelError shape (an error with .headers) is read by them; other failures carry none.
   assert.equal(
     refused(Object.assign(new Error("Refused."), { headers: REFUSED })),
     true,
@@ -98,7 +95,6 @@ test("a chat load refused inside a padded body is recognised by its wording", as
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as { port: number };
-  // Only what loadModel needs answered is spelled out; every other import is a no-op.
   const used: Record<string, unknown> = {
     "@/features/auth": {
       authFetch: (path: string, init?: RequestInit) =>
@@ -107,6 +103,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
     "./padded-response": await import(
       "../src/features/chat/api/padded-response.ts"
     ),
+    "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
     "@/lib/format-fastapi-error": await import(
       "../src/lib/format-fastapi-error.ts"
     ),
@@ -132,7 +129,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
       chat.loadModel({ model_path: "unsloth/Qwen3-0.6B-GGUF" }),
       (err: unknown) => {
         assert.equal((err as Error).message, detail);
-        // chat-api drops the padded headers until LoadModelError carries them; the wording still matches.
+        // chat-api drops the padded headers; the wording still matches.
         return refused(err);
       },
     );
@@ -144,7 +141,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
 test("Images, Video and chat raise the refusal under its title, with the owner's settings link", () => {
   const media = [
     "if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {",
-    "{ description: text || fallback, action: modelMemorySettingsAction() }",
+    "description: text || fallback,\n      action: modelMemorySettingsAction(),",
     'reportLoadFailure(err, "Failed to start load");',
   ];
   const pins: [string, string[]][] = [
@@ -155,7 +152,6 @@ test("Images, Video and chat raise the refusal under its title, with the owner's
       [
         "isMultiModelRefusal(null, refusalHeadersOf(err), message);",
         "const title = refusal ? MULTI_MODEL_REFUSAL_TITLE : summary;",
-        "const action = refusal ? modelMemorySettingsAction() : logsAction;",
       ],
     ],
   ];
@@ -164,6 +160,11 @@ test("Images, Video and chat raise the refusal under its title, with the owner's
     for (const pin of required)
       assert.ok(source.includes(pin), `${path} missing: ${pin}`);
   }
+  // Actions ahead of the engine settings (#19166) do not change what a refusal shows.
+  assert.match(
+    readSrc("features/chat/hooks/use-chat-model-runtime.ts"),
+    /const action = refusal\s*\?\s*modelMemorySettingsAction\(\)\s*:\s*\((?:[\w.]+ \?\? )*engineSettingsAction\(message\) \?\? logsAction\);/,
+  );
 });
 
 test("the wording matched here is the backend's", (t) => {
@@ -176,4 +177,18 @@ test("the wording matched here is the backend's", (t) => {
     return t.skip("the backend exports no refusal markers yet");
   for (const marker of refusal.MULTI_MODEL_REFUSAL_MARKERS)
     assert.ok(source.includes(marker), marker);
+});
+
+test("the NVFP4 refusal's settings button keys on the backend's wording", () => {
+  const backend = readFileSync(
+    new URL("../../backend/routes/inference.py", import.meta.url),
+    "utf8",
+  );
+  const action = readSrc("features/settings/lib/model-memory-action.ts");
+  const marker = /ENGINE_SETTINGS_MARKER = "([^"]+)"/.exec(action)?.[1];
+  assert.ok(marker);
+  const engineMessage = /_GPU_QUANT_ENGINE_MESSAGE = \(([\s\S]*?)\n\)/.exec(backend)?.[1] ?? "";
+  const text = [...engineMessage.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("");
+  assert.ok(text.includes(marker), text);
+  assert.match(action, /openDialog\("resources", \{ scrollTarget: "resources-engines" \}\)/);
 });

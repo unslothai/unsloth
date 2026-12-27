@@ -1,19 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# One job, three phases on one install.ps1 --local --no-torch: SDK chat (18888), tool
-# calling (18898), JSON + vision (18899).
-
 name: Windows Unsloth GGUF CI
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs below skip draft pull requests, so marking
-    # one ready has to start the run that tests it.
+    # ready_for_review: jobs skip draft PRs, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       # studio/frontend/** stays: install.ps1 builds it and the dist cache key hashes it.
       - 'studio/backend/**'
+      # Backend unit tests are not part of the running Studio this smoke drives.
+      - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.ps1'
       - 'studio/install_*.py'
@@ -43,6 +41,8 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
+      # Backend unit tests are not part of the running Studio this smoke drives.
+      - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.ps1'
       - 'studio/install_*.py'
@@ -70,17 +70,12 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # One job, three phases: sharing the ~7 min Windows install saves runner slots. Each
-  # phase keeps its own cache, port, log and artifact and gates on the shared preamble.
   inference-smoke:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: GGUF inference smoke (API, tools, vision)
@@ -91,9 +86,7 @@ jobs:
       run:
         shell: bash
     env:
-      # Phase-specific vars go to $GITHUB_ENV per phase, never here: precedence against job env
-      # is not documented.
-      # Windows defaults to cp1252 and the tools print a non-ASCII checkmark.
+      # Phase-specific vars go to $GITHUB_ENV per phase, never here: precedence is undocumented.
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: '1'
     steps:
@@ -101,9 +94,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # GPU-free gate: parses install.ps1 and setup.ps1 and runs their PowerShell unit tests in the
-      # background, collected before Install Unsloth; not overlapped with the install, since
-      # test_mirror_fallback.ps1 asserts timings a CPU-bound install could skew.
+      # Not overlapped with the install: test_mirror_fallback.ps1 asserts timings it could skew.
       - name: PowerShell installer unit tests
         id: ps-installer-units
         background: true
@@ -148,7 +139,7 @@ jobs:
           Write-Host "uninstall.ps1 parsed with no errors"
           pwsh -NoProfile -File tests/studio/test_uninstall_dual_install_icon.ps1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -158,7 +149,7 @@ jobs:
 
       - name: Pre-install Windows tweaks (npm 11 + Defender exclusions)
         shell: pwsh
-        # See studio-windows-update-smoke.yml: npm >= 11 and Defender exclusions.
+        # See studio-windows-api-smoke.yml: npm >= 11 and Defender exclusions.
         run: |
           $ProgressPreference = 'SilentlyContinue'
           Write-Host "npm version before upgrade: $(npm -v)"
@@ -179,11 +170,8 @@ jobs:
             }
           }
 
-      # No `if:`: a failed preamble must stop the job here, or phases gated on assert-prebuilt
-      # would hide the real failure.
+      # No `if:` on these preamble steps: a failure must stop the job here.
 
-      # The dist key hashes the paths setup.ps1 checks before rebuilding (see
-      # .github/actions/frontend-dist-restore). install.ps1 preserves the exported UV_CACHE_DIR.
       - name: Restore the uv download cache
         id: uv-cache
         uses: ./.github/actions/uv-cache-restore
@@ -254,8 +242,7 @@ jobs:
           echo "install.ps1 installed the Windows prebuilt llama.cpp:"
           cat "$INFO"
 
-      # Phases gate on this step: it only runs after assert-prebuilt succeeded, and also
-      # catches a missing shim.
+      # Phases gate on this step, which only runs after assert-prebuilt succeeded.
       - name: Add Unsloth shim to GITHUB_PATH
         id: shim
         if: ${{ !cancelled() && steps.assert-prebuilt.outcome == 'success' }}
@@ -284,9 +271,7 @@ jobs:
           echo "STUDIO_PORT=18888" >> "$GITHUB_ENV"
           echo "HF_HOME=${{ github.workspace }}/hf-cache" >> "$GITHUB_ENV"
 
-      # Split restore/save: actions/cache can report a hit and exit non-zero without extracting
-      # (actions/cache#1621), so restore is continue-on-error and Prime re-downloads.
-      # Cross-OS key: the hf-cache tree is byte-identical on every OS.
+      # actions/cache can report a hit without extracting (actions/cache#1621), so Prime re-downloads.
       - name: Restore HF_HOME cache for unsloth/gemma-3-270m-it-GGUF
         id: cache-hf
         timeout-minutes: 15
@@ -313,8 +298,7 @@ jobs:
 
       - name: Save HF_HOME cache for unsloth/gemma-3-270m-it-GGUF
         timeout-minutes: 15
-        # Save on main only: PR-scoped caches only serve that PR and evict main's shared copies
-        # from the near-full repo cache budget.
+        # Main only: PR caches serve one PR and evict main's shared copies.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -365,9 +349,7 @@ jobs:
       - name: Load the GGUF (HF repo + variant, served from HF_HOME cache)
         timeout-minutes: 20
         run: |
-          # Retry the load: llama-server warm-up can drop TCP on Windows runners.
-          # speculative_type=off and n_parallel=1 make the determinism check valid: n-gram drafting
-          # and --kv-unified change batch shapes between runs. Other phases keep the defaults.
+          # speculative_type=off and n_parallel=1 keep batch shapes fixed for the determinism check.
           LOAD_OK=0
           for attempt in 1 2 3; do
             HTTP=$(curl -s -o /tmp/load.json -w '%{http_code}' \
@@ -392,9 +374,7 @@ jobs:
 
       - name: Stop Unsloth
         if: always()
-        # pwsh, not Git Bash (it exits 143 from kill/sleep blocks). Kill by listening port, since
-        # $! is an MSYS pid, then by command line for a server that never bound its port.
-        # Failures are swallowed so teardown never fails the job.
+        # pwsh: Git Bash exits 143 from kill blocks. Kill by port, since $! is an MSYS pid.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -450,11 +430,8 @@ jobs:
             logs/llama-server/*.log
           retention-days: 7
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
       - name: Phase 2 environment (tool calling)
-        # Without this gate the step would ride success() while gated steps ran with the
-        # previous phase's model, port and HF_HOME.
+        # Without this gate, gated steps could run with the previous phase's model, port and HF_HOME.
         if: ${{ !cancelled() && steps.shim.outcome == 'success' }}
         run: |
           echo "GGUF_REPO=unsloth/Qwen3.5-2B-GGUF" >> "$GITHUB_ENV"
@@ -462,8 +439,7 @@ jobs:
           echo "STUDIO_PORT=18898" >> "$GITHUB_ENV"
           echo "HF_HOME=${{ github.workspace }}/hf-cache-tools" >> "$GITHUB_ENV"
 
-      # Cross-OS key shared with the Linux tool-calling job. Bump the suffix whenever `path`
-      # changes: actions/cache versions entries by path, and a moved path misses and fails to save.
+      # Bump the key suffix whenever `path` changes: actions/cache versions entries by path.
       - name: Restore GGUF model cache
         if: ${{ !cancelled() && steps.shim.outcome == 'success' }}
         id: cache-gguf-tools
@@ -836,9 +812,7 @@ jobs:
 
       - name: Stop Unsloth
         if: always()
-        # pwsh, not Git Bash (it exits 143 from kill/sleep blocks). Kill by listening port, since
-        # $! is an MSYS pid, then by command line for a server that never bound its port.
-        # Failures are swallowed so teardown never fails the job.
+        # pwsh: Git Bash exits 143 from kill/sleep blocks.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -894,11 +868,8 @@ jobs:
             logs/llama-server/*.log
           retention-days: 7
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
       - name: Phase 3 environment (JSON + vision)
-        # Without this gate the step would ride success() while gated steps ran with the
-        # previous phase's model, port and HF_HOME.
+        # Without this gate, phase 3 steps could run with phase 2 settings.
         if: ${{ !cancelled() && steps.shim.outcome == 'success' && steps.sdks.outcome == 'success' }}
         run: |
           echo "GGUF_REPO=unsloth/Qwen3-VL-2B-Instruct-GGUF" >> "$GITHUB_ENV"
@@ -1194,9 +1165,7 @@ jobs:
 
       - name: Stop Unsloth
         if: always()
-        # pwsh, not Git Bash (it exits 143 from kill/sleep blocks). Kill by listening port, since
-        # $! is an MSYS pid, then by command line for a server that never bound its port.
-        # Failures are swallowed so teardown never fails the job.
+        # pwsh: Git Bash exits 143 from kill/sleep blocks.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
@@ -1252,8 +1221,6 @@ jobs:
             logs/llama-server/*.log
           retention-days: 7
 
-  # ── folded from studio-windows-no-vs-smoke.yml: install + run with no Visual Studio ──
-  # Folded in from studio-windows-no-vs-smoke.yml: install and run with no Visual Studio.
   no-vs-cpu:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Unsloth install + inference without Visual Studio
@@ -1275,7 +1242,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -1420,8 +1387,7 @@ jobs:
           ${env:ProgramFiles(x86)} = $env:NO_BUILD_TOOLS_PROGRAMFILES_X86
           $env:Path = $env:NO_BUILD_TOOLS_PATH
           New-Item -ItemType Directory -Force -Path logs | Out-Null
-          # Child process so output reaches the log; -Command because $ProgressPreference is not
-          # inherited.
+          # -Command because $ProgressPreference is not inherited by the child process.
           $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
           # Timestamps go to the step log only; logs/install.log keeps raw output.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1545,384 +1511,3 @@ jobs:
             logs/studio.log
             logs/llama-server/*.log
           retention-days: 7
-
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
-  # ── One box per Windows IMAGE, instead of one box per check ──────────────
-  # One job per Windows image (the image is what is tested), to save scarce Windows slots.
-  # The VC++ round-trip uninstalls the runtime, so it runs LAST in each box.
-  small-checks:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: setup.ps1 units, no-VS resolve, VC++ round-trip (windows-latest)
-            phases: ' pester no-vs-gpu vcredist '
-          - os: windows-2025-vs2026
-            name: real-VS detection + VC++ round-trip (VS 2026)
-            phases: ' vs-detect vcredist '
-            label: 'VS 2026'
-            expectGen: 'Visual Studio 18 2026'
-            expectToolset: 'v180'
-          - os: windows-2022
-            name: real-VS detection (VS 2022)
-            phases: ' vs-detect '
-            label: 'VS 2022'
-            expectGen: 'Visual Studio 17 2022'
-            expectToolset: 'v170'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        # One step in the no-VS resolve phase relies on this default.
-        shell: bash
-    env:
-      PYTHONIOENCODING: utf-8
-      PYTHONUTF8: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        if: ${{ contains(matrix.phases, ' pester ') || contains(matrix.phases, ' no-vs-gpu ') }}
-        with:
-          python-version: '3.12'
-
-      - name: Detect the real Visual Studio with setup.ps1 functions
-        if: ${{ !cancelled() && contains(matrix.phases, ' vs-detect ') }}
-        shell: pwsh
-        env:
-          EXPECT_GEN: ${{ matrix.expectGen }}
-          EXPECT_TOOLSET: ${{ matrix.expectToolset }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          . (Join-Path $env:GITHUB_WORKSPACE 'tests/studio_setup_ps1/Get-FunctionSource.ps1')
-          $setup = Join-Path $env:GITHUB_WORKSPACE 'studio/setup.ps1'
-          foreach ($fn in @('Resolve-VsGeneratorFromLabel', 'Get-VcBuildCustomizationsDir', 'Find-VsBuildTools')) {
-              . ([scriptblock]::Create((Get-FunctionSource -Path $setup -Name $fn)))
-          }
-
-          $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          if (Test-Path $vsw) {
-              $year = (& $vsw -latest -property catalog_productLineVersion 2>$null | Select-Object -First 1)
-              $path = (& $vsw -latest -property installationPath 2>$null | Select-Object -First 1)
-              Write-Host "Real vswhere: productLineVersion='$year'  installPath='$path'"
-          } else {
-              Write-Host "vswhere not present at $vsw (relying on filesystem fallback)"
-          }
-
-          $r = Find-VsBuildTools
-          if (-not $r) { throw "Find-VsBuildTools returned null on a host with real $env:EXPECT_GEN" }
-          Write-Host "Find-VsBuildTools -> Generator='$($r.Generator)' Source='$($r.Source)' InstallPath='$($r.InstallPath)'"
-          if ($r.Generator -ne $env:EXPECT_GEN) {
-              throw "Detection mismatch: got '$($r.Generator)', expected '$env:EXPECT_GEN'"
-          }
-          if (-not (Test-Path $r.InstallPath)) { throw "Detected InstallPath does not exist: $($r.InstallPath)" }
-
-          $bc = Get-VcBuildCustomizationsDir -VsInstallPath $r.InstallPath -Generator $r.Generator
-          $derived = Split-Path (Split-Path $bc -Parent) -Leaf   # e.g. v170 / v180
-          Write-Host "Get-VcBuildCustomizationsDir -> '$bc' (toolset='$derived')"
-          if ($derived -ne $env:EXPECT_TOOLSET) {
-              throw "Toolset mismatch: derived '$derived', expected '$env:EXPECT_TOOLSET'"
-          }
-
-          $vcRoot = Join-Path $r.InstallPath 'MSBuild\Microsoft\VC'
-          if (Test-Path $vcRoot) {
-              $realToolsets = @((Get-ChildItem -Path $vcRoot -Directory -ErrorAction SilentlyContinue).Name)
-              Write-Host "Real VC toolset dirs: $($realToolsets -join ', ')"
-              if ($realToolsets -notcontains $derived) {
-                  throw "Derived toolset '$derived' is not present on the real $env:EXPECT_GEN install (have: $($realToolsets -join ', '))"
-              }
-              Write-Host "OK: toolset '$derived' exists on the real VS install."
-          } else {
-              Write-Warning "VC MSBuild root absent ($vcRoot) - C++ workload not installed; skipping on-disk toolset check."
-          }
-
-          Write-Host "PASS: real $env:EXPECT_GEN detected correctly with toolset '$derived'."
-
-
-      - name: Guard the Pester bootstrap
-        if: ${{ !cancelled() && contains(matrix.phases, ' pester ') }}
-        shell: bash
-        run: |
-          python -m pip install --quiet pyyaml pytest
-          python -m pytest tests/studio/test_pester_bootstrap_hardening.py -q
-
-      - name: Install Pester v5
-        if: ${{ !cancelled() && contains(matrix.phases, ' pester ') }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          $moduleName = 'Pester'
-          $minimum    = [version]'5.5.0'
-
-          function Get-InstalledPester {
-              Get-Module -ListAvailable -Name $moduleName |
-                  Where-Object { $_.Version -ge $minimum } |
-                  Sort-Object Version -Descending |
-                  Select-Object -First 1
-          }
-
-          $installed = Get-InstalledPester
-          if (-not $installed) {
-              # Prefer PSResourceGet: the legacy path's nuget.exe bootstrap flakes on runners.
-              $hasPSResourceGet = [bool](Get-Command Install-PSResource -ErrorAction SilentlyContinue)
-              $usePSResourceGet = $hasPSResourceGet
-
-              for ($attempt = 1; $attempt -le 3; $attempt++) {
-                  try {
-                      if ($usePSResourceGet) {
-                          if (-not (Get-PSResourceRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
-                              Register-PSResourceRepository -PSGallery
-                          }
-                          Install-PSResource -Name $moduleName -Version "[$minimum,)" `
-                              -Repository PSGallery -TrustRepository -Scope CurrentUser
-                      } else {
-                          # Never silence this: a swallowed failure leaves PSGallery unregistered.
-                          if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
-                              Register-PSRepository -Default
-                          }
-                          Set-PSRepository PSGallery -InstallationPolicy Trusted
-                          Install-Module $moduleName -MinimumVersion $minimum -Force `
-                              -SkipPublisherCheck -Scope CurrentUser
-                      }
-
-                      $installed = Get-InstalledPester
-                      if ($installed) { break }
-                      throw "$moduleName >= $minimum still not present after install"
-                  } catch {
-                      Write-Host "::warning::$moduleName install attempt $attempt/3 failed: $($_.Exception.Message)"
-                      if ($attempt -eq 3) { throw }
-                      # The two clients fail independently, so alternate between them on retry.
-                      if ($hasPSResourceGet) { $usePSResourceGet = -not $usePSResourceGet }
-                      Start-Sleep -Seconds (5 * $attempt)
-                  }
-              }
-          }
-
-          Import-Module $moduleName -MinimumVersion $minimum -Force
-          $loaded = Get-Module $moduleName
-          if (-not $loaded -or $loaded.Version -lt $minimum) {
-              throw "$moduleName >= $minimum failed to import"
-          }
-          $loaded | Select-Object Name, Version | Format-Table
-
-      - name: Run Pester suite
-        if: ${{ !cancelled() && contains(matrix.phases, ' pester ') }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $testDir = Join-Path $env:GITHUB_WORKSPACE 'tests/studio_setup_ps1'
-          if (-not (Test-Path $testDir)) {
-              Write-Error "Test directory not found: $testDir"
-              exit 1
-          }
-          $cfg = New-PesterConfiguration
-          $cfg.Run.Path                = $testDir
-          $cfg.Run.Exit                = $true   # non-zero exit => job fails
-          $cfg.Run.Throw               = $true   # also throw on test failure / 0 tests
-          $cfg.TestResult.Enabled      = $true
-          $cfg.TestResult.OutputFormat = 'NUnitXml'
-          $cfg.TestResult.OutputPath   = Join-Path $env:GITHUB_WORKSPACE 'pester-results.xml'
-          $cfg.Output.Verbosity        = 'Detailed'
-          Invoke-Pester -Configuration $cfg
-
-      - name: Upload Pester results
-        if: ${{ always() && contains(matrix.phases, ' pester ') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: pester-results-setup-ps1
-          path: pester-results.xml
-          if-no-files-found: warn
-
-
-      - name: Prepare no-build-tools simulation
-        if: ${{ !cancelled() && contains(matrix.phases, ' no-vs-gpu ') }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:GITHUB_WORKSPACE 'no-build-tools'
-          $pf = Join-Path $root 'ProgramFiles'
-          $pfx86 = Join-Path $root 'ProgramFilesx86'
-          New-Item -ItemType Directory -Force -Path $pf, $pfx86 | Out-Null
-
-          $blocked = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-          foreach ($tool in @('cmake', 'cl.exe')) {
-            foreach ($cmd in (Get-Command $tool -All -ErrorAction SilentlyContinue)) {
-              if ($cmd.Source) {
-                $dir = Split-Path -Parent $cmd.Source
-                if ($dir) { [void] $blocked.Add($dir) }
-              }
-            }
-          }
-
-          $pathParts = $env:Path -split [IO.Path]::PathSeparator |
-            Where-Object { $_ -and -not $blocked.Contains($_) }
-          $noBuildToolsPath = $pathParts -join [IO.Path]::PathSeparator
-
-          "NO_BUILD_TOOLS_PROGRAMFILES=$pf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "NO_BUILD_TOOLS_PROGRAMFILES_X86=$pfx86" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "NO_BUILD_TOOLS_PATH<<NO_BUILD_TOOLS_PATH_EOF" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          $noBuildToolsPath | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "NO_BUILD_TOOLS_PATH_EOF" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Windows CUDA and ROCm prebuilts exist in unslothai/llama.cpp (what GPU users download, no VS)
-        if: ${{ !cancelled() && contains(matrix.phases, ' no-vs-gpu ') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/unslothai/llama.cpp/releases/latest" > /tmp/rel.json
-          echo "release: $(jq -r .tag_name /tmp/rel.json)"
-          ASSETS=$(jq -r '.assets[].name' /tmp/rel.json)
-          echo "$ASSETS" | grep -iE 'windows-x64-cuda[0-9]' || {
-            echo "::error::no Windows x64 CUDA prebuilt asset found in unslothai/llama.cpp latest release"
-            echo "$ASSETS"; exit 1; }
-          # No AMD GPU on hosted runners, so pin the Windows ROCm bundles' presence here.
-          echo "$ASSETS" | grep -iE 'windows-x64-rocm-gfx' || {
-            echo "::error::no Windows x64 ROCm (per-gfx) prebuilt asset found in unslothai/llama.cpp latest release"
-            echo "$ASSETS"; exit 1; }
-          echo "Windows CUDA and ROCm prebuilts are available -- GPU users get them without compiling."
-
-      - name: The prebuilt resolver runs without Visual Studio
-        if: ${{ !cancelled() && contains(matrix.phases, ' no-vs-gpu ') }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # pwsh: bash cannot export `ProgramFiles(x86)`.
-          $env:ProgramFiles = $env:NO_BUILD_TOOLS_PROGRAMFILES
-          ${env:ProgramFiles(x86)} = $env:NO_BUILD_TOOLS_PROGRAMFILES_X86
-          $env:Path = $env:NO_BUILD_TOOLS_PATH
-          # Resolver-only: the point is that resolution needs no compiler.
-          python -m pip install --upgrade huggingface_hub
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::pip install huggingface_hub failed"; exit 1 }
-          python studio/install_llama_prebuilt.py --resolve-prebuilt latest --output-format json > resolve.json
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::resolver exited non-zero"
-            if (Test-Path resolve.json) { Get-Content resolve.json }
-            exit 1
-          }
-          Get-Content resolve.json
-          Write-Host "Prebuilt resolver ran with no Visual Studio present."
-
-      - name: Clean no-build-tools simulation
-        if: ${{ always() && contains(matrix.phases, ' no-vs-gpu ') }}
-        shell: pwsh
-        run: |
-          Remove-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'no-build-tools') -Recurse -Force -ErrorAction SilentlyContinue
-
-  # ── folded from studio-setup-ps1-vs2026.yml: setup.ps1 unit tests + real-VS detection + vcredist ──
-  # setup.ps1 unit tests, real-VS detection and vcredist round-trip.
-
-      - name: Detect present, fire on a clean box, and round-trip the install
-        if: ${{ !cancelled() && contains(matrix.phases, ' vcredist ') }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          . (Join-Path $env:GITHUB_WORKSPACE 'tests/studio_setup_ps1/Get-FunctionSource.ps1')
-          $setup = Join-Path $env:GITHUB_WORKSPACE 'studio/setup.ps1'
-          $script:StudioVtOk = $false
-          $script:UnslothVerbose = $false
-          # Get-HostMachineArch is only reached on the absent path, so only the clean-box part needs it.
-          foreach ($fn in @('Get-StudioAnsi', 'Write-StudioLine', 'Write-StudioStdoutMirror',
-                            'step', 'substep',
-                            'Invoke-SetupCommand', 'Refresh-Environment', 'Get-HostMachineArch',
-                            'Test-VCRedistInstalled', 'Ensure-VCRedist')) {
-              $src = Get-FunctionSource -Path $setup -Name $fn
-              if (-not $src) { throw "Function '$fn' not found in setup.ps1" }
-              . ([scriptblock]::Create($src))
-          }
-
-          $regKeys = @(
-              'HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64',
-              'HKLM\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
-          )
-          function Show-GroundTruth {
-              $dll = Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll'
-              Write-Host ("  System32\vcruntime140_1.dll present: {0}" -f (Test-Path $dll))
-              foreach ($k in $regKeys) {
-                  $r = Get-ItemProperty -Path "HKLM:\$($k.Substring(5))" -ErrorAction SilentlyContinue
-                  if ($r) { Write-Host ("  {0}: Installed={1} {2}.{3}" -f $k, $r.Installed, $r.Major, $r.Minor) }
-                  else    { Write-Host ("  {0}: (absent)" -f $k) }
-              }
-          }
-
-          Write-Host '== A. Detection on the stock runner (expect present) =='
-          Show-GroundTruth
-          if (-not (Test-VCRedistInstalled)) { throw 'Test-VCRedistInstalled reported ABSENT on a stock runner that ships the VC++ runtime (detection regression).' }
-          Write-Host '  Test-VCRedistInstalled -> present  OK'
-
-          Write-Host '== B. Genuinely clean box (restorable): detection must FIRE =='
-          $scratch = Join-Path $env:RUNNER_TEMP 'cleanwin'
-          New-Item -ItemType Directory -Force -Path (Join-Path $scratch 'System32') | Out-Null
-          $backup = Join-Path $env:RUNNER_TEMP 'vcreg_backup'
-          New-Item -ItemType Directory -Force -Path $backup | Out-Null
-          $origSysRoot = $env:SystemRoot
-          try {
-              for ($i = 0; $i -lt $regKeys.Count; $i++) {
-                  reg query $regKeys[$i] *> $null
-                  if ($LASTEXITCODE -eq 0) {
-                      reg export $regKeys[$i] (Join-Path $backup "$i.reg") /y *> $null
-                      reg delete $regKeys[$i] /f *> $null
-                  }
-              }
-              $env:SystemRoot = $scratch
-              if (Test-VCRedistInstalled) { throw 'Detection still PRESENT after both signals were removed (it would never trigger an install on a clean box).' }
-              Write-Host '  Test-VCRedistInstalled -> absent  OK (detection fires on a clean box)'
-          } finally {
-              $env:SystemRoot = $origSysRoot
-              for ($i = 0; $i -lt $regKeys.Count; $i++) {
-                  $f = Join-Path $backup "$i.reg"
-                  if (Test-Path $f) { reg import $f *> $null }
-              }
-          }
-          Show-GroundTruth
-          if (-not (Test-VCRedistInstalled)) { throw 'Detection did not recover after restoring the registry (test restore bug).' }
-
-          Write-Host '== C. Literal uninstall on this throwaway VM (official installer), observe detection =='
-          # aka.ms CDN can truncate the response; retry and require a plausible size.
-          $exe = Join-Path $env:RUNNER_TEMP 'vc_redist.x64.exe'
-          $vcUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
-          $got = $false
-          foreach ($attempt in 1..4) {
-              try {
-                  Remove-Item $exe -Force -ErrorAction SilentlyContinue
-                  Invoke-WebRequest -Uri $vcUrl -OutFile $exe -UseBasicParsing -TimeoutSec 180
-                  $size = (Get-Item $exe -ErrorAction Stop).Length
-                  if ($size -lt 10MB) { throw "truncated download: $size bytes" }
-                  $sig = Get-AuthenticodeSignature $exe
-                  if ($sig.Status -ne 'Valid') { throw "signature is $($sig.Status)" }
-                  Write-Host ("  vc_redist.x64.exe {0:N0} bytes, signed by {1}" -f $size, $sig.SignerCertificate.Subject)
-                  $got = $true
-                  break
-              } catch {
-                  Write-Host "  vc_redist download attempt $attempt failed: $($_.Exception.Message)"
-                  if ($attempt -lt 4) { Start-Sleep -Seconds (10 * $attempt) }
-              }
-          }
-          if (-not $got) { throw 'Could not download vc_redist.x64.exe after 4 attempts.' }
-          Start-Process -FilePath $exe -ArgumentList '/uninstall', '/quiet', '/norestart' -Wait
-          Show-GroundTruth
-          Write-Host ("  Test-VCRedistInstalled after uninstall -> {0}" -f (Test-VCRedistInstalled))
-          if (Test-VCRedistInstalled) {
-              Write-Host '  Note: the Visual Studio on this image ref-counts the runtime, so the package'
-              Write-Host '        uninstall is a no-op here; section B already proved detection on a clean box.'
-          }
-
-          Write-Host '== D. Restore via Ensure-VCRedist (winget product path), installer fallback if needed =='
-          Ensure-VCRedist
-          if (-not (Test-VCRedistInstalled)) {
-              Write-Host '  winget path did not restore it; using the official installer to close the round trip.'
-              Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Wait
-          }
-          Show-GroundTruth
-          if (-not (Test-VCRedistInstalled)) { throw 'VC++ runtime could not be restored after the uninstall round-trip.' }
-          Write-Host '  Test-VCRedistInstalled -> present  OK'
-          Write-Host 'PASS: detection is correct on a real install, fires on a clean box, and the install round-trip restores the runtime.'

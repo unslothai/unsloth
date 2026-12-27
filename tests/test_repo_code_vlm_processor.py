@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Processor selection for VLMs registering only AutoModel/AutoModelForCausalLM, using stub classes."""
-
 import ast
 import importlib.util
 import types
@@ -108,6 +106,7 @@ def _select(
         "trust_remote_code": True,
         "kwargs": {},
         "_tokenizer_revision": "abc123",
+        "_resolved_revision": lambda name, revision, *args, **kwargs: revision,
         "model_type_arch": "remote_vlm",
         "get_auto_processor": lambda *a, **k: None,
         "_construct_vlm_processor_fallback": lambda *a, **k: (None, None),
@@ -121,7 +120,6 @@ def _select(
 
 
 def test_repo_autoprocessor_is_used_for_automodel_only_vlm():
-    """Nemotron-3-Nano-Omni."""
     tok, err, calls = _select(_Processor)
     assert isinstance(tok, _Processor), f"got {type(tok).__name__}, calls={calls}"
     assert hasattr(tok, "image_processor")
@@ -133,7 +131,6 @@ def test_repo_autoprocessor_is_used_for_automodel_only_vlm():
 
 
 def test_missing_autoprocessor_falls_back_to_tokenizer():
-    """DeepSeek-OCR."""
     tok, err, calls = _select(ValueError("Unrecognized processing class"))
     assert isinstance(tok, _Tokenizer)
     assert err is None
@@ -141,14 +138,12 @@ def test_missing_autoprocessor_falls_back_to_tokenizer():
 
 
 def test_autoprocessor_that_resolves_to_a_tokenizer_is_not_kept():
-    """Nemotron-Nano-VL."""
     tok, err, calls = _select(_Tokenizer)
     assert isinstance(tok, _Tokenizer)
     assert [c[0] for c in calls][-1] == "AutoTokenizer"
 
 
 def test_automodel_only_vlm_uses_repo_autoprocessor():
-    """DeepSeek-OCR style auto_map with only AutoModel."""
     tok, err, calls = _select(_Processor, auto_model = transformers.AutoModel)
     assert isinstance(tok, _Processor)
 

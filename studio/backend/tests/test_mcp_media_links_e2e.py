@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MCP tools against the real Unsloth Studio gallery routes: links an agent can fetch with
-nothing else, a library that only shows the caller's own work, and a gallery video reused as the
-next shot's first frame and as a saved voice."""
-
 from __future__ import annotations
 
 import base64
@@ -30,7 +26,6 @@ pytest.importorskip("av")
 
 
 def _studio(account) -> FastAPI:
-    """The real gallery, audio and video routes as ``account``, plus stand-ins for the GPU work."""
     app = FastAPI()
     app.state.video_bodies = []
 
@@ -84,7 +79,6 @@ def _clip(
 
 
 def _fetch_bare(url: str):
-    """GET a link the way a stock client would: no Authorization, no cookies, no overrides."""
     parts = urlsplit(url)
     with _app() as bare:
         return bare.get(f"{parts.path}?{parts.query}")

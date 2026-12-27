@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read progress under the reservation lock, or a handoff hands one account the successor's job."""
-
 from __future__ import annotations
 
 import pytest
@@ -52,7 +50,7 @@ BOB_FRESH = {
 
 
 class HandoffVideoBackend:
-    """Reserve for BOB right after ALICE's first read; generate_progress rechecks under one lock."""
+    """Hands the job to BOB right after ALICE's first read, the window under test."""
 
     def __init__(self, hand_off: bool = True):
         self._hand_off = hand_off
@@ -77,8 +75,6 @@ class HandoffVideoBackend:
 
 
 class SoloVideoBackend:
-    """A single-user backend with no reservation at all: the old path must be untouched."""
-
     def __init__(self):
         self.progress = dict(ALICE_TERMINAL)
 
@@ -127,7 +123,6 @@ PROGRESS = "/api/inference/video/generate-progress"
 
 
 def test_progress_does_not_follow_a_reservation_that_changed_hands(monkeypatch):
-    """BOB reserves after ALICE's poll passed authorization; ALICE must not get BOB's job."""
     backend = HandoffVideoBackend(hand_off = True)
     _install(monkeypatch, backend)
 
@@ -161,7 +156,6 @@ def test_a_hidden_poll_still_answers_the_shape_the_route_declares(monkeypatch):
 
 
 def test_progress_still_returns_the_owners_own_terminal_record(monkeypatch):
-    """No handoff: ALICE keeps seeing the completed clip the Video page merges."""
     backend = HandoffVideoBackend(hand_off = False)
     _install(monkeypatch, backend)
 
@@ -193,3 +187,23 @@ def test_real_backend_returns_none_when_the_reservation_moved():
     assert backend.generate_progress(expected_account = ALICE.account_id) is None
     assert backend.generate_progress(expected_account = BOB.account_id)["phase"] == "completed"
     assert backend.generate_progress()["phase"] == "completed"
+
+
+def test_progress_counts_a_watcher_only_for_a_visible_preview_poll_of_the_running_job(monkeypatch):
+    from core.inference import diffusion_preview as DP
+
+    monkeypatch.setattr(DP, "_last_watch", {})
+    _install(monkeypatch, HandoffVideoBackend(hand_off = True))
+    with _client(ALICE) as client:
+        client.get(PROGRESS + "?preview=1")
+    assert (
+        "video" not in DP._last_watch
+    ), "a poll that was not answered with the job's progress watched it"
+
+    _install(monkeypatch, SoloVideoBackend())
+    with _client(ALICE) as client:
+        client.get(PROGRESS)
+        client.get(PROGRESS + "?preview=false")
+        assert "video" not in DP._last_watch
+        client.get(PROGRESS + "?preview=true")
+    assert set(DP._last_watch) == {"video"}

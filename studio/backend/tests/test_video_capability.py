@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video support follows torch devices (CUDA, XPU, Metal), not MLX; hardware probes are mocked."""
-
 import ast
 import sys
 import types
@@ -38,19 +36,21 @@ def _patch(
     mps = None,
     torch_import_error = None,
     rosetta = False,
+    installed_without_torch = False,
+    cpu_training_reason = None,
 ):
     monkeypatch.setattr(hw, "_has_torch", lambda: torch)
+    monkeypatch.setattr(hw, "_installed_without_torch", lambda: installed_without_torch)
+    monkeypatch.setattr(hw, "_CPU_TRAINING_REASON", cpu_training_reason)
     monkeypatch.setattr(hw, "_running_under_rosetta", lambda: rosetta)
     monkeypatch.setattr(hw, "get_device", lambda: device)
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: apple)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", chat_only_reason)
-    # Pinned so a real broken-torch host cannot leak in; the Apple branch reads it.
+    # Pinned so a real broken-torch host cannot leak in.
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", torch_import_error)
     monkeypatch.setattr(hw, "_torch_mps_available", lambda: torch if mps is None else mps)
-    # video_capability() reads platform.system() directly, so pin the OS too.
     monkeypatch.setattr(hw.platform, "system", lambda: system or ("Darwin" if apple else "Linux"))
-    # Developer mode's CPU opt-in reads the env and the settings store; pinned off so neither an
-    # ambient UNSLOTH_VIDEO_ALLOW_CPU nor a real Studio home changes the matrix below.
+    # Pinned off so UNSLOTH_VIDEO_ALLOW_CPU or a real Studio home cannot change the results.
     monkeypatch.setattr(hw, "_video_cpu_opt_in", lambda: False)
 
 
@@ -68,8 +68,6 @@ def test_xpu_supports_video(monkeypatch):
 
 
 def test_apple_silicon_with_mps_supports_video(monkeypatch):
-    """Apple Silicon runs the same device-neutral diffusers pipelines on Metal. The host may
-    report MLX or plain CPU depending on what else is installed; neither changes the answer."""
     for device in (hw.DeviceType.MLX, hw.DeviceType.CPU):
         _patch(monkeypatch, torch = True, device = device, apple = True)
         cap = hw.video_capability()
@@ -112,7 +110,7 @@ def test_apple_silicon_with_broken_torch_is_not_told_to_install_it(
 
 
 def test_apple_silicon_without_a_metal_device_is_not_supported(monkeypatch):
-    # Apple Silicon does not imply MPS; a torch built without it cannot run the pipelines.
+    # Apple Silicon does not imply MPS.
     _patch(monkeypatch, torch = True, device = hw.DeviceType.MLX, apple = True, mps = False)
     cap = hw.video_capability()
     assert cap["video_supported"] is False
@@ -141,8 +139,7 @@ def test_cpu_with_torch_reports_no_accelerator(monkeypatch):
 
 
 def test_a_failed_detection_is_reported_as_such(monkeypatch):
-    """Same rule as export: a broken probe leaves the host looking CPU-only, so reporting
-    no_accelerator would point the remediation at hardware that may be fine."""
+    """A broken probe looks CPU-only, so no_accelerator could blame hardware that is fine."""
     _patch(
         monkeypatch,
         torch = True,
@@ -217,7 +214,7 @@ def test_video_capability_separates_apple_silicon_from_intel_macs():
     cap = _func_src("utils/hardware/hardware.py", "_video_capability_verdict")
     assert "DeviceType.CUDA, DeviceType.XPU" in cap
     assert "_has_torch()" in cap
-    # Strip comments so a word surviving in a comment cannot satisfy the assertion.
+    # Strip comments so a word in a comment cannot satisfy the assertion.
     code = "\n".join(
         line.split("#", 1)[0] for line in cap.splitlines() if not line.strip().startswith("#")
     )
@@ -278,7 +275,6 @@ def test_rosetta_is_told_to_reinstall_native_not_that_it_is_an_intel_mac(monkeyp
 
 
 def test_a_broken_probe_still_beats_the_macos_branch(monkeypatch):
-    # detection_failed is checked first: an unknown verdict must not read as coming soon.
     _patch(
         monkeypatch,
         torch = True,
@@ -288,3 +284,54 @@ def test_a_broken_probe_still_beats_the_macos_branch(monkeypatch):
         system = "Darwin",
     )
     assert hw.video_capability()["video_unsupported_reason"] == "detection_failed"
+
+
+def test_no_torch_install_with_a_gpu_points_at_the_full_install(monkeypatch):
+    """On a --no-torch GPU host, a bare "install PyTorch" would leave the install Chat only."""
+    _patch(
+        monkeypatch,
+        torch = False,
+        device = hw.DeviceType.CPU,
+        apple = False,
+        chat_only_reason = "no_torch",
+        installed_without_torch = True,
+    )
+    cap = hw.video_capability()
+    assert cap["video_supported"] is False
+    assert cap["video_unsupported_reason"] == "pytorch_not_installed"
+    assert "--no-torch" in cap["video_unsupported_message"]
+    assert "Install PyTorch" not in cap["video_unsupported_message"]
+    assert cap["video_cpu_opt_in_applicable"] is False
+
+
+def test_no_torch_install_without_a_gpu_is_not_told_to_install_pytorch(monkeypatch):
+    _patch(
+        monkeypatch,
+        torch = False,
+        device = hw.DeviceType.CPU,
+        apple = False,
+        chat_only_reason = "no_torch",
+        installed_without_torch = True,
+        cpu_training_reason = "no_torch",
+    )
+    monkeypatch.setattr(hw, "_video_cpu_opt_in", lambda: True)
+    cap = hw.video_capability()
+    assert cap["video_supported"] is False
+    assert cap["video_unsupported_reason"] == "pytorch_not_installed"
+    assert "No supported accelerator" in cap["video_unsupported_message"]
+    assert "PyTorch" not in cap["video_unsupported_message"]
+    assert cap["video_cpu_opt_in_applicable"] is False
+
+
+def test_apple_silicon_no_torch_install_points_at_the_full_install(monkeypatch):
+    _patch(
+        monkeypatch,
+        torch = False,
+        device = hw.DeviceType.CPU,
+        apple = True,
+        chat_only_reason = "no_torch",
+        installed_without_torch = True,
+    )
+    cap = hw.video_capability()
+    assert cap["video_unsupported_reason"] == "pytorch_not_installed"
+    assert "--no-torch" in cap["video_unsupported_message"]

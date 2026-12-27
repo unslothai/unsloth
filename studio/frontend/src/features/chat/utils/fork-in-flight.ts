@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-/** One fork at a time across chord, message button and row menu; a store all of them read. */
 export const useForkInFlight = create<{
   forking: boolean;
   setForking: (forking: boolean) => void;

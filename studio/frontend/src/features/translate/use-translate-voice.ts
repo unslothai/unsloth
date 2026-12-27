@@ -11,12 +11,11 @@ import type { StudioDictationSession } from "@/features/chat/adapters/studio-web
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** A second stop while the last phrase transcribes cancels it. */
+/** No `language` means the models detect it. */
 export function useDictation(
   onTranscript: (transcript: string) => void,
   language?: string,
 ) {
-  const dictationEngine = useVoiceSettingsStore((s) => s.dictationEngine);
   const [dictating, setDictating] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
   const sessionRef = useRef<StudioDictationSession | null>(null);
@@ -44,6 +43,7 @@ export function useDictation(
       session = new StudioDictationAdapter({
         chatId: null,
         language: languageRef.current,
+        detectLanguage: languageRef.current === undefined,
       }).listen();
     } catch {
       notifyStudioDictationUnavailable();
@@ -70,7 +70,6 @@ export function useDictation(
     }
     finalizingRef.current = true;
     setFinalizing(true);
-    // The session stays alive while the last phrase transcribes; onEnd clears it.
     void session.stop().catch(() => {
       session.cancel();
       end(session);
@@ -90,7 +89,6 @@ export function useDictation(
     finalizing,
     start,
     stop,
-    supported: StudioDictationAdapter.isSupported(dictationEngine),
   };
 }
 
@@ -111,7 +109,9 @@ export function useReadAloud() {
   const speak = useCallback(
     (text: string, lang?: string) => {
       stop();
-      const utterance = new StudioSpeechSynthesisAdapter().speak(text, lang);
+      const utterance = new StudioSpeechSynthesisAdapter().speak(text, lang, {
+        systemFallback: true,
+      });
       utteranceRef.current = utterance;
       setSpeaking(true);
       utterance.subscribe(() => {
@@ -124,7 +124,7 @@ export function useReadAloud() {
     [stop],
   );
 
-  // Chrome lists its voices only after a first request, too late for the first reading.
+  // Chrome lists voices only after a first request, too late for the first reading.
   useEffect(() => {
     if (StudioSpeechSynthesisAdapter.systemVoicesSupported())
       window.speechSynthesis.getVoices();

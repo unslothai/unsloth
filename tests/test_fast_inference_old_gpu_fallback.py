@@ -33,8 +33,7 @@ def _helper(
     capability,
     target = "default",
 ):
-    """The real helpers on a fake torch: `capability(device)` answers per device, `None` = current card.
-    `target` is unsloth_zoo.vllm_utils.get_target_device's answer ("missing": an older zoo without it)."""
+    """`target` is zoo's get_target_device answer; "missing" means an older zoo without it."""
     fake_torch = types.ModuleType("torch")
     fake_torch.device = _Device
     fake_torch.cuda = types.SimpleNamespace(get_device_capability = capability)
@@ -99,7 +98,6 @@ def test_failed_probe_keeps_vllm(monkeypatch):
 
 
 def _mixed_host(caps, current):
-    # caps: per-card capability; a device-less query reads the current card, as torch documents.
     def capability(device = None):
         index = current if device is None else getattr(device, "index", device)
         return caps[current if index is None else index]
@@ -109,13 +107,11 @@ def _mixed_host(caps, current):
 
 @pytest.mark.parametrize("target", ["default", "missing"])
 def test_gemma4_probes_the_engine_card_not_the_current_one(monkeypatch, target):
-    # Current card cuda:1 is a T4, the engine's cuda:0 is an A100: vLLM can run Gemma 4 there.
     f = _helper(monkeypatch, "cuda", _mixed_host({0: (8, 0), 1: (7, 5)}, current = 1), target)
     assert f(["gemma4"]) is None
 
 
 def test_gemma4_falls_back_when_the_engine_card_is_old(monkeypatch):
-    # Current card cuda:1 is an H100, the engine's cuda:0 is a T4: Gemma 4 cannot run in vLLM there.
     f = _helper(monkeypatch, "cuda", _mixed_host({0: (7, 5), 1: (9, 0)}, current = 1))
     assert f(["gemma4"]) == "gemma4"
 
@@ -129,7 +125,6 @@ def test_gemma4_follows_zoos_target_device(monkeypatch):
 
 @pytest.mark.parametrize("capability", [(7, 5), (8, 0), (9, 0)])
 def test_single_gpu_answer_unchanged(monkeypatch, capability):
-    # One card: the engine card is the current card, so the verdict matches the device-less query.
     expected = "gemma4" if capability[0] < 8 else None
     f = _helper(monkeypatch, "cuda", _mixed_host({0: capability}, current = 0))
     assert f(["gemma4"]) == expected

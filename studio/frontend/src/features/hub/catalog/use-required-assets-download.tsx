@@ -2,16 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  getDiffusionDownloadPlan,
-  type DiffusionDownloadPlan,
-} from "@/features/images/api";
-import { getVideoDownloadPlan } from "@/features/video/api";
+import type { DiffusionDownloadPlan } from "@/features/images/api";
 import { getAudioDownloadPlan } from "@/features/audio/api";
 import { diffusionFileKind } from "@/lib/diffusion-route-pick";
 import { toast } from "@/lib/toast";
 import { useInventoryVersion } from "../stores/inventory-events";
 import { useHfTokenStore } from "../stores/hf-token-store";
+import { inFlightMediaDownloadPlan } from "../lib/media-download-plan";
 import {
   additionalAssetDownloads,
   selectDownloadEntries,
@@ -20,6 +17,8 @@ import { RequiredAssetsDownloadDialog } from "../download-manager/required-asset
 import { enqueueHubDownload } from "../download-manager/use-hub-download-queue";
 import type { StagedDownloadEntry } from "../download-manager/use-staged-download";
 export type AssetRuntime = "images" | "video" | "audio";
+
+class NoEnginePackageError extends Error {}
 
 export function useRequiredAssetsDownload({
   repoId,
@@ -38,7 +37,7 @@ export function useRequiredAssetsDownload({
   const inventoryVersion = useInventoryVersion();
   const sequence = useRef(0);
   const starting = useRef(false);
-  const fetchPlan = useCallback(async () => {
+  const fetchPlan = useCallback(async (inventory: number) => {
     const body = {
       model_path: repoId,
       gguf_filename: filename,
@@ -48,16 +47,20 @@ export function useRequiredAssetsDownload({
     const result =
       runtime === "audio"
         ? await getAudioDownloadPlan(repoId, token || undefined)
-        : runtime === "video"
-          ? await getVideoDownloadPlan(body)
-          : await getDiffusionDownloadPlan(body);
+        : await inFlightMediaDownloadPlan(
+            runtime === "video" ? "video" : "images",
+            body,
+            inventory,
+          );
     const resultPlan: DiffusionDownloadPlan = result;
     if (resultPlan.plan_failed)
       throw new Error(
         "Required file information is incomplete. Please try again.",
       );
     if (resultPlan.incompatible_reason)
-      throw new Error(resultPlan.incompatible_reason);
+      throw resultPlan.incompatible_code === "no-engine-package"
+        ? new NoEnginePackageError(resultPlan.incompatible_reason)
+        : new Error(resultPlan.incompatible_reason);
     return resultPlan;
   }, [repoId, filename, token, runtime]);
   const cached = useRef<{
@@ -79,7 +82,7 @@ export function useRequiredAssetsDownload({
       fetch: fetchPlan,
       inventory: inventoryVersion,
       expires: Date.now() + 30_000,
-      promise: fetchPlan(),
+      promise: fetchPlan(inventoryVersion),
     };
     cached.current = record;
     void record.promise.catch(() => {
@@ -88,19 +91,25 @@ export function useRequiredAssetsDownload({
     return record.promise;
   }, [fetchPlan, inventoryVersion]);
   const [installed, setInstalled] = useState<{ plan: typeof resolvePlan } | null>(null);
+  const [note, setNote] = useState<{ plan: typeof resolvePlan; text: string } | null>(null);
   useEffect(() => {
     if (!runtime) return;
     let current = true;
     const timer = window.setTimeout(() => {
       void resolvePlan()
         .then((plan) => {
+          if (current && plan.memory_notice)
+            setNote({ plan: resolvePlan, text: plan.memory_notice });
           if (!current || !filename || diffusionFileKind(filename) !== "single_file") return;
           const missing = plan.entries.some(
             (entry) => entry.repo_id === repoId && entry.files.includes(filename),
           );
           setInstalled(missing ? null : { plan: resolvePlan });
         })
-        .catch(() => {});
+        .catch((e: unknown) => {
+          if (current && e instanceof NoEnginePackageError)
+            setNote({ plan: resolvePlan, text: e.message });
+        });
     }, 200);
     return () => {
       current = false;
@@ -143,9 +152,12 @@ export function useRequiredAssetsDownload({
       else fallback();
     } catch (e) {
       if (sequence.current !== id) return;
-      toast.error("Could not check required files", {
-        description: e instanceof Error ? e.message : "Please try again.",
-      });
+      toast.error(
+        e instanceof NoEnginePackageError
+          ? "This file cannot run on this PC"
+          : "Could not check required files",
+        { description: e instanceof Error ? e.message : "Please try again." },
+      );
     } finally {
       if (sequence.current === id) {
         starting.current = false;
@@ -156,6 +168,7 @@ export function useRequiredAssetsDownload({
   return {
     checking,
     checkpointInstalled: installed?.plan === resolvePlan,
+    hostNote: note?.plan === resolvePlan ? note.text : null,
     request,
     dialog: (
       <RequiredAssetsDownloadDialog

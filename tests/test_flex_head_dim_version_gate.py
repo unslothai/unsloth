@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""head_dim 256 routes to flex only until SDPA reaches cuDNN with a mask (torch 2.14, sm100).
-Above 256 no cuDNN build helps, so it routes on every version."""
+"""head_dim 256 routes to flex only until SDPA reaches cuDNN with a mask (torch 2.14, sm100)."""
 
 import inspect
 
@@ -22,7 +21,7 @@ def _cfg(head_dim):
 
 @pytest.fixture(autouse = True)
 def _no_env_override(monkeypatch):
-    # The env var short-circuits before the gate, so it must be clear for these.
+    # The env var short-circuits before the gate, so it must be clear.
     monkeypatch.delenv(u._FLEX_LARGE_HEAD_DIM_ENV_VAR, raising = False)
     monkeypatch.setattr(u, "_flex_kernels_fit_large_head_dim", lambda: True)
 
@@ -104,8 +103,7 @@ def test_gate_is_off_below_blackwell(monkeypatch):
 
 
 def _plain_sdpa(monkeypatch):
-    # Import-time wrappers (the SM100 cuDNN head_dim 256 detour, the torch 2.6 - 2.13 cuDNN grad
-    # layout fix on top of it) can stack on a B200; these test plain SDPA, so unwrap them all.
+    # Import-time SDPA wrappers can stack on a B200, so unwrap them all.
     sdpa = u.torch.nn.functional.scaled_dot_product_attention
     monkeypatch.setattr(u.torch.nn.functional, "scaled_dot_product_attention", inspect.unwrap(sdpa))
 
@@ -125,7 +123,6 @@ def test_gate_is_on_for_blackwell_on_torch_2_14(monkeypatch):
 
 
 def test_plain_sdpa_strips_both_stacked_sdpa_wrappers(monkeypatch):
-    # A B200 on torch 2.13 installs the d256 detour, then the grad-layout wrapper over it.
     from unsloth import import_fixes
 
     F = u.torch.nn.functional

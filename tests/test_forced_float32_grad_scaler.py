@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Forced float32 on float16 weights must carry a GradScaler (handed to the fused CE, unscaled before
-clipping); bfloat16 runs must not. Each case runs in a fresh interpreter: the patches are process wide."""
+"""Each case runs in a fresh interpreter: the patches are process wide."""
 
 import json
 import math
@@ -220,3 +206,22 @@ def test_forced_float32_grad_scaler_update_matches_float32_reference(tmp_path):
     over = res["overflow"]["on"]
     assert over["skipped"] and not any(over["delta"]), over
     assert over["scale"] == 2.0**39, over
+
+
+def test_forced_float32_init_scale_rule(monkeypatch):
+    import types
+
+    import unsloth.models.fsdp2_native as fsdp2_native
+    from unsloth.models._utils import _unsloth_forced_float32_init_scale
+
+    monkeypatch.delenv("UNSLOTH_FORCED_FLOAT32_INIT_SCALE", raising = False)
+    one = types.SimpleNamespace(accelerator = types.SimpleNamespace(num_processes = 1))
+    assert _unsloth_forced_float32_init_scale(one) == 2.0**8
+    assert _unsloth_forced_float32_init_scale(types.SimpleNamespace()) == 2.0**8
+    two = types.SimpleNamespace(accelerator = types.SimpleNamespace(num_processes = 2))
+    monkeypatch.setattr(fsdp2_native, "_loss_scale_ranks", lambda trainer: 2)
+    assert _unsloth_forced_float32_init_scale(two) == 2.0**7
+    monkeypatch.setenv("UNSLOTH_FORCED_FLOAT32_INIT_SCALE", "4096")
+    assert _unsloth_forced_float32_init_scale(two) == 4096.0
+    monkeypatch.setenv("UNSLOTH_FORCED_FLOAT32_INIT_SCALE", "bogus")
+    assert _unsloth_forced_float32_init_scale(two) == 2.0**7

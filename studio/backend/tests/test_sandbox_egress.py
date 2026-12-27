@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sandboxed curl/wget reach the network only through a per-call proxy that refuses metadata and local addresses."""
-
 from __future__ import annotations
 
 import http.server
@@ -165,7 +163,6 @@ def test_the_proxy_dials_the_address_it_checked(
 
     monkeypatch.setattr(socket, "getaddrinfo", rebinding)
     assert _get(f"http://rebind.test:{port}/", proxy) == (200, "hello from the host")
-    # The second answer would have been the rebind; it was never asked for.
     assert next(answers) == "169.254.169.254"
 
 
@@ -450,3 +447,27 @@ def test_a_global_wgetrc_cannot_turn_a_download_into_an_upload(
         ["wget", "-qO-", "--no-proxy", f"{origin}/"], env = env, capture_output = True, text = True
     )
     assert out.stdout == "hello from the host", out
+
+
+@pytest.mark.parametrize("unix", [False, True])
+def test_closing_an_idle_proxy_does_not_wait_out_the_accept_timeout(tmp_path, monkeypatch, unix):
+    # Relative socket path: a deep tmp_path can pass the AF_UNIX length limit.
+    monkeypatch.chdir(tmp_path)
+    proxy = sandbox_egress.EgressProxy("p.sock" if unix else None)
+    time.sleep(0.05)  # let the accept loop block
+    started = time.perf_counter()
+    proxy.close()
+    elapsed = time.perf_counter() - started
+    assert not proxy._thread.is_alive()
+    # close() must not wait out the accept timeout.
+    assert elapsed < 0.15, elapsed
+
+
+def test_a_second_close_sends_no_second_wake_up(monkeypatch):
+    proxy = sandbox_egress.EgressProxy()
+    wakes = []
+    real = proxy._wake_listener
+    monkeypatch.setattr(proxy, "_wake_listener", lambda: wakes.append(1) or real())
+    proxy.close()
+    proxy.close()
+    assert wakes == [1]

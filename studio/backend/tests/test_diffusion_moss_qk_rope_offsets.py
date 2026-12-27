@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS fused q/k RMSNorm + RoPE row offsets must be int64 (checked in sm80 TTIR, CPU only)."""
-
 from __future__ import annotations
 
 import re
@@ -16,6 +14,8 @@ if kernel is None:
     pytest.skip("Triton is not installed", allow_module_level = True)
 
 try:
+    import inspect
+
     from triton._C.libtriton import ir
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
@@ -23,7 +23,12 @@ try:
 
     _TARGET = GPUTarget("cuda", 80, 32)
     make_backend(_TARGET)
+    _api_ok = "constexprs" in inspect.signature(ASTSource.__init__).parameters and (
+        "target" in inspect.signature(ASTSource.make_ir).parameters
+    )
 except Exception:  # noqa: BLE001 -- a Triton without the NVIDIA backend or this API
+    _api_ok = False
+if not _api_ok:
     pytest.skip("this Triton cannot lower to TTIR offline", allow_module_level = True)
 
 _STRIDES = {"sqb", "sqs", "skb", "sks", "svb", "svs", "scs"}

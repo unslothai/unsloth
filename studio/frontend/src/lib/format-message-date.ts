@@ -2,9 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { Locale } from "@/i18n/messages";
-import { withTimeFormat } from "./time-format.ts";
+import { displayDay, withTimeFormat } from "./time-format.ts";
 
-/** "Today, 4:45 AM", "Yesterday, 9:12 PM", then the date, with the year only when it differs. */
 export function formatMessageDate(
   createdAt: number,
   now: number,
@@ -15,24 +14,49 @@ export function formatMessageDate(
   },
 ): string {
   const date = new Date(createdAt);
-  const today = new Date(now);
+  const day = displayDay(createdAt);
+  const today = displayDay(now);
   const time = date.toLocaleTimeString(
     locale,
     withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale),
   );
   const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
-  if (sameDay(date, today)) return labels.today(time);
+  if (sameDay(day, today)) return labels.today(time);
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (sameDay(date, yesterday)) return labels.yesterday(time);
+  if (sameDay(day, yesterday)) return labels.yesterday(time);
   return date.toLocaleString(
     locale,
     withTimeFormat(
       {
         month: "short",
         day: "numeric",
-        ...(date.getFullYear() !== today.getFullYear() && { year: "numeric" }),
+        ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }),
         hour: "numeric",
         minute: "2-digit",
+      },
+      locale,
+    ),
+  );
+}
+
+/** dateStyle/timeStyle cannot be combined with timeZoneName. */
+export function formatFullMessageDate(
+  createdAt: number,
+  locale: Locale,
+  { seconds = false }: { seconds?: boolean } = {},
+): string {
+  return new Date(createdAt).toLocaleString(
+    locale,
+    withTimeFormat(
+      {
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        ...(seconds && { second: "2-digit" }),
+        timeZoneName: "short",
       },
       locale,
     ),

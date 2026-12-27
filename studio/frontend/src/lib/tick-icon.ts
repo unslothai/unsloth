@@ -11,15 +11,13 @@ export const Tick02Icon: IconSvgElement = [
       stroke: "currentColor",
       strokeLinecap: "round",
       strokeLinejoin: "round",
-      // Fallback weight; call sites with a strokeWidth prop override this.
       strokeWidth: "1.5",
       key: "0",
     },
   ],
 ];
 
-// Shifted right so its ink ends as far from the right edge as a leading icon's starts from the
-// left (x=2 less half a stroke).
+// Mirrors leading icon inset.
 export const MenuTickIcon: IconSvgElement = [
   [
     "path",

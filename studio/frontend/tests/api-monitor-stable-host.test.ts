@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// __root.tsx renders ApiMonitorOverlay before the sidebar, so a panel mounted straight into #root is
-// inserted as its first child. Under Reduce motion in Glass, Chromium then restyles the whole app root
-// on every open and close (about 1,700 elements against about 50). The panel mounts inside a host that
-// is always there, so #root's children never change when it opens.
+// A direct root child restyles the whole app under Reduce motion in Glass.
 
 import assert from "node:assert/strict";
 import test from "node:test";

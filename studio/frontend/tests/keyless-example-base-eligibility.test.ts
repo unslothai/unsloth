@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The keyless example must only be offered for a base admission accepts
- * (keyless_api_access.keyless_authority_address_allowed): loopback always, private LAN under
- * `inference`, never a hostname, IPv4-mapped, unspecified or public address.
- */
-
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -15,8 +9,7 @@ import {
   keylessBaseEligible,
 } from "../src/features/settings/components/keyless-example-eligibility.ts";
 
-// Mirrors test_what_the_ui_advertises_matches_what_admission_accepts in
-// studio/backend/tests/test_keyless_api_access_adversarial.py: change both together.
+// Mirrors test_what_the_ui_advertises_matches_what_admission_accepts; change both together.
 const TABLE: [string, boolean, string][] = [
   ["http://127.0.0.1:8888", true, "loopback"],
   ["http://127.0.0.2:8888", true, "loopback, whole 127/8"],
@@ -57,7 +50,6 @@ test("the keyless example is offered exactly where admission accepts the authori
 });
 
 test("exposure alone cannot make a rejected base eligible", () => {
-  // `private_lan` is computed from the RESOLVED address, so it must never widen a rejected base.
   for (const exposure of ["private_lan", "network", null] as const) {
     assert.equal(
       keylessBaseEligible("http://box.local:8888", "inference", exposure),
@@ -79,7 +71,6 @@ test("exposure alone cannot make a rejected base eligible", () => {
 });
 
 test("full scope never reaches a non-loopback authority", () => {
-  // full is loopback-only in admission, so the panel must not offer a LAN base for it.
   assert.equal(
     keylessBaseEligible("http://192.168.1.24:8888", "full", "private_lan"),
     false,

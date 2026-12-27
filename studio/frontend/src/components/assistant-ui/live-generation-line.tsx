@@ -12,8 +12,6 @@ import { useLocale, useT } from "@/i18n";
 import { useAuiState } from "@assistant-ui/react";
 import type { FC } from "react";
 
-/** Gated on the preferences first so a reply mounts no assistant-ui selector while both are off
- *  (composer-keystroke-subscription-budget). */
 export const LiveGenerationLine: FC = () => {
   const details = useChatPreferencesStore((state) => state.showGenerationDetails);
   const realtime = useChatPreferencesStore(
@@ -28,7 +26,7 @@ const RunningGate: FC<{ realtime: boolean }> = ({ realtime }) => {
   return realtime ? <ThrottledDecodeFigures /> : <LiveDecodeFigures />;
 };
 
-// Keyed like the prefill indicator: a first turn reads "__default" until the thread persists.
+// A first turn reads "__default" until the thread persists.
 const useLiveThreadKey = () =>
   useAuiState(({ threadListItem }) => threadListItem.remoteId) ?? "__default";
 

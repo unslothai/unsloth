@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Verify that slow inference status probes run off the event loop."""
-
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -28,6 +27,57 @@ class _FakeLlamaBackend:
     is_loaded = False
 
 
+@pytest.mark.parametrize("unified, total", [(False, 16384), (True, 4096)])
+def test_status_shows_allocated_and_served_context(monkeypatch, unified, total):
+    _patch_fast_status(monkeypatch)
+    backend = inference_route.LlamaCppBackend(manages_processes = False)
+    backend._healthy = True
+    backend._process = object()
+    backend._model_identifier = "org/test-GGUF"
+    backend._context_length = 32768
+    backend._effective_context_length = 16384
+    backend._effective_parallel_slots = 4
+    backend._kv_cache_unified = unified
+    backend._vram_fit_context_length = 16384
+    backend._gpu_offload_active = True
+    monkeypatch.setattr(backend, "_query_server_n_ctx", lambda: 4096)
+    backend._reconcile_effective_ctx_with_server()
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_gguf_inference_config", lambda *_: None)
+    result = asyncio.run(inference_route.get_status("test"))
+    assert result.context_length == 4096
+    assert result.native_context_length == 32768
+    assert result.kv_cache_context_total == total
+    assert result.kv_cache_unified is unified
+    assert result.vram_fit_context_length == 16384
+    assert ("shared" if unified else "split") in result.context_sizing_reason
+
+
+@pytest.mark.parametrize(
+    "window, reserve, available, fits",
+    [
+        (4096, 96, 96, True),
+        (4096, 97, 96, False),
+        (3900, 0, 0, False),
+        (None, 1, None, None),
+    ],
+)
+def test_context_fit_is_opt_in(window, reserve, available, fits):
+    payload = inference_route.ChatCountTokensRequest(messages = [])
+
+    def count():
+        return json.loads(
+            inference_route._count_response(payload, 4000, "m", None, window, None).body
+        )
+
+    assert count() == {"input_tokens": 4000, "model": "m"}
+    payload = payload.model_copy(update = {"reserve_output_tokens": reserve})
+    result = count()
+    assert result["available_output_tokens"] == available
+    assert result["fits_context"] is fits
+    assert "prompt" not in result
+
+
 class _FakeInferenceBackend:
     active_model_name = None
     models: dict = {}
@@ -35,7 +85,6 @@ class _FakeInferenceBackend:
 
 
 def _patch_status_dependencies(monkeypatch):
-    """Stub everything the route touches other than the two slow probes."""
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", _FakeLlamaBackend)
     monkeypatch.setattr(inference_route, "get_inference_backend", _FakeInferenceBackend)
     monkeypatch.setattr(
@@ -53,7 +102,6 @@ def _patch_status_dependencies(monkeypatch):
 
 
 def _patch_slow_probes(monkeypatch, *, entered, release):
-    """Block the capability probe and stub the GitHub request."""
     from utils import llama_cpp_freshness
 
     def _find_binary(_cls):
@@ -83,7 +131,6 @@ def _patch_slow_probes(monkeypatch, *, entered, release):
 
 
 def test_status_probe_runs_off_the_event_loop(monkeypatch):
-    """The blocked probe must not stall the shared streaming loop."""
     _patch_status_dependencies(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
@@ -119,7 +166,6 @@ def test_status_probe_runs_off_the_event_loop(monkeypatch):
 
 
 def test_overlapping_status_probes_leave_default_executor_for_streaming(monkeypatch):
-    """Slow polls cannot starve the workers that advance local token streams."""
     _patch_status_dependencies(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
@@ -133,7 +179,7 @@ def test_overlapping_status_probes_leave_default_executor_for_streaming(monkeypa
 
     async def _run():
         loop = asyncio.get_running_loop()
-        # One worker makes default-executor starvation deterministic; status executor is separate.
+        # One worker makes default-executor starvation deterministic; status has its own.
         loop.set_default_executor(ThreadPoolExecutor(max_workers = 1))
         statuses = [
             asyncio.create_task(inference_route.get_status(current_subject = "test"))
@@ -215,7 +261,6 @@ def test_status_keeps_the_resident_model_visible_during_a_load(monkeypatch):
 
 
 def test_status_reports_the_mlx_video_capability(monkeypatch):
-    """The composer refuses a clip unless the status says the model reads one."""
     backend = _FakeInferenceBackend()
     backend.active_model_name = "org/mlx-video-model"
     backend.models = {
@@ -296,7 +341,7 @@ def test_load_is_registered_before_the_lifecycle_gate_and_always_cleared(monkeyp
 
 
 def test_status_reports_an_on_device_load_by_its_public_id(monkeypatch):
-    """An in-flight load must report its public id, never the on-disk path a completed load keeps hidden."""
+    """An in-flight load must report its public id, never the hidden on-disk path."""
     _patch_fast_status(monkeypatch)
     monkeypatch.setattr(
         inference_route,
@@ -310,7 +355,6 @@ def test_status_reports_an_on_device_load_by_its_public_id(monkeypatch):
 
 
 def test_status_reports_a_leased_native_load_by_its_registered_label(monkeypatch):
-    """Once the grant is redeemed the label is what every other field reports."""
     from utils import native_path_leases
 
     path = "/home/alice/Downloads/private-model.gguf"
@@ -330,7 +374,6 @@ def test_status_reports_a_leased_native_load_by_its_registered_label(monkeypatch
 
 
 def test_status_leaves_a_hub_repo_id_alone(monkeypatch):
-    """The redaction only has to reach paths; a repo id is already public."""
     _patch_fast_status(monkeypatch)
     monkeypatch.setattr(
         inference_route,
@@ -344,8 +387,7 @@ def test_status_leaves_a_hub_repo_id_alone(monkeypatch):
 
 
 def test_status_does_not_list_one_transformers_load_twice(monkeypatch):
-    """The backend names the load it is running and the registry names the one the
-    route accepted. Reporting the attempt by its public id must not un-merge them."""
+    """Reporting the attempt by its public id must not un-merge backend and registry names."""
     backend = _FakeInferenceBackend()
     backend.active_model_name = None
     backend.models = {}

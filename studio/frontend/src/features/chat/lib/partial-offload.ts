@@ -6,8 +6,6 @@ import type { Translate } from "./generation-progress";
 import type { LoadedPlacement } from "../stores/chat-runtime-store";
 import { cpuFallbackMessage } from "../utils/mmproj-fallback";
 
-// React-free so node:test can import it.
-
 export interface OffloadCounts {
   offloaded?: number | null;
   total?: number | null;
@@ -16,10 +14,13 @@ export interface OffloadCounts {
   offloadOverridden?: boolean | null;
   cpuFallbackReason?: string | null;
   gpuBackendUnavailable?: boolean | null;
+  gpuBackendError?: string | null;
   overflowLayers?: number | null;
   expertCacheMib?: number | null;
   gpuWeightsMib?: number | null;
   hostWeightsMib?: number | null;
+  /** Part of hostWeightsMib: a disk lookup table. */
+  diskTableMib?: number | null;
 }
 
 export interface OffloadCountsSource {
@@ -30,10 +31,12 @@ export interface OffloadCountsSource {
   offload_overridden?: boolean | null;
   cpu_fallback_reason?: string | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   overflow_layers?: number | null;
   expert_cache_mib?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
 }
 
 export function offloadCountsFrom(
@@ -47,10 +50,12 @@ export function offloadCountsFrom(
     offloadOverridden: response.offload_overridden,
     cpuFallbackReason: response.cpu_fallback_reason,
     gpuBackendUnavailable: response.gpu_backend_unavailable,
+    gpuBackendError: response.gpu_backend_error,
     overflowLayers: response.overflow_layers,
     expertCacheMib: response.expert_cache_mib,
     gpuWeightsMib: response.gpu_weights_mib,
     hostWeightsMib: response.host_weights_mib,
+    diskTableMib: response.disk_table_mib,
   };
 }
 
@@ -65,14 +70,12 @@ function count(value: unknown): number | null {
     : null;
 }
 
-/** GiB like the rest of the panel, or MiB under 0.1 GiB, which would otherwise print as "0.0 GiB". */
 function weightAmount(mib: number): string {
   return mib < 102.4
     ? `${Math.max(1, Math.round(mib))} MiB`
     : formatGiB(mib / 1024);
 }
 
-/** Manual pins only count with gpuLayers >= 0 (Manual + Auto layers is llama.cpp's fit). */
 function splitChosenByUser(counts: OffloadCounts): boolean {
   return (
     (counts.gpuMemoryMode === "manual" &&
@@ -84,14 +87,13 @@ function splitChosenByUser(counts: OffloadCounts): boolean {
 
 type ShortfallCause = "fallback" | "backend" | "noneFit" | "partial";
 
-/** Why a load is not fully on the GPU although nothing asked for that, or `null`. A cpu_fallback_reason
- * wins over the counts: a Vulkan CPU fallback also logs 0/M, and is not a size problem. */
+/** A cpu_fallback_reason wins: a Vulkan CPU fallback also logs 0/M. */
 function shortfallCause(counts: OffloadCounts): ShortfallCause | null {
   const { offloaded, total, gpuLayers, gpuBackendUnavailable } = counts;
   if (counts.cpuFallbackReason) return "fallback";
   if (typeof offloaded !== "number" || typeof total !== "number") return null;
   if (total <= 0) return null;
-  // A GPU build whose backend failed to start still logs "offloaded N/N"; its buffers are all host ones.
+  // A failed GPU backend still logs "offloaded N/N".
   const noGpuBuffers =
     count(counts.gpuWeightsMib) === 0 && (count(counts.hostWeightsMib) ?? 0) > 0;
   const onGpu = gpuBackendUnavailable && noGpuBuffers ? 0 : offloaded;
@@ -102,13 +104,14 @@ function shortfallCause(counts: OffloadCounts): ShortfallCause | null {
   return onGpu <= 0 ? "noneFit" : "partial";
 }
 
-/** Weights only, no KV cache. Names the device, not VRAM/RAM: those are one pool on some machines. */
 function weightsSentence(counts: OffloadCounts): string {
   const gpu = count(counts.gpuWeightsMib) ?? 0;
-  const host = count(counts.hostWeightsMib) ?? 0;
+  const table = count(counts.diskTableMib) ?? 0;
+  const host = (count(counts.hostWeightsMib) ?? 0) - table;
   const parts: string[] = [];
   if (gpu > 0) parts.push(`${weightAmount(gpu)} on the GPU`);
   if (host > 0) parts.push(`${weightAmount(host)} on the CPU`);
+  if (table > 0) parts.push(`${weightAmount(table)} read from disk as needed (lookup table)`);
   return parts.length > 0 ? ` Model weights: ${parts.join(", ")}.` : "";
 }
 
@@ -116,7 +119,6 @@ export function offloadWarning(counts: OffloadCounts): OffloadWarning | null {
   const { offloaded, total } = counts;
   switch (shortfallCause(counts)) {
     case "fallback": {
-      // A reason this build does not know is left to the caller's own fallback wording.
       const description = cpuFallbackMessage(counts.cpuFallbackReason);
       return description ? { titleSuffix: " on CPU", description } : null;
     }
@@ -127,9 +129,12 @@ export function offloadWarning(counts: OffloadCounts): OffloadWarning | null {
           "The GPU was found but llama.cpp could not use it, so the model runs " +
           "entirely on CPU and generation will be slow. This is a backend " +
           "problem rather than a size one, so a smaller quantization will not " +
-          "help. The llama-server log in Settings > Logs has the reason. To " +
-          "reinstall the engine, use Repair installation in Settings in the " +
-          "desktop app, or re-run the Unsloth installer.",
+          "help. " +
+          (counts.gpuBackendError
+            ? `Reason: ${counts.gpuBackendError}`
+            : "The llama-server log in Settings > Logs may have the reason. To " +
+              "reinstall the engine, use Repair installation in Settings in the " +
+              "desktop app, or re-run the Unsloth installer."),
       };
     case "noneFit":
       return {
@@ -146,7 +151,7 @@ export function offloadWarning(counts: OffloadCounts): OffloadWarning | null {
   }
 }
 
-/** Not a warning: --fit keeping MoE expert weights on the CPU is how a large MoE fits, far cheaper than layers. */
+/** Not a warning: --fit keeping MoE expert weights on the CPU is normal. */
 export function expertSpillNote(counts: OffloadCounts): string | null {
   const { offloaded, total } = counts;
   if (typeof offloaded !== "number" || typeof total !== "number") return null;
@@ -163,7 +168,6 @@ export function expertSpillNote(counts: OffloadCounts): string | null {
   return null;
 }
 
-/** --fit reports its own expert spill; a Manual load says it through n_cpu_moe instead. */
 export function loadedPlacementFrom(response: {
   is_gguf?: boolean | null;
   offloaded_layers?: number | null;
@@ -171,6 +175,7 @@ export function loadedPlacementFrom(response: {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   gpu_memory_mode?: string | null;
   n_cpu_moe?: number | null;
@@ -185,6 +190,7 @@ export function loadedPlacementFrom(response: {
       count(response.overflow_layers) ?? (manualExperts ? manualExperts : null),
     gpuWeightsMib: count(response.gpu_weights_mib),
     hostWeightsMib: count(response.host_weights_mib),
+    diskTableMib: count(response.disk_table_mib) || null,
     expertCacheMib: count(response.expert_cache_mib) || null,
   };
   return placement.total === null &&
@@ -194,12 +200,10 @@ export function loadedPlacementFrom(response: {
     : placement;
 }
 
-/** An overflowing layer has expert weights in RAM: all its routed experts, except --fit's first partial layer
- *  per device, which keeps only part of its FFN there, so the text says expert weights, not experts. */
+/** Say expert weights: --fit's partial layer keeps only part of its FFN on CPU. */
 function describeLayers(p: LoadedPlacement, t: Translate): string | null {
   const { offloaded, total, overflowLayers, expertCacheMib } = p;
   if (offloaded === null || total === null || total <= 0) return null;
-  // A GPU build whose backend failed to start still logs "offloaded N/N"; its buffers are all host ones.
   const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
   if (offloaded <= 0 || noGpuBuffers) return t("generationStats.placement.allOnCpu", { total });
   if (offloaded < total)
@@ -220,27 +224,32 @@ function describeLayers(p: LoadedPlacement, t: Translate): string | null {
 
 export type PlacementPool = "unified" | "shared";
 
-/** Both figures are shown: token embeddings stay in RAM even when every layer is on the GPU. On a machine whose
- *  GPU and CPU share one pool, `pool` names it and the weights are one figure. */
+/** Token embeddings stay in RAM even with every layer on the GPU. */
 function describeWeights(
   gpuWeightsMib: number | null,
   hostWeightsMib: number | null,
+  diskTableMib: number | null,
   pool: PlacementPool | null,
   t: Translate,
 ): string | null {
   const gpu = gpuWeightsMib !== null && gpuWeightsMib > 0 ? gpuWeightsMib : 0;
-  const host =
-    hostWeightsMib !== null && hostWeightsMib > 0 ? hostWeightsMib : 0;
-  if (pool !== null && gpu + host > 0)
-    return t(
-      pool === "unified"
-        ? "generationStats.placement.inUnifiedMemory"
-        : "generationStats.placement.inSharedMemory",
-      { amount: weightAmount(gpu + host) },
-    );
+  const table = diskTableMib ?? 0;
+  const host = Math.max(0, (hostWeightsMib ?? 0) - table);
   const parts: string[] = [];
-  if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
-  if (host > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(host) }));
+  if (pool !== null && gpu + host > 0) {
+    parts.push(
+      t(
+        pool === "unified"
+          ? "generationStats.placement.inUnifiedMemory"
+          : "generationStats.placement.inSharedMemory",
+        { amount: weightAmount(gpu + host) },
+      ),
+    );
+  } else {
+    if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
+    if (host > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(host) }));
+  }
+  if (table > 0) parts.push(t("generationStats.placement.onDisk", { amount: weightAmount(table) }));
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -251,6 +260,6 @@ export function describePlacement(
 ): { layers: string | null; memory: string | null } {
   return {
     layers: describeLayers(p, t),
-    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, pool, t),
+    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, p.diskTableMib ?? null, pool, t),
   };
 }

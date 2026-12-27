@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU backend pipeline step: the MoE router aux loss is weighted the way the trainer's own compute_loss
-weights it in one process (stock TRL SFTTrainer: its coefficient x aux / accumulation steps), not added at
-full weight on every accumulation step (#17054)."""
-
 import functools
 import types
 
@@ -28,7 +24,7 @@ class _Accelerator:
 
 
 def _trl_1_15_compute_loss(self, *a, **k):
-    # The attributes TRL >= 1.15 reads to add coef x aux / accumulation steps itself.
+    # TRL >= 1.15 reads these to add coef x aux / accumulation steps itself.
     raise AssertionError((self.router_aux_loss_coef, self.current_gradient_accumulation_steps))
 
 
@@ -109,7 +105,6 @@ def test_stage_takes_trl_coefficient_over_accumulation_steps(plain_helpers):
 
 
 def test_the_last_accumulation_window_divides_by_its_own_length(plain_helpers):
-    # A shorter final window: TRL divides by current_gradient_accumulation_steps, not the configured GA.
     stage = _Stage()
     trainer = _trainer(stage, current_steps = 3)
     pp_env._pp_training_step(trainer, torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6)
@@ -117,7 +112,6 @@ def test_the_last_accumulation_window_divides_by_its_own_length(plain_helpers):
 
 
 def test_without_a_window_token_count_the_term_is_added_once(plain_helpers):
-    # TRL adds the aux term undivided then; the step's loss_scale = 1 / GA averages the steps.
     stage = _Stage()
     pp_env._pp_training_step(
         _trainer(stage), torch.nn.Linear(2, 2), _batch(), num_items_in_batch = None
@@ -172,11 +166,63 @@ def test_chunked_ce_step_leaves_the_term_to_the_forward(plain_helpers):
 
 
 def test_eval_adds_the_trl_term_once(plain_helpers):
-    # TRL's prediction step passes no num_items_in_batch, and zoo falls through to TRL under no_grad even
-    # where the chunked CE would arm for training.
+    # TRL prediction passes no num_items_in_batch; zoo falls through to TRL under no_grad.
     stage = _Stage()
     inner = torch.nn.Linear(2, 2)
     inner._unsloth_cpu_chunked_ce = True
     pp_env._pp_prediction_step(_trainer(stage), inner, _batch(), prediction_loss_only = True)
     assert stage.seen == [(0.5, 1.0)]
     assert stage.ctx.trainer_aux is None
+
+
+class _WrapperStage(_Stage):
+    def __init__(self, coef):
+        super().__init__()
+        self.ctx.moe = types.SimpleNamespace(
+            config = types.SimpleNamespace(router_aux_loss_coef = coef)
+        )
+
+    def _record(self):
+        self.seen.append(self.ctx.moe.config.router_aux_loss_coef)
+        return torch.tensor(1.0)
+
+    def step(self, input_ids, labels, **kwargs):
+        return self._record()
+
+    def eval_loss(self, input_ids, labels, **kwargs):
+        return self._record()
+
+
+@pytest.mark.parametrize("zoo_wrapped", [False, True], ids = ["gpu_trainer", "cpu_trainer"])
+def test_wrapper_stage_reads_the_trainer_coefficient_not_the_checkpoint_one(
+    plain_helpers, zoo_wrapped
+):
+    # TRL >= 1.18 keeps the checkpoint's coefficient in config; the step must use the trainer's.
+    stage = _WrapperStage(coef = 0.001)
+    trainer = _trainer(stage, zoo_wrapped = zoo_wrapped, coef = 0.5)
+    pp_env._pp_training_step(trainer, torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6)
+    pp_env._pp_prediction_step(trainer, torch.nn.Linear(2, 2), _batch(), prediction_loss_only = True)
+    assert stage.seen == [0.5, 0.5]
+    assert stage.ctx.moe.config.router_aux_loss_coef == 0.001
+
+
+def test_wrapper_coefficient_restored_when_the_stage_raises(plain_helpers):
+    stage = _WrapperStage(coef = 0.001)
+
+    def boom(*a, **k):
+        raise RuntimeError("stage failed")
+
+    stage.step = boom
+    with pytest.raises(RuntimeError, match = "stage failed"):
+        pp_env._pp_training_step(
+            _trainer(stage, coef = 0.5), torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6
+        )
+    assert stage.ctx.moe.config.router_aux_loss_coef == 0.001
+
+
+def test_trl_without_a_coefficient_leaves_the_config_alone(plain_helpers):
+    stage = _WrapperStage(coef = 0.001)
+    pp_env._pp_training_step(
+        _trainer(stage, coef = None), torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6
+    )
+    assert stage.seen == [0.001]

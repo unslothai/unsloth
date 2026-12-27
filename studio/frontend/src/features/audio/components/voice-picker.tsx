@@ -24,7 +24,7 @@ import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import { SaveVoiceDialog } from "./save-voice-dialog";
 import { formatSeconds } from "./waveform-peaks";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 // About 20 saved voices (30 s of 24 kHz mono each); older previews re-fetch.
 const voiceUrls = new BlobUrlCache(32 * 1024 * 1024);
@@ -125,7 +125,7 @@ export function VoicePicker({
         onPause={() => setPlayingId(null)}
       />
       {voices.length === 0 ? (
-        <p className="px-1 py-2 text-ui-12 leading-snug text-muted-foreground">
+        <p className="text-pretty text-ui-12 leading-snug text-muted-foreground">
           {error ? (
             <>
               {error}{" "}

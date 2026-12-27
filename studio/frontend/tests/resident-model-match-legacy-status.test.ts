@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Without model_identifier only the shared public id is left, so adopting picks wrong weights. */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -46,7 +44,6 @@ for (const [host, root] of Object.entries(CACHE_ROOTS)) {
   });
 
   test(`[${host}] the same shape still adopts the snapshot that is actually resident`, () => {
-    // The control: without it the test above passes for a function that never adopts.
     assert.equal(
       residentModelMatchesPick(
         { active_model: resident, gguf_variant: Q },
@@ -105,7 +102,7 @@ test("a native lease keeps matching on the label it was granted under", () => {
 });
 
 test("a standalone .gguf is not adopted on its stem alone", () => {
-  // Two directories can hold the same .gguf name, so the public pass needs a namespaced repo id.
+  // The public pass needs a namespaced repo id: .gguf names repeat across directories.
   assert.equal(
     residentModelMatchesPick(
       { active_model: "Qwen3-0.6B-Q4_K_M", gguf_variant: Q },
@@ -127,7 +124,6 @@ test("a standalone .gguf is not adopted on its stem alone", () => {
 });
 
 test("a models-- dir that is not the cache layout is not treated as a snapshot", () => {
-  // hf_cache_repo_id only recognizes models--*/snapshots/*.
   assert.equal(
     residentModelMatchesPick(
       { active_model: "unsloth/Qwen3-0.6B-GGUF", gguf_variant: Q },

@@ -31,7 +31,9 @@ import {
 } from "@/features/computer-use/api";
 import { refreshComputerUseStatus, useComputerUseStore } from "@/features/computer-use/store";
 import { useT } from "@/i18n";
+import { isTauri } from "@/lib/api-base";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { Cursor02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -81,7 +83,7 @@ function AppList({
               variant="ghost"
               disabled={disabled}
               aria-label={t("computerUse.settings.removeApp", { app })}
-              onClick={() => onRemove(app)}
+              onClick={onceOnDoubleClick(() => onRemove(app))}
             >
               {t("computerUse.settings.remove")}
             </Button>
@@ -145,7 +147,17 @@ export function ComputerUseTab() {
         </p>
       </header>
       <SettingsSection title={t("computerUse.settings.control")}>
-        {status ? (
+        {!isTauri && !status?.available && !status?.reason ? (
+          <SettingsRow
+            icon={<HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.75} className={ROW_ICON_CLASS} />}
+            label={t("computerUse.settings.anyApp")}
+            description={t("computerUse.settings.desktopOnlyDescription")}
+          >
+            <span className="shrink-0 text-sm text-muted-foreground">
+              {t("settings.keyboardShortcuts.desktopOnly")}
+            </span>
+          </SettingsRow>
+        ) : status ? (
           <SettingsRow
             icon={<HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.75} className={ROW_ICON_CLASS} />}
             label={t("computerUse.settings.anyApp")}

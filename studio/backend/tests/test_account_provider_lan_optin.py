@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner opt-in for managed LAN provider URLs; cloud metadata refusal and BLOCK_PRIVATE still apply."""
+"""Owner opt-in: cloud metadata refusal and BLOCK_PRIVATE still apply."""
 
 import http.server
 import threading
@@ -47,8 +47,6 @@ def isolated(monkeypatch, tmp_path):
 
 @pytest.fixture
 def local_provider():
-    """A loopback OpenAI-compatible server standing in for the shared llama-server."""
-
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             body = ('{"data": [{"id": "%s"}]}' % OWNER_LOCAL_MODEL).encode()
@@ -118,7 +116,6 @@ def test_managed_account_saves_a_lan_provider_when_allowed(local_provider):
 
 
 def test_default_still_refuses(local_provider):
-    """Regression guard: the switch is off unless the owner turns it on."""
     with client_for(ALICE) as client:
         response = client.post(
             "/providers/models",
@@ -204,8 +201,7 @@ def test_block_private_env_overrides_the_switch_for_the_owner(monkeypatch, local
 
 
 def test_a_row_saved_while_allowed_is_refused_after_the_switch_is_off(local_provider):
-    """The saved row keeps its LAN base URL; the choke point in ExternalProviderClient
-    re-validates on every outbound use, so turning the switch off takes effect at once."""
+    """ExternalProviderClient re-validates saved URLs on each use, so the switch applies at once."""
     allow_lan(True)
     with client_for(ALICE) as client:
         created = client.post(

@@ -102,12 +102,21 @@ def _load_route_module(name: str, relative_path: str):
 
 
 class _GpuCacheResetMixin:
-    """Reset module-level GPU caches between tests to prevent state leaks."""
+    """Reset before too: under xdist an earlier test file may leave GPU caches filled."""
 
-    def tearDown(self):
+    @staticmethod
+    def _reset_gpu_caches():
         _hw_module._physical_gpu_count = None
         _hw_module._visible_gpu_count = None
         nvidia._uuid_mask_cache.clear()
+
+    def setUp(self):
+        super().setUp()
+        self._reset_gpu_caches()
+
+    def tearDown(self):
+        self._reset_gpu_caches()
+        super().tearDown()
 
 
 class TestResolveRequestedGpuIds(_GpuCacheResetMixin, unittest.TestCase):
@@ -600,6 +609,7 @@ class TestVisibleGpuUtilization(_GpuCacheResetMixin, unittest.TestCase):
                     "memory_total_gb": 8.0,
                     "vram_used_gb": 0.77,
                     "vram_free_gb": 7.23,
+                    "vram_free_bytes": 7402 * 1024**2,
                     "vram_utilization_pct": 9.6,
                     "shared_memory": False,
                 }
@@ -1807,7 +1817,8 @@ class TestRouteErrors(unittest.TestCase):
             patch.object(
                 training_route,
                 "_reject_untrainable_model_request",
-                return_value = SimpleNamespace(
+                # The route's own result type, so a field it gains later has its default here too.
+                return_value = training_route._ModelPreflightResult(
                     model_name = "unsloth/test",
                     model_local_path = None,
                     cached_model_pin = None,
@@ -2636,8 +2647,7 @@ class TestTheFallbackNameIsOneUnslothResolves(unittest.TestCase):
 
 
 class TestXpuBitsandbytesOptimizerGate(unittest.TestCase):
-    """The diffusion trainers pick their optimizer themselves, outside the request model the
-    route normalizes, so they need the same XPU policy applied before construction."""
+    """Diffusion trainers pick their optimizer outside the route's XPU normalization."""
 
     def _probe(self):
         from core.training.diffusion_train_common import bitsandbytes_optimizer_supported
@@ -2721,8 +2731,7 @@ class TestXpuBitsandbytesOptimizerGate(unittest.TestCase):
 
 
 class TestCliDefaultOptimizerFollowsTheDevicePolicy(unittest.TestCase):
-    """`unsloth train` exposes no --optim, so without this the CLI falls through to
-    trainer.py's own `adamw_8bit` literal and reproduces issue #10021 off the Studio path."""
+    """Without --optim, the CLI would hit trainer.py's adamw_8bit default (#10021)."""
 
     def _resolve(self, device: DeviceType) -> str:
         from core.training.training import (

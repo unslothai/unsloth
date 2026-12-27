@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GPU: on TRL >= 1.0, UNSLOTH_FUSED_PREFERENCE_LOSS=1 must reach the fused DPO _compute_loss in a
-real Unsloth DPOTrainer run, and the default (unset) must never reach it."""
-
 from __future__ import annotations
 
 import json

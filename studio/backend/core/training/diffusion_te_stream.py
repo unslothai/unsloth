@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stream text-encoder layers through the card while a DiT training run encodes its captions.
-
-The conditioning phase used to move each whole bf16 text encoder onto the card (Qwen3-VL 17.5 GB for Qwen-Image-2.1,
-UMT5-XXL 11.4 GB for Wan2.2, Qwen3 8 GB for FLUX.2 klein 4B), which is more than the nf4 training loop needs, so the
-encoder, not training, decided whether a run fit. Here the encoder's non-layer weights (embeddings, norms, any vision
-tower) go to the card and its decoder layers stay on the host: each layer is copied in on a side stream ``DEPTH``
-layers ahead and dropped after its forward. Compute still runs on the card with the same weights and kernels, so the
-embeddings are bit-identical to the whole-module path.
-
-``UNSLOTH_DIFFUSION_TRAIN_TE_STREAM``: ``auto`` (default) streams only when the encoders do not fit in free VRAM, and
-then only as many layers as needed; ``on`` streams every layer; ``off`` is the whole-module move.
-"""
+"""TE_STREAM_ENV: auto streams only layers overflowing free VRAM, on streams all, off moves the whole module."""
 
 from __future__ import annotations
 
@@ -28,7 +17,8 @@ _MARGIN_BYTES = 3 << 29
 _PIN_RESERVE_MIN_BYTES = 4 << 30
 _PIN_RESERVE_FRACTION = 0.15
 STREAMER_ATTR = "_unsloth_te_streamer"
-LAST_ERROR: Optional[BaseException] = None
+# Only the "Type: message" string: the exception would keep its traceback frames alive.
+LAST_ERROR: Optional[str] = None
 
 
 def te_stream_mode() -> str:
@@ -64,7 +54,6 @@ def _quantized(module: Any) -> bool:
 
 
 def find_layers(module: Any) -> Optional[Any]:
-    """The heaviest ModuleList of >= 2 weighted children (decoder layers / T5 blocks), else None."""
     import torch
 
     best, best_bytes = None, 0
@@ -95,8 +84,7 @@ def _aligned(n: int) -> int:
 
 
 class _Registered:
-    """Page-locks ``nbytes`` of a pageable host buffer in place (exact size: the pinned allocator rounds every
-    allocation up to a power of two); unregistered before the buffer can be freed."""
+    """Page-locks in place: the pinned allocator rounds every allocation up to a power of two."""
 
     def __init__(self, buf: Any, nbytes: int, stream: Any):
         import torch
@@ -104,6 +92,8 @@ class _Registered:
         self.buf, self.ptr, self.stream = buf, None, stream
         rc = torch.cuda.cudart().cudaHostRegister(buf.data_ptr(), nbytes, 0)
         if int(rc) != 0:
+            from core.inference.host_pinning import consume_cuda_error
+            consume_cuda_error()
             raise RuntimeError(f"cudaHostRegister failed: {rc}")
         self.ptr = buf.data_ptr()
 
@@ -114,7 +104,9 @@ class _Registered:
 
                 # A prefetch still in flight reads the registered range.
                 self.stream.synchronize()
-                torch.cuda.cudart().cudaHostUnregister(self.ptr)
+                if int(torch.cuda.cudart().cudaHostUnregister(self.ptr)) != 0:
+                    from core.inference.host_pinning import consume_cuda_error
+                    consume_cuda_error()
             except Exception:  # noqa: BLE001
                 pass
             self.ptr = None
@@ -141,10 +133,7 @@ class _Layer:
 
 
 class TextEncoderStreamer:
-    """Hooks on ``layers[i]`` for ``i in streamed``: fetch DEPTH layers ahead on a side stream, drop after forward.
-
-    Each streamed layer's weights are packed back to back in one host arena (page-locked in place up to the pin
-    budget), so a fetch is one host-to-device copy into one device buffer the parameters then view."""
+    """Fetches DEPTH layers ahead on a side stream; weights are packed back to back in one host arena."""
 
     def __init__(
         self, encoder: Any, layers: Any, streamed: list[int], device: Any, pin_budget: int
@@ -157,7 +146,7 @@ class TextEncoderStreamer:
             for p in layer.parameters():
                 owners[id(p)] = owners.get(id(p), 0) + 1
         if any(n > 1 for n in owners.values()):
-            # A weight shared by two layers would be evicted under the other: keep the whole-module move.
+            # A weight shared by two layers would be evicted under the other.
             raise ValueError("text encoder layers share parameters")
         self.device = torch.device(device)
         self.side = torch.cuda.Stream(device = self.device)
@@ -173,8 +162,7 @@ class TextEncoderStreamer:
         streamed_ids = {id(m) for li in self.order for m in layers[li].modules()}
         self.registered = None
         self.arena = None
-        # (parameter, arena start, nbytes, shape) for every weight moved into the arena, so a failure part way
-        # through can put each one back before the caller falls back to the whole-module move.
+        # Packed weights as (param, arena start, nbytes, shape), for rollback if a build fails.
         self._packed: list = []
         try:
             self._build(torch, encoder, layers, streamed_ids, pin_budget)
@@ -186,7 +174,6 @@ class TextEncoderStreamer:
         self, torch: Any, encoder: Any, layers: Any, streamed_ids: set, pin_budget: int
     ) -> None:
         with torch.no_grad():
-            # Everything but the streamed layers' parameters lives on the card for the whole encode.
             for mod in encoder.modules():
                 if id(mod) not in streamed_ids:
                     for _name, p in mod.named_parameters(recurse = False):
@@ -200,7 +187,6 @@ class TextEncoderStreamer:
                 for p, off, n in zip(blk.params, blk.offsets, blk.sizes):
                     region = self.arena[blk.start + off : blk.start + off + n]
                     region.view(p.dtype).view(p.shape).copy_(p.data)
-                    # The host copy now lives in the arena: drop the original as each layer is packed.
                     self._packed.append((p, blk.start + off, n, tuple(p.shape)))
                     p.data = torch.empty(0, dtype = p.dtype, device = self.device)
         # Pin whole layers only: a copy from a half-pinned range is staged synchronously.
@@ -221,7 +207,6 @@ class TextEncoderStreamer:
         self._arm()
 
     def _rollback(self) -> None:
-        """Undo a construction that failed part way: unhook, unpin, and give every packed weight its host copy back."""
         for h in self.handles:
             try:
                 h.remove()
@@ -242,8 +227,7 @@ class TextEncoderStreamer:
         if blk.resident:
             return
         cur = torch.cuda.current_stream(self.device)
-        # Allocated on the compute stream, written on the side stream after everything already queued (including the
-        # last reads of whatever block these bytes held before), read on the compute stream after the event.
+        # Side-stream write waits for queued compute work, which may still read this block's old bytes.
         buf = torch.empty(blk.nbytes, dtype = torch.uint8, device = self.device)
         self.side.wait_stream(cur)
         with torch.cuda.stream(self.side):
@@ -294,7 +278,6 @@ class TextEncoderStreamer:
         return hook
 
     def host_tensor(self, k: int, i: int) -> Any:
-        """The host copy of parameter ``i`` of streamed layer ``k`` (a view into the arena)."""
         blk = self.blocks[k]
         start = blk.start + blk.offsets[i]
         return (
@@ -315,7 +298,6 @@ class TextEncoderStreamer:
 
 
 def release_text_encoders(pipe: Any) -> None:
-    """Unhook and unpin every streamed encoder of ``pipe`` (before the trainer drops them)."""
     for attr in TEXT_ENCODER_ATTRS:
         enc = getattr(pipe, attr, None)
         streamer = getattr(enc, STREAMER_ATTR, None) if enc is not None else None
@@ -327,7 +309,6 @@ def release_text_encoders(pipe: Any) -> None:
 
 
 def _plan_resident(layer_bytes: list[int], budget: int) -> int:
-    """Leading layers kept on the card so they plus the streaming window fit in ``budget``."""
     window = (DEPTH + 1) * (max(layer_bytes) if layer_bytes else 0)
     keep, used = 0, window
     for b in layer_bytes:
@@ -339,10 +320,7 @@ def _plan_resident(layer_bytes: list[int], budget: int) -> int:
 
 
 def place_text_encoders(pipe: Any, device: str) -> list[str]:
-    """Stream the host-resident text encoders of ``pipe`` per ``te_stream_mode()``; returns the attrs it streamed.
-
-    Encoders it does not stream are left for the caller's whole-module move: quantized or already-placed encoders,
-    a non-CUDA device, ROCm under ``auto``, a layout with no layer list, or encoders that fit."""
+    """Streams host-resident text encoders per te_stream_mode() (auto skips ROCm); returns the streamed attrs."""
     mode = te_stream_mode()
     if mode == "off" or device != "cuda":
         return []
@@ -366,7 +344,9 @@ def place_text_encoders(pipe: Any, device: str) -> list[str]:
             cands.append((attr, enc, layers))
         if not cands:
             return []
-        free, _total = torch.cuda.mem_get_info()
+        from core.inference.diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info()
         need = sum(_module_bytes(enc) for _a, enc, _l in cands)
         if mode == "auto" and need + _MARGIN_BYTES <= free:
             return []
@@ -380,13 +360,13 @@ def place_text_encoders(pipe: Any, device: str) -> list[str]:
         )
         from core.inference.host_pinning import host_pinning_allowed
 
-        pin_budget = _pin_budget() if host_pinning_allowed() else 0
+        pin_budget = _pin_budget() if host_pinning_allowed(device) else 0
         streamed_attrs = []
         for attr, enc, layers in cands:
             sizes = [_module_bytes(layer) for layer in layers]
             keep = 0 if mode == "on" else _plan_resident(sizes, budget)
             if keep >= len(sizes):
-                # Fits after all (an earlier encoder took the streaming): the caller moves it whole.
+                # Fits after all: the caller moves it whole.
                 budget -= sum(sizes)
                 continue
             with torch.no_grad():
@@ -412,7 +392,7 @@ def place_text_encoders(pipe: Any, device: str) -> list[str]:
         return streamed_attrs
     except Exception as exc:  # noqa: BLE001 -- an encoder half-streamed is undone; the caller moves the rest whole
         global LAST_ERROR
-        LAST_ERROR = exc
+        LAST_ERROR = f"{type(exc).__name__}: {exc}"
         for attr in TEXT_ENCODER_ATTRS:
             enc = getattr(pipe, attr, None)
             streamer = getattr(enc, STREAMER_ATTR, None) if enc is not None else None

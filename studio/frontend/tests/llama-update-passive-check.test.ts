@@ -10,7 +10,10 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const STATUS_URL = "/api/llama/update-status";
 const FORCED_URL = `${STATUS_URL}?force_refresh=true`;
 
-function mount(options: { passive?: boolean }) {
+function mount(
+  options: { passive?: boolean },
+  frequency: (channel: string) => string = () => "always",
+) {
   const requests: string[] = [];
   const cleanups: (() => void)[] = [];
   const react = {
@@ -34,7 +37,13 @@ function mount(options: { passive?: boolean }) {
     {
       react,
       "@/features/auth": { authFetch, getAuthToken: () => "token" },
+      "@/features/model-picker/api/llama-flags": {
+        invalidateLlamaFlagCatalog() {},
+      },
       "@/hooks/use-hardware-info": { refreshHardwareInfo: async () => {} },
+      "@/hooks/use-notification-frequency": {
+        getNotificationFrequency: frequency,
+      },
       "@/lib/model-lifecycle-events": { notifyModelLifecycle() {} },
       "@/lib/llama-job-events": {
         signalRunningLlamaJob() {},
@@ -63,7 +72,8 @@ function withWindow(run: () => Promise<void>) {
       removeEventListener() {},
       dispatchEvent() {},
     };
-    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    // Date too: an automatic check reuses a forced read made within the last few minutes.
+    mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
     try {
       await run();
     } finally {
@@ -104,6 +114,43 @@ test(
     mock.timers.tick(60 * 60 * 1000);
     await flush();
     assert.deepEqual(requests, [FORCED_URL, FORCED_URL]);
+    unmount();
+  }),
+);
+
+test(
+  "automatic checks read the cached status unless an engine notifies whenever available",
+  withWindow(async () => {
+    const { hook, requests, unmount } = mount({}, () => "monthly");
+    mock.timers.tick(1000);
+    await flush();
+    mock.timers.tick(60 * 60 * 1000);
+    await flush();
+    assert.deepEqual(requests, [STATUS_URL, STATUS_URL]);
+
+    await hook.refresh();
+    assert.deepEqual(requests, [STATUS_URL, STATUS_URL, FORCED_URL]);
+    unmount();
+  }),
+);
+
+test(
+  "each automatic check follows the frequency set at that moment",
+  withWindow(async () => {
+    const frequencies: Record<string, string> = {
+      llama: "off",
+      audio: "always",
+    };
+    const { requests, unmount } = mount({}, (channel) => frequencies[channel]);
+    mock.timers.tick(1000);
+    await flush();
+    frequencies.audio = "weekly";
+    mock.timers.tick(60 * 60 * 1000);
+    await flush();
+    frequencies.llama = "always";
+    mock.timers.tick(60 * 60 * 1000);
+    await flush();
+    assert.deepEqual(requests, [FORCED_URL, STATUS_URL, FORCED_URL]);
     unmount();
   }),
 );

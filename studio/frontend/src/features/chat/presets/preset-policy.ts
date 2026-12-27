@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { TranslationKey } from "@/i18n";
 import {
   DEFAULT_INFERENCE_PARAMS,
   type InferenceParams,
@@ -47,7 +48,6 @@ export function getPresetSource(name: string): ChatPresetSource {
   return name === "Default" ? "builtin-default" : "custom";
 }
 
-/** The values a loaded model's recommendation (and the Qwen thinking table) can set. */
 export const RECOMMENDED_SAMPLING_KEYS = [
   "temperature",
   "topP",
@@ -65,14 +65,11 @@ export function isRecommendedSamplingKey(
   return (RECOMMENDED_SAMPLING_KEYS as readonly string[]).includes(key);
 }
 
-/** The recommended key a Run settings edit of `key` moves, if any. */
 export function editedSamplingKey(key: string): RecommendedSamplingKey | undefined {
   const sampling = key === "minPMode" ? "minP" : key;
   return isRecommendedSamplingKey(sampling) ? sampling : undefined;
 }
 
-/** The recommended keys the active pick keeps instead of taking the loaded model's values: a custom
- *  preset keeps them all, Default none, and an edited Default only the ones the user moved. */
 function heldRecommendedKeys(
   presetSource: ChatPresetSource,
   presetEditedKeys: readonly RecommendedSamplingKey[],
@@ -166,7 +163,7 @@ export function getPresetOwnedParams(
     maxTokens: params.maxTokens,
     systemPrompt: params.systemPrompt ?? "",
     systemVariables: params.systemVariables ?? "",
-    // Normalised so presets saved before the field existed are not modified.
+    // Older seedless presets must not read as modified.
     seed: params.seed ?? null,
   };
 }
@@ -239,6 +236,8 @@ export interface PresetSaveState {
   isSaveReady: boolean;
   buttonLabel: string;
   title: string;
+  titleKey: TranslationKey;
+  titleName?: string;
 }
 
 export function getPresetSaveState({
@@ -260,6 +259,7 @@ export function getPresetSaveState({
       isSaveReady: false,
       buttonLabel: "Save",
       title: "Enter a preset name",
+      titleKey: "runSettings.preset.enterName",
     };
   }
 
@@ -280,6 +280,11 @@ export function getPresetSaveState({
         activePreset === trimmedName && !hasUnsavedPresetChanges
           ? "No unsaved changes"
           : `Save current settings as "${variantName}"`,
+      titleKey:
+        activePreset === trimmedName && !hasUnsavedPresetChanges
+          ? "runSettings.preset.noUnsavedChanges"
+          : "runSettings.preset.saveAs",
+      titleName: variantName,
     };
   }
 
@@ -296,6 +301,12 @@ export function getPresetSaveState({
           ? "Save current settings to this preset"
           : "No unsaved changes"
         : `Overwrite preset "${trimmedName}"`,
+      titleKey: isActiveMatch
+        ? hasUnsavedPresetChanges
+          ? "runSettings.preset.saveToThis"
+          : "runSettings.preset.noUnsavedChanges"
+        : "runSettings.preset.overwrite",
+      titleName: trimmedName,
     };
   }
 
@@ -305,6 +316,8 @@ export function getPresetSaveState({
     isSaveReady: true,
     buttonLabel: "Save",
     title: `Save current settings as "${trimmedName}"`,
+    titleKey: "runSettings.preset.saveAs",
+    titleName: trimmedName,
   };
 }
 
@@ -383,48 +396,25 @@ export function resolveLoadMaxSeqLength({
   ggufVariant,
   isGguf,
   customContextLength,
-  loadedContextLength,
-  currentCheckpoint,
-  activeGgufVariant,
   isMlx,
   pinnedMaxSeqLength,
   defaultMaxSeqLength,
-  presetSource,
-  loadedContextPin = null,
 }: {
   modelId: string;
   ggufVariant?: string | null;
   isGguf?: boolean | null;
   customContextLength: number | null;
-  loadedContextLength: number | null;
-  currentCheckpoint: string;
-  activeGgufVariant?: string | null;
   isMlx?: boolean | null;
   pinnedMaxSeqLength: number | null;
   defaultMaxSeqLength: number;
-  presetSource: ChatPresetSource;
-  /** `loadedCustomContextLength`: the context the resident server was pinned to, or null when
-   *  it was loaded on Auto. */
-  loadedContextPin?: number | null;
 }): number {
   const isDirectGgufFile = modelId.toLowerCase().endsWith(".gguf");
   const isGgufLoad = isGguf === true || ggufVariant != null || isDirectGgufFile;
-  const isReloadingCurrentGguf =
-    isGgufLoad &&
-    currentCheckpoint === modelId &&
-    (ggufVariant ?? null) === (activeGgufVariant ?? null);
 
   if (customContextLength != null) {
     return customContextLength;
   }
-  if (isGgufLoad && presetSource === "builtin-default") {
-    return 0;
-  }
-  // Keeping the resident size only holds an Auto window steady. When that size was a pin, Auto is
-  // a request to drop it, and resending it made the reload a no-op that kept the old context.
-  if (isReloadingCurrentGguf) {
-    return loadedContextPin != null ? 0 : (loadedContextLength ?? 0);
-  }
+  // A reload can change KV type, projector or GPUs, so Auto refits GGUF.
   if (isGgufLoad) {
     return 0;
   }
@@ -443,7 +433,6 @@ export function loadRequestContextPin(
   return customContextLength ?? (isMlx ? pinnedMaxSeqLength : null);
 }
 
-/** llama.cpp pins only under manual memory + auto layers; any positive MLX request is a pin. */
 export function retainedContextPin({
   isMlx,
   requestedContextLength,
@@ -454,7 +443,7 @@ export function retainedContextPin({
   return isMlx && (requestedContextLength ?? 0) > 0 ? requestedContextLength : null;
 }
 
-/** Unpinned windows are not recorded, except llama.cpp whose window depends on the machine. */
+/** Unpinned windows are not recorded, except llama.cpp's, which depends on the machine. */
 export function capturedContextLength({
   isGguf,
   controlPin,
@@ -502,7 +491,7 @@ export function replayMaxTokensCap(
     : Math.max(MAX_TOKENS_MIN, loadedContextLength);
 }
 
-/** `maxSeqLength` may hold a resolved window, which must not carry into the next model. */
+/** `maxSeqLength` may be a resolved window; don't carry it to the next model. */
 export function unpinnedDefaultRequest(
   outgoingSizedItsOwnWindow: boolean | null | undefined,
   sessionMaxSeqLength: number | null | undefined,
@@ -520,7 +509,7 @@ export function unpinnedLoadContext(
   return isGgufLoad || isMlx ? 0 : appDefault;
 }
 
-/** Under Manual + Auto layers, --fit owns context, so send 0 unless the user pinned one. */
+/** --fit owns context under Manual + Auto layers: send 0 unless pinned. */
 export function resolveFitMaxSeqLength(
   isGguf: boolean | null | undefined,
   gpuMemoryMode: "auto" | "manual",
@@ -530,14 +519,6 @@ export function resolveFitMaxSeqLength(
 ): number {
   if (!isGguf || gpuMemoryMode !== "manual" || gpuLayers >= 0) return fallback;
   return customContextLength && customContextLength > 0 ? customContextLength : 0;
-}
-
-export function isReplayedLoadContext(
-  isGguf: boolean | null | undefined,
-  customContextLength: number | null,
-  maxSeqLength: number,
-): boolean {
-  return isGguf === true && customContextLength == null && maxSeqLength > 0;
 }
 
 /** The user's explicit Context Length or null; never derived from the wire n_ctx. */

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  inferenceGpuDisjoint,
+  displayedInferenceCards,
   memorySegments,
   unslothPoolGb,
   memoryShare,
@@ -18,7 +18,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 test("Unsloth's share is split out of used memory and never exceeds it", () => {
   assert.deepEqual(memoryShare(20, 32, 6), { unsloth: 6, other: 14, free: 12 });
-  // RSS can overshoot the host's used figure (shared pages): clamp, never a negative "other".
+  // RSS can exceed the host's used figure because of shared pages.
   assert.deepEqual(memoryShare(4, 32, 6), { unsloth: 4, other: 0, free: 28 });
   assert.equal(memoryShare(20, 0, 6), null);
   assert.equal(memoryShare(20, 32, null), null);
@@ -39,9 +39,8 @@ test("models without a size are left out, largest first, labels preferred", () =
 test("the app row is what is left of Unsloth's share once the models in that pool are taken out", () => {
   const models = [{ id: "m", name: "m", gb: 4 }];
   assert.deepEqual(modelBreakdown(6, models, true), { models, app: 2 });
-  // Discrete GPU: the models are in VRAM, so they do not come out of RAM.
   assert.deepEqual(modelBreakdown(6, models, false), { models, app: 6 });
-  // RSS below the models (Metal buffers on Apple): no app row rather than "0.00 GiB".
+  // RSS can fall below the models' size (Metal buffers on Apple).
   assert.deepEqual(modelBreakdown(3, models, true), { models, app: null });
   assert.deepEqual(modelBreakdown(null, models, true), { models, app: null });
 });
@@ -58,20 +57,18 @@ test("both toggles are off by default and only poll loaded models when one is on
     readSrc("features/settings/tabs/resources-tab.tsx"),
     /const wantsModelRows = wantsModels \|\| npuActive\(npuStatus\);/,
   );
-  // Floating monitor: mounted only while a toggle is on, and lazy (a static import breaks the startup chunking).
+  // The floating monitor lazy-loads this because a static import breaks startup chunking.
   const monitor = readSrc("components/floating-monitor.tsx");
   assert.match(monitor, /lazy\(\(\) => import\("\.\/monitor-loaded-models"\)\)/);
-  // Not while suppressed beside Run settings: nothing shows it.
   assert.match(
     monitor,
-    /\{\(wantsModels \|\| npuActive\(npuStatus\)\) && !suppressed && \(\s*<Suspense/,
+    /\{\(wantsModels \|\| npuActive\(npuStatus\)\) && !suppressed && \(\s*<LazyImportBoundary fallback=\{null\}>\s*<Suspense/,
   );
 });
 
 test("Unsloth's share never reads below the models it holds in that pool", () => {
   assert.equal(unslothPoolGb(2.26, 2.57, true), 2.57);
   assert.equal(unslothPoolGb(4, 2.57, true), 4);
-  // Discrete GPU: the models are in VRAM, RAM is the process tree alone.
   assert.equal(unslothPoolGb(2.26, 2.57, false), 2.26);
   assert.equal(unslothPoolGb(null, 2.57, true), null);
 });
@@ -87,7 +84,6 @@ test("the model split replaces Unsloth's segment in the same bar, other apps and
     memorySegments(share, modelBreakdown(6, models, true)).map((segment) => [segment.kind, segment.gb]),
     [["model", 4], ["app", 2], ["other", 14], ["free", 12]],
   );
-  // No model loaded: still one "Unsloth" segment, not a lone "Unsloth Studio app".
   assert.deepEqual(
     memorySegments(share, modelBreakdown(6, [], true)).map((segment) => segment.kind),
     ["unsloth", "other", "free"],
@@ -110,7 +106,7 @@ test("on VRAM the rest is unattributed: Unsloth's KV cache and training land the
 });
 
 test("the VRAM split counts only models known to sit on the reported GPUs", () => {
-  // CPU (RSS), Vulkan or a separate inference GPU: not this pool's bytes, and the RAM bar already counts host memory.
+  // CPU, Vulkan or separate inference GPU models are not this pool's bytes.
   const entries = [
     { id: "gpu", name: "a/On-GPU", residentMib: 4096, residentOnGpu: true },
     { id: "other", name: "a/Elsewhere", residentMib: 3072 },
@@ -119,54 +115,107 @@ test("the VRAM split counts only models known to sit on the reported GPUs", () =
   assert.deepEqual(modelShares(entries).map((model) => model.id), ["gpu", "other"]);
   for (const file of ["components/floating-monitor.tsx", "features/settings/tabs/resources-tab.tsx"]) {
     const src = readSrc(file);
-    assert.match(src, /inferenceGpuDisjoint\(\s*systemInfo\.gpu\?\.backend,\s*separateInferenceGpu\?\.backend,?\s*\)/);
+    assert.match(src, /displayedInferenceCards\(\s*systemInfo\.gpu,\s*systemInfo\.inference_gpu,?\s*\)/);
   }
-  // "No model loaded" only when nothing is loaded, not when a model sits outside this pool.
   assert.match(readSrc("components/monitor-share.ts"), /noModels: showBreakdown && input\.entries\.length === 0/);
 });
 
 test("a model size ahead of the memory sample is scaled into the measured share", () => {
-  // Just after a 20 GiB load, the pool still reads 5 GiB used.
   const share = memoryShare(5, 32, 20)!;
   const segments = memorySegments(share, modelBreakdown(null, [{ id: "m", name: "Big", gb: 20 }], true));
   const used = segments.filter((segment) => segment.kind !== "free").reduce((sum, s) => sum + s.gb, 0);
   assert.ok(Math.abs(used - 5) < 1e-9);
   assert.ok(Math.abs(segments.reduce((sum, s) => sum + s.gb, 0) - 32) < 1e-9);
-  // In step, nothing is rescaled.
   const steady = memorySegments(memoryShare(20, 32, 12)!, modelBreakdown(12, [{ id: "m", name: "A", gb: 8 }], true));
   assert.deepEqual(steady.map((segment) => [segment.kind, segment.gb]), [["model", 8], ["app", 4], ["other", 8], ["free", 12]]);
 });
 
-test("llama.cpp on a separate, other-vendor inference GPU is not billed to the displayed cards", () => {
+const chat = (sizes?: Record<string, number>, residentMib?: number) => ({
+  id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
+  residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
+  ...(sizes ? { residentVulkanMib: sizes } : {}),
+});
+const vramSplit = (entries: Parameters<typeof poolSplit>[0]["entries"], cards: ReturnType<typeof displayedInferenceCards>, vramUsedGb: number) =>
+  poolSplit({
+    entries, showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
+    processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb, vramTotalGb: 24,
+  }).vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]) ?? null;
+const torch = (backend: string, available = true) => ({ backend, available });
+const placed = (...marks: (boolean | null | undefined)[]) =>
+  displayedInferenceCards(torch("rocm"), {
+    backend: "vulkan",
+    devices: marks.map((is_displayed_gpu, index) => ({ index, is_displayed_gpu })),
+  });
+
+test("only a Vulkan inventory is placed per card; others keep the backend rule", () => {
+  assert.deepEqual(placed(true, false, null, undefined), {
+    displayed: new Set([0]), elsewhere: new Set([1]), otherBackend: false,
+  });
+  // An unmarked Vulkan inventory leaves models to residentOnGpu.
+  assert.equal(displayedInferenceCards(torch("rocm"), { backend: "vulkan", devices: [{ index: 0 }] }), null);
+  assert.equal(displayedInferenceCards(torch("cuda"), { backend: "cuda" }), null);
+  assert.equal(displayedInferenceCards(torch("cuda"), { backend: "cuda+vulkan" }), null);
+  // Another backend means another card, although CUDA0 and Vulkan0 share ordinal 0.
+  const elsewhere = { displayed: new Set(), elsewhere: new Set(), otherBackend: true };
+  assert.deepEqual(displayedInferenceCards(torch("rocm"), { backend: "cuda" }), elsewhere);
+  assert.deepEqual(displayedInferenceCards(torch("rocm"), { backend: "cuda+vulkan" }), elsewhere);
+  assert.equal(displayedInferenceCards(torch("cpu", false), { backend: "cuda" }), null);
+  assert.equal(displayedInferenceCards(null, null), null);
+});
+
+test("a Vulkan model is billed to the displayed card its buffers sit on", () => {
+  // ROCm torch with Vulkan llama.cpp on one card must not read "Unsloth 0.00 GiB" on Windows.
+  assert.deepEqual(vramSplit([chat({ "0": 22 * 1024 })], placed(true), 22.4), [
+    ["unsloth", 22], ["unattributed", 0.4], ["free", 1.6],
+  ]);
+});
+
+test("cards proven elsewhere add nothing, and the split still draws", () => {
+  assert.deepEqual(vramSplit([chat({ "1": 8 * 1024 })], placed(true, false), 3), [["unsloth", 0], ["unattributed", 3], ["free", 21]]);
+  const otherVendor = displayedInferenceCards(torch("rocm"), { backend: "cuda", devices: [{ index: 0 }] });
   const entries = [
     { id: "gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 4096, residentOnGpu: true },
     { id: "img", name: "a/Image", source: "image", residentMib: 2048, residentOnGpu: true },
   ];
-  assert.deepEqual(modelShares(entries, true, true).map((model) => model.id), ["img"]);
-  assert.deepEqual(modelShares(entries, true, false).map((model) => model.id), ["gguf", "img"]);
-  // The RAM split is untouched.
-  assert.deepEqual(modelShares(entries, false, true).map((model) => model.id), ["gguf", "img"]);
+  assert.deepEqual(modelShares(entries, true, otherVendor).map((model) => model.id), ["img"]);
+  assert.deepEqual(modelShares(entries, true, null).map((model) => model.id), ["gguf", "img"]);
+  assert.deepEqual(modelShares(entries, false, otherVendor).map((model) => model.id), ["gguf", "img"]);
+  assert.deepEqual(vramSplit(entries, otherVendor, 3), [["unsloth", 2], ["unattributed", 1], ["free", 21]]);
 });
 
-test("a combined inference inventory that includes the displayed backend is not elsewhere", () => {
-  // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
-  assert.equal(inferenceGpuDisjoint("cuda", "cuda+vulkan"), false);
-  assert.equal(inferenceGpuDisjoint("cuda", "vulkan"), true);
-  assert.equal(inferenceGpuDisjoint("cuda", "rocm"), true);
-  assert.equal(inferenceGpuDisjoint("cuda", null), false);
-  assert.equal(inferenceGpuDisjoint(undefined, "vulkan"), false);
+test("an unproven placement leaves the VRAM bar unsplit instead of reading 0 GiB", () => {
+  const cards = placed(true, null);
+  assert.equal(vramSplit([chat({ "1": 8 * 1024 })], cards, 9), null);
+  assert.equal(vramSplit([chat({ "0": 6 * 1024, "5": 2 * 1024 })], cards, 9), null);
+  assert.equal(vramSplit([chat(undefined, 2441)], cards, 9), null);
+  // Listed cards proven elsewhere say nothing about an unlisted card holding the buffers.
+  assert.equal(vramSplit([chat({ "1": 8 * 1024 })], placed(false), 9), null);
+  const unread = displayedInferenceCards(torch("rocm"), {
+    backend: "vulkan", available: false, devices: [{ index: 0, is_displayed_gpu: true }],
+  });
+  assert.equal(vramSplit([chat({ "0": 1832 })], unread, 9), null);
+});
+
+test("a model known to be in RAM adds no VRAM and does not hide the VRAM split", () => {
+  const split = poolSplit({
+    entries: [
+      { id: "npu", name: "a/Npu-Chat", source: "chat", residentMib: 3072, residentOnGpu: false },
+      { id: "img", name: "a/Image", source: "image", residentMib: 4096, residentOnGpu: true },
+    ],
+    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: placed(true),
+    processGb: 6, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 5, vramTotalGb: 24,
+  });
+  assert.deepEqual(split.vram?.map((segment) => [segment.kind, segment.gb]), [["model", 4], ["unattributed", 1], ["free", 19]]);
 });
 
 test("CPU is a core row, so Detailed view offers no CPU load option that would do nothing", async () => {
   const { MONITOR_DETAIL_METRICS, selectedDetailMetrics } = await import("../src/components/monitor-details.ts");
   assert.ok(!(MONITOR_DETAIL_METRICS as readonly string[]).includes("cpuLoad"));
-  // A stored selection from before still resolves to the GPU metrics it named.
   assert.deepEqual([...selectedDetailMetrics(["cpuLoad", "gpuLoad"])], ["gpuLoad"]);
   assert.match(readSrc("components/floating-monitor.tsx"), /testId="floating-monitor-cpu"/);
 });
 
 test("an inflated image estimate shrinks before a measured chat model does", () => {
-  // Colab L4: image status says 13.26 GiB, chat buffers 4.35 GiB, the card has 14.04 GiB of Unsloth's in use.
   const models = modelShares(
     [
       { id: "img", name: "sdxl-turbo", source: "image", residentMib: 13579, residentOnGpu: true },
@@ -178,7 +227,6 @@ test("an inflated image estimate shrinks before a measured chat model does", () 
   const gb = Object.fromEntries(segments.map((segment) => [segment.id, segment.gb]));
   assert.ok(Math.abs(gb["model:chat"] - 4455 / 1024) < 1e-9);
   assert.ok(Math.abs(gb["model:img"] - (14.04 - 4455 / 1024)) < 1e-9);
-  // Measured rows alone over the share are still scaled to fit.
   const over = memorySegments(memoryShare(2, 8, 2)!, modelBreakdown(null, [{ ...models[1], gb: 4 }], false), false);
   assert.ok(Math.abs(over[0].gb - 2) < 1e-9);
 });
@@ -193,7 +241,7 @@ test("kept chat models are sized by routing on their checkpoint, not a public na
 test("one split serves the floating monitor and Settings, models in the pool that holds them", () => {
   const entries = [{ id: "a", name: "org/A-GGUF", source: "chat", residentMib: 4096, residentOnGpu: true }];
   const base = {
-    entries, showShare: true, showBreakdown: true, inferenceGpuElsewhere: false,
+    entries, showShare: true, showBreakdown: true, inferenceCards: null,
     processGb: 6, ramUsedGb: 20, ramTotalGb: 32, vramUsedGb: 10, vramTotalGb: 24,
   };
   const off = poolSplit({ ...base, showShare: false, showBreakdown: false, modelsInVram: true });
@@ -213,7 +261,7 @@ test("one split serves the floating monitor and Settings, models in the pool tha
 test("an unsized loaded model leaves the VRAM bar unsplit rather than claiming Unsloth holds 0 GiB", () => {
   const split = poolSplit({
     entries: [{ id: "hf", name: "unsloth/Qwen3-0.6B", source: "chat" }],
-    showShare: true, showBreakdown: false, modelsInVram: true, inferenceGpuElsewhere: false,
+    showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: null,
     processGb: 3, ramUsedGb: 20, ramTotalGb: 32, vramUsedGb: 10, vramTotalGb: 24,
   });
   assert.equal(split.vram, null);
@@ -222,7 +270,7 @@ test("an unsized loaded model leaves the VRAM bar unsplit rather than claiming U
 
 test("a model whose pool is unknown (Vulkan) leaves the VRAM bar unsplit; a proven CPU one does not", () => {
   const base = {
-    showShare: true, showBreakdown: false, modelsInVram: true, inferenceGpuElsewhere: false,
+    showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: null,
     processGb: 3, ramUsedGb: 20, ramTotalGb: 32, vramUsedGb: 10, vramTotalGb: 24,
   };
   const vulkan = [{ id: "v", name: "org/V-GGUF", source: "chat", residentMib: 3072 }];
@@ -237,7 +285,7 @@ test("on a GPU host a proven CPU model is broken down in RAM, a GPU one in VRAM"
       { id: "g", name: "org/G-GGUF", source: "chat", residentMib: 4096, residentOnGpu: true },
       { id: "c", name: "org/C", source: "image", residentMib: 2048, residentOnGpu: false },
     ],
-    showShare: false, showBreakdown: true, modelsInVram: true, inferenceGpuElsewhere: false,
+    showShare: false, showBreakdown: true, modelsInVram: true, inferenceCards: null,
     processGb: 6, ramUsedGb: 20, ramTotalGb: 32, vramUsedGb: 10, vramTotalGb: 24,
   });
   assert.deepEqual(split.ram?.map((s) => [s.kind, s.name ?? null, s.gb]), [
@@ -258,10 +306,9 @@ test("a resident NPU model is named on the RAM bar, where its weights live", () 
       ...(sized ? { resident_mib: 6144, resident_on_gpu: false } : {}),
     } as Parameters<typeof describeInferenceStatus>[0]);
   const base = {
-    showShare: true, showBreakdown: true, inferenceGpuElsewhere: false,
+    showShare: true, showBreakdown: true, inferenceCards: null,
     processGb: 8, ramUsedGb: 20, ramTotalGb: 31.8, vramUsedGb: 2, vramTotalGb: 32,
   };
-  // An unsized NPU row (what /status sent before) names nothing, and blanks a discrete VRAM bar.
   const unsized = poolSplit({ ...base, entries: npuStatus(false), modelsInVram: true });
   assert.equal(unsized.ram?.some((s) => s.kind === "model"), false);
   assert.equal(unsized.vram, null);
