@@ -2063,7 +2063,8 @@ def credit_page_cache(
         )
         if not (getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
             return free, total
-        if _torch_is_rocm(torch):
+        # WSL2: Windows sets the GPU's share of the RAM aside, and /proc/meminfo describes only the VM.
+        if _torch_is_rocm(torch) or _is_wsl2():
             return free, total
         free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
     except Exception:

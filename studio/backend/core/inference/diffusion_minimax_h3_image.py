@@ -5939,15 +5939,14 @@ def other_adapter_kind_refusal(
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
-    from safetensors.torch import load_file
-
+    from .diffusion_lora_files import read_lora_file
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
         if not float(weight):
             continue
-        state = load_file(str(path))
+        state = read_lora_file(str(path))
         refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}

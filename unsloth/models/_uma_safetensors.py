@@ -5,12 +5,15 @@
 
 import os
 import functools
+import platform
+import sys
 
 import torch
 
 
 __all__ = [
     "is_integrated_unified_memory_gpu",
+    "patch_shared_memory_device_maps",
     "patch_unified_memory_safetensors_load",
 ]
 
@@ -49,6 +52,78 @@ def is_integrated_unified_memory_gpu():
         return True
     except Exception:
         return False
+
+
+def _driver_counts_cached_files():
+    # Not on WSL2: a file in its cache leaves the driver's reading unchanged (RTX Spark).
+    return (
+        sys.platform == "linux"
+        and not _is_rocm_torch(torch)
+        and is_integrated_unified_memory_gpu()
+        and "microsoft" not in platform.release().lower()
+    )
+
+
+def cuda_mem_get_info(device = None):
+    free, total = torch.cuda.mem_get_info(device)
+    return free_with_cached_files(free, total), total
+
+
+def free_with_cached_files(free, total):
+    """DGX Spark: the driver counts cached files as used memory, but an allocation takes them back."""
+    if not _driver_counts_cached_files():
+        return free
+    available = None
+    try:
+        with open("/proc/meminfo", encoding = "utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    available = int(line.split()[1]) * 1024
+                    break
+        from ._async_checkpoint import _cgroup_headroom
+        headroom = _cgroup_headroom()
+    except Exception:
+        return free
+    if available is None:
+        return free
+    if headroom is not None:
+        available = min(available, headroom)
+    return max(int(free), min(available, int(total)))
+
+
+def patch_shared_memory_device_maps():
+    try:
+        import accelerate.utils as utils
+        import accelerate.utils.modeling as modeling
+        import transformers.integrations.accelerate as integration
+        import transformers.modeling_utils as modeling_utils
+    except Exception:
+        return False
+
+    def wrap(real):
+        @functools.wraps(real)
+        def get_max_memory(max_memory = None):
+            budget = real(max_memory)
+            if max_memory is None and _driver_counts_cached_files():
+                for index in [key for key in budget if isinstance(key, int)]:
+                    try:
+                        free, total = torch.cuda.mem_get_info(index)
+                        budget[index] += free_with_cached_files(free, total) - free
+                    except Exception:
+                        break
+            return budget
+
+        get_max_memory._unsloth_cached_files = True
+        return get_max_memory
+
+    wrapped = {}
+    # Transformers 5 has its own function around accelerate's, older ones import it.
+    for module in (utils, modeling, integration, modeling_utils):
+        real = getattr(module, "get_max_memory", None)
+        if real is not None and not getattr(real, "_unsloth_cached_files", False):
+            module.get_max_memory = wrapped.get(id(real)) or wrap(real)
+            wrapped[id(real)] = module.get_max_memory
+    return True
 
 
 def _is_cuda_target(device):
