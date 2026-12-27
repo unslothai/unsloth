@@ -278,7 +278,6 @@ export function PanelSelect({
           {options.map(([option, name, reason]) => (
             <SelectItem key={option} value={option} disabled={Boolean(reason)}>
               {reason ? (
-                // Disabled items take no pointer events, so the reason is shown inline rather than as a tooltip.
                 <span className="flex flex-col items-start gap-0.5">
                   <span>{name}</span>
                   <span className="max-w-[calc(16rem*var(--ui-space-scale,1))] whitespace-normal text-ui-11 leading-snug text-muted-foreground">

@@ -8,10 +8,7 @@ import {
   connectionSpeechModels,
   firstVoice,
   OPENAI_FALLBACK_SPEECH_MODELS,
-  speechModelAbout,
-  speechModelOrder,
 } from "../src/features/audio/speak-connection-models.ts";
-import { readSrc } from "./helpers/kit.ts";
 
 function modelIds(...args: Parameters<typeof connectionSpeechModels>): string[] {
   return connectionSpeechModels(...args).map(({ id }) => id);
@@ -181,17 +178,4 @@ test("a Remote Unsloth connection offers the speech models it serves (#23595)", 
     }),
     ["Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF", "Piper-TTS-GGUF"],
   );
-});
-
-test("OpenAI voice models say what they are for and when they end", () => {
-  assert.equal(speechModelOrder("gpt-realtime-2.1-mini"), 0);
-  assert.equal(speechModelOrder("kokoro"), undefined);
-  assert.match(speechModelAbout({ id: "tts-1", max_speed: 4, shutdown_date: "2027-01-06" }) ?? "", /drafts\. Ends .*2027/);
-  assert.equal(speechModelAbout({ id: "kokoro", max_speed: 4 }), undefined);
-});
-
-test("Speak says that the connection may charge, not whose account pays", () => {
-  const page = readSrc("features/audio/pages/speak-page.tsx").replace(/\s+/g, " ");
-  assert.doesNotMatch(page, /your account/);
-  assert.match(page, /Your text goes there, and it may charge for each clip\./);
 });

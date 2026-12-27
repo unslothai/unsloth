@@ -30,7 +30,6 @@ interface CreateView {
   setFavorites: (favorites: boolean) => void;
   stacked: boolean;
   setStacked: (stacked: boolean) => void;
-  /** Pictures reach under the tool menu instead of starting beside it. */
   fullWidth: boolean;
   setFullWidth: (fullWidth: boolean) => void;
   showNew: () => void;

@@ -25,7 +25,6 @@ type Size = { width: number; height: number };
 
 export const IMAGE_DEFAULT_GEN: StepsAndGuidance = { steps: 9, guidance: 0 };
 export const VIDEO_DEFAULT_GEN: StepsAndGuidance = { steps: 8, guidance: 1 };
-// A loaded model seeds its canvas once, maybe before the list arrives.
 export const SIZES_BEFORE_ANSWER: ReadonlyArray<Size & { match: string }> = [
   { match: "minimax-h3-image", width: 2048, height: 2048 },
   { match: "sdxl-turbo", width: 512, height: 512 },
@@ -172,7 +171,6 @@ export function defaultSizeFor(repoId: string): Size | null {
 // FLUX.3 base/distilled share names: explicit pick wins; backend refuses a wrong variant.
 const FAMILY_NAMES_THE_VARIANT = new Set(["flux.3-klein", "flux.3-klein-base"]);
 
-// Keys name one checkpoint; a family-only file is another checkpoint, whatever its folder.
 const DISTILLED_CHECKPOINT_FAMILY: Readonly<Record<string, string>> = {
   "hunyuanimage-2.1-distilled": "hunyuanimage",
   "hunyuanimage2.1-distilled": "hunyuanimage",
@@ -344,7 +342,6 @@ export function videoDefaultsKeyFor(
   familyOverride: string,
 ): string {
   const family = explicitFamily(familyOverride);
-  // An explicit LTX-2.5 family keeps the id: its file and repo names still pick dev or distilled.
   if (family?.toLowerCase() === "ltx-2.5") return repoId;
   return videoDefaultsFor(repoId) === VIDEO_DEFAULT_GEN
     ? (family ?? repoId)
@@ -389,7 +386,6 @@ export interface ModelRef {
   family?: string | null;
 }
 
-/** The published list, else what the loaded model reports, the built-in list, its family, a hint in its name. */
 export function recommendedRecipe(
   kind: MediaScope,
   { repoId, filename, family }: ModelRef,

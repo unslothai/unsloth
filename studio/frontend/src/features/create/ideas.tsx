@@ -206,7 +206,6 @@ export function usePromptIdeas({
       if (run.current === request) leave.current = null;
     }
   };
-  /** A picture that would leave this computer waits for a yes, beside the name of who gets it. */
   const offer = async (picture: string) => {
     const found = writers ?? (await listPromptWriters());
     setWriters(found);

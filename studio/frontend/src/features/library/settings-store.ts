@@ -66,7 +66,6 @@ export const CARD_COLUMNS: Record<
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
 };
 
-/** Pictures on their own: a column fewer than cards, however wide the page. */
 export const PICTURE_COLUMNS: typeof CARD_COLUMNS = {
   small: { minWidth: 105, max: 5 },
   medium: { minWidth: 130, max: 4 },

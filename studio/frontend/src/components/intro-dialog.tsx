@@ -142,7 +142,6 @@ export function IntroDialog({
       <DialogContent
         showCloseButton={false}
         className="content-start gap-0 p-0 sm:max-w-[calc(31rem*var(--ui-space-scale,1))]"
-        // It can open by itself, when a ring on the X would look pressed.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus();

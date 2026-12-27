@@ -627,7 +627,6 @@ function RunWall({
                   ? genStepLabel(step, hasAudio)
                   : "Starting…",
               progress: queued ? null : drawn(step),
-              // A provider reports a percentage.
               steps:
                 !queued && step && !step.provider && drawn(step) !== null
                   ? [Math.min(step.step, step.total), step.total]
@@ -2128,7 +2127,6 @@ function VideoGenerator({
   useEffect(() => {
     restoreStatusRef.current = status;
   }, [status]);
-  // Load a clip's recipe back into the form inputs.
   const restoreSettings = useCallback(
     (video: VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">) => {
       if (video.conditioning === "restyle") {
@@ -4645,7 +4643,6 @@ function VideoGenerator({
       style={railRootStyle}
       className="diffusion-surface media-header-layout @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
-      {/* Portals to body, and this page stays mounted off-route, so gate it like the composer. */}
       {active && <GuidedTour {...tour.tourProps} />}
       <CreateNews kind="video" active={active} />
       <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />

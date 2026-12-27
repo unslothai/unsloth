@@ -175,7 +175,6 @@ function MediaSwitch({
   }, [favorites, any, setFavorites]);
   const current = kind === "images" && favorites ? "favorites" : kind;
   const nav = useRef<HTMLElement>(null);
-  // On a narrow phone the tabs scroll, and the open one can start out of view.
   useEffect(() => {
     const row = nav.current;
     const tab = row?.querySelector<HTMLElement>("[aria-current=page]");
@@ -298,7 +297,6 @@ function WallFilter({ kind }: { kind: MediaRailKind }) {
 const HEADER_CIRCLE =
   "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground aria-pressed:text-foreground";
 
-// The tool-rail variant in index.css.
 const TOOL_MENU_SHOWN = "not (pointer: coarse), (max-height: 30rem)";
 
 function WallMenu({ kind }: { kind: MediaRailKind }) {
@@ -757,7 +755,6 @@ export function RatioTiles({
   );
 }
 
-/** With no wall to sit under, the prompt bar goes to the middle of the page. */
 export const TOOL_STAGE_PANE = "[--dock-rail:0px]";
 export const TOOL_STRIP_PANE =
   "[--dock-rail:0px] @[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
@@ -765,7 +762,6 @@ export const TOOL_STRIP_PANE =
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
-// Below this the panel lies over the page (@max-[56rem]).
 const OVER_REM = 56;
 
 export function CreatePanel({
@@ -778,7 +774,6 @@ export function CreatePanel({
 }: {
   kind: MediaRailKind;
   title: string;
-  /** Opens the API examples for this page's model. */
   onApi?: () => void;
   children: ReactNode;
   tour?: string;
@@ -804,7 +799,6 @@ export function CreatePanel({
       );
       const covers = row.clientWidth < OVER_REM * rem;
       setOver(covers);
-      // Left open on the last visit, it would hide the page it belongs to.
       if (!measured.current && row.clientWidth > 0) {
         measured.current = true;
         if (covers) setOpen(false);
@@ -836,7 +830,6 @@ export function CreatePanel({
     return () => {
       for (const element of behind) element.removeAttribute("inert");
       const now = document.activeElement;
-      // A hidden element can still hold the focus here.
       if (now !== document.body && !panel.contains(now)) return;
       const back =
         from instanceof HTMLElement && from.isConnected && from !== document.body

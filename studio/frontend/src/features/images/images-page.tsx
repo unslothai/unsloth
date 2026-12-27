@@ -922,7 +922,6 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
-  // A provider counts no steps, and it does not say that it denoises.
   if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your picture…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
@@ -3022,7 +3021,6 @@ export function ImagesPage({
       return false;
     }
     restoredRecipe.current = null;
-    // Newer than a pick still loading, whose defaults and rollback must not land on it.
     if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     if (comesHome) {
       setExternalModelId(null);
@@ -5987,7 +5985,6 @@ export function ImagesPage({
     localRun.current = true;
     setPickedDuringRun(false);
     setStageView("result");
-    // Preparing the pictures can hold the page longer than a double click.
     startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
@@ -8506,7 +8503,6 @@ export function ImagesPage({
                             <Input
                               value={sel.id}
                               autoFocus={i === focusLoraRow}
-                              // One-shot, so a later row mounting at this index (recipe restore) stays unfocused.
                               onFocus={i === focusLoraRow ? () => setFocusLoraRow(null) : undefined}
                               list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
                               placeholder="owner/name or owner/name:file.safetensors"

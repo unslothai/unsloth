@@ -48,7 +48,6 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   normalizeParams?: (params: Params) => unknown;
   // false: reopening loads the active named preset, not unsaved edits.
   restoreWorkingParams?: boolean;
-  // true: what an untouched page stored counts as nothing stored.
   untouchedIsFresh?: boolean;
 }
 

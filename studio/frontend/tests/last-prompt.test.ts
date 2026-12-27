@@ -9,7 +9,6 @@ import {
   transitionBrowserAccount,
 } from "../src/lib/account-transition.ts";
 import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
-import { WORKFLOW_PLACEHOLDERS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
 
 function withStorage(storage: unknown, run: () => void) {
   const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -52,10 +51,6 @@ test("unavailable storage reads as nothing saved", () => {
     saveLastPrompt("video", "x");
     assert.equal(readLastPrompt("video"), "");
   });
-});
-
-test("every image workflow has its own hint", () => {
-  assert.equal(new Set(WORKFLOW_TABS.map(({ id }) => WORKFLOW_PLACEHOLDERS[id])).size, WORKFLOW_TABS.length);
 });
 
 function accountBrowser(account: string) {

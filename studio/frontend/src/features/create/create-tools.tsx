@@ -24,7 +24,6 @@ export const TRAIN_TOOL = {
   dataTour: "create-train",
 } satisfies CreateTool;
 
-/** Why this install cannot train, or undefined while it can or is not known yet. */
 export function useTrainBlocked(): string | undefined {
   return usePlatformStore((s) => {
     if (!s.isTrainUnavailable() || s.capabilitiesUnknown()) return undefined;

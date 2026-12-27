@@ -129,7 +129,6 @@ function keepUnfinished(ids: readonly string[]) {
   }
 }
 
-/** Ends what a closed page left. A picture restored since then stays. */
 export async function finishDeletes() {
   const unfinished = readUnfinished();
   const { items, status } = useLibraryStore.getState();
@@ -197,7 +196,6 @@ export async function archiveFromWall(
   });
 }
 
-/** One by one: each place is relative to the one before. */
 export async function moveOnWall(
   moves: readonly [id: string, afterId: string | null][],
 ) {

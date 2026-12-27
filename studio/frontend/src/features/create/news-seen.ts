@@ -34,5 +34,4 @@ export function markNewsSeen(...kinds: NewsKind[]): void {
   }
 }
 
-/** Someone new has no older pages to compare with. */
 export const skipNews = () => markNewsSeen(...KINDS);

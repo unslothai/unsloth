@@ -2479,7 +2479,6 @@ export function AudioPage({
               : () =>
                   useSettingsDialogStore.getState().openAudioApi({
                     workflow: pageWorkflow,
-                    // /v1 names a model by its public id; an audio.cpp folder id already is one.
                     model: selectorValue
                       ? isAudioCppFolderId(selectorValue)
                         ? selectorValue

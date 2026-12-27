@@ -15,7 +15,6 @@ export interface VideoSizeLimits {
   presets: Array<[number, number]>;
   // An older backend refuses anything off the presets.
   presetsOnly: boolean;
-  // False until a model says what it takes.
   known: boolean;
 }
 
@@ -137,7 +136,6 @@ export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   );
 }
 
-/** Rescales into the area band at the nearest ratio the backend accepts, else the closest trained preset. */
 export function fitVideoSize(
   width: number,
   height: number,

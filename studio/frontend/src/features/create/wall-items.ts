@@ -20,7 +20,6 @@ export type WallOrigin = "all" | "created" | "edits" | AudioTool;
 const isAudioTool = (origin: WallOrigin) =>
   AUDIO_TOOLS.some((tool) => tool === origin);
 
-/** One choice is kept for all pages: a page drops the one that is not about what it shows. */
 export function originOn(
   kind: WallMedia | null,
   origin: WallOrigin,
@@ -45,7 +44,6 @@ export function wallRatio(item: LibraryItem): number {
   return kind === "video" ? 16 / 9 : 1;
 }
 
-/** The newest item of a kind that was not there before. */
 export const finishedItem = (
   items: readonly LibraryItem[],
   known: ReadonlySet<string>,
@@ -111,7 +109,6 @@ const NOUNS: Record<WallMedia, [one: string, many: string]> = {
 const counted = (kind: WallMedia, count: number) =>
   `${count} ${NOUNS[kind][count === 1 ? 0 : 1]}`;
 
-/** Read out to people who cannot see the tile fill in. */
 export const making = (kind: WallMedia, count: number) =>
   `Making ${counted(kind, count)}`;
 export const ready = (kind: WallMedia, names: readonly string[]) => {
@@ -201,7 +198,6 @@ export const tileMembers = (
     : [item];
 };
 
-/** A song split into stems has one tile, starred when any of its stems is. */
 export const starredGroups = (
   items: readonly LibraryItem[],
   favorites: ReadonlySet<string>,
@@ -217,7 +213,6 @@ export function clockText(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** Versions and stems left in front of the new place go too, or one would show there. */
 export function tileMoves(
   { item, versions }: WallStack,
   afterId: string | null,

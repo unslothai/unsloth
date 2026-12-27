@@ -127,7 +127,6 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
-  /** While a model draws step by step: the steps done, and how many there are. */
   steps?: readonly [done: number, total: number];
   preview?: string;
 }
@@ -159,7 +158,6 @@ function PendingTile({
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
   const { progress, steps, preview, label } = tile;
-  // Before the steps and after the last there is only a word for what it does.
   const count =
     steps?.[0] ??
     (progress !== null && progress < 1 ? Math.round(progress * 100) : null);
@@ -367,7 +365,6 @@ function openOnRightClick(
   event: MouseEvent<HTMLElement>,
   setMenuOpen: (open: boolean) => void,
 ) {
-  // Not from the portalled menu or its dialogs, which bubble here too.
   if (!event.currentTarget.contains(event.target as Node)) return;
   event.preventDefault();
   const show = () => setMenuOpen(true);
@@ -790,8 +787,6 @@ export function MediaWall({
   );
 
   const lastRunning = useRef(running);
-  // The items there when the running one was opened: the next new one is it.
-  // Once that is here, `last` stays up under it until it has drawn.
   const [watched, setWatched] = useState<{
     known?: ReadonlySet<string>;
     last?: WallPending;
@@ -822,7 +817,6 @@ export function MediaWall({
     },
     [kind, setViewing],
   );
-  // A run of several keeps its tile while each one lands.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when the items change
   useEffect(() => land(false), [all, land]);
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
@@ -895,7 +889,6 @@ export function MediaWall({
   const order = useMemo(() => items.map(({ id }) => id), [items]);
   useEffect(() => {
     if (!active) return;
-    // Nothing left to pick from: the bar goes too.
     const now =
       picked.on && order.length === 0 ? NO_SELECTION : kept(picked, order);
     if (now !== picked) setPicked(now);

@@ -42,7 +42,6 @@ export function speechModelOrder(id: string): number | undefined {
 
 export const DEFAULT_VOICE = "alloy";
 
-/** The voice to begin with: a server with its own voices, such as Kokoro's, may not have the default. */
 export const firstVoice = (voices: readonly { id: string }[]): string =>
   voices.some(({ id }) => id === DEFAULT_VOICE) ? DEFAULT_VOICE : (voices[0]?.id ?? DEFAULT_VOICE);
 

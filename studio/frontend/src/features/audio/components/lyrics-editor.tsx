@@ -82,7 +82,6 @@ export function LyricsEditor({
               align="end"
               className="w-auto min-w-40"
               onCloseAutoFocus={(event) => {
-                // After a pick the caret goes back into the lyrics, not to this button.
                 if (inserted.current) event.preventDefault();
                 inserted.current = false;
               }}
