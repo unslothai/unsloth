@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+import torch
 
 _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
@@ -62,8 +63,8 @@ def card(request, monkeypatch, tmp_path):
         uuid = "abc", pci_domain_id = 0, pci_bus_id = 3, pci_device_id = 0, total_memory = TOTAL * MIB
     )
     monkeypatch.setattr(hw, "IS_ROCM", rocm)
-    monkeypatch.setattr(dm.sys.modules["torch"].cuda, "current_device", lambda: 0)
-    monkeypatch.setattr(dm.sys.modules["torch"].cuda, "get_device_properties", lambda _i: props)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _i: props)
     monkeypatch.setattr(gpu_holders, "_KFD", tmp_path)
     monkeypatch.setattr(gpu_holders, "_PROC", tmp_path / "processes")
     monkeypatch.delenv(gpu_holders.LINUX_OTHERS_ENV, raising = False)
@@ -132,7 +133,7 @@ def test_a_process_that_has_ended_is_waited_for(card, stat, flags):
     assert free == (15_700, [1.0, 1.0])
 
 
-@pytest.mark.parametrize("parent", [os.getpid(), OTHER + 1])
+@pytest.mark.parametrize("parent", [os.getpid(), OTHER + 1], ids = ["ours", "not-ours"])
 @pytest.mark.parametrize("state", ["loaded", "unloading", "worker"])
 def test_only_a_chat_model_that_stays_loaded_counts_of_our_children(
     card, monkeypatch, state, parent
@@ -192,7 +193,7 @@ def test_an_unreadable_driver_keeps_every_wait(card, monkeypatch):
 
 def test_a_refusal_never_adds_another_program_back(card, monkeypatch):
     assert card({OTHER: 6_000}, [9_700]) == (9_700, [0.25])
-    monkeypatch.setattr(dm.sys.modules["torch"].cuda, "mem_get_info", lambda *_a: (9_700 * MIB, 0))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a: (9_700 * MIB, 0))
     assert dm.other_programs_mib() == 0
 
 
