@@ -301,7 +301,7 @@ def mark(
 
 
 def _mean_bits(transformer: Any) -> float:
-    """Bits per block weight as loaded: a renamed file's name can be wrong or name no type."""
+    """Measured from the weights: file names can be wrong or name no quant type."""
     from diffusers.quantizers.gguf.utils import GGUFLinear
 
     linears = [
