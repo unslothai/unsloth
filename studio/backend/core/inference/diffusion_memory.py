@@ -1987,6 +1987,36 @@ def _unified_reclaimable_memory_mib(free_mib: int, total_mib: int) -> tuple[int,
     return credited, capacity
 
 
+def credit_page_cache(
+    free: int,
+    total: int,
+    device: Any = None,
+) -> tuple[int, int]:
+    """On a CPU-shared NVIDIA chip (DGX Spark) the driver counts page cache as used; an allocation takes it back."""
+    if sys.platform == "win32":
+        return free, total
+    try:
+        import torch
+
+        props = torch.cuda.get_device_properties(
+            torch.cuda.current_device() if device is None else device
+        )
+        if not (getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
+            return free, total
+        if _torch_is_rocm(torch):
+            return free, total
+        free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
+    except Exception:  # noqa: BLE001
+        return free, total
+    return free_mib << 20, total_mib << 20
+
+
+def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
+    import torch
+    free, total = torch.cuda.mem_get_info() if device is None else torch.cuda.mem_get_info(device)
+    return credit_page_cache(free, total, device)
+
+
 def _available_system_memory_mib() -> Optional[int]:
     from utils import host_memory
     try:
@@ -6416,7 +6446,7 @@ def pin_denoiser_for_call(
             for t in _resident_tensors(group):
                 unique.setdefault(id(t), t)
         need = sum(sum(_storage_nbytes(t)) for t in unique.values())
-        free, total = (int(x) for x in torch.cuda.mem_get_info(onload))
+        free, total = (int(x) for x in cuda_mem_get_info(onload))
         free -= user_budget_reserve_bytes(onload, total)
         cached = max(
             0,
@@ -8053,7 +8083,7 @@ def release_for_decode(
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         need = decode_need_mib(lend, width = width, height = height, batch_size = batch_size)
-        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = _decode_usable_cache_bytes(dev.index)
         if cached is None:
@@ -8124,7 +8154,7 @@ def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
         return False
     import torch
 
-    free, total = (int(x) for x in torch.cuda.mem_get_info(device))
+    free, total = (int(x) for x in cuda_mem_get_info(device))
     free -= user_budget_reserve_bytes(device, total)
     if (free >> 20) >= need_mib + _DECODE_SLACK_MIB:
         return False
@@ -8584,7 +8614,7 @@ def encode_available_mib(device: Any = None) -> Optional[int]:
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -8973,7 +9003,7 @@ def live_reference_shortfall_mib(
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -9577,7 +9607,7 @@ def _stream_unet_instead_of_model_offload(
         onload = torch.device(placement)
         if onload.type != "cuda" or not torch.cuda.is_available():
             return False
-        free, total = (int(x) for x in torch.cuda.mem_get_info(onload))
+        free, total = (int(x) for x in cuda_mem_get_info(onload))
         free_mib = max(0, free - user_budget_reserve_bytes(onload, total)) >> 20
 
         def _mib(m: Any) -> int:
