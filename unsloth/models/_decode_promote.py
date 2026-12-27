@@ -523,6 +523,12 @@ def demote_for_training(model):
     return moved, nbytes
 
 
+def whole_layers_for_export(model):
+    """While experts are cached, their stacks hold other layers' rows, which an older unsloth_zoo exports."""
+    if isinstance(model, torch.nn.Module) and cached_experts(model) is not None:
+        demote_for_training(model)
+
+
 def _after_out_of_memory(swapper):
     """Host RAM layers first retry with the larger floor; otherwise promotion stays off for the process."""
     if (

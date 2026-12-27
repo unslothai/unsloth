@@ -2390,6 +2390,7 @@ def flux3_conditioned_denoise_mib(
     capability: Optional[tuple],
     rocm: bool = False,
     text_tokens: Optional[int] = None,
+    photo_pixels: Optional[int] = None,
 ) -> Optional[int]:
     """None keeps the flat estimate: the rate was measured on L4 / A100-40 only."""
     try:
@@ -2405,7 +2406,8 @@ def flux3_conditioned_denoise_mib(
         h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
         tokens = (
             (w // _FLUX3_PATCH_PIXELS) * (h // _FLUX3_PATCH_PIXELS)
-            + refs * _FLUX3_REFERENCE_TOKENS
+            + (refs - 1) * _FLUX3_REFERENCE_TOKENS
+            + max(_FLUX3_REFERENCE_TOKENS, int(photo_pixels or 0) // _FLUX3_PATCH_PIXELS**2)
             + max(_FLUX3_TEXT_TOKENS, int(text_tokens or 0))
         )
         batch = max(1, int(batch_size or 1))
@@ -9405,6 +9407,9 @@ def apply_memory_plan(
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:
         pass
+    from .diffusion_vae_strips import set_planned_tight
+
+    set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(plan))
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
     from .rocm_shared_mapping import share_pipeline_mapped_weights
 
@@ -9487,6 +9492,7 @@ def apply_memory_plan(
             lowered = _retry_group_offload_lower(pipe, plan, placement, logger, failure)
             if lowered is not None:
                 applied = True
+                set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(lowered))
                 try:
                     pipe._unsloth_applied_plan = lowered
                 except Exception:

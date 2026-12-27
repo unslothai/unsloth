@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import io
+import itertools
+import math
+import struct
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,7 +17,9 @@ import pytest
 torch = pytest.importorskip("torch")
 Image = pytest.importorskip("PIL.Image")
 
+from core.inference import diffusion  # noqa: E402
 from core.inference import diffusion_flux3 as f3  # noqa: E402
+from core.inference import sd_cpp_backend as bk  # noqa: E402
 from core.inference.diffusion_conditioning import match_source_size  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 
@@ -128,8 +135,99 @@ def test_several_photos_reach_the_vae_with_the_first_on_the_output_grid(source):
     )
 
 
-@pytest.mark.parametrize("size", [(592, 448), (1776, 1328), (1024, 1024), (880, 1184)])
-def test_another_scale_or_shape_keeps_the_one_megapixel_reference(size):
+@pytest.mark.parametrize("resolution", [512, 768, 1536, 2048])
+@pytest.mark.parametrize("source", OFF_GRID + ON_GRID)
+def test_at_every_resolution_the_photo_is_read_at_the_size_of_the_output(source, resolution):
+    size = match_source_size(KLEIN, source, resolution)
+    images = [Image.new("RGB", source), Image.new("RGB", (1600, 1200))]
+    assert _edit(_Face(), images[0], size) == [size]
+    assert _edit(_Face(), images, size) == [size, (1168, 880)]
+
+
+@pytest.mark.parametrize(
+    "size, area",
+    [
+        ((1184, 880), 1 << 20),
+        ((2016, 1520), 2016 * 1520),
+        ((592, 448), 1 << 20),
+        ((1024, 1024), 1 << 20),
+    ],
+)
+def test_the_memory_check_prices_a_photo_read_above_one_megapixel(size, area):
+    weight = KLEIN.condition_pixel_weight
+    price = lambda extra: diffusion._guard_condition_pixels(  # noqa: E731
+        KLEIN, True, extra, None, None, ((4032, 3024), *size)
+    )
+    assert price(0) == int(area * weight) and price(2) == int((area + (2 << 20)) * weight)
+
+
+def _native(
+    pictures,
+    size,
+    monkeypatch,
+    disabled = False,
+):
+    monkeypatch.setenv(f3.REFERENCE_MATCH_ENV, "0" if disabled else "1")
+    urls = [_png(p.size) for p in pictures]
+    _w, _h, blobs = bk._native_condition_images(
+        KLEIN, urls[0], urls[1:], None, *size, full_fidelity = False, pad_to_output = False
+    )
+    args = bk._request_ref_image_args(SimpleNamespace(family = KLEIN), blobs, *size)
+    return [Image.open(io.BytesIO(b)).size for b in blobs], args
+
+
+def test_the_native_engine_gets_a_photo_of_the_output_shape_at_its_size(monkeypatch):
+    photo, other = Image.new("RGB", (4032, 3024)), Image.new("RGB", (800, 600))
+    for size, args in (
+        ((592, 448), None),
+        ((1184, 880), None),
+        ((2016, 1520), "vae_input_max_pixels=3064320"),
+    ):
+        assert _native([photo], size, monkeypatch) == ([size], args)
+        assert _native([photo], size, monkeypatch, disabled = True) == ([(4032, 3024)], None)
+    ready = Image.new("RGB", (2016, 1520))
+    assert _native([ready], ready.size, monkeypatch, disabled = True) == ([ready.size], None)
+    for size in ((1024, 1024), (2048, 2048), (1520, 2016)):
+        assert _native([photo], size, monkeypatch) == ([(4032, 3024)], None)
+    assert _native([photo, other], (1184, 880), monkeypatch) == ([(1184, 880), (800, 600)], None)
+    assert _native([photo, other], (2016, 1520), monkeypatch) == ([(4032, 3024), (800, 600)], None)
+
+
+def test_other_families_and_text_pictures_never_ask_for_a_larger_photo():
+    png = [base64.b64decode(_png((2016, 1520)).partition(",")[2])]
+    for name in ("flux.2-klein", "qwen-image-edit"):
+        args = bk._request_ref_image_args(
+            SimpleNamespace(family = SimpleNamespace(name = name)), png, 2016, 1520
+        )
+        assert "vae_input_max_pixels" not in (args or "")
+    assert bk._request_ref_image_args(SimpleNamespace(family = KLEIN), [], 2016, 1520) is None
+
+
+def _engine_size(photo, output, args):
+    limit = int(args.split("=")[1]) if args else 1024 * 1024
+    width = math.sqrt(min(limit, output[0] * output[1]) * photo[0] // photo[1])
+    height = width * photo[1] / photo[0]
+    return tuple(math.floor(side / 16 + 0.5) * 16 for side in (width, height))
+
+
+@pytest.mark.parametrize("resolution", [512, 768, 1024, 1536, 2048])
+def test_in_the_native_engine_the_photo_covers_the_output_at_every_shape(resolution):
+    state, apart = SimpleNamespace(family = KLEIN), 0
+    for a, b in itertools.product(range(1, 25), repeat = 2):
+        if max(a, b) > 3 * min(a, b):
+            continue
+        photo = (a * 3000 // max(a, b), b * 3000 // max(a, b))
+        size = match_source_size(KLEIN, photo, resolution)
+        assert f3.reference_matches(photo, *size)
+        header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", *size)
+        args = bk._request_ref_image_args(state, [header], *size)
+        assert _engine_size(size, size, args) == size
+        apart += _engine_size(photo, size, None) != size
+    assert apart, "without the fit some shapes are 16 px or more apart"
+
+
+@pytest.mark.parametrize("size", [(1024, 1024), (880, 1184)])
+def test_another_shape_keeps_the_one_megapixel_reference(size):
     assert _edit(_Face(), Image.new("RGB", (4032, 3024)), size) == [(1168, 880)]
 
 

@@ -1257,6 +1257,17 @@ def _unsloth_complete_reference_adapter(model):
                 continue
             if ref is not param and ref.shape == param.shape:
                 ref.copy_(param)
+    model._unsloth_trainer_ref = True
+
+
+def _unsloth_drop_trainer_reference(model):
+    # Their reference is the base model; a DPO / KTO copy would also enter the checkpoints and come back on resume.
+    if getattr(model, "_unsloth_trainer_ref", False) and "ref" in model.peft_config:
+        model.delete_adapter("ref")
+
+
+def rl_trainer_drop_trainer_reference(call_args, extra_args):
+    return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
 
 
 def preference_trainer_complete_reference_adapter(function_name, function):
@@ -1369,6 +1380,9 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
+for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
+    RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
+    RL_PRE_ITEMS[_rl_trainer].append(inspect.getsource(_unsloth_drop_trainer_reference))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
@@ -2081,11 +2095,8 @@ def sft_trainer_compute_loss(function_name, function):
                 )
                 loss = per_token_loss.sum() / torch.as_tensor(num_tokens).clamp(min = 1)
                 if self.args.average_tokens_across_devices and num_items_in_batch is not None:
-                    # As TRL / Trainer: tensor parallel ranks share one batch, so they do not count.
-                    tp_size = (
-                        self.get_tp_size() if callable(getattr(self, "get_tp_size", None)) else 1
-                    )
-                    loss = loss * (self.accelerator.num_processes // max(int(tp_size or 1), 1))
+                    from unsloth.models._utils import counted_processes
+                    loss = loss * counted_processes(self)
                 aux_loss = getattr(outputs, "aux_loss", None)
                 if getattr(self, "aux_loss_enabled", False) and aux_loss is not None:
                     # Eval accumulates nothing, and Trainer sets the attribute only inside the training loop (#2464).
@@ -9097,7 +9108,8 @@ def _unsloth_grpo_sample_weight(
     if exclude:
         grouped = _unsloth_grpo_zero_constant_objectives(grouped, grouped)
         variance = nan_variance(grouped, 1).squeeze(1)
-        group_keep = ~torch.isclose(variance.sqrt(), torch.zeros_like(variance))
+        # nan, fewer than two scored completions, is dropped: TRL gives such a group no advantage.
+        group_keep = variance.sqrt() > 1e-8
     else:
         group_keep = torch.ones(grouped.shape[0], dtype = torch.bool, device = grouped.device)
     keep = group_keep.repeat_interleave(num_generations).to(torch.float32).to(lengths.device)
@@ -11367,10 +11379,8 @@ def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
         return inputs, None
     processes = 1
     if getattr(self.args, "average_tokens_across_devices", False):
-        processes = getattr(self.accelerator, "num_processes", 1)
-        counter = getattr(getattr(self, "_get_num_items_in_batch", None), "__code__", None)
-        if "get_tp_size" in getattr(counter, "co_names", ()):
-            processes = processes // max(int(self.get_tp_size() or 1), 1)
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
     if layout["num_items_in_batch"]:
         if processes == 1 or not (
             getattr(self, "use_liger_gkd_loss", False)
@@ -11841,6 +11851,7 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
             self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
         )
     count = lambda x: (x["labels"][:, 1:] != -100).sum()
+    processes = self.accelerator.num_processes
     # TRL repeats each batch per step, so the Trainer's count is too high and does not know the student's answers.
     if window and all("labels" in x for x in window):
         cached = self.__dict__.get("_unsloth_gold_window")
@@ -11850,12 +11861,13 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
                 total = self.accelerator.reduce(total, reduction = "sum")
             cached = self._unsloth_gold_window = (window, total)
         num_items_in_batch = cached[1]
+    else:
+        from unsloth.models._utils import counted_processes
+        processes = counted_processes(self)
     share = count(inputs) / torch.as_tensor(
         num_items_in_batch, device = inputs["labels"].device
     ).clamp_min(1)
-    return share * (
-        self.accelerator.num_processes if self.args.average_tokens_across_devices else 1
-    )
+    return share * (processes if self.args.average_tokens_across_devices else 1)
 
 
 def gold_trainer_compute_loss(function_name, function):
