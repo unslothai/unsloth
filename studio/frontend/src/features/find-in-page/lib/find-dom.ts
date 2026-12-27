@@ -268,7 +268,7 @@ function releaseCaret(held: CaretHold | null): void {
   try {
     field.setSelectionRange(start, end);
   } catch {
-    // Some input types refuse a range. Focus is the half that matters.
+    // Some input types refuse a range.
   }
 }
 

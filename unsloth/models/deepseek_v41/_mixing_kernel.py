@@ -20,7 +20,7 @@ def _mixing_rounds_kernel(
     at = (row[:, None, None] * HC + cell[None, :, None]) * HC + cell[None, None, :]
     ok = (row < rows)[:, None, None]
     comb = tl.load(COMB + at, mask = ok, other = 1.0)
-    # Operation order of DeepseekV41HyperConnection.forward.
+    # Order of DeepseekV41HyperConnection.forward.
     comb = comb / (tl.sum(comb, 1)[:, None, :] + eps)
     for _ in range(0, ROUNDS - 1):
         comb = comb / (tl.sum(comb, 2)[:, :, None] + eps)

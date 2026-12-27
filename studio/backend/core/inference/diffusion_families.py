@@ -1661,10 +1661,17 @@ def _family_from_hub_evidence(
     return detect_family("", override = name) if name else None
 
 
+def _names_another_model(needles: Sequence[str]) -> bool:
+    """A video model or one Unsloth excludes: neither is in this module's image families."""
+    from .video_families import detect_video_family
+    return any(excluded_model_reason(n) or detect_video_family(n) is not None for n in needles)
+
+
 def _family_from_content(
     fam: Optional[DiffusionFamily], repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
+    from .diffusion_own_files import own_prequant_file
 
     path = local_pick_file(repo_id, gguf_filename)
     if not path:
@@ -1675,9 +1682,12 @@ def _family_from_content(
     )
     if fam is None and not vetoed:
         fam = _family_from_gguf_arch(path)
-    name, _ = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
+    name, refused = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
     if name is None:
-        return None
+        if refused or vetoed or _names_another_model(needles):
+            return None
+        own = own_prequant_file(repo_id, gguf_filename)
+        return detect_family(own.base) if own is not None else None
     if fam is not None and fam.name == name:
         return fam
     return detect_family("", override = name)
@@ -2208,12 +2218,27 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
+# Speed-LoRA files run at guidance 1.0. "v2-step2500" is a training step, not a recipe. Mirrored by the UI's namedSteps.
+_FEW_STEP_ROWS = frozenset(
+    {"qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"}
+)
+_NAMED_STEPS = re.compile(
+    r"(?<![0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))"
+)
+
+
+def _named_steps(key: str, needle: str) -> Optional[int]:
+    named = _NAMED_STEPS.search(needle) if key in _FEW_STEP_ROWS else None
+    return int(named.group(1)) if named else None
+
+
 def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
             if name_key_in(row[0], needle):
-                return row
+                steps = _named_steps(row[0], needle)
+                return (row[0], steps, 1.0) if steps else row
     return None
 
 

@@ -50,7 +50,6 @@ export function apiUrl(path: string): string {
 export function isStudioUrl(url: string): boolean {
   const page = typeof window === 'undefined' ? 'http://localhost/' : window.location.href
   try {
-    // Resolve: //x is another host.
     const studio = new URL(apiBase || page)
     return new URL(url, studio).origin === studio.origin
   } catch {
@@ -88,7 +87,7 @@ export function protectedBackendMediaPath(url: string): string | null {
     : null
 }
 
-// Signed URL is the credential: a plain <img> may load it.
+// URL is the credential: <img> may load it.
 export function isSignedGalleryMediaUrl(url: string): boolean {
   if (!isStudioUrl(url)) return false
   const page = typeof window === 'undefined' ? 'http://localhost/' : window.location.href

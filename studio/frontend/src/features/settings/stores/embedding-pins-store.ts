@@ -7,7 +7,7 @@ import { mirrorPins, onPinsRestored } from "../../../lib/pins-mirror.ts";
 
 export const EMBEDDING_PINS_STORAGE_KEY = "unsloth_embedding_pins";
 
-/** Mirrored to the account to survive account-switch purges. */
+/** Mirrored to the account: survives switch purges. */
 interface EmbeddingPinsState {
   pinned: string[];
   togglePin: (model: string) => void;
@@ -27,7 +27,7 @@ function writePins(pinned: string[]): void {
   try {
     localStorage.setItem(EMBEDDING_PINS_STORAGE_KEY, JSON.stringify(pinned));
   } catch {
-    // Storage unavailable; the account copy remains.
+    // No storage.
   }
 }
 

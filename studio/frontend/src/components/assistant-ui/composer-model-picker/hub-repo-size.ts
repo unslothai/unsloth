@@ -7,7 +7,7 @@ import { hubFetch } from "@/lib/hub-fetch";
 import { listFiles } from "@huggingface/hub";
 import { useEffect, useMemo, useState } from "react";
 
-// Sizes summed from files: Hub parameter counts read packed MLX weights at full width.
+// Hub counts packed MLX weights full width.
 const sizes = new Map<string, number | null>();
 const inflight = new Map<string, Promise<number | null>>();
 const FAILURE_COOLDOWN_MS = 5 * 60_000;

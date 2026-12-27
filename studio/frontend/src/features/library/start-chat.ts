@@ -83,7 +83,7 @@ export async function chatAboutMedia(
   const loadingTimer = setTimeout(() => {
     loadingToast = toast.loading(translate(media.attaching));
   }, LOADING_TOAST_DELAY_MS);
-  // Sign-out mid-download must not give the next account's chat the file.
+  // Don't give the next account the file.
   const epoch = getAuthSessionEpoch();
   const startedAt = typeof window === "undefined" ? "" : window.location.pathname;
   try {

@@ -615,6 +615,8 @@ def test_quantised_blocks_survive_group_offload_under_no_grad(
     )
     offloaded = copy.deepcopy(blocks)
     quantize_(offloaded, config())
+    # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+    offloaded.register_buffer("outside", torch.ones(1))
     # Same CPU-quantised weights: fp8 quantised on CPU can be an ulp off CUDA (torch 2.12).
     resident = copy.deepcopy(offloaded).cuda()
     for param in offloaded.parameters():

@@ -215,7 +215,7 @@ export function createGenerationToolRecovery(
     parsedSources.set(card, { result: card.result, sources });
     return sources;
   };
-  // Drop rebuildable sources; withSources re-appends them.
+  // withSources re-adds dropped sources.
   const rebuildableSourceIds = new Set(
     carried.flatMap(({ part }) => {
       const card = searchCard(part);
@@ -244,7 +244,7 @@ export function createGenerationToolRecovery(
     const part = record(entry.part);
     return part?.type === "tool-call" && part.result === undefined;
   });
-  // Id-less cards need one slot each, or all but the last stay running forever.
+  // Id-less cards need one slot each, or all but the last run forever.
   let savedIdless = 0;
   for (const entry of savedPending) {
     const id = record(entry.part)?.backendToolCallId;
@@ -269,7 +269,7 @@ export function createGenerationToolRecovery(
         }
         if (!pending) continue;
       }
-      // Re-read: tool_end can fold this card during the await.
+      // tool_end can fold this card during the await.
       if (record(entry.part)?.result !== undefined) continue;
       armApproval(entry, approvalId, session);
     }

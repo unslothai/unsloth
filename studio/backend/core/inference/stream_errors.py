@@ -22,7 +22,7 @@ KV_STARVATION_MESSAGE = (
     "Context Length in Model settings."
 )
 
-# Messages from llama-server's tool-call parser when it rejects a reply.
+# llama-server's tool-call parser messages.
 _TOOL_PARSE_REJECTIONS = (
     "the model produced output that does not match the expected",
     "failed to parse input at pos",
@@ -35,7 +35,7 @@ _MEDIA_FAILURE_MARKERS = (
     "failed to load image or audio file",
 )
 
-# Must also avoid isContextLimitError's substrings.
+# Must avoid isContextLimitError's substrings.
 _MEDIA_FAILURE_HINT = (
     "The model server could not process an attached image or audio clip. This usually means "
     "there was not enough free GPU memory or KV cache for it while other chats were generating. "
@@ -55,21 +55,8 @@ _NONFINITE_MARKERS = ("non-finite logits",)
 
 
 class LlamaStreamError(RuntimeError):
-    """A mid-stream llama-server failure, carrying a message already fit to show.
-
-    Typed rather than a bare ``RuntimeError`` for two reasons, both in
-    ``routes/inference.py``:
-
-    - ``_friendly_error`` ends with ``return "An internal error occurred"`` for any
-      exception it does not recognise. A bare RuntimeError would have that message
-      swapped out on the chat path, so the cause would still never reach the user
-      even though it now survives the stream loop.
-    - ``_classify_llama_generation_error`` flags an overflow by substring, matching
-      "context" beside "length"/"window". The starvation text above says "context"
-      while explaining that the context is shared, and names the Context Length
-      setting as the remedy, so it would be classified as ``context_length_exceeded``
-      and set the client compacting a conversation that was never too long.
-      ``kv_starvation`` lets that path opt out explicitly.
+    """Typed so routes/inference.py's _friendly_error shows the message; kv_starvation opts out of
+    its context_length_exceeded substring match.
     """
 
     def __init__(
@@ -80,7 +67,7 @@ class LlamaStreamError(RuntimeError):
         kv_starvation: bool = False,
         context_oversize: bool = False,
     ):
-        # Keep the server text: _friendly_error's token-count regex must match it.
+        # _friendly_error's token-count regex must match the server text.
         super().__init__(server_message or friendly)
         self.friendly = friendly
         self.server_message = server_message
@@ -119,7 +106,7 @@ def stopping_word_from_chunk(chunk: Any) -> Optional[str]:
 
 
 def error_message_from_chunk(chunk: Any) -> Optional[str]:
-    """An error of any other shape returns "", not None: it is still an error."""
+    """An error of any other shape returns "", not None."""
     if not isinstance(chunk, dict) or "error" not in chunk:
         return None
     error = chunk["error"]

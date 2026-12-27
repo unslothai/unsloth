@@ -70,7 +70,7 @@ async def forward(
     data: Optional[dict[str, Any]] = None,
     hub_header: bool = False,
 ) -> httpx.Response:
-    """Send one request to Unsloth Studio as ``caller`` and return the buffered response. ``content`` must be bytes, so httpx sets Content-Length: the upload routes answer a streamed body with 411."""
+    """``content`` must be bytes: the upload routes answer a streamed body with 411."""
     if content is not None and not isinstance(content, (bytes, bytearray)):
         raise TypeError("forward() uploads need bytes")
     body = {"params": params, "json": json_body, "content": content, "files": files, "data": data}
@@ -98,12 +98,11 @@ async def _send(
 
 
 def parse_json(body: bytes) -> Any:
-    """Route JSON. ``/load`` and ``/unload`` pad a slow answer with leading spaces to keep tunnels open."""
+    """``/load`` and ``/unload`` pad a slow answer with leading spaces to keep tunnels open."""
     return json.loads(body.strip())
 
 
 def ndjson_last(body: bytes) -> Any:
-    """The last JSON line of an NDJSON stream, which carries the result or the error."""
     lines = [line for line in body.splitlines() if line.strip()]
     if not lines:
         raise ValueError("empty NDJSON body")
