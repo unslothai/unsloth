@@ -288,7 +288,10 @@ def cpu_merge(monkeypatch):
 
 
 @pytest.mark.parametrize("reuse", ["1", "0"])
-def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, monkeypatch, reuse):
+@pytest.mark.parametrize("precreated", [False, True])
+def test_merged_16bit_save_of_packed_moe_lora(
+    moe_case, tmp_path, cpu_merge, monkeypatch, reuse, precreated
+):
     from unsloth.save import unsloth_generic_save
 
     shards = {}
@@ -304,7 +307,13 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
     monkeypatch.setenv("UNSLOTH_GGUF_REUSE_MERGE_BASE", reuse)
     monkeypatch.setattr(gp, "write_gguf_dense_base", record_shards)
     out = tmp_path / "merged"
+    if precreated:
+        out.mkdir(mode = 0o750)
+        original = out.stat()
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    if precreated:
+        assert os.path.samestat(original, out.stat())
+        assert original.st_mode == out.stat().st_mode
     assert shards
     for name, stat in shards.items():
         assert os.path.samestat(stat, (out / name).stat()) == (reuse == "1"), name
@@ -319,8 +328,24 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
     _assert_packed_model_untouched(moe_case)
 
 
+def test_only_a_new_or_empty_folder_takes_the_merge_files(tmp_path):
+    from unsloth.save import _is_new_or_empty_folder
+
+    out = tmp_path / "out"
+    assert _is_new_or_empty_folder(str(out))
+    out.mkdir()
+    assert _is_new_or_empty_folder(str(out))
+    if os.name == "posix":
+        (tmp_path / "link").symlink_to(out, target_is_directory = True)
+        assert not _is_new_or_empty_folder(str(tmp_path / "link"))
+    (out / ".keep").touch()
+    assert not _is_new_or_empty_folder(str(out))
+    assert not _is_new_or_empty_folder(str(out / ".keep"))
+
+
+@pytest.mark.parametrize("precreated", [False, True])
 def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
-    moe_case, tmp_path, cpu_merge, monkeypatch
+    moe_case, tmp_path, cpu_merge, monkeypatch, precreated
 ):
     import inspect
     import shutil
@@ -346,6 +371,8 @@ def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
 
     monkeypatch.setattr(shutil, "disk_usage", limited)
     out = tmp_path / "merged"
+    if precreated:
+        out.mkdir()
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
     _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
 

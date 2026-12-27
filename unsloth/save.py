@@ -3043,6 +3043,15 @@ def _partial_gguf_path(final):
     return os.path.join(head, f"~{os.urandom(4).hex()}.tmp")
 
 
+def _is_new_or_empty_folder(path):
+    """Studio makes the output folder before the merge."""
+    if not os.path.lexists(path):
+        return True
+    return os.path.isdir(path) and not (
+        os.path.islink(path) or os.path.ismount(path) or os.listdir(path)
+    )
+
+
 def _place_gguf_output(src, dst):
     """`os.replace` also overwrites on Windows; `shutil.move` covers what it refuses, such as cross-device moves."""
     if os.path.abspath(src) == os.path.abspath(dst):
@@ -9497,7 +9506,7 @@ def unsloth_generic_save(
                 and save_method == "merged_16bit"
                 and dtype is None
                 and not push_to_hub
-                and not os.path.lexists(save_directory)
+                and _is_new_or_empty_folder(save_directory)
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
