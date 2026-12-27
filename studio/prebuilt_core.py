@@ -2886,7 +2886,7 @@ def swap_into_place(
             backup = install_dir.parent / f".{install_dir.name}.old-{os.getpid()}"
             replace_with_retry(install_dir, backup, attempts = attempts)
         replace_with_retry(staged_root, install_dir, attempts = attempts)
-    except OSError as exc:
+    except BaseException as exc:  # also Ctrl+C during a wait
         restored = False
         if backup is not None and backup.exists() and not install_dir.exists():
             try:

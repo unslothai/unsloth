@@ -1864,6 +1864,37 @@ def test_a_refused_update_keeps_the_runtime_and_names_a_running_server(
     assert ("keeping the installed runtime" in said.out) is not running
 
 
+def test_ctrl_c_while_waiting_puts_the_old_runtime_back(monkeypatch, tmp_path):
+    _install(monkeypatch, tmp_path, _release(tmp_path, OLDER_ZIP, tag = OLDER_TAG))
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    _windows_refuses_the_new_tree(monkeypatch, 99)
+
+    def ctrl_c(_delay):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(M.core.time, "sleep", ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        _main_install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), "--force")
+    assert _tree_digest(root) == before
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+    reason = "needs POSIX permissions and an account they bind",
+)
+def test_a_folder_that_cannot_be_entered_is_reported(tmp_path, capsys):
+    parent = tmp_path / "locked"
+    parent.mkdir()
+    parent.chmod(0)
+    try:
+        code = M.main(["--install-dir", str(parent / "audio.cpp"), "--accelerator", "cpu"])
+    finally:
+        parent.chmod(0o700)
+    assert code == M.EXIT_FAILED
+    assert "error: the audio.cpp runtime could not be installed" in capsys.readouterr().err
+
+
 def test_downloads_are_retried(monkeypatch, tmp_path):
     import io
     import urllib.error

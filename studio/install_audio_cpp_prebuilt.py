@@ -1417,8 +1417,8 @@ def _swap_in(tree: Path, target: Path) -> Optional[Path]:
         _retire_tree(target, retired)
     try:
         core.replace_with_retry(tree, target)
-    except OSError:
-        if retired is not None:
+    except BaseException:  # also Ctrl+C during a wait
+        if retired is not None and not target.exists():
             core.replace_with_retry(retired, target)
         raise
     return retired
@@ -2098,13 +2098,18 @@ def _install_locked(
 
 
 def _report_denied(exc: PermissionError, target: Path) -> int:
-    if _tree_in_use(target):
+    try:
+        in_use = _tree_in_use(target)
+        kept = _intact_install(target, read_install_record(target)) is not None
+    except OSError:  # a folder this account cannot enter
+        in_use = kept = False
+    if in_use:
         print(
             f"error: the audio.cpp runtime is in use ({exc}); stop Unsloth Studio and retry",
             file = sys.stderr,
         )
         return EXIT_BUSY
-    if _intact_install(target, read_install_record(target)) is not None:
+    if kept:
         # setup.sh and setup.ps1 match this line.
         print("audio.cpp: update failed; keeping the installed runtime", flush = True)
     cause = (

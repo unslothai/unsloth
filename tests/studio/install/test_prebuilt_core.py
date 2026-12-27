@@ -765,6 +765,22 @@ def test_a_first_install_that_stays_refused_is_not_called_busy(monkeypatch, tmp_
     assert 0 < sum(waits) < 10
 
 
+def test_ctrl_c_while_waiting_puts_the_old_install_back(monkeypatch, tmp_path):
+    install_dir, staged_root = tmp_path / "whisper.cpp", tmp_path / "staged"
+    for folder, version in ((install_dir, "old"), (staged_root, "new")):
+        folder.mkdir()
+        (folder / "version").write_text(version)
+    _windows_refuses(monkeypatch, staged_root, 99)
+
+    def ctrl_c(_delay):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(core.time, "sleep", ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        core.swap_into_place(staged_root, install_dir)
+    assert (install_dir / "version").read_text() == "old"
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason = "only Windows refuses such a rename")
 def test_windows_renames_a_new_folder_once_a_scanner_lets_go(tmp_path):
     staged_root, install_dir = tmp_path / "staged", tmp_path / "whisper.cpp"
