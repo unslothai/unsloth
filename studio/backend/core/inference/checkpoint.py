@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compaction resets the epoch, keeping each standing instruction and standing rule of the user verbatim."""
+"""Compaction resets the epoch but keeps the user's standing instructions and rules verbatim."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# "rolling" is the old window policy, kept as an escape hatch.
+# "rolling" is the old window policy, an escape hatch.
 CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().lower()
 _INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 
@@ -63,7 +63,7 @@ _INTERRUPTED_THOUGHT = "[Reasoning interrupted by the context limit.]"
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
-# Half as many lines again where the token limit has room for that many of usual length.
+# Half as many lines again if the token limit has room for them.
 _LINE_TOKENS = 50
 
 _CALENDAR_SERIES = {
@@ -72,7 +72,7 @@ _CALENDAR_SERIES = {
     for name in names
     if name
 }
-# Each value in a restriction or inclusion can stay binding, even in a long series.
+# Each value of a restriction or inclusion can stay binding, even in a series.
 _CUMULATIVE_RULE = re.compile(
     r"\b(?:always|never|must|not|no|nor|none|only|cannot|without|except|kept|hidden|banned|"
     r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor|"
@@ -91,10 +91,10 @@ _TASK_UPDATE = re.compile(
 )
 _WORD = re.compile(rf"[{UNSPACED}]+|[{LATIN}]+|[^\W\d_{LATIN}{UNSPACED}]+")
 _ASKS = re.compile("[?？؟]")
-# A sentence with its end; a point inside a name or a number ends nothing.
+# A sentence with its end; a point in a name or number ends none.
 _SENTENCE = re.compile(r"(?:[^.!?\n。！？؟।]|[.!](?!\s|$))+([.!?\n。！？؟।]|$)")
 _NO_SPACES = re.compile(rf"[{UNSPACED}]")
-# Of the later statements on a line's subject: how many count, and the share of their words that must be about it.
+# Later statements on a line's subject: how many count, and what share of their words must be about it.
 _MAX_ABOUT, _ABOUT = 3, 0.1
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
@@ -119,9 +119,9 @@ _NOT_SEARCHABLE = (
     "turn, so answer from what you have rather than saying you will look it up."
 )
 _NOT_KEPT = "Nothing else that was said there is kept, so answer from what you have."
-# Only the delimiters, so a user writing about the feature is not mangled.
+# Only the delimiters: a user may write about the feature.
 _DELIMITERS = re.compile(r"</?carried_forward>", re.IGNORECASE)
-# How the composer starts each attachment it appends after the typed words.
+# How the composer starts each appended attachment.
 _ATTACHMENT = re.compile(
     r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n"
     r"|<(attachment|attachment_lines|pasted_text) name=[^\n]*>\n(?s:.*?)\n</\1>"
@@ -175,7 +175,7 @@ def _only_asks(text: str) -> bool:
 
 
 def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
-    """For a request the later statements on its subject, the one that is most about it first."""
+    """A request's later statements on its subject, closest first."""
     first: dict[int, set[str]] = {}
     subjects: dict[int, set[str]] = {}
     mentions: dict[str, list[int]] = {}
@@ -204,7 +204,7 @@ def _later_about(texts: dict[int, str]) -> Callable[[int], list[int]]:
             if words <= first[index] & first[request] or _only_asks(texts[index]):
                 continue
             share = len(words) / len(subjects[index])
-            # An older one counts when it tells of something else or is more about the subject.
+            # An older one counts if about something else or more about the subject.
             if share >= _ABOUT and (words - seen or share > max(about)[0]):
                 about.append((share, index))
                 seen |= words
@@ -221,8 +221,8 @@ def _pick(
     reserve_oldest: bool = False,
     worked: Collection[int] = (),
 ) -> list[str]:
-    """With ``reserve_oldest`` by rank: the newest request, the opening, what changed it, the second one,
-    other statements, finished requests. No line stays without the later one that changes it."""
+    """``reserve_oldest`` ranks: newest request, opening and its changes, second request, other
+    statements, finished requests. No line stays without the later one that changes it."""
     newest_position = {found[0]: index for index, found in enumerate(entries) if found}
 
     def _walk(order: list[int]) -> list[str]:
@@ -249,7 +249,7 @@ def _pick(
         return _CUMULATIVE_RULE.search(entries[index][0]) is not None
 
     def _recent_first(order: list[int]) -> list[int]:
-        """Defer older variants only after three requests vary the same number or calendar label."""
+        """Defer older variants once three requests vary the same number or calendar label."""
         samples: list[tuple[list[str], dict[int, tuple[str, str]]]] = []
         deferred: set[str] = set()
         for index in order:
@@ -293,8 +293,8 @@ def _pick(
     updates = [index for index in takeable if _TASK_UPDATE.search(texts[index])]
 
     def _finished(index: int) -> bool:
-        """An answered question, or a request the tools were used for that sets no rule. A question beside
-        another sentence counts as a statement: that one may tell a fact."""
+        """A lone question, or a request the tools worked on that sets no rule. A sentence beside a
+        question may tell a fact."""
         if _ASKS.search(texts[index]):
             return _only_asks(texts[index])
         return index in worked and not _sets_rule(index) and index not in updates
@@ -314,7 +314,7 @@ def _pick(
         later = about(opening if text == texts[opening] else newest_position[text])
         needed = {texts[i] for i in later if entries[i][1] <= max_tokens}
         missing = needed.difference(chosen)
-        # Not waiting for a change that is outdated itself, unless the opening would stand without any.
+        # A change outdated itself is not waited for, unless the opening would stand without any.
         return not missing <= left_out or text == texts[opening] and missing == needed != set()
 
     while True:
@@ -365,7 +365,7 @@ def _select_items(
             request = index
         elif request is not None and group[0].get("tool_calls"):
             names = {(call.get("function") or {}).get("name") for call in group[0]["tool_calls"]}
-            # Its own notes and a look into the chat are no work: Studio adds the latter to any turn.
+            # Notes and chat search are no work: Studio adds the latter to any turn.
             if names - {"search_conversation", "update_todos"}:
                 worked.add(request)
         if group[-1].get("role") == "assistant" and not group[-1].get("tool_calls"):
@@ -440,7 +440,7 @@ def _block_items(text: str) -> list[str]:
     items: list[str] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
-        # Not splitlines: only a newline is indented, and pasted text can hold other line breaks.
+        # Not splitlines: only newlines are indented; pasted text can hold other breaks.
         for line in body.split("\n"):
             if line.startswith("- "):
                 if current:
@@ -505,7 +505,7 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
 
 
 def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
-    """Groups after the newest user message, minus the last, which `truncate_oldest_messages` always keeps."""
+    """Groups after the newest user message, minus the last (`truncate_oldest_messages` keeps it)."""
     groups = window_groups(messages)
     newest = newest_users_group(groups)
     live: list[list[dict]] = []
@@ -619,7 +619,7 @@ def _older_exchanges(messages: list[dict], span: tuple[int, ...]) -> list[int]:
 
 
 def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, ...]]:
-    """Smaller forms: arguments can stay large; a long reply must not cost its picture the place."""
+    """Smaller forms: arguments can stay large; a long reply must not cost its picture."""
     forms = [span]
     if len(span) > 2:
         forms.append((span[0], span[-1]))
@@ -640,7 +640,7 @@ def _has_image(message: dict) -> bool:
 def _recap_turns(
     messages: list[dict], kept: list[dict], source: Optional[list[dict]]
 ) -> list[tuple[int, ...]]:
-    """Last-cut turn, then newest image turn; anchored on the compaction edge so replays pick the same ones."""
+    """Last-cut turn, then newest image turn; from the compaction edge, so replays pick the same."""
     alive = {id(message) for message in kept}
     followup = _followup_index(messages, source)
     if followup is None or id(messages[followup]) not in alive or has_unpriced_media(kept):
@@ -755,7 +755,7 @@ def _with_turns(
 def _first_fit(
     count: Callable[[int], int], first: int, opening: int, sizes: list[int], total: int, line: int
 ) -> int:
-    """First release past `first` (itself over `line`) that fits, else the last; counts only fall, so guess."""
+    """First release past `first` (over `line`) that fits, else the last; counts only fall, so guess."""
     low, high = first, first + len(sizes)
     low_tokens = opening
     freed = [0, *accumulate(sizes)]
@@ -817,7 +817,7 @@ def _with_block(
             estimate_message = estimate_message,
         )
     if not items:
-        # The old block must still go: `_append_to_system` returns early on an empty one.
+        # The old block must still go: `_append_to_system` skips an empty one.
         return _without_block(kept), ""
     text = render_checkpoint(items, searchable = _resolved(searchable), client_history = client_history)
     return _append_to_system(kept, text), text
@@ -853,8 +853,7 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
 
 
 def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
-    """Whether a prompt with its earlier thoughts stays within ``line``; no if it cannot be counted.
-    No token is shorter than a character of ``prompt``, so a short one is not counted."""
+    """Uncountable is no. A token has at least one character of ``prompt``, so a short one is not counted."""
     try:
         return bool(prompt) and len(json.dumps(prompt, default = str)) <= line or count() <= line
     except Exception:  # noqa: BLE001 -- the prompt without them is the one that always worked
@@ -862,7 +861,7 @@ def earlier_thoughts_fit(line: int, prompt, count: Callable[[], int]) -> bool:
         return False
 
 
-# "<think></think>" and its newlines: 4 as their own tokens, 12 with the tokenizer of Llama 2.
+# "<think></think>" and newlines: 4 as own tokens, 12 with Llama 2's tokenizer.
 _EMPTY_TAGS_TOKENS = 12
 
 
@@ -890,7 +889,7 @@ def fit_old_thoughts_first(
         if before <= target:
             return messages, None
 
-    # Turn end for each thought that may leave; what this request left out before stays out.
+    # Turn end for each thought that may leave; what already left stays out.
     ends = {id(m.source): 0 for m in messages if isinstance(m, WithoutThought)}
     stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
     asked = _followup_index(messages, kwargs.get("checkpoint_source"))
@@ -959,7 +958,7 @@ def fit_old_thoughts_first(
                     low = middle + 1
     if shown is None:
         shown, line = fitted, target + (window - target) // 4
-        # What the switch may still add before the running turn's steps: empty tags, thoughts in text.
+        # The switch may still add empty tags and text thoughts before this turn's steps.
         past = list(shown)
         while past and (
             past[-1].get("tool_calls") or past[-1].get("role") not in ("user", "assistant")
@@ -1015,7 +1014,7 @@ def fit_checkpoint_context(
     searchable: bool = True,
     client_history: bool = False,
     estimate_message: Callable[[dict], int] = estimate_message_tokens,
-    # Only for the live turn a reset holds, so the next tool call does not reset again.
+    # Only for a reset's live turn, so the next tool call does not reset again.
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     recovering_thought: bool | str = False,
@@ -1221,7 +1220,7 @@ def fit_checkpoint_context(
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
         empty, restated = left_out.get()
-        # The place of a look-up that left stays empty, but no turn that was here leaves for it.
+        # A look-up that left keeps its place empty, but no turn leaves for it.
         for line in dict.fromkeys((prompt_target - empty, prompt_target)):
             projected, block, current_tokens, turns, retained = _settle(
                 fitted, line, restate = restate, exchanges = sticky_exchanges, most = restated
@@ -1304,7 +1303,7 @@ def fit_checkpoint_context(
         if first < len(live) and not (recovering_thought and force_reset):
             opening, slack = _release(first)[0], 0
             if restate:
-                # A recap turn can drop its own quoted words and a filler from the prompt; bytes bound their tokens.
+                # A recap turn can drop its quoted words and a filler; bytes bound their tokens.
                 quoted = _project(opening)[1] + _OMITTED_TOOL_EXCHANGE
                 slack = len(quoted.encode("utf-8", "surrogatepass"))
             tokens = _count_release(first)
@@ -1343,7 +1342,7 @@ def fit_checkpoint_context(
         initial_tokens = current_tokens = count_tokens(list(messages))
         measured = list(messages)
 
-    # A block made for a larger window can be all that is over the line: then its shorter form goes out.
+    # If only a block made for a larger window is over the line, its shorter form goes out.
     block_shrank = dropped == 0 and current_tokens <= prompt_target < initial_tokens
     if dropped == 0 and current_tokens <= prompt_target and not block_shrank:
         return messages, None
@@ -1353,7 +1352,7 @@ def fit_checkpoint_context(
         projected = list(messages)
 
     if current_tokens > prompt_target and block:
-        # One turn plus block still does not fit: drop the block; the user message outranks it.
+        # One turn plus block does not fit: drop the block, the user message outranks it.
         projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
