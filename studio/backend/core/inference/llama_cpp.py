@@ -19216,8 +19216,7 @@ _PIN_OPT_INS = (
         host = _arm64_windows,
         gpu_only = True,
     ),
-    # An idle server saves its chats before the next one needs the slot: on an RTX 4090 the first token of a short Qwen4 prompt after a
-    # 32K chat comes after 82 instead of 259 ms. The marker is a repair: before it a saved chat could take more RAM than --cache-ram.
+    # unslothai/llama.cpp#976: an idle server saves its chats early. Without the repair (#1026) they could take more RAM than --cache-ram.
     _PinOptIn(
         "LLAMA_SERVER_IDLE_SAVE",
         "UNSLOTH_SERVER_IDLE_SAVE",
