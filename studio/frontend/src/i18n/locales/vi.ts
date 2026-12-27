@@ -3870,7 +3870,8 @@ export const vi = {
         noGpu: "Không thấy GPU",
         gpuUnusable: "Không dùng được GPU",
         gpuUnusableDetail: "Đã phát hiện nhưng PyTorch không thể sử dụng",
-        gpuMissingDetail: "Đã ngừng phản hồi. Hãy kiểm tra kết nối rồi khởi động lại máy tính.",
+        gpuMissingDetail: "Ngừng phản hồi lúc {lost}. Hãy kiểm tra kết nối rồi khởi động lại máy tính.",
+        gpuReturnedDetail: "Mất kết nối lúc {lost}, trở lại lúc {back}. Hãy kiểm tra kết nối.",
         detailedView: "Chế độ xem chi tiết",
         detailedViewDescription:
           "Hiển thị tải, nhiệt độ và công suất của từng GPU trong cửa sổ nổi.",

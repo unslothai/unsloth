@@ -3626,7 +3626,8 @@ export const ko = {
         noGpu: "인식되는 GPU 없음",
         gpuUnusable: "GPU 사용 불가",
         gpuUnusableDetail: "감지되었지만 PyTorch에서 사용할 수 없습니다",
-        gpuMissingDetail: "응답이 멈췄습니다. 연결을 확인한 다음 컴퓨터를 다시 시작하세요.",
+        gpuMissingDetail: "{lost}에 응답이 멈췄습니다. 연결을 확인한 다음 컴퓨터를 다시 시작하세요.",
+        gpuReturnedDetail: "{lost}에 끊겼다가 {back}에 다시 연결되었습니다. 연결을 확인하세요.",
         detailedView: "자세히 보기",
         detailedViewDescription:
           "플로팅 창에 각 GPU의 부하, 온도, 전력을 표시합니다.",

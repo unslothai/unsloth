@@ -19,10 +19,14 @@ def poll(monkeypatch):
     calls = []
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setattr(gpu_dropout, "_seen", {})
-    monkeypatch.setattr(gpu_dropout, "_suspects", set())
-    monkeypatch.setattr(gpu_dropout, "_missing", set())
+    monkeypatch.setattr(gpu_dropout, "_suspects", {})
+    monkeypatch.setattr(gpu_dropout, "_drops", {})
     monkeypatch.setattr(gpu_dropout, "_checked_at", None)
-    monkeypatch.setattr(gpu_dropout.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        gpu_dropout,
+        "time",
+        SimpleNamespace(monotonic = lambda: clock["now"], time = lambda: clock["now"]),
+    )
 
     def read(*rows, code = 0, stderr = "", wait = 30.0):
         def run_smi(*args, **kwargs):
@@ -31,17 +35,27 @@ def poll(monkeypatch):
 
         monkeypatch.setattr(nvidia, "run_smi", run_smi)
         clock["now"] += wait
-        return gpu_dropout.missing_gpus()
+        return gpu_dropout.dropouts()
 
     read.calls = calls
     return read
 
 
-def test_a_card_is_reported_after_two_reads_and_cleared_when_it_returns(poll):
-    assert poll(A, B, C) == []
-    # Cards renumber when one goes, so identity is the uuid.
-    assert poll(A, B) == []
-    assert poll(A, B) == [C_CARD]
+def test_a_drop_is_timed_from_the_first_missed_read_and_kept_after_the_return(poll):
+    assert poll(A, B, C) == []  # 1030
+    assert poll(A, B) == []  # 1060
+    lost = {**C_CARD, "lost_at": 1060.0, "returned_at": None}
+    assert poll(A, B) == [lost]
+    assert poll(A, B) == [lost]
+    back = {**lost, "returned_at": 1150.0}
+    assert poll(A, B, C) == [back]
+    assert poll(A, B) == [back]
+    assert poll(A, B) == [{**C_CARD, "lost_at": 1180.0, "returned_at": None}]
+
+
+def test_one_missed_read_leaves_no_trace(poll):
+    poll(A, B, C)
+    poll(A, B)
     assert poll(A, B, C) == []
     assert poll(A, B) == []
 
@@ -50,7 +64,8 @@ def test_an_error_naming_the_lost_card_counts_without_any_rows(poll):
     poll(A, B, C)
     lost = "Unable to determine the device handle for GPU0000:0B:00.0: GPU is lost."
     poll(stderr = lost, code = 15)
-    assert poll(stderr = lost, code = 15) == [C_CARD]
+    (drop,) = poll(stderr = lost, code = 15)
+    assert (drop["pci_id"], drop["returned_at"]) == (C_CARD["pci_id"], None)
 
 
 @pytest.mark.parametrize("code", [0, 6, 9, 255])
@@ -81,4 +96,14 @@ def test_a_missing_nvidia_smi_is_silent(monkeypatch, poll):
 
     monkeypatch.setattr(nvidia, "run_smi", absent)
     monkeypatch.setattr(gpu_dropout, "_checked_at", None)
-    assert gpu_dropout.missing_gpus() == []
+    assert gpu_dropout.dropouts() == []
+
+
+@pytest.mark.parametrize(("rows", "reads"), [((A,), 1), ((A, B), 4)])
+def test_the_background_watch_leaves_a_lone_card_asleep(poll, monkeypatch, rows, reads):
+    poll(*rows)
+    poll.calls.clear()
+    monkeypatch.setattr(gpu_dropout, "_CHECK_EVERY_S", 0.0)
+    waits = iter([False, False, False, True])
+    gpu_dropout._watch(SimpleNamespace(wait = lambda timeout: next(waits)))
+    assert len(poll.calls) == reads

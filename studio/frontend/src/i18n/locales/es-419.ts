@@ -3910,7 +3910,8 @@ export const es419 = {
         noGpu: "No hay GPU visible",
         gpuUnusable: "GPU no utilizable",
         gpuUnusableDetail: "Detectada, pero PyTorch no puede usarla",
-        gpuMissingDetail: "Dejó de responder. Revisa su conexión y reinicia la computadora.",
+        gpuMissingDetail: "Dejó de responder: {lost}. Revisa su conexión y reinicia la computadora.",
+        gpuReturnedDetail: "Se desconectó: {lost}; volvió: {back}. Revisa su conexión.",
         detailedView: "Vista detallada",
         detailedViewDescription:
           "Muestra la carga, temperatura y consumo de cada GPU en la ventana flotante.",

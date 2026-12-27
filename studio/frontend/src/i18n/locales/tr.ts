@@ -3862,7 +3862,8 @@ export const tr = {
         noGpu: "Görünür GPU yok",
         gpuUnusable: "GPU kullanılamıyor",
         gpuUnusableDetail: "Algılandı, ancak PyTorch kullanamıyor",
-        gpuMissingDetail: "Yanıt vermeyi bıraktı. Bağlantısını kontrol edin, ardından bilgisayarı yeniden başlatın.",
+        gpuMissingDetail: "Yanıt vermeyi bıraktı: {lost}. Bağlantısını kontrol edin, ardından bilgisayarı yeniden başlatın.",
+        gpuReturnedDetail: "Bağlantı koptu: {lost}, geri geldi: {back}. Bağlantısını kontrol edin.",
         detailedView: "Ayrıntılı görünüm",
         detailedViewDescription:
           "Kayan pencerede her GPU'nun yükünü, sıcaklığını ve güç tüketimini gösterin.",

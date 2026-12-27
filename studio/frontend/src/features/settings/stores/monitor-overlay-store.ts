@@ -29,6 +29,8 @@ interface MonitorOverlayState {
   setShowModelBreakdown: (show: boolean) => void;
   setDetailMetric: (metric: MonitorDetailMetric, on: boolean) => void;
   setRefreshMs: (ms: number) => void;
+  dismissedDropouts: string[];
+  dismissDropout: (key: string) => void;
 }
 
 export const useMonitorOverlayStore = create<MonitorOverlayState>()(
@@ -56,6 +58,9 @@ export const useMonitorOverlayStore = create<MonitorOverlayState>()(
           };
         }),
       setRefreshMs: (ms) => set({ refreshMs: monitorRefreshMs(ms) }),
+      dismissedDropouts: [],
+      dismissDropout: (key) =>
+        set((state) => ({ dismissedDropouts: [...state.dismissedDropouts, key].slice(-20) })),
     }),
     {
       name: "unsloth_monitor_overlay",

@@ -19,6 +19,7 @@ from . import nvidia
 logger = get_logger(__name__)
 
 _CHECK_EVERY_S = 30.0
+_WATCH_EVERY_S = 60.0
 # "Unable to determine the device handle for GPU0000:0B:00.0: GPU is lost."
 _LOST_CARD = re.compile(
     r"device handle for GPU\s*([0-9a-f]+:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])", re.IGNORECASE
@@ -26,8 +27,9 @@ _LOST_CARD = re.compile(
 
 _lock = threading.Lock()
 _seen: dict[str, dict[str, Any]] = {}
-_suspects: set[str] = set()
-_missing: set[str] = set()
+# uuid -> time of the first read that missed it
+_suspects: dict[str, float] = {}
+_drops: dict[str, dict[str, Any]] = {}
 _checked_at: Optional[float] = None
 
 
@@ -73,8 +75,33 @@ def _absent_now() -> Optional[set[str]]:
     return set(_seen) - present if present else None
 
 
-def missing_gpus() -> list[dict[str, Any]]:
-    global _suspects, _missing, _checked_at
+def _record(absent: set[str]) -> None:
+    now = time.time()
+    for uuid in absent:
+        first_missed = _suspects.setdefault(uuid, now)
+        # Two reads in a row, so a driver reset is not reported.
+        if first_missed == now or (uuid in _drops and _drops[uuid]["returned_at"] is None):
+            continue
+        _drops[uuid] = {"lost_at": first_missed, "returned_at": None}
+        card = _seen[uuid]
+        logger.warning("%s at %s stopped responding to nvidia-smi", card["name"], card["pci_id"])
+    for uuid in set(_suspects) - absent:
+        del _suspects[uuid]
+        drop = _drops.get(uuid)
+        if drop is not None and drop["returned_at"] is None:
+            drop["returned_at"] = now
+            card = _seen[uuid]
+            logger.warning(
+                "%s at %s is answering nvidia-smi again after %.0f s",
+                card["name"],
+                card["pci_id"],
+                now - drop["lost_at"],
+            )
+
+
+def dropouts() -> list[dict[str, Any]]:
+    """Each card's latest drop, kept after it returns: a loose riser comes and goes."""
+    global _checked_at
     with _lock:
         now = time.monotonic()
         if _checked_at is None or now - _checked_at >= _CHECK_EVERY_S:
@@ -85,16 +112,22 @@ def missing_gpus() -> list[dict[str, Any]]:
                 logger.debug("Could not check for missing GPUs: %s", e)
                 absent = None
             if absent is not None:
-                # Two reads in a row, so a driver reset is not reported.
-                confirmed = absent & (_suspects | _missing)
-                for uuid in confirmed - _missing:
-                    card = _seen[uuid]
-                    logger.warning(
-                        "%s at %s stopped responding to nvidia-smi", card["name"], card["pci_id"]
-                    )
-                _suspects, _missing = absent, confirmed
+                _record(absent)
         return [
-            {"name": card["name"], "pci_id": card["pci_id"]}
-            for uuid, card in _seen.items()
-            if uuid in _missing
+            {"name": _seen[uuid]["name"], "pci_id": _seen[uuid]["pci_id"], **drop}
+            for uuid, drop in _drops.items()
         ]
+
+
+def _watch(stop: threading.Event) -> None:
+    dropouts()
+    while not stop.wait(_CHECK_EVERY_S if _suspects else _WATCH_EVERY_S):
+        # nvidia-smi wakes a sleeping laptop GPU, so a lone card is left alone.
+        if len(_seen) > 1:
+            dropouts()
+
+
+def start_watch() -> threading.Event:
+    stop = threading.Event()
+    threading.Thread(target = _watch, args = (stop,), name = "gpu-dropout-watch", daemon = True).start()
+    return stop

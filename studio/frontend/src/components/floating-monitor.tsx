@@ -24,6 +24,7 @@ import {
   unusableGpuNames,
   vramCards,
 } from "./monitor-cards";
+import { DismissDropout, GpuDropoutNote, useGpuDropouts } from "./gpu-dropouts";
 import { MeterRow, MemoryShareBar } from "./monitor-memory";
 import { displayedInferenceCards, poolSplit } from "./monitor-share";
 import type { LoadedModelEntry } from "@/features/loaded-models";
@@ -197,7 +198,7 @@ function GpuSection({
 }: {
   name: string;
   title?: string;
-  tag?: string;
+  tag?: ReactNode;
   row?: GpuTelemetryRow;
   children?: ReactNode;
 }) {
@@ -758,7 +759,7 @@ function FloatingMonitorPanel({
     separateInferenceGpu &&
     ggufCards.length === 0 &&
     !separateInferenceGpu.devices.every((device) => device.is_displayed_gpu === true);
-  const missingGpus = systemInfo.gpu?.missing_devices ?? [];
+  const gpuDropouts = useGpuDropouts(systemInfo);
   const unusableGpus = ramKnown ? unusableGpuNames(systemInfo) : [];
 
   const showSpeed = useMonitorOverlayStore((state) => state.showSpeed);
@@ -1118,11 +1119,15 @@ function FloatingMonitorPanel({
                     </GpuSection>
                   </div>
                 ))}
-                {missingGpus.map(({ name, pci_id }) => (
-                  <div key={pci_id} className={SECTION_CLASS} data-testid="floating-monitor-gpu-missing">
-                    <GpuSection name={shortCardName(name)} title={`${name} · ${pci_id}`}>
-                      <div role="status" className="text-ui-11 leading-4 text-amber-600 dark:text-amber-400">
-                        {t("settings.resources.liveMonitor.gpuMissingDetail")}
+                {gpuDropouts.map((drop) => (
+                  <div key={drop.pci_id} className={SECTION_CLASS} data-testid="floating-monitor-gpu-dropout">
+                    <GpuSection
+                      name={shortCardName(drop.name)}
+                      title={`${drop.name} · ${drop.pci_id}`}
+                      tag={<DismissDropout drop={drop} />}
+                    >
+                      <div className="text-ui-11 leading-4">
+                        <GpuDropoutNote drop={drop} />
                       </div>
                     </GpuSection>
                   </div>
