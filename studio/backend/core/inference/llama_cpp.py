@@ -12102,6 +12102,9 @@ _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 # The shared assistant never mirrors the prompt, so its micro-batch can be 64 rows.
 _GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
 _GEMMA_RESIDENT_DRAFT_UB = 64
+# Gemma-4-26B with one long chat and its drafter on a 24 GB Vulkan card.
+_GEMMA26_VK_ROOM_ENV = "UNSLOTH_GEMMA26_VK_ROOM"
+_GEMMA26_VK_ROOM_MIB = 32
 
 
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
@@ -53638,6 +53641,49 @@ class LlamaCppBackend:
                                 _spec_canon_requested == "auto" and not _user_named_batch
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
+
+                    # The drafter reads the target's K/V through a Vulkan backend of its own, which keeps a second
+                    # copy of it. With 151,296 tokens full and four pictures only 233 MiB of 24 GB stayed free.
+                    if (
+                        _moe_switch(_GEMMA26_VK_ROOM_ENV) != "off"
+                        and is_vulkan_backend
+                        and self._architecture == "gemma4"
+                        and "gemma-4-26b" in os.path.basename(model_path or "").lower()
+                        and cache_type_kv in (None, "f16")  # q8_0 leaves 821 MiB free
+                        and not use_fit
+                        and not explicit_ctx
+                        and not args_that_plan(extra_args)
+                        and n_parallel == 1
+                        and len(gpus) == 1
+                        and 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
+                        and _mtp_will_engage
+                        and _mtp_reserves_gpu
+                        and 131072 <= effective_ctx == _vram_fit_ctx
+                        and effective_ctx < original_ctx
+                    ):
+
+                        def _held(ctx: int) -> int:
+                            return (
+                                _kv_bytes(ctx)
+                                + _cc_bytes(ctx)
+                                + _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                                + ctx * 4096  # the drafter's copy: one layer, f16
+                            )
+
+                        _room_ctx = effective_ctx
+                        while (
+                            _held(effective_ctx) - _held(_room_ctx) < _GEMMA26_VK_ROOM_MIB * 1024**2
+                        ):
+                            _room_ctx -= 256
+                        logger.info(
+                            "Auto context %d -> %d: %d MiB more of the card stay free for the drafter's copy of "
+                            "the K/V cache (%s=0 turns it off).",
+                            effective_ctx,
+                            _room_ctx,
+                            _GEMMA26_VK_ROOM_MIB,
+                            _GEMMA26_VK_ROOM_ENV,
+                        )
+                        effective_ctx = max_available_ctx = _vram_fit_ctx = _room_ctx
 
                     _mtp_reserve_bytes = (
                         _mtp_bytes(effective_ctx, n_parallel, _effective_ubatch)
