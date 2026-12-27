@@ -1631,6 +1631,12 @@ def _unquoted_glob_indexes(text: str, tokens: "list[str]", punctuation: str) -> 
     if not any(char in _GLOB_CHARS for char in text) or _QUOTED_GLOB_MARK in text:
         return frozenset()
     states = _shell_quote_states(text)
+    # The `*` in `${f#*:}` is no file pattern.
+    at = text.find("${")
+    while at >= 0:
+        end = _brace_param_span(text, at)
+        states[at:end] = ["$"] * (end - at)
+        at = text.find("${", end)
     masked = "".join(
         _QUOTED_GLOB_MARK if char in _GLOB_CHARS and states[index] else char
         for index, char in enumerate(text)
@@ -8889,12 +8895,13 @@ def _terminal_is_high_risk(
         return True
     # quoted_newlines_kept is scanned too: a quoted newline is data (it ends a sed comment).
     for text in {normalized, expanded, quoted_newlines_kept}:
+        if _as_run:
+            # Marked, not only here: the helpers below lex the text again.
+            text = text.replace("#", _HASH_MARK)
         try:
             lexer = shlex.shlex(text, posix = True, punctuation_chars = ";&|()")
             lexer.whitespace_split = True
-            if _as_run:
-                lexer.commenters = ""
-            tokens = list(lexer)
+            tokens = [token.replace(_HASH_MARK, "#") for token in lexer]
         except ValueError:
             return True
         # The sandbox dir is a working dir, not a boundary: absolute operands can reach the user's files.

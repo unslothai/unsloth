@@ -251,3 +251,18 @@ def test_what_bash_runs_of_random_lines_is_what_asks(tmp_path):
             risky_runs += 1
             assert _asks(command), (command, risky)
     assert risky_runs > 100
+
+
+@pytest.mark.parametrize("name", ["${f#*:}", "${f##*:}", "${f%%*:}", "${f/*:/}"])
+def test_a_pattern_inside_an_expansion_is_no_file_pattern(name):
+    command = f"for f in a:1,2 b:3,4; do sed -n {name}p a.txt; done"
+    assert _asks(command)
+    assert not tools._find_blocked_commands(command, posix = True)
+    assert tools._find_blocked_commands(f"sed -n {name}p* a.txt", posix = True) == {"sed"}
+
+
+def test_a_hash_that_is_text_leaves_the_later_words_readable():
+    line = "for r in 1,2; do sed -n ${r}p a.txt; done"
+    assert _asks(line)
+    assert _asks(f"x=${{y#z}}; {line}")
+    assert not _asks("x=${y#z}; sed -n 3p a.txt")
