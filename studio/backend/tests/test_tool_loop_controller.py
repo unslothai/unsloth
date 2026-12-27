@@ -1795,6 +1795,10 @@ _TOO_LONG = "Error: the prompt is too long."
         ([[({}, _REFUSED)], [({}, "answered")]], False),
         ([[({}, _REFUSED)], [({}, "expired")]], False),
         ([[({}, _REFUSED), ({}, _TOO_LONG)], [({}, _REFUSED), ({}, _TOO_LONG)]], True),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 2, False),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 3, True),
+        ([[({}, _REFUSED), ({}, "answered")]] * 3, True),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 2 + [[({}, _REFUSED), ({}, "made")]], False),
     ],
 )
 def test_a_reply_that_can_still_make_the_picture_goes_on(batches, ends):

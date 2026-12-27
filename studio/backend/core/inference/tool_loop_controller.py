@@ -1616,6 +1616,7 @@ class ToolLoopController:
         self._media_refused: set[tuple[int, str]] = set()
         self._media_refused_before: set[tuple[int, str]] = set()
         self._media_refusals = 0
+        self._media_repeated = self._media_gave_up = False
         self._batch_last_id: str | None = None
         self._contents: deque[tuple[str, int]] = deque(maxlen = 4)
         self._same_contents = self._same_content = 1
@@ -1632,7 +1633,7 @@ class ToolLoopController:
 
     @property
     def retrying_wrong_name(self) -> bool:
-        return self._wrong_name_batch == self._batch_start and not self._force_final_answer
+        return self._wrong_name_batch == self._batch_start and not self.force_final_answer
 
     @property
     def refused_unasked(self) -> bool:
@@ -1642,6 +1643,7 @@ class ToolLoopController:
         self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
         if self._media_refused:
+            self._media_repeated = self._media_only_repeats()
             self._media_refusals = self._media_refusals + 1 if self._same_refusals() else 1
             self._media_refused_before, self._media_refused = self._media_refused, set()
         self._batch_last_id = tool_calls[-1].get("id") if tool_calls else None
@@ -1780,16 +1782,16 @@ class ToolLoopController:
 
     @property
     def force_final_answer(self) -> bool:
-        return self._force_final_answer
+        return self._force_final_answer or self._media_gave_up
 
     def has_active_tools(self) -> bool:
-        return not self._force_final_answer and any(
+        return not self.force_final_answer and any(
             _tool_name_from_schema(tool) not in self._completed_one_shot_tools
             for tool in self._tools
         )
 
     def active_tools(self, *, include_deferred: bool = False) -> list[dict[str, Any]]:
-        if self._force_final_answer:
+        if self.force_final_answer:
             return []
         active: list[dict[str, Any]] = []
         tools = self._tools
@@ -2039,10 +2041,10 @@ class ToolLoopController:
             self._same_errors = 0
         if not failed:
             self._media_refused, self._media_refused_before = set(), set()
+            self._media_repeated = self._media_gave_up = False
         elif makes_media(decision.tool_name):
             decision.provenance["model_suffix"] = MEDIA_ERROR_NUDGE
             if self._media_refused_again(decision, output, result_text):
-                self._force_final_answer = True
                 decision.provenance["model_suffix"] += MEDIA_GIVES_UP_NOTE
         self._history.append(
             _ToolCallRecord(
@@ -2120,17 +2122,21 @@ class ToolLoopController:
     def _same_refusals(self) -> bool:
         return {m for m, _ in self._media_refused} == {m for m, _ in self._media_refused_before}
 
+    def _media_only_repeats(self) -> bool:
+        return self._media_refused <= self._media_refused_before or (
+            self._same_refusals() and self._media_refusals >= _MEDIA_CORRECTIONS
+        )
+
     def _media_refused_again(self, decision: ToolCallDecision, output: int, text: str) -> bool:
         # Wording changes correct nothing unless the refusal names that setting.
         settings = {
             k: v for k, v in decision.arguments.items() if k not in _MEDIA_WORDING or k in text
         }
         self._media_refused.add((output, canonical_tool_call_key(decision.tool_name, settings)))
-        if self._batch_last_id not in (None, "", decision.tool_call_id):
-            return False
-        return self._media_refused <= self._media_refused_before or (
-            self._same_refusals() and self._media_refusals >= _MEDIA_CORRECTIONS
-        )
+        # A later call of the batch may still work, so only a second batch of repeats ends before it.
+        ends_batch = self._batch_last_id in (None, "", decision.tool_call_id)
+        self._media_gave_up = self._media_only_repeats() and (ends_batch or self._media_repeated)
+        return self._media_gave_up
 
     def _note_same_content(self, decision: ToolCallDecision, text: str) -> str:
         from core.inference.tools import _split_frontend_suffix  # import cycle
