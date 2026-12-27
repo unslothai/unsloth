@@ -537,14 +537,20 @@ class NemoChonkExperts(nn.Module):
 
     def _linear(self, name, rows, counts, offsets):
         param = getattr(self, f"{name}_proj")
+        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
+        inside = {}
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
+
             _count("experts_mxfp4")
-            out = mxfp4_grouped_linear(rows, param, counts)
+            inside = _lora_inside(lora, rows)
+            out = mxfp4_grouped_linear(rows, param, counts, **inside)
         elif getattr(param, "packed_format", None):
             from unsloth_zoo.packed_experts import packed_expert_grouped_linear
+
             _count("experts_packed")
-            out = packed_expert_grouped_linear(rows, param, counts, True)
+            inside = _lora_inside(lora, rows)
+            out = packed_expert_grouped_linear(rows, param, counts, True, **inside)
         elif rows.is_cuda and rows.dtype != torch.float64:
             # Not torch._grouped_mm: torch 2.8 raises on non-sm90 cards, and older torch lacks it.
             from unsloth_zoo.temporary_patches.moe_utils import native_moe_grouped_mm
@@ -554,8 +560,7 @@ class NemoChonkExperts(nn.Module):
             _count("experts_loop")
             parts = torch.split(rows, counts.tolist())
             out = torch.cat([F.linear(p, w.to(p.dtype)) for p, w in zip(parts, param.unbind(0))])
-        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
-        return out if lora is None else out + lora
+        return out if lora is None or inside else out + lora
 
     def forward(self, x, top_k_index, weights):
         # offload_layers reads only the routed experts in generate: it finds their ids by this name.
@@ -587,6 +592,15 @@ def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
             state_dict[f"{prefix}{name}_blocks"] = param.data
             state_dict[f"{prefix}{name}_scales"] = param.mxfp4_scales
     return state_dict
+
+
+def _lora_inside(lora, rows):
+    """Packed kernels add the LoRA before they round, so that a small one is not lost. An older unsloth_zoo adds it after."""
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import _lora_joins_packed_base
+    except ImportError:
+        return {}
+    return {"addend": lora} if lora is not None and _lora_joins_packed_base(rows) else {}
 
 
 def _expert_lora(module, name, rows, offsets):
