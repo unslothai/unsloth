@@ -14,6 +14,7 @@ from typing import Any, Optional
 LORA_MEASURED_ENV = "UNSLOTH_DIFFUSION_LORA_MEASURED"
 PRICED_ATTR = "_unsloth_lora_priced"
 KEPT_ATTR = "_unsloth_lora_kept"
+_UNPRICED_MIB = 640
 _DENOISERS = ("transformer", "transformer_2", "unconditional_transformer", "unet")
 # DiT: one image token per 16x16 pixels plus joint text tokens
 _DIT_PIXELS_PER_TOKEN = 16 * 16
@@ -239,15 +240,24 @@ def price_attached_loras(
         return None
 
 
-def forward_mib(module: Any) -> Optional[int]:
-    per = _widest_layer_bytes_per_token(module, 2)
-    return None if per is None else _mib(per, False, 1, None, None, 1)
+def price_kept_lora(
+    pipe: Any,
+    modules: list,
+    cfg: bool = False,
+    itemsize: int = 2,
+) -> LoraPricing:
+    """A LoRA added after the load, priced like a load-time set; unpriceable layers get a flat room."""
+    from .diffusion_lora_files import kron_names
 
-
-def note_kept_forward(pipe: Any, mib: int) -> None:
-    """The room made for a LoRA added after the load: a larger request releases more by the same measure."""
-    per = (mib << 20) // _tokens(False, None, None)
-    setattr(pipe, KEPT_ATTR, LoraPricing((), per, False, 1, mib))
+    text = _text_window(pipe)
+    unet = any(m is getattr(pipe, "unet", None) for m in modules)
+    widest = [_widest_layer_bytes_per_token(m, itemsize) for m in modules]
+    if kron_names(pipe) or None in widest:
+        per = (_UNPRICED_MIB << 20) // _tokens(unet, None, None, text)
+        return LoraPricing((), per, unet, 1, _UNPRICED_MIB, text)
+    branches = 2 if cfg else 1
+    mib = _mib(max(widest), unet, branches, None, None, 1, text)
+    return LoraPricing((), max(widest), unet, branches, mib, text)
 
 
 def priced(pipe: Any) -> Optional[LoraPricing]:

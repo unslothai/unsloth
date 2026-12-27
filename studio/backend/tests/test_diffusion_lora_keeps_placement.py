@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import gc
 import logging
 import threading
@@ -23,10 +24,11 @@ from safetensors.torch import save_file
 from core.inference import diffusion as diff
 from core.inference import diffusion_lora as dl
 from core.inference import diffusion_lora_files as dlf
-from core.inference import diffusion_lora_placement
+from core.inference import diffusion_lora_memory, diffusion_lora_placement
 from core.inference import diffusion_memory as dm
 
 LOG = logging.getLogger("test")
+PRICE = getattr(diffusion_lora_memory, "price_kept_lora", None)
 LAYERS = {
     "flux.1": (
         "x_embedder",
@@ -132,6 +134,18 @@ def _file(
     save_file({k: v.contiguous() for k, v in state.items()}, path)
 
 
+def _forward_takes(
+    monkeypatch,
+    mib,
+    seen = lambda _modules: None,
+):
+    def price(_pipe, modules, **_):
+        seen(modules)
+        return diffusion_lora_memory.LoraPricing((), 0, False, 1, mib)
+
+    monkeypatch.setattr(diffusion_lora_memory, "price_kept_lora", price, raising = False)
+
+
 def _stream_copies(module):
     stream = types.SimpleNamespace(
         synchronize = lambda: None, wait_event = lambda _e: None, wait_stream = lambda _s: None
@@ -165,9 +179,7 @@ def rig(request, monkeypatch, tmp_path):
             for i, w in specs
         ],
     )
-    from core.inference import diffusion_lora_memory as lm
-
-    monkeypatch.setattr(lm, "forward_mib", lambda _m: 1, raising = False)
+    _forward_takes(monkeypatch, 1)
     dit = pipe.transformer
     encoder = pipe.components.get("text_encoder_2") or pipe.text_encoder
     monkeypatch.setattr(
@@ -287,9 +299,7 @@ def _in_ram(pipe):
 
 
 def test_adding_a_lora_beside_another_and_taking_both_out_ends_where_it_began(rig, monkeypatch):
-    from core.inference import diffusion_lora_memory as lm
-
-    monkeypatch.setattr(lm, "forward_mib", lambda _m: 4)
+    _forward_takes(monkeypatch, 4)
     _drop_resident_copies(rig.dit)
     bare, blocks, ram = _run(rig.dit, rig.family), _resident(rig.dit), _in_ram(rig.pipe)
     fewer = []
@@ -350,6 +360,7 @@ def test_blocks_released_for_a_large_request_come_back_with_the_lora(rig):
 
 
 def test_a_lokr_reserves_room_for_a_forward_nobody_priced(rig, monkeypatch):
+    monkeypatch.setattr(diffusion_lora_memory, "price_kept_lora", PRICE)
     needs = []
     release = dm.release_resident_groups
     monkeypatch.setattr(
@@ -365,16 +376,14 @@ def test_a_lokr_reserves_room_for_a_forward_nobody_priced(rig, monkeypatch):
     )
     with diffusion_lora_placement.keep_placement(rig.pipe):
         rig.pipe.__dict__[dlf.KRON_ATTR] = {"k": [dlf.KronAdapter(rig.dit, layer, w1, w2, 1.0)]}
-    assert needs[0] >= diffusion_lora_placement._UNPRICED_MIB
+    assert needs[0] >= diffusion_lora_memory._UNPRICED_MIB
     assert not torch.equal(_run(rig.dit, rig.family), bare)
     dlf.unload_adapters(rig.pipe)
     assert torch.equal(_run(rig.dit, rig.family), bare)
 
 
 def test_too_few_resident_blocks_stream_the_lora_as_before(rig, monkeypatch):
-    from core.inference import diffusion_lora_memory as lm
-
-    monkeypatch.setattr(lm, "forward_mib", lambda _m: 100_000)
+    _forward_takes(monkeypatch, 100_000)
     bare = _run(rig.dit, rig.family)
     assert torch.equal(rig.apply([("a", 1.0)]), rig.expected([("a", 1.0)]))
     assert not _resident(rig.dit)
@@ -392,7 +401,6 @@ def _adapters_in_groups(rig, base):
 
 @pytest.mark.parametrize("why", ["no room", "dora", "there at load"])
 def test_a_lora_diffusers_streamed_leaves_no_copy_behind(rig, monkeypatch, why):
-    from core.inference import diffusion_lora_memory as lm
     from diffusers.hooks import group_offloading as go
 
     base = {id(t): t for m in (rig.dit, rig.encoder) for t in (*m.parameters(), *m.buffers())}
@@ -402,7 +410,7 @@ def test_a_lora_diffusers_streamed_leaves_no_copy_behind(rig, monkeypatch, why):
     )
     bare = _run(rig.dit, rig.family)
     if why == "no room":
-        monkeypatch.setattr(lm, "forward_mib", lambda _m: 100_000)
+        _forward_takes(monkeypatch, 100_000)
     if why == "there at load":
         monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", "0")
     rig.apply([("dora" if why == "dora" else "a", 1.0)])
@@ -416,29 +424,30 @@ def test_a_lora_diffusers_streamed_leaves_no_copy_behind(rig, monkeypatch, why):
     assert _adapters_in_groups(rig, base) == 0
 
 
-def test_a_larger_picture_makes_more_room_for_a_kept_lora(rig, monkeypatch):
-    from core.inference import diffusion_lora_memory as lm
-
-    extra = lambda side, n = 1: lm.request_extra_mib(  # noqa: E731
-        rig.pipe, width = side, height = side, batch_size = n
-    )
-    monkeypatch.setattr(lm, "forward_mib", lambda _m: 0)
-    lm.note_kept_forward(rig.pipe, 256)
-    assert extra(1024) == 0 and extra(2048) == 640 and extra(1024, 4) == 768
+def test_a_kept_lora_is_priced_like_one_loaded_with_the_model(rig):
     rig.apply([("a", 1.0)])
-    assert extra(2048) == 0
+    for cfg in (False, True):
+        at_load = diffusion_lora_memory.price_attached_loras(rig.pipe, cfg = cfg, compute_bytes = 2)
+        kept = PRICE(rig.pipe, [rig.dit], cfg = cfg)
+        assert dataclasses.replace(at_load, signature = ()) == kept
+    vars(rig.pipe).pop(diffusion_lora_memory.PRICED_ATTR)
+    vars(rig.pipe)[diffusion_lora_memory.KEPT_ATTR] = kept
+    extra = lambda side: diffusion_lora_memory.request_extra_mib(rig.pipe, width = side, height = side)  # noqa: E731
+    assert extra(1024) == 0
+    vars(rig.pipe)[diffusion_lora_memory.KEPT_ATTR] = dataclasses.replace(
+        kept, bytes_per_token = 1 << 15, mib = 320
+    )
+    assert extra(2048) > 700
     rig.apply([])
-    assert lm.KEPT_ATTR not in vars(rig.pipe)
+    assert diffusion_lora_memory.KEPT_ATTR not in vars(rig.pipe)
 
 
 def test_every_picked_lora_is_active_when_the_room_is_priced(rig, monkeypatch):
-    from core.inference import diffusion_lora_memory as lm
-
     seen = []
     active = lambda m: {  # noqa: E731
         n for layer in m.modules() if hasattr(layer, "lora_A") for n in layer.active_adapters
     }
-    monkeypatch.setattr(lm, "forward_mib", lambda m: seen.append(active(m)) or 1)
+    _forward_takes(monkeypatch, 1, lambda modules: seen.extend(map(active, modules)))
     rig.apply([("a", 1.0), ("b", 0.6)])
     assert seen == [{"a", "b"}]
 

@@ -20266,8 +20266,11 @@ class DiffusionBackend:
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
-            cfg = bool(getattr(state.family, "uses_negative_prompt", False))
-            with lora_placement.keep_placement(pipe, cfg):
+            with lora_placement.keep_placement(
+                pipe,
+                cfg = bool(getattr(state.family, "uses_negative_prompt", False)),
+                itemsize = 4 if "32" in str(getattr(state, "dtype", None)) else 2,
+            ):
                 if current:
                     lora_files.unload_adapters(pipe)
                 setattr(pipe, _LORA_FILE_SIGS_ATTR, None)

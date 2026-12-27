@@ -24,7 +24,6 @@ KEEP_ENV = "UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT"
 STATE_ATTR = "_unsloth_lora_placement"
 WHOLE_ATTR = "_unsloth_whole_modules"  # a narrowed group's modules, for readers that match blocks
 _REAPPLY = "_maybe_remove_and_reapply_group_offloading"
-_UNPRICED_MIB = 640
 _held: contextvars.ContextVar = contextvars.ContextVar("lora_placement_held", default = frozenset())
 
 
@@ -114,7 +113,8 @@ def _streamed(pipe: Any) -> dict:
 
 
 @contextlib.contextmanager
-def keep_placement(pipe: Any, cfg: bool = False) -> Iterator[None]:
+def keep_placement(pipe: Any, **request: Any) -> Iterator[None]:
+    """``request``: what ``price_kept_lora`` has to know about a render."""
     streamed: dict = {}
     state = pipe.__dict__.get(STATE_ATTR)
     # adapters that were there when the blocks were placed are in the groups: only a rebuild takes them out
@@ -140,10 +140,10 @@ def keep_placement(pipe: Any, cfg: bool = False) -> Iterator[None]:
         yield
     finally:
         _held.reset(token)
-        _settle(pipe, state, streamed, stock, 2 if cfg else 1)
+        _settle(pipe, state, streamed, stock, request)
 
 
-def _settle(pipe: Any, state: dict, streamed: dict, stock: Any, branches: int) -> None:
+def _settle(pipe: Any, state: dict, streamed: dict, stock: Any, request: dict) -> None:
     pipe.__dict__.pop(KEPT_ATTR, None)
     added = {}
     for key, module in state["roots"].items():
@@ -169,7 +169,7 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any, branches: int) -
         for key in moves.keys() & streamed.keys():
             for group in streamed[key][1]:
                 _narrow(group, state["base"])
-        if moves and not _make_room(pipe, state, moves, branches):
+        if moves and not _make_room(pipe, state, moves, request):
             by_stock = list(streamed)
         else:
             for key in moves.keys() & streamed.keys():
@@ -191,9 +191,8 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any, branches: int) -
         pipe.__dict__.pop(STATE_ATTR, None)
 
 
-def _make_room(pipe: Any, state: dict, moves: dict, branches: int) -> bool:
-    from .diffusion_lora_files import kron_names
-    from .diffusion_lora_memory import forward_mib, note_kept_forward
+def _make_room(pipe: Any, state: dict, moves: dict, request: dict) -> bool:
+    from .diffusion_lora_memory import price_kept_lora
     from .diffusion_memory import (
         _HOST_DROPPED_ATTR,
         _PINNED_COPY_ATTR,
@@ -210,10 +209,8 @@ def _make_room(pipe: Any, state: dict, moves: dict, branches: int) -> bool:
         if getattr(g, _HOST_DROPPED_ATTR, None)
     ]
     held = sum(sum(_storage_nbytes(t)) for new in moves.values() for t in new)
-    # forward_mib reads PEFT layers only
-    forward = [None if kron_names(pipe) else forward_mib(state["roots"][key]) for key in moves]
-    extra = max(_UNPRICED_MIB if f is None else f * branches for f in forward)
-    need = -(-held // (1 << 20)) + extra
+    pricing = price_kept_lora(pipe, [state["roots"][key] for key in moves], **request)
+    need = -(-held // (1 << 20)) + pricing.mib
     parts = []
     for only in (True, False):
         part = release_resident_groups(pipe, need, logger, denoisers_only = only, reason = "the LoRA")
@@ -236,7 +233,7 @@ def _make_room(pipe: Any, state: dict, moves: dict, branches: int) -> bool:
 
     state["restore"] = restore
     if need <= 0:
-        note_kept_forward(pipe, extra)
+        setattr(pipe, KEPT_ATTR, pricing)
     else:
         logger.info(
             "diffusion.lora: %d MiB short of keeping the LoRA on the card, it streams", need
