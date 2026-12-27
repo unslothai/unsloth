@@ -47,6 +47,18 @@ def test_chat_only_numpy_loads_on_windows_arm64(python):
     assert _pins("no-torch-runtime.txt", "numpy", "win32", "ARM64", python) == ["==2.5.5"]
 
 
+@pytest.mark.parametrize(
+    "machine, python, pins",
+    [
+        ("ARM64", "3.13", [">=17.0.0", "==19.1.0"]),
+        ("ARM64", "3.11", [">=17.0.0"]),  # 19.1.0 needs Python 3.12
+        ("AMD64", "3.13", ["<16"]),
+    ],
+)
+def test_pyav_on_windows_arm64_is_one_that_loads(machine, python, pins):
+    assert _pins("single-env/constraints.txt", "av", "win32", machine, python) == pins
+
+
 WINDOWS = [
     {
         "sys_platform": "win32",

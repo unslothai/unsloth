@@ -93,6 +93,9 @@ FACTORIES = {
                 {"branch": "main", "head": _STALE, "url": "https://example.invalid/r"}, own = 409
             ),
         ),
+        ("GET", "/account", _owner_only()),
+        ("POST", "/sign-in", _owner_only()),
+        ("DELETE", "/sign-in", _owner_only()),
         ("POST", "/fetch", _owner_only(own = 409)),
         ("POST", "/pull", _owner_only({"branch": "main"}, own = 409)),
         ("POST", "/update", _owner_only({"branch": "main", "head": _STALE}, own = 409)),

@@ -33,6 +33,16 @@ export function bakedVideoLoraSpecs(status: VideoStatus | null | undefined): Lor
   return videoLoraSpecs(heldVideoLoraSpecs(status)) ?? [];
 }
 
+/** Names of the merged LoRAs, with the file where Studio picked one from the repo. */
+export function bakedVideoLoraLabels(status: VideoStatus | null | undefined): string[] {
+  const files = status?.baked_lora_files ?? {};
+  const specs = bakedVideoLoraSpecs(status);
+  return (status?.baked_loras ?? []).map((name, i) => {
+    const file = specs[i] && files[specs[i].id];
+    return file ? `${name} (${file})` : name;
+  });
+}
+
 function specKey(specs: readonly LoraSpecInput[] | undefined): string {
   return (specs ?? [])
     .map((s) => `${s.id}\u0000${s.weight}`)

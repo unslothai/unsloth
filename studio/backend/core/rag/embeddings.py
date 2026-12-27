@@ -14,8 +14,9 @@ import queue
 import re
 import sys
 import threading
+import time
 import weakref
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from functools import lru_cache, wraps
@@ -52,16 +53,28 @@ _served_by = threading.local()
 _torch_thread: threading.Thread | None = None
 _torch_thread_lock = threading.Lock()
 _torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
+# Last sign of life of a running encode; inf when idle or loading, as a load may take minutes.
+_alive_at = float("inf")
+
+
+def _note_alive() -> None:
+    global _alive_at
+    _alive_at = time.monotonic()
 
 
 def _run_torch_job(jobs: queue.SimpleQueue) -> None:
     # Own frame per job: locals kept across the blocking get would pin an unloaded model.
+    global _alive_at
     done, context, fn, args = jobs.get()
+    if not done.set_running_or_notify_cancel():
+        return
+    _alive_at = time.monotonic() if fn is _encode_with else float("inf")
     try:
         done.set_result(context.run(fn, *args))
     except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
         done.set_exception(exc)
     finally:
+        _alive_at = float("inf")
         del done
 
 
@@ -85,6 +98,14 @@ def _on_torch_thread(fn: Callable, *args):
             _torch_thread.start()
         _torch_jobs.put((done, copy_context(), fn, args))
     try:
+        while not wait([done], timeout = 1.0).done:
+            silent = time.monotonic() - _alive_at
+            if silent >= config.EMBED_REQUEST_TIMEOUT_S:
+                # The thread is kept: a second one could use the model while the first still does.
+                done.cancel()
+                raise EmbedderTimeoutError(
+                    f"the embedding model has not answered for {silent:.0f}s", stopped = True
+                )
         return done.result()
     finally:
         del done
@@ -588,7 +609,16 @@ def _route_linears_through_onednn(model) -> int:
     return len(linears)
 
 
+def _before_layer(*_) -> None:
+    let_waiting_forks_in()
+    _note_alive()
+
+
 def _let_forks_wait(model) -> None:
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(_before_layer)
     forward = getattr(model, "forward", None)
     if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
         return
@@ -599,10 +629,6 @@ def _let_forks_wait(model) -> None:
             return forward(*args, **kwargs)
 
     model.forward = gated
-    for module in model.modules() if hasattr(model, "modules") else ():
-        if type(module).__name__ == "ModuleList":
-            for layer in module:
-                layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
 
 
 def _get(model_name: str | None = None):
@@ -877,7 +903,11 @@ class _SentenceTransformersBackend:
     ):
         try:
             return _st_encode(texts, model_name = model_name, normalize = normalize)
-        except (UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
+        except (
+            UnsafeEmbeddingModelError,
+            EmbeddingModelDownloadRequiredError,
+            EmbedderTimeoutError,
+        ):
             raise
         except Exception as st_err:  # noqa: BLE001 - runtime ST/CUDA encode failure
             fallback = _switch_to_llama_fallback(st_err, model_name)
