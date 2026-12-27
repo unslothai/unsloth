@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RTX Spark, Windows: Auto leaves commit for the server."""
-
 from __future__ import annotations
 
 import os
@@ -74,7 +72,6 @@ def test_only_the_context_pays(plans, cell):
     model, profile = cell.split("|")[1], cell.rpartition("|")[2]
     assert on[2] == off[2]
     if profile in ("left_typed", "left_gb10") or model == "qwen35_9b_q4kxl":
-        # Set by hand, no commit limit, or room for the whole context anyway.
         assert on == off
         return
     kept = on[0] / off[0]
@@ -94,7 +91,6 @@ def test_a_plan_bound_by_free_ram_gives_up_only_the_rest(plans):
     [
         (55355, 55156, {}, 4096),
         (None, 55156, {}, 4096),
-        # RAM already ends the plan 3,300 MiB below the commit.
         (51700, 55000, {}, 796),
         (40000, 55000, {}, 0),
         (9000, 10500, {}, 0),

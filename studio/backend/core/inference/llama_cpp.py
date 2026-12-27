@@ -20637,13 +20637,11 @@ def _report_live_llama_timings(callback, chunk) -> None:
 
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
-# On an RTX Spark under Windows llama-server takes up to 5 GiB of commit that no estimate holds (saved chat states,
-# CUDA, its own memory), and Windows fails allocations when commit runs out. An Auto context leaves this much more.
+# llama-server takes up to 5 GiB of commit no estimate holds; Windows fails allocations when commit runs out.
 _WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_MIB = 4096
 _WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_ENV = "UNSLOTH_WINDOWS_IGPU_COMMIT_LEFT_MIB"
-# On a small PC, or beside other programs, the context still keeps this share of what it would be.
 _WINDOWS_INTEGRATED_CUDA_CTX_KEPT = 0.7
-# Of a model that is partly mapped from its file the fitter puts less on the GPU: mapped weights take no commit.
+# Under --fit a partly mapped model puts less on the GPU, and mapped weights take no commit.
 _WINDOWS_INTEGRATED_CUDA_SPILL_CTX_SHARE = 0.25
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
 _LISTED_ROCM_FREE_TIMEOUT_S = 10.0
@@ -28132,7 +28130,6 @@ class LlamaCppBackend:
         is_vulkan_backend: bool,
         env: Optional[Mapping[str, str]] = None,
     ) -> int:
-        """MiB that Auto plans to take on a lone integrated CUDA GPU although Windows' commit should keep them; 0 elsewhere."""
         rows = list(gpus)
         if sys.platform != "win32" or is_vulkan_backend or len(rows) != 1:
             return 0
@@ -28145,15 +28142,14 @@ class LlamaCppBackend:
                 (os.environ if env is None else env).get(_WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_ENV)
                 or _WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_MIB
             )
-            # The plan starts from the lower of free RAM and free commit.
             ram = self._available_system_memory_mib()
         except (TypeError, ValueError):
             return 0
-        except Exception as exc:  # noqa: BLE001 - an unread figure keeps the plan
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Windows commit left by Auto could not be read: %s", exc)
             return 0
         start = commit if ram is None else min(int(ram), commit)
-        # A small PC runs small models, whose server takes less.
+        # A small PC's server takes less, so what is left is capped at a tenth of commit.
         left = max(0, min(left, commit // 10))
         return int(max(0, start - max(0, commit - left)))
 
@@ -54570,7 +54566,7 @@ class LlamaCppBackend:
                         else self._windows_commit_short_mib(_detected_gpus, is_vulkan_backend)
                     )
                     if _commit_short_mib and self._can_estimate_kv():
-                        # Only the context pays: slots, drafter, K/V type and placement stay as planned.
+
                         def _ctx_mib(ctx: int) -> float:
                             return (
                                 _kv_bytes(ctx, 0)

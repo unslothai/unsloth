@@ -55,7 +55,6 @@ def test_a_spark_drafts_with_both_at_the_same_context(plans, name):
     for key in ("np", "ub", "kv", "fit", "ngl", "load"):
         assert summ[key] == base[key], key
     if name == "spark_win_48g":
-        # Beside the drafter the context leaves commit for the server.
         kept = int(summ["c"]) / int(base["c"])
         assert L._WINDOWS_INTEGRATED_CUDA_CTX_KEPT <= kept < 1
         summ = plans["commit_kept"][1]
