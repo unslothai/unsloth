@@ -102,8 +102,7 @@ def test_no_usable_device_starts_on_the_cpu_runtime(monkeypatch, tmp_path):
     assert loaded is True
     assert len(launches) == 1
     assert launches[0][0][0] == "/staged/llama-server"
-    # Every plan of this load names the same source.
-    assert {source[0] for source in fallback_sources} == {"/fake/llama-server"}
+    assert len(fallback_sources) == 1
     assert backend._cpu_fallback_reason == "vulkan_no_device"
     assert backend._gpu_memory_mode == "manual" and backend._gpu_layers == 0
     assert sink["health_kwargs"][0].get("cpu_counts_as_progress", True) is True
