@@ -83,6 +83,7 @@ from .models.loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
 )
+from .models._decode_promote import whole_layers_for_export
 from .models._fp8_int4_export import savable_torchao_config
 from .models._utils import (
     _is_unsloth_pipeline_parallel,
@@ -1739,6 +1740,7 @@ def _model_parallel_refuses_save(method):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             model = args[0] if args else kwargs.get("model", kwargs.get("self"))
+            whole_layers_for_export(model)
             if model is not None and _is_unsloth_pipeline_parallel(model):
                 # UNSLOTH_PP_SIZE: the whole model is put back on every rank and rank 0 exports; refused otherwise.
                 _refuse_model_parallel_export(model, method)
@@ -4403,6 +4405,39 @@ def _hub_cache_prewarm_disabled(disable):
 
 # Matches the zoo's merge guard, which compares against int(free * 0.95).
 _MERGE_FREE_SPACE_RESERVE = 0.95
+
+_TEMPORARY_MERGE = contextvars.ContextVar("_TEMPORARY_MERGE", default = None)
+
+
+@contextmanager
+def merge_folder_is_temporary(directory):
+    """An FP8/FP4 export inside may delete the 16-bit files of `directory`: never name a folder of the user."""
+    token = _TEMPORARY_MERGE.set(os.path.realpath(directory))
+    try:
+        yield
+    finally:
+        _TEMPORARY_MERGE.reset(token)
+
+
+def _prewarm_leaves_room_for_sibling(
+    model,
+    directory,
+    weight_bits,
+    ignore_patterns = (),
+):
+    try:
+        cache = _hub_cache_directory()
+        merge = model_16bit_bytes(model)
+        if cache is None or merge <= 0 or not _shares_filesystem(cache, directory):
+            return True
+        sibling = _quantized_sibling_bytes(model, merge, weight_bits, ignore_patterns)
+        free = free_bytes(cache)
+        return (
+            free is None or free >= merge + math.ceil(merge / _MERGE_FREE_SPACE_RESERVE) + sibling
+        )
+    except Exception:
+        return True
+
 
 # torchao weight-only fp8 / int8: one byte per quantized weight.
 _TORCHAO_SIBLING_WEIGHT_BITS = 8
@@ -9728,12 +9763,24 @@ def _fsdp2_collective_save(
     return decorate
 
 
+def _refuse_offloaded_gguf_experts(model):
+    params = model.parameters() if isinstance(model, torch.nn.Module) else ()
+    if any(getattr(p, "packed_format", None) == "gguf" and p.numel() == 0 for p in params):
+        raise ValueError(
+            "Unsloth: save_pretrained and push_to_hub cannot write a GGUF model without a LoRA adapter while "
+            "offload_layers keeps its experts outside the GPU. Nothing was saved. Use save_pretrained_merged or "
+            "push_to_hub_merged instead: they write the same weights in 16 bit."
+        )
+
+
 def _tp_collective_save(method):
     """Tensor parallel: all ranks must call save (rank 0 writes, others wait); own `state_dict` passes through."""
 
     def decorate(fn):
         @functools.wraps(fn)
         def wrapper(self, *args, **kwargs):
+            if not isinstance(self, PeftModel):
+                whole_layers_for_export(self)  # on every rank, before the shards are gathered
             if isinstance(self, torch.nn.Module) and _is_unsloth_pipeline_parallel(self):
                 from .models import tp_replica
                 arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
@@ -11041,9 +11088,8 @@ def _unsloth_save_compressed_tensors(
 
         # The subprocess reloads default weight filenames, so never write variant-named shards here.
         variant = merge_kwargs.pop("variant", None)
-        _report_lora_quant_survival(
-            model, scheme, _compressed_ignore_patterns(model, needs_calibration)
-        )
+        ignore_patterns = _compressed_ignore_patterns(model, needs_calibration)
+        _report_lora_quant_survival(model, scheme, ignore_patterns)
         print(f"Unsloth: Merging to 16bit before {scheme} quantization...")
         merge_args = dict(merge_kwargs)
         merge_args.update(
@@ -11057,7 +11103,11 @@ def _unsloth_save_compressed_tensors(
                 is_main_process = is_main_process,
             )
         )
-        unsloth_generic_save(**merge_args)
+        prewarm_ok = _prewarm_leaves_room_for_sibling(
+            model, local_dir, _compressed_scheme_weight_bits(scheme), ignore_patterns
+        )
+        with _hub_cache_prewarm_disabled(not prewarm_ok):
+            unsloth_generic_save(**merge_args)
 
         # A bare *ForConditionalGeneration also matches text seq2seq (T5/BART/Whisper), so it alone does not mean a VLM.
         is_vlm = False
@@ -11149,6 +11199,11 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
+        free_merge = os.environ.get("UNSLOTH_EXPORT_FREE_MERGE", "1").strip().lower()
+        if free_merge not in ("0", "false", "no", "off") and (
+            work_tmp is not None or _TEMPORARY_MERGE.get() == os.path.realpath(local_dir)
+        ):
+            cmd.append("--model-is-temporary")
         lora_tmp = tempfile.mkdtemp(prefix = "unsloth-lora-")
         lora_factors = _lora_factors_for_rounding(model, lora_tmp)
         if lora_factors is not None:
@@ -11372,7 +11427,9 @@ def _unsloth_save_torchao(
                 is_main_process = is_main_process,
             )
         )
-        unsloth_generic_save(**merge_args)
+        prewarm_ok = _prewarm_leaves_room_for_sibling(model, staging, _TORCHAO_SIBLING_WEIGHT_BITS)
+        with _hub_cache_prewarm_disabled(not prewarm_ok):
+            unsloth_generic_save(**merge_args)
         lora_factors = _lora_factors_for_rounding(model, work_tmp)
 
         # A bare *ForConditionalGeneration also matches text seq2seq, so do not test for it.
@@ -12206,6 +12263,7 @@ def patch_saving_functions(model, vision = False):
             quant_state = nullcontext()
             warn_expert_lora_servers(self)
         else:
+            _refuse_offloaded_gguf_experts(self)
             quant_state = _save_bare_params4bit_quant_state(self)
             args, kwargs = _with_bare_params4bit_state_dict(self, original, args, kwargs)
         if kwargs.get("safe_serialization", True) is None:

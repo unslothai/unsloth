@@ -2283,6 +2283,8 @@ def run_safetensors_tool_loop(
                 )
                 > int(context_length) // 2
             ):
+                while not tool_controller.end_batch():
+                    yield {"type": "heartbeat"}
                 needed = _least_prompt_tokens(conversation, active_tools, _resets_next)
                 if needed is not None and needed > prompt_budget(int(context_length), max_tokens):
                     _extend_live_branch(conversation)

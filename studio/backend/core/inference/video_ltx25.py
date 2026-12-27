@@ -100,6 +100,7 @@ LTX25_TE_HOSTED_BASE = "Lightricks/LTX-2.5-Diffusers"
 LTX25_LATENT_UPSAMPLER_GB = 1.0
 
 LTX25_SINGLE_FILE_REPO = "Lightricks/LTX-2.5"
+LTX25_SINGLE_DIT = "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
 LTX25_SINGLE_TEXT_ENCODER = "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
 LTX25_SINGLE_VIDEO_VAE = "vae/ltx-2.5-video-vae-conv-bf16.safetensors"
 LTX25_SINGLE_AUDIO_VAE = "vae/ltx-2.5-audio-vae-bf16.safetensors"
