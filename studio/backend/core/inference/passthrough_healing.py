@@ -343,6 +343,8 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
     start = pos
     fields = []
     while tag := _M3_TAG.match(text, _WS_RE.match(text, pos).end()):
+        if kind not in (None, "array", "object"):
+            return None
         key = tag.group(1)
         if kind == "array":
             if key != "item":

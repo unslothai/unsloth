@@ -2161,6 +2161,13 @@ class TestMinimaxM3:
         text = _m3_block(("edit", _m3("options", _m3(key, "2"))))
         assert self._heal(text, [tool]) == ([], text)
 
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    def test_markup_in_nullable_string_is_not_an_object(self, union):
+        spec = {union: [{"type": "string"}, {"type": "null"}]}
+        tool = _client_tool("Write", {"content": spec})
+        text = _m3_block(("Write", _m3("content", _m3("value", "hello"))))
+        assert self._heal(text, [tool]) == ([], text)
+
     @pytest.mark.parametrize("schema", [True, {}, False])
     def test_free_form_children(self, schema):
         tool = _client_tool(
