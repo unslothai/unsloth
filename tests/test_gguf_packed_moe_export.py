@@ -502,7 +502,6 @@ def test_config_is_moved_last(tmp_path, monkeypatch):
     (source / "extra").mkdir(parents = True), target.mkdir()
     for name in ("config.json", "model.safetensors", "extra/a.txt"):
         (source / name).touch()
-    monkeypatch.setattr(os, "listdir", lambda path: ["config.json", "model.safetensors", "extra"])
     moved, place = [], S._place_gguf_output
 
     def killed_before_config(src, dst):
@@ -512,10 +511,12 @@ def test_config_is_moved_last(tmp_path, monkeypatch):
         moved.append(os.path.basename(dst))
 
     monkeypatch.setattr(S, "_place_gguf_output", killed_before_config)
-    with pytest.raises(KeyboardInterrupt):
-        S._move_merged_model(str(source), str(target))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", lambda path: ["config.json", "model.safetensors", "extra"])
+        with pytest.raises(KeyboardInterrupt):
+            S._move_merged_model(str(source), str(target))
     assert moved == ["model.safetensors", "extra"]
-    assert not any(target.iterdir())
+    assert os.listdir(target) == []
 
 
 @pytest.mark.parametrize("precreated", [False, True])
