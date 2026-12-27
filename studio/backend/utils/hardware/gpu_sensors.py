@@ -161,7 +161,8 @@ def _nvidia_cards(pci_ids: list[str]) -> list[dict[str, float]]:
     if not ids:
         return [{} for _ in pci_ids]
     usage = {
-        row.get("index"): row for row in nvidia.get_visible_gpu_utilization(ids).get("devices") or []
+        row.get("index"): row
+        for row in nvidia.get_visible_gpu_utilization(ids).get("devices") or []
     }
     keys = ("gpu_utilization_pct", "temperature_c", "power_draw_w", "power_limit_w")
     return [
