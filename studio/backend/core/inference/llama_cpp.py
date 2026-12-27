@@ -56457,7 +56457,23 @@ class LlamaCppBackend:
                         and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
                     )
                     _cache_fit = None
-                    if _size_prompt_cache or _moe_cache_on_mmap_rocm or _moe_cache_copy_cuda:
+                    # The fit already counts a typed prompt cache: without the peak, parking counts it again.
+                    _price_pinned_parking = (
+                        not _size_prompt_cache
+                        and _parking_planned
+                        and n_parallel > 1
+                        and _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and not _moe_cache_on_mmap
+                        and _fit_load_mode == self._FIT_LOAD_MODE
+                        and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"
+                    )
+                    if (
+                        _size_prompt_cache
+                        or _moe_cache_on_mmap_rocm
+                        or _moe_cache_copy_cuda
+                        or _price_pinned_parking
+                    ):
                         _cache_fit = dict(_fit_load_mode_kwargs)
                         if not _moe_cache_lazy_table:
                             _cache_fit["host_only_bytes"] += int(
@@ -59589,6 +59605,22 @@ class LlamaCppBackend:
                             "of the routed experts if the GPU driver cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
+                        # Parking was priced before this copy; -c grown for resident windows needs it.
+                        if (
+                            self._preempt_ram_studio
+                            and self._kv_resident_plan is None
+                            and "--preempt-ram" in cmd
+                            and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"
+                            and (_parking_left := _preempt_mib_at(effective_ctx))
+                            < self._preempt_ram_studio
+                        ):
+                            logger.info(
+                                "Server-side parking: --preempt-ram %d -> %d MiB beside that copy.",
+                                self._preempt_ram_studio,
+                                _parking_left,
+                            )
+                            cmd[cmd.index("--preempt-ram") + 1] = str(_parking_left)
+                            self._preempt_ram_studio = _parking_left or None
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
                 _plain_window = bool(
                     _qwen4_plain_window_enabled(os.environ)
