@@ -9633,6 +9633,7 @@ export const ptBR = {
       filter: "Filtrar arquivos",
       noMatch: "Nenhum arquivo corresponde",
       binary: "Arquivo binário, sem texto para comparar",
+      noLines: "Esta alteração não pode ser mostrada linha por linha",
       loadFailed: "Não foi possível carregar esta alteração",
       firstFiles: "Mostrando os primeiros {count} arquivos",
       onlyRenamed: "Renomeado, nada mais mudou",

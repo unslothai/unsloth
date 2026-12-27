@@ -9487,6 +9487,7 @@ export const ja = {
       filter: "ファイルを絞り込む",
       noMatch: "一致するファイルはありません",
       binary: "バイナリファイルのため比較できるテキストがありません",
+      noLines: "この変更は行ごとに表示できません",
       loadFailed: "この変更を読み込めませんでした",
       firstFiles: "最初の {count} 件のファイルを表示中",
       onlyRenamed: "名前の変更のみで、ほかに変更はありません",

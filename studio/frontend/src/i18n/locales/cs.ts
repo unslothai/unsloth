@@ -10015,6 +10015,7 @@ export const cs = {
       filter: "Filtrovat soubory",
       noMatch: "Žádný soubor neodpovídá",
       binary: "Binární soubor, není co porovnat",
+      noLines: "Tuto změnu nelze zobrazit řádek po řádku",
       loadFailed: "Tuto změnu se nepodařilo načíst",
       firstFiles: "Zobrazeno prvních {count} souborů",
       onlyRenamed: "Přejmenováno, nic jiného se nezměnilo",

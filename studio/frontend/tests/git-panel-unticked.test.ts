@@ -124,7 +124,7 @@ function openStudio(folders: Record<string, Folder>) {
           projects: Object.entries(folderOf).map(([id, workingFolder]) => ({ id, workingFolder })),
         }),
       },
-      "../lib/chat-edits": named,
+      "../lib/chat-edits": { sameChanges: () => true },
       "../stores/chat-edits-store": {
         useChatEdits: () => [],
         useEditsStore: (pick: (state: object) => unknown) => pick({ latest: [] }),

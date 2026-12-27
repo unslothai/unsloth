@@ -9841,6 +9841,7 @@ export const sv = {
       filter: "Filtrera filer",
       noMatch: "Inga matchande filer",
       binary: "Binär fil, ingen text att jämföra",
+      noLines: "Den här ändringen kan inte visas rad för rad",
       loadFailed: "Det gick inte att läsa in ändringen",
       firstFiles: "Visar de första {count} filerna",
       onlyRenamed: "Omdöpt, inget annat ändrat",

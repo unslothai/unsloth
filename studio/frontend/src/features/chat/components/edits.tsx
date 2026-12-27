@@ -68,7 +68,6 @@ export function EditsBridge() {
     const listed = {
       files,
       latest: latestTurn === undefined ? [] : editsOfTurn(files, latestTurn),
-      latestTurn,
       session,
       folder,
       threadId,
@@ -87,7 +86,6 @@ export function EditsBridge() {
           ...listed,
           files: withNetChanges(files, net.files.map(withCutOffNote)),
           latest: turn === undefined ? [] : withNetChanges(editsOfTurn(files, turn, changes), changes),
-          latestTurn: turn,
         });
       },
       () => {

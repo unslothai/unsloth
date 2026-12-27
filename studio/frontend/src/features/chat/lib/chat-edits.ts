@@ -39,7 +39,8 @@ export type NetChange = {
   status: "added" | "modified" | "deleted" | "unchanged";
   added: number;
   removed: number;
-  diff: string;
+  /** null: changed, but there are no lines to show. */
+  diff: string | null;
   truncated: boolean;
 };
 
@@ -446,8 +447,15 @@ export function stillChanged(files: readonly EditedFile[]): EditedFile[] {
   return files.filter((file) => file.net?.status !== "unchanged");
 }
 
+/** Whether both lists come to the same diffs. */
+export function sameChanges(one: readonly EditedFile[], two: readonly EditedFile[]): boolean {
+  const shown = (files: readonly EditedFile[]) =>
+    JSON.stringify(stillChanged(files).map((file) => [file.madeIn, file.path, file.net?.diff === null, unifiedDiff(file)]));
+  return shown(one) === shown(two);
+}
+
 export function unifiedDiff(file: EditedFile): string {
-  if (file.net) return file.net.diff;
+  if (file.net) return file.net.diff ?? "";
   const out = [
     `--- ${file.created ? "/dev/null" : `a/${file.path}`}`,
     `+++ b/${file.path}`,

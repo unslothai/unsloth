@@ -63,6 +63,30 @@ test("reopening an unchanged file drops its diff only when the file is known to 
   assert.equal(await open(null), undefined);
 });
 
+test("an opened deleted file is a file again once it is back or typed into, even with no bytes", async () => {
+  const store = useBrowserStore.getState();
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.openKey === "file:sandbox/gone.txt");
+  const deleted = () => {
+    const entry = currentEntry(tab() ?? assert.fail("no tab"));
+    return entry.kind === "file" ? entry.deleted : null;
+  };
+  const open = async (gone?: boolean) => {
+    store.openFile({ blob: new Blob([""]), name: "gone.txt", key: "sandbox/gone.txt", diff: "-a", deleted: gone });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return deleted();
+  };
+  assert.equal(await open(), undefined);
+  assert.equal(await open(true), true);
+  assert.equal(await open(false), undefined);
+  assert.equal(await open(true), true);
+  const { id } = tab() ?? assert.fail("no tab");
+  store.editFile(id, new Blob(["typed"]));
+  const typed = useBrowserStore.getState().tabs.find((candidate) => candidate.id === id);
+  const entry = typed && currentEntry(typed);
+  assert.equal(entry?.kind === "file" && entry.deleted, undefined);
+  store.closeTab(id);
+});
+
 test("a large file differing only in its last byte is told apart across compare slices", async () => {
   const store = useBrowserStore.getState();
   const bytes = new Uint8Array(2.5 * 1024 * 1024 + 3).fill(7);

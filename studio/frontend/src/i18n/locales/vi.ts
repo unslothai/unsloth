@@ -9994,6 +9994,7 @@ export const vi = {
       filter: "Lọc tệp",
       noMatch: "Không có tệp nào khớp",
       binary: "Tệp nhị phân, không có văn bản để so sánh",
+      noLines: "Không thể hiển thị thay đổi này theo từng dòng",
       loadFailed: "Không thể tải thay đổi này",
       firstFiles: "Đang hiển thị {count} tệp đầu tiên",
       onlyRenamed: "Đã đổi tên, không có thay đổi nào khác",

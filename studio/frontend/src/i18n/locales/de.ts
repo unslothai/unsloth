@@ -9695,6 +9695,7 @@ export const de = {
       filter: "Dateien filtern",
       noMatch: "Keine passenden Dateien",
       binary: "Binärdatei, kein Text zum Vergleichen",
+      noLines: "Diese Änderung lässt sich nicht zeilenweise anzeigen",
       loadFailed: "Diese Änderung konnte nicht geladen werden",
       firstFiles: "Die ersten {count} Dateien werden angezeigt",
       onlyRenamed: "Umbenannt, sonst nichts geändert",

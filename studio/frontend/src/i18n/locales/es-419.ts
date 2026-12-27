@@ -10097,6 +10097,7 @@ export const es419 = {
       filter: "Filtrar archivos",
       noMatch: "Ningún archivo coincide",
       binary: "Archivo binario, no hay texto para comparar",
+      noLines: "Este cambio no se puede mostrar línea por línea",
       loadFailed: "No se pudo cargar este cambio",
       firstFiles: "Se muestran los primeros {count} archivos",
       onlyRenamed: "Renombrado, sin más cambios",

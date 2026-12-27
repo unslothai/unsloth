@@ -9525,6 +9525,7 @@ export const ko = {
       filter: "파일 필터링",
       noMatch: "일치하는 파일 없음",
       binary: "바이너리 파일이라 비교할 텍스트가 없습니다",
+      noLines: "이 변경 사항은 줄 단위로 표시할 수 없습니다",
       loadFailed: "이 변경 사항을 불러올 수 없습니다",
       firstFiles: "처음 {count}개 파일 표시 중",
       onlyRenamed: "이름만 변경되고 다른 변경 사항은 없음",

@@ -9677,6 +9677,7 @@ export const es = {
       filter: "Filtrar archivos",
       noMatch: "Ningún archivo coincide",
       binary: "Archivo binario, no hay texto que comparar",
+      noLines: "Este cambio no se puede mostrar línea a línea",
       loadFailed: "No se ha podido cargar este cambio",
       firstFiles: "Se muestran los primeros {count} archivos",
       onlyRenamed: "Renombrado, sin más cambios",

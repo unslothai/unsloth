@@ -360,6 +360,7 @@ export async function openChatFile(
   const diff = file.edits && (file.edits.join("\n") || null);
   if (html) {
     openHtmlInBrowser({
+      deleted: file.deleted,
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
       name: file.name,
@@ -373,7 +374,7 @@ export async function openChatFile(
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   const sandbox = file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name };
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox });
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox, deleted: file.deleted });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
     useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });
@@ -1229,7 +1230,7 @@ export async function openEditedFile(
   });
 }
 
-export function withCutOffNote<T extends { diff: string; truncated: boolean }>(read: T): T {
+export function withCutOffNote<T extends { diff: string | null; truncated: boolean }>(read: T): T {
   if (!read.truncated || !read.diff) return read;
   const note = translate("chatExtras.edits.cutOff");
   return { ...read, diff: `${read.diff.replace(/\n$/, "")}\n\\ ${note}` };

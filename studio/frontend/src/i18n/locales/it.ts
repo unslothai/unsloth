@@ -9679,6 +9679,7 @@ export const it = {
       filter: "Filtra i file",
       noMatch: "Nessun file corrispondente",
       binary: "File binario, nessun testo da confrontare",
+      noLines: "Questa modifica non può essere mostrata riga per riga",
       loadFailed: "Impossibile caricare questa modifica",
       firstFiles: "Vengono mostrati i primi {count} file",
       onlyRenamed: "Rinominato, nient'altro è cambiato",

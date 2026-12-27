@@ -9990,6 +9990,7 @@ export const tr = {
       filter: "Dosyaları filtrele",
       noMatch: "Eşleşen dosya yok",
       binary: "İkili dosya, karşılaştırılacak metin yok",
+      noLines: "Bu değişiklik satır satır gösterilemiyor",
       loadFailed: "Bu değişiklik yüklenemedi",
       firstFiles: "İlk {count} dosya gösteriliyor",
       onlyRenamed: "Yeniden adlandırıldı, başka değişiklik yok",

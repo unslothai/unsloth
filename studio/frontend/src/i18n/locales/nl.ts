@@ -10069,6 +10069,7 @@ export const nl = {
       filter: "Bestanden filteren",
       noMatch: "Geen overeenkomende bestanden",
       binary: "Binair bestand, geen tekst om te vergelijken",
+      noLines: "Deze wijziging kan niet regel voor regel worden getoond",
       loadFailed: "Kan deze wijziging niet laden",
       firstFiles: "De eerste {count} bestanden worden getoond",
       onlyRenamed: "Hernoemd, verder niets gewijzigd",

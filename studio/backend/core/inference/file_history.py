@@ -1270,7 +1270,8 @@ class FileHistory:
         """What the chat did to each file in ``edits``, the (turn, rel) of every edit shown, as
         rel -> (before, after) contents, None for no file; then the last of ``turn_ids`` that changed
         one of them, and what that turn alone did. Equal contents: the file is back where it started.
-        A file is left out when this chat's part in it cannot be told."""
+        A file is left out when this chat's part in it cannot be told. Last, the status of every file
+        that turn is known to have changed, those left out too."""
         shown = Counter(edits)
         rels = json.dumps(sorted({rel for _turn, rel in shown}))
         steps: dict = {}
@@ -1302,12 +1303,21 @@ class FileHistory:
         changed.update(step[1] for own in steps.values() for step in own if not step[2])
         latest = next((turn for turn in reversed(turn_ids) if turn in changed), None)
         if latest is None:
-            return found, None, {}
+            return found, None, {}, {}
         # The oldest checkpoints go first, so only the oldest turn left can have lost some.
         lost = trimmed if oldest and oldest[0] == latest else ()
         last = {rel: [step for step in own if step[1] == latest] for rel, own in steps.items()}
         shown = {(turn, rel): count for (turn, rel), count in shown.items() if turn == latest}
-        return found, latest, self._net(last, shown, lost, past = True)
+        touched = {
+            rel: "deleted"
+            if own[-1][4][0] == "absent"
+            else "added"
+            if own[0][3][0] == "absent"
+            else "modified"
+            for rel, own in last.items()
+            if not all(step[2] for step in own)
+        }
+        return found, latest, self._net(last, shown, lost, past = True), touched
 
     def _net(
         self,

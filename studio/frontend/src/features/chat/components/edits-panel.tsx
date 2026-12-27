@@ -61,6 +61,7 @@ import {
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
   type EditedFile,
+  sameChanges,
   stillChanged,
   unifiedDiff,
 } from "../lib/chat-edits";
@@ -306,7 +307,9 @@ function FileDiff({
           : t(
               file.oldPath
                 ? "chatExtras.edits.onlyRenamed"
-                : "chatExtras.edits.noChanges",
+                : known !== undefined && file.edited?.net?.diff === null
+                  ? "chatExtras.edits.noLines"
+                  : "chatExtras.edits.noChanges",
             )}
       </Message>
     );
@@ -674,7 +677,6 @@ export function EditsPanel() {
   const { projects } = useChatProjects();
   const edits = useChatEdits();
   const latest = useEditsStore((state) => state.latest);
-  const latestTurn = useEditsStore((state) => state.latestTurn);
   const turns = useFilesProjectTurns();
   const prefs = useDiffPrefsStore();
   const setPrefs = useDiffPrefsStore.setState;
@@ -747,9 +749,7 @@ export function EditsPanel() {
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 
-  const several = edits.some((file) =>
-    file.edits.some((edit) => edit.turnId !== latestTurn),
-  );
+  const several = useMemo(() => !sameChanges(edits, latest), [edits, latest]);
   const offered = (wish: Scope): boolean => {
     if (wish === "chat") return edits.length > 0;
     if (wish === "latest") return several;

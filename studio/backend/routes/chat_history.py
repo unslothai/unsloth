@@ -3115,7 +3115,8 @@ class ChatNetChange(BaseModel):
     status: Literal["added", "modified", "deleted", "unchanged"]
     added: int = 0
     removed: int = 0
-    diff: str = ""
+    # None: changed, but there are no lines to show.
+    diff: Optional[str] = ""
     truncated: bool = False
 
 
@@ -3139,7 +3140,7 @@ def get_thread_net_changes(
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    whole, turn_id, latest = file_history.store().net_changes(
+    whole, turn_id, latest, touched = file_history.store().net_changes(
         thread_id, [(edit.turn_id, edit.path) for edit in payload.edits], payload.turn_ids
     )
 
@@ -3147,7 +3148,16 @@ def get_thread_net_changes(
         changes = [net_file_diff(path, *contents) for path, contents in found.items()]
         return [change for change in changes if change is not None]
 
-    return {"files": diffs(whole), "latest_turn_id": turn_id, "latest": diffs(latest)}
+    last = diffs(latest)
+    # The panel lists that turn's edits of a file it gets no diff for. A command's change has none.
+    told = {change["path"] for change in last}
+    told.update(edit.path for edit in payload.edits if edit.turn_id == turn_id)
+    last += [
+        {"path": path, "status": status, "diff": None}
+        for path, status in touched.items()
+        if path not in told
+    ]
+    return {"files": diffs(whole), "latest_turn_id": turn_id, "latest": last}
 
 
 @router.post("/threads/{thread_id}/fork", response_model = ChatForkResponse)

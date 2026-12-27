@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, sameChanges, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
@@ -148,4 +148,18 @@ test("the latest reply lists what it edited, and what a command of it changed", 
   const latest = withNetChanges(editsOfTurn(files, "u2", [undone]), [undone]);
   assert.deepEqual(latest.map((file) => [file.path, file.edits.length, file.added, file.removed]), [["new.py", 1, 1, 1], ["back.py", 0, 1, 1]]);
   assert.equal(latest[1] && unifiedDiff(latest[1]), undone.diff);
+  const unclear = { ...undone, added: 0, removed: 0, diff: null };
+  const [file] = stillChanged(withNetChanges(editsOfTurn(files.slice(1), "u2", [unclear]), [unclear]));
+  assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["back.py", null, 0], "a change with no lines to show is still listed");
+});
+
+test("the latest reply is offered whenever it comes to something else than the whole chat", () => {
+  const files = editsIn([call(edit("a.py", "b", "a"))]);
+  const whole = { path: "a.py", status: "modified" as const, added: 1, removed: 1, diff: "-b\n+a", truncated: false };
+  const all = (change: object) => withNetChanges(files, [{ ...whole, ...change }]);
+  assert.equal(sameChanges(files, files), true);
+  assert.equal(sameChanges(all({}), all({})), true);
+  // A command of an earlier reply changed what this one edited back.
+  assert.equal(sameChanges(all({ status: "unchanged", diff: "" }), all({})), false);
+  assert.equal(sameChanges(all({ status: "unchanged", diff: "" }), all({ diff: null })), false);
 });

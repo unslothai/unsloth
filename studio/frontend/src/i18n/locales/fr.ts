@@ -9704,6 +9704,7 @@ export const fr = {
       filter: "Filtrer les fichiers",
       noMatch: "Aucun fichier ne correspond",
       binary: "Fichier binaire, aucun texte à comparer",
+      noLines: "Cette modification ne peut pas être affichée ligne par ligne",
       loadFailed: "Impossible de charger cette modification",
       firstFiles: "Affichage des {count} premiers fichiers",
       onlyRenamed: "Renommé, rien d'autre n'a changé",

@@ -2501,6 +2501,47 @@ def test_the_latest_reply_shows_what_it_did_after_its_files_are_rewound(chat, mo
     assert turn == "u2" and last["a.txt"]["diff"].endswith("-B\n+C\n")
 
 
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+@pytest.mark.parametrize("why", ["too many changes", "binary", "too large to record"])
+def test_a_change_by_a_command_with_no_lines_to_show_is_still_the_latest_reply(
+    chat, monkeypatch, why
+):
+    from core import project_files
+
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("".join(f"{n}\n" for n in range(200)), encoding = "utf-8")
+    edits = _turns("a.txt", ("100\n", "hundred\n"))
+    file_history.set_turn("chat-1", "u2")
+    command = "tac a.txt > b.txt && mv b.txt a.txt"
+    if why == "too many changes":
+        monkeypatch.setattr(project_files, "_DIFF_STEPS_MAX", 1000)
+    elif why == "binary":
+        command = r"printf '\0\1' > a.txt"
+    else:
+        monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 1000)
+        command = "seq 1000 > a.txt"
+    tools.execute_tool("terminal", {"command": command}, session_id = "s")
+    turn, last = _latest(monkeypatch, *edits, turn_ids = ["u1", "u2"])
+    assert turn == "u2" and last["a.txt"]["status"] == "modified"
+    assert last["a.txt"]["diff"] is None
+    # An edit in that reply can be listed instead.
+    assert _latest(monkeypatch, *edits, ("u2", "a.txt"), turn_ids = ["u1", "u2"]) == ("u2", {})
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_an_edit_that_restores_what_a_command_changed_is_the_latest_reply(chat, monkeypatch):
+    workdir, _history = chat
+    (workdir / "a.txt").write_text("A\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    tools.execute_tool("terminal", {"command": "echo B > a.txt"}, session_id = "s")
+    file_history.set_turn("chat-1", "u2")
+    _edit("a.txt", "B", "A")
+    edit = ("u2", "a.txt")
+    assert _net(monkeypatch, edit)["a.txt"]["status"] == "unchanged"
+    turn, last = _latest(monkeypatch, edit, turn_ids = ["u1", "u2"])
+    assert turn == "u2" and last["a.txt"]["diff"].endswith("-B\n+A\n")
+
+
 def test_a_file_saved_by_hand_while_a_command_ran_is_not_shown_as_the_chats(chat, monkeypatch):
     from core.inference import tool_tasks
 

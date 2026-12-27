@@ -9596,6 +9596,7 @@ export const zhTW = {
       filter: "篩選檔案",
       noMatch: "沒有相符的檔案",
       binary: "二進位檔案，沒有可比較的文字",
+      noLines: "無法逐行顯示此變更",
       loadFailed: "無法載入此變更",
       firstFiles: "顯示前 {count} 個檔案",
       onlyRenamed: "僅重新命名，沒有其他變更",

@@ -312,6 +312,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
       name: "game.html",
       code: "<p>hi</p>",
       diff: undefined,
+      deleted: undefined,
       view: "preview",
     },
   ]);
