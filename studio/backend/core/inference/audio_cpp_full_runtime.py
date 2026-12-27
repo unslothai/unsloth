@@ -151,6 +151,7 @@ def full_binary(binary: str, cancel_event: Optional[threading.Event] = None) -> 
 def _download(folder: Path, cancel_event: Optional[threading.Event]) -> str:
     from core.inference.audio_cpp_server import AudioCppStartCancelledError
     from utils.audio_cpp_update import _installer_script
+    from utils.child_stdio import utf8_child_env
     from utils.process_lifetime import child_popen_kwargs, is_process_shutting_down
 
     script = _installer_script()
@@ -165,6 +166,7 @@ def _download(folder: Path, cancel_event: Optional[threading.Event]) -> str:
         text = True,
         encoding = "utf-8",
         errors = "replace",
+        env = utf8_child_env(),
         **child_popen_kwargs(),
     )
     lines: list[str] = []
