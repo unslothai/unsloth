@@ -6577,9 +6577,8 @@ class _AsAutoTry(NamedTuple):
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
     extra_args: tuple[str, ...] = ()
-    # Only the arguments are left out: this launch is what the user had without them.
     only_args: bool = False
-    # The settings beside them stay as they were set, and are compared with Auto's afterwards.
+    # The settings stay as they were set, and are compared with Auto's afterwards.
     own_settings: bool = False
     # Auto chooses everything here, so with the same values this launch is what the settings stand for.
     all_auto: bool = False
@@ -6662,7 +6661,6 @@ class _AsAutoPlan(Exception):
                     return
                 raise self.again(tries = ())
             if not rest:
-                # No launch of Auto's was better than this one.
                 return
             if better and same and same_kv:
                 own = auto

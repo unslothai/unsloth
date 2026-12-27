@@ -722,7 +722,6 @@ def test_a_setting_beside_a_switch_starts_and_plans_the_rest_as_before(paired):
     for cell in PAIRED:
         assert on[cell + "q8_offline"][0]["started"]["reused"], cell
         assert on[cell + "q8_offline"][0]["started"]["cache_type_kv"] == "q8_0"
-        # An argument of its own is no reason to leave the user's launch.
         assert _server(on[cell + "two_threads"]) == _server(off[cell + "two_threads"])
 
 
@@ -807,7 +806,6 @@ def test_settings_that_repeat_auto_give_its_launch_also_with_more_slots():
     auto = AUTO_FACTS._replace(slots = 2)
     assert _verdict(L._AsAutoPlan(own, whole), auto) == "auto"
     assert L._AsAutoPlan(own, whole).starts(auto, 32768, None)
-    # Another context or K/V type than Auto's, other slots, or a plan that keeps some of the settings.
     assert _verdict(L._AsAutoPlan(own, whole), auto, 65536) == "own"
     assert _verdict(L._AsAutoPlan(own, whole), auto, 0, "f16") == "own"
     assert _verdict(L._AsAutoPlan(own, whole), auto._replace(slots = 3)) == "own"
@@ -847,15 +845,12 @@ def test_settings_without_the_arguments_come_before_autos_launch():
     # The settings alone leave out the drafter for the cache: that launch is what Auto's is compared with.
     first = ask(drafts, cached, alone, both, kept)
     assert (first.own, first.tries) == (cached, (both, alone))
-    # Auto's own launch gives nothing more, so the settings alone start.
     second = ask(cached, cached, both, alone)
     assert second.tries == (alone,)
     assert ask(second.own, cached, *second.tries) == "start" and second.starts(cached, 0, "q8_0")
-    # Nothing gained: the launch with the arguments stays the one to beat.
     for worse in ({"ctx": 16384}, {"drafter_declined": False}, {"slots": 0}):
         same = ask(drafts, cached._replace(**worse), alone, both, kept)
         assert (same.own, same.tries) == (drafts, (both, kept)), worse
-    # An argument that this launch would not repeat, now and at Auto's launch.
     other = cached._replace(argv = ("llama-server",))
     assert ask(drafts, other, alone, both, kept).tries == (kept,)
     assert ask(cached, other, both, alone).tries == (alone,)
