@@ -98,6 +98,7 @@ from models.providers import (
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
 from utils.log_redaction import redact_url_logins
+from utils.origin_policy import origin_of
 from utils.paths.storage_roots import cache_root
 from utils.utils import safe_curated_detail, log_and_http_error
 
@@ -197,6 +198,9 @@ def _log_provider_failure(event: str, exc: Exception, **fields) -> None:
     logger.error(event, error = error, exc_info = error == str(exc), **fields)
 
 
+_OTHER_SERVER = (
+    "This address is another server. Enter the API key for it, or remove the saved key, then save."
+)
 _SHARED_READ_ONLY = "This connection is shared by the installation owner. Only they can change it."
 
 
@@ -709,6 +713,20 @@ async def update_provider_config(
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    if base_url and origin_of(base_url) != origin_of(
+        existing["base_url"] or existing_info.get("base_url")
+    ):
+        # Otherwise the next request sends the old server's key, or a key in the headers, to the new one.
+        keeps_key = (
+            not payload.encrypted_api_key
+            and not payload.clear_api_key
+            and credential_secrets.provider_api_key_saved(provider_id)
+        )
+        if keeps_key or (
+            existing.get("extra_headers") and "extra_headers" not in payload.model_fields_set
+        ):
+            raise HTTPException(status_code = 400, detail = _OTHER_SERVER)
 
     replacement_api_key = None
     if payload.encrypted_api_key:
