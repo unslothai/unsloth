@@ -6580,6 +6580,7 @@ def _unsloth_load_begins():
         apply_cudnn_sdpa_for_unsloth_load()
     except Exception:
         pass
+    before_load()
 
 
 def _mark_unsloth_model(model):
@@ -13851,7 +13852,7 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
-from .._windows_card_limit import plan_margin
+from .._windows_card_limit import before_load, plan_margin, warn_if_too_large
 from .._windows_commit import return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
@@ -15804,6 +15805,7 @@ def _retry_step_on_oom(training_step):
         if getattr(window, "passthrough", False):
             # One of several interleaved micro-batches: the window undoes a failed one itself.
             return training_step(self, *args, **kwargs)
+        warn_if_too_large(self)
         planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
         if not isinstance(planner, _AutoCheckpointSkip):
             planner = None

@@ -136,3 +136,46 @@ def test_a_plan_leaves_room_on_windows_only(monkeypatch):
     assert reserve() == 5 * GIB
     monkeypatch.setattr(wcl, "_PLAN_MARGIN", 3 * GIB)
     assert reserve() == 6 * GIB
+
+
+# GiB, 12B GGUF on an RTX 5090 with 31.82 GiB: peak after loading, after step 1, after step 2. Seconds per step: 0.81, 0.86, 4.2.
+_RUNS = {
+    "roomy": (18.37, 23.1, 24.61),
+    "fits": (28.47, 29.45, 29.47),
+    "too large": (29.37, 30.35, 30.37),
+}
+
+
+@pytest.mark.parametrize("run", [*_RUNS, "too large on linux", "loading only"])
+def test_one_message_when_training_needs_more_than_the_card(monkeypatch, caplog, run):
+    windows = "linux" not in run
+    peaks = [32.1] * 3 if run == "loading only" else _RUNS[run.removesuffix(" on linux")]
+    now = iter([*peaks, 99])
+    monkeypatch.setattr(wcl, "_OTHERS", {})
+    monkeypatch.setattr(wcl, "_spills", lambda: windows)
+    monkeypatch.setattr(wcl, "_charged_to_windows", lambda device: False)
+    for name, value in dict(
+        is_available = lambda: True,
+        current_device = lambda: 0,
+        mem_get_info = lambda card: (int(20.142 * GIB), int(31.82 * GIB)),
+        memory_reserved = lambda card: 10 * GIB,
+        max_memory_allocated = lambda card: int(next(now) * GIB),
+        get_device_properties = lambda card: types.SimpleNamespace(total_memory = int(31.82 * GIB)),
+    ).items():
+        monkeypatch.setattr(torch.cuda, name, value)
+    _utils._unsloth_load_begins()
+    trainer = types.SimpleNamespace()
+    with caplog.at_level("WARNING", logger = "unsloth"):
+        for _ in range(6):
+            wcl.warn_if_too_large(trainer)
+    said = [r.getMessage() for r in caplog.records if "of GPU memory" in r.getMessage()]
+    assert len(said) == (run == "too large")
+    assert not said or "30.4 GiB" in said[0] and "30.1 GiB" in said[0]
+
+
+def test_the_training_step_asks(monkeypatch):
+    asked = []
+    monkeypatch.setattr(_utils, "warn_if_too_large", asked.append)
+    trainer = types.SimpleNamespace(model = None, args = None, state = None)
+    _utils._retry_step_on_oom(lambda self: "loss")(trainer)
+    assert asked == [trainer]
