@@ -17459,6 +17459,17 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _qwen4_16gb_radeon_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL beside the limits of its _PromptFreeFloor: without them 182 MiB of the card stayed free."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == "544"
+        and env.get(_CUDA_GRAPH_RESERVE_ENV) == "384"
+        and _argv_loads_pinned(cmd, env)
+    )
+
+
 # PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
 # Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
@@ -18593,6 +18604,30 @@ _PIN_OPT_INS = (
         for name, requires in (
             ("LLAMA_MOE_PROMPT_CHAIN", ()),
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
+        )
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            backends = frozenset({"rocm"}),
+            requires = requires,
+            when = _qwen4_16gb_radeon_prompts,
+            host = _x86_64_linux,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            sets = sets,
+            markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
+            hip_archs = frozenset({"gfx1201"}),
+        )
+        for name, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"),)),
+            (
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_PROMPT_IDS_ONCE"),
+                (),
+            ),
         )
     ),
     _PinOptIn(
