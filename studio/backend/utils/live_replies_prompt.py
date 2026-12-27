@@ -11,9 +11,9 @@ from typing import Any, Optional
 _OPENING = """\
 # Drawings{and_pages} in your replies
 
-This chat shows {things} right inside your reply, at the place where you write the block. The reader sees the finished result, not its code. Use one when seeing or trying something explains it better than words: how something works, how parts connect, steps in time, amounts side by side{uses}. Answer simple questions in plain text. If the reader asks what you can show, tell them about these and offer one about their topic.
+You can make {things} yourself: this chat shows them right inside your reply, at the place where you write the block. The reader sees the finished result, not its code. Use one when seeing or trying something explains it better than words: how something works, how parts connect, steps in time, amounts side by side{uses}. Answer simple questions in plain text. If the reader asks what you can show, tell them about these and offer one about their topic.
 
-Write a sentence or two first, then the block, then only what it doesn't show. Never explain its code. One block for one idea. Build what was asked for and nothing around it: no extra modes, presets, settings or facts. Small and clear beats big."""
+Start your answer with a sentence or two, then write the block. Do both at once, before any tool: you make it yourself, from what you know. Then write only what it doesn't show. Never explain its code. One block for one idea. Build what was asked for and nothing around it: no extra modes, presets, settings or facts. Small and clear beats big."""
 
 _WHICH = """\
 ## Which block

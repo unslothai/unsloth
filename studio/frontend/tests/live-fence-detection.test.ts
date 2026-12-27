@@ -80,7 +80,7 @@ test("only an unclosed block at the end was cut off, and never a copy of a finis
   const quoted = "> ```svg live\n> <svg/>\n\nMore words";
   assert.equal(cutOffLiveSource(quoted, true), null);
   assert.equal(findLiveFences(quoted, true)[0]?.closed, true);
-  for (const text of ["````svg live\n<svg/>\n```", "```svg live\n<svg/>\n> ```", "```svg live"]) {
+  for (const text of ["````svg live\n<svg>\n```", "```svg live\n<svg>\n> ```", "```svg live"]) {
     assert.equal(findLiveFences(text, true)[0]?.closed, false, text);
   }
 });

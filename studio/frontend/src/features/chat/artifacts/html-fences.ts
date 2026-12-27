@@ -88,7 +88,7 @@ const SVG_LEAD_RE = /\s*(?:<\?xml[^>]*>|<!--[\s\S]*?-->|<!doctype\s+svg\b[^[>]*(
 const SVG_OPEN_RE = /\s*<svg(?=[\s/>]|$)/iy;
 const COMMENT_RE = /\s*<!--[\s\S]*?(?:-->|$)/y;
 const MARKUP_RE =
-  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<(\/?)([a-z][^\s/<>]*)((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<(\/?)([a-z][^\s/<>"']*)(?=[\s/>"'])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
 const HANDLER_RE = /(?:^|[\s/"'])on[a-z]+\s*=/i;
 
 function skipAll(pattern: RegExp, source: string, from: number): number {
@@ -99,7 +99,7 @@ function skipAll(pattern: RegExp, source: string, from: number): number {
   return at;
 }
 
-function readSvg(source: string): { alone: boolean; code: boolean } | null {
+function readSvg(source: string): { alone: boolean; code: boolean; end: number | null } | null {
   const start = skipAll(SVG_LEAD_RE, source, 0);
   SVG_OPEN_RE.lastIndex = start;
   if (!SVG_OPEN_RE.test(source)) return null;
@@ -112,6 +112,10 @@ function readSvg(source: string): { alone: boolean; code: boolean } | null {
     const name = tag[2]?.toLowerCase();
     if (name === undefined) continue;
     code ||= name === "script" || HANDLER_RE.test(tag[3].replace(/"[^"]*"|'[^']*'/g, '""'));
+    if (name === "script" && !tag[1] && !tag[3].trimEnd().endsWith("/")) {
+      const inside = source.slice(MARKUP_RE.lastIndex).search(/<\/script/i);
+      MARKUP_RE.lastIndex = inside === -1 ? source.length : MARKUP_RE.lastIndex + inside;
+    }
     if (name !== "svg" || closed) continue;
     if (tag[1]) depth -= 1;
     else if (!tag[3].trimEnd().endsWith("/")) depth += 1;
@@ -119,7 +123,13 @@ function readSvg(source: string): { alone: boolean; code: boolean } | null {
     closed = true;
     end = MARKUP_RE.lastIndex;
   }
-  return { alone: source.slice(skipAll(COMMENT_RE, source, end)).trim() === "", code };
+  const alone = source.slice(skipAll(COMMENT_RE, source, end)).trim() === "";
+  return { alone, code, end: closed ? end : null };
+}
+
+/** Where the drawing that a text begins with is complete, or null. */
+export function svgEnd(source: string): number | null {
+  return readSvg(source)?.end ?? null;
 }
 
 export function liveFence(

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { pictureSpace } from "./box-picture.ts";
+
 type ViewBox = readonly [x: number, y: number, width: number, height: number];
 export type Rect = { x: number; y: number; w: number; h: number };
 type Point = readonly [x: number, y: number];
@@ -226,15 +228,16 @@ function drawOutline(part: Element, { element, shape, x, y, w, h }: Box, own: st
 }
 
 function drawPicture(part: Element, element: Element, x: number, y: number, width: number): void {
-  const place = add(part, "svg", { x, y, width, height: width * 0.6, viewBox: "0 0 100 60" });
-  for (const shape of pictureIn(element)) {
+  const shapes = pictureIn(element);
+  for (const shape of shapes) {
     if (shape.localName === "svg") {
       const [w, h] = ["width", "height"].map((name) => Number.parseFloat(shape.getAttribute(name) ?? "") || 60);
       if (!shape.getAttribute("viewBox")) shape.setAttribute("viewBox", `0 0 ${w} ${h}`);
       for (const [name, value] of [["x", "0"], ["y", "0"], ["width", "100"], ["height", "60"]]) shape.setAttribute(name, value);
     }
-    place.appendChild(shape);
   }
+  const place = add(part, "svg", { x, y, width, height: width * 0.6, viewBox: pictureSpace(shapes, textWidth) });
+  for (const shape of shapes) place.appendChild(shape);
 }
 
 function drawBox(parent: Element, box: Box): void {

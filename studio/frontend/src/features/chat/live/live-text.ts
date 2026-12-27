@@ -3,6 +3,7 @@
 
 import { decodeEntities } from "../../../lib/decode-entities.ts";
 import type { LiveFence } from "../artifacts/html-fences.ts";
+import { closeLiveBlocks } from "./live-closing.ts";
 import { findLiveFences } from "./live-fences.ts";
 import { liveMarkOf } from "./live-replies.ts";
 import { mayHoldLive } from "./live-word.ts";
@@ -36,7 +37,8 @@ export function startsPages(message: { role: string; content: unknown; metadata?
   );
 }
 
-export function withLiveTitles(text: string, names: LiveNames, pages?: boolean): string {
+export function withLiveTitles(reply: string, names: LiveNames, pages?: boolean): string {
+  const text = closeLiveBlocks(reply);
   let out = "";
   let at = 0;
   for (const fence of findLiveFences(text, pages)) {

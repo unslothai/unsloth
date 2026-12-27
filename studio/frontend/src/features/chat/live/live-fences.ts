@@ -8,6 +8,7 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { type LiveFence, liveFence } from "../artifacts/html-fences.ts";
+import { closeLiveBlocks } from "./live-closing.ts";
 import { mayHoldLive } from "./live-word.ts";
 
 export type FoundLiveFence = LiveFence & { start: number; end: number; closed: boolean };
@@ -28,8 +29,10 @@ function hasClosingLine(text: string, start: number, end: number): boolean {
   return close.test(text.slice(start + lastBreak + 1, end));
 }
 
-export function findLiveFences(text: string, pages?: boolean): FoundLiveFence[] {
-  if (!mayHoldLive(text)) return [];
+/** `start` and `end` count in closeLiveBlocks(reply). */
+export function findLiveFences(reply: string, pages?: boolean): FoundLiveFence[] {
+  if (!mayHoldLive(reply)) return [];
+  const text = closeLiveBlocks(reply);
   // The renderer's own options (streaming-markdown.ts), so both see the same blocks.
   const root = fromMarkdown(text, {
     extensions: [gfm(), math({ singleDollarTextMath: true })],

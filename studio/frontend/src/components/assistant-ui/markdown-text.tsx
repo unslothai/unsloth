@@ -23,6 +23,7 @@ import {
   isSvgFence,
   liveFence,
 } from "@/features/chat/artifacts/html-fences";
+import { closeLiveBlocks } from "@/features/chat/live/live-closing";
 import { mayHoldLive } from "@/features/chat/live/live-word";
 // Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
@@ -1702,7 +1703,8 @@ function MarkdownTextRenderer({
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
   );
-  const displayText = useCoalescedStreamingText(text, isStreaming, messageId);
+  const closedText = useMemo(() => closeLiveBlocks(text), [text]);
+  const displayText = useCoalescedStreamingText(closedText, isStreaming, messageId);
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({
     prefix: "",
     ranges: [],

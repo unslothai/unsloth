@@ -5,6 +5,7 @@
 // any change and keeps the same array otherwise, so the array identity is the revision key.
 
 import { isRenderableRenderHtmlToolPart } from "../../features/chat/artifacts/html-fences.ts";
+import { closeLiveBlocks } from "../../features/chat/live/live-closing.ts";
 import { placedImageTokens, searchImagesSignature } from "../../features/chat/search-images/search-images.ts";
 import {
   type CompactionMarker,
@@ -82,8 +83,9 @@ const precedingTextLayout = memoOnArray(
     for (const part of parts) {
       ends.push(end);
       if (part.type === "text" && typeof part.text === "string") {
-        end += (texts.length > 0 ? 2 : 0) + part.text.length;
-        texts.push(part.text);
+        const text = closeLiveBlocks(part.text);
+        end += (texts.length > 0 ? 2 : 0) + text.length;
+        texts.push(text);
       }
     }
     ends.push(end);

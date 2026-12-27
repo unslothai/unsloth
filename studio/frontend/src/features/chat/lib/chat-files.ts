@@ -30,6 +30,7 @@ import {
   liveFence,
 } from "../artifacts/html-fences.ts";
 import { getArtifactFilename } from "../artifacts/types.ts";
+import { closeLiveBlocks } from "../live/live-closing.ts";
 import { cutOffLiveSource, liveFenceOf, liveSource } from "../live/live-fences.ts";
 import { liveMarkOf } from "../live/live-replies.ts";
 import { type LiveNames, liveTitle, pageFileName } from "../live/live-text.ts";
@@ -178,7 +179,7 @@ export function extractCodeFences(markdown: string): CodeBlock[] {
 
 function parseCodeFences(markdown: string): CodeBlock[] {
   const tree = fromMarkdown(
-    preprocessLaTeX(normalizeEscapedInlineMath(markdown)),
+    preprocessLaTeX(normalizeEscapedInlineMath(closeLiveBlocks(markdown))),
     SNIPPET_MARKDOWN_OPTIONS,
   );
   type Section = (Code | FootnoteReference)[];

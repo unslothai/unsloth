@@ -300,6 +300,7 @@ import {
   attachLibraryChatFiles,
   useLibraryChatHandoffStore,
 } from "@/features/library/chat-handoff-store";
+import { closeLiveBlocks } from "@/features/chat/live/live-closing";
 import { liveMarkOf } from "@/features/chat/live/live-replies";
 import { LiveReplyProvider } from "@/features/chat/live/live-reply";
 import { LiveRepliesMenuItem, LiveRepliesPill } from "@/features/chat/live/lazy-composer-toggle";
@@ -9649,9 +9650,11 @@ const CopyButton: FC = () => {
 
   const handleCopy = () => {
     // getCopyText reads content only, and a long paste sits in an attachment.
-    const pasted = attachmentsPastedText(aui.message().getState().attachments);
+    const { attachments, role } = aui.message().getState();
+    const pasted = attachmentsPastedText(attachments);
+    const written = aui.message().getCopyText();
     // Strip image tokens or the clipboard gets `[[img:0123456789ab]]` where the picture was.
-    const text = [stripSearchImageTokens(aui.message().getCopyText()), pasted]
+    const text = [stripSearchImageTokens(role === "assistant" ? closeLiveBlocks(written) : written), pasted]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);
@@ -9678,7 +9681,7 @@ const SendToMainChatButton: FC = () => {
     if (resetTimeoutRef.current) clearTimeout(resetTimeoutRef.current);
   }, []);
   const send = () => {
-    const text = stripSearchImageTokens(aui.message().getCopyText());
+    const text = stripSearchImageTokens(closeLiveBlocks(aui.message().getCopyText()));
     if (!sendToMainChat(origin(), text)) {
       toast.info(t("messageActions.mainChatGone"));
       return;
@@ -9809,7 +9812,7 @@ async function exportMessageMarkdown(content: string): Promise<void> {
   try {
     await downloadFile(
       // The tokens are renderer markup, so a saved answer must not carry them (as copy/export).
-      stripSearchImageTokens(content),
+      stripSearchImageTokens(closeLiveBlocks(content)),
       `message-${Date.now()}.md`,
       "text/markdown",
     );

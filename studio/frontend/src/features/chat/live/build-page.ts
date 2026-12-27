@@ -248,6 +248,11 @@ const CLASSES: Record<string, string> = {
   good: `.good{color:${words("good")}}${stated("good")}`,
   bad: `.bad{color:${words("bad")}}${stated("bad")}`,
 };
+/** Between answers that stand right below each other. A row of the page's own has its own gap. */
+const ANSWER_GAP =
+  ":where(:not([style*=flex],[style*=grid],[class*=flex],[class*=grid],[class*=space-]))>" +
+  "button:where(.choice)+:where(.choice){margin-top:8px}";
+const OWN_ROWS_RE = /\.choice\s*[,{]|\bgap\s*:|\bfloat\s*:|\bdisplay\s*:\s*(?:inline-|flex|grid)/i;
 const WHITE_PAGE = "body{margin:20px;background:#fff}";
 
 const style = (css: string) => `<style>@layer unsloth{${css}}</style>`;
@@ -264,7 +269,7 @@ function styles(
   );
   const typeface = font ? `${font.face}:root{--live-font:${font.family};--live-size:${font.size ?? 15}px}` : "";
   return (
-    style(typeface + BASE_STYLES + classes.join("") + (light ? WHITE_PAGE : "")) +
+    style(typeface + BASE_STYLES + classes.join("") + (OWN_ROWS_RE.test(css) ? "" : ANSWER_GAP) + (light ? WHITE_PAGE : "")) +
     style(`:root{color-scheme:${scheme};${names.join(";")}}`)
   );
 }

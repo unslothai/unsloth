@@ -7,6 +7,7 @@ import { endedEarlyInPart } from "../utils/continuation.ts";
 import { stillPicture } from "./drawing-picture.ts";
 import { readDrawing } from "./drawing-svg.ts";
 import { liveColors } from "./live-colors.ts";
+import { closeLiveBlocks } from "./live-closing.ts";
 import { cutOffLiveSource, findLiveFences, liveSource } from "./live-fences.ts";
 import { liveNames } from "./live-names.ts";
 import { liveTitle } from "./live-text.ts";
@@ -39,7 +40,7 @@ export async function withDrawingPictures(
   return Promise.all(
     parts.map(async (part, index) => {
       if (part?.type !== "text" || typeof part.text !== "string") return part;
-      const { text } = part;
+      const text = closeLiveBlocks(part.text);
       const cutOff = endedEarlyInPart({ metadata: { custom: metadata }, parts }, index) ? cutOffLiveSource(text) : null;
       let out = "";
       let at = 0;

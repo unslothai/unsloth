@@ -13,6 +13,7 @@ import { decodeEntities } from "../../../lib/decode-entities.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
 import { type LiveNames, liveTitle } from "../live/live-text.ts";
+import { closeLiveBlocks } from "../live/live-closing.ts";
 import { liveFenceOf } from "../live/live-fences.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
@@ -54,7 +55,7 @@ function removeTtsEmojis(text: string): string {
 
 /** The words a markdown reply shows, for read-aloud: voices speak raw markup ("asterisk asterisk", #12547). */
 export function markdownToSpeechText(markdown: string, names?: LiveNames): string {
-  const reply = stripAudioPlayerTags(markdown);
+  const reply = closeLiveBlocks(stripAudioPlayerTags(markdown));
   let root: Root;
   try {
     // Same preprocessing as the chat renderer, else "$5 and $10" parses as math and loses its "$".

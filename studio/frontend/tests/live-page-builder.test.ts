@@ -183,6 +183,16 @@ test("long, unfinished or odd code doesn't hold up the app", async () => {
   assert.ok(many.html.length > 1_000_000);
 });
 
+test("answers right below each other get a gap, unless the page's own sheet lays them out", async () => {
+  const answers = '<button class="choice">Mars</button>\n<button class="choice">Venus</button>';
+  const gap = ">button:where(.choice)+:where(.choice){margin-top:8px}";
+  const row = '<div style="display:flex;gap:8px"><button>Next</button></div>';
+  for (const source of [answers, `<div>${answers}</div>${row}`]) assert.ok((await build(source)).html.includes(gap), source);
+  for (const css of [".cols{display:grid}", ".choice{margin:4px}", "#list{gap:8px}", "#list button{float:left}"]) {
+    assert.ok(!(await build(`<style>${css}</style><div class="cols" id="list">${answers}</div>`)).html.includes(gap), css);
+  }
+});
+
 test("the copy for a file has nothing of Studio in it but the colours and the libraries", async () => {
   const source = `<p style="color: var(--ink)">Hi</p>${importing(["three", "https://esm.sh/d3@7"])}`;
   const copy = await builder().standalonePage({ source, lang: "html", title: "" }, OPTIONS);

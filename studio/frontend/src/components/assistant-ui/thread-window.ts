@@ -3,6 +3,7 @@
 
 // Sliding mount window maths; the DOM and React glue is progressive-messages.tsx.
 
+import { closeLiveBlocks } from "../../features/chat/live/live-closing.ts";
 import { findLiveFences } from "../../features/chat/live/live-fences.ts";
 import { findCodeBlockRegions } from "../../lib/latex.ts";
 
@@ -62,7 +63,8 @@ function textLines(text: string): number {
   }
 }
 
-function liveTextLines(text: string): number {
+function liveTextLines(reply: string): number {
+  const text = closeLiveBlocks(reply);
   let lines = 0;
   let from = 0;
   for (const { start, end, closed } of findLiveFences(text)) {
@@ -103,7 +105,8 @@ const NUMBERED_ENV = /\\begin\{(equation|multline|align|gather|alignat|flalign|e
 const DISPLAY_MATH = /\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]/g;
 
 /** Math in markdown code regions (fenced, indented, inline) is example text, not math. */
-function withoutCode(text: string): string {
+function withoutCode(reply: string): string {
+  const text = closeLiveBlocks(reply);
   let prose = "";
   let cursor = 0;
   for (const [start, end] of findCodeBlockRegions(text)) {
