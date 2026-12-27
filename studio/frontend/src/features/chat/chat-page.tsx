@@ -6025,7 +6025,7 @@ export function ChatPage({
           </div>
         ) : null}
         {chatSplit ? (
-          // Hidden, not unmounted, behind Compare or on a phone: unmounting cancels its reply.
+          // Hidden rather than unmounted: unmounting cancels its reply.
           <div
             key={chatSplit.threadId}
             className={

@@ -150,7 +150,6 @@ export function SplitChatPane({
   );
 }
 
-/** Covers the right half of the chat while a saved chat is dragged from the sidebar. */
 export function SplitDropZone(): ReactElement | null {
   const t = useT();
   const dragging = useChatSplitStore((state) => state.dragging);
