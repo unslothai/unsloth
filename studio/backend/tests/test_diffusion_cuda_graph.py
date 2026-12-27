@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Denoiser CUDA-graph tests run on a fake torch; only the last test uses real torch and needs CUDA."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,8 +26,6 @@ def _contiguous_stride(shape) -> tuple:
 
 
 class _FakeTensor:
-    """Everything the layer touches on a tensor: shape, stride(), dtype, device, copy_, clone."""
-
     def __init__(
         self,
         shape = (1, 4),
@@ -97,7 +93,6 @@ class _FakeStream:
 
 
 def _build_stub_torch():
-    """Just enough torch for the capture path, plus a record of what the layer did to it."""
     torch = types.ModuleType("torch")
     records = {
         "graphs": [],
@@ -174,8 +169,6 @@ def _build_stub_torch():
 
 
 class _FakeDiT:
-    """Stand-in for a denoiser module: a class-level ``forward`` and an instance ``__dict__``."""
-
     def __init__(self):
         self.calls = 0
         self.seen: list = []
@@ -204,7 +197,6 @@ def stub_torch(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _clean_module_globals():
-    """The shared pool and the live-wrapper set are process-wide, so no test may inherit them."""
     cg._POOL_BOX[0] = None
     cg._BATCH_POOL_BOX[0] = None
     cg._LIVE_WRAPPERS.clear()
@@ -217,8 +209,7 @@ def _clean_module_globals():
 
 @pytest.fixture
 def side_stream_warmups(monkeypatch):
-    """Sets UNSLOTH_DIFFUSION_GRAPH_REAL_WARMUP=0, selecting side-stream warm-ups: a key's first
-    call runs WARMUP_ITERS discarded forwards, then records; the default has its own tests."""
+    """Setting REAL_WARMUP to 0 selects side-stream warm-ups: discarded forwards run before recording."""
     monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
 
 
@@ -358,8 +349,7 @@ def test_float_leaf_refuses_without_capturing(stub_torch):
 
 
 def test_prefix_kv_extract_call_runs_eager_and_leaves_plain_calls_capturable(stub_torch):
-    """FLUX.2 klein KV's step 0 returns (noise, cache): it must never reach a capture, which would fail on the cache
-    and poison the wrapper for every later plain call."""
+    """The KV-extract step returns (noise, cache), so it must run eager or it poisons the wrapper."""
 
     class _KVDiT(_FakeDiT):
         def forward(
@@ -442,8 +432,7 @@ def test_capture_exception_poisons_and_returns_the_eager_result(stub_torch):
 
 @side_stream
 def test_a_failed_capture_is_released_before_the_eager_fallback(stub_torch):
-    """The handled exception owns _capture's frame and so its statics; the eager fallback must run
-    after they are dropped, or an OOM capture turns into an OOM render."""
+    """Run the eager fallback once the handled exception has released the capture's statics, or it OOMs."""
     statics: list = []
     plain_empty_like = stub_torch.empty_like
 
@@ -488,7 +477,6 @@ def test_a_failed_capture_is_released_before_the_eager_fallback(stub_torch):
 
 @side_stream
 def test_poisoning_drops_the_graphs_it_can_no_longer_replay(stub_torch):
-    """Once poisoned, ``__call__`` never reads the cache again, so its entries only pin memory."""
     module = _FakeDiT()
     handle = _armed(module)
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -647,8 +635,6 @@ def test_pool_survives_while_another_wrapper_still_holds_a_graph(stub_torch):
 
 @side_stream
 def test_a_graph_in_an_earlier_pool_does_not_keep_the_current_token(stub_torch):
-    """Liveness is per graph: a wrapper still holding a graph in a pool dropped earlier (a placement move re-recorded
-    another wrapper into a fresh pool) must not keep the current token alive after its own last graph is gone."""
     first, second = _armed(), _armed()
     first(_t(), timestep = _t((1,)), return_dict = False)
     cg._POOL_BOX[0] = None
@@ -661,8 +647,7 @@ def test_a_graph_in_an_earlier_pool_does_not_keep_the_current_token(stub_torch):
 
 @side_stream
 def test_reset_all_forgets_the_pool_token_with_the_last_graph(stub_torch):
-    """A reset that destroys the last graph in the shared pool must forget its token, or the next
-    capture dies on the allocator's "use_count > 0 INTERNAL ASSERT FAILED"."""
+    """Forget the pool token when a reset drops its last graph, or the next capture asserts use_count > 0."""
     first, second = _armed(), _armed()
     first(_t(), timestep = _t((1,)), return_dict = False)
     second(_t((2, 4)), timestep = _t((1,)), return_dict = False)
@@ -781,7 +766,7 @@ def test_graph_eligible_accepts_a_unet_denoiser(stub_torch, monkeypatch):
 
 
 class _CompiledUNet:
-    """``Module.compile``d stand-in: ``module(...)`` is served by ``_compiled_call_impl``."""
+    """Stands in for a compiled U-Net: module(...) is served by _compiled_call_impl."""
 
     def __init__(self):
         self.calls = 0
@@ -827,8 +812,7 @@ def test_compiled_unet_is_graphed_at_the_compiled_call(stub_torch):
 
 @side_stream
 def test_static_skip_fronts_the_graphed_compiled_call(stub_torch):
-    """A static skip in a compiled U-Net's forward slot would run inside the captured call (a replay bypasses it):
-    the graph install puts it in front, computing through the graphed call; both uninstall orders restore."""
+    """A static skip inside the captured call would be bypassed on replay, so the install puts it in front."""
     from core.inference import diffusion_step_skip as ss
     for skip_first in (True, False):
         unet = _CompiledUNet()
@@ -1009,7 +993,6 @@ def test_fp8_streamk_check_reads_the_onload_card(stub_torch, monkeypatch):
 
 
 def test_fp8_streamk_check_reads_each_split_card(stub_torch, monkeypatch):
-    """An sm_89 split card under an sm_90 primary is refused too."""
     _hazard_torch(stub_torch, monkeypatch)
     caps = {"cuda:0": (9, 0), "cuda:1": (8, 9), "cuda:2": (8, 6)}
     stub_torch.cuda.get_device_capability = lambda device = None: caps[str(device)]
@@ -1205,8 +1188,6 @@ _FakeNVFP4Linear.__name__ = "NVFP4FlashInferLinear"
 
 
 class _NVFP4DiT(_FakeDiT):
-    """A denoiser whose module tree holds the given NVFP4 linears."""
-
     def __init__(self, layers):
         super().__init__()
         self._layers = list(layers)
@@ -1272,7 +1253,6 @@ def test_unbaked_activation_scales_poison_the_capture(stub_torch, record_prewarm
 
 
 def test_a_layer_that_cannot_answer_counts_as_unbaked(stub_torch, record_prewarm):
-    """Fail closed: a layer from some other build with no flag is not assumed to be baked."""
     module = _NVFP4DiT([("blocks.0.attention.to_q", _FakeNVFP4Linear(baked = None))])
     handle = _armed(module)
     handle(_t(), timestep = _t((1,)), return_dict = False)
@@ -1344,8 +1324,6 @@ def test_live_status_names_float_refusals_and_a_poisoned_capture(stub_torch):
 
 
 def test_live_status_names_a_branch_key_decline_not_a_non_tensor_argument(stub_torch):
-    """Krea 2's prefix K/V hook declines every planned call: the status says so, not "a non-tensor argument"."""
-
     class Declined(RuntimeError):
         graph_decline = "declined by Krea 2 prefix K/V attention (test)"
 
@@ -1400,8 +1378,6 @@ def test_live_status_counts_mixed_branch_declines_under_their_own_reasons(stub_t
 
 
 def test_a_declined_call_that_fails_eager_raises_once_and_is_not_retried(stub_torch):
-    """An error in the eager forward of a declined call propagates; the key handler never runs the denoiser again."""
-
     class Declined(RuntimeError):
         graph_decline = "declined (test)"
 
@@ -1513,8 +1489,7 @@ def test_real_cuda_compiled_module_capture_matches_the_compiled_call():
 
 @pytest.mark.parametrize("backend", ["sage", "sage_hub"])
 def test_graph_eligible_declines_a_sage_denoiser(stub_torch, monkeypatch, backend):
-    """SageAttention under a replayed graph renders noise (FLUX.1-schnell, A100), so a Sage load stays ungraphed; the
-    kernels-hub build (sage_hub) is the same kernel."""
+    """SageAttention renders noise under graph replay, so sage and sage_hub loads stay ungraphed."""
     dit = _FakeDiT()
     dit._unsloth_attention_backend = backend
     ok, reason = _eligible(monkeypatch, pipe = types.SimpleNamespace(transformer = dit))
@@ -1542,7 +1517,6 @@ def _step(
     text_len,
     value = 0.0,
 ):
-    """One denoiser call whose text stream is ``text_len`` tokens (the graph key follows it)."""
     return handle(
         _t((1, 64), value = value), encoder_hidden_states = _t((1, text_len)), return_dict = False
     )
@@ -1554,15 +1528,12 @@ def _render(
     steps = 3,
     negative_len = 7,
 ):
-    """A true-CFG render: per step the prompt's call, then the negative prompt's."""
     for i in range(steps):
         _step(handle, text_len, value = float(i))
         _step(handle, negative_len, value = float(i))
 
 
 class _LenDiT:
-    """``_FakeDiT`` that also takes the text stream."""
-
     def __init__(self):
         self.calls = 0
 
@@ -1586,15 +1557,12 @@ def test_the_wrapper_reads_the_prompt_length_policy(stub_torch, monkeypatch, nam
     handle = _armed(_len_dit(name))
     assert handle.length_varies is isinstance(_policy()[name], tuple)
     assert handle.length_sealed is False
-    # whole-step graphs stay eligible for every family: only what they record changes
     ok, reason = _eligible(monkeypatch, pipe = types.SimpleNamespace(transformer = _named_dit(name)))
     assert (ok, reason) == (True, "eligible")
 
 
 @side_stream
 def test_a_new_prompt_length_after_the_first_render_records_nothing(stub_torch, monkeypatch):
-    """Qwen-Image's text length follows the prompt: generation 2 with a new length recorded a graph on that render
-    (seconds of capture). The first render's lengths replay; a new one runs the step ungraphed."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     module = _len_dit("QwenImageTransformer2DModel")
     handle = _armed(module)
@@ -1617,8 +1585,7 @@ def test_a_new_prompt_length_after_the_first_render_records_nothing(stub_torch, 
 
 @side_stream
 def test_a_packed_denoiser_seals_new_prompt_lengths_at_its_canvas(stub_torch, monkeypatch):
-    """Ideogram 4.6 packs [conditioning][image] into hidden_states: its length follows the prompt, so the scope is the
-    canvas its pipeline labelled the render with (track_packed_scopes), else no new prompt length ever sealed."""
+    """Ideogram's packed hidden_states need track_packed_scopes, or new prompt lengths never seal."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     module = _len_dit("Ideogram46Transformer2DModel")
     handle = _armed(module)
@@ -1639,7 +1606,6 @@ def test_a_packed_denoiser_seals_new_prompt_lengths_at_its_canvas(stub_torch, mo
     assert handle.stats["captures"] == 2 and handle.length_sealed is True
     render(15)
     assert handle.stats["captures"] == 2 and handle.stats["length_eager"] == 3
-    # A new canvas is a new scope: it records.
     render(15, canvas = 96)
     assert handle.stats["captures"] == 4
 
@@ -1661,7 +1627,6 @@ def _planned_len_handle(stub_torch, monkeypatch):
 
 @side_stream
 def test_a_planned_negative_of_another_length_records_on_the_first_render(stub_torch, monkeypatch):
-    """The negative is still warming when the positive's replay seals the scope; it must still record."""
     handle = _planned_len_handle(stub_torch, monkeypatch)
     for _ in range(2):
         _render(handle, 3, steps = 4)
@@ -1715,7 +1680,6 @@ def test_a_fixed_length_family_records_as_before(stub_torch):
     handle = _armed(_len_dit("Flux2Transformer2DModel"))
     _render(handle, 512, negative_len = 512)
     _render(handle, 300, negative_len = 300)  # (cannot happen for FLUX.2: its text is padded to 512)
-    # what it did before this policy: every new shape records (behaviour only, so it holds on either side)
     assert handle.stats["captures"] == 2 and handle.stats.get("length_eager", 0) == 0
     assert not getattr(handle, "length_sealed", False)
 
@@ -1791,7 +1755,6 @@ def _render_at(
     steps = 2,
     negative_len = 7,
 ):
-    """A true-CFG render at latent width ``width`` (the image scope) with a ``text_len``-token prompt."""
     for i in range(steps):
         handle(
             _t((1, width), value = float(i)),
@@ -1807,8 +1770,7 @@ def _render_at(
 
 @side_stream
 def test_a_new_resolution_still_records_after_the_seal(stub_torch, monkeypatch):
-    """The seal stops new TEXT lengths only: a later render at a new resolution (or batch) is a new image scope and
-    records its first render, as before; a further new prompt length at that resolution then runs ungraphed."""
+    """The seal stops new text lengths only; a new resolution or batch is a new image scope."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     handle = _armed(_len_dit("QwenImageTransformer2DModel"), max_graphs = 8)
     _render_at(handle, 64, 3)
@@ -1825,8 +1787,7 @@ def test_a_new_resolution_still_records_after_the_seal(stub_torch, monkeypatch):
 
 @side_stream
 def test_a_render_with_no_capture_after_reset_does_not_seal(stub_torch, monkeypatch):
-    """seal_lengths counts captures since the last reset: a first render after reset that recorded nothing (bypassed
-    here, or a planned step that only warmed up) must not seal an empty cache, or its key runs ungraphed forever."""
+    """Seal only after a capture since reset; sealing an empty cache runs its key ungraphed forever."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     handle = _armed(_len_dit("QwenImageTransformer2DModel"))
     _render(handle, 3)
@@ -1842,8 +1803,7 @@ def test_a_render_with_no_capture_after_reset_does_not_seal(stub_torch, monkeypa
 
 @side_stream
 def test_a_step_dependent_key_seals_only_when_the_render_ends(stub_torch, monkeypatch):
-    """A key that also follows the step (NVFP4's protect branch, a pre-hook's branch flag) gets a new variant on a
-    later step of the first render: a replay on step 2 must not seal the scope before that variant records."""
+    """A step-dependent key can add a variant on a later step: seal only once the render ends."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     module = _len_dit("QwenImageTransformer2DModel")
     branch = {"v": "a"}
@@ -1862,9 +1822,7 @@ def test_a_step_dependent_key_seals_only_when_the_render_ends(stub_torch, monkey
 
 @pytest.mark.parametrize("runs", [1, 2, 3, 5])
 def test_a_branch_key_records_on_its_first_call_as_before(stub_torch, monkeypatch, runs):
-    """A step-keyed branch (NVFP4 protect, a pre-hook's flag) may run on only 1-3 steps of a render, which real
-    warm-ups could not finish: every branch key records on its first call with side-stream warm-ups, as before, so
-    the first render already replays it and later renders record nothing new."""
+    """A branch key may run on only 1-3 steps, too few for real warm-ups, so it records on its first call."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _len_dit("QwenImageTransformer2DModel")
@@ -1902,8 +1860,7 @@ class _RefDiT(_LenDiT):
 
 @side_stream
 def test_separate_reference_images_are_part_of_the_image_scope(stub_torch, monkeypatch):
-    """FLUX.3 passes its reference images apart from the latents: a new reference layout at the same output size is a
-    new scope that records its first render, not a sealed one that runs ungraphed."""
+    """FLUX.3 passes reference images outside the latents, so they belong to the image scope."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     module = type("Flux3Transformer2DModel", (_RefDiT,), {})()
     handle = _armed(module, max_graphs = 8)
@@ -1925,7 +1882,7 @@ def test_separate_reference_images_are_part_of_the_image_scope(stub_torch, monke
         )
 
     for i in range(2):
-        call(3, 0, float(i))  # text-only render: records, then replays and seals its scope
+        call(3, 0, float(i))
     assert handle.stats["captures"] == 1 and handle.length_sealed
     for i in range(2):
         call(3, 16, float(i))
@@ -1944,7 +1901,7 @@ def test_the_every_length_switch_keeps_block_graphs(stub_torch, monkeypatch):
 
 
 def test_real_cuda_new_length_eager_step_hands_blocks_the_recorded_tensor_kind():
-    """A new-length eager step must not recompile compiled blocks by passing them inference tensors."""
+    """Pass compiled blocks normal tensors, not inference tensors, or they recompile."""
     torch = pytest.importorskip("torch")
     if not getattr(torch, "cuda", None) or not torch.cuda.is_available():
         pytest.skip("needs CUDA")
@@ -2001,14 +1958,12 @@ def test_real_cuda_new_length_eager_step_hands_blocks_the_recorded_tensor_kind()
         for got, want in render(9):
             assert torch.allclose(got, want)
         assert handle.stats["length_eager"] == 3 and handle.stats["captures"] == 1
-        # Before: the block recompiled for an inference ``mod``.
         assert counter.frame_count == frames
     finally:
         cg.uninstall_all([handle])
 
 
 def test_new_length_eager_step_hands_blocks_normal_tensors_on_cpu(monkeypatch):
-    """CPU twin of the CUDA test above, through the real ``__call__``."""
     torch = pytest.importorskip("torch")
     if not hasattr(torch, "_dynamo"):
         pytest.skip("needs torch._dynamo")
@@ -2050,7 +2005,6 @@ def test_new_length_eager_step_hands_blocks_normal_tensors_on_cpu(monkeypatch):
             handle._sealed_scopes.add(cg._image_scope((hidden,), {}))
             got = module(hidden, txt, mod, return_dict = False)[0]
         assert handle.stats["length_eager"] == 1 and handle.stats["captures"] == 0
-        # Before: the block recompiled for an inference ``mod``.
         assert counter.frame_count == frames
         assert seen == [False, False]
         assert torch.equal(got, (hidden + txt.mean()) * (1 + mod) + mod)
@@ -2151,7 +2105,6 @@ def test_capture_warmups_wait_for_held_replica_work(stub_torch):
 
 
 def test_engagement_reports_captures_replays_and_per_card_segments():
-    """Status shows whether the graph layers are ENGAGED, not only that nothing recompiled."""
     import types as _types
 
     seg = _types.SimpleNamespace(stats = {"segment_captures": 2, "segment_replays": 30})
@@ -2211,9 +2164,6 @@ def test_status_response_models_keep_graph_engagement():
         assert model.model_validate({}).model_dump()["graph_engagement"] is None
 
 
-# --- Real-step warm-up (the default; UNSLOTH_DIFFUSION_GRAPH_REAL_WARMUP=0 keeps the side-stream warm-ups) ---
-
-
 @pytest.mark.parametrize(
     "value, real", [(None, True), ("1", True), ("0", False), ("off", False), ("false", False)]
 )
@@ -2235,20 +2185,18 @@ def test_real_warmup_runs_no_discarded_forward(stub_torch, monkeypatch):
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _FakeDiT()
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     for i in range(cg.WARMUP_ITERS):
         out = handle(_t(value = float(i)), timestep = _t((1,), value = 10.0), return_dict = False)
-        # a real step: the module ran once and its output is what the caller gets
         assert module.calls == i + 1
         assert out[0].value == ("out", i + 1)
     assert handle.stats["real_warmups"] == cg.WARMUP_ITERS
     assert handle.stats["captures"] == 0 and handle.stats["replays"] == 0
-    # the warm-ups ran on copies laid out like the capture statics, never on the caller's tensors
+    # Warm-ups run on copies shaped like the capture statics, never on the caller's tensors.
     assert all(seen[0].tag != "live" or seen[0].copied_from for seen in module.seen)
 
     handle(_t(value = 9.0), timestep = _t((1,), value = 10.0), return_dict = False)
     assert handle.stats["captures"] == 1 and handle.stats["replays"] == 1
-    # only the recording pass ran the module: no side-stream warm-up before it
     assert module.calls == cg.WARMUP_ITERS + 1
 
     handle(_t(value = 11.0), timestep = _t((1,), value = 10.0), return_dict = False)
@@ -2260,7 +2208,7 @@ def test_real_warmup_starts_over_after_reset(stub_torch, monkeypatch):
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _FakeDiT()
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     for i in range(cg.WARMUP_ITERS + 1):
         handle(_t(value = float(i)), timestep = _t((1,), value = 10.0), return_dict = False)
     assert handle.stats["captures"] == 1
@@ -2278,8 +2226,6 @@ def test_real_warmup_starts_over_after_reset(stub_torch, monkeypatch):
 def test_a_render_of_up_to_warmup_steps_records_on_its_first_call_as_before(
     stub_torch, monkeypatch, steps
 ):
-    """A 1-3 step render (SDXL-Turbo's 1-step default, low-strength img2img) cannot finish real warm-ups: the key
-    records on its first call with side-stream warm-ups, as before, so every step of every render replays."""
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _FakeDiT()
     handle = _armed(module)
@@ -2300,8 +2246,7 @@ def test_a_render_of_up_to_warmup_steps_records_on_its_first_call_as_before(
 def test_real_warmups_need_a_render_of_more_steps_than_the_warmups(
     stub_torch, monkeypatch, steps, real
 ):
-    """Real warm-ups run only where the render said it has more steps than the warm-ups; a call with no step count
-    (any caller outside a render) records on its first call as before."""
+    """Real warm-ups need more render steps than WARMUP_ITERS; without a step count, the key records at once."""
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _FakeDiT()
     handle = _armed(module)
@@ -2315,8 +2260,6 @@ def test_real_warmups_need_a_render_of_more_steps_than_the_warmups(
 
 
 def test_a_one_step_render_with_no_step_count_replays_from_the_first_render(stub_torch):
-    """SDXL-Turbo's 1-step default through a caller that names no step count: the key records on its first call,
-    so every render replays, as on main (renders 2-3 never run eager waiting for real warm-ups)."""
     module = _FakeDiT()
     handle = _armed(module)
     replays = []
@@ -2330,8 +2273,7 @@ def test_a_one_step_render_with_no_step_count_replays_from_the_first_render(stub
 
 
 def test_several_denoisers_keep_the_side_stream_warmups(stub_torch, monkeypatch):
-    """Experts that split a render's steps (Wan 2.2's two transformers) may each run fewer than the warm-ups need:
-    a pipeline of more than one denoiser keeps the side-stream warm-ups."""
+    """Wan 2.2's experts may each run too few steps, so several denoisers keep side-stream warm-ups."""
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     first, second = _armed(), _armed()
     cg.note_render_steps((first, second), 8)
@@ -2341,18 +2283,15 @@ def test_several_denoisers_keep_the_side_stream_warmups(stub_torch, monkeypatch)
 
 
 def _warm(handle, *args, **kwargs):
-    """A key's WARMUP_ITERS real warm-up steps (the default): eager, nothing recorded."""
     for _ in range(cg.WARMUP_ITERS):
         handle(*args, **kwargs)
     assert handle.stats["captures"] == 0
 
 
 def test_real_warmup_records_on_the_step_after_its_warmups_and_copies_statics(stub_torch):
-    """test_capture_then_replay_uses_one_graph_and_copies_statics on the default: the step after the warm-ups
-    records once (one device sync, no side-stream forward) and replays from statics refreshed per call."""
     module = _FakeDiT()
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     warm, first, second = _t(value = 0.5), _t(value = 1.0), _t(value = 2.0)
     _warm(handle, warm, timestep = _t((1,), value = 5.0), return_dict = False)
     handle(first, timestep = _t((1,), value = 10.0), return_dict = False)
@@ -2367,9 +2306,8 @@ def test_real_warmup_records_on_the_step_after_its_warmups_and_copies_statics(st
 
 
 def test_real_warmup_warms_a_new_shape_before_its_second_graph(stub_torch):
-    """test_new_shape_adds_a_second_graph on the default: each key warms on its own real steps, then records."""
     handle = _armed()
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     _warm(handle, _t((1, 4)), timestep = _t((1,)), return_dict = False)
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
     assert handle.stats["captures"] == 1
@@ -2381,28 +2319,24 @@ def test_real_warmup_warms_a_new_shape_before_its_second_graph(stub_torch):
 
 
 def test_real_warmup_capture_exception_poisons_and_returns_the_eager_result(stub_torch):
-    """A capture error after real warm-ups poisons the wrapper; the step returns eager output."""
     stub_torch._records["graph_error"] = RuntimeError("CUDA out of memory during capture")
     module = _FakeDiT()
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     _warm(handle, _t(), timestep = _t((1,)), return_dict = False)
     out = handle(_t(), timestep = _t((1,)), return_dict = False)
     assert handle.poisoned is True and handle.stats["fallbacks"] == 1
     assert handle.capture_error["type"] == "RuntimeError"
-    assert (
-        module.calls == cg.WARMUP_ITERS + 1
-    )  # the warm-ups, then the eager retry (the recording never began)
+    assert module.calls == cg.WARMUP_ITERS + 1
     assert out[0].value == ("out", module.calls)
 
 
 def test_real_warmup_copy_failure_runs_the_step_eager(stub_torch, monkeypatch):
-    """Copies for a real warm-up that do not fit (OOM) poison the wrapper and the step returns its eager output,
-    as a failed capture does on the side-stream path, instead of failing the render."""
+    """An OOM copying warm-up inputs poisons the wrapper; the step still returns its eager output."""
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _FakeDiT()
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
 
     def boom(_live):
         raise RuntimeError("CUDA out of memory copying the warm-up inputs")
@@ -2416,10 +2350,9 @@ def test_real_warmup_copy_failure_runs_the_step_eager(stub_torch, monkeypatch):
 
 
 def test_real_warmup_host_tensor_poisons_at_the_recording(stub_torch):
-    """A host tensor in the step is refused when the step would record, after its warm-ups; every step still runs."""
     module = _FakeDiT()
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     _warm(handle, _t(device_type = "cpu"), timestep = _t((1,)), return_dict = False)
     out = handle(_t(device_type = "cpu"), timestep = _t((1,)), return_dict = False)
     assert handle.poisoned is True and handle.stats["refused_host_tensor"] == 1
@@ -2428,11 +2361,10 @@ def test_real_warmup_host_tensor_poisons_at_the_recording(stub_torch):
 
 
 def test_real_warmup_prewarms_the_nvfp4_layers_before_its_first_step(stub_torch, record_prewarm):
-    """NVFP4 GEMMs are tuned before the first real warm-up step, as before the side-stream ones: an untuned eager
-    step would run another tactic than the replays of the same seed's next render."""
+    """Tune NVFP4 GEMMs before the first warm-up step, or it runs a different tactic than replays."""
     module = _NVFP4DiT([("blocks.0.attention.to_q", _FakeNVFP4Linear())])
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     handle(_t((2, 8, 4)), timestep = _t((1,)), return_dict = False)
     assert len(record_prewarm) == 1 and module.calls == 1
     tuned_module, shapes = record_prewarm[0]
@@ -2443,8 +2375,6 @@ def test_real_warmup_prewarms_the_nvfp4_layers_before_its_first_step(stub_torch,
 
 
 def test_a_failed_nvfp4_prewarm_before_the_real_warmup_runs_the_step_eager(stub_torch, monkeypatch):
-    """The prewarm failing before the first real warm-up step is a failed capture, as on the side-stream path: the
-    step returns the eager output and the load runs eager, never the exception."""
     from core.inference import diffusion_nvfp4_linear as nl
 
     def boom(*_a, **_k):
@@ -2453,7 +2383,7 @@ def test_a_failed_nvfp4_prewarm_before_the_real_warmup_runs_the_step_eager(stub_
     monkeypatch.setattr(nl, "nvfp4_prewarm", boom)
     module = _NVFP4DiT([("blocks.0.attention.to_q", _FakeNVFP4Linear())])
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     out = handle(_t((2, 8, 4)), timestep = _t((1,)), return_dict = False)
     assert out is not None and module.calls == 1
     assert handle.poisoned is True and handle.stats["fallbacks"] == 1
@@ -2463,21 +2393,18 @@ def test_a_failed_nvfp4_prewarm_before_the_real_warmup_runs_the_step_eager(stub_
 
 
 def test_real_warmup_leaves_unbaked_nvfp4_scales_to_the_capture_refusal(stub_torch, record_prewarm):
-    """Uncalibrated NVFP4 scales skip real warm-up; the capture refuses the load (eager)."""
     module = _NVFP4DiT([("blocks.0.attention.to_q", _FakeNVFP4Linear(baked = False))])
     handle = _armed(module)
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     handle(_t((2, 8, 4)), timestep = _t((1,)), return_dict = False)
     assert handle.stats["real_warmups"] == 0 and handle.poisoned is True
     assert "unbaked" in handle.capture_error["msg"]
 
 
 def test_a_first_render_of_real_warmups_only_keeps_its_length_window_open(stub_torch, monkeypatch):
-    """A true-CFG render shorter than the warm-ups records nothing, so seal_lengths leaves its scope open and the
-    next render's first steps record its lengths (no step of a later render runs ungraphed for want of a seal)."""
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
     handle = _armed(_len_dit("QwenImageTransformer2DModel"))
-    cg.note_render_steps((handle,), 8)  # a render with the steps to finish its warm-ups
+    cg.note_render_steps((handle,), 8)
     _render(handle, 3, steps = cg.WARMUP_ITERS)
     cg.seal_lengths((handle,))
     assert handle.stats["captures"] == 0 and handle.length_sealed is False
@@ -2531,13 +2458,9 @@ def test_real_cuda_real_warmup_matches_eager_bit_for_bit(monkeypatch):
         assert handle.stats["real_warmups"] == cg.WARMUP_ITERS
         assert handle.stats["captures"] == 1
         assert handle.stats["replays"] == 3
-        # steps reference calls + WARMUP_ITERS real warm-ups + one recording pass; the default path adds WARMUP_ITERS
         assert module.runs == steps + cg.WARMUP_ITERS + 1
     finally:
         handle.disable()
-
-
-# ---------------------------------------------------------------- batched (coalesced) graph keys
 
 
 @side_stream
@@ -2564,7 +2487,6 @@ def test_a_race_records_batch_sizes_two_and_four_next_to_size_one(stub_torch):
     assert handle.stats["batch_captures"] == 2
     assert sorted(handle._batched.values()) == [2, 4]
     assert handle.describe()["batched_graphs"] == [2, 4]
-    # A recorded batch size replays inside a user's call (no recording needed).
     before = handle.stats["replays"]
     with cg.batch_rows(2):
         handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
@@ -2573,8 +2495,6 @@ def test_a_race_records_batch_sizes_two_and_four_next_to_size_one(stub_torch):
 
 @side_stream
 def test_batched_graphs_have_their_own_budget_beside_the_size_one_graphs(stub_torch):
-    """A full size-1 cache neither blocks a batch-size graph nor loses a slot to one, and the other way round: batch
-    graphs never take a size-1 prompt-length variant's slot."""
     handle = cg.GraphedForward(_FakeDiT(), max_graphs = 2).enable()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
     handle(_t((1, 8)), timestep = _t((1,)), return_dict = False)
@@ -2584,7 +2504,6 @@ def test_batched_graphs_have_their_own_budget_beside_the_size_one_graphs(stub_to
             handle(_t((rows, 4)), timestep = _t((rows,)), return_dict = False)
     assert keys <= set(handle.cache) and len(handle.cache) == 4
     assert handle.stats["batch_captures"] == 2 and handle.stats["evictions"] == 0
-    # A third size-1 shape: the size-1 budget is full (cap skip), the batched graphs are not taken.
     handle(_t((1, 16)), timestep = _t((1,)), return_dict = False)
     assert handle.stats["cap_skips"] == 1 and len(handle.cache) == 4
     with cg.batch_rows(2, capture = True):
@@ -2594,8 +2513,7 @@ def test_batched_graphs_have_their_own_budget_beside_the_size_one_graphs(stub_to
 
 @side_stream
 def test_batched_graphs_record_into_their_own_pool_unless_shared(stub_torch, monkeypatch):
-    """torch frees a pool's blocks only once no graph uses it: in the size-1 graphs' pool, dropping the batched graphs
-    would give nothing back."""
+    """Batched graphs get their own pool: torch frees a pool's blocks only when no graph uses it."""
     cg._BATCH_POOL_BOX[0] = None
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -2671,7 +2589,6 @@ def test_the_batched_pool_budget_refuses_a_recording(stub_torch, monkeypatch):
 
 @side_stream
 def test_a_plain_multi_image_request_keeps_todays_graph_rules(stub_torch):
-    """No batch_rows context (one user's batch_size=2): records as before."""
     handle = _armed()
     handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
     assert handle.stats["captures"] == 1 and handle.stats["batch_captures"] == 0
@@ -2690,8 +2607,6 @@ def test_dropping_one_batch_size_keeps_the_others_and_size_one(stub_torch):
 
 
 class _EditRefDiT(_LenDiT):
-    """A planned (Qwen-Image-2.1-style) step that also takes edit reference states."""
-
     def forward(
         self,
         hidden_states,
@@ -2728,9 +2643,7 @@ def _edit_step(
 
 @side_stream
 def test_edits_at_new_reference_sizes_never_evict_the_text_to_image_graphs(stub_torch, monkeypatch):
-    """Warm text-to-image at sizes 1, 2 and 4 (2 and 4 recorded by the race), then edits at three new reference sizes,
-    then text-to-image again: the edits take the batched graphs' slots and then run ungraphed, never the size-1
-    text-to-image graph, so the next plain render replays instead of warming and recording again."""
+    """Edits at new reference sizes take only the batched slots and never evict the size-1 graph."""
     import contextlib
 
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
@@ -2767,7 +2680,6 @@ def test_edits_at_new_reference_sizes_never_evict_the_text_to_image_graphs(stub_
 def test_true_cfg_edits_at_new_reference_sizes_never_evict_the_text_to_image_graphs(
     stub_torch, monkeypatch
 ):
-    """The same with true CFG (a prompt and a negative key per render): three edit reference sizes are six new keys."""
     import contextlib
 
     monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
@@ -2815,12 +2727,8 @@ def test_true_cfg_edits_at_new_reference_sizes_never_evict_the_text_to_image_gra
     assert handle.stats["replays"] == replays + 2 and handle.stats["captures"] == captures
 
 
-# ---------------------------------------------------------------- kernel / graph rule review (#19837)
-
-
 @side_stream
 def test_a_placement_change_forgets_the_batched_labels(stub_torch):
-    """A placement token change clears every graph: the batched labels go with them (no stale size-k bookkeeping)."""
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
     with cg.batch_rows(2, capture = True):
@@ -2836,8 +2744,7 @@ def test_a_placement_change_forgets_the_batched_labels(stub_torch):
 
 @side_stream
 def test_a_graph_a_size_one_call_also_replays_is_not_a_batched_graph(stub_torch):
-    """Two requests without CFG and one request with true CFG can share a graph key (two rows either way): once a
-    size-1 call replays it, dropping the batched graphs (a lost race) must not take it away."""
+    """A graph that a size-1 call also replays is not batched: a lost race must not drop it."""
     handle = _armed()
     with cg.batch_rows(2, capture = True):
         handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
@@ -2848,9 +2755,7 @@ def test_a_graph_a_size_one_call_also_replays_is_not_a_batched_graph(stub_torch)
 
 @side_stream
 def test_batched_admission_prices_the_size_one_graph_not_the_whole_pool(stub_torch, monkeypatch):
-    """need = the size-1 graph's own pool growth x k: a pool already holding other graphs does not make batch 4
-    look unaffordable."""
-    # The shared pool holds 5 GiB before the size-1 capture and 5 GiB + 256 MiB after it.
+    """Price a batch as the size-1 graph's own pool growth times k, not the whole pool."""
     monkeypatch.setattr(cg, "_pool_bytes", lambda graph: 5 * 2**30 + 256 * 2**20)
     monkeypatch.setattr(cg, "_pool_id_bytes", lambda pool: 5 * 2**30)
     handle = _armed()
@@ -2871,7 +2776,7 @@ def test_batched_admission_prices_the_size_one_graph_not_the_whole_pool(stub_tor
 
 @side_stream
 def test_a_placed_load_records_no_batched_graph(stub_torch):
-    """Under an offload placement a failed batched recording would poison the whole load: no batched graphs there."""
+    """A failed batched recording under offload would poison the whole load, so none is taken."""
     handle = _armed()
     handle.placement = types.SimpleNamespace(mode = "group")
     assert handle._batched_refusal((2, True)) is not None
@@ -2894,8 +2799,6 @@ def test_out_of_memory_recording_a_batch_falls_back_like_the_other_recorded_shap
 
 @side_stream
 def test_a_batched_graph_carries_the_race_canvas_it_recorded_and_replayed_at(stub_torch):
-    """The batch race labels its batched graphs with its canvas token; a same-shape replay under another race canvas
-    adds that label, a size-1 replay clears it with the batched mark, and a user's call never labels."""
     handle = _armed()
     with cg.batch_rows(2, capture = True, canvas = "c512"):
         handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
@@ -2912,9 +2815,7 @@ def test_a_batched_graph_carries_the_race_canvas_it_recorded_and_replayed_at(stu
 
 
 def test_out_of_memory_in_a_batched_real_warmup_keeps_the_size_one_graphs(stub_torch, monkeypatch):
-    """With real warm-ups (the default) a new batch shape warms on copies first; an OOM there must not poison the
-    load: only the batched graphs go, the size-1 graph keeps replaying (an optional batching race never slows solo
-    requests for the rest of the load)."""
+    """An OOM warming a batch shape drops only the batched graphs, never the size-1 ones."""
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     module = _FakeDiT()
     handle = _armed(module)
@@ -2953,7 +2854,6 @@ def test_out_of_memory_in_a_size_one_real_warmup_still_poisons(stub_torch, monke
 
 
 def _solo_and_batched(monkeypatch, stub_torch):
-    """A size-1 graph plus a batch-2 graph in the batched graphs' own pool (side-stream warm-ups)."""
     monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -2964,7 +2864,6 @@ def _solo_and_batched(monkeypatch, stub_torch):
 
 
 def _oom_statics_for(monkeypatch, handle, width, times):
-    """The real warm-up's static copies of a (1, width) input run out of memory ``times`` times."""
     statics = handle._statics
     left = [times]
 
@@ -2979,8 +2878,6 @@ def _oom_statics_for(monkeypatch, handle, width, times):
 
 
 def test_a_size_one_warmup_oom_reclaims_the_batched_pool_and_retries(stub_torch, monkeypatch):
-    """(a) A single-user OOM warming a new size-1 shape while batched graphs hold their own pool: the batched graphs
-    go (pool back to the card), the warm-up retries once and succeeds, the load is not poisoned."""
     handle = _solo_and_batched(monkeypatch, stub_torch)
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     cg.note_render_steps((handle,), 8)
@@ -2998,7 +2895,6 @@ def test_a_size_one_warmup_oom_reclaims_the_batched_pool_and_retries(stub_torch,
 
 
 def test_a_size_one_warmup_oom_without_batched_graphs_still_poisons(stub_torch, monkeypatch):
-    """(b) Nothing batched to give back: poisoned as before, no retry."""
     monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -3027,7 +2923,6 @@ def test_a_size_one_warmup_oom_with_the_batch_pool_shared_still_poisons(stub_tor
 
 
 def test_a_size_one_warmup_retry_that_still_ooms_poisons_once(stub_torch, monkeypatch):
-    """The retry is the only one: a second OOM poisons, and the render step still runs (eager)."""
     handle = _solo_and_batched(monkeypatch, stub_torch)
     monkeypatch.delenv(cg.REAL_WARMUP_ENV, raising = False)
     cg.note_render_steps((handle,), 8)
@@ -3040,8 +2935,6 @@ def test_a_size_one_warmup_retry_that_still_ooms_poisons_once(stub_torch, monkey
 
 @side_stream
 def test_a_size_one_capture_oom_reclaims_the_batched_pool_then_records(stub_torch):
-    """A single-user OOM recording a new size-1 graph: the batched graphs go, this step runs eager, the next call
-    records; not poisoned."""
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
     with cg.batch_rows(2, capture = True):
@@ -3074,8 +2967,7 @@ def test_a_size_one_capture_oom_twice_poisons(stub_torch):
 
 @side_stream
 def test_a_batched_graph_a_size_one_call_promoted_is_reclaimed_with_its_pool(stub_torch):
-    """A size-1 call replaying a batch-2 graph unmarks it as batched, yet it still holds the batched pool: the
-    reclaim drops it too, or the pool could never go back."""
+    """A size-1 replay of a batch graph still holds the batched pool, so the reclaim drops it too."""
     handle = _armed()
     with cg.batch_rows(2, capture = True):
         handle(_t((2, 4)), timestep = _t((2,)), return_dict = False)
@@ -3089,7 +2981,7 @@ def test_a_batched_graph_a_size_one_call_promoted_is_reclaimed_with_its_pool(stu
 
 @side_stream
 def test_the_reclaim_drops_every_wrappers_batched_graphs(stub_torch):
-    """A dual-DiT family shares the batched pool: one wrapper's OOM must drop both wrappers' batched graphs."""
+    """Dual-DiT wrappers share the batched pool, so one OOM drops both wrappers' batched graphs."""
     a, b = _armed(), _armed()
     for h in (a, b):
         h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -3103,7 +2995,6 @@ def test_the_reclaim_drops_every_wrappers_batched_graphs(stub_torch):
 
 @side_stream
 def test_a_reclaim_for_a_siblings_batched_graph_turns_batching_off_here_too(stub_torch):
-    """Only the sibling held a batched graph: the wrapper that ran out of memory records none afterwards either."""
     a, b = _armed(), _armed()
     for h in (a, b):
         h(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -3117,7 +3008,6 @@ def test_a_reclaim_for_a_siblings_batched_graph_turns_batching_off_here_too(stub
 
 @side_stream
 def test_a_batched_oom_keeps_todays_handling_and_never_reclaims_as_size_one(stub_torch):
-    """(d) Batched calls: unchanged (only that wrapper's batched graphs, the step eager, no size-1 reclaim)."""
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
     with cg.batch_rows(2, capture = True):
@@ -3133,9 +3023,7 @@ def test_a_batched_oom_keeps_todays_handling_and_never_reclaims_as_size_one(stub
 
 
 def test_a_one_image_render_oom_retries_once_then_raises():
-    """(c) The render loop's decision: a one-image chunk retries once after the OOM reset freed graph pools; the
-    second OOM raises; no retry without graphs, for a split-blocked cohort, or for a non-OOM error. Chunks of 2+
-    keep the split path."""
+    """Retry a one-image OOM once, only after graph pools were freed; the second OOM raises."""
     from core.inference import diffusion as diff
 
     decide = diff._retry_single_after_graph_oom
@@ -3162,7 +3050,6 @@ def test_a_one_image_render_oom_retries_once_then_raises():
 
 
 def test_a_size_one_warmup_oom_that_poisons_keeps_its_traceback(stub_torch, monkeypatch):
-    """No batched pool to give back: the poison records the failed warm-up's frames, as before."""
     monkeypatch.setenv(cg.REAL_WARMUP_ENV, "0")
     handle = _armed()
     handle(_t((1, 4)), timestep = _t((1,)), return_dict = False)
@@ -3175,7 +3062,6 @@ def test_a_size_one_warmup_oom_that_poisons_keeps_its_traceback(stub_torch, monk
 
 
 def test_a_size_one_oom_never_reclaims_another_cards_batched_graphs(stub_torch):
-    """Graph pools are per card: a wrapper on another card keeps its batched graphs, nothing is reclaimed here."""
     a, b = _armed(), _armed()
     for h in (a, b):
         h(_t((1, 4)), timestep = _t((1,)), return_dict = False)

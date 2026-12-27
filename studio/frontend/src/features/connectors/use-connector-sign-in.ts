@@ -57,8 +57,7 @@ function openPlaceholderPopup(title: string, connectorId?: string): SignInPopup 
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
-  // Keep Notion's cancellable frame. Custom providers may set COOP, which blocks
-  // navigation in popups that inherit sandbox flags from an iframe.
+  // Hidden frame for Notion only: other providers may set COOP, which blocks navigation in sandboxed popups.
   let frame: HTMLIFrameElement | undefined;
   if (connectorId === "notion") {
     frame = document.createElement("iframe");

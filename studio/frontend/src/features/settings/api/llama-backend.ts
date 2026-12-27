@@ -28,7 +28,7 @@ export type {
   LlamaEffectiveBackend,
 } from "./llama-backend-payload";
 
-/** Always refetches; with forceRefresh, maxAgeSeconds allows a server resolve at most that old. */
+/** With forceRefresh, maxAgeSeconds allows a server resolve at most that old. */
 export async function loadLlamaBackendStatus(
   forceRefresh = false,
   maxAgeSeconds?: number,
@@ -50,7 +50,6 @@ export async function loadLlamaBackendStatus(
   return parseLlamaBackendStatus(await res.json());
 }
 
-/** Progress arrives through loadLlamaBackendStatus().job. */
 export async function switchLlamaBackend(
   backend: LlamaBackend,
 ): Promise<LlamaBackendSwitchStarted> {

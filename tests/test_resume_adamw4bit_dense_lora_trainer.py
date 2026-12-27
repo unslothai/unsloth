@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A LoRA run whose adapters are all below AdamW4bit's packing threshold, with embedding_bits=32 and frozen
-embeddings, saves one dense optimizer group and no optim_bits marker. Resuming it into adamw_torch / adamw_8bit
-(Trainer groups [decay, empty no-decay]) must restore the moments by position and continue exactly like a torch
-AdamW seeded from the saved moments by parameter name. Real flow: FastLanguageModel + LoRA + UnslothTrainer on CPU."""
+"""Adapters below AdamW4bit's packing threshold save one dense group and no optim_bits marker."""
 
 from __future__ import annotations
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Foreign-account unload and GPU eviction guards see riders sharing a running image batch."""
-
 from __future__ import annotations
 
 import asyncio
@@ -64,7 +62,7 @@ def _accounts_middleware(app):
 
 
 def _build_real_slot_backend(monkeypatch):
-    """Real DiffusionBackend slot/cancel/unload state machine with a deterministic CPU render step."""
+    """Real DiffusionBackend slot, cancel and unload state machine with a fake CPU render."""
     backend = DiffusionBackend()
     backend._state = types.SimpleNamespace(
         repo_id = "unsloth/Z-Image-Turbo-GGUF",
@@ -274,7 +272,6 @@ def test_leader_cannot_unload_or_evict_while_another_account_rides_the_running_b
             while not batch_entered.is_set():
                 await asyncio.sleep(0.01)
 
-            # Both accounts are now actively rendering in the shared batch.
             assert account_access.foreign_media_generations(OWNER_ACCT.account_id) >= 1
             assert (
                 run_as(
@@ -291,12 +288,11 @@ def test_leader_cannot_unload_or_evict_while_another_account_rides_the_running_b
                 backend.unload(expected_account = OWNER_ACCT.account_id)
             assert backend._state is not None
 
-            # 2) Arbiter acquisition for CHAT as the leader refuses instead of evicting DIFFUSION.
+            # Acquiring the arbiter for CHAT must refuse, not evict DIFFUSION.
             with pytest.raises(GpuBusyForAnotherAccountError):
                 run_as(OWNER_ACCT, gpu_arbiter.acquire_for, gpu_arbiter.CHAT, lambda: None)
             assert backend._state is not None
 
-            # 3) HTTP POST /api/inference/images/unload as the leader returns 409 gpu_busy.
             unload_resp = await client.post(
                 "/api/inference/images/unload",
                 headers = {"x-test-account": "owner"},
@@ -305,7 +301,6 @@ def test_leader_cannot_unload_or_evict_while_another_account_rides_the_running_b
             assert unload_resp.json()["error"] == "gpu_busy"
             assert backend._state is not None
 
-            # Let the shared batch finish: both accounts receive HTTP 200 with their own image.
             batch_release.set()
             leader_resp, rider_resp = await asyncio.gather(leader_task, rider_task)
             assert leader_resp.status_code == 200, leader_resp.text
@@ -347,7 +342,6 @@ def test_once_foreign_rider_stops_leader_can_unload_its_own_remaining_render(mul
             while not batch_entered.is_set():
                 await asyncio.sleep(0.01)
 
-            # Bob cancels his own riding request mid-denoise.
             cancel_resp = await client.post(
                 "/api/inference/images/generate/cancel",
                 headers = {"x-test-account": "bob"},
@@ -356,7 +350,6 @@ def test_once_foreign_rider_stops_leader_can_unload_its_own_remaining_render(mul
             rider_resp = await rider_task
             assert rider_resp.status_code == 409
 
-            # With no foreign rider left in the batch, the leader can now unload its own render.
             assert run_as(OWNER_ACCT, account_access.generation_is_foreign, "diffusion") is False
             assert account_access.foreign_media_generations(OWNER_ACCT.account_id) == 0
             unload_resp = await client.post(
@@ -419,7 +412,7 @@ def test_same_account_coalesced_batch_still_allows_own_unload(multi_account_stud
 def test_kill_switch_restores_leader_unload_that_cancels_the_rider(
     multi_account_studio, monkeypatch
 ):
-    """UNSLOTH_IMAGE_BATCH_RIDER_GUARD=0: the old behaviour, where the leader's unload tears the shared batch down."""
+    """With UNSLOTH_IMAGE_BATCH_RIDER_GUARD=0, the leader's unload tears the shared batch down."""
     monkeypatch.setenv("UNSLOTH_IMAGE_BATCH_RIDER_GUARD", "0")
     app, backend, hold_slot, slot_release, batch_entered, _batch_release, _calls, _saved = (
         multi_account_studio
@@ -455,7 +448,6 @@ def test_kill_switch_restores_leader_unload_that_cancels_the_rider(
             )
             assert unload_resp.status_code == 200, unload_resp.text
             leader_resp, rider_resp = await asyncio.gather(leader_task, rider_task)
-            # Bob never asked for anything to stop, yet his render does not complete.
             assert rider_resp.status_code != 200, rider_resp.text
             return leader_resp.status_code, rider_resp.status_code, rider_resp.text[:200]
 
@@ -464,7 +456,7 @@ def test_kill_switch_restores_leader_unload_that_cancels_the_rider(
 
 
 def test_managed_leader_keeps_its_progress_while_another_account_rides(multi_account_studio):
-    """Riders block eviction only: the leader's own progress poll is not hidden as another account's render."""
+    """Riders block eviction only: the leader's own progress poll must not be hidden."""
     app, backend, hold_slot, slot_release, batch_entered, batch_release, _calls, _saved = (
         multi_account_studio
     )
@@ -582,7 +574,7 @@ def test_stop_serial_image_waiting_stops_every_own_request_and_no_other_account(
             hold_slot()
             tasks = []
             try:
-                # Bob has two tabs waiting, Alice one; Bob's Stop must not reach Alice.
+                # Bob's Stop must not reach Alice's waiting request.
                 for who, prompt in (("bob", "bob1"), ("alice", "alice"), ("bob", "bob2")):
                     tasks.append(
                         asyncio.create_task(

@@ -1,94 +1,84 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Windows host with no NVIDIA PCI device must not run an nvidia-smi.exe an old driver left behind."""
-
-from __future__ import annotations
-
+import ctypes
 import subprocess
+from unittest.mock import ANY, Mock
 
 import pytest
 
 from utils.hardware import nvidia
 
-AMD_ONLY = [
-    r"PCI\VEN_1002&DEV_743F&SUBSYS_64011EAE&REV_C1\6&1F69B245&0&00000019",
-    r"PCI\VEN_1002&DEV_731F&SUBSYS_38101462&REV_C1\8&7C4FADB&0&00000020020B",
-    r"PCI\VEN_8086&DEV_7A84&SUBSYS_7D251462&REV_11\3&11583659&0&F8",
-]
-NVIDIA_4090 = r"PCI\VEN_10DE&DEV_2684&SUBSYS_16F310DE&REV_A1\4&2B3C1D5E&0&0008"
-HYPER_V_GPU_PARTITION = r"PCI\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\5&1A2B3C4D&0&0"
+AMD = r"PCI\VEN_1002&DEV_1586\1"
 
 
-class _Smi:
-    def __init__(self, result):
-        self.calls = 0
-        self.result = result
-
-    def __call__(self, *args, **kwargs):
-        self.calls += 1
-        if isinstance(self.result, BaseException):
-            raise self.result
-        return self.result
-
-
-def _host(monkeypatch, pci_ids, smi_result):
+@pytest.fixture
+def _windows_gpu_listing(monkeypatch):
     monkeypatch.setattr(nvidia.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(nvidia, "_windows_present_pci_ids", lambda: pci_ids, raising = False)
-    monkeypatch.setattr(
-        nvidia, "_nvidia_smi_executable", lambda: r"C:\Windows\System32\nvidia-smi.exe"
-    )
-    smi = _Smi(smi_result)
-    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", smi)
-    return smi
+    cfg = Mock()
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: cfg, raising = False)
+
+    def size(length, enumerator, flags):
+        length._obj.value = 256
+        return 0
+
+    def listing(enumerator, buffer, length, flags):
+        ids = cfg.ids
+        if enumerator:
+            ids = [i for i in ids if i.upper().startswith(enumerator + "\\")]
+        data = "\0".join(ids) + "\0\0"
+        buffer[: len(data)] = data
+        return 0
+
+    cfg.ids = [AMD]
+    cfg.CM_Get_Device_ID_List_SizeW.side_effect = size
+    cfg.CM_Get_Device_ID_ListW.side_effect = listing
+    return cfg
 
 
-def _answer(stdout, returncode = 0):
-    return subprocess.CompletedProcess(args = [], returncode = returncode, stdout = stdout, stderr = "")
+@pytest.fixture
+def smi(monkeypatch):
+    run = Mock(return_value = subprocess.CompletedProcess([], 0, "0, NVIDIA A100, 81920\n"))
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+    return run
 
 
-def test_amd_only_host_with_a_stray_nvidia_smi_reports_absent_without_running_it(monkeypatch):
-    smi = _host(monkeypatch, AMD_ONLY, subprocess.TimeoutExpired("nvidia-smi", 10))
-    assert nvidia._query_gpu_inventory("test") is nvidia.NVIDIA_SMI_ABSENT
-    assert smi.calls == 0
-    inventory = nvidia.get_physical_gpu_inventory()
-    assert inventory["available"] is False and inventory["absent"] is True
-    assert smi.calls == 0
+def test_stray_smi_is_skipped_until_an_nvidia_card_arrives(_windows_gpu_listing, smi):
+    cfg = _windows_gpu_listing
+    smi.side_effect = subprocess.TimeoutExpired("nvidia-smi", 10)
+    assert nvidia.get_physical_gpu_inventory()["absent"] is True
+    assert nvidia.get_backend_visible_gpu_info([0], "0")["smi_absent"] is True
+    smi.assert_not_called()
+    cfg.CM_Get_Device_ID_ListW.assert_called_with(None, ANY, 256, 0x100)
+    cfg.ids.append(r"pci\ven_10de&dev_2684\1")
+    smi.side_effect = None
+    assert nvidia.get_physical_gpu_inventory()["devices"][0]["name"] == "NVIDIA A100"
+    smi.assert_called_once()
 
 
-def test_mixed_nvidia_and_amd_host_still_runs_nvidia_smi(monkeypatch):
-    smi = _host(
-        monkeypatch, AMD_ONLY + [NVIDIA_4090], _answer("0, NVIDIA GeForce RTX 4090, 24564\n")
-    )
-    rows = nvidia._query_gpu_inventory("test")
-    assert smi.calls == 1
-    assert rows == [{"index": 0, "name": "NVIDIA GeForce RTX 4090", "memory_total_gb": 23.99}]
+@pytest.mark.parametrize(
+    "adapter", [r"PCI\VEN_1414&DEV_008E", r"PCIP\VEN_1414&DEV_008E", r"PCIP\VEN_10DE&DEV_13F2"]
+)
+def test_hyper_v_keeps_the_probe(_windows_gpu_listing, smi, adapter):
+    _windows_gpu_listing.ids.append(adapter)
+    assert nvidia.get_physical_gpu_inventory()["available"]
+    smi.assert_called_once()
 
 
-def test_lowercase_vendor_id_still_counts_as_nvidia(monkeypatch):
-    smi = _host(monkeypatch, AMD_ONLY + [NVIDIA_4090.lower()], _answer("0, NVIDIA A100, 81920\n"))
-    assert nvidia._query_gpu_inventory("test") != nvidia.NVIDIA_SMI_ABSENT
-    assert smi.calls == 1
-
-
-def test_hyper_v_guest_with_a_partitioned_nvidia_gpu_still_runs_nvidia_smi(monkeypatch):
-    smi = _host(
-        monkeypatch, [HYPER_V_GPU_PARTITION], _answer("0, NVIDIA GeForce RTX 3060, 12288\n")
-    )
-    rows = nvidia._query_gpu_inventory("test")
-    assert smi.calls == 1
-    assert rows == [{"index": 0, "name": "NVIDIA GeForce RTX 3060", "memory_total_gb": 12.0}]
-
-
-@pytest.mark.parametrize("pci_ids", [None, []], ids = ["listing failed", "listing empty"])
-def test_an_unknown_pci_listing_keeps_running_nvidia_smi(monkeypatch, pci_ids):
-    smi = _host(monkeypatch, pci_ids, _answer("", returncode = 9))
+@pytest.mark.parametrize("ids", [[], [r"ROOT\VIRTUAL\0"], None])
+def test_unknown_pci_inventory_keeps_the_probe(_windows_gpu_listing, smi, ids):
+    cfg = _windows_gpu_listing
+    if ids is None:
+        cfg.CM_Get_Device_ID_ListW.side_effect = OSError()
+    else:
+        cfg.ids = ids
+    smi.return_value = subprocess.CompletedProcess([], 9, "")
     assert nvidia._query_gpu_inventory("test") is None
-    assert smi.calls == 1
+    smi.assert_called_once()
 
 
-def test_linux_never_consults_the_windows_listing(monkeypatch):
-    smi = _host(monkeypatch, AMD_ONLY, FileNotFoundError("nvidia-smi"))
+def test_linux_never_queries_windows(monkeypatch, _windows_gpu_listing, smi):
     monkeypatch.setattr(nvidia.platform, "system", lambda: "Linux")
-    assert nvidia._query_gpu_inventory("test") is nvidia.NVIDIA_SMI_ABSENT
-    assert smi.calls == 1
+    assert nvidia.get_physical_gpu_inventory()["available"]
+    _windows_gpu_listing.CM_Get_Device_ID_List_SizeW.assert_not_called()
+    smi.assert_called_once()

@@ -1,14 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# select_cuda_jit_tools() from docker/entrypoint.sh: cu12.8 is the default, cu13 tools only
-# for sm_103 and sm_121 (>= 580 drivers), picked via nvidia-smi compute_cap.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/_harness.sh"
 ENTRYPOINT_SH="$SCRIPT_DIR/../../docker/entrypoint.sh"
-# Use readlink: git-bash copies, symlinks only if elevated with MSYS=winsymlinks:nativestrict.
+# git-bash may copy, not symlink, so check with readlink.
 _probe=$(mktemp -d)
 : > "$_probe/target"
 if ! ln -s target "$_probe/link" 2>/dev/null || [ "$(readlink "$_probe/link")" != "target" ]; then
@@ -23,15 +21,13 @@ rm -rf "$_probe"
 _FUNC_FILE=$(mktemp)
 sed -n '/^select_cuda_jit_tools()/,/^}/p' "$ENTRYPOINT_SH" > "$_FUNC_FILE"
 
-# $1 = compute_cap(s), one per line ("none" = no nvidia-smi). $2 = initial libnvrtc.so.12
-# target (default cu12.8). Prints "<PTXAS_STATE> <NVRTC_TARGET>".
+# Prints "<PTXAS_STATE> <NVRTC_TARGET>".
 run_select() {
     _cap="$1"
     _init="${2:-libnvrtc.so.12.cu128.orig}"
     _tmp=$(mktemp -d)
     mkdir -p "$_tmp/bin"
     if [ "$_cap" != "none" ]; then
-        # cat a file so an embedded newline in $_cap survives.
         printf '%s\n' "$_cap" > "$_tmp/caps.txt"
         printf '#!/bin/sh\ncat "%s"\n' "$_tmp/caps.txt" > "$_tmp/bin/nvidia-smi"
         chmod +x "$_tmp/bin/nvidia-smi"
@@ -56,7 +52,6 @@ run_select() {
 
 echo "=== test_select_cuda_jit_tools ==="
 
-# ptxas stays unset so Triton keeps its bundled cu12.8 one.
 assert_eq "sm_80 Ampere -> cu128 default kept"  "UNSET libnvrtc.so.12.cu128.orig" "$(run_select 8.0)"
 assert_eq "sm_90 Hopper -> cu128 default kept"  "UNSET libnvrtc.so.12.cu128.orig" "$(run_select 9.0)"
 assert_eq "sm_100 B200 -> cu128 default kept"   "UNSET libnvrtc.so.12.cu128.orig" "$(run_select 10.0)"
@@ -67,13 +62,11 @@ assert_eq "no nvidia-smi -> cu128 default kept" "UNSET libnvrtc.so.12.cu128.orig
 assert_eq "sm_103 B300 -> cu13 NVRTC selected"      "UNSET libnvrtc.so.12.cu13" "$(run_select 10.3)"
 assert_eq "sm_121 DGX Spark -> cu13 NVRTC selected" "UNSET libnvrtc.so.12.cu13" "$(run_select 12.1)"
 
-# Every cap is scanned, not just the first.
 assert_eq "H100 then B300 -> cu13 NVRTC selected" "UNSET libnvrtc.so.12.cu13"       "$(run_select "$(printf '9.0\n10.3')")"
 assert_eq "B200 then GB10 -> cu13 NVRTC selected" "UNSET libnvrtc.so.12.cu13"       "$(run_select "$(printf '10.0\n12.1')")"
 assert_eq "B300 then H100 -> cu13 NVRTC selected" "UNSET libnvrtc.so.12.cu13"       "$(run_select "$(printf '10.3\n9.0')")"
 assert_eq "H100 then A100 -> cu128 default kept"  "UNSET libnvrtc.so.12.cu128.orig" "$(run_select "$(printf '9.0\n8.0')")"
 
-# A cu13 selection left by an earlier boot must be reversed.
 assert_eq "A100 after B300 -> cu128 restored"   "UNSET libnvrtc.so.12.cu128.orig" "$(run_select 8.0 libnvrtc.so.12.cu13)"
 assert_eq "no GPU after B300 -> cu128 restored" "UNSET libnvrtc.so.12.cu128.orig" "$(run_select none libnvrtc.so.12.cu13)"
 assert_eq "B300 after B300 -> cu13 kept"        "UNSET libnvrtc.so.12.cu13"       "$(run_select 10.3 libnvrtc.so.12.cu13)"

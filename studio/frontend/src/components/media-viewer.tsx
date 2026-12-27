@@ -178,6 +178,7 @@ export function MediaViewer({
   actions,
   extra,
   onKeyDown,
+  focusDialog = false,
   flush = false,
   redactFromReload = false,
   variant = "card",
@@ -194,6 +195,8 @@ export function MediaViewer({
   actions: MediaViewerActions;
   extra?: ReactNode;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  // Opens with no control focused, for a body that takes the focus once it has loaded.
+  focusDialog?: boolean;
   flush?: boolean;
   redactFromReload?: boolean;
   variant?: "card" | "lightbox";
@@ -360,9 +363,13 @@ export function MediaViewer({
           event.preventDefault();
           step();
         }}
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(event) => {
           const active = document.activeElement;
           returnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
+          if (focusDialog) {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

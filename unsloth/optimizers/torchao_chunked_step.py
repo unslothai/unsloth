@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Step torchao's 4-bit Adam / AdamW on large weights in row chunks.
-
-torchao's compiled 4-bit step holds float32 copies of weight, gradient and both moments at once (~24 bytes per
-element): on a 150k-vocabulary embedding that sets the run's peak. Row slices at state block boundaries run the same
-function on one chunk at a time: the state comes out identical, a bfloat16 weight within one rounding step (Inductor
-fuses the two shapes differently).
-UNSLOTH_TORCHAO_CHUNKED_STEP=0 turns it off; UNSLOTH_TORCHAO_CHUNK_ELEMENTS sets the chunk size.
-"""
+"""Steps torchao's 4-bit Adam / AdamW on large weights in row chunks to cut peak memory from float32 copies."""
 
 import inspect
 import math
@@ -57,7 +50,7 @@ def _single_param_adam(optimizer):
     module = sys.modules.get(type(optimizer).__module__)
     if module is None or not type(optimizer).__module__.startswith("torchao."):
         return None
-    # Only the 4-bit state: torchao's 8-bit / fp8 steps fuse to ~0 bytes of temporaries, chunking would only cost.
+    # Only 4-bit: torchao's 8-bit / fp8 steps fuse to almost no temporaries, so chunking would only cost.
     four_bit = tuple(
         c
         for c in (getattr(module, n, None) for n in ("Adam4bit", "AdamW4bit"))
@@ -92,7 +85,7 @@ def _rows_per_chunk(p, block_size, limit):
 
 
 def _detached_copy(state):
-    """torch.compile rejects a state subclass whose inner tensors view a larger buffer: step a copy, write it back."""
+    """torch.compile rejects a state subclass whose inner tensors view a larger buffer, so step a copy."""
     if state is None or type(state) is torch.Tensor:
         return state, None
     names, context = state.__tensor_flatten__()
@@ -203,6 +196,6 @@ def chunk_torchao_low_bit_step(optimizer):
 
     optimizer.step = types.MethodType(profile_hook_step(step), optimizer)
     setattr(optimizer, _MARK, True)
-    # Unhooked, for chunked state offload: accelerate swaps the instance step (no __wrapped__) under a GradScaler.
+    # Unhooked, for chunked state offload: accelerate swaps the instance step under a GradScaler.
     optimizer.__dict__[_MARK + "_fn"] = step
     return True

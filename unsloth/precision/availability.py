@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Can this GPU run a LoRA frozen-base precision? (ok, reason) answers for callers that offer the choice
-(Studio, notebooks) before a model loads. The same checks the loader runs, so a yes here is not refused later."""
+"""Runs the loader's own checks, so a yes here is not refused later."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ __all__ = ["fp8_lora_available", "int8_lora_available"]
 
 
 def _cuda_device(device):
-    """(torch.device('cuda', i), None) for device / None (the current GPU), else (None, why not)."""
     import torch
     try:
         if not torch.cuda.is_available():
@@ -38,8 +36,7 @@ def _gpu_class_of(device) -> Optional[str]:
 
 
 def int8_lora_available(device = None) -> Tuple[bool, str]:
-    """Whether LoRA on this GPU can run the rotated int8 frozen base (UNSLOTH_LORA_BASE_INT8=1 /
-    float8_training = 'int8_lora'): (True, '') or (False, why not)."""
+    """(True, '') or (False, why not) for the rotated int8 frozen base."""
     dev, why = _cuda_device(device)
     if dev is None:
         return False, why
@@ -52,8 +49,7 @@ def int8_lora_available(device = None) -> Tuple[bool, str]:
 
 
 def fp8_lora_available(device = None) -> Tuple[bool, str]:
-    """Whether LoRA on this GPU can run the fp8 frozen base when asked for explicitly
-    (float8_training = 'fp8_lora'): (True, '') or (False, why not)."""
+    """(True, '') or (False, why not) for an explicitly requested fp8 frozen base."""
     dev, why = _cuda_device(device)
     if dev is None:
         return False, why

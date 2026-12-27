@@ -109,7 +109,7 @@ def test_grouped_experts_of_a_copied_block_are_its_own(monkeypatch):
 
 
 def test_grouped_experts_invalidates_when_a_linear_changes_class_in_place(monkeypatch):
-    # float8_training converts an nn.Linear by assigning __class__: same module, same weight, other forward.
+    # float8_training assigns __class__ on nn.Linear: same weight, new forward.
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     class _OtherLinear(nn.Linear):
@@ -133,7 +133,7 @@ def test_grouped_experts_invalidates_when_a_weight_is_parametrized(monkeypatch):
 
 
 def test_experts_sharing_a_weight_keep_the_loop(monkeypatch):
-    # One Parameter cannot alias two slices of the stack, so an in-place update would miss one.
+    # One Parameter cannot alias two stack slices.
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -142,7 +142,7 @@ def test_experts_sharing_a_weight_keep_the_loop(monkeypatch):
 
 
 def test_data_parallel_replicas_keep_the_loop(monkeypatch):
-    # nn.DataParallel replicas hold `weight` as a plain attribute, not in _parameters.
+    # DataParallel replicas hold `weight` as a plain attribute.
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -163,7 +163,7 @@ def test_data_parallel_replicas_keep_the_loop(monkeypatch):
 
 
 def test_a_plain_tuple_stack_from_an_older_pickle_is_rebuilt(monkeypatch):
-    # Builds before the snapshot cached a plain tuple, which torch.save(model) keeps.
+    # Older builds' plain-tuple cache survives torch.save(model).
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -184,7 +184,7 @@ def test_a_pickled_stack_does_not_name_a_class_older_builds_lack(monkeypatch):
 
 
 def test_a_wrapped_or_scripted_expert_keeps_the_loop(monkeypatch):
-    # torch.compile(expert) and PEFT's modules_to_save forward `gate_proj` without owning it.
+    # torch.compile(expert) forwards `gate_proj` without owning it.
     monkeypatch.setattr(rms, "_grouped_mm_for", lambda weights: "grouped_mm")
 
     block = _TinyMoE(num_experts = 4)
@@ -192,7 +192,7 @@ def test_a_wrapped_or_scripted_expert_keeps_the_loop(monkeypatch):
     assert type(block.experts[1].gate_proj) is nn.Linear
     assert rms._grouped_experts(block) is None
 
-    # A ScriptModule's _modules is not a dict. torch 2.16 has none (Unsloth restores only the decorator).
+    # torch.jit.script makes _modules a non-dict; torch 2.16 lacks ScriptModule.
     if hasattr(torch.jit, "trace"):
         block = _TinyMoE(num_experts = 4)
         block.experts[1] = torch.jit.script(nn.Sequential(block.experts[1].gate_proj))

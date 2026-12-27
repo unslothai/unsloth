@@ -12,9 +12,7 @@ import { StatsSkeleton } from "./stats-skeleton";
 import { TokenActivityCard } from "./token-activity-card";
 import { TrainingHighlightsCard } from "./training-card";
 
-/**
- * Loaded lazily by `profile-stats-panel.tsx` to keep it out of the main bundle.
- */
+/** Lazy-loaded to stay out of the main bundle. */
 export function ProfileStatsContent() {
   const t = useT();
   const { stats, loading, error, reload } = useProfileStats();
@@ -56,7 +54,7 @@ export function ProfileStatsContent() {
           </p>
         </div>
         {hasUsage ? (
-          // Top edge on the h2's cap top (text-base at leading 1.5; Hellix: 0.372em).
+          // Aligns to the h2's cap top (Hellix: 0.372em).
           <div className="mt-[calc(var(--text-base)*0.372)] shrink-0">
             <ExportUsageButton />
           </div>

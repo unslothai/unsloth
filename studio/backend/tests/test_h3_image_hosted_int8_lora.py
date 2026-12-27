@@ -25,6 +25,7 @@ from _torchao_installed import needs_torchao  # noqa: E402
 from core.inference import diffusion_comfy_quant as cq  # noqa: E402
 from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
 from core.inference.diffusion import DiffusionBackend  # noqa: E402
+from core.inference.diffusion_lora import LoraSelectionError  # noqa: E402
 from core.inference.diffusion_convrot import (  # noqa: E402
     build_convrot_hadamard,
     quantize_convrot_int8_weight,
@@ -291,6 +292,65 @@ def test_the_download_plan_reads_the_file_the_load_fetches(tmp_path, monkeypatch
     assert plan(FAM, "int8", loras, "tok") is None
     assert plan(FAM, "int8", [("me/style", 0.0)], "tok") == "int8"
     assert plan(FAM, None, loras, "tok") is None
+
+
+def _loha(path):
+    return _file(path, {"diffusion_model.blocks.0.attn.out_proj.hada_w1_a": torch.ones(2, 2)})
+
+
+def _kohya_dora(path):
+    names = {"a": "lora_down.weight", "b": "lora_up.weight"}
+    module = "lora_unet_blocks_0_attn_out_proj"
+    return _file(
+        path,
+        _factors(module, HIDDEN, ATTN, 7, **names),
+        {f"{module}.dora_scale": torch.ones(HIDDEN, 1)},
+    )
+
+
+OTHER_KINDS = [(_dora, "DoRA"), (_kohya_dora, "DoRA"), (_lokr, "LoKr"), (_loha, "LoHa")]
+
+
+@pytest.mark.parametrize("make, kind", OTHER_KINDS)
+def test_an_adapter_of_another_kind_is_refused_before_the_model_is_fetched(
+    tmp_path, monkeypatch, make, kind
+):
+    path = make(tmp_path / "x.safetensors")
+    said = f"x.safetensors is a {kind} file. Studio cannot apply {kind} to MiniMax-H3-Image."
+    with pytest.raises(LoraSelectionError, match = said):
+        h3i.read_lora_deltas([(path, 0.5)])
+    assert h3i.read_lora_deltas([(path, 0.0)]) == {}
+
+    def fetched(*_a, **_k):
+        raise AssertionError("the model was fetched")
+
+    monkeypatch.setattr(h3i, "stage_minimax_h3_image_downloads", fetched)
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_resolve_lora_set", lambda *_a, **_k: (("x", path, 0.5),))
+    with pytest.raises(LoraSelectionError, match = said):
+        backend._stage_h3_image_outside_lock(
+            fetch_base = h3i.H3_IMAGE_BASE_REPO,
+            fam = FAM,
+            target = types.SimpleNamespace(dtype = torch.bfloat16, device = "cpu"),
+            hf_token = None,
+            local_files_only = False,
+            transformer_quant = None,
+            text_encoder_quant_requested = None,
+            te_bf16_auto = False,
+            load_token = backend._load_token,
+            cancel_event = None,
+            loras = [("me/style", 0.5)],
+        )
+
+
+@pytest.mark.parametrize("make, kind", [*OTHER_KINDS, (_studio, None), (_kohya, None)])
+def test_the_plan_says_so_from_the_header(tmp_path, monkeypatch, make, kind):
+    _hub(monkeypatch, make(tmp_path / "x.safetensors"))
+    got = h3i.other_adapter_kind_refusal([("me/style", 0.8)], FAM.name, "tok")
+    assert got is None if kind is None else f"is a {kind} file" in got
+    _hub(monkeypatch, None)
+    assert h3i.other_adapter_kind_refusal([("me/style", 0.8)], FAM.name, "tok") is None
+    assert h3i.other_adapter_kind_refusal([], FAM.name, "tok") is None
 
 
 def test_a_lora_on_fp8_keeps_the_released_dit(tmp_path, monkeypatch):

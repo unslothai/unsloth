@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Map Hugging Face Hub client-side errors to HTTP status codes and user-facing text."""
-
 from __future__ import annotations
 
 import re
@@ -18,7 +16,7 @@ def not_on_modelscope(repo: str) -> str:
 
 
 def modelscope_missing(error: object, repo: Optional[str] = None) -> Optional[str]:
-    """datasets drops the missing-repo sentence, so a ModelScope DatasetNotFoundError stands in for it."""
+    """datasets drops the missing-repo sentence; a ModelScope DatasetNotFoundError stands in."""
     links: dict[int, object] = {}
     pending = [error]
     while pending:
@@ -38,7 +36,6 @@ def modelscope_missing(error: object, repo: Optional[str] = None) -> Optional[st
 
 
 def hf_error_status(exc: Exception) -> Optional[int]:
-    # Client-side HF errors should surface as the status they mean, not a generic 500.
     name = type(exc).__name__
     if name in (
         "RepositoryNotFoundError",
@@ -46,14 +43,13 @@ def hf_error_status(exc: Exception) -> Optional[int]:
         "EntryNotFoundError",
     ):
         return 404
-    # Unreachable/offline is transient, not 404: openai_auto_download caches 404 for ten minutes.
+    # Offline is 503, not 404: openai_auto_download caches 404 for ten minutes.
     if name in ("LocalEntryNotFoundError", "OfflineModeIsEnabled"):
         return 503
     if name == "GatedRepoError":
         return 403
     if name == "HFValidationError":
         return 400
-    # HfHubHTTPError subclasses carry the upstream response status.
     code = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(code, int) and 400 <= code < 500:
         return code

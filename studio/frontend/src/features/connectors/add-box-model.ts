@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { McpPasteServer } from "@/features/chat/api/mcp-servers-api";
+
 export function looksLikeSkill(text: string): "link" | "file" | null {
   if (/^(https?:\/\/)?(www\.)?github\.com\/[^\s/]+\/[^\s/]+\S*$/i.test(text)) return "link";
   if (/^---\r?\n[\s\S]*?^(name|description):[\s\S]*?^---\s*$/m.test(text)) return "file";
@@ -32,4 +34,12 @@ export function githubLink(text: string): string {
 
 export function suggestedConfig(draft: { url: string; headers: Record<string, string> }): string {
   return [draft.url, ...Object.entries(draft.headers).map(([key, value]) => `${key}=${value}`)].join("\n");
+}
+
+export function addsItself(draft: Pick<
+  McpPasteServer,
+  "local" | "turned_off" | "use_oauth" | "from_env" | "missing" | "exists"
+>): boolean {
+  // Adding contacts the address, so one filled from this computer waits for a click.
+  return !(draft.local || draft.turned_off || draft.use_oauth || draft.from_env || draft.missing.length || draft.exists);
 }

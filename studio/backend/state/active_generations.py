@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-flight chats: /load and /unload 409 unless opted in to cancel; GET /inference/active-
-generations lists them; cancel_all spares llama-server"""
-
 from __future__ import annotations
 
 import threading
@@ -16,13 +13,11 @@ from utils.account_context import current_account_id
 # Keyed by handle: a tool continuation can register before the previous leg unregisters.
 _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
-# Disabled or retired accounts: a generation registering late for one starts cancelled.
+# A generation registering late for a fenced account starts cancelled.
 _FENCED: set[str] = set()
 
 
 class ActiveGeneration:
-    """uses a unique handle so overlapping registrations cannot clobber each other."""
-
     __slots__ = (
         "thread_id",
         "run_id",
@@ -58,7 +53,7 @@ class ActiveGeneration:
 
     def __enter__(self) -> "ActiveGeneration":
         with _LOCK:
-            # borrow the supervisor's pre-load registration when the route reuses its event and run.
+            # Borrow the supervisor's pre-load registration when event and run are reused.
             if self.run_id:
                 for entry in _ACTIVE.values():
                     if (
@@ -126,7 +121,7 @@ def snapshot(
     *,
     include_external: bool = True,
 ) -> list[dict[str, Any]]:
-    """in-flight generations, newest last; ``account_id=None`` is for shutdown or the arbiter."""
+    """account_id=None is for shutdown or the arbiter."""
     with _LOCK:
         entries = _matching(account_id, exclude, only, include_external = include_external)
     entries.sort(key = lambda e: e["started_at"])
@@ -151,7 +146,6 @@ def active_thread_ids(
     *,
     include_external: bool = True,
 ) -> list[str]:
-    """distinct conversation ids in start order; an unpersisted first turn cannot be named."""
     seen: list[str] = []
     for e in snapshot(account_id, exclude, only, include_external = include_external):
         tid = e["thread_id"]
@@ -173,7 +167,6 @@ def count(
 
 
 def foreign_count(account_id: str) -> int:
-    """generations for other accounts that load and unload must not interrupt."""
     with _LOCK:
         return sum(
             1 for e in _ACTIVE.values() if e["account_id"] != account_id and not e["external"]
@@ -186,7 +179,7 @@ def cancel_all(
     *,
     include_external: bool = True,
 ) -> int:
-    """request callers must pass ``account_id``; None cancels every account during shutdown."""
+    """Request callers must pass account_id; None cancels every account, for shutdown."""
     with _LOCK:
         events = [
             e["event"] for e in _matching(account_id, exclude, include_external = include_external)
@@ -237,7 +230,7 @@ def cancel_run(run_id: str, account_id: Optional[str] = None) -> int:
 
 
 def fence(account_id: str) -> None:
-    """Deactivation or retirement: work registering after ``cancel_all`` is cancelled on entry."""
+    """Work registering after cancel_all is cancelled on entry."""
     with _LOCK:
         _FENCED.add(account_id)
 
@@ -253,7 +246,6 @@ def fenced(account_id: str) -> bool:
 
 
 def reset_for_tests() -> None:
-    """Drop every entry. Test-only; never called from request paths."""
     with _LOCK:
         _ACTIVE.clear()
         _FENCED.clear()

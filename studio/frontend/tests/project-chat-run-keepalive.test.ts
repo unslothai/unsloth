@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One shared provider above the project/single switch: unmounting it detaches the runtime and
-// the backend cancels the run.
+// Unmounting the provider detaches the runtime and the backend cancels the run.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -15,7 +14,6 @@ const provider = readSrc("features/chat/runtime-provider.tsx");
 function componentSource(source: string, declaration: string): string {
   const start = source.indexOf(declaration);
   assert.notEqual(start, -1, `${declaration} not found`);
-  // Plain declarations end at column-0 "}", memo() wrappers at "});".
   const ends = ["\n}\n", "\n});\n"]
     .map((closer) => source.indexOf(closer, start))
     .filter((index) => index !== -1);
@@ -39,7 +37,6 @@ test("one runtime provider sits above the project/single switch", () => {
     "ComparePane owns exactly one",
   );
 
-  // Building one per view would remount the runtime and cancel the run on switch.
   for (const declaration of [
     "const SingleContent = memo(function SingleContent({",
     "function ProjectLanding({",
@@ -53,14 +50,12 @@ test("one runtime provider sits above the project/single switch", () => {
 });
 
 test("the shared provider is never keyed", () => {
-  // Any key on the provider is equivalent to remounting it.
   const openingTags = page.match(/<ChatRuntimeProvider[\s\S]*?\n\s*>/g) ?? [];
   assert.equal(openingTags.length, 2);
   for (const tag of openingTags) {
     assert.equal(tag.includes("key="), false, `keyed provider: ${tag}`);
   }
 
-  // The nonce lives in ChatPage, since ProjectLanding is under the provider.
   assert.match(
     page,
     /const \[projectNewThreadNonce, setProjectNewThreadNonce\] = useState\(/,
@@ -68,7 +63,6 @@ test("the shared provider is never keyed", () => {
 });
 
 test("compare hides the shared provider instead of unmounting it", () => {
-  // Rendering CompareContent in the provider's place would unmount it and cancel the run.
   assert.match(page, /const baseBackgrounded = view\.mode === "compare";/);
   assert.match(page, /inert=\{baseBackgrounded \|\| undefined\}/);
   assert.match(page, /\{view\.mode === "compare" \? \(\s*<CompareContent/);
@@ -86,7 +80,7 @@ test("compare hides the shared provider instead of unmounting it", () => {
     /<ActiveBranchRegistrar\s+enabled=\{ownsActiveChat\}/,
     /<ThreadContextUsageRecount\s+enabled=\{ownsActiveChat\}/,
     /<ThreadNewChatSwitch[\s\S]*?nonce=\{newThreadNonce\}[\s\S]*?paused=\{backgrounded\}[\s\S]*?\/>/,
-    // requestTemporaryPromptQueueStop() targets every queue on the page, so a hidden pane must pause.
+    // requestTemporaryPromptQueueStop() hits every queue, so a hidden pane must pause.
     /<ThreadAutoSwitch[\s\S]*?paused=\{backgrounded\}[\s\S]*?\/>/,
   ]) {
     assert.match(provider, gated);
@@ -100,7 +94,6 @@ test("compare hides the shared provider instead of unmounting it", () => {
 });
 
 test("a switch that never opens releases its nonce", () => {
-  // The nonce is marked served before resolving, so a rejection must be handled to allow retry.
   const switchSource = componentSource(
     provider,
     "function ThreadNewChatSwitch({",
@@ -113,13 +106,11 @@ test("a switch that never opens releases its nonce", () => {
     switchSource,
     /returningToOwnChat && recorded\s*\?\s*aui\.threads\(\)\.switchToThread\(recorded\)/,
   );
-  // Keyed by attempt too: overlapping switches for one nonce must not release each other's thread.
   assert.match(
     switchSource,
     /if \(\s*switchStateNow\.attempt === attempt &&\s*switchStateNow\.activeNonce === nonce\s*\) \{\s*switchStateNow\.activeNonce = null;\s*\}/,
   );
   assert.match(switchSource, /const attempt = switchState\.attempt \+ 1;/);
-  // clearAttachments() is async per file, so its promise needs handling.
   assert.match(
     switchSource,
     /void Promise\.resolve\(aui\.composer\(\)\.clearAttachments\(\)\)\.catch\(\s*\(\) => undefined,\s*\);/,
@@ -140,7 +131,6 @@ test("compare preserves a materialized project chat", () => {
 });
 
 test("a staged attachment does not follow the user into the next view", () => {
-  // The shared composer survives project switches, so unsent attachments would leak across.
   assert.match(
     provider,
     /const switchState = newThreadSwitchStateRef\.current;\s*if \(switchState\.activeNonce === nonce\) \{\s*return;\s*\}/,
@@ -189,7 +179,6 @@ test("a staged attachment does not follow the user into the next view", () => {
 });
 
 test("the outgoing thread id is captured before the provider blanks it", () => {
-  // ThreadNewChatSwitch's effect nulls the active id before ProjectLanding's effects run.
   assert.match(
     page,
     /const \[initialActiveThreadId\] = useState\(\s*\(\) => useChatRuntimeStore\.getState\(\)\.activeThreadId,\s*\);/,
@@ -207,7 +196,6 @@ test("the outgoing thread id is captured before the provider blanks it", () => {
 
 test("a nonce only owns a thread its own switch opened", () => {
   const switchSource = componentSource(provider, "function ThreadNewChatSwitch(");
-  // The previous chat's claim is retired while on screen, so current thread is not the arrival.
   assert.match(
     switchSource,
     /if \(mainThreadId && switchState\.landedAttempt === switchState\.attempt\) \{\s*switchState\.nonceThread = \{ nonce, threadId: mainThreadId \};/,
@@ -220,7 +208,7 @@ test("a nonce only owns a thread its own switch opened", () => {
 
 test("the remembered thread is looked up defensively", () => {
   const switchSource = componentSource(provider, "function ThreadNewChatSwitch(");
-  // getItemById throws on a dropped id, not undefined, so the optional chain is no guard.
+  // getItemById throws on a dropped id, so optional chaining is no guard.
   assert.match(
     switchSource,
     /try \{\s*recordedRemoteId = runtimeThreads\?\.threads\s*\.getItemById\(recorded\)\s*\.getState\(\)\?\.remoteId;\s*\} catch \{/,
@@ -228,7 +216,6 @@ test("the remembered thread is looked up defensively", () => {
 });
 
 test("every active-thread publication stands down while backgrounded", () => {
-  // An ungated hidden pane would publish itself as active and leak into compare exports.
   const publications = provider.match(/setActiveThreadId\(/g) ?? [];
   assert.ok(publications.length >= 6, "expected the publications to still be here");
   assert.match(
@@ -239,7 +226,6 @@ test("every active-thread publication stands down while backgrounded", () => {
     provider,
     /!backgroundedRef\.current &&\s*!switchInFlight\s*\) \{[\s\S]*?store\.setActiveThreadId\(remoteId\);/,
   );
-  // Refs avoid memo deps: a new hook identity would rebuild the runtime.
   assert.match(
     provider,
     /createRuntimeHook\(\s*modelType,\s*pairId,\s*initialThreadId,\s*onInitialHistoryReady,\s*backgroundedRef,\s*newThreadSwitchStateRef,\s*detached,\s*side,\s*\),\s*\[\s*initialThreadId,\s*modelType,\s*onInitialHistoryReady,\s*pairId,\s*detached,\s*side,?\s*\],/,
@@ -263,7 +249,6 @@ test("a publication landing mid-switch does not reclaim the view", () => {
 });
 
 test("the landing does not restore a chat that was deleted while it was away", () => {
-  // Nothing else clears the retained id, so a chat deleted during compare would reappear.
   const restore = page.slice(
     page.indexOf("const resumed = active && !wasActiveRef.current;"),
   );
@@ -280,8 +265,7 @@ test("the landing does not restore a chat that was deleted while it was away", (
 });
 
 test("no restore path puts a deleted chat back on screen", () => {
-  // Deletes tombstone storage rather than runtime.threads.delete(), so all three restore paths
-  // need the guard.
+  // Deletes tombstone storage, not runtime.threads.delete(), so restore paths need the guard.
   const restore = componentSource(provider, "function NonceThreadResumeRestore({");
   assert.match(restore, /if \(isChatThreadDeleted\(remoteId\)\) \{\s*return;\s*\}/);
   assert.ok(
@@ -296,7 +280,6 @@ test("no restore path puts a deleted chat back on screen", () => {
 });
 
 test("a delayed first send keeps the creation inputs it was sent under", () => {
-  // initialize() reads the latest projectId after attachment extraction, so the send must be stamped.
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const claim = thread.indexOf("claimThreadCreation(preStreamThreadIds,");
   const send = thread.indexOf("aui.composer().send();");
@@ -304,14 +287,11 @@ test("a delayed first send keeps the creation inputs it was sent under", () => {
     claim >= 0 && claim < send,
     "the stamp has to be taken before send() starts awaiting, not after",
   );
-  // The prompt queue never passes the composer, so it stamps from its start-time capture.
   assert.match(
     thread,
     /if \(initializingFreshThread\) \{\s*claimThreadCreation\(\[state\.id, state\.remoteId\], \{\s*projectId: projectIdAtQueueStart,\s*incognito: incognitoAtQueueStart,/,
   );
-  // Per send: switchToNewThread() can reuse the same blank thread across views.
   assert.doesNotMatch(provider, /claimThreadCreation\(/);
-  // Every field: ChatPage clears `incognito` on entering a project.
   assert.match(provider, /const claim = readThreadCreationClaim\(threadId\);/);
   for (const field of [
     /const incognitoAtInit =\s*detached \|\| \(claim \? claim\.incognito : runtimeStateAtInit\.incognito\);/,
@@ -352,7 +332,6 @@ test("compare lists its threads once before it waits on any run", () => {
     "LoRA Compare must exempt its first list",
   );
   assert.match(page, /\}, \[pairId, anyRunning\]\);/);
-  // General Compare starts from the pair read, which never waits on a run.
   assert.match(page, /initialThreads=\{compareRead\.threads\}/);
   assert.match(page, /const busy = anyRunning \|\| comparing;/);
   assert.match(

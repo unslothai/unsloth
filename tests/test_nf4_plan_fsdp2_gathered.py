@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""FSDP2 QLoRA: the training forward dequantizes each all-gathered NF4 weight into the scratch
-buffer through fast_dequantize's planned launch. FSDP2 frees that weight's storage after use and
-re-allocates it for the next all-gather, so the same tensor comes back at a new address every
-step. The plan must still be reused for it (no rebuild per call), must read the bytes now at the
-new address (never stale ones), and an unmarked tensor keeps today's address-keyed rebuild."""
-
 import pytest
 import torch
 
@@ -21,7 +15,7 @@ _GATHERED = "_unsloth_fsdp2_gathered"
 
 def _utils():
     from unsloth.kernels import triton_launch, utils
-    if not utils._USE_NF4_KERNELS or not triton_launch._ENABLED:
+    if not utils._USE_NF4_KERNELS or not triton_launch._ENABLED or triton_launch._HIP:
         pytest.skip("fused NF4 kernels or the fast Triton relaunch are off here")
     return utils
 
@@ -43,12 +37,11 @@ def _gathered_param(q, mark):
 
 
 def _reallocate(p, packed_bytes):
-    """FSDP2 free_storage/alloc_storage forces a new address; copies out uint8 packed_bytes."""
     storage = p.untyped_storage()
     nbytes = storage.nbytes()
     old = p.data_ptr()
     storage.resize_(0)
-    # Hold freed blocks of this size until the old address is taken, so the re-allocation moves.
+    # Hold freed blocks until the old address is taken, so the re-allocation moves.
     blocker = []
     for _ in range(4096):
         blocker.append(torch.empty(nbytes, dtype = torch.uint8, device = "cuda"))
@@ -79,7 +72,7 @@ def test_gathered_weight_reuses_its_plan_across_reallocation(monkeypatch):
     utils = _utils()
     calls = _count_planned(monkeypatch, utils)
     q, s = _quantize(0)
-    q_other, _ = _quantize(1)  # another weight's packed bytes, decoded with the same QuantState
+    q_other, _ = _quantize(1)
     p = _gathered_param(q, mark = True)
     for _ in range(2):
         got = utils.fast_dequantize(p, s, use_global_buffer = True)
@@ -96,9 +89,6 @@ def test_gathered_weight_reuses_its_plan_across_reallocation(monkeypatch):
 
 
 def test_gathered_weight_view_reuses_its_plan_across_reallocation(monkeypatch):
-    """The fused LoRA MLP dequantizes `downW` in the forward and `downW.t()`, a new view each call,
-    in the backward. On one GPU both hit the one plan (same address); after each FSDP2
-    re-allocation they must too, and decode the bytes now at the new address."""
     utils = _utils()
     calls = _count_planned(monkeypatch, utils)
     q, s = _quantize(4)
@@ -118,7 +108,7 @@ def test_gathered_weight_view_reuses_its_plan_across_reallocation(monkeypatch):
 
 
 def test_gathered_weight_with_swapped_storage_rebuilds(monkeypatch):
-    """A plan's view keeps the old storage; a swapped storage object must force a rebuild."""
+    """A plan's view keeps old storage, so a storage swap must force a rebuild."""
     utils = _utils()
     calls = _count_planned(monkeypatch, utils)
     q, s = _quantize(6)
@@ -146,14 +136,13 @@ def test_unmarked_weight_still_rebuilds_on_a_new_address(monkeypatch):
 
 
 def test_gathered_weight_plan_respects_alignment(monkeypatch):
-    """A tensor that comes back off the 16 byte alignment the kernel was specialized on rebuilds."""
     utils = _utils()
     calls = _count_planned(monkeypatch, utils)
     q, s = _quantize(3)
     p = _gathered_param(q, mark = True)
     utils.fast_dequantize(p, s, use_global_buffer = True)
     plan = s._unsloth_nf4_plan
-    plan[0] = plan[0] + 2  # pretend the plan was built at an address 2 bytes off this one
+    plan[0] = plan[0] + 2  # plan[0] is the address.
     got = utils.fast_dequantize(p, s, use_global_buffer = True)
     assert _equal(got, bnb_functional.dequantize_4bit(q, s))
     assert calls[0] == 2

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Yahoo's section layout, which ddgs parses to nothing, must reach the model as results."""
-
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,7 +26,7 @@ def _section(
     title,
     desc = None,
 ):
-    # Trimmed from a live page: grp-talgo-ext is never closed, so lxml nests every later section here.
+    # grp-talgo-ext is never closed as on live pages, so lxml nests later sections here.
     text = (
         f'<div class="grp grp-talgo-ext"><div class="compText"><p class="s-desc lh-20">'
         f'<span class="s-time">Jul 23, 2025 · </span>{desc}</p></div>'
@@ -58,7 +56,6 @@ SECTION_LAYOUT = (
         "Python Async Programming - DataCamp",
         "Speed up your code with async.",
     )
-    # A titled block that is not a result: it must not become one.
     + '<section class="dd AdTop"><div><h3><a class="s-title" href="https://ads.example/x">'
     + "Sponsored</a></h3></div></section>"
     + _section(
@@ -115,7 +112,6 @@ def test_every_organic_section_becomes_a_result_with_its_own_snippet(yahoo):
             "https://www.datacamp.com/tutorial/python-async",
             "Jul 23, 2025 · Speed up your code with async.",
         ),
-        # No snippet on the page: the next result's must not be borrowed.
         ("Asyncio in Python", "https://m.youtube.com/watch?v=Qb9s3UiMSTA", ""),
         (
             "Python's asyncio: A Hands-On Walkthrough",
@@ -154,16 +150,15 @@ def _offline_init(self, *args, **kwargs):
 
 
 def test_web_search_returns_yahoo_section_results_when_every_other_engine_is_blocked(monkeypatch):
-    """The reported failure: only Yahoo answers, in the layout ddgs cannot read."""
     from ddgs.ddgs import DDGS
 
     if callable(getattr(DDGS, "_get_network_client", None)):
         monkeypatch.setattr(DDGS, "_get_network_client", lambda self: None)
     monkeypatch.setattr(tools, "_wikipedia_search", lambda *args: [])
     for cls in ENGINES["text"].values():
-        # Real clients cannot be built on py<3.10; Google's build_payload still sets a cookie.
+        # Real clients cannot be built on py<3.10; Google's build_payload sets a cookie.
         monkeypatch.setattr(cls, "__init__", _offline_init, raising = False)
-    # _web_search swaps its Yahoo subclass into the shared registry; put the entry back afterwards.
+    # _web_search swaps the shared registry's Yahoo entry; restore it.
     monkeypatch.setitem(ENGINES["text"], "yahoo", ENGINES["text"]["yahoo"])
     contacted = []
 

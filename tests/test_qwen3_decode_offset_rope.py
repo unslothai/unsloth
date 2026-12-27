@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Qwen3 decode with an explicit position past the rows the prefill built.
-
-The RoPE cache only builds the rows a forward asks for, so a prefill without position_ids on a
-model whose max_position_embeddings exceeds the 32768-row starting cache leaves later rows unbuilt.
-A decode step at such a position must still read a valid row, matching the decode after a prefill
-that built every row. Runs in a subprocess because an out-of-range index is a CUDA device assert.
-"""
+"""Runs in a subprocess because an out-of-range index is a CUDA device assert."""
 
 import os
 import subprocess

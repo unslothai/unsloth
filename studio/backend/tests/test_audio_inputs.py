@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import sys
 import time
 import wave
 from urllib.parse import quote
@@ -708,3 +709,42 @@ def test_a_media_cut_is_decoded_once_and_stored_as_cut(
     assert not created and again["id"] == record["id"]
     leftovers = [p.name for p in audio_inputs.inputs_dir().iterdir() if p.name.startswith(".")]
     assert leftovers == []
+
+
+def test_a_refused_pyav_is_named_and_not_called_missing(client, monkeypatch, tmp_path):
+    from core.inference import audio_peaks, video_gallery
+    from routes.inference import _decode_audio_mono
+
+    class Refuse:
+        def find_spec(
+            self,
+            name,
+            path = None,
+            target = None,
+        ):
+            if name == "av":
+                raise ImportError(
+                    "DLL load failed while importing _bundle: "
+                    "An Application Control policy has blocked this file."
+                )
+
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(wav_bytes())
+    for name in [name for name in sys.modules if name.partition(".")[0] == "av"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "librosa", None)
+    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
+
+    upload = _upload(client, clip.read_bytes(), "clip.wav")
+    assert upload.status_code == 501, upload.text
+    assert "Windows blocked a library" in upload.text
+    with clip.open("rb") as handle:
+        for call in (
+            lambda: audio_peaks._decoded_peaks(handle),
+            lambda: video_gallery.first_frame_webp(clip),
+            lambda: video_gallery.frame_png(clip, "first"),
+            lambda: video_gallery._transcode_gif(clip),
+            lambda: _decode_audio_mono(b"\0" * 4000),
+        ):
+            with pytest.raises((RuntimeError, ValueError), match = "Windows blocked a library"):
+                call()

@@ -49,7 +49,6 @@ def test_system_monitor_ignores_spark_npu_telemetry(monkeypatch):
     monkeypatch.setattr(main, "_system_gpu_cache", None)
 
     gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *a: None))
-    # Both monitor views read this inventory and sum its per-device usage.
     assert len(gpu["devices"]) == 1
     assert gpu["devices"][0]["index"] == 0
     assert sum(d["vram_used_gb"] for d in gpu["devices"]) == 20.5
@@ -123,7 +122,7 @@ def test_system_gpu_info_preserves_vulkan_visibility_metrics(monkeypatch):
 
 
 def test_system_gpu_info_withholds_gguf_pin_when_the_vulkan_probe_enumerates_nothing(monkeypatch):
-    """With no Vulkan ordinals nothing is valid to pin; say pins are unsupported, not an empty namespace."""
+    """With no Vulkan ordinals, report pins as unsupported, not as an empty namespace."""
     import utils.hardware as hardware
 
     monkeypatch.setattr(
@@ -252,7 +251,6 @@ def test_system_gpu_info_does_not_merge_metrics_across_backend_index_spaces(monk
 
 
 def test_vulkan_inference_gpu_uses_real_device_names_and_igpu_flag(monkeypatch):
-    """Vulkan needs ggml's real device names and an explicit iGPU flag; memory takes the iGPU reserve."""
     from core.inference import llama_cpp
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.hardware.hardware import get_vulkan_inference_gpu_info
@@ -306,7 +304,6 @@ def test_vulkan_inference_gpu_uses_real_device_names_and_igpu_flag(monkeypatch):
 
 
 def test_vulkan_inference_gpu_uses_inventory_fallback_names(monkeypatch):
-    """The inventory's fallback name must flow through unchanged."""
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.hardware.hardware import get_vulkan_inference_gpu_info
 
@@ -335,7 +332,7 @@ def test_vulkan_inference_gpu_uses_inventory_fallback_names(monkeypatch):
 
 
 def test_system_gpu_info_keeps_a_reported_free_over_total_minus_used(monkeypatch):
-    """Apple unified memory reports free directly; total minus used overstates it on the Resources tab."""
+    """Apple unified memory reports free directly; total minus used overstates it."""
     import utils.hardware as hardware
 
     monkeypatch.setattr(
@@ -439,7 +436,6 @@ def _refuse(*args, **kwargs):
 
 
 def _mixed_host(monkeypatch, *, torch_rocm, llama_backend):
-    """Stubs a host whose torch and llama.cpp are pinned by the test, never read off the runner."""
     import utils.hardware as hardware
     import utils.hardware.hardware as hw
     from core.inference.llama_cpp import LlamaCppBackend
@@ -482,7 +478,6 @@ def _mixed_host(monkeypatch, *, torch_rocm, llama_backend):
 
 
 def test_rocm_torch_with_a_cuda_llama_cpp_reports_the_nvidia_card(monkeypatch):
-    """RTX 3080 beside an R9700, ROCm torch, CUDA llama.cpp: only the AMD card was listed."""
     import utils.hardware.amd as amd
     import utils.hardware.nvidia as nvidia
 
@@ -531,7 +526,6 @@ def test_rocm_torch_with_a_cuda_llama_cpp_reports_the_nvidia_card(monkeypatch):
 
 
 def test_cpu_torch_with_a_cuda_llama_cpp_leaves_the_displayed_nvidia_card_unmarked(monkeypatch):
-    """No torch GPU: the monitor shows the NVIDIA card itself, placed by resident_on_gpu, not marked."""
     import utils.hardware as hardware
     import utils.hardware.amd as amd
     import utils.hardware.hardware as hw
@@ -619,7 +613,6 @@ def test_a_silent_nvidia_smi_falls_back_to_the_training_inventory(monkeypatch):
 
 
 def test_a_vulkan_llama_cpp_never_asks_the_cross_vendor_probe(monkeypatch):
-    """CUDA torch with a Vulkan llama.cpp keeps the Vulkan inventory exactly as before."""
     import utils.hardware as hardware
 
     vulkan_info = {
