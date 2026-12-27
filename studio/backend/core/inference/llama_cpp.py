@@ -76,6 +76,7 @@ from core.inference.context_window import (
     clamp_compaction_headroom_ratio,
     local_fit_limits,
     prompt_budget,
+    reply_lends,
     prompt_trigger,
     compact_completed_tool_arguments,
     compact_newest_tool_arguments,
@@ -372,6 +373,7 @@ def _fit_context(messages, **kwargs):
     recovering_thought = kwargs.pop("recovering_thought", False)
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_exchanges = kwargs.pop("sticky_exchanges", None)
+    sticky_notes = kwargs.pop("sticky_notes", 0)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
@@ -406,6 +408,7 @@ def _fit_context(messages, **kwargs):
                 else False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_notes = sticky_notes,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 replay_only = True,
@@ -430,6 +433,7 @@ def _fit_context(messages, **kwargs):
                 searchable = False,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_notes = sticky_notes,
                 checkpoint_source = checkpoint_source,
                 retain_tool_receipts = retain_tool_receipts,
                 **kwargs,
@@ -458,6 +462,7 @@ def _fit_context(messages, **kwargs):
                 recovering_thought = recovering_thought,
                 sticky_manual = sticky_manual,
                 sticky_exchanges = sticky_exchanges,
+                sticky_notes = sticky_notes,
                 checkpoint_source = checkpoint_source,
                 **kwargs,
             )
@@ -2675,6 +2680,7 @@ def _sticky_compaction_details(
         origins = []
         manual = []
         exchanges = []
+        notes = []
         thoughts = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
@@ -2730,10 +2736,13 @@ def _sticky_compaction_details(
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
             count = truncation.get("boundary_exchanges")
             exchanges.append(count if type(count) is int and count > 0 else 0)
+            count = truncation.get("boundary_notes")
+            notes.append(count if type(count) is int and count > 0 else 0)
         if not boundaries:
             return 0, False, False
         if recap is not None and all(origins):
             recap["sticky_exchanges"] = min(exchanges)
+            recap["sticky_notes"] = min(notes)
             if min(thoughts):
                 recap["sticky_thoughts"] = min(thoughts)
         return min(boundaries), all(origins), all(manual)
@@ -2880,6 +2889,7 @@ def _archive_and_recall(
     turn_record: Optional[TurnRecord] = None,
     first_step: bool = False,
     stays_within: Optional[int] = None,
+    lent: int = 0,
 ) -> dict:
     """Never raises. Recall at most once per request, or blocks stack. keep_sent: budget excludes sent blocks."""
     result = {
@@ -3027,6 +3037,14 @@ def _archive_and_recall(
                         found = lookup(size) if size > 0 else None
                         if found is not None:
                             break
+                    if found is None and lent > 0 and count_tokens is not None:
+                        # The files' names and the parts in the kept block take no room from a result.
+                        from core.inference.checkpoint import without_notes
+                        bare = without_notes(conversation)
+                        if bare != conversation:
+                            size = count_tokens(conversation) - count_tokens(bare)
+                            left += min(size, lent)
+                            found = lookup(left) if left > 0 else None
             kept = {}
             updated = conversation
             if found is not None:
@@ -70141,7 +70159,8 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return _fitted if preserve_thinking is not _kept_thoughts else None
+                shorter = preserve_thinking is not _kept_thoughts or (_truncation or {}).get("fits")
+                return _fitted if shorter else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -70724,6 +70743,11 @@ class LlamaCppBackend:
                                 compaction_headroom_ratio,
                             )
                             - int(truncation.get("prompt_tokens_after") or 0),
+                            lent = reply_lends(
+                                self._effective_context_length,
+                                _iteration_max_tokens,
+                                int(truncation.get("prompt_tokens_after") or 0),
+                            ),
                             # A rescued refusal may evict messages; archive them without recall.
                             recall_done = _conversation_recall_done
                             or not truncation["fits"]
