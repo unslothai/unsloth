@@ -3,44 +3,10 @@
 
 <#
 .SYNOPSIS
-Run a script block and report whether a C# compiler ran, or a DLL landed in a
-temporary directory, while it did.
-
+Run a script block and report whether a C# compiler ran, or a DLL landed in a temp directory, while it did.
 .DESCRIPTION
-Two independent detectors, because either alone can be defeated by something that
-is not the code under test:
-
-  1. Security log event 4688, process creation. Authoritative about what ran, and
-     it sees a compiler spawned through any depth of child process, which a text
-     search of our own scripts cannot reach. Needs auditing enabled by the caller;
-     the workflow does that and verifies it took.
-
-  2. New *.dll, *.cmdline, *.rsp and *.?.cs files under every temporary directory
-     in play. The artefact half of the same shape, and it survives auditing being
-     silently overridden by machine policy. csc.exe writes the source and the
-     response file next to the assembly, so those names are watched too.
-
-     A DLL is only reported when a compile is evidenced in ITS OWN directory; see
-     Select-StudioCompilerLibraries. Reporting every DLL under TEMP is not the same
-     claim, and an installer that unpacks a verified archive there makes the
-     difference the whole result.
-
-     Watched live, with a FileSystemWatcher, and not only by comparing a listing
-     taken before the action against one taken after. CodeDom deletes its whole
-     intermediate directory once the assembly is loaded, so on a hosted runner the
-     before-and-after diff saw nothing at all while 4688 recorded
-
-         csc.exe /noconfig /fullpaths @"...\Temp\vpmyd5eq\vpmyd5eq.cmdline"
-
-     which is a compile this half missed entirely. The two are unioned: the listing
-     catches what was left behind, the watcher catches what was cleaned up.
-
-Both are reported. The positive control requires both to fire, and the real
-measurement requires neither to.
-
-TEMP is read from the environment rather than assumed, and the machine-wide
-C:\Windows\Temp is watched alongside it, because a compile launched from a
-service or an elevated child does not write where this process would.
+Two detectors, as each can be defeated alone: event 4688 (the caller enables auditing) and new compiler files in the temp roots.
+The roots are also watched live: CodeDom deletes its directory once the assembly is loaded. The positive control needs both to fire.
 #>
 
 Set-StrictMode -Version Latest
@@ -48,10 +14,6 @@ Set-StrictMode -Version Latest
 $script:CompilerNames = @('csc.exe', 'vbc.exe', 'cvtres.exe', 'jsc.exe')
 
 function Get-StudioTempRoots {
-    <#
-    .SYNOPSIS
-    Every directory a compile could write its intermediates to, de-duplicated.
-    #>
     $roots = @($env:TEMP, $env:TMP, "$env:SystemRoot\Temp", "$env:LOCALAPPDATA\Temp")
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $result = @()
@@ -65,27 +27,7 @@ function Get-StudioTempRoots {
 }
 
 function Test-StudioPathIsGone {
-    <#
-    .SYNOPSIS
-    Did this enumeration failure mean the directory does not exist, as opposed to could not
-    be read?
-
-    .DESCRIPTION
-    The distinction decides whether a directory is dropped or recorded as a gap, so it has to
-    come from the error itself. Test-Path cannot answer it. Measured under pwsh with
-    $ErrorActionPreference = 'Stop':
-
-        missing directory  ->  ItemNotFoundException, Test-Path returns $false
-        denied directory   ->  Test-Path THROWS "Access to the path ... is denied"
-
-    So probing with Test-Path both mis-answers the ACL case and can raise from inside the
-    catch that was meant to contain the failure.
-
-    Fails safe. Anything not positively identified as a missing path is reported as still
-    present, which records the directory as unread: over-reporting a gap costs a withheld
-    path or a voided run, while under-reporting one silently drops a directory out of the
-    comparison, which is the defect this whole file exists to prevent.
-    #>
+    # From the error itself: Test-Path throws on a denied directory. When unsure say present, so the gap is recorded.
     param([Parameter(Mandatory = $true)]$ErrorRecord)
     $exception = $ErrorRecord.Exception
     while ($null -ne $exception) {
@@ -100,36 +42,7 @@ function Test-StudioPathIsGone {
 }
 
 function Get-StudioTempSubtree {
-    <#
-    .SYNOPSIS
-    Every file under one root, walked a directory at a time so that one unreadable
-    directory costs that directory and nothing else.
-
-    .DESCRIPTION
-    Get-ChildItem -Recurse is the obvious way to do this and it is not safe here.
-    A temp root is shared with everything else running on the machine, so a
-    directory can be removed or become unopenable partway through the walk, and
-    the provider raises a Win32Exception that -ErrorAction SilentlyContinue does
-    not suppress: that parameter governs non-terminating errors, and with
-    $ErrorActionPreference = 'Stop' set by the caller this one ends the step.
-    Observed on hosted runners as
-
-        Get-ChildItem : The system cannot find the file specified
-        + CategoryInfo : NotSpecified: (:) [Get-ChildItem], Win32Exception
-
-    from inside the positive control, which failed the job while the installer
-    under test had done nothing wrong. Walking by hand means the failure is
-    contained to the one directory that raised it, and the rest of the subtree is
-    still reported.
-
-    Reparse points are not followed. A junction into an ancestor would otherwise
-    walk forever, and a compile does not write through one.
-
-    Filtering happens here rather than in the caller. A temp root can hold an
-    extracted toolchain or a package cache, and this sweep runs before and after
-    every measured action, so collecting every path first and selecting afterwards
-    means carrying tens of thousands of strings that were never of interest.
-    #>
+    # By hand: -Recurse ends the step when a shared temp directory vanishes mid-walk. Reparse points could loop, so skip them.
     param(
         [Parameter(Mandatory = $true)][string]$Root,
         [Parameter(Mandatory = $true)][string[]]$Patterns
@@ -176,16 +89,7 @@ function Get-StudioTempSubtree {
 }
 
 function Get-StudioTempArtifacts {
-    <#
-    .SYNOPSIS
-    Compiler intermediates and assemblies currently sitting in the temp roots, and the
-    directories this sweep could not read.
-
-    .DESCRIPTION
-    Both halves are returned because the caller compares two of these snapshots and a
-    directory missing from one side is not the same thing as a directory that is empty.
-    See the comparison in Invoke-WithCompilerWatch.
-    #>
+    # Also returns unread directories: missing on one side is not the same as empty.
     $patterns = @('*.dll', '*.cmdline', '*.rsp', '*.cs', '*.err', '*.out')
     $found = New-Object 'System.Collections.Generic.List[string]'
     $unread = New-Object 'System.Collections.Generic.List[string]'
@@ -201,31 +105,7 @@ function Get-StudioTempArtifacts {
 }
 
 function Test-StudioPathUnder {
-    <#
-    .SYNOPSIS
-    Is $Path inside $Directory, or the directory itself?
-
-    .DESCRIPTION
-    Compared with a trailing separator appended to the directory, so C:\Temp\ab does not
-    count as being under C:\Temp\a. Withholding a sibling that merely shares a name prefix
-    would drop real evidence, which is the opposite of what the caller wants.
-
-    Both separators are accepted rather than [System.IO.Path]::DirectorySeparatorChar. That
-    property is '/' under pwsh on Linux, where this script's own tests run, so pinning to it
-    made every Windows-shaped path compare false and the withholding silently did nothing.
-
-    Case-insensitive, like the rest of this script's path handling, because the paths reach
-    here from two different APIs: the directory from Get-ChildItem and the file path from the
-    same walk or from FileSystemWatcher.
-
-    The directory itself counts, and that is load-bearing rather than tidiness. A temp ROOT
-    can be the thing that could not be enumerated, and the root is also what the watcher
-    attaches to, so the coverage check asks whether an unread directory is at or under a
-    watched root and gets back the root itself. Descendants-only there means a root that
-    failed to enumerate twice, on a machine where the watcher did attach to it, is declared
-    uncovered and the run throws - which is the temp-scan failure this whole change exists to
-    contain, put back one layer up.
-    #>
+    # True for the directory itself too: an unread root must match its watcher. Tests run on Linux, so accept both separators.
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$Directory
@@ -247,15 +127,7 @@ $script:CompilerFilePattern = '\.(cmdline|rsp)$'
 $script:CompilerSiblingPattern = '\.(cmdline|rsp|cs|err|out)$'
 
 function Get-StudioParentPath {
-    <#
-    .SYNOPSIS
-    The directory part of $Path, split on either separator.
-    .DESCRIPTION
-    Not Split-Path, for the reason Select-StudioCompilerHits splits by hand: under the
-    Linux pwsh these functions are tested on, a backslash is an ordinary character and a
-    Windows path comes back whole. The paths here are always Windows paths whatever reads
-    them.
-    #>
+    # Not Split-Path: under the Linux pwsh of the tests a backslash is an ordinary character.
     param([Parameter(Mandatory = $true)][string]$Path)
 
     $at = [Math]::Max($Path.LastIndexOf('\'), $Path.LastIndexOf('/'))
@@ -264,27 +136,7 @@ function Get-StudioParentPath {
 }
 
 function Select-StudioCompilerLibraries {
-    <#
-    .SYNOPSIS
-    The paths among $Artifacts that a C# compile accounts for.
-    .DESCRIPTION
-    A .cmdline or .rsp is a compiler's own file wherever it lands. A .dll on its own is
-    not, and treating it as one is what failed this job on every run since it was added:
-    the installer unpacks llama.cpp's checksum-verified prebuilt release into a staging
-    directory under TEMP, which lands ~25 DLLs there with no compiler within reach. The
-    shape under test is the one that was blocked in the field,
-
-        powershell.exe -> csc.exe -> %TEMP%\<random>.dll
-
-    and an unpacked archive is not it.
-
-    So a DLL counts only when a compile is evidenced in the SAME directory. CodeDom, which
-    is what Add-Type uses and what Bitdefender flagged, writes the response file, the
-    generated source and the captured streams into the per-invocation directory it puts the
-    assembly in, so the pairing holds for the shape this exists to catch. The workflow's
-    positive control compiles a real type and REQUIRES this to fire, so a narrowing that
-    went too far fails there rather than passing quietly.
-    #>
+    # A DLL counts only beside a compiler file: the installer unpacks llama.cpp DLLs under TEMP too.
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Artifacts)
 
     $compileDirs = New-Object 'System.Collections.Generic.HashSet[string]' (
@@ -308,19 +160,7 @@ function Select-StudioCompilerLibraries {
 }
 
 function Start-StudioTempWatch {
-    <#
-    .SYNOPSIS
-    Begin recording file creations under every temp root, and return the handles.
-    .DESCRIPTION
-    Register-ObjectEvent without an -Action: the events queue in the session's event
-    manager as they are raised, and Stop-StudioTempWatch drains them afterwards. An
-    -Action block would have to run for anything to be recorded, and there is nothing
-    to run it while a synchronous installer holds the pipeline.
-
-    A root that cannot be watched is skipped rather than fatal. The listing half still
-    covers it, and on a machine where none of them can be watched the positive control
-    is what says so.
-    #>
+    # No -Action: a synchronous installer holds the pipeline, so events queue until Stop-StudioTempWatch.
     $handles = @()
     foreach ($root in (Get-StudioTempRoots)) {
         try {
@@ -350,13 +190,7 @@ function Start-StudioTempWatch {
 }
 
 function Stop-StudioTempWatch {
-    <#
-    .SYNOPSIS
-    Stop recording and return every path created while the handles were live.
-    .DESCRIPTION
-    Always unregisters and disposes, including on a path that saw nothing: a leaked
-    subscription keeps firing into the next measurement's queue.
-    #>
+    # Always unregister: a leaked subscription fires into the next measurement.
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Handle)
 
     Start-Sleep -Milliseconds 750
@@ -397,14 +231,7 @@ function Stop-StudioTempWatch {
 }
 
 function Get-StudioEventField {
-    <#
-    .SYNOPSIS
-    One named EventData field of a 4688 record, from the record's own XML.
-    .DESCRIPTION
-    Read by name rather than by position, so a schema that gains a field still means the
-    same thing. The rendered message is never consulted: it carries the command line too,
-    so matching that would score `cmd.exe /c echo csc.exe` as a compiler.
-    #>
+    # By field name, never the rendered message: that holds the command line too.
     param(
         [Parameter(Mandatory = $true)]$Event,
         [Parameter(Mandatory = $true)][string]$Name
@@ -420,20 +247,12 @@ function Get-StudioEventField {
 }
 
 function Get-StudioProcessImageName {
-    <#
-    .SYNOPSIS
-    The image a 4688 record says was created.
-    #>
     param([Parameter(Mandatory = $true)]$Event)
 
     return Get-StudioEventField -Event $Event -Name 'NewProcessName'
 }
 
 function Test-StudioCompilerImage {
-    <#
-    .SYNOPSIS
-    True when $Image is one of the compiler binaries, matched on the whole leaf name.
-    #>
     param([string]$Image)
 
     if ([string]::IsNullOrEmpty($Image)) { return $false }
@@ -445,13 +264,7 @@ function Test-StudioCompilerImage {
 }
 
 function Select-StudioCompilerHits {
-    <#
-    .SYNOPSIS
-    The records among $Events whose created image is a compiler.
-    .DESCRIPTION
-    Separate from the query so the classification can be exercised without a
-    Security log, which is the only way to test it off a Windows runner.
-    #>
+    # Apart from the query, so tests need no Security log.
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Events)
 
     $hits = @()
@@ -470,22 +283,7 @@ function Select-StudioCompilerHits {
 }
 
 function Get-StudioCompilerEvents {
-    <#
-    .SYNOPSIS
-    4688 records naming a compiler image, created at or after $Since.
-    .PARAMETER Since
-    The instant the measured action began. Taken before the action rather than
-    filtering afterwards by a fixed window, so a slow installer cannot outrun it.
-    .PARAMETER Until
-    The instant it ended. Both ends are needed: a runner is a shared machine, and an
-    unrelated service starting a compiler after the action would be scored against it.
-
-    A window, not the process tree the workflow prose describes. 4688 carries the
-    creator's pid, but a compile can be several processes deep and the intermediate
-    pids have exited by the time this reads the log, so ancestry is not
-    reconstructable after the fact. The positive control proves the window measures
-    anything.
-    #>
+    # A time window, not a process tree: parent processes have exited by the time the log is read.
     param(
         [Parameter(Mandatory = $true)][datetime]$Since,
         [Parameter(Mandatory = $true)][datetime]$Until
@@ -520,20 +318,7 @@ function Get-StudioCompilerEvents {
 }
 
 function Invoke-WithCompilerWatch {
-    <#
-    .SYNOPSIS
-    Run $Action and return what the two detectors saw while it ran.
-    .OUTPUTS
-    A hashtable with Compilers and TempLibraries, each an array of strings, plus
-    the exit state of the action. Evidence is written under $EvidenceRoot even when
-    the action fails, which is exactly when the trace is wanted.
-    .PARAMETER Attempts
-    How many times to measure when a run is void only because a file watcher raised an
-    error (a burst of creations can overflow its buffer). Each attempt is a complete
-    measurement with its own evidence; a void run is never scored as clean, and a
-    compiler or compiler artefact either detector recorded is reported as a hit even
-    when the watcher failed.
-    #>
+    # Writes evidence even when the action fails. -Attempts repeats a run voided by a watcher error; void is never clean.
     param(
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][scriptblock]$Action,

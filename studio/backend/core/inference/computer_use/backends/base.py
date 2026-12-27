@@ -52,7 +52,7 @@ class Backend:
     os_name = "this computer"
     last_synthetic_input_at: float = 0.0
     last_chat_input_at: float = 0.0
-    # Set for the length of a run: a long wait asks it a few times a second and ends once it is true.
+    # Set during a run; a long wait polls it and ends once true.
     cancelled: Optional[Callable[[], bool]] = None
     _user_input_at: Optional[float] = None
     _user_input_lock = threading.Lock()
@@ -125,7 +125,7 @@ class Backend:
         return front if front.bounds is not None and front.contains(x, y) else None
 
     def window_stack(self) -> Optional[list[tuple[Any, tuple[float, float, float, float]]]]:
-        """Shown windows as (identity, bounds), topmost first; None if they can't be listed."""
+        """(identity, bounds), topmost first; None if they can't be listed."""
         return None
 
     def resolve_app(self, name: str) -> str:

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pending Images/Video load: only saving phase is current; ready or null is not the end.
+// Only the saving phase counts, not ready or null.
 
 export const SAVING_CHAT_CONTEXT = "saving_chat_context";
 
@@ -25,7 +25,7 @@ export function watchSavingPhase(
       const progress = await read(controller.signal);
       if (!stopped && progress?.phase === SAVING_CHAT_CONTEXT) onSaving();
     } catch {
-      // Failed read says nothing about the save; retry next tick.
+      // Retry next tick.
     }
     if (inFlight === controller) inFlight = null;
     if (!stopped) timer = setTimeout(() => void tick(), intervalMs);

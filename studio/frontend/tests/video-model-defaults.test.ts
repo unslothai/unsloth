@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { reloadedValue } from "../src/features/generation-presets/preset-policy.ts";
 import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
 import { readText } from "./helpers/kit.ts";
 
@@ -166,4 +167,29 @@ test("every Cosmos3 spelling seeds the recipe its backend family reports: Nano 3
 test("a folder above a local video model does not pick its recipe", () => {
   assert.deepEqual(defaultsFor("/data/distilled/LTX-2"), { steps: 40, guidance: 4 });
   assert.deepEqual(defaultsFor("D:\\ltx videos\\HunyuanVideo-1.5"), { steps: 20, guidance: 6 });
+});
+
+test("the same model with a few-step LoRA moves only a value still at the former default", () => {
+  assert.equal(reloadedValue(20, 20, 4), 4);
+  assert.equal(reloadedValue(4, 4, 20), 20);
+  assert.equal(reloadedValue(6, 20, 4), 6);
+  assert.equal(reloadedValue(6, 4, 20), 6);
+  assert.equal(reloadedValue<number | null>(12, 12, 6), 6);
+  assert.equal(reloadedValue<number | null>(null, null, null), null);
+
+  const seed = sliceFrom("const prevLoadedModelRef", "const canPickAudioFlowShift");
+  const reloaded = seed.indexOf(
+    "const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;",
+  );
+  assert.ok(reloaded >= 0 && reloaded < seed.indexOf("pickRecipeSuperseded.current = null;"));
+  assert.ok(seed.includes("if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;"));
+  assert.ok(sliceFrom("const handleReapply", "const beginPick").includes("if (!quantRevert.current) pickRecipeSuperseded.current = null;"));
+  for (const [setter, former, next] of [
+    ["setSteps", "steps", "defaultSteps"],
+    ["setGuidance", "guidance", "defaultGuidance"],
+    ["setFlowShift", "flowShift", "defaultFlowShift"],
+    ["setAudioFlowShift", "audioFlowShift", "defaultAudioFlowShift"],
+  ]) {
+    assert.ok(seed.includes(`${setter}((cur) => reloadedValue(cur, former.${former}, ${next}));`), setter);
+  }
 });

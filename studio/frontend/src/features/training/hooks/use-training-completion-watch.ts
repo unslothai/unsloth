@@ -40,7 +40,7 @@ export function useTrainingCompletionWatch(): void {
           runtime.applyStatus(status);
         }
       } catch {
-        // Network/auth blip: next tick retries.
+        // Next tick retries.
       }
     });
 

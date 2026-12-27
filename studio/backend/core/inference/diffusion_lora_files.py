@@ -189,7 +189,7 @@ def _write_with_header(path: str, out: str, header: dict) -> None:
 
 @contextlib.contextmanager
 def _native_layers_as_linears(root: Any) -> Iterator[None]:
-    """PEFT wraps only nn.Linear, so native int8 layers get stand-ins while it injects."""
+    """PEFT wraps only nn.Linear, so int8 layers get stand-ins while it injects."""
     import torch
     from .diffusion_native_quant import is_native_linear
 
@@ -283,7 +283,7 @@ def _half_layers(keys: list) -> set:
 def _without_half_layers(source: Any, name: str) -> Optional[dict]:
     """None when every layer is whole.
 
-    PEFT leaves a missing matrix on the meta device, and a product with it is whatever the memory held.
+    PEFT leaves a missing matrix on the meta device; a product with it is random memory.
     """
     half = _half_layers(_source_keys(source))
     if not half:
@@ -908,7 +908,7 @@ def _attach_lokr(pipe: Any, name: str, lokr: dict, family: Optional[str]) -> int
             targets = _lokr_targets(pipe, stem, family)
             spans = [rows for _, _, rows in targets if rows is not None]
             if spans and int(w1.shape[0] * w2.shape[0]) != max(end for _, end in spans):
-                # The per-target check below only sees each slice: a fused adapter of another height would pass it.
+                # The per-target check below sees slices only: a fused adapter of another height would pass.
                 raise ValueError(
                     f"LoKR module {_strip(stem)} has {int(w1.shape[0] * w2.shape[0])} rows, but the fused "
                     f"projection it splits into here has {max(end for _, end in spans)}"
@@ -1069,7 +1069,7 @@ def _lora_keys(path: str) -> list:
 
 
 def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
-    """diffusers raises on ``transformer.`` checkpoint names and loads none of the kohya ones, so rename both."""
+    """diffusers raises on ``transformer.`` names and loads no kohya ones, so rename both."""
     source: Any = path
     if _ideogram4_renames(_lora_keys(path)):
         source = ideogram4_native_lora(read_lora_file(path), _rewrite_metadata(path))
@@ -1238,7 +1238,7 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
 def _diffusers_misreads(keys: list) -> bool:
     """Whether diffusers refuses or silently drops layers over their spelling; ``keys`` in load_file's order.
 
-    It takes a file for PEFT-named when its first key says lora_A, and then skips every ``.lora.down`` layer.
+    If the first key says lora_A, it skips every ``.lora.down`` layer.
     """
     own = [k for k in keys if k.startswith(("transformer.", "diffusion_model.", "unet."))]
     if any(".lora_down." in k and not k.startswith("diffusion_model.") for k in own):
@@ -1522,7 +1522,7 @@ def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> Non
             metadata = read_lora_metadata(path)
             if metadata is not None:
                 plain = normalized(metadata)
-        # PEFT injects only into bare Linears: unwrap LoKR while it runs, then rewrap whatever sits there now.
+        # PEFT injects only into bare Linears: unwrap LoKR while it runs, then rewrap what sits there now.
         wrappers = _unwrap_kron(pipe)
         try:
             _load_lora_weights(pipe, path if unchanged else plain, name)

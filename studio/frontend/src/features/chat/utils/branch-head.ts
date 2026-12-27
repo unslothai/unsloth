@@ -3,7 +3,7 @@
 
 import { type ParentLinkedMessage, resolveSavedBranchHead } from "./message-order";
 
-// Account switch purges this prefix.
+// Purged on account switch.
 const BRANCH_HEAD_PREFIX = "unsloth_chat_branch_head:";
 
 function branchHeadKey(threadId: string): string {
@@ -22,7 +22,7 @@ export function writeBranchHead(threadId: string, messageId: string): void {
   try {
     window.localStorage.setItem(branchHeadKey(threadId), messageId);
   } catch {
-    // ignore storage failures
+    // ignore
   }
 }
 
@@ -30,7 +30,7 @@ export function clearBranchHead(threadId: string): void {
   try {
     window.localStorage.removeItem(branchHeadKey(threadId));
   } catch {
-    // ignore storage failures
+    // ignore
   }
 }
 

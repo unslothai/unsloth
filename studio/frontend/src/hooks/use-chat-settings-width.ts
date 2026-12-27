@@ -4,7 +4,7 @@
 import { createPanelWidthStore } from "./use-panel-width.ts";
 
 export const CHAT_SETTINGS_WIDTH_DEFAULT = 300;
-/** Below this, sliders and their value pills collide. */
+/** Fits slider+pill */
 export const CHAT_SETTINGS_WIDTH_MIN = 248;
 export const CHAT_SETTINGS_WIDTH_MAX = 560;
 

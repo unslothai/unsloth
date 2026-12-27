@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   type GpuRenderingSetting,
-  type GpuRenderingStatus,
   loadGpuRendering,
   relaunchToApplyGpuRendering,
   updateGpuRendering,
 } from "../api/gpu-rendering";
+import { useServerSetting } from "./use-server-setting";
 
 interface GpuRenderingSettingOptions {
   enabled: boolean;
@@ -23,44 +23,18 @@ export function useGpuRenderingSetting({
   saveError,
   restartError,
 }: GpuRenderingSettingOptions) {
-  const [status, setStatus] = useState<GpuRenderingStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const setting = useServerSetting({
+    enabled,
+    load: loadGpuRendering,
+    loadError,
+    saveError,
+  });
+  const { settings: status, error, setError, saving } = setting;
   const [restarting, setRestarting] = useState(false);
 
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    void loadGpuRendering()
-      .then((loaded) => {
-        if (cancelled) return;
-        setStatus(loaded);
-        setError(null);
-      })
-      .catch((cause) => {
-        if (cancelled) return;
-        setError(cause instanceof Error ? cause.message : loadError);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled, loadError]);
-
   // Re-selecting the current value is how "Try GPU again" clears the fallback.
-  const update = useCallback(
-    async (next: GpuRenderingSetting) => {
-      setSaving(true);
-      setError(null);
-      try {
-        setStatus(await updateGpuRendering(next));
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : saveError);
-      } finally {
-        setSaving(false);
-      }
-    },
-    [saveError],
-  );
+  const update = (next: GpuRenderingSetting) =>
+    setting.save(() => updateGpuRendering(next));
 
   const relaunch = useCallback(async () => {
     setRestarting(true);
@@ -72,7 +46,7 @@ export function useGpuRenderingSetting({
     } finally {
       setRestarting(false);
     }
-  }, [restartError]);
+  }, [restartError, setError]);
 
   return { status, error, saving, restarting, update, relaunch };
 }

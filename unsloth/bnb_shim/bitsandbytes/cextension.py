@@ -7,7 +7,7 @@ import torch
 
 
 def _is_rocm_torch(torch):
-    # Inlined: this stand-in can be imported before unsloth.
+    # Inlined: may be imported before unsloth.
     if getattr(torch.version, "hip", None):
         return True
     version = getattr(torch, "__version__", None)
@@ -23,7 +23,7 @@ ROCM_WARP_SIZE_64 = False
 BNB_BACKEND = "Unsloth"
 
 
-# On Windows installing the package is not enough: the stand-in still answers.
+# On Windows the stand-in still answers after installing the package.
 USE_PACKAGE = "To use the package instead: `pip install bitsandbytes`, then start Python with UNSLOTH_BNB_SHIM=0."
 
 

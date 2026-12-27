@@ -139,8 +139,8 @@ def _close_grads(
     family,
     first = 1e-5,
 ):
-    # After step 0, Adam amplifies float32 rounding and the weights drift apart. Muse Spark's later gradients
-    # move by 5% or more in one process when its start weights change by one rounding step: only step 0 tells.
+    # After step 0, Adam amplifies float32 rounding. Muse Spark's later gradients move 5% or more
+    # from one rounding step in its start weights: only step 0 tells.
     for step, want in one["grads"].items():
         if step and family == "muse_spark":
             continue
@@ -208,7 +208,7 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     aux = not packs and mode == "padding_free"
     case = CASES["lora_experts"]
     [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)
-    # Qwen's linear-attention layers make Unsloth pad documents (one process or two), not pack them.
+    # Qwen's linear-attention layers make Unsloth pad documents, not pack them.
     assert any("position_ids" in keys for keys in one["seen"]) == packs, one["seen"][:1]
     if packs and mode == "padding_free":
         extra["TEST_ARGS"] = json.dumps(dict(args, padding_free = False))

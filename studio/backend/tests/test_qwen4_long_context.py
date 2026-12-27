@@ -266,6 +266,104 @@ def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
     assert not room()
 
 
+KEEP = b"MoE cache kept (LLAMA_KV_LEND_KEEP)\0LLAMA_KV_LEND_DRAFT\0LLAMA_MOE_LAYER_MAJOR_POOL_MIB\0"
+
+
+def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    ub = ("--ubatch-size", "1536")
+
+    def lean(
+        ctx = 32768,
+        more = (*MTP, *Q8, *ub),
+        quant = "UD-Q4_K_XL",
+        np = 1,
+        free = 11520,
+        ram = 27 * 1024,
+        env = {},
+        llama = KEEP,
+        cuda = b"GGML_CUDA_GRAPH_RESERVE_MIB",
+        explicit = False,
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + llama)
+        (tmp_path / "libggml-cuda.so.1.2.0").write_bytes(b"\x7fELF\0" + cuda + b"\0")
+        return lc._qwen4_long_context(
+            _cmd(ctx, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf", np = np),
+            env,
+            explicit_ctx = explicit,
+            total_mib = 12288,
+            free_mib = free,
+            available_mib = ram,
+            lib_dir = tmp_path,
+        )
+
+    assert lean() == lean(ram = 48 * 1024 - 1) == (65536, 8192)
+    assert lean(ram = 48 * 1024) == (131072, 20480)
+    assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None) and not lean(free = 11519)
+    assert not lean(ctx = 20480) and not lean(ctx = 49152) and not lean(np = 2)
+    assert not lean(quant = "UD-IQ3_XXS") and not lean(more = (*MTP, *ub))
+    assert not lean(more = (*Q8, *ub, "--spec-type", "none"))
+    assert not lean(more = (*MTP, *Q8, "--ubatch-size", "1024"))
+    for name in (b"MoE cache kept", b"LLAMA_KV_LEND_DRAFT", b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB"):
+        assert not lean(llama = KEEP.replace(name, b"-"))
+    assert not lean(cuda = b"")
+    assert not lean(env = {"LLAMA_KV_LEND_KEEP": "0"})
+    assert not lean(env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "128"})
+    assert lean(ctx = 65536, explicit = True) == (65536, 20480)
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert not lean()
+
+
+@pytest.mark.parametrize("profile", ["auto", "lend_picked"])
+def test_32gb_pcs_plan_64k_and_go_back_when_it_does_not_start(tmp_path, profile):
+    cell = f"cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|{profile}"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            ([cell], {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+            ([cell], {ENV: "0"}, release),
+        ],
+        {"lend_picked": {"ctx": 65536}},
+    )
+    row, _, argv = on[cell]
+    env = row["env_added"]
+    assert argv[argv.index("-c") + 1] == "65536"
+    assert {k: v for k, v in env.items() if k.startswith(("LLAMA_KV_LEND", "LLAMA_SHARE"))} == {
+        "LLAMA_KV_LEND": "8192",
+        "LLAMA_KV_LEND_KEEP": "2",
+        "LLAMA_KV_LEND_SHRINK": "1",
+        "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+        "LLAMA_KV_LEND_STEP": "8192",
+        "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+    }
+    assert env["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == env["GGML_CUDA_GRAPH_RESERVE_MIB"] == "384"
+    if profile != "auto":
+        assert row["retry_env_added"]["LLAMA_KV_LEND"] == "20480"
+        retry = row["retry_argv"]
+        assert retry[retry.index("-c") + 1] == "65536"
+    else:
+        assert "LLAMA_KV_LEND" not in row["retry_env_added"]
+        was = off[cell][2]
+        assert was[was.index("-c") + 1] == "32768"
+        assert [x if i != argv.index("-c") + 1 else "32768" for i, x in enumerate(argv)] == was
+        retry = row["retry_argv"]
+        assert retry[retry.index("-c") + 1] == "32768"
+
+
+def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {ENV: "0"}, release)],
+        {"q8_32k": {"ctx": 32768, "kv": "q8_0"}},
+    )
+    assert "LLAMA_KV_LEND" not in on[cell][0]["env_added"]
+    assert on[cell][2] == off[cell][2]
+
+
 def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     for name, body, want in (

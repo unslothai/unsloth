@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Importing this module needs no torch, so the route validates with the same code the worker runs."""
+"""Importable without torch, so the route validates with the same code the worker runs."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class EmptyPromptError(GRPOConfigError):
 
 
 def _completion_text(completion: Any) -> str:
-    """TRL passes a list of messages for conversational prompts and a string otherwise."""
+    """TRL passes a message list for conversational prompts, else a string."""
     if isinstance(completion, str):
         return completion
     if isinstance(completion, dict):
@@ -93,7 +93,7 @@ def _holds_json_dicts(answer: Any) -> bool:
 
 
 def _answer_text(value: Any, column: Any = None) -> str:
-    """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    """The first non-blank answer, as SFT trains the first SQuAD answer."""
     if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
@@ -722,7 +722,7 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
-    # Less common names; last, so a chat's own final answer still wins.
+    # Last, so a chat's own final answer still wins.
     if answer is None:
         names = [c for c in ("expected_answer", "answerKey") if c in columns]
         reference = (first_row or {}).get("answers")
@@ -970,7 +970,7 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """Ends on a user or tool turn, so TRL renders it with the chat template."""
     messages = _messages(value)
     if messages is not None:
-        # A conversation's final assistant turn is the reference answer, not part of the prompt.
+        # The final assistant turn is the reference answer, not prompt.
         while messages and messages[-1]["role"] == "assistant":
             messages.pop()
         if not messages:
@@ -1255,7 +1255,7 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
 
 
 def text_token_count(tokenizer, text: str) -> int:
-    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
+    # A vision model's processor reads its first argument as images: use its inner tokenizer.
     inner = getattr(tokenizer, "tokenizer", None)
     ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
     return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
