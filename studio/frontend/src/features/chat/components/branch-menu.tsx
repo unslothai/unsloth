@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
+import { folderSession, sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -24,7 +24,7 @@ import {
   gitOpenWorktree,
   gitSwitch,
 } from "../api/project-git-api";
-import { refreshChatProjects } from "../hooks/use-chat-projects";
+import { projectFolder, refreshChatProjects } from "../hooks/use-chat-projects";
 import { gitErrorText } from "../lib/git-actions";
 import { moveDraftFiles } from "../utils/draft-files";
 import { projectPlaceOf } from "../utils/project-files";
@@ -118,10 +118,9 @@ function Branches({
       const chat = chatOnScreen();
       const project = await gitOpenWorktree(projectId, branch);
       const files = await filesAlsoIn(project.id, chat.onScreen() ? unsentChatFiles() : []);
+      const there = folderSession({ sessionId: sandboxSessionIdFor(undefined, project.id)!, folder: project.folder });
       refreshChatProjects();
-      await start(project.id, chat, () =>
-        moveDraftFiles(files, sandboxSessionIdFor(undefined, projectId)!, sandboxSessionIdFor(undefined, project.id)!),
-      );
+      await start(project.id, chat, () => moveDraftFiles(files, projectFolder(projectId).sessionId, there));
       toast.success(
         t("chatExtras.git.worktreeReady", {
           path: project.workingFolderDisplay ?? project.name,

@@ -471,3 +471,13 @@ def pread_safetensors(
                         modeling_utils.safe_open = _original
                     _original = None
                     _restore_diffusers()
+
+
+def shared_memory_loads() -> Any:
+    """DGX Spark copies a mapped file to the GPU at about 0.13 GB/s, so a whole run reads its shards first."""
+    from .host_pinning import cuda_is_integrated
+    return (
+        pread_safetensors(integrated_cuda = True)
+        if cuda_is_integrated()
+        else contextlib.nullcontext()
+    )

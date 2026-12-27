@@ -713,6 +713,7 @@ export const ko = {
     sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
+    quoted: "이 호출은 이 채팅의 파일, 페이지 또는 메시지에 그대로 적혀 있습니다.",
   },
   askUser: {
     label: "질문",
@@ -872,7 +873,7 @@ export const ko = {
     title: "메시지 입력",
     draftPreview: "입력 중 서식 미리보기",
     draftPreviewDescription:
-      "메시지 입력란 위에 Markdown, 코드, 표가 렌더링된 초안을 보여줍니다. 보내는 내용은 바뀌지 않습니다.",
+      "메시지 입력란 위에 Markdown, 코드, 표가 렌더링된 초안을 보여줍니다. 보내는 내용은 바뀌지 않습니다. 보낸 메시지도 서식이 적용되어 표시됩니다.",
     richPaste: "서식 있는 텍스트 붙여넣기",
     richPasteDescription: "링크, 표, 서식을 Markdown으로 붙여넣습니다. {shortcut}는 일반 텍스트로 붙여넣습니다. 완전한 서식 입력창은 곧 제공됩니다.",
     showContext: "컨텍스트 창 사용량 표시",
@@ -1582,6 +1583,8 @@ export const ko = {
       askChanges: "변경 전에 묻기",
       askAlways: "항상 묻기",
       allowAlways: "항상 허용",
+      shareAgents: "에이전트와 공유",
+      shareAgentsHint: "Claude Code처럼 MCP로 연결된 에이전트가 로그인 정보를 보지 않고 이 앱을 사용할 수 있습니다. “묻기”(으)로 설정된 도구는 실행할 수 없습니다.",
       allSettings: "모든 설정",
       saveAnyway: "그래도 저장",
       slackAccess: "Slack 권한",
@@ -4663,6 +4666,8 @@ export const ko = {
         exportModel: "모델 내보내기",
         listMedia: "저장된 미디어",
         voices: "음성",
+        findAppTools: "앱 도구 찾기",
+        useAppTool: "공유 앱 사용",
         cancel: "작업 취소",
       },
       toolDescriptions: {
@@ -4688,6 +4693,8 @@ export const ko = {
         exportModel: "학습된 모델을 GGUF 등으로 내보냅니다.",
         listMedia: "저장된 이미지, 오디오, 동영상을 둘러봅니다.",
         voices: "저장된 음성을 나열, 저장, 이름 변경, 삭제합니다.",
+        findAppTools: "에이전트와 공유한 앱으로 무엇을 할 수 있는지 찾아봅니다.",
+        useAppTool: "에이전트와 공유한 앱의 도구를 실행합니다.",
         cancel: "학습이나 내보내기 같은 실행 중인 작업을 중지합니다.",
       },
     },
