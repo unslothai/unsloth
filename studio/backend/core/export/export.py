@@ -601,7 +601,6 @@ tags:
 - unsloth
 - {model_type}
 - {extra}
-license: apache-2.0
 language:
 - en
 ---
@@ -609,7 +608,6 @@ language:
 # Uploaded finetuned {method} model
 
 - **Developed by:** {username}
-- **License:** apache-2.0
 - **Finetuned from model :** {base_model}
 
 This {model_type} model was trained 2x faster with [Unsloth](https://github.com/unslothai/unsloth) and Huggingface's TRL library.
