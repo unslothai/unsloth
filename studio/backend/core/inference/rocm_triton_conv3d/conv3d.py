@@ -105,15 +105,16 @@ def _select_3x3x3_ncdhw_method(
     padding,
     dilation,
     block_c = BLOCK_K,
+    T = 3,
 ):
     """Wave32 thresholds were fitted on gfx1201, including packing; wave64 keeps a conservative fallback."""
-    if not _is_winograd_hw_3d_eligible(3, 3, 3, stride, dilation, C):
+    if not _is_winograd_hw_3d_eligible(T, 3, 3, stride, dilation, C):
         return "general" if C < block_c else "cblocked"
 
     if padding[0]:  # the video decoders pad in time themselves
         return "general" if C < block_c else "cblocked"
 
-    OD, P, Q = _out_dhw(D, H, W, 3, 3, 3, stride, padding, dilation)
+    OD, P, Q = _out_dhw(D, H, W, T, 3, 3, stride, padding, dilation)
     tile_h = (P + 3) // 4
     tile_w = (Q + 3) // 4
     tiles = N * OD * tile_h * tile_w
@@ -134,7 +135,7 @@ def _select_3x3x3_ncdhw_method(
         return "cblocked"
 
     # OD=1: Winograd transforms 3 input planes per output plane; require a measured high-reuse shape.
-    if OD == 1:
+    if OD == 1 and T == 3:
         expands_channels = K_out >= 2 * C
         balanced_channels = C >= 320 and K_out >= 320 and tiles >= 220
         compresses_channels = C >= 4 * K_out and K_out >= 96
@@ -176,6 +177,15 @@ def _resolve_route(
         if method == "winograd_hw":
             return Route3D.WINOGRAD_HW
         return Route3D.CBLOCKED_NCDHW
+    if (
+        (T, R, S) == (1, 3, 3)
+        and layout == "ncdhw"
+        and ALLOW_WINOGRAD
+        and not getattr(_DIRECT, "on", False)
+        and _select_3x3x3_ncdhw_method(N, C, D, H, W, K_out, stride, padding, dilation, T = 1)
+        == "winograd_hw"
+    ):
+        return Route3D.WINOGRAD_HW
     return Route3D.GENERAL
 
 
@@ -357,12 +367,15 @@ def conv3d_winograd_hw_f4x3(
     block_k = BLOCK_K,
     padding_mode = "zeros",
 ):
-    """2.5D Winograd: F(4x4,3x3) on H,W plus direct depth; needs 3x3x3, stride 1, dilation 1, C>=4."""
+    """2.5D Winograd: F(4x4,3x3) on H,W plus direct depth; needs 3x3x3 or 1x3x3, stride 1, dilation 1, C>=4.
+    A Conv2d weight is passed as it is, so its transformed copy is found again."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = "ncdhw")
     x = _ensure_layout(x, "ncdhw")
-    N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
+    N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(
+        x, w_oidhw.unsqueeze(2) if w_oidhw.ndim == 4 else w_oidhw, stride, padding, dilation
+    )
     _require_winograd_hw_3d_eligible("conv3d_winograd_hw_f4x3", T, R, S, stride, dilation, C)
     check_launch("WINOGRAD_HW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
@@ -484,6 +497,12 @@ def conv3d_ncdhw(
             layout = "ncdhw",
             padding_mode = padding_mode,
         )
+
+
+def conv2d_planes(x, w_oihw, bias, padding):
+    """A Conv2d by Winograd; ``x`` is NCDHW with one frame per batch entry."""
+    with torch.cuda.device(x.device):
+        return conv3d_winograd_hw_f4x3(x, w_oihw, bias, padding = padding)
 
 
 def conv3d(

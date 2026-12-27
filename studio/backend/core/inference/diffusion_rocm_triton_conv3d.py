@@ -208,8 +208,8 @@ def plan(
             tiles = winograd_strip_rows(c_pad, D, OD, K, tile_h, tile_w) * tile_w
             v = 36 * D * tiles * c_pad
             m = 36 * OD * tiles * K
-            extra += (v + m) * 2 + 3 * 36 * K * c_pad * 2 + 3 * 36 * K * C * 4
-            biggest = max(biggest, v, m, 3 * 36 * K * c_pad)
+            extra += (v + m) * 2 + T * 36 * K * c_pad * 2 + T * 36 * K * C * 4
+            biggest = max(biggest, v, m, T * 36 * K * c_pad)
     return route, extra, biggest
 
 
@@ -390,6 +390,8 @@ def _attempt(
     if gated and not _variant_ready(mod, input, weight, bias, key, logger):
         return None, "fallback_cold", route
     try:
+        if weight.dim() == 4:
+            return mod.conv2d_planes(input, weight, bias, padding), "", route
         return mod.conv3d(input, weight, bias, stride, padding, dilation), "", route
     except Exception as exc:  # noqa: BLE001 - not again for this shape
         if _reraise(torch, exc):
@@ -409,15 +411,38 @@ def _attempt(
         return None, "fallback_error", route
 
 
+def _picture_conv(torch: Any, m: Any) -> bool:
+    """The 3x3 convolutions behind Wan's enlarging steps: only Winograd beats MIOpen there."""
+    return (
+        isinstance(m, torch.nn.Conv2d)
+        and (m.kernel_size, m.stride, m.dilation) == ((3, 3), (1, 1), (1, 1))
+        and isinstance(m.padding, tuple)
+        and m.in_channels >= 160
+        and m.out_channels >= 96
+    )
+
+
+def _args_3d(module: Any) -> tuple:
+    """(weight shape, stride, padding, dilation), a Conv2d counting as one frame deep."""
+    shape = tuple(module.weight.shape)
+    args = tuple(module.stride), tuple(module.padding), tuple(module.dilation)
+    if len(shape) == 5:
+        return shape, *args
+    stride, padding, dilation = args
+    return (*shape[:2], 1, *shape[2:]), (1, *stride), (0, *padding), (1, *dilation)
+
+
 def _make_conv_forward(module: Any, original: Any, logger: Any):
     import torch
+
+    flat = isinstance(module, torch.nn.Conv2d)
 
     def _conv_forward(input, weight, bias):
         if (
             _thread_compiling()
             or not _on_gpu(input)
             or _capturing(torch)
-            or input.dim() != 5
+            or input.dim() != (4 if flat else 5)
             or input.dtype not in (torch.bfloat16, torch.float16)
             or weight.dtype != input.dtype
             or (bias is not None and bias.dtype != input.dtype)
@@ -431,6 +456,14 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
         mod = _kernels()
         if mod is None:
             return original(input, weight, bias)
+        x = input
+        if flat:
+            x = input.unsqueeze(2)
+            try:
+                if _route_name(mod, x.shape, *_args_3d(module)).name != "WINOGRAD_HW":
+                    return original(input, weight, bias)
+            except Exception:  # noqa: BLE001 - a shape the dispatcher rejects
+                return original(input, weight, bias)
         gated = _gated()
         if gated and not _selfcheck_ready(mod, input):
             COUNTS["fallback_cold"] += 1
@@ -446,22 +479,20 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
             return original(input, weight, bias)
         if not checked:
             return original(input, weight, bias)
-        stride, padding, dilation = (
-            tuple(module.stride),
-            tuple(module.padding),
-            tuple(module.dilation),
-        )
+        w_shape, stride, padding, dilation = _args_3d(module)
         key = (
-            tuple(input.shape),
-            tuple(weight.shape),
+            tuple(x.shape),
+            w_shape,
             stride,
             padding,
             dilation,
             input.dtype,
             input.device.index,
         )
-        y, why, route = _attempt(mod, input, weight, bias, key, gated, logger)
-        if y is None and route.startswith(
+        y, why, route = _attempt(mod, x, weight, bias, key, gated, logger)
+        if flat:
+            y = None if y is None else y.squeeze(2)
+        elif y is None and route.startswith(
             "WINOGRAD"
         ):  # cold, short of memory or failed: the direct kernel
             with mod.direct_only():
@@ -782,10 +813,9 @@ def _tiny_inputs(x_shape, w_shape, stride, padding, dilation):
         for b in range(4):
             for c in range(4):
                 yield (1, C, base[0] + a, base[1] + b, base[2] + c)
-    if tuple(ks) == (
-        3,
-        3,
-        3,
+    if tuple(ks) in (
+        (3, 3, 3),
+        (1, 3, 3),
     ):  # large enough for Winograd (WINOGRAD_MIN_TILES), both classes of D * H * W
         for a in range(2):
             for b in range(4):
@@ -1136,14 +1166,14 @@ def prebuild(vae: Any, logger: Any = None) -> int:
                     "selfcheck|" + sk,
                     {"selfcheck": str(w.dtype).replace("torch.", ""), "device": device},
                 )
-            args = (tuple(m.stride), tuple(m.padding), tuple(m.dilation))
+            w_shape, *args = _args_3d(m)
             has_bias = m.bias is not None
-            shapes = list(_tiny_inputs((1, w.shape[1]), tuple(w.shape), *args))
-            shapes += _literal_inputs(mod, tuple(w.shape), *args)
+            shapes = list(_tiny_inputs((1, w.shape[1]), w_shape, *args))
+            shapes += _literal_inputs(mod, w_shape, *args)
             for x in shapes:
                 try:
-                    vk = _variant_key(mod, x, tuple(w.shape), *args, w.dtype, has_bias, True, arch)
-                    _r, _e, biggest = plan(mod, x, tuple(w.shape), w.element_size(), *args)
+                    vk = _variant_key(mod, x, w_shape, *args, w.dtype, has_bias, True, arch)
+                    _r, _e, biggest = plan(mod, x, w_shape, w.element_size(), *args)
                 except Exception:  # noqa: BLE001
                     continue
                 # Past int32 the router keeps it on MIOpen, so nothing to build (a launch would fault).
@@ -1151,7 +1181,9 @@ def prebuild(vae: Any, logger: Any = None) -> int:
                     continue
                 if vk in _READY or vk in _REFUSED or vk in queued:
                     continue
-                queued[vk] = _spec(x, tuple(w.shape), *args, w.dtype, has_bias, True, device)
+                if w.dim() == 4 and _r.name != "WINOGRAD_HW":
+                    continue
+                queued[vk] = _spec(x, w_shape, *args, w.dtype, has_bias, True, device)
         with _PB_LOCK:
             for vk, spec in queued.items():
                 if vk not in _PENDING and _ATTEMPTS.get(vk, 0) < MAX_ATTEMPTS:
@@ -1377,7 +1409,11 @@ def install(vae: Any, logger: Any = None) -> int:
     mod.ALLOW_WINOGRAD = winograd_enabled()
     n = 0
     for m in vae.modules():
-        if not isinstance(m, torch.nn.Conv3d) or m.groups != 1 or m.padding_mode != "zeros":
+        if (
+            not (isinstance(m, torch.nn.Conv3d) or _picture_conv(torch, m))
+            or m.groups != 1
+            or m.padding_mode != "zeros"
+        ):
             continue
         current = m._conv_forward
         if getattr(current, "_unsloth_triton_conv3d", False):
@@ -1387,7 +1423,7 @@ def install(vae: Any, logger: Any = None) -> int:
     if n and logger is not None:
         tuned = arch.split(":")[0] in TUNED_ARCHES
         logger.info(
-            "diffusion.rocm_triton_conv3d: %d %s Conv3d routed to the Triton conv3d on %s%s%s",
+            "diffusion.rocm_triton_conv3d: %d %s convolutions routed to the Triton conv3d on %s%s%s",
             n,
             type(vae).__name__,
             arch,

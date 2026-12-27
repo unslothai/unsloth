@@ -506,6 +506,7 @@ def _launch_winograd_hw_f4x3(
             T_out,
             K_out,
             C_pad,
+            TAPS = U.shape[0],
             **gemm_config,
         )
         _winograd_hw_f4x3_output_transform_kernel[_make_wino_output_grid(rows, tile_W, K_out, OD)](

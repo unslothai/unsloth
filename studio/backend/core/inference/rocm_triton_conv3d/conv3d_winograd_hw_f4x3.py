@@ -64,7 +64,7 @@ _winograd_hw_f4x3_input_transform_kernel_repr = make_kernel_repr(
 )
 _winograd_hw_f4x3_batched_gemm_kernel_repr = make_kernel_repr(
     "_winograd_hw_f4x3_batched_gemm_kernel",
-    ["BLOCK_M", "BLOCK_N", "BLOCK_K", "GROUP_SIZE_M"],
+    ["TAPS", "BLOCK_M", "BLOCK_N", "BLOCK_K", "GROUP_SIZE_M"],
 )
 _winograd_hw_f4x3_output_transform_kernel_repr = make_kernel_repr(
     "_winograd_hw_f4x3_output_transform_kernel",
@@ -150,13 +150,14 @@ def _winograd_hw_f4x3_batched_gemm_kernel(
     T_out,
     K_out: tl.constexpr,
     C_pad: tl.constexpr,
+    TAPS: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
     GROUP_SIZE_M: tl.constexpr,
 ):
-    """Reduce the three depth taps with a batched GEMM for each transform."""
-    # V: [36, T_v, C_pad]; U: [3, 36, K_pad, C_pad]; M: [36, T_out, K_out]
+    """Reduce the depth taps (three, or one for a picture) with a batched GEMM for each transform."""
+    # V: [36, T_v, C_pad]; U: [TAPS, 36, K_pad, C_pad]; M: [36, T_out, K_out]
     K_pad: tl.constexpr = (K_out + BLOCK_N - 1) // BLOCK_N * BLOCK_N
     stride_v_c: tl.constexpr = 1
     stride_v_tile: tl.constexpr = C_pad
@@ -190,7 +191,7 @@ def _winograd_hw_f4x3_batched_gemm_kernel(
     v_alpha = V + alpha * stride_v_alpha
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
 
-    for t in tl.static_range(3):
+    for t in tl.static_range(TAPS):
         v_base = v_alpha + t * T_hw * stride_v_tile
         u_base = U + t * stride_u_tap + alpha * stride_u_alpha
 

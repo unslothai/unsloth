@@ -211,7 +211,7 @@ def _is_winograd_hw_3d_eligible(
     dilation,
     C = None,
 ):
-    if not _is_3x3x3_conv(T, R, S):
+    if T not in (1, 3) or (R, S) != (3, 3):
         return False
     if stride != (1, 1, 1) or dilation != (1, 1, 1):
         return False
@@ -222,7 +222,7 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
     """Raise if a shape cannot use Conv3D's H/W-only Winograd F(4,3)."""
     if not _is_winograd_hw_3d_eligible(T, R, S, stride, dilation, C):
         raise ValueError(
-            f"{name} requires a 3x3x3 kernel with stride=1, dilation=1, "
+            f"{name} requires a 3x3x3 or 1x3x3 kernel with stride=1, dilation=1, "
             f"and C >= 4, got {T}x{R}x{S} stride={stride} "
             f"dilation={dilation} C={C}"
         )
@@ -275,7 +275,7 @@ def launch_extents(
         tiles = winograd_strip_rows(c_pad, D, OD, K_out, tile_h, tile_w) * tile_w
         ext["Winograd V"] = 36 * D * tiles * c_pad
         ext["Winograd M"] = 36 * OD * tiles * K_out
-        ext["Winograd filter"] = 3 * 36 * K_out * c_pad
+        ext["Winograd filter"] = T * 36 * K_out * c_pad
     else:
         raise ValueError(f"unknown conv3d route {route!r}")
     return ext

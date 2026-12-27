@@ -474,6 +474,38 @@ def test_winograd_that_is_not_ready_runs_the_direct_kernel(gpu, monkeypatch):
     )
 
 
+def test_a_picture_convolution_takes_winograd_or_stays_as_it_is(gpu, monkeypatch):
+    pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import conv3d as real
+
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(real, "WINOGRAD_MIN_TILES", 4)
+    vae = torch.nn.Module()
+    vae.up = torch.nn.Conv2d(160, 96, 3, padding = 1, dtype = torch.bfloat16)
+    vae.down = torch.nn.Conv2d(160, 160, 3, stride = 2, dtype = torch.bfloat16)
+    vae.narrow = torch.nn.Conv2d(32, 32, 3, dtype = torch.bfloat16)
+    vae.point = torch.nn.Conv2d(160, 160, 1, dtype = torch.bfloat16)
+    assert R.install(vae) == 1 and "_conv_forward" in vae.up.__dict__
+    shapes = []
+
+    def planes(x, w, b, padding):
+        shapes.append((tuple(x.shape), w is vae.up.weight, padding))
+        return F.conv3d(x, w.unsqueeze(2), b, padding = padding)
+
+    monkeypatch.setattr(gpu, "conv2d_planes", planes, raising = False)
+    frames, small = _x((3, 160, 8, 12)), _x((3, 160, 4, 4))
+    monkeypatch.setattr(real, "ALLOW_WINOGRAD", True)
+    with torch.no_grad():
+        want = F.conv2d(frames, vae.up.weight, vae.up.bias, padding = 1)
+        assert torch.allclose(vae.up(frames).float(), want.float(), atol = 1e-2)
+        assert shapes == [((3, 160, 1, 8, 12), True, (0, 1, 1))] and R.COUNTS["routed"] == 1
+        vae.up(small)  # too few tiles
+        monkeypatch.setattr(real, "ALLOW_WINOGRAD", False)
+        assert torch.equal(vae.up(frames), want)
+    assert len(shapes) == 1 and sum(R.COUNTS.values()) == 1
+    assert R.uninstall(vae) == 1 and "_conv_forward" not in vae.up.__dict__
+
+
 def test_int32_index_overflow_stays_on_miopen(gpu, monkeypatch):
     monkeypatch.setenv(R.ENABLE_ENV, "1")
     vae = _vae()
@@ -561,6 +593,7 @@ for (wino, N, c, D, H, W, K, k, s, p) in [
     (True, 1, 160, 4, 28, 28, 96, (3, 3, 3), 1, (0, 1, 1)),
     (True, 2, 160, 4, 18, 21, 96, (3, 3, 3), 1, (0, 1, 1)),
     (True, 1, 160, 4, 10, 70, 96, (3, 3, 3), 1, (0, 1, 1)),
+    (True, 2, 160, 1, 28, 28, 96, (1, 3, 3), 1, (0, 1, 1)),
     (False, 1, 16, 3, 8, 8, 16, (1, 3, 3), (1, 2, 2), 0),
 ]:
     C.ALLOW_WINOGRAD, C.WINOGRAD_MIN_TILES = wino, 30
@@ -572,6 +605,8 @@ for (wino, N, c, D, H, W, K, k, s, p) in [
     st, pd, dl = C._normalize_conv3d_params(s, p, 1)
     seen.add((wino, C._resolve_route(*k, st, dl, N, c, D, H, W, K, "ncdhw", padding = pd).name))
     y = C.conv3d(x, w, b, s, p, 1)
+    if wino and k[0] == 1:  # what a Conv2d hands over
+        assert torch.equal(C.conv2d_planes(x, w.squeeze(2), b, pd), y)
     ref = F.conv3d(x.float(), w.float(), b.float(), stride = s, padding = p)
     rel = float((y.float() - ref).norm() / ref.norm())
     assert y.dtype == x.dtype and y.shape == ref.shape and rel < 1e-2, (k, rel)
@@ -738,6 +773,23 @@ def test_the_load_builds_the_winograd_variants_of_both_resolutions(cold, monkeyp
     assert {
         k for k in direct if "CBLOCKED" in k
     } <= built  # the first clips have the direct kernels to fall back on
+
+
+def test_the_load_builds_the_picture_convolutions_too(cold, monkeypatch):
+    from core.inference.rocm_triton_conv3d import conv3d as real
+
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setitem(R._STATE, "mod", real)
+    monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.Conv2d(1024, 1024, 3, padding = 1, device = "meta", dtype = torch.bfloat16)
+    assert R.install(vae) == 1 and R.prebuild(vae) == 1
+    (spec,) = cold.kicks[-1]["specs"]
+    assert spec["w"] == [1024, 1024, 1, 3, 3] and spec["padding"] == [0, 1, 1]
+    real_call = R._variant_key(
+        real, (4, 1024, 1, 176, 320), spec["w"], _O3, (0, 1, 1), _O3, torch.bfloat16, True, True
+    )
+    assert spec["key"] == real_call and "WINOGRAD" in real_call
 
 
 def _triton_int_class(v: int):

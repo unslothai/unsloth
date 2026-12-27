@@ -194,13 +194,13 @@ def prepack_ncdhw_to_cblocked(x: torch.Tensor, block_c: int = BLOCK_K):
 
 
 def prepack_winograd_hw_filter_f4x3(w_oidhw: torch.Tensor, block_c: int = BLOCK_K):
-    """Returns ``[3,36,K_pad,C_pad]``; BF16 weights use FP16 storage to reduce Winograd-domain rounding."""
-    K_out, C, T, R, S = w_oidhw.shape
-    if (T, R, S) != (3, 3, 3):
-        raise ValueError(f"Winograd prepack requires 3x3x3, got {(T, R, S)}")
+    """Returns ``[T,36,K_pad,C_pad]``, a Conv2d weight counting as T = 1; BF16 weights use FP16 storage to reduce Winograd-domain rounding."""
+    K_out, C, *kernel = w_oidhw.shape
+    if kernel not in ([3, 3, 3], [1, 3, 3], [3, 3]):
+        raise ValueError(f"Winograd prepack requires 3x3x3, 1x3x3 or 3x3, got {kernel}")
     C_pad = _round_up_to_block(C, block_c)
     transformed = _transform_winograd_filter_f4x3(w_oidhw)
-    transformed = transformed.reshape(K_out, C, 3, 36).permute(2, 3, 0, 1).contiguous()
+    transformed = transformed.reshape(K_out, C, -1, 36).permute(2, 3, 0, 1).contiguous()
     transformed = _pad_last_dim(transformed, C_pad)
     spare = _round_up_to_block(K_out, block_c) - K_out
     if spare:
