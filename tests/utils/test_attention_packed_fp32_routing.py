@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Packed fp32 keeps one xformers launch (#14158); the fp32 downcast follows Q's device."""
-
 import contextlib
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
 
@@ -46,7 +44,6 @@ def _attend(Q, K, V, seq_info, backend):
 
 @pytest.fixture
 def native_packed_host(monkeypatch):
-    """An sm_80+ host without flash-attn: xformers installed, torch varlen preferred for packing."""
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", False)
     monkeypatch.setattr(ad, "HAS_XFORMERS", True)
     monkeypatch.setattr(ad, "_NATIVE_BEATS_XFORMERS", True)
@@ -91,9 +88,7 @@ def _packed_qkv(dtype, lengths):
 
 
 def test_packed_fp32_takes_one_xformers_call(native_packed_host):
-    lengths = list(
-        range(2, 18)
-    )  # 16 distinct lengths: 16 SDPA launches per call on the segment path
+    lengths = list(range(2, 18))
     assert ad.select_attention_backend(use_varlen = True) == ad.SDPA
     Q, K, V = _packed_qkv(torch.float32, lengths)
     _attend(Q, K, V, _seq_info(lengths), ad.select_attention_backend(use_varlen = True))
@@ -127,7 +122,7 @@ def test_packed_fp32_dropout_stays_on_sdpa(native_packed_host):
 
 
 def test_packed_fp32_deterministic_stays_on_sdpa(native_packed_host):
-    # xformers' flash backward is non-deterministic; the per-segment SDPA path is the deterministic one.
+    # xformers' flash backward is non-deterministic; per-segment SDPA is the deterministic path.
     lengths = [3, 5]
     Q, K, V = _packed_qkv(torch.float32, lengths)
     previous = torch.are_deterministic_algorithms_enabled()
@@ -235,13 +230,13 @@ def test_packed_fp32_cuda_parity(monkeypatch):
         torch.testing.assert_close(a.double(), b, atol = tol, rtol = tol)
 
 
-def test_packed_fp32_reroute_keeps_fp32_output_on_sm100(native_packed_host, monkeypatch):
-    # sm_100+ downcasts fp32 for xformers; without autocast the output must stay fp32.
+def test_packed_fp32_model_stays_fp32_on_sm100(native_packed_host, monkeypatch):
+    # sm_100+ xformers runs only bf16, so an fp32 model keeps fp32 SDPA.
     monkeypatch.setattr(ad, "_xformers_rejects_fp32", lambda device: True)
     lengths = [3, 5]
     Q, K, V = _packed_qkv(torch.float32, lengths)
     out = _attend(Q, K, V, _seq_info(lengths), ad.select_attention_backend(use_varlen = True))
-    assert native_packed_host == {"xformers": 1, "sdpa": 0}
+    assert native_packed_host == {"xformers": 0, "sdpa": len(lengths)}
     assert out.dtype == torch.float32
     o_proj = torch.nn.Linear(H * D, H * D)
     o_proj(out.as_subclass(torch.Tensor).reshape(1, sum(lengths), H * D))

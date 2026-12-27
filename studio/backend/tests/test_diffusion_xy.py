@@ -63,6 +63,27 @@ def test_seed_axis_sets_each_cell_seed():
     assert [c.request.seed for c in plan.cells] == [7, 8]
 
 
+@pytest.mark.parametrize("seed_on_x", [True, False])
+def test_random_seed_axis_is_fixed_per_position_and_saved(monkeypatch, seed_on_x):
+    monkeypatch.delenv("UNSLOTH_XY_FIX_AXIS_SEEDS", raising = False)
+    seeds = {"field": "seed", "values": [-1, 0, "-1"]}
+    steps = {"field": "steps", "values": [4, 8]}
+    req = _req(xy = {"x": seeds if seed_on_x else steps, "y": steps if seed_on_x else seeds})
+    plan = diffusion_xy.expand(req, rng = random.Random(7))
+    rng = random.Random(7)
+    expected = [rng.randrange(2**32), 0, rng.randrange(2**32)]
+    for cell in plan.cells:
+        seed = expected[cell.ix if seed_on_x else cell.iy]
+        assert cell.request.seed == seed
+        assert f"Seed: {seed}" in cell.label
+    saved = plan.describe([req.xy.x, req.xy.y])["x" if seed_on_x else "y"]
+    assert saved["values"] == expected
+    assert saved["labels"] == [f"Seed: {s}" for s in expected]
+    monkeypatch.setenv("UNSLOTH_XY_FIX_AXIS_SEEDS", "0")
+    legacy = diffusion_xy.expand(req)
+    assert [c.request.seed for c in legacy.cells].count(None) == 4
+
+
 def test_sampler_axis_uses_display_labels():
     plan = diffusion_xy.expand(
         _req(xy = {"x": {"field": "sampler", "values": ["default", "euler", "dpmpp_2m"]}})
@@ -374,7 +395,8 @@ def test_string_zero_lora_weight_drops_the_adapter_and_renders_last():
             xy = {"x": {"field": "lora_weight", "index": 0, "values": ["0", "1"]}},
         )
     )
-    assert [c.request.loras for c in plan.cells][0] is None
+    # [] (none), not None: an omitted list renders with the adapters the model was loaded with.
+    assert [c.request.loras for c in plan.cells][0] == []
     assert plan.order == [1, 0]
 
 

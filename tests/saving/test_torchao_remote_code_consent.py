@@ -1,4 +1,4 @@
-"""Export re-reads take trust_remote_code from _loaded_via_remote_code, not config auto_map."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 from pathlib import Path
@@ -8,7 +8,6 @@ _SRC = _SAVE_PY.read_text(encoding = "utf-8")
 
 
 def _load_helper():
-    """Exec just `_loaded_via_remote_code` from save.py (no torch import) and return it."""
     tree = ast.parse(_SRC)
     fn = next(
         n
@@ -24,7 +23,6 @@ _loaded_via_remote_code = _load_helper()
 
 
 def _obj(module_name, **attrs):
-    """A throwaway instance whose class __module__ is `module_name`, plus given attributes."""
     cls = type("Fake", (), {})
     cls.__module__ = module_name
     inst = cls()
@@ -50,7 +48,6 @@ def test_none_module_is_not_remote_code():
 
 
 def test_auto_map_in_config_alone_does_not_grant_trust():
-    # A built-in model whose config merely declares auto_map must NOT count as remote-code-loaded.
     cfg = type("Cfg", (), {"auto_map": {"AutoModelForCausalLM": "modeling_x.Model"}})()
     assert (
         _loaded_via_remote_code(_obj("transformers.models.llama.modeling_llama", config = cfg))
@@ -77,7 +74,6 @@ def test_wrapper_over_builtin_stays_false():
 
 
 def test_processor_held_custom_tokenizer_is_detected():
-    # A ProcessorMixin can hold an approved custom tokenizer, so the walk must descend into components.
     tok = _obj("transformers_modules.acme.tokenization_x")
     proc = _obj("transformers.processing_utils", tokenizer = tok)
     assert _loaded_via_remote_code(proc) is True
@@ -115,12 +111,21 @@ def test_torchao_export_derives_trust_from_load_decision():
 
 def test_compressed_and_gguf_lora_paths_drop_auto_map_trust():
     assert 'bool(getattr(model.config, "auto_map", None))' not in _SRC
-    assert "_loaded_via_remote_code(model) or _loaded_via_remote_code(tokenizer)" not in _SRC
+    # Only the GGUF cache guard may take either: it runs tokenizer code and gets no trust flag.
+    either = "_loaded_via_remote_code(model) or _loaded_via_remote_code(tokenizer)"
+    guard = _SRC.split("def _gguf_remote_code_approved(")[1].split("\n@contextmanager\n")[0]
+    assert either in guard and _SRC.count(either) == 1
+    uses = [line.strip() for line in _SRC.splitlines() if "_gguf_remote_code_approved(" in line]
+    assert uses == [
+        "def _gguf_remote_code_approved(model, tokenizer = None):",
+        "remote_code_approved = _gguf_remote_code_approved(self, tokenizer)",
+        "with _gguf_converter_remote_code(_gguf_remote_code_approved(model, tokenizer)):",
+    ]
     assert "if _loaded_via_remote_code(model):" in _SRC
 
 
 def test_compressed_export_keeps_model_and_tokenizer_trust_separate():
-    # One flag per component, so an approved tokenizer cannot enable an unapproved model's code.
+    # One flag per component: an approved tokenizer must not enable unapproved model code.
     assert 'cmd.append("--trust-remote-code")' in _SRC
     assert 'cmd.append("--trust-remote-code-tokenizer")' in _SRC
     qsrc = (_SAVE_PY.parent / "_compressed_quantize.py").read_text(encoding = "utf-8")

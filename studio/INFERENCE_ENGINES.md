@@ -55,7 +55,9 @@ exact token counting for tool-enabled prompts is not available.
 Structured output (`response_format`) and continuing a cut-off reply are served by the
 engine; a reply cut off mid-thought cannot be resumed. LoRA adapters, audio/video input
 and reasoning controls are outside this profile. Custom model code uses the
-existing trust-remote-code consent setting. Multi-node serving is not configured by Unsloth.
+existing trust-remote-code consent setting. Multi-node serving (one model across two or
+more machines, for example two DGX Sparks) is not part of this release; every mode above
+runs on one machine.
 Engine servers honor Unsloth's VRAM budget, capped by the most constrained
 selected GPU's measured free-memory fraction, with at least 512 MiB left per GPU for driver allocations.
 GPU memory is not treated as a single pool: each device must fit its own shard
@@ -119,16 +121,37 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 
 | Engine | Release | PyTorch | Lock |
 |---|---|---|---|
-| vLLM | 0.30.0 | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
+| vLLM | 0.35.0 | 2.14.1 (CUDA 13.0) | `vllm-linux-cu130-torch214.txt` |
+| vLLM | 0.30.0 (fallback) | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
 | vLLM | 0.26.0 | 2.11.0 (CUDA 13.0) | `vllm-linux-cu130.txt` |
-| SGLang | 0.5.20 | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
+| SGLang | 1.0.0 | 2.14.1 (CUDA 13.0) | `sglang-linux-cu130-torch214.txt` |
+| SGLang | 0.5.20 (fallback) | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
 | SGLang | 0.5.17 | 2.11.0 (CUDA 13.0) | `sglang-linux-cu130.txt` |
+| vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so a new install (torch 2.13) and an
-existing default install (torch 2.11) both share. Any other PyTorch (2.10, 2.12, a CUDA 12 build)
-gets the newest release in a complete isolated environment, since no vLLM or SGLang release is
-built on it. Windows hosts install the newest release inside WSL.
+Unsloth installs the release built on its own PyTorch, so a new install (torch 2.14.1), an earlier
+one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
+(2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
+environment, since no locked release is built on it. Windows hosts install the fallback release
+inside WSL.
+
+vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch release with the
+same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
+so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
+install check accepts the overridden pin only for that package.
+`security-floors.constraints` lists the lowest versions a lock may name (Pillow, aiohttp, Starlette and
+others with critical or high advisories). A shared engine does not reuse an older copy of Unsloth's.
+SGLang 1.0.0 declares `pillow<13` because its Rust server copies how Pillow 12 resizes. That server is off
+by default and Unsloth never starts it, so the lock overrides the cap to Pillow 13.
+vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
+Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
+driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
+isolated) instead; Ampere and Ada GPUs share vLLM 0.35.0 from driver 580.
+
+FlashInfer 0.7 publishes its prebuilt kernels as one wheel per GPU architecture, which
+`flashinfer-kernels.json` does not describe yet, so the vLLM 0.35.0 environment compiles
+FlashInfer's kernels on its first launch, as before prebuilt kernels were installed.
 
 The engines cannot share Unsloth's site-packages: they pin Transformers and other
 packages at versions Unsloth does not use, and they conflict with each other. They
@@ -195,17 +218,24 @@ cards with different memory capacities without treating their VRAM as a pool.
 
 ## AMD GPUs
 
-vLLM runs on AMD GPUs from vLLM's own ROCm build: vLLM 0.30.0 with the PyTorch 2.12 it
-publishes for ROCm 7.2 (`vllm-linux-rocm723.txt`). SGLang stays NVIDIA only. Unsloth picks the
+vLLM runs on AMD GPUs from vLLM's own ROCm builds. SGLang stays NVIDIA only. Unsloth picks a
 ROCm build when its own PyTorch is a ROCm build, or on Linux when the kernel lists an AMD GPU and
-no NVIDIA driver is loaded.
+no NVIDIA driver is loaded. Which one depends on `/opt/rocm`:
+
+- ROCm 7.2 or a newer 7.x release there (and always in WSL, whose guest gets ROCm 7.2): vLLM 0.30.0
+  with the PyTorch 2.12 vLLM publishes for ROCm 7.2 (`vllm-linux-rocm723.txt`). That PyTorch links
+  the host's ROCm.
+- Anything else, including no ROCm at all: vLLM 0.34.0 with its PyTorch 2.13 for ROCm 10.0
+  (`vllm-linux-rocm100.txt`). That PyTorch preloads ROCm 10.0 from the `rocm-sdk-*` wheels in the
+  same environment, so `/opt/rocm` is unused. vLLM 0.34 publishes ROCm 10.0 builds only.
 
 On Linux the host needs:
 
-- x86_64 and glibc 2.39 or newer: the wheels are `manylinux_2_39`, as on Ubuntu 24.04.
-- ROCm 7.2 or a newer 7.x release in `/opt/rocm`, with its math libraries. vLLM's PyTorch links
-  the host's ROCm (MIOpen, rocBLAS, hipBLASLt, RCCL and the rest) instead of bundling it.
-- Open MPI 4 and libnuma, which that PyTorch also links (`libopenmpi3t64 libnuma1` on Ubuntu 24.04).
+- x86_64 and glibc 2.39 or newer for the ROCm 7.2 build (`manylinux_2_39`, as on Ubuntu 24.04),
+  2.35 or newer for the ROCm 10.0 build (its Triton is `manylinux_2_35`, as on Ubuntu 22.04).
+- For the ROCm 7.2 build only: ROCm's math libraries in `/opt/rocm` (MIOpen, rocBLAS, hipBLASLt,
+  RCCL and the rest), plus Open MPI 4 and libnuma, which that PyTorch also links
+  (`libopenmpi3t64 libnuma1` on Ubuntu 24.04).
 - A C compiler: Triton builds its HIP driver module when the engine first compiles a kernel.
 - Access to `/dev/kfd` (the `render` and `video` groups).
 - A GPU whose gfx target vLLM's ROCm kernels are built for: gfx90a, gfx942, gfx950, gfx1100,
@@ -235,6 +265,42 @@ dedicated memory plus 80% of the RAM Windows reports available. When Windows rep
 budget falls back to the WSL VM's available memory, and the load is refused when that cannot be
 read either. This was measured on one Strix Halo machine.
 
+## Custom FastFlowLM runtimes
+
+Studio normally provisions FastFlowLM automatically. To use a local runtime on
+Windows or Linux x86-64, set either of these in the environment that starts
+Studio, then enable the NPU in the app.
+
+- `UNSLOTH_LEMONADE_ARCHIVE` takes the absolute path to a Lemonade embeddable
+  archive for the current platform (`.zip` on Windows or `.tar.gz` on Linux).
+  Studio uses that build's FastFlowLM download settings.
+- `UNSLOTH_FLM_NPU_BIN` takes the absolute path to an extracted
+  `flm.exe` or `flm`. Keep its companion files beside it. Use a Lemonade build
+  that supports an external FastFlowLM binary, supplying its archive with the
+  first option if needed.
+
+For an explicitly configured runtime, Studio checks NPU availability and backend
+readiness with Lemonade and lets it download the models. Unset both variables
+and restart Studio to return to automatic provisioning.
+
+## AMD ONNX (OGA) models on the NPU
+
+On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
+models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones:
+
+- `*-Hybrid` models (`amd/<name>-onnx-ryzenai-1.7-hybrid`) prefill the prompt on
+  the NPU and generate on the integrated Radeon GPU.
+- `*-NPU` models (`amd/<name>-onnx-ryzenai-npu`) run on the NPU alone.
+
+They need Studio's private Lemonade server. Where Studio runs FastFlowLM directly
+(the default on supported hosts), set `UNSLOTH_NPU_LEMONADE=1` in the environment
+that starts Studio, or use a custom Lemonade archive as above. Lemonade downloads them
+from Hugging Face into its own cache under the Studio home. The first load of one
+installs Lemonade's pinned `ryzenai-server`. FastFlowLM's advanced settings
+don't apply to them, and Auto context leaves the context to Lemonade's default.
+Lemonade's `*-CPU` ONNX builds aren't listed, since GGUF already covers the CPU.
+The engine is Windows only, so these models don't show up on Linux.
+
 ## Maintaining profiles
 
 Run from the repository root using uv. Seed each output file with `uv pip freeze`
@@ -243,19 +309,28 @@ which keeps each engine's own layer small.
 
 ```sh
 cd studio/backend/requirements/engines
-for lock in vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch213 sglang-linux-cu130; do
-  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes -o $lock.txt
+for lock in vllm-linux-cu130-torch214 vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch214 sglang-linux-cu130-torch213 sglang-linux-cu130; do
+  overrides=""
+  [ -f $lock.overrides ] && overrides="--overrides $lock.overrides"
+  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes --constraints security-floors.constraints $overrides -o $lock.txt
   python engine_compat.py $lock
 done
 ```
 
-The ROCm lock resolves vLLM's own index beside PyPI; its hashes pin every wheel, whichever index
+The ROCm locks resolve vLLM's own index beside PyPI; their hashes pin every file, whichever index
 serves it:
 
 ```sh
-uv pip compile vllm-linux-rocm723.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --extra-index-url https://wheels.vllm.ai/rocm/0.30.0/rocm723 --generate-hashes -o vllm-linux-rocm723.txt
+uv pip compile vllm-linux-rocm723.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --extra-index-url https://wheels.vllm.ai/rocm/0.30.0/rocm723 --generate-hashes --constraints security-floors.constraints -o vllm-linux-rocm723.txt
 python engine_compat.py vllm-linux-rocm723
+uv pip compile vllm-linux-rocm100.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --extra-index-url https://wheels.vllm.ai/rocm/0.34.0/rocm100 --generate-hashes --constraints security-floors.constraints -o vllm-linux-rocm100.txt
+uv pip compile vllm-linux-rocm100.build.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --generate-hashes -o vllm-linux-rocm100.build.txt
+python engine_compat.py vllm-linux-rocm100
 ```
+
+AMD publishes the `rocm` package (PyTorch's `rocm_sdk` loader) only as an sdist, so the ROCm 10.0
+install builds that one package from its hash-pinned sdist with the hash-pinned setuptools in
+`vllm-linux-rocm100.build.txt`; every other package stays wheels only.
 
 Keep each lock's torch, torchvision, torchaudio and CUDA pins equal to the Unsloth
 install it serves, or no installation can share them. `engine_compat.py` also records
@@ -264,8 +339,18 @@ whose `outlines-core` pin has no Python 3.13 wheel; SGLang only imports it for
 `--grammar-backend outlines`. Every lock drops `nvidia-cutlass-dsl-libs-cu12`: CUTLASS DSL loads the newest
 CUDA flavour the driver runs, and the engines require driver 580 (CUDA 13).
 
+`engine_releases.py status` lists the newest stable vLLM and SGLang release built on each PyTorch
+minor and which of them are locked. When the first release built on a new PyTorch appears (torch
+2.15: SGLang's next release pins 2.15.0; vLLM has none yet), `engine_releases.py lock <engine>
+<torch> --cuda <flavour>` drafts and compiles its lock from the engine's newest one, with an
+`.overrides` file when the release pins another patch of that torch than Unsloth installs, and
+prints the `PROFILES` row. PyTorch 2.15 ships CUDA 13.2 builds only, so its rows carry
+`"cuda": "cu132"` and the nvcc, nvvm, cccl and crt pins move to CUDA 13.2. Until such a row
+exists, a torch 2.15 install gets the fallback release in an isolated environment.
+
 Add a release to `PROFILES` (newest first) and `PYTHON` in `engine_install.py` when
-changing the runtime baseline. SGLang's requirements explicitly pin its required Flash
+changing the runtime baseline. Move `"fallback": True` to a newer release only when Unsloth's
+default install moves to its PyTorch: it is what WSL and every unmatched PyTorch install. SGLang's requirements explicitly pin its required Flash
 Attention beta and a Transformers-compatible `kernels` release. Do not enable
 prereleases globally. Regeneration must refresh hashes when changing indexes.
 
@@ -274,3 +359,83 @@ process cleanup and training handoff. Test server startup and real generation on
 supported hardware: importing an engine alone does not validate its CUDA runtime.
 Exact SGLang prompt counting is currently unavailable; generated usage is reported
 from the server. Performance and storage savings require separate measurements.
+
+## Server engines
+
+vLLM and SGLang run on Unsloth's own Python stack. Any other engine is a *server engine*:
+a local OpenAI-compatible server that Unsloth installs, starts on loopback with a
+per-launch key, health-checks and stops. It shares everything else with vLLM and
+SGLang: GPU selection and handoff, the engine picker, logs, the Unsloth tool loop,
+client-owned tool calls and tool-call healing.
+
+| Engine | Loads | Installed from |
+|---|---|---|
+| ExLlamaV3 | EXL3 and full-precision checkpoints | TabbyAPI, its server, at a pinned commit in its own environment |
+| Strata | GGUF, for the model families Strata ships an engine for | Strata's signed release installer |
+| Project Maya | GGUF, EXL3 | not installed: it compiles from source |
+
+The engine picker lists only the engines that load the selected model's format. An
+EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
+engines load a model at its stored precision and take none of the multi-GPU,
+precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux or Windows x64 with an NVIDIA GPU.
+Strata uses its native release on Windows x64 and Linux x86_64.
+On Windows and Linux it requires a supported NVIDIA or AMD GPU. For Qwen4-35B-A3B,
+the pinned Strata release includes the Qwen4 optimizations and recognizes the
+UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds. Other quantizations may
+require the default engine. To use Strata, install it under **Settings > System >
+Inference engines**, then select it when loading the GGUF.
+
+Strata limits:
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
+  a local copy of these files chosen by path ("not a model size Strata knows").
+- When the build is in the Hugging Face cache, Strata reads it from there. The first load
+  downloads Strata's engine (about 0.6 GB) and the draft layer (1.7 GB), and writes
+  prepared files: about 27 GB for UD-Q4_K_XL. Later loads reuse them. Without a cached
+  copy, Strata downloads its own copy of the build.
+- Strata needs the full Unsloth install. A GGUF-only install (`UNSLOTH_NO_TORCH=1`)
+  cannot assign a GPU to an engine.
+
+A server you start yourself, including Project Maya, is added under
+**Settings > Model providers** as a custom server. Unsloth recognises TabbyAPI, Strata
+and Maya from their `/health` reply, reads the served chat template from `/props`,
+and then sends their sampling and thinking fields and heals tool calls in the served
+model's own format.
+
+### Use a connected chat model from another app
+
+1. In **Settings > Model providers**, enable the model on its server or API provider.
+2. As the installation owner, select **Manage API access**. You can also open
+   **API > Connected models**.
+3. Choose an Unsloth API key and turn on just the models that app needs.
+   Use an inference-only key if the app only needs to send requests.
+4. In the app, use the base URL on the API page and the same Unsloth key.
+   Refresh its model list (`GET /v1/models`) or copy the model ID beside the switch.
+
+Studio forwards requests to the provider using the connection's saved credentials.
+Prompts and attachments go to that server and the provider may bill the account.
+No local model needs to be loaded. Chat Completions, Responses and Messages work
+with these IDs. Subscription sign-ins and decision models are excluded.
+
+Turn the switch off to revoke that key's grant for new requests. Turning off chat
+connections on one device does not revoke API access. A replacement API key starts
+with no grants. If you change the connection's destination, enable its new ID.
+
+### Tool-call healing
+
+Every self-hosted upstream (managed engines, custom servers, llama.cpp, vLLM, Ollama
+and the AMD NPU runtime) gets the same response-side healing as GGUF models: a call a
+server's parser leaves in the text becomes a structured call, for declared tools
+only, on Chat Completions, Messages and Responses, streamed or not. A call written
+inside a leading `<think>` block is never promoted. `auto_heal_tool_calls: false`
+turns it off.
+
+### Adding an engine
+
+Add one module that subclasses `ServerEngine` (`core/inference/engine_specs.py`),
+calls `register()`, and is imported at the bottom of that file. It supplies the model
+formats, `install()`, `command()`, `ready()` and, if the server has one, a token
+counter and a `/health` fingerprint. `tests/test_server_engines.py` runs the shared
+install, launch, readiness, cancel and stop paths against a stand-in engine and
+checks every registered engine against the contract. Start the real server from the
+engine's `command()` and run a tool-calling request on supported hardware before
+shipping it.

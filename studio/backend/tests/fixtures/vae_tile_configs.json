@@ -984,6 +984,51 @@
     "use_quant_conv": true
    }
   },
+  "ideogram-4.6": {
+   "kind": "image",
+   "repo": "ideogram-ai/Ideogram-4.6-dev",
+   "revision": "3293483fef40536b15b2edbb9696ecb870432493",
+   "config": {
+    "_class_name": "AutoencoderKLFlux2",
+    "_diffusers_version": "0.39.0.dev0",
+    "act_fn": "silu",
+    "batch_norm_eps": 0.0001,
+    "batch_norm_momentum": 0.1,
+    "block_out_channels": [
+     128,
+     256,
+     512,
+     512
+    ],
+    "decoder_block_out_channels": null,
+    "down_block_types": [
+     "DownEncoderBlock2D",
+     "DownEncoderBlock2D",
+     "DownEncoderBlock2D",
+     "DownEncoderBlock2D"
+    ],
+    "force_upcast": true,
+    "in_channels": 3,
+    "latent_channels": 32,
+    "layers_per_block": 2,
+    "mid_block_add_attention": true,
+    "norm_num_groups": 32,
+    "out_channels": 3,
+    "patch_size": [
+     2,
+     2
+    ],
+    "sample_size": 1024,
+    "up_block_types": [
+     "UpDecoderBlock2D",
+     "UpDecoderBlock2D",
+     "UpDecoderBlock2D",
+     "UpDecoderBlock2D"
+    ],
+    "use_post_quant_conv": true,
+    "use_quant_conv": true
+   }
+  },
   "moss-image": {
    "kind": "image",
    "repo": "OpenMOSS-Team/MOSS-Image-SFT",

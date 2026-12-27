@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Relative links mean the Unsloth repository, so they are rewritten as GitHub would render them. */
-
 import {
   type CodeSpan,
   codeSpans,
@@ -27,10 +25,9 @@ const LINK_BASE = "https://github.com/unslothai/unsloth/blob/main/";
 const IMAGE_BASE = "https://raw.githubusercontent.com/unslothai/unsloth/main/";
 
 const NESTED_LABEL = String.raw`((?:[^[\]\\]|\\.|\[(?:[^[\]\\]|\\.)*\])*)`;
-// Only ASCII punctuation is escapable, so `a\ b.md` keeps its backslash.
 const ESCAPABLE = String.raw`[!-/:-@[-\`{-~]`;
 const DESTINATION_CHAR = String.raw`\\${ESCAPABLE}|[^\s()]`;
-// Balanced parens are unrolled to cmark's nesting limit, which is what GitHub renders.
+// Unrolled to cmark's paren nesting limit.
 const MAX_DESTINATION_NESTING = 32;
 
 function nestedParens(depth: number): string {
@@ -43,7 +40,7 @@ function nestedParens(depth: number): string {
 
 const BALANCED_DESTINATION = String.raw`(?:${DESTINATION_CHAR}|${nestedParens(MAX_DESTINATION_NESTING)})*`;
 const PLAIN_DESTINATION = String.raw`(?:${DESTINATION_CHAR})*`;
-// A balanced pair counts only while a `)` or title still closes the link after it.
+// A balanced pair counts only if a `)` or title still closes the link.
 const CLOSES_LINK = String.raw`(?=[ \t]*[)'"])`;
 const CLOSES_OR_ENDS_LINE = String.raw`(?=[ \t]*(?:[)'"]|$))`;
 const INLINE_TARGET = new RegExp(
@@ -54,11 +51,10 @@ const REFERENCE_TARGET = /^( {0,3}\[((?:[^[\]\\]|\\.)*)\]:\s*)(<[^<>\n]*>|\S+)/;
 const IMAGE_REFERENCE =
   /!\[((?:[^[\]\\]|\\.)*)\](?:\[((?:[^[\]\\]|\\.)*)\]|(?!\())/g;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-// Four columns past the container's start is indented code, unless a paragraph is open.
 const INDENTED_CODE_INDENT = 4;
 const RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)/i;
 const RAW_HTML_CLOSE = /<\/(pre|script|style|textarea)\s*>/i;
-// Type 6 and 7 blocks run to the next blank line; type 7 cannot interrupt a paragraph.
+// Type 7 HTML blocks cannot interrupt a paragraph.
 const HTML_BLOCK_OPEN = /^ {0,3}<\/?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/;
 const HTML_ATTRIBUTE =
   "(?:\\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\\s*=\\s*(?:[^\\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)";
@@ -74,21 +70,17 @@ const HTML_BLOCK_TAGS = new Set(
 );
 const BLOCK_LINE =
   /^ {0,3}(?:#{1,6}([ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$|>|=+[ \t]*$)/;
-// A definition cannot interrupt a paragraph and opens none (spec 0.31.2 4.7). Same rule as
-// the backend's `_LINK_DEFINITION`.
+// Keep in step with the backend's `_LINK_DEFINITION`.
 const LINK_DEFINITION = /^ {0,3}\[(?:[^[\]\\]|\\.)+\]:/;
 const LINE_ENDINGS = /\r\n?/g;
-// `//` needs a host after it, so `///docs` stays a repository path.
+// `///docs` stays a repository path.
 const ABSOLUTE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/[^/]|#)/;
 
 const COMMENT_OPEN = "<!--";
 const COMMENT_CLOSE = "-->";
 const COMMENT_BLOCK_OPEN = /^ {0,3}<!--/;
 
-/**
- * Blanks commented spans, preserving offsets. Only a line-start comment opens a block; a mid-line
- * one is inline HTML whose `-->` may arrive later in the paragraph (`closesBelow`).
- */
+/** A mid-line comment's `-->` may arrive later in the paragraph. */
 function maskComments(
   line: string,
   inComment: boolean,
@@ -108,7 +100,7 @@ function maskComments(
     return maskInline(line, resumed, closesBelow);
   }
   if (blockOpen) {
-    // `<!-->` and `<!--->` are complete comments; searching past the opener would blank the file.
+    // `<!-->` is complete; searching past the opener would blank the file.
     return [" ".repeat(line.length), !line.includes(COMMENT_CLOSE), false];
   }
   return maskInline(line, 0, closesBelow);
@@ -121,7 +113,6 @@ function maskInline(
 ): [string, boolean, boolean] {
   let out = " ".repeat(from);
   let index = from;
-  // Spans are ordered and disjoint, so the search resumes rather than restarts.
   let spans: CodeSpan[] | null = null;
   let cursor = 0;
   while (index < line.length) {
@@ -139,7 +130,7 @@ function maskInline(
       index = span.end;
       continue;
     }
-    // `<!-->` and `<!--->` are complete comments, so the closer may overlap.
+    // The closer may overlap: `<!-->`.
     const close = line.indexOf(COMMENT_CLOSE, start + 2);
     if (close < 0) {
       if (closesBelow) {
@@ -158,7 +149,6 @@ function maskInline(
   return [out, false, false];
 }
 
-/** Fences and HTML blocks hold no lazy lines, so leaving the container ends them. */
 function leavesContainer(
   line: string,
   quotes: number,
@@ -188,9 +178,8 @@ function label(text: string): string {
 }
 
 const NEEDS_BRACKETS = /[()\s]/;
-// Only ASCII punctuation is escapable, so `docs\alpha.md` keeps its backslash.
 const ESCAPE = new RegExp(String.raw`\\(${ESCAPABLE})`, "g");
-// A URL parser treats a backslash as a separator, so encode it first.
+// URL parsers read `\` as a separator, so encode it.
 const BACKSLASH = /\\/g;
 const NON_SPACE = /[^ \t]/;
 const LEADING_SLASHES = /^\/+/;
@@ -202,12 +191,10 @@ function absolute(target: string, image: boolean): string {
     return target;
   }
   try {
-    // A leading slash means the repository root, so append to the base path.
     const resolved = new URL(
       trimmed.replace(LEADING_SLASHES, "").replace(BACKSLASH, "%5C"),
       base,
     ).toString();
-    // `../` can climb out of the repository: leave those alone.
     return resolved.startsWith(base) ? resolved : target;
   } catch {
     return target;
@@ -261,7 +248,6 @@ function rewriteLine(
     }
     const image = bang === "!" && !isEscaped(line, offset);
     const resolved = absolute(unwrap(target), image);
-    // A badge nests an image inside a link, so the label is rewritten too.
     const inner = text.includes("](")
       ? rewriteLine(text, imageLabels, codeSpans(text), 0, false)
       : text;
@@ -271,13 +257,11 @@ function rewriteLine(
 
 interface Classified {
   text: number[];
-  // Code blanked out, for span scanning.
   masked: string;
   definition: Set<number>;
   comments: CodeSpan[];
 }
 
-/** Sorts lines into Markdown and code, masking the code so a span cannot pair across it. */
 function classify(lines: string[]): Classified {
   const text: number[] = [];
   const definition = new Set<number>();
@@ -285,7 +269,6 @@ function classify(lines: string[]): Classified {
   let openFence: string | null = null;
   let inRawHtml = false;
   let inHtmlBlock = false;
-  // Container of the open block (item column plus quotes); a line outside it ends the block.
   let blockColumn = 0;
   let blockQuotes = 0;
   let inComment = false;
@@ -334,13 +317,12 @@ function classify(lines: string[]): Classified {
       endBlock();
       inBlock = false;
     }
-    // Read from the line's container, so a fence under a nested bullet or quote still opens.
     const container = containerContent(
       original,
       lists,
       inBlock ? blockQuotes : quotes,
     );
-    // Resolve comments before fences, or a hidden delimiter opens a phantom fence.
+    // Resolve comments first, or a hidden fence opens a phantom one.
     const fenceSource = inComment
       ? null
       : FENCE.exec(
@@ -360,7 +342,6 @@ function classify(lines: string[]): Classified {
     }
     if (inHtmlBlock) {
       track("", above);
-      // Only a blank line ends a type 6 or 7 block; a bare quote marker counts as one.
       inHtmlBlock = !!container.trim();
       if (!inHtmlBlock) {
         endBlock();
@@ -398,13 +379,12 @@ function classify(lines: string[]): Classified {
     }
     if (openFence !== null) {
       track("", above);
-      // Fenced content is literal, so a comment opener in it is not one.
+      // Fenced content is literal.
       masked.push(" ".repeat(original.length));
       return;
     }
     const hidden = inComment;
     const carried = runOn;
-    // A comment written as an item's first content opens inside that item, like a fence.
     const opensComment =
       !(hidden || carried) &&
       COMMENT_BLOCK_OPEN.test(itemContent(container, afterParagraph));
@@ -425,7 +405,7 @@ function classify(lines: string[]): Classified {
       content === visible
         ? ""
         : source.slice(0, source.length - content.length);
-    // Taken before the opener is hidden: its indent still closes a list item it sits left of.
+    // Read before hiding: the opener's indent still closes a list item.
     const opensRaw = !carried && RAW_HTML_OPEN.test(content);
     track(
       !(hidden || carried) && (opensRaw || !line.trim())
@@ -466,7 +446,6 @@ function classify(lines: string[]): Classified {
       return;
     }
     const blank = !structure.trim();
-    // Measured from the innermost item's content column: four spaces under a bullet is a paragraph.
     const column = lists.columns.at(-1) ?? 0;
     const indented = indentWidth(structure) - column >= INDENTED_CODE_INDENT;
     if (inCode) {
@@ -495,10 +474,9 @@ function classify(lines: string[]): Classified {
 }
 
 export function resolveReleaseBodyLinks(markdown: string): string {
-  // A release body edited on GitHub arrives with CRLF, which would hide fences.
+  // CRLF from GitHub edits would hide fences.
   const lines = markdown.replace(LINE_ENDINGS, "\n").split("\n");
   const { text, masked, definition, comments } = classify(lines);
-  // Comment ranges join code spans: hidden links are not followable, so they are not rewritten.
   const spans = [...codeSpans(masked), ...comments].sort(
     (a, b) => a.start - b.start,
   );
@@ -510,7 +488,6 @@ export function resolveReleaseBodyLinks(markdown: string): string {
     cursor += line.length + 1;
   }
 
-  // Collect image labels first: only images resolve against the raw host.
   const imageLabels = new Set<string>();
   for (const index of text) {
     const line = lines[index] ?? "";

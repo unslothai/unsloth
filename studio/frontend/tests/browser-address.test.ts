@@ -4,12 +4,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fileNameFromUrl, isLoopbackUrl, resolveAddress, unwrapRedirect, withBaseUrl } from "../src/features/browser/address.ts";
+import { fileNameFromUrl, isLoopbackUrl, isPrivateLanUrl, resolveAddress, unwrapRedirect, withBaseUrl } from "../src/features/browser/address.ts";
 
 test("the address bar takes URLs as typed and hosts as https", () => {
   assert.equal(resolveAddress("https://unsloth.ai/docs", "duckduckgo"), "https://unsloth.ai/docs");
   assert.equal(resolveAddress("  docs.unsloth.ai/get-started ", "duckduckgo"), "https://docs.unsloth.ai/get-started");
-  assert.equal(resolveAddress("192.168.1.10:8080", "duckduckgo"), "https://192.168.1.10:8080");
+  for (const lan of ["192.168.1.10:8080", "10.0.0.5/admin", "[fd00::1]:8080"]) assert.equal(resolveAddress(lan, "duckduckgo"), `http://${lan}`);
+  assert.equal(resolveAddress("1.1.1.1", "duckduckgo"), "https://1.1.1.1");
+  // URL parsing would read this as 10.0.0.5.
+  assert.match(resolveAddress("10.5", "duckduckgo") ?? "", /duckduckgo\.com/);
   assert.equal(resolveAddress("localhost:8888", "duckduckgo"), "http://localhost:8888");
   assert.equal(resolveAddress("127.0.0.1:7860/app", "duckduckgo"), "http://127.0.0.1:7860/app");
   assert.equal(resolveAddress("[::1]:3000", "duckduckgo"), "http://[::1]:3000");
@@ -93,4 +96,16 @@ test("only this machine written as itself counts as a local address", () => {
   for (const url of ["http://localhost.:7860/", "http://app.localhost/", "http://localtest.me/", "http://192.168.1.10/", "http://[::ffff:127.0.0.1]/", "ws://localhost/", "file:///etc/hosts", "localhost:7860"]) {
     assert.equal(isLoopbackUrl(url), false, url);
   }
+});
+
+test("private LAN grants accept only HTTP(S) private IP literals", () => {
+  for (const host of ["10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.0.1", "[fc00::1]", "[fdff::1]"]) {
+    assert.equal(isPrivateLanUrl(`https://${host}:8080/dashboard`), true, host);
+  }
+  for (const host of ["10.example.org", "172.15.0.1", "172.32.0.1", "100.64.0.1", "169.254.5.1",
+    "[fe80::1]", "[::ffff:c0a8:114]", "[fc0::1]", "192.167.1.1", "localhost", "127.0.0.1", "printer.local",
+    "user@10.0.0.1", ":pw@10.0.0.1"]) {
+    assert.equal(isPrivateLanUrl(`http://${host}/`), false, host);
+  }
+  assert.equal(isPrivateLanUrl("ws://192.168.1.20/"), false);
 });

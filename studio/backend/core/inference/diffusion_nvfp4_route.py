@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routes an explicit NVFP4 image / video pick to INT8 (or Auto off NVIDIA) on pre-Blackwell GPUs.
-
-Below sm_100 NVFP4 is weight-only, measured slower than INT8 and less accurate than INT8 ConvRot. Every entry point
-(load and download-plan routes, backends' ``begin_load``) asks this one decision. ``UNSLOTH_NVFP4_PRE_BLACKWELL_INT8=0``
-turns it off.
-"""
-
 from __future__ import annotations
 
 import contextvars
@@ -60,8 +53,7 @@ _PROFILE_LOCK = threading.Lock()
 
 
 def _smi_visible_capabilities(torch: Any) -> tuple:
-    """nvidia-smi capabilities without a CUDA context (training may run beside us); () unless all cards match,
-    since nvidia-smi rows are not torch ordinals."""
+    """nvidia-smi caps without CUDA init; () unless all cards match (rows aren't ordinals)."""
     try:
         if torch.cuda.is_initialized():
             return ()
@@ -305,17 +297,6 @@ def _known_bases(fam: Any) -> dict:
     return known
 
 
-def _all_bases(fam: Any) -> set:
-    bases = set(_known_bases(fam))
-    for row in getattr(fam, "prequant_variant_repos", ()) or ():
-        if isinstance(row, tuple) and row and isinstance(row[0], str):
-            bases.add(row[0].strip().lower())
-    for base in getattr(fam, "prequant_excluded_bases", ()) or ():
-        if isinstance(base, str):
-            bases.add(base.strip().lower())
-    return {b for b in bases if b}
-
-
 def hosted_nvfp4_repo_base(
     model_path: Optional[str],
     media: str,
@@ -381,8 +362,7 @@ def _stem(repo: str) -> str:
     return _fold(re.sub(r"-diffusers$", "", repo.rsplit("/", 1)[-1], flags = re.IGNORECASE))
 
 
-# Vendor NVFP4 checkpoints (media, repo, file, base whose INT8 build replaces it). Only these and the
-# hosted files are replaced: a name spelling a base does not make a fine-tune the base's weights.
+# Only these and the hosted files are replaced: a fine-tune may share a base's name.
 _VENDOR_NVFP4_FILES = (
     (
         "image",

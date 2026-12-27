@@ -13,6 +13,7 @@ class DownloadManagerRuntimeRegistry {
   readonly hydrationRetryTimers = new Set<number>();
   readonly suppressedCompletedInventoryHints = new Set<string>();
   readonly pendingStartRepoKeys = new Set<string>();
+  readonly updateTargets = new Map<string, string>();
   inventoryBumpTimer: number | null = null;
 
   clearRemovalTimer(key: string): void {
@@ -39,6 +40,7 @@ class DownloadManagerRuntimeRegistry {
     this.hydrationRetryTimers.clear();
     this.suppressedCompletedInventoryHints.clear();
     this.pendingStartRepoKeys.clear();
+    this.updateTargets.clear();
     this.inventoryBumpTimer = null;
   }
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Memory tab's Gradient Checkpointing choice must reach the loader and SFTConfig."""
-
 from __future__ import annotations
 
 import sys
@@ -72,7 +70,6 @@ class _FakeModel:
 
 @pytest.fixture
 def run_sft_training(monkeypatch):
-    """Drive the real SFT branches of ``_train_worker`` on CPU and report what they built."""
     seen = {"config_args": None, "for_training": []}
 
     class _FakeVisionModel:
@@ -167,7 +164,7 @@ def test_audio_vlm_honours_none_as_well(run_sft_training, use_lora):
 
     assert seen["config_args"]["gradient_checkpointing"] is False
     assert "gradient_checkpointing_kwargs" not in seen["config_args"]
-    # SFTConfig never turns checkpointing off, so the flags load_model set must be reapplied.
+    # SFTConfig never turns checkpointing off, so load_model's flags must be reapplied.
     assert seen["for_training"] == [False], (
         "the audio VLM branch left the module gradient_checkpointing flags alone, "
         "so the run checkpoints despite the Memory tab saying None"
@@ -205,7 +202,6 @@ def test_a_text_run_carries_the_choice_into_sft_config(run_sft_training, choice,
 
 @pytest.fixture
 def load_model_run(monkeypatch):
-    """Drive the real ``load_model`` against a stubbed loader and report what it passed."""
     seen = {"loads": [], "for_training": [], "stamp": None}
 
     def _record_for_training(use_gradient_checkpointing = True):
@@ -299,7 +295,6 @@ def test_the_loader_is_told_the_choice(load_model_run, kind, full_finetuning, ch
 
 
 def test_the_retry_after_a_source_code_failure_keeps_the_choice(load_model_run):
-    """The retry reloads the model, so it re-records the mode and must not lose it."""
     _, seen = load_model_run(
         "none",
         full_finetuning = True,
@@ -344,7 +339,6 @@ def _cli_load_model_calls():
 
 
 def test_the_cli_chooses_the_mode_when_it_loads():
-    """The CLI must load with the configured mode, and load a full finetune as one."""
     calls = _cli_load_model_calls()
 
     for node in calls:
@@ -388,9 +382,7 @@ def test_the_mlx_adapter_keeps_the_mode_it_was_loaded_with():
 
 
 def test_the_mlx_adapter_rejects_load_arguments_it_would_drop():
-    """An unknown load keyword must raise rather than silently never reach the worker."""
     from core.training.training import _MLXTrainerAdapter
-
     signature = inspect.signature(_MLXTrainerAdapter.load_model)
 
     with pytest.raises(TypeError):
@@ -421,7 +413,7 @@ def _trainer_calls_to(method):
 
 
 def _reads_the_memory_tab(keyword):
-    """Old configs lack the key, so the ``"unsloth"`` fallback is part of the contract."""
+    """Old configs lack the key, so the "unsloth" fallback is part of the contract."""
     node = keyword.value
     if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "get"):
         return False
@@ -438,7 +430,6 @@ def _reads_the_memory_tab(keyword):
     [("prepare_model_for_training", 3), ("load_model", 2)],
 )
 def test_the_worker_forwards_the_setting_on_every_call(method, expected):
-    """An omitted or literal argument ignores the Memory tab."""
     calls = _trainer_calls_to(method)
 
     assert (

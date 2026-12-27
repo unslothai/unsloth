@@ -21,6 +21,8 @@ export interface ModelsSearch {
   tab?: "discover" | "downloaded";
   model?: string;
   file?: string;
+  /** NPU catalog model id; model names a Hub repo. */
+  npu?: string;
 
   intent?: number;
   section?: "trending" | "latest" | "finetune";
@@ -40,6 +42,8 @@ export const Route = createRoute({
     if (raw === "discover" || raw === "downloaded") next.tab = raw;
     const model = search.model;
     if (typeof model === "string" && model.length > 0) next.model = model;
+    const npu = search.npu;
+    if (typeof npu === "string" && npu.length > 0) next.npu = npu;
     const file = search.file;
     if (next.model && typeof file === "string" && file.length > 0)
       next.file = file;
@@ -64,7 +68,7 @@ export const Route = createRoute({
     if (kind === "models" || kind === "datasets") {
       next.kind = kind;
     }
-    // "diffusion" is the single image/video filter older links carry.
+    // Older links carry "diffusion" for image/video.
     const capability = search.capability === "diffusion" ? "image-gen" : search.capability;
     if (HUB_CAPABILITY_FILTERS.includes(capability as HubCapabilityFilter)) {
       next.capability = capability as HubCapabilityFilter;

@@ -4,7 +4,13 @@
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "@/lib/utils";
-import { type ComponentProps, useEffect, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ModelInspector } from "./model-inspector";
 
 type InspectorProps = ComponentProps<typeof ModelInspector>;
@@ -14,6 +20,26 @@ export function HubDetailView({
   compact = false,
   ...inspectorProps
 }: InspectorProps & { onBack: () => void; compact?: boolean }) {
+  return (
+    <HubDetailShell onBack={onBack} compact={compact}>
+      <ModelInspector {...inspectorProps} />
+    </HubDetailShell>
+  );
+}
+
+export function HubDetailShell({
+  onBack,
+  backLabel = "Back to Hub",
+  compact = false,
+  endPadding = "pb-20",
+  children,
+}: {
+  onBack: () => void;
+  backLabel?: string;
+  endPadding?: string;
+  compact?: boolean;
+  children: ReactNode;
+}) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const measure = compact
@@ -57,7 +83,7 @@ export function HubDetailView({
           )}
           data-scrolled={scrolled || undefined}
         >
-          <div className={`${measure} py-3`}>
+          <div className={cn(measure, "py-3 phone:py-2 phone:pl-14")}>
             <button
               type="button"
               onClick={onBack}
@@ -68,12 +94,12 @@ export function HubDetailView({
                 strokeWidth={1.75}
                 className="size-3.5"
               />
-              Back to Hub
+              {backLabel}
             </button>
           </div>
         </div>
-        <div className={cn(measure, "pb-20", compact && "lg:pt-4")}>
-          <ModelInspector {...inspectorProps} />
+        <div className={cn(measure, endPadding, compact && "lg:pt-4")}>
+          {children}
         </div>
       </div>
     </div>

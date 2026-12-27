@@ -30,10 +30,10 @@ test("a repo whose only quant is pinned is not listed again below Pinned", () =>
 });
 
 test("a pinned quant row shows its size and vision mark", () => {
-  assert.match(pickers, /sizes: new Map\(groups\.flatMap\(\(group\) => group\.sizes\)\)/);
+  assert.match(pickers, /const sizeBytes = pinnedVariant\?\.size_bytes;/);
   assert.match(
     pickers,
-    /meta=\{\s*sizeBytes \? `GGUF · \$\{formatBytes\(sizeBytes\)\}` : "GGUF"\s*\}/,
+    /meta=\{\s*sizeBytes \? `GGUF · \$\{compactBytes\(sizeBytes\)\}` : "GGUF"\s*\}/,
   );
   assert.match(pickers, /quantChip=\{ggufQuantChipLabel\(entry\.quant\)\}\s*showVision=\{hasVision\}/);
 });
@@ -67,8 +67,7 @@ test("the quant list's Vision badge and relay follow the picker's capability sco
 });
 
 test("collapsed, pinned and sole-quant rows hide has_vision outside a vision scope too", () => {
-  // Only the expander honoured the scope, so a one-quant audio row still drew Vision.
-  const rowStart = pickers.indexOf("function ModelRow(");
+  const rowStart = pickers.indexOf("function ModelRowView(");
   const row = pickers.slice(rowStart, pickers.indexOf("\nfunction ", rowStart + 10));
   assert.match(
     row,

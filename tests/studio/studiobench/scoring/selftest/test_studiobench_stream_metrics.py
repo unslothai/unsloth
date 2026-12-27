@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests rejection paths on purpose: a gate that only ever passes gets cited as no effect."""
-
 from __future__ import annotations
 
 import sys
@@ -89,7 +87,7 @@ def test_a_window_with_traffic_and_growth_is_the_streaming_phase():
 
 
 def test_a_stream_named_window_with_no_traffic_is_refused():
-    """THE TRAP. Every inter-slot gap is opened with kind `stream`, and most carry no streaming."""
+    """Inter-slot gaps are opened with kind `stream`, and most carry no streaming."""
     picked, rejected = _stream_windows(
         [_window("stream:gap12", streaming_observed = False, chars_open = 0, chars_close = 0)]
     )
@@ -98,7 +96,6 @@ def test_a_stream_named_window_with_no_traffic_is_refused():
 
 
 def test_stream_drain_after_the_film_is_refused():
-    """`stream:drain` is opened after the film; on a measured 100K cell it was 7 ms long."""
     picked, _ = _stream_windows(
         [
             _window(
@@ -115,7 +112,7 @@ def test_stream_drain_after_the_film_is_refused():
 
 
 def test_the_drain_is_scored_when_the_reply_outlasts_the_film():
-    """Long replies outlast the film, so stream:drain is unaided and must be scored, not dropped."""
+    """Long replies outlast the film, so stream:drain is unaided and must be scored."""
     gap = _window("stream:gap3", kind = "gap", delta_task_ms = 900.0, chars_close = 3_000)
     drain = _window(
         "stream:drain",
@@ -140,7 +137,6 @@ def test_the_drain_is_scored_when_the_reply_outlasts_the_film():
 
 
 def test_an_action_window_is_still_not_unaided():
-    """Widening the unaided filter by a quiet kind must still exclude action windows, such as scrolls."""
     windows = [
         _window("stream:gap3", kind = "gap", max_frame_ms = 286.0),
         _window("stream:drain", kind = "stream", max_frame_ms = 300.0),
@@ -161,7 +157,6 @@ def test_a_window_whose_reply_shrank_is_refused_rather_than_signed():
 
 
 def test_a_trivial_character_gain_is_refused():
-    """The measured `action:send_turn` shape: 13 characters against 475 ms of blocked time."""
     picked, rejected = _stream_windows(
         [
             _window(
@@ -190,8 +185,6 @@ def test_more_timer_ticks_than_the_clamp_allows_is_excluded():
 
 
 def _unscoreable(window: dict, reason: str = "") -> dict:
-    """What `instruments/streamcost.py` writes when a frame failed to parse inside the window, or
-    an unterminated one was still buffered at its close."""
     sc = window["instruments"]["stream_cost"]
     sc["reply_chars_scoreable"] = False
     sc["wire_parse_failures_in_window"] = 1
@@ -203,15 +196,12 @@ def _unscoreable(window: dict, reason: str = "") -> dict:
 
 
 def test_a_window_the_instrument_marked_unscoreable_is_excluded_from_scoring():
-    """A window marked reply_chars_scoreable false must be excluded: its character count is short."""
     picked, rejected = _stream_windows([_unscoreable(_window("stream:gap1"))])
     assert picked == []
     assert any("short by an unknown amount" in reason for reason in rejected)
 
 
 def test_an_unscoreable_window_does_not_reach_the_cost_per_character():
-    """The rate is not merely nudged by an unscoreable window: with nothing else in the cell there
-    is no rate at all, and the reason travels instead of a number."""
     m = _stream_measures([_unscoreable(_window("stream:gap1"))])
     for key in STREAM_METRICS:
         assert m[key].value is None, (key, m[key])
@@ -219,7 +209,7 @@ def test_an_unscoreable_window_does_not_reach_the_cost_per_character():
 
 
 def test_a_payload_recorded_before_the_flag_existed_is_scored_exactly_as_before():
-    """Missing flag means scored: check `is False`, not falsiness, so pre-flag rows are not voided."""
+    """A missing flag means scored: check `is False`, not falsiness."""
     w = _window("stream:gap1")
     assert "reply_chars_scoreable" not in w["instruments"]["stream_cost"]
     picked, rejected = _stream_windows([w])
@@ -228,7 +218,6 @@ def test_a_payload_recorded_before_the_flag_existed_is_scored_exactly_as_before(
 
 
 def test_a_window_the_instrument_scored_is_still_admitted():
-    """The control. A flag that is present and true changes nothing."""
     w = _window("stream:gap1")
     w["instruments"]["stream_cost"]["reply_chars_scoreable"] = True
     picked, rejected = _stream_windows([w])
@@ -248,7 +237,6 @@ def test_the_rate_is_cost_per_thousand_streamed_characters():
 
 
 def test_cost_integrates_across_several_streaming_windows():
-    """Two windows of 900 ms over 3,000 characters each is the same RATE as one of them."""
     one = _stream_measures([_window("stream:gap1")])
     two = _stream_measures([_window("stream:gap1"), _window("stream:gap3")])
     assert two["stream_delta_cost_ms_per_kchar"].value == pytest.approx(
@@ -258,7 +246,6 @@ def test_cost_integrates_across_several_streaming_windows():
 
 
 def test_doubling_the_per_frame_cost_doubles_the_metric():
-    """The detection property. A metric that cannot move with an injected cost cannot detect one."""
     base = _stream_measures([_window("stream:gap1", delta_task_ms = 900.0)])
     heavy = _stream_measures([_window("stream:gap1", delta_task_ms = 1_800.0)])
     ratio = (
@@ -268,7 +255,6 @@ def test_doubling_the_per_frame_cost_doubles_the_metric():
 
 
 def test_a_longer_reply_at_the_same_per_character_cost_reads_the_same_rate():
-    """The point of normalising. Twice the characters at twice the cost is not a regression."""
     short = _stream_measures([_window("stream:gap1", delta_task_ms = 900.0, chars_close = 3_000)])
     long = _stream_measures([_window("stream:gap1", delta_task_ms = 1_800.0, chars_close = 6_000)])
     assert short["stream_delta_cost_ms_per_kchar"].value == pytest.approx(
@@ -290,7 +276,6 @@ def test_busy_percent_is_over_the_streaming_time_not_the_window():
 
 
 def test_the_worst_streaming_frame_excludes_the_action_windows():
-    """The separation this exists for: a 1,866 ms reasoning_toggle frame is not a streaming frame."""
     windows = [
         _window("stream:gap1", max_frame_ms = 100.2),
         _window(
@@ -306,9 +291,6 @@ def test_the_worst_streaming_frame_excludes_the_action_windows():
 
 
 def test_an_action_running_during_generation_does_not_set_the_worst_streaming_frame():
-    """MEASURED. `scroll_during_generation` runs mid-stream by design, so its window carries SSE
-    traffic AND a scroll. On a fast-tier 100K null it put a 1,738 ms worst frame into this metric
-    while the unaided stretch beside it peaked at 286 ms. A scroll is not a streaming stall."""
     windows = [
         _window("stream:gap3", max_frame_ms = 286.0),
         _window("action:scroll_during_generation", kind = "action", max_frame_ms = 1_738.0),
@@ -347,7 +329,6 @@ def test_an_empty_cell_names_that_rather_than_scoring_it():
 
 
 def test_a_frameless_streaming_window_poisons_the_pooled_streaming_frame_metrics():
-    """A frameless streaming window must poison the pooled metrics, not be answered for by its neighbour."""
     smooth = _window("stream:gap1", frame_gaps = [16.7] * 540, max_frame_ms = 16.7)
     frozen = _window("stream:gap2", duration_ms = 4_000.0, frame_gaps = [], max_frame_ms = None)
 
@@ -367,7 +348,6 @@ def test_a_frameless_streaming_window_poisons_the_pooled_streaming_frame_metrics
 
 
 def test_a_window_the_frame_recorder_was_never_installed_in_is_still_only_skipped():
-    """The control. Not-attempted is an absent instrument, not an unmeasured window."""
     smooth = _window("stream:gap1", frame_gaps = [16.7] * 540, max_frame_ms = 16.7)
     never = _window("stream:gap2", duration_ms = 4_000.0)
     never["instruments"]["frames"] = {"frames_attempted": False}
@@ -377,7 +357,6 @@ def test_a_window_the_frame_recorder_was_never_installed_in_is_still_only_skippe
 
 
 def test_a_recorder_that_died_partway_poisons_every_streaming_metric():
-    """A recorder that died partway poisons every streaming metric; a prefix rate hides the gap."""
     good = _window("stream:gap1")
     dead = _window("stream:gap2", duration_ms = 14_000.0, attempted = False)
     dead["instruments"]["stream_cost"]["unavailable"] = (
@@ -398,7 +377,6 @@ def test_a_recorder_that_died_partway_poisons_every_streaming_metric():
 
 
 def test_a_window_the_instrument_merely_skipped_does_not_poison_the_cell():
-    """Only a window reporting the recorder went away poisons the cell; a merely skipped window does not."""
     good = _window("stream:gap1")
     skipped = _window("stream:gap2", duration_ms = 14_000.0, attempted = False)
     assert "unavailable" not in skipped["instruments"]["stream_cost"]
@@ -415,7 +393,6 @@ def test_every_declared_stream_metric_is_produced():
 
 
 def test_a_gap_window_is_not_labelled_stream():
-    """Gap windows must be labelled gap, not stream, so the stream label means only stream:drain."""
     from studiobench.runtime.types import WINDOW_KINDS
     from studiobench.scene.schedule import SceneRunner
 

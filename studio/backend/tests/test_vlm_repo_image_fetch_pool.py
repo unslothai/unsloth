@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image + text rows naming repo files fetch them on a pool, with the same output as one at a time."""
-
 import random
 import threading
 import time
@@ -56,7 +54,7 @@ def _convert(workers, monkeypatch, tmp_path):
     ds = Dataset.from_dict(
         {
             "image": [f"{i}.png" if i % 5 else f"images/{i}.png" for i in range(N)],
-            # A list caption is picked with the global random module, so the pick order must not move.
+            # List captions show each row keeps its own pick under pooled fetches.
             "text": [[f"cap {i} a", f"cap {i} b", f"cap {i} c"] for i in range(N)],
         }
     )

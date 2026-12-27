@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO PrefixGrouper engages only when the forward that runs applies prefix_seg_info.
-
-A transformers / generic / compiled forward takes prefix_seg_info through **kwargs and drops it, so
-completion 2 of a group attends to completion 1. On a tiny Qwen3 that is a 0.036-nat old / ref
-log-prob error, inside the 0.7-nat self-verify, giving step-1 KL 5e-5 instead of 1e-11.
-"""
+"""A forward that drops prefix_seg_info lets completion 2 attend to completion 1, below self-verify's limit."""
 
 import ast
 import functools
@@ -54,6 +49,9 @@ def _load_prefix_grouper():
 pg = _load_prefix_grouper()
 
 
+_HARNESS_PACKAGE = "_unsloth_models_under_test"
+
+
 def _top_level(path, names):
     tree = ast.parse(path.read_text(encoding = "utf-8"), filename = str(path))
     body = [
@@ -65,7 +63,18 @@ def _top_level(path, names):
             and any(isinstance(t, ast.Name) and t.id in names for t in node.targets)
         )
     ]
-    namespace = {"re": re, "inspect": inspect, "functools": functools}
+    namespace = {
+        "re": re,
+        "inspect": inspect,
+        "functools": functools,
+        # Stand-in package: relative imports load sibling files without unsloth/models/__init__ (GPU init).
+        "__name__": f"{_HARNESS_PACKAGE}.{path.stem}",
+        "__package__": _HARNESS_PACKAGE,
+    }
+    if _HARNESS_PACKAGE not in sys.modules:
+        package = types.ModuleType(_HARNESS_PACKAGE)
+        package.__path__ = [str(path.parent)]
+        sys.modules[_HARNESS_PACKAGE] = package
     exec(compile(ast.Module(body = body, type_ignores = []), str(path), "exec"), namespace)
     return namespace
 
@@ -75,8 +84,6 @@ def _model(
     layers = None,
     config_layers = "auto",
 ):
-    """A decoder whose layer i runs attention_forwards[i] as its attention class forward."""
-
     class Config:
         pass
 
@@ -137,8 +144,7 @@ def test_model_declaration_overrides_detection():
 
 
 def test_pre_patch_gate_applies_only_on_marked_modules():
-    """pre_patch's gate copies the fast forward's attributes (functools.wraps), so the class method
-    carries the mark either way; only modules marked by mark_unsloth_fast_path run it."""
+    """The gate copies the fast forward's mark via functools.wraps; only marked modules run it."""
     llama = _top_level(MODELS / "llama.py", {"_gated_method", "running_forward", "_MISSING"})
     gated = llama["_gated_method"](torch.nn.Module, "forward", _marked_forward, _plain_forward)
     assert getattr(gated, MARK, False) is True
@@ -156,7 +162,7 @@ def test_pre_patch_gate_applies_only_on_marked_modules():
 def test_prefix_grouper_enabled_checks_the_model(monkeypatch):
     monkeypatch.setattr(pg, "_ENABLED", True)
     monkeypatch.setattr(pg, "compile_check_failed", lambda: None)
-    assert pg.prefix_grouper_enabled() is True  # no model: the previous behaviour
+    assert pg.prefix_grouper_enabled() is True
     assert pg.prefix_grouper_enabled(_model([_marked_forward, _marked_forward])) is True
     assert pg.prefix_grouper_enabled(_model([_plain_forward, _plain_forward])) is False
     monkeypatch.setattr(pg, "_ENABLED", False)
@@ -233,7 +239,7 @@ def test_zoo_gate_patch_passes_the_model():
     patched = patch_gate(_ZOO_LIKE)
     assert patched.count("_pg_enabled_fn(unwrapped_model)") == 1
     assert "_pg_enabled_fn()" not in patched
-    assert patch_gate(patched) == patched  # already patched: unchanged
+    assert patch_gate(patched) == patched
     namespace = {}
     exec(patched, namespace)
     seen = []

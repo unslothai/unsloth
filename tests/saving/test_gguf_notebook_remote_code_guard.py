@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Notebook GGUF export keeps convert_hf_to_gguf.py to the load's trust_remote_code decision.
-
-The converter loads several architectures' tokenizers with trust_remote_code=True. Without
-consent at load time, the converter child gets an HF_MODULES_CACHE no directory can be created
-at, so a checkpoint's auto_map code cannot be imported there (Studio's export does the same).
-"""
+"""Untrusted loads give the GGUF converter an uncreatable HF_MODULES_CACHE to block auto_map code."""
 
 from __future__ import annotations
 
@@ -48,7 +43,6 @@ class _FakeModel:
 
 
 def _cache_seen_by_converter(monkeypatch, save_mod, tmp_path, model, tokenizer):
-    """Drive `save_pretrained_gguf` with the converter stubbed; return HF_MODULES_CACHE as the converter sees it."""
     seen = {}
     monkeypatch.setattr(save_mod, "_is_vlm", lambda _m: False)
     monkeypatch.setattr(save_mod, "_is_gpt_oss", lambda _m: False)
@@ -89,7 +83,7 @@ def test_untrusted_load_blocks_converter_remote_code(monkeypatch, tmp_path, save
     cache = _cache_seen_by_converter(monkeypatch, save_mod, tmp_path, model, _FakeTokenizer())
     assert cache != preset
     assert _is_uncreatable(cache)
-    assert os.environ[_KEY] == preset  # restored after the export
+    assert os.environ[_KEY] == preset
 
 
 def test_untrusted_load_restores_unset_cache(monkeypatch, tmp_path, save_mod):
@@ -159,8 +153,6 @@ def _child_loads_with_trust(checkpoint, env):
 
 
 def test_guarded_env_stops_a_child_from_running_auto_map_code(tmp_path, save_mod):
-    """The mechanism itself: a converter-like child that asks for trust_remote_code=True runs the
-    checkpoint's auto_map code with a normal cache, and cannot under the guard."""
     marker = tmp_path / "ran.txt"
     checkpoint = tmp_path / "ckpt"
     _write_remote_code_checkpoint(checkpoint, marker)

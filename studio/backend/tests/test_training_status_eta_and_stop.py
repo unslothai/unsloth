@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/train/status reports eta and elapsed time, and a stopped run never reads "Training completed"."""
-
 from __future__ import annotations
 
 import asyncio
@@ -50,6 +48,30 @@ def test_a_stop_during_the_drafter_phase_reads_stopped_and_keeps_the_save(monkey
     assert st.phase == "stopped"
     assert st.message == "Training stopped. Model saved to /tmp/out"
     assert st.details["output_dir"] == "/tmp/out"
+
+
+def test_a_stop_with_nothing_saved_clears_the_run_output_dir(monkeypatch):
+    b = _running(monkeypatch)
+    b._should_stop = True
+    b._handle_event({"type": "output_dir", "output_dir": "/tmp/out"})
+    b._handle_event(
+        {
+            "type": "complete",
+            "output_dir": None,
+            "saved": False,
+            "status_message": "Training stopped",
+        }
+    )
+    assert _status().details["output_dir"] is None
+    assert b._terminal_finalize_payload["status"] == "stopped"
+    assert b._terminal_finalize_payload["clear_output_dir"] is True
+
+
+def test_a_saved_stop_keeps_the_run_output_dir(monkeypatch):
+    b = _running(monkeypatch)
+    b._should_stop = True
+    b._handle_event({**_DONE, "status_message": "Training stopped"})
+    assert b._terminal_finalize_payload["clear_output_dir"] is False
 
 
 def test_a_cancelled_message_with_a_period_counts_as_stopped(monkeypatch):

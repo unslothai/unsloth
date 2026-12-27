@@ -33,7 +33,7 @@ pub(super) enum ManagedProbe {
     Missing,
     Ready { bin: PathBuf },
     Stale { bin: PathBuf, reason: String },
-    /// The install could not be inspected, not found wanting: nothing to repair until the profile is back.
+    /// Uninspectable install: no repair until profile returns.
     Unavailable { reason: String },
 }
 
@@ -43,7 +43,6 @@ pub(super) enum BackendProbe {
     Ready { port: u16 },
     Old { port: u16, reason: String },
     ExternalConflict { port: u16, reason: String },
-    /// Answered but reports no install id: maybe a tunnelled remote or a pre-id install. Launch
-    /// skips the port; a mutation refuses only if a live local process is attributable to us.
+    /// No install id: mutations refuse only if a local process is ours.
     Unrelated { port: u16, reason: String },
 }

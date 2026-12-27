@@ -79,7 +79,6 @@ test("a settled cache inventory terminates the dataset re-check promptly", () =>
 });
 
 test("a churning cache inventory cannot drive unbounded dataset re-checks", () => {
-  // sizeBytes changes on every poll while downloading, so without a bound the store re-fires forever.
   const { requests, terminated } = driveStoreRetryLoop(true);
   assert.ok(
     terminated,
@@ -124,7 +123,6 @@ test("switching dataset selection starts a fresh re-check budget", () => {
   );
 });
 
-// The budget key must include every user-chosen dimension, not just dataset + split.
 for (const [label, override] of [
   ["subset", { subset: "fr" }],
   ["streaming mode", { streaming: true }],
@@ -141,7 +139,7 @@ for (const [label, override] of [
 }
 
 test("a moving cache path does NOT refresh the budget", () => {
-  // cachePath advances during a download; keying on it would mint a fresh budget every poll.
+  // cachePath advances during a download, so it must not key the budget.
   resetDatasetCacheRecheckBudget();
   const key = datasetCacheRecheckKey(selection());
   drain(key);

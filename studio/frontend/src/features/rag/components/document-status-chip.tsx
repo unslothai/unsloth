@@ -9,6 +9,7 @@ import { Folder02Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactElement, ReactNode } from "react";
 import type { DocumentStatus } from "../types/rag";
+import { UNREAD_PAGES_HELP, runningPercent, unreadPagesNote } from "./source-folder-copy";
 
 export const STAGE_LABELS: Record<string, string> = {
   parsing: "Reading document",
@@ -25,10 +26,12 @@ export function DocumentStatusChip({
   progress,
   stage,
   error,
+  unreadPages,
   onRemove,
   onOpen,
   openTrigger,
   onRetry,
+  title,
   shared = false,
 }: {
   filename: string;
@@ -36,17 +39,19 @@ export function DocumentStatusChip({
   progress?: number | null;
   stage?: string | null;
   error?: string | null;
+  unreadPages?: number[];
   onRemove?: () => void;
-  /** Makes the name a button that opens the source. */
   onOpen?: () => void;
-  /** Hands that button to a viewer that owns its own open state (e.g. a dialog trigger). */
+  /** For a viewer that owns its open state, e.g. a dialog trigger. */
   openTrigger?: (trigger: ReactElement) => ReactNode;
   onRetry?: () => void;
-  /** Indexed for the whole project rather than this one chat: swap the file
-   * glyph for a folder so the two scopes are told apart at a glance. */
+  /** Hover text; an error still wins. */
+  title?: string;
+  /** Indexed for the whole project, not just this chat. */
   shared?: boolean;
 }) {
   const processing = status === "pending" || status === "running";
+  const partly = status === "completed" && Boolean(unreadPages?.length);
   const openable = status === "completed" && (onOpen || openTrigger);
   const nameButton = openable ? (
     <button
@@ -64,6 +69,9 @@ export function DocumentStatusChip({
       size="sm"
       title={
         error ??
+        (partly && unreadPages
+          ? `${filename} — ${unreadPagesNote(unreadPages)}. ${UNREAD_PAGES_HELP}`
+          : title) ??
         (processing && stage && STAGE_LABELS[stage]
           ? `${filename} — ${STAGE_LABELS[stage]}`
           : shared
@@ -73,6 +81,7 @@ export function DocumentStatusChip({
       className={cn(
         "rounded-full inline-flex items-center gap-1.5 max-w-[calc(16rem*var(--ui-space-scale,1))]",
         status === "failed" && "border-destructive/40 text-destructive",
+        partly && "border-amber-600/50 dark:border-amber-400/50",
       )}
     >
       <HugeiconsIcon
@@ -89,21 +98,20 @@ export function DocumentStatusChip({
       ) : (
         <span className="truncate">{filename}</span>
       )}
-      {status === "failed" && onRetry ? (
+      {(status === "failed" || partly) && onRetry ? (
         <button
           type="button"
           onClick={onRetry}
-          aria-label={`Retry ${filename}`}
+          aria-label={`${partly ? "Read again" : "Retry"} ${filename}`}
           className="shrink-0 text-ui-10 font-medium underline-offset-2 hover:underline"
         >
-          Retry
+          {partly ? "Read again" : "Retry"}
         </button>
       ) : null}
-      {/* spinner while indexing, else close button */}
       {processing ? (
         <span className="flex shrink-0 items-center gap-1 text-ui-10 text-muted-foreground">
           {progress != null
-            ? `${Math.round(progress <= 1 ? progress * 100 : progress)}%`
+            ? `${runningPercent(progress)}%`
             : null}
           <Spinner className="size-3.5" />
         </span>

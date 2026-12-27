@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Hub filters image and video generation separately, though both stay one "diffusion"
-// capability for loading and the Images and Video pages.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -21,7 +18,6 @@ const {
 test("video models are video gen, image models image gen", () => {
   assert.deepEqual(generationKinds(["diffusers"], "text-to-video", "Wan-AI/Wan2.2-T2V"), { image: false, video: true });
   assert.deepEqual(generationKinds(["diffusers"], "text-to-image", "black-forest-labs/FLUX.1-dev"), { image: true, video: false });
-  // A video family named without a video tag still counts as video.
   assert.equal(generationKinds(["diffusers"], undefined, "tencent/HunyuanVideo").video, true);
   // MiniMax-H3's pipeline, which the Video page runs.
   assert.deepEqual(generationKinds(["diffusers"], "image-text-to-video", "MiniMaxAI/MiniMax-H3"), { image: false, video: true });
@@ -29,7 +25,6 @@ test("video models are video gen, image models image gen", () => {
     detectCapabilities([], "image-text-to-video", "MiniMaxAI/MiniMax-H3").find((c) => c.key === "diffusion"),
     { key: "diffusion", label: "Video gen" },
   );
-  // A generator with no signal either way is taken for an image model.
   assert.deepEqual(generationKinds(["diffusers"], undefined, "someone/custom-gen"), { image: true, video: false });
 });
 
@@ -115,7 +110,6 @@ test("Uploader is a two-way toggle between Unsloth and every uploader", () => {
 test("a video signal wins over image tags, and family names are read from the repo name", () => {
   // Several video repos carry an image tag for their first-frame path.
   assert.deepEqual(generationKinds(["diffusers", "text-to-image"], "image-to-video", "Wan-AI/Wan2.2-I2V"), { image: false, video: true });
-  // An image model published by a video org stays an image model.
   assert.deepEqual(generationKinds(["diffusers"], undefined, "hunyuanvideo-community/HunyuanImage-2.1"), { image: true, video: false });
 });
 
@@ -206,9 +200,15 @@ test("capabilities light the filter dot only where they apply", () => {
   assert.match(readSrc("features/hub/catalog/model-search-filters.tsx"), /\(modelSections && capabilities\.length > 0\)/);
 });
 
-test("Cosmos3's Nano and Edge are video gen; its Reasoner, Policy, Sim / Transfer and FP8 repos are not", () => {
+test("Cosmos3's Nano and Edge (and their FP8 builds) are video gen; its Reasoner, Policy and Sim / Transfer repos are not", () => {
   const tags = ["diffusers", "safetensors", "cosmos3", "cosmos3_edge"];
-  for (const id of ["nvidia/Cosmos3-Nano", "nvidia/Cosmos3-Edge", "someone/cosmos3_edge"]) {
+  for (const id of [
+    "nvidia/Cosmos3-Nano",
+    "nvidia/Cosmos3-Edge",
+    "someone/cosmos3_edge",
+    "nvidia/Cosmos3-Nano-FP8",
+    "nvidia/Cosmos3-Edge-FP8",
+  ]) {
     assert.equal(isVideoFamilyName(id), true, id);
     assert.deepEqual(generationKinds(tags, undefined, id), { image: false, video: true }, id);
     const diffusion = detectCapabilities(tags, undefined, id).find((c) => c.key === "diffusion");
@@ -219,8 +219,10 @@ test("Cosmos3's Nano and Edge are video gen; its Reasoner, Policy, Sim / Transfe
     "unsloth/Cosmos3-Nano-Reasoner-GGUF",
     "nvidia/Cosmos3-Edge-Policy-DROID",
     "nvidia/Cosmos3-Nano-Sim-Transfer",
-    "nvidia/Cosmos3-Nano-FP8",
+    "nvidia/Cosmos3-Nano-Sim-Transfer-FP8",
+    "nvidia/Cosmos3-Nano-FP8-Reasoner",
     "nvidia/Cosmos3-Super",
+    "nvidia/Cosmos3-Super-FP8",
     "nvidia/Cosmos3-Edgeless",
     "cosmos3-edge-lab/some-model",
   ]) {

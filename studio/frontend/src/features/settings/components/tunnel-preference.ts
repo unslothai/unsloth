@@ -33,7 +33,7 @@ export function writeUseTunnelPref(value: boolean): void {
     try {
       window.localStorage.setItem(USE_TUNNEL_KEY, value ? "true" : "false");
     } catch {
-      // keep the in-memory value when persistent storage is unavailable.
+      // Keep the in-memory value if storage fails.
     }
   }
   for (const listener of useTunnelListeners) {

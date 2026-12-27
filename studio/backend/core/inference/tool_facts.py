@@ -1,29 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the chat tool loop may assume about a tool, keyed by the function name the model calls."""
-
 from __future__ import annotations
 
 from typing import Any, Mapping
 
 from core.inference.browser_agent import BROWSER_TOOL_NAMES
+from core.inference.computer_use import COMPUTER_TOOL_NAMES
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 
-# Never deduplicated: an identical call is new work (the page as it is now, another image).
-REPEATABLE = BROWSER_TOOL_NAMES | MEDIA_CHAT_TOOLS
+STEPWISE = BROWSER_TOOL_NAMES | COMPUTER_TOOL_NAMES
+# Never deduplicated: an identical call is new work.
+REPEATABLE = STEPWISE | MEDIA_CHAT_TOOLS | {"background_task"}
 _BUILT_IN_READS = frozenset({"view_image"})
-# Unsloth's own tools where an identical call is new work: get_job's answer moves while a job runs,
-# and a generator with no seed draws a fresh one.
+# MCP tools are excluded: readOnlyHint is the server's claim.
+_BUILT_IN_SAFE_RERUNS = frozenset({"web_search", "read_skill"})
+# In these tools an identical call is new work.
 _STUDIO_REPEATS = frozenset({"get_job", "generate_image", "generate_audio", "generate_video"})
 _mcp_polls: set[str] = set()
-# readOnlyHint MCP functions; trusting the hint only makes deduplication stricter.
 _mcp_reads: set[str] = set()
 
 
-# Results blocked until the user acts: telling the user what to do is the answer, not a stall.
+ASK_USER_TOOL_NAME = "ask_user"
+
 AWAITS_USER = ("[needs_user_load",)
-# Blocked on the user only when the hint says so: an agent with load_model or unload_model can act on it itself.
 AWAITS_USER_WHEN_ASKED = ("[not_loaded", "[multi_model_always")
 ASKS_THE_USER = "Ask the user to "
 
@@ -57,3 +57,7 @@ def repeatable(name: Any) -> bool:
 
 def reads_only(name: Any) -> bool:
     return name in _BUILT_IN_READS or name in _mcp_reads
+
+
+def safe_to_rerun(name: Any) -> bool:
+    return name in _BUILT_IN_SAFE_RERUNS

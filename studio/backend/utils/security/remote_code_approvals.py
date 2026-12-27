@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-user approval cache skips only the dialog, honored only on matching fingerprint, rules
-version and SHA; gate always re-scans, never stores CRITICAL; errors mean ask again, never auto-
-approve."""
+"""This approval cache only skips the dialog; the gate still re-scans, and errors never approve."""
 
 from __future__ import annotations
 
@@ -21,13 +19,13 @@ from utils.paths import storage_roots
 from hub.services.models import account_access
 from utils.account_context import current_account_id, is_owner_context
 from utils.security.remote_code_scan import CRITICAL, SCAN_RULES_VERSION
+from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
 
 _SCHEMA_VERSION = 1
 _lock = threading.RLock()
 
-# Re-exported so the gate can compare a stored approval's ruleset to the live one.
 SCANNER_VERSION = SCAN_RULES_VERSION
 
 
@@ -50,15 +48,8 @@ def _store_path():
     return storage_roots.account_path("security/remote_code_approvals.json")
 
 
-def _env_offline() -> bool:
-    return os.environ.get("HF_HUB_OFFLINE", "").lower() in ("1", "true", "yes") or os.environ.get(
-        "TRANSFORMERS_OFFLINE", ""
-    ).lower() in ("1", "true", "yes")
-
-
 def approval_target_key(targets) -> str:
-    """Stable key for the combined load unit (a LoRA pins adapter + base together), using
-    the same casing normalization as the fingerprint so identity never disagrees."""
+    """Casing is normalized as in the fingerprint, so identity never disagrees."""
     from utils.security.consent import _fingerprint_target_key
 
     keys = sorted(_fingerprint_target_key(t) for t in dict.fromkeys(targets) if t)
@@ -66,11 +57,9 @@ def approval_target_key(targets) -> str:
 
 
 def _load() -> dict:
-    """Parsed store, or an empty skeleton on any error (fail-safe = re-prompt)."""
     try:
         with open(_store_path(), encoding = "utf-8-sig") as f:
             data = json.load(f)
-        # Validate the shape too: a hand-edited non-dict ``subjects`` must fail safe, not crash.
         if (
             isinstance(data, dict)
             and data.get("version") == _SCHEMA_VERSION
@@ -85,7 +74,6 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    """Atomic write (tmp + os.replace), best-effort 0600."""
     path = _store_path()
     storage_roots.ensure_dir(path.parent)
     tmp = path.parent / f".{path.name}.tmp-{os.getpid()}"
@@ -107,7 +95,6 @@ def _save(data: dict) -> None:
 
 @contextlib.contextmanager
 def _file_lock():
-    """Cross-process lock around the read-modify-write, since two processes could clobber an entry written by the other; a no-op when OS locking is unavailable."""
     path = _store_path()
     try:
         storage_roots.ensure_dir(path.parent)
@@ -140,8 +127,7 @@ def _file_lock():
 
 
 def lookup(subject: str, target_key: str) -> Optional[StoredApproval]:
-    """The stored approval for (subject, target_key), or None. A CRITICAL entry (e.g. a
-    hand-edited store) is refused so it can never seed an approval."""
+    """CRITICAL entries are refused, so a hand-edited store can never seed an approval."""
     if account_access.managed_account():
         subject = current_account_id()
     if not subject or cache_disabled():
@@ -163,9 +149,6 @@ def lookup(subject: str, target_key: str) -> Optional[StoredApproval]:
 
 
 def approved_local_fingerprint(subject: str, approved_as, load_dir: str) -> Optional[str]:
-    """The consent fingerprint of *load_dir*'s remote code when *subject* approved that exact
-    code under any id in *approved_as* (one id or several) with the current ruleset, else None.
-    Only an external auto_map repo is fetched; the rest is read from disk."""
     from utils.paths import is_local_path
     from utils.security.consent import _fingerprint_target_key
     from utils.security.remote_code_scan import (
@@ -198,7 +181,7 @@ def approved_local_fingerprint(subject: str, approved_as, load_dir: str) -> Opti
         )
 
     for target, stored in approvals:
-        # A Hub approval fingerprinted "a/b.py"; a local one, like the worker, "a\\b.py" on Windows.
+        # Hub approvals fingerprinted "a/b.py"; local ones, like the worker, "a\\b.py" on Windows.
         name_of = str if is_local_path(target) else (lambda n: pathlib.PurePath(n).as_posix())
         if keyed(target, name_of) == stored.fingerprint:
             return keyed(load_dir)
@@ -214,7 +197,7 @@ def record(
     max_severity: Optional[str],
     scanner_version: int = SCANNER_VERSION,
 ) -> None:
-    """Persist a user's explicit approval. CRITICAL is never stored."""
+    """CRITICAL is never stored."""
     if account_access.managed_account():
         subject = current_account_id()
     if not subject or not fingerprint or cache_disabled() or max_severity == CRITICAL:
@@ -236,7 +219,6 @@ def record(
 
 
 def forget(subject: str, target_key: str) -> None:
-    """Drop an approval (e.g. the user declined / discarded the download)."""
     if account_access.managed_account():
         subject = current_account_id()
     if not subject:
@@ -249,7 +231,6 @@ def forget(subject: str, target_key: str) -> None:
 
 
 def clear() -> None:
-    """Test helper: drop the on-disk store."""
     with _lock:
         try:
             _store_path().unlink(missing_ok = True)
@@ -263,7 +244,7 @@ def resolve_commit_sha(target: str, hf_token: Optional[str] = None) -> Optional[
     from utils.paths import is_local_path
 
     try:
-        if is_local_path(target) or _env_offline():
+        if is_local_path(target) or hf_env_offline():
             return None
         from huggingface_hub import HfApi
         return HfApi().model_info(target, token = hf_token).sha
@@ -273,9 +254,7 @@ def resolve_commit_sha(target: str, hf_token: Optional[str] = None) -> Optional[
 
 
 def resolve_combined_sha(targets, hf_token: Optional[str] = None) -> Optional[str]:
-    """Combined SHA over the primary targets; None if ANY is unresolvable. A cheap secondary
-    gate only -- the fingerprint (which also covers external auto_map repos) stays
-    authoritative, so a None here just falls back to the fingerprint, never weakens it."""
+    """A None result falls back to the fingerprint and never weakens it."""
     from utils.security.consent import _fingerprint_target_key
 
     parts = []

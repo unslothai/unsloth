@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Vendor installers exit on unknown options, so a dropped speed-only flag must not turn CI red."""
+"""Vendor installers exit on unknown options; a dropped speed-only flag must not turn CI red."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ def _function(name: str) -> str:
 
 
 def _hermes_args() -> list[str]:
-    """The options the hermes recipe passes, exactly as the script writes them."""
     match = re.search(
         rf'curl_bash "{re.escape(HERMES_URL)}" \\\n(.*?)\\\n',
         _source(),
@@ -49,7 +48,6 @@ def _installer(
     known: list[str],
     preamble: str = "",
 ) -> Path:
-    """A vendor installer: records its arguments, and exits on any it does not parse."""
     record = tmp_path / "argv"
     labels = "|".join(known)
     script = tmp_path / "install.sh"
@@ -87,6 +85,23 @@ def _received(tmp_path: Path) -> list[str]:
     return (tmp_path / "argv").read_text(encoding = "utf-8").split()
 
 
+@pytest.mark.parametrize("channel, package", [("stable", "opencode-ai"), ("v2", "@opencode/cli")])
+def test_opencode_installs_the_released_cli(tmp_path, channel, package):
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            'npm() { echo "$@" >> argv; }\nOPENCODE_CHANNEL="$1" source "$2" opencode',
+            "bash",
+            channel,
+            str(SCRIPT),
+        ],
+        cwd = tmp_path,
+        check = True,
+    )
+    assert _received(tmp_path) == ["install", "-g", package]
+
+
 def test_the_hermes_recipe_installs_once_the_vendor_drops_no_skills(tmp_path: Path) -> None:
     installer = _installer(
         tmp_path,
@@ -113,7 +128,6 @@ def test_a_flag_is_not_kept_for_a_longer_one_that_starts_with_it(tmp_path: Path)
 
 
 def test_a_required_flag_the_installer_dropped_still_fails(tmp_path: Path) -> None:
-    """Only the ?-marked niceties are forgiven: losing one we depend on is real drift."""
     installer = _installer(tmp_path, ["--skip-setup"])
     result = _curl_bash(tmp_path, installer, ["--non-interactive", "?--skip-setup"])
     assert result.returncode != 0
@@ -121,7 +135,6 @@ def test_a_required_flag_the_installer_dropped_still_fails(tmp_path: Path) -> No
 
 
 def test_a_removed_flag_still_named_outside_the_parser_is_not_kept(tmp_path: Path) -> None:
-    """A comment, help text or migration note naming the old option is not a case label."""
     preamble = (
         "# removed --no-skills) in favour of always syncing skills\n"
         'usage() { echo "  --no-skills)  gone: skills always sync"; }\n'

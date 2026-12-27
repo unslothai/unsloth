@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""gpt-oss fused BF16 checkpoint + load_in_4bit must not go through zoo's bnb split-expert classes (random experts)."""
 
 import os
 from types import SimpleNamespace
@@ -22,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401  (patches before transformers)
 from unsloth.models import loader_utils
@@ -48,8 +33,7 @@ def test_fused_4bit_refused_in_float16():
 
 
 def test_fused_4bit_float32_refused_without_bfloat16():
-    # gpt-oss is FORCE_FLOAT32: without bfloat16 a float32 request still loads float16 weights, so the
-    # fused 4-bit path ran float16 hidden states into a float32 router (Half and Float addmm on T4).
+    # Without bfloat16, float32 still loads float16 weights; Half and Float addmm fails on T4.
     with pytest.raises(NotImplementedError, match = "dtype = torch.float32 does not help"):
         loader_utils.refuse_gpt_oss_fused_4bit_float16(torch.float32, supports_bfloat16 = False)
     with pytest.raises(NotImplementedError, match = "overflow"):
@@ -86,9 +70,9 @@ def test_fused_checkpoint_detection():
 @pytest.mark.parametrize(
     "config, expected",
     [
-        (SimpleNamespace(), "gpt_oss,"),  # fused BF16: no bnb split classes
+        (SimpleNamespace(), "gpt_oss,"),
         (SimpleNamespace(quantization_config = BNB_QC), "gpt_oss,_load_in_4bit_"),
-        (None, "gpt_oss,_load_in_4bit_"),  # unknown config: unchanged behaviour
+        (None, "gpt_oss,_load_in_4bit_"),
     ],
 )
 def test_sync_token(monkeypatch, config, expected):
@@ -175,7 +159,6 @@ def test_bf16_checkpoint_loads_real_weights_in_4bit(tmp_path):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU for bitsandbytes")
 def test_bf16_checkpoint_4bit_generate_matches_prefill(tmp_path):
-    """One-token decode on the fused Params4bit experts gives the prefill (module forward) logits."""
     pytest.importorskip("bitsandbytes")
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -223,8 +206,8 @@ def test_bf16_checkpoint_4bit_generate_matches_prefill(tmp_path):
 @pytest.mark.parametrize(
     "name, config, load_in_4bit, keeps",
     [
-        ("unsloth/gpt-oss-20b-BF16", SimpleNamespace(), True, False),  # bnb 4-bit
-        ("unsloth/gpt-oss-20b-BF16", SimpleNamespace(), False, True),  # 8-bit: as before the PR
+        ("unsloth/gpt-oss-20b-BF16", SimpleNamespace(), True, False),
+        ("unsloth/gpt-oss-20b-BF16", SimpleNamespace(), False, True),
         ("openai/gpt-oss-20b", SimpleNamespace(quantization_config = MXFP4_QC), True, True),
         ("openai/gpt-oss-120b", SimpleNamespace(quantization_config = MXFP4_QC), False, True),
         ("unsloth/Llama-3.2-1B", SimpleNamespace(), False, False),

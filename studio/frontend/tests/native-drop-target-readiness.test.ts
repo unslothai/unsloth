@@ -10,7 +10,6 @@ class FakeElement {
 }
 
 const zone = new FakeElement();
-// The stub fills these: `installed` settles the listener install, `deliver` is its callback.
 const control: {
   installed?: () => void;
   deliver?: (event: {
@@ -21,7 +20,7 @@ const control: {
 Object.assign(globalThis, {
   __TAURI_WINDOW_STUB__: control,
   HTMLElement: FakeElement,
-  // lib/api-base reads this to decide it is running inside the desktop app.
+  // lib/api-base reads this to detect the desktop app.
   window: {
     __TAURI_INTERNALS__: {},
     devicePixelRatio: 1,
@@ -36,7 +35,7 @@ const { nativeDropTargetAt, registerNativeDropTarget } = await import(
   "../src/features/native-intents/native-drop-targets.ts"
 );
 
-/** The install is a dynamic import, so wait on the condition, not a tick count. */
+/** A dynamic import needs more than ticks. */
 async function until(condition: () => boolean, what: string) {
   for (let i = 0; i < 500 && !condition(); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -49,7 +48,6 @@ registerNativeDropTarget(zone as unknown as HTMLElement, {
   onDrop: (paths) => dropped.push(paths),
 });
 
-// Claim only after the async listener is installed, or drops land nowhere.
 test("a target is not claimed until its listener is installed", async () => {
   await until(() => control.installed !== undefined, "the drag-drop install");
   assert.equal(nativeDropTargetAt({ x: 10, y: 10 }), null);

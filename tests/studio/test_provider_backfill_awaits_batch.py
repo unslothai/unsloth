@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sync must await the backfill, and the batch must settle, not reject on the first failure."""
-
 from __future__ import annotations
 
 import re
@@ -32,14 +30,12 @@ TAIL_START = "if (isCurrent && !isCurrent()) return existingProviders;"
 
 
 def _helper_source() -> str:
-    """settleTasksIfCurrent, verbatim."""
     text = read(RECONCILIATION)
     assert text.count("export async function settleTasksIfCurrent") == 1
     return slice_between(text, "export async function settleTasksIfCurrent", "\nexport ")
 
 
 def _tail_source() -> str:
-    """The awaiting tail of syncExternalProvidersFromBackend, verbatim."""
     text = read(SYNC_PROVIDERS)
     assert text.count(TAIL_END) == 1, "the sync no longer ends in a single return"
     end = text.index(TAIL_END) + len(TAIL_END) - len("\n}")
@@ -47,24 +43,25 @@ def _tail_source() -> str:
     return text[start:end]
 
 
-# The sliced tail runs inside syncBackfillTail, so every local of the sync it reads must be one of these.
+# Every sync local the sliced tail reads must be listed here.
 TAIL_PARAMS = (
     "backfillTasks",
     "isCurrent",
     "existingProviders",
     "syncedProviders",
     "registryRows",
+    "enabledIds",
+    "syncedRows",
 )
 
 
 def _sync_locals_read_by_tail() -> set[str]:
-    """Locals (and parameters) of syncExternalProvidersFromBackend that the sliced tail reads."""
     text = read(SYNC_PROVIDERS)
     start = text.index("export async function syncExternalProvidersFromBackend(")
     tail = _tail_source()
     body = text[start : text.index(tail, start)]
     names = set()
-    # Function-scope declarations only (two-space indent); nested blocks cannot leak into the tail.
+    # Function-scope declarations only; nested blocks cannot leak into the tail.
     for group in re.findall(r"^  (?:const|let|var)\s+(\[[^\]]*\]|\{[^}]*\}|\w+)", body, re.M):
         names.update(re.findall(r"\b[A-Za-z_]\w*\b", group.split("=")[0]))
     signature = body[: body.index(")")]
@@ -78,6 +75,10 @@ def _harness_source() -> str:
             """
         // @ts-nocheck
         // ---- PRELUDE: the sliced tail reads only through its parameters ----
+        const disabledWrites = [];
+        const useExternalProvidersStore = {
+          getState: () => ({ setDisabledProviders: (rows) => disabledWrites.push(rows) }),
+        };
         // ---- PRELUDE ENDS: verbatim studio source follows ----
         """
         )
@@ -115,6 +116,8 @@ const returned = await syncBackfillTail(
   () => true,
   ["existing"],
   ["synced"],
+  [],
+  new Set(),
   [],
 );
 const finishedWhenSyncResolved = [...finished];

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO compute_loss buckets metrics by model.training like TRL: control.should_evaluate is
-False under eval_on_start and a standalone evaluate(), which filed eval kl into "train"."""
+"""control.should_evaluate is False under eval_on_start and a standalone evaluate()."""
 
 from __future__ import annotations
 
@@ -30,6 +29,7 @@ HELPERS = {
     "_unsloth_grpo_flush_metrics",
     "_unsloth_grpo_defer_metric",
     "_unsloth_grpo_refuse_boundary_blind_packing",
+    "_unsloth_grpo_refuse_rank_local_forwards",
 }
 BATCH, PROMPT, COMPLETION = 2, 3, 4
 
@@ -43,7 +43,6 @@ def _compute_loss(completion_length, coef_1 = None):
     source = namespace["grpo_trainer_compute_loss"]("compute_loss", "")
 
     def grpo_compute_loss_slow(*args, **kwargs):
-        # Stands in for unsloth_zoo's loss; returns the tuple compute_loss unpacks.
         ones = torch.ones(BATCH, COMPLETION)
         return (
             torch.tensor(1.0),
@@ -109,7 +108,6 @@ def _inputs():
     ("training", "should_evaluate", "bucket"),
     [
         (True, False, "train"),
-        # eval_on_start=True or a standalone trainer.evaluate(): flag still False.
         (False, False, "eval"),
         (False, True, "eval"),
     ],

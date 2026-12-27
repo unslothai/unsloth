@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only tests for diffusion training extras; full trainer integration runs in live GPU smokes."""
-
 from __future__ import annotations
 
 import random
@@ -11,6 +9,7 @@ import pytest
 import torch
 
 from core.training.diffusion_train_extras import (
+    _LATENT_CACHE_VERSION,
     BUCKET_DIVISOR,
     BucketBatchSampler,
     LoRAEMA,
@@ -26,8 +25,6 @@ from core.training.diffusion_train_common import (
 
 
 class _TinyLoRAish(torch.nn.Module):
-    """Two params: one trainable (the 'LoRA'), one frozen (the 'base')."""
-
     def __init__(self):
         super().__init__()
         self.lora_A = torch.nn.Parameter(torch.ones(3))
@@ -47,10 +44,10 @@ def test_ema_fixed_decay_math():
     with torch.no_grad():
         m.lora_A.fill_(2.0)
     ema.update(m)
-    # shadow = 0.9 * 1 + 0.1 * 2 = 1.1
+    # 0.9 * 1 + 0.1 * 2
     assert torch.allclose(ema.state_dict()["lora_A"], torch.full((3,), 1.1))
     ema.update(m)
-    # shadow = 0.9 * 1.1 + 0.1 * 2 = 1.19
+    # 0.9 * 1.1 + 0.1 * 2
     assert torch.allclose(ema.state_dict()["lora_A"], torch.full((3,), 1.19))
 
 
@@ -104,7 +101,7 @@ def test_cache_roundtrip_is_bit_identical(tmp_path):
     cache = PersistentConditioningCache(tmp_path / "cc", "qwen-image", 512)
     img = _make_image(tmp_path)
     key = cache.latent_key(img, (0.25, 0.75, True))
-    # Posterior stats as the trainer holds them: fp32, normalisation folded in.
+    # fp32 with normalisation folded in, as the trainer holds them.
     a = torch.randn(1, 16, 1, 64, 64, dtype = torch.float32)
     b = torch.randn(1, 16, 1, 64, 64, dtype = torch.float32)
     assert not cache.has(key)
@@ -136,6 +133,19 @@ def test_cache_text_entries_and_variable_tuples(tmp_path):
     assert cache.text_key("another caption") != key
 
 
+def test_windows_rocm_latents_never_reuse_a_key_encoded_before_its_vae_fix(tmp_path, monkeypatch):
+    # Windows ROCm's VAE attention miscomputed head 512, so old latent keys must miss.
+    from core.inference import diffusion_vae_attn_chunked as C
+
+    img = _make_image(tmp_path, "w.png")
+    cache = PersistentConditioningCache(tmp_path / "cc", "flux.3-klein-base", 512)
+    v = (0.5, 0.5, False)
+    monkeypatch.setattr(C, "windows_rocm", lambda torch = None: False)
+    shared = cache.latent_key(img, v)
+    monkeypatch.setattr(C, "windows_rocm", lambda torch = None: True)
+    assert cache.latent_key(img, v) != shared
+
+
 def test_cache_key_tracks_content_family_and_resolution(tmp_path):
     img = _make_image(tmp_path, "x.png")
     c1 = PersistentConditioningCache(tmp_path / "cc", "flux.1", 512)
@@ -146,7 +156,6 @@ def test_cache_key_tracks_content_family_and_resolution(tmp_path):
     assert c2.latent_key(img, v) != k1
     assert c3.latent_key(img, v) != k1
     assert c1.latent_key(img, (0.5, 0.5, True)) != k1
-    # content edits invalidate keys; renames do not.
     img2 = _make_image(tmp_path, "y.png", color = (0, 255, 0))
     assert c1.latent_key(img2, v) != k1
     import shutil
@@ -159,7 +168,9 @@ def test_cache_key_tracks_content_family_and_resolution(tmp_path):
 def test_latent_cache_misses_entries_encoded_before_white_flattening(tmp_path):
     cache = PersistentConditioningCache(tmp_path / "cc", "qwen-image", 512)
     img = _make_image(tmp_path)
-    stale = cache.latent_key(img, (0.5, 0.5, False)).replace("lat_v2_", "lat_v1_", 1)
+    stale = cache.latent_key(img, (0.5, 0.5, False)).replace(
+        f"lat_v{_LATENT_CACHE_VERSION}", "lat_v1", 1
+    )
     cache.put(stale, (torch.zeros(1), torch.zeros(1)))
     assert stale != cache.latent_key(img, (0.5, 0.5, False))
     assert not cache.has(cache.latent_key(img, (0.5, 0.5, False)))
@@ -234,12 +245,12 @@ def test_flow_families_carry_warmup_presets():
     assert "lr_warmup_steps" not in FAMILY_TRAIN_DEFAULTS["sdxl"]
 
 
-# diffusers' get_scheduler returns before reading num_warmup_steps for these, silently dropping warmup.
+# diffusers' get_scheduler ignores num_warmup_steps for these, silently dropping warmup.
 _SCHEDULERS_THAT_IGNORE_WARMUP = {"constant", "piecewise_constant"}
 
 
 def test_warmup_presets_survive_into_a_built_config():
-    """Advertised train defaults must build a DiffusionLoraConfig verbatim, as clients post them back."""
+    """Clients post the advertised defaults back verbatim."""
     for family, defaults in FAMILY_TRAIN_DEFAULTS.items():
         if not defaults.get("lr_warmup_steps"):
             continue
@@ -279,7 +290,7 @@ def test_config_blank_cond_cache_dir_means_off():
 
 
 def test_source_revision_marks_a_dir_update_and_never_raises(tmp_path):
-    # The cond cache is namespaced on this, so an in-place checkpoint update must change it.
+    # The cond cache is namespaced on this revision.
     from core.training.diffusion_train_extras import source_revision
 
     d = tmp_path / "ckpt"
@@ -291,7 +302,6 @@ def test_source_revision_marks_a_dir_update_and_never_raises(tmp_path):
     w.write_bytes(b"v2-longer")
     second = source_revision(str(d))
     assert second != first
-    # The VAE produces the cached latents, so an in-place VAE swap must invalidate them too.
     (d / "vae").mkdir()
     v = d / "vae" / "diffusion_pytorch_model.safetensors"
     v.write_bytes(b"vae-v1")
@@ -304,7 +314,7 @@ def test_source_revision_marks_a_dir_update_and_never_raises(tmp_path):
 
 
 def test_source_revision_reads_the_active_hub_cache(tmp_path, monkeypatch):
-    """Read the active Hub cache, not the HF_HUB_CACHE import-time constant, or revisions go stale."""
+    """The import-time HF_HUB_CACHE would give stale revisions."""
     from core.training import diffusion_train_extras as extras
 
     old_root = tmp_path / "old" / "hub"
@@ -335,7 +345,7 @@ def test_hub_cache_roots_puts_the_active_studio_cache_first(monkeypatch, tmp_pat
 
 
 def test_hub_cache_roots_survives_without_studio_settings(monkeypatch, tmp_path):
-    # The trainer subprocess may lack Unsloth's settings module, so env and library constant must still work.
+    # The trainer subprocess may lack Unsloth's settings module.
     import builtins
 
     from core.training import diffusion_train_extras as extras

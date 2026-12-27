@@ -6,8 +6,6 @@ import test from "node:test";
 
 import { installOverrideWatcher } from "../src/components/assistant-ui/math-block-mode.ts";
 
-/* Overrides set from the console after load must re-apply; uses a plain object, not globalThis. */
-
 const scopeWithSpy = () => {
   const scope: Record<string, unknown> = {};
   const calls: number[] = [];
@@ -34,7 +32,7 @@ test("reading it back returns what was written", () => {
 });
 
 test("a value set BEFORE the watcher is installed is preserved", () => {
-  // The harness sets the global before load; installing the watcher must keep it.
+  // The harness sets the global before load.
   const scope: Record<string, unknown> = {
     __UNSLOTH_MATH_BLOCK_CONTAINMENT__: "contain",
   };
