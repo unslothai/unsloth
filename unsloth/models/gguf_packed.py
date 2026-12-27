@@ -250,6 +250,22 @@ IN_RECORDED_STEP = [False]
 
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
+# Radeon chips where prompts and evaluation of GGUF models were timed.
+_TIMED_RADEON = ("gfx1151", "gfx1201")
+
+
+@functools.cache
+def _timed_radeon(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
+
+
+def _inference_ops(device):
+    """What eager inference unpacks with: a timed Radeon takes the kernels that training takes."""
+    return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
+
 
 # Radeon chips that were timed: outside training the LoRA joins the base product before it is rounded.
 _EVAL_LORA_ARCHS = ("gfx1151", "gfx1201")
@@ -318,10 +334,17 @@ def _cached_matmul(
     if not keeps and not _gguf_route(packed):
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     compiling = torch.compiler.is_compiling()
-    # Eager inference (generate) skips the cached op, but takes the same kernels as that op.
+    # Eager inference (generate) skips the cached op.
     if not compiling and torch.is_inference_mode_enabled():
         return _packed_matmul(
-            x, packed, ggml_type, shape, inverse, bias, transposed, gguf_eager_ops()
+            x,
+            packed,
+            ggml_type,
+            shape,
+            inverse,
+            bias,
+            transposed,
+            _inference_ops(packed.device),
         )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
@@ -339,7 +362,9 @@ def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     if not _gguf_route(packed):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
     if not compiling and torch.is_inference_mode_enabled():
-        return _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
+        return _effective_weight(
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+        )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
         return torch.ops.unsloth.gguf_cached_dense(*args)
