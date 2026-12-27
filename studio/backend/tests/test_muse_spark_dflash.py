@@ -13,6 +13,7 @@ for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from core.inference import llama_cpp as L  # noqa: E402
 from test_dflash_spill_chain import _plan  # noqa: E402
 
 pytestmark = [
@@ -39,7 +40,9 @@ def plans(tmp_path_factory):
         ram = SIZES.get(name, 64 if name in BUSY else vram)
         for tag in ("", "_off"):
             cells[name + tag] = (group, vram, ram, name + tag)
-    return _plan(tmp_path_factory, cells, {})
+    kept = {"commit_kept": cells["spark_win_48g"]}
+    switch = {L._WINDOWS_INTEGRATED_CUDA_COMMIT_LEFT_ENV: "0"}
+    return {**_plan(tmp_path_factory, cells, {}), **_plan(tmp_path_factory, kept, switch)}
 
 
 @pytest.mark.parametrize("name", list(SIZES))
@@ -49,8 +52,14 @@ def test_a_spark_drafts_with_both_at_the_same_context(plans, name):
     assert "dflash" not in base["spec"]
     assert summ["spec"] == "ngram-mod:24/48/64,dflash:5+md"
     assert summ["b"] == "-"  # the smaller batch belongs to cards the model spills from
-    for key in ("c", "np", "ub", "kv", "fit", "ngl", "load"):
+    for key in ("np", "ub", "kv", "fit", "ngl", "load"):
         assert summ[key] == base[key], key
+    if name == "spark_win_48g":
+        kept = int(summ["c"]) / int(base["c"])
+        assert L._WINDOWS_INTEGRATED_CUDA_CTX_KEPT <= kept < 1
+        summ = plans["commit_kept"][1]
+        assert summ["spec"] == plans[name][1]["spec"]
+    assert summ["c"] == base["c"]
 
 
 def test_the_dgx_spark_gets_the_plan_of_the_rtx_spark(plans):

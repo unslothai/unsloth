@@ -62,6 +62,7 @@ async function parse(
   kind: DocumentKind,
   name: string,
   contentType: string,
+  signal: AbortSignal,
   thumbnail = false,
 ): Promise<Parsed> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -101,7 +102,7 @@ async function parse(
     const cells = named === "," ? withDelimiter(text) : { text, delimiter: named };
     return { kind: "sheet", sheets: [untruncated(readDelimited(cells.text, cells.delimiter, name, limits), thumbnail)] };
   }
-  return { kind: "sheet", sheets: readXlsx(bytes, limits).map((sheet) => untruncated(sheet, thumbnail)) };
+  return { kind: "sheet", sheets: (await readXlsx(bytes, limits, { signal })).map((sheet) => untruncated(sheet, thumbnail)) };
 }
 
 const DOCX_STYLES = ["p[style-name='Title'] => h1:fresh", "p[style-name='Subtitle'] => h3:fresh"];
@@ -912,15 +913,14 @@ export default function OfficeView({
   const t = useT();
   const [state, setState] = useState<{ file: Blob; parsed?: Parsed; error?: boolean } | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    const run = () => parse(file, kind, name, contentType, thumbnail);
-    (thumbnail ? queueParse(run, () => cancelled) : run()).then(
-      (parsed) => !cancelled && parsed && setState({ file, parsed }),
-      () => !cancelled && setState({ file, error: true }),
+    const closed = new AbortController();
+    const { signal } = closed;
+    const run = () => parse(file, kind, name, contentType, signal, thumbnail);
+    (thumbnail ? queueParse(run, () => signal.aborted) : run()).then(
+      (parsed) => !signal.aborted && parsed && setState({ file, parsed }),
+      () => !signal.aborted && setState({ file, error: true }),
     );
-    return () => {
-      cancelled = true;
-    };
+    return () => closed.abort();
   }, [file, kind, name, contentType, thumbnail]);
   const current = state?.file === file ? state : null;
   const parsed = current?.parsed;

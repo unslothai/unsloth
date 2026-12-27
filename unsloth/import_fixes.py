@@ -143,7 +143,7 @@ if not UNSLOTH_ENABLE_LOGGING:
     sys.stderr = HidePrintMessage(sys.stderr)
     # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
+    # MMA: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -1958,9 +1958,7 @@ def _has_inline_reasoning(content):
 
 @functools.lru_cache(maxsize = 64)
 def _turns_with_a_second_think_block(chat_template, render):
-    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
-    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
-    None, "last" (only replies after the last user turn) or "all"."""
+    """Finds templates that write an empty <think></think> before reasoning left in the content."""
     if "reasoning_content" not in chat_template or "<think>" not in chat_template:
         return None
 
@@ -1982,8 +1980,6 @@ def _turns_with_a_second_think_block(chat_template, render):
 
 
 def _split_inline_reasoning(content):
-    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
-    replies whose prompt already held it."""
     if isinstance(content, (list, tuple)):
         part = content[0] if content else None
         split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
@@ -2056,8 +2052,7 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
-    gpt-oss test only key presence."""
+    """Llama 3, Mistral v0.3 and gpt-oss templates test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
@@ -2087,9 +2082,7 @@ def _text_block_format(
     key,
     with_tools = False,
 ):
-    """How a template reads [{"type": "text", key: ...}] of this role ("call" is an answer with tool calls): "same" (as
-    it is), "text" (under that key), "string" when it only reads strings and stops at a list, or "silent" when it drops
-    or prints the list instead."""
+    """How a template reads text blocks: "same", "text" (own key), "string" (stops at list), "silent" (drops/prints)."""
     function = {"name": "f", "arguments": {}}
     calls = {"tool_calls": [{"id": "abcdefghi", "type": "function", "function": function}]}
     schema = {"type": "object", "properties": {}}
@@ -2145,9 +2138,7 @@ def _text_blocks(content):
 
 
 def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
-    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
-    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
-    the list stay as they are."""
+    """For string-only templates, which print, blank or reject text-block lists; pictures and list readers stay."""
 
     def adapted(message):
         if not has_blocks(message):
@@ -2177,14 +2168,71 @@ def _text_blocks_as_the_template_reads(conversations, chat_template, render, wit
     return result
 
 
+_READS_CHANNEL = re.compile(r"""(?:\.|[\[(]\s*["'])channel\b""")
+
+
+def _reads_harmony_thinking(chat_template):
+    """gpt-oss: reasoning is the `thinking` field of the answer, and only the first message can hold instructions."""
+    return (
+        "<|channel|>analysis<|message|>" in chat_template
+        and "message.thinking" in chat_template
+        and not _READS_CHANNEL.search(chat_template)
+    )
+
+
+def _harmony_messages_as_fields(turns):
+    """The gpt-oss template writes analysis as an extra final answer and omits the second instruction message."""
+
+    def set_fields(turn):
+        return {key for key, value in turn.items() if value is not None and value != []}
+
+    def is_text(
+        turn,
+        role,
+        channel = None,
+    ):
+        if not isinstance(turn, dict) or turn.get("role") != role or turn.get("channel") != channel:
+            return False
+        return isinstance(turn.get("content"), str) and set_fields(turn) <= {
+            "role",
+            "channel",
+            "content",
+        }
+
+    def is_call(turn):
+        # The template refuses a call that has both content and thinking.
+        return (
+            isinstance(turn, dict)
+            and turn.get("role") == "assistant"
+            and bool(turn.get("tool_calls"))
+            and not turn.get("content")
+            and set_fields(turn) <= {"role", "channel", "content", "tool_calls"}
+        )
+
+    if not isinstance(turns, (list, tuple)):
+        return turns
+    result = []
+    for turn in turns:
+        last = result[-1] if result else None
+        if len(result) == 1 and is_text(last, "system") and is_text(turn, "developer"):
+            texts = filter(None, (last["content"], turn["content"]))
+            result[0] = {**last, "content": "\n\n".join(texts)}
+        elif is_text(last, "assistant", "analysis") and (
+            is_text(turn, "assistant", "final") or is_call(turn)
+        ):
+            result[-1] = {**turn, "thinking": last["content"]}
+        else:
+            result.append(turn)
+    return result
+
+
 # Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
 _CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
 _RESULT_ROLES = ("tool", "tool_results")
 
 
 def _with_nine_character_call_ids(turns, exact):
-    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
-    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+    """New ids for calls whose id the template refuses, and their results; Small 3.2 also needs non-null content."""
 
     def usable(value):
         return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
@@ -2410,67 +2458,9 @@ def _decode_tool_schemas(tools):
     return decoded
 
 
-_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
-_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
-
-
-@functools.lru_cache(maxsize = 64)
-def _mistral_system_in_last_user_turn(template):
-    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
-    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
-    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
-        return template
-    find_last_user = (
-        "{%- if system_message is defined %}\n"
-        "    {%- set last_user = namespace(index = -1) %}\n"
-        "    {%- for message in loop_messages %}\n"
-        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
-        "    {%- endfor %}\n"
-        "{%- endif %}\n"
-    )
-    return (template[:start] + find_last_user + template[start:]).replace(
-        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
-    )
-
-
-_LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
-# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
-_ENDS_THE_LAST_ANSWER = (
-    (
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-        "{%- if " + _LAST_IS_ANSWER + " and not messages[-1].tool_calls -%}\n"
-        "    {{ end_assistant_token }}\n{%- endif -%}\n"
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-    ),
-    (
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}",
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}"
-        "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
-    ),
-    (
-        # From the generation block on: Vicuna ends alike but already writes the end token.
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
-        + _LAST_IS_ANSWER
-        + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
-    ),
-    ("+ '<\\s> '}}", "+ '</s> '}}"),
-)
-
-
-@functools.lru_cache(maxsize = 64)
-def _repaired_chat_template(template):
-    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
-    template = _mistral_system_in_last_user_turn(template)
-    for text, repaired in _ENDS_THE_LAST_ANSWER:
-        if repaired not in template:
-            template = template.replace(text, repaired)
-    return template
-
-
 def fix_gemma4_string_tool_arguments():
+    from unsloth._chat_template_repairs import repaired_chat_template
+
     try:
         from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
@@ -2490,7 +2480,7 @@ def fix_gemma4_string_tool_arguments():
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         if isinstance(chat_template, str):
             # Caller- or trainer-supplied templates skip the load-time repair.
-            chat_template = _repaired_chat_template(chat_template)
+            chat_template = repaired_chat_template(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
             else:
@@ -2502,6 +2492,8 @@ def fix_gemma4_string_tool_arguments():
                 conversations = _text_blocks_as_the_template_reads(
                     conversations, chat_template, original, bool(tools)
                 )
+            if isinstance(chat_template, str) and _reads_harmony_thinking(chat_template):
+                conversations = [_harmony_messages_as_fields(turns) for turns in conversations]
             check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
             if check:
                 conversations = [
@@ -4854,6 +4846,9 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
+            elif _is_int8(input_dict[key]):
+                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
+                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -4866,13 +4861,50 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         if dtype is not None:
             # A bf16 checkpoint tensor must land in the parameter's dtype.
             plain = {key: _cast_floating(value, dtype) for key, value in plain.items()}
-        rest = {key: value for key, value in input_dict.items() if key not in plain}
+        rest = {
+            key: value
+            for key, value in input_dict.items()
+            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+        }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
         return out
 
     convert_keeping_unquantized._unsloth_passes_unquantized = True
     op_cls.convert = convert_keeping_unquantized
+
+
+def _is_int8(value):
+    import torch
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _belongs_to_int8(key, plain, input_dict):
+    stem, _, kind = str(key).rpartition(".")
+    weight = f"{stem}.weight"
+    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+
+
+def _int8_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+    from compressed_tensors.compressors import BaseCompressor
+    from transformers.integrations.compressed_tensors import get_experts_scheme
+
+    config = op.hf_quantizer.compressor.quantization_config
+    scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+    compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight", "weight_scale", "weight_zero_point")
+        if (value := input_dict.get(stem + kind)) is not None
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    out = []
+    for i in range(len(parts["weight"])):
+        dense = compressor.decompress({kind: value[i] for kind, value in parts.items()}, scheme)
+        out.append(dense["weight"] if dtype is None else dense["weight"].to(dtype))
+    return out
 
 
 def _converter_target_dtype(args, kwargs):
@@ -6477,18 +6509,24 @@ def patch_enable_input_require_grads():
             )
         return handles
 
+    def _set_input_grad_hooks(model, hooks):
+        # TRL re-enables checkpointing per rollout; without removing old hooks, transformers 5 stacks them.
+        previous = vars(model).get("_require_grads_hooks")
+        model._require_grads_hooks = hooks + register_inputs_embeds_hooks(model)
+        if hooks:
+            model._require_grads_hook = hooks[0]
+        if previous and os.environ.get("UNSLOTH_DEDUP_INPUT_GRAD_HOOKS", "1") != "0":
+            for handle in previous:
+                handle.remove()
+
     # functools.wraps keeps inspect.getsource on transformers' source for later source checks.
     original = PreTrainedModel.enable_input_require_grads
     if "for module in self.modules()" not in original_source:
 
         @functools.wraps(original)
         def _patched_single_enable_input_require_grads(self):
-            self._require_grads_hook = self.get_input_embeddings().register_forward_hook(
-                make_inputs_require_grads
-            )
-            self._require_grads_hooks = [self._require_grads_hook] + register_inputs_embeds_hooks(
-                self
-            )
+            handle = self.get_input_embeddings().register_forward_hook(make_inputs_require_grads)
+            _set_input_grad_hooks(self, [handle])
 
         original_disable = PreTrainedModel.disable_input_require_grads
 
@@ -6583,9 +6621,7 @@ def patch_enable_input_require_grads():
 
         if owners:
             hooks.append(self.register_forward_pre_hook(_refresh_tower_trains(owners)))
-        self._require_grads_hooks = hooks + register_inputs_embeds_hooks(self)
-        if hooks:
-            self._require_grads_hook = hooks[0]
+        _set_input_grad_hooks(self, hooks)
 
     PreTrainedModel.enable_input_require_grads = _patched_enable_input_require_grads
 
@@ -11341,6 +11377,41 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def _fix_accelerate_unwrap_of_plain_models(torch):
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = getattr(Accelerator, "unwrap_model", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def unwrap_model(self, model, *args, **kwargs):
+        keep_fp32 = kwargs.get("keep_fp32_wrapper", args[0] if args else True)
+        if (
+            len(args) <= 2
+            and kwargs.keys() <= {"keep_fp32_wrapper", "keep_torch_compile"}
+            and isinstance(model, torch.nn.Module)
+            and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
+            and "_orig_mod" not in model.__dict__
+            # All that keep_fp32_wrapper = False undoes: the mixed precision forward and Transformer Engine layers.
+            and (
+                keep_fp32
+                or "_original_forward" not in model.__dict__
+                and not getattr(model, "_converted_to_transformer_engine", False)
+            )
+        ):
+            return model
+        return original(self, model, *args, **kwargs)
+
+    unwrap_model.__unsloth_patched__ = True
+    Accelerator.unwrap_model = unwrap_model
+    return True
+
+
 def fix_accelerate_compiled_region_walks():
     if importlib.util.find_spec("accelerate") is None:
         return False
@@ -11365,6 +11436,7 @@ def fix_accelerate_compiled_region_walks():
 
     has_compiled_regions.__unsloth_patched__ = True
     acc_other.has_compiled_regions = has_compiled_regions
+    _fix_accelerate_unwrap_of_plain_models(torch)
     utils = sys.modules.get("accelerate.utils")
     if getattr(utils, "has_compiled_regions", None) is original:
         utils.has_compiled_regions = has_compiled_regions
@@ -12224,6 +12296,31 @@ def patch_peft_lora_only_bias():
     for module in (save_and_load, peft.utils, peft.peft_model, peft):
         if getattr(module, "get_peft_model_state_dict", None) is original:
             module.get_peft_model_state_dict = patched
+
+
+def patch_peft_normed_embeddings():
+    """trainable_token_indices: PEFT reads the rows itself, past the norm inside Muse's and Inkling's embedding."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except ImportError:
+        return
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(original, "__code__", None), "co_names", ())
+    if "get_merged_weights" not in names or any("embed_norm" in name for name in names):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        norm = getattr(self.base_layer, "embed_norm", None)
+        if norm is None or not isinstance(self.base_layer, torch.nn.Embedding):
+            return original(self, x, active_adapters, *args, **kwargs)
+        # A mixed batch also passes adapters without token rows: PEFT then runs the embedding itself, norm included.
+        active_adapters = [name for name in active_adapters if name in self.trainable_tokens_delta]
+        out = original(self, x, active_adapters, *args, **kwargs)
+        return out if self.disable_adapters or self.merged or not active_adapters else norm(out)
+
+    TrainableTokensLayer.forward_adapters = forward_adapters
 
 
 def patch_peft_shared_active_adapter():
@@ -13186,6 +13283,17 @@ def _is_vllm_needs_transformers_v5_error(error) -> bool:
         message = str(current).lower()
         if "support for transformers v4" in message and "removed in vllm" in message:
             return True
+        # Newer lazy vLLM imports a transformers 5 name before its own version check.
+        if isinstance(current, ImportError) and (
+            "cannot import name 'PreTrainedConfig' from 'transformers'" in str(current)
+        ):
+            try:
+                if TrueVersion(importlib_version("transformers")).major == 4 and TrueVersion(
+                    importlib_version("vllm")
+                ) >= TrueVersion("0.24"):
+                    return True
+            except (PackageNotFoundError, ValueError):
+                pass
         current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
     return False
 
@@ -13941,12 +14049,7 @@ def _guard_peft_torchao_dispatcher(original):
         return getattr(importlib.import_module(module_name), name, None)
 
     def _redo_dispatch(classes, args, kwargs):
-        """Upstream's body, with `classes` standing in for the two-class isinstance tuple.
-
-        Arguments are read by POSITION because peft 0.19 renamed the third parameter from
-        `lora_config` to `config`, and forwarded as `target, adapter_name, **kwargs`, which is
-        exactly how peft <= 0.18 builds TorchaoLoraLinear.
-        """
+        """Reads arguments by position because peft 0.19 renamed `lora_config` to `config`."""
         try:
             signature = inspect.signature(original)
             bound = signature.bind(*args, **kwargs)
@@ -15056,7 +15159,6 @@ def _make_safe_int_mm(mod, original):
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
         if dynamo_is_compiling() or _is_fake_tensor(input):
             if input.device.type == "cpu":
-                # Matmul in int32 is slow on CPU and not supported well by Inductor cpp backend
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )

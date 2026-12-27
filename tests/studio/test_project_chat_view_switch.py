@@ -36,6 +36,7 @@ BOUND_NAMES = {
     "checkpoint",
     "loadedContextLength",
     "initialThreadId",
+    "temporary",
     "isLoading",
     "mainThreadId",
     "modelLoading",
@@ -141,6 +142,7 @@ export const world: any = {
   switchedToNewThread: 0,
   switchedToThread: [] as string[],
   clearedAttachments: 0,
+  savedCopyDropped: 0,
   refreshes: 0,
   // Every event the verbatim requestTemporaryPromptQueueStop dispatched, and who fired it.
   stopEvents: [] as any[],
@@ -192,6 +194,7 @@ __STORE_DEFAULTS__
   chatFullAccessGrants: {},
   chatFullAccessPreviousMode: null,
   codexFastMode: false,
+  draftEpoch: 0,
 };
 
 function set(updater: any): void {
@@ -209,6 +212,7 @@ const actions: any = {
       mcpChatServerIds: undefined,
       mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
     })),
+  giveUpDraft: () => set((current: any) => ({ draftEpoch: current.draftEpoch + 1 })),
   __SET_ACTIVE_THREAD_ID__
 };
 
@@ -268,14 +272,27 @@ const window: any = {
 const usePromptQueueUI: any = { getState: () => ({ byThreadId: world.promptQueues }) };
 const localPromptQueueModelBoundary: any = { advance: (): void => {} };
 
+const isQueryDraftId = (id: string | null): boolean => id?.startsWith("query-") ?? false;
+const awaitsTemporaryCharacterChat = (): boolean => false;
+const NEW_CHAT_DRAFT_ID = "__new__";
+const composerDraftKey = (id: string): string => `chat-draft:${id}`;
+const keepDraftFiles = async (): Promise<void> => {
+  world.savedCopyDropped += 1;
+};
+
 // The recount is pinned by test_new_chat_context_recount.py. Here it only has to show
 // whether the pause gate on the second effect lets it fire.
 async function refreshContextUsage(): Promise<void> {
   world.refreshes += 1;
 }
 
+// temporary-chat-settings.test.ts checks which chats are ended.
+async function endTemporaryChat(): Promise<void> {}
+
 const auiFixture: any = {
+  threadListItem: () => ({ getState: () => ({ remoteId: undefined }) }),
   threads: () => ({
+    getState: () => ({ mainThreadId: world.mainThreadId ?? undefined }),
     __internal_getAssistantRuntime: () => ({
       threads: {
         // Throws for an unknown id rather than returning undefined, as assistant-ui does:
@@ -380,12 +397,15 @@ const newThreadSwitchStateRef: any = { current: __REF_INITIAL_VALUE__ };
 // correction, their values are whatever thread and attempt a given test happens to be on,
 // and folding them into twenty unrelated pins would add churn rather than coverage. Each
 // has its own accessor, and its own tests. `draftAttempt` is left out too: it only decides whether
-// attached files stay, which test_new_chat_context_recount.py checks.
+// attached files stay, which test_new_chat_context_recount.py checks. `plainDraft`, `draftProject` and `savedShown` decide it too.
 export function switchState(): any {
   const {
     nonceThread: _ignored,
     landedAttempt: _alsoIgnored,
     draftAttempt: _ignoredToo,
+    plainDraft: _ignoredAsWell,
+    draftProject: _ignoredLater,
+    savedShown: _ignoredLast,
     ...pinned
   } = newThreadSwitchStateRef.current;
   return pinned;
@@ -462,6 +482,8 @@ function renderThreadNewChatSwitch(props: any): void {
   const runActive = Object.values(state.runningByThreadId ?? {}).some(Boolean);
   // The stale-switch correction subscribes to it, exactly as ThreadAutoSwitch does.
   const mainThreadId = world.mainThreadId;
+  const temporary = state.incognito;
+  const chatActive = props.chatActive ?? !paused;
   const scope: any = {
     aui,
     isLoading,
@@ -474,6 +496,7 @@ function renderThreadNewChatSwitch(props: any): void {
     loadedContextLength,
     modelLoading,
     runActive,
+    temporary,
   };
   const effects: any[] = [
 __NEW_CHAT_EFFECTS__
@@ -704,7 +727,7 @@ def test_a_nonce_rotation_while_visible_switches_and_clears_at_once():
         await renderSettled({ newThreadNonce: "n1" });
         let release: any;
         world.newThreadGate = new Promise((resolve) => { release = resolve; });
-        renderProvider({ newThreadNonce: "n2" });
+        renderProvider({ newThreadNonce: "n2", projectId: "p1" });
         const midSwitch = {
           switched: world.switchedToNewThread,
           cleared: world.clearedAttachments,
@@ -737,11 +760,11 @@ def test_a_nonce_that_rotates_while_paused_is_honoured_when_the_view_returns():
         "renderSettled, seed, world",
         f"""
         {LOADED_MODEL}
-        await renderSettled({{ newThreadNonce: "n1" }});
+        await renderSettled({{ newThreadNonce: "n1", projectId: "p1" }});
         // Compare opens.
-        await renderSettled({{ newThreadNonce: "n1", backgrounded: true }});
+        await renderSettled({{ newThreadNonce: "n1", projectId: "p1", backgrounded: true }});
         // The landing rotates its nonce while off screen.
-        await renderSettled({{ newThreadNonce: "n2", backgrounded: true }});
+        await renderSettled({{ newThreadNonce: "n2", projectId: "p1", backgrounded: true }});
         const paused = {{
           switched: world.switchedToNewThread,
           cleared: world.clearedAttachments,
@@ -749,7 +772,7 @@ def test_a_nonce_that_rotates_while_paused_is_honoured_when_the_view_returns():
           refreshes: world.refreshes,
         }};
         // Compare closes.
-        await renderSettled({{ newThreadNonce: "n2" }});
+        await renderSettled({{ newThreadNonce: "n2", projectId: "p1" }});
         console.log(JSON.stringify({{
           paused,
           switched: world.switchedToNewThread,
@@ -848,7 +871,7 @@ def test_an_implicit_new_chat_defers_the_clear_until_the_new_thread_arrives():
 
         let release: any;
         world.newThreadGate = new Promise((resolve) => { release = resolve; });
-        renderProvider({ newThreadNonce: "n1" });
+        renderProvider({ newThreadNonce: "n1", projectId: "p1" });
         await tick();
         const midSwitch = {
           switched: world.switchedToNewThread,
@@ -878,6 +901,110 @@ def test_an_implicit_new_chat_defers_the_clear_until_the_new_thread_arrives():
     assert out["midSwitch"]["stops"] == 1
     assert out["cleared"] == 1, "and must run once the new thread's composer is the live one"
     assert out["unhandled"] == 0
+
+
+def test_an_unsent_new_chat_keeps_its_files_until_a_project_or_a_link_opens():
+    """The unsent text shows in every new chat, so its files stay with it there."""
+    out = _run(
+        "renderSettled, seed, world",
+        """
+        const cleared: number[] = [];
+        const show = async (props: any) => {
+          await renderSettled(props);
+          cleared.push(world.clearedAttachments);
+        };
+        await show({});
+        await show({ newThreadNonce: "n1" });
+        await show({ newThreadNonce: "n2" });
+        await show({ newThreadNonce: "query-1" });
+        await show({ newThreadNonce: "n3" });
+        await show({ newThreadNonce: "p1", projectId: "p1" });
+        await show({ newThreadNonce: "n4" });
+        await show({ newThreadNonce: "n5" });
+        seed({ incognito: true });
+        await show({ newThreadNonce: "t1" });
+        seed({ incognito: false });
+        await show({ newThreadNonce: "n6" });
+        await show({ newThreadNonce: "n6", projectId: "p1" });
+        await show({ newThreadNonce: "n7" });
+        await show({});
+        await show({ newThreadNonce: "n8" });
+        await show({ newThreadNonce: "p2", projectId: "p1" });
+        await show({});
+        await show({ newThreadNonce: "n9" });
+        console.log(JSON.stringify(cleared));
+        """,
+    )
+    # The last chat was taken out of its project with its files, so New chat keeps them.
+    assert out == [0, 0, 0, 1, 2, 3, 4, 4, 5, 6, 6, 7, 7, 7, 8, 8, 8]
+
+
+@pytest.mark.parametrize(
+    ("then", "dropped"), [('newThreadNonce: "n2"', 0), ('newThreadNonce: "p2", projectId: "p2"', 1)]
+)
+def test_a_chat_taken_out_of_its_project_keeps_its_saved_files_after_a_saved_chat(then, dropped):
+    out = _run(
+        "renderSettled, world",
+        f"""
+        await renderSettled({{ newThreadNonce: "p1", projectId: "p1" }});
+        await renderSettled({{}});
+        await renderSettled({{ initialThreadId: "thread-a" }});
+        await renderSettled({{ {then} }});
+        console.log(JSON.stringify(world.savedCopyDropped));
+        """,
+    )
+    assert out == dropped
+
+
+@pytest.mark.parametrize(
+    ("project", "then", "cleared"),
+    [
+        ("undefined", '{ newThreadNonce: "n2" }', False),
+        (
+            '"p1"',
+            '{ newThreadNonce: "old", projectId: "p1" }, { newThreadNonce: "n2", projectId: "p1" }',
+            False,
+        ),
+        (
+            "undefined",
+            '{ newThreadNonce: "old", projectId: "p1" }, { newThreadNonce: "n2", projectId: "p1" }',
+            True,
+        ),
+        ('"p1"', '{ newThreadNonce: "n2" }', True),
+    ],
+)
+def test_a_saved_chat_left_before_it_showed_leaves_the_unsent_files_alone(project, then, cleared):
+    """The files are still in the message box, and clearing it there empties the saved copy as well."""
+    out = _run(
+        "renderProvider, renderSettled, world",
+        f"""
+        await renderSettled({{ newThreadNonce: "n0" }});
+        await renderSettled({{ newThreadNonce: "n1", projectId: {project} }});
+        const before = world.clearedAttachments;
+        world.switchToThreadGate = new Promise(() => {{}});
+        renderProvider({{ initialThreadId: "thread-a" }});
+        await tick();
+        for (const props of [{then}]) renderProvider(props);
+        await tick();
+        await tick();
+        console.log(JSON.stringify(world.clearedAttachments > before));
+        """,
+    )
+    assert out == cleared
+
+
+def test_a_saved_chat_without_an_address_does_not_take_over_a_projects_saved_files():
+    out = _run(
+        "renderSettled, world",
+        """
+        await renderSettled({ newThreadNonce: "p1", projectId: "p1" });
+        await renderSettled({ initialThreadId: "thread-a" });
+        await renderSettled({});
+        await renderSettled({ newThreadNonce: "n1" });
+        console.log(JSON.stringify(world.savedCopyDropped));
+        """,
+    )
+    assert out == 1
 
 
 def test_a_composer_that_is_not_mounted_yet_does_not_break_the_switch():
@@ -923,7 +1050,7 @@ def test_an_attachment_remove_that_fails_is_not_an_unhandled_rejection(setup, pa
         f"""
         {setup}
         world.clearAttachmentsRejects = true;
-        await renderSettled({{ newThreadNonce: "{nonce}" }});
+        await renderSettled({{ newThreadNonce: "{nonce}", projectId: "p1" }});
         console.log(JSON.stringify({{
           switched: world.switchedToNewThread,
           cleared: world.clearedAttachments,
@@ -1055,10 +1182,10 @@ def test_a_deferred_clear_for_a_nonce_that_moved_on_is_dropped():
         world.newThreadGate = new Promise((resolve) => { release = resolve; });
 
         // Deferred clear armed for n1, still awaiting its switch.
-        renderProvider({ newThreadNonce: "n1" });
+        renderProvider({ newThreadNonce: "n1", projectId: "p1" });
         await tick();
         // The user moves on before it resolves.
-        renderProvider({ newThreadNonce: "n2" });
+        renderProvider({ newThreadNonce: "n2", projectId: "p1" });
         await tick();
         const beforeRelease = {
           switched: world.switchedToNewThread,
@@ -1103,9 +1230,9 @@ def test_three_nonces_faster_than_the_switch_resolves_clear_once_each_at_most():
         await renderSettled({});
         let release: any;
         world.newThreadGate = new Promise((resolve) => { release = resolve; });
-        renderProvider({ newThreadNonce: "n1" });
-        renderProvider({ newThreadNonce: "n2" });
-        renderProvider({ newThreadNonce: "n3" });
+        renderProvider({ newThreadNonce: "n1", projectId: "p1" });
+        renderProvider({ newThreadNonce: "n2", projectId: "p1" });
+        renderProvider({ newThreadNonce: "n3", projectId: "p1" });
         await tick();
         const beforeRelease = {
           switched: world.switchedToNewThread,
@@ -1139,13 +1266,45 @@ def test_three_nonces_faster_than_the_switch_resolves_clear_once_each_at_most():
     assert out["pending"] == 0
 
 
+def test_a_project_opened_from_a_saved_chat_clears_the_new_threads_composer_not_the_saved_chats():
+    """A project page mounts on its old nonce and replaces it while the saved chat is still on screen."""
+    out = _run(
+        "renderProvider, renderSettled, world",
+        """
+        await renderSettled({});
+        await renderSettled({ initialThreadId: "thread-a" });
+        let release: any;
+        world.newThreadGate = new Promise((resolve) => { release = resolve; });
+        const before = world.clearedAttachments;
+        renderProvider({ newThreadNonce: "old", projectId: "p1" });
+        renderProvider({ newThreadNonce: "n1", projectId: "p1" });
+        await tick();
+        const beforeRelease = world.clearedAttachments - before;
+        release();
+        await tick();
+        await tick();
+        const landed = world.clearedAttachments - before;
+
+        // The new thread is on screen now, so the next project clears at once.
+        world.newThreadGate = new Promise((resolve) => { release = resolve; });
+        renderProvider({ newThreadNonce: "n2", projectId: "p2" });
+        await tick();
+        const next = world.clearedAttachments - before;
+        release();
+        await tick();
+        console.log(JSON.stringify({ beforeRelease, landed, next }));
+        """,
+    )
+    assert out == {"beforeRelease": 0, "landed": 1, "next": 2}
+
+
 def test_a_rejected_switch_releases_the_nonce_so_the_same_one_can_be_retried():
     out = _run(
         "renderProvider, renderSettled, snapshot, switchState, world",
         """
         await renderSettled({ newThreadNonce: "n1" });
         world.newThreadRejects = true;
-        renderProvider({ newThreadNonce: "n2" });
+        renderProvider({ newThreadNonce: "n2", projectId: "p1" });
         await tick();
         await tick();
         const afterReject = {
@@ -1160,8 +1319,8 @@ def test_a_rejected_switch_releases_the_nonce_so_the_same_one_can_be_retried():
 
         // Compare opens and closes: paused is a dependency, so the effect runs again.
         world.newThreadRejects = false;
-        await renderSettled({ newThreadNonce: "n2", backgrounded: true });
-        await renderSettled({ newThreadNonce: "n2" });
+        await renderSettled({ newThreadNonce: "n2", projectId: "p1", backgrounded: true });
+        await renderSettled({ newThreadNonce: "n2", projectId: "p1" });
         console.log(JSON.stringify({
           afterReject,
           switched: world.switchedToNewThread,
@@ -1206,7 +1365,7 @@ def test_a_rejected_switch_on_the_deferred_path_keeps_the_draft_and_releases_the
         """
         await renderSettled({});
         world.newThreadRejects = true;
-        await renderSettled({ newThreadNonce: "n1" });
+        await renderSettled({ newThreadNonce: "n1", projectId: "p1" });
         const afterReject = {
           switched: world.switchedToNewThread,
           cleared: world.clearedAttachments,
@@ -1216,8 +1375,8 @@ def test_a_rejected_switch_on_the_deferred_path_keeps_the_draft_and_releases_the
 
         // The retry, once the runtime is healthy again.
         world.newThreadRejects = false;
-        await renderSettled({ newThreadNonce: "n1", backgrounded: true });
-        await renderSettled({ newThreadNonce: "n1" });
+        await renderSettled({ newThreadNonce: "n1", projectId: "p1", backgrounded: true });
+        await renderSettled({ newThreadNonce: "n1", projectId: "p1" });
         console.log(JSON.stringify({
           afterReject,
           switched: world.switchedToNewThread,
@@ -1530,6 +1689,10 @@ def test_a_full_compare_round_trip_stops_the_temporary_queue_once():
     out = _run(
         "renderSettled, world",
         """
+        world.promptQueues = {
+          "temp-chat": { temporary: true },
+          "saved-chat": { temporary: false },
+        };
         await renderSettled({ newThreadNonce: "n1" });
         await renderSettled({ newThreadNonce: "n1", backgrounded: true });
         await renderSettled({ newThreadNonce: "n1", backgrounded: true });
@@ -1537,16 +1700,19 @@ def test_a_full_compare_round_trip_stops_the_temporary_queue_once():
         await renderSettled({ newThreadNonce: "n1" });
         console.log(JSON.stringify({
           stops: world.stopEvents.length,
-          firedBy: world.stopEvents.map((event: any) => event.firedBy),
+          events: world.stopEvents,
         }));
         """,
     )
     assert out["stops"] == 1, "a pause and resume must not re-stop the queue"
-    assert out["firedBy"] == ["ThreadNewChatSwitch"]
+    event = out["events"][0]
+    assert event["firedBy"] == "ThreadNewChatSwitch"
+    assert event["detail"]["temporaryOnly"] is True
+    assert event["detail"]["threadIds"] == ["temp-chat"]
 
 
-def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
-    """requestTemporaryPromptQueueStop hits every queue on the page, so a paused view defers it."""
+def test_a_backgrounded_saved_thread_switch_waits_for_resume_and_stops_no_queue():
+    """Back can still open the temporary chat, so opening a saved one keeps its queue."""
     out = _run(
         "renderSettled, seedMainThread, snapshot, switchState, world",
         """
@@ -1568,26 +1734,19 @@ def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
         console.log(JSON.stringify({
           backgroundedRun,
           stops: world.stopEvents.length,
-          events: world.stopEvents,
           switchedTo: world.switchedToThread,
           activeThreadId: snapshot().activeThreadId,
           state: switchState(),
         }));
         """,
     )
-    assert (
-        out["backgroundedRun"]["stops"] == 0
-    ), "a backgrounded ThreadAutoSwitch must not reach a stop that names the visible view's queue"
-    assert out["backgroundedRun"]["switchedTo"] == [], "nor switch a thread off screen"
+    assert out["backgroundedRun"]["stops"] == 0
+    assert out["backgroundedRun"]["switchedTo"] == [], "no thread is switched off screen"
     assert (
         out["backgroundedRun"]["activeThreadId"] is None
     ), "and the second effect stays gated through syncActiveThreadId"
-    assert out["stops"] == 1, "the resume pays the stop the pause deferred, exactly once"
-    event = out["events"][0]
-    assert event["firedBy"] == "ThreadAutoSwitch"
-    assert event["detail"]["temporaryOnly"] is True
-    assert event["detail"]["threadIds"] == ["temp-chat"]
-    assert out["switchedTo"] == ["thread-a"], "and the switch the pause deferred"
+    assert out["stops"] == 0, "opening a saved chat stops no queue"
+    assert out["switchedTo"] == ["thread-a"], "the resume pays the switch the pause deferred"
     assert out["activeThreadId"] == "thread-a"
     assert out["state"] == {
         "activeNonce": None,
@@ -1621,20 +1780,18 @@ def test_a_failed_saved_thread_switch_retries_only_while_the_view_is_on_screen()
           visible,
           inCompare,
           stops: world.stopEvents.length,
-          firedBy: world.stopEvents.map((event: any) => event.firedBy),
           switchedTo: world.switchedToThread.length,
           unhandled: unhandled.length,
         }));
         """,
     )
-    assert out["visible"] == {"stops": 1, "switchedTo": 1}, "the first attempt is legitimate"
-    assert out["inCompare"] == {"stops": 1, "switchedTo": 1}, (
-        "opening compare re-runs the effect, and the pause gate is what stops it from "
-        "killing the compare pane's own incognito queue"
-    )
-    assert out["stops"] == 2, "closing compare retries, on screen, where the retry belongs"
-    assert out["firedBy"] == ["ThreadAutoSwitch", "ThreadAutoSwitch"]
-    assert out["switchedTo"] == 2
+    assert out["visible"] == {"stops": 0, "switchedTo": 1}, "the first attempt is legitimate"
+    assert out["inCompare"] == {
+        "stops": 0,
+        "switchedTo": 1,
+    }, "opening compare re-runs the effect, and the pause gate is what stops it from retrying"
+    assert out["switchedTo"] == 2, "closing compare retries, on screen, where the retry belongs"
+    assert out["stops"] == 0, "a saved-chat switch stops no queue, failed or not"
     assert out["unhandled"] == 0
 
 
@@ -1667,7 +1824,7 @@ def test_a_hundred_and_twenty_view_switches_stay_bounded():
     assert (
         out["cleared"] == passes - 1
     ), "one clear per return to the landing, and none on the first arrival"
-    assert out["stops"] == 2 * passes, "one stop per switch, not a growing number per switch"
+    assert out["stops"] == passes, "one stop per new chat, not a growing number per switch"
     assert out["listeners"] == 0, "no listener may survive a view switch"
     assert out["pending"] == 0, "no switch callback may be left waiting"
     assert out["state"] == {
@@ -1698,7 +1855,7 @@ def test_the_work_per_view_switch_does_not_grow_with_the_session(switches):
         """,
     )
     passes = switches // 2
-    assert out["stops"] == 2 * passes
+    assert out["stops"] == passes
     assert out["cleared"] == passes - 1
     assert out["switched"] == passes
 

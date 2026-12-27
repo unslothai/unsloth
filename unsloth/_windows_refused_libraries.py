@@ -34,6 +34,12 @@ _GO_ON_WITHOUT = {
 }
 _TRANSFORMERS_NAME = {"PIL": "vision"}
 
+# Unsigned files that only make small web tasks faster. Their packages have the same in plain Python.
+_PLAIN_BY_SWITCH = ("AIOHTTP", "FROZENLIST", "MULTIDICT", "PROPCACHE", "YARL")
+_PLAIN_BY_IMPORT_ERROR = frozenset(
+    ("aiohttp._helpers", "aiohttp._http_writer", "markupsafe._speedups", "websockets.speedups")
+)
+
 _spent = 0.0
 _told_to_wait = False
 _still_refused = []
@@ -153,6 +159,8 @@ def _wrap_extension_modules(loader):
     original = loader.create_module
 
     def create_module(self, spec):
+        if spec.name in _PLAIN_BY_IMPORT_ERROR and _smart_app_control_is_on():
+            raise ImportError("not loaded while Smart App Control is on", name = spec.name)
         try:
             return original(self, spec)
         except ImportError as error:
@@ -402,6 +410,7 @@ _TRITON_BUILD = "triton.runtime.build"
 _TRITON_AMD = "triton.backends.amd.driver"
 _ROCM_SDK_ROOT = ["rocm-sdk", "path", "--root"]
 _PYARROW_FS = "pyarrow.fs"
+_RPDS = "rpds"
 _CLOUD_STORAGE = {
     "pyarrow._azurefs": ("arrow_azure", ("AzureFileSystem",)),
     "pyarrow._gcsfs": ("arrow_gcs", ("GcsFileSystem",)),
@@ -456,10 +465,16 @@ class _Finder:
         target = None,
     ):
         if not (
-            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _TRITON_AMD, _PYARROW_FS)
+            name in ("torch", _HUB_RUNTIME, _TRITON_BUILD, _TRITON_AMD, _PYARROW_FS, _RPDS)
             or name.startswith(("transformers.", "trl."))
         ):
             return None
+        # Only jsonschema needs rpds, and Windows refuses the library of some new releases.
+        if name == _RPDS:
+            plain = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_plain_rpds.py")
+            if not _smart_app_control_is_on() or not os.path.isfile(plain):
+                return None
+            return importlib.util.spec_from_file_location(name, plain)
         if getattr(self.busy, "name", None) == name:  # asked by another finder that asks them all
             return None
         self.busy.name = name
@@ -480,6 +495,12 @@ class _Finder:
         return spec
 
 
+def _use_plain_web_packages():
+    if _smart_app_control_is_on():
+        for package in _PLAIN_BY_SWITCH:
+            os.environ.setdefault(f"{package}_NO_EXTENSIONS", "1")
+
+
 def _keep_error_boxes_closed(ctypes):
     try:
         kernel32 = ctypes.WinDLL("kernel32")
@@ -498,6 +519,7 @@ def install():
     if getattr(ExtensionFileLoader.create_module, _MARK, False):
         return False
     _keep_error_boxes_closed(ctypes)
+    _use_plain_web_packages()
     _wrap_extension_modules(ExtensionFileLoader)
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:

@@ -16,14 +16,27 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from loggers import get_logger
+
+from .mlx_diffusion_copies import (
+    MARKER_FILENAME,
+    OUTPUT_FILENAME,
+    CopyLease,
+    copies_root,
+    file_key_of,
+    list_copies,
+    remove_copy,
+    safe_name as _safe,
+)
+
+logger = get_logger(__name__)
+
 CONVERTER_VERSION = "1"
 # mflux 0.24 requires Python 3.11.
 MFLUX_VERSION = "0.24.0" if sys.version_info >= (3, 11) else "0.22.0"
 # Both share the Z-Image weight layout, so a converted GGUF serves either.
 MFLUX_COMPATIBLE_VERSIONS = frozenset({"0.22.0", "0.24.0"})
 GROUP_SIZE = 32
-OUTPUT_FILENAME = "0.safetensors"
-MARKER_FILENAME = "unsloth_mlx_convert.json"
 
 CONVERTIBLE_TYPES = frozenset(
     {"Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "BF16", "F16", "F32"}
@@ -583,9 +596,7 @@ def convert_gguf_to_mflux(
     target_dir.mkdir(parents = True, exist_ok = True)
     final = target_dir / OUTPUT_FILENAME
     marker = target_dir / MARKER_FILENAME
-    # A stale marker must not vouch for the file this run is about to replace.
-    with _suppress_missing():
-        marker.unlink()
+    _remove_crashed_parts(target_dir)
     tmp = target_dir / f".{OUTPUT_FILENAME}.{os.getpid()}.tmp"
     total = len(jobs)
     written = 0
@@ -609,6 +620,9 @@ def convert_gguf_to_mflux(
                     written += data.nbytes
                 if progress is not None:
                     progress(index + 1, total)
+        # A stale marker must not vouch for the file this run is about to replace.
+        with _suppress_missing():
+            marker.unlink()
         os.replace(tmp, final)
     except BaseException:
         with _suppress_missing():
@@ -636,17 +650,23 @@ def convert_gguf_to_mflux(
     return summary
 
 
+def _remove_crashed_parts(target_dir: Path) -> None:
+    import psutil
+    for part in target_dir.glob(".*.tmp"):
+        name = re.fullmatch(
+            rf"\.(?:{re.escape(OUTPUT_FILENAME)}|{re.escape(MARKER_FILENAME)})\.(\d+)\.tmp",
+            part.name,
+        )
+        if name and not psutil.pid_exists(int(name[1])):
+            part.unlink(missing_ok = True)
+
+
 class _suppress_missing:
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
         return exc_type is not None and issubclass(exc_type, FileNotFoundError)
-
-
-def _safe(text: str) -> str:
-    out = re.sub(r"[^A-Za-z0-9._@-]+", "_", str(text).replace("\\", "/").replace("/", "--"))
-    return "_" if out in ("", ".", "..") else out
 
 
 def cache_dir_for(
@@ -657,14 +677,11 @@ def cache_dir_for(
     dense_bits: int,
     scale_dtype: str = "bf16",
 ) -> Path:
-    from utils.paths.storage_roots import cache_root
-
     stem = str(gguf_filename)
     if stem.lower().endswith(".gguf"):
         stem = stem[: -len(".gguf")]
     return (
-        cache_root()
-        / "mlx_diffusion"
+        copies_root()
         / f"{_safe(repo_id)}@{_safe(revision or 'local')}"
         / f"{_safe(stem)}-d{int(dense_bits)}-{_safe(scale_dtype)}"
     )
@@ -693,3 +710,30 @@ def conversion_complete(
         if abs(float(marker.get("source_mtime", -1.0)) - float(stat.st_mtime)) > 1e-3:
             return False
     return True
+
+
+def _copies_of_same_file(out_dir: Path) -> list[Path]:
+    def source(copy: Path) -> tuple[str, str]:
+        return copy.parent.name.rpartition("@")[0].casefold(), file_key_of(copy)
+
+    copies = list_copies(out_dir.parent.parent)
+    return [copy for copy in copies if copy != out_dir and source(copy) == source(out_dir)]
+
+
+def claim_copy(out_dir: Path, *, source_path: os.PathLike | str) -> tuple[Path, CopyLease]:
+    for copy in (out_dir, *(c for c in _copies_of_same_file(out_dir) if c.name == out_dir.name)):
+        if conversion_complete(copy, source_path = source_path):
+            lease = CopyLease(copy)
+            # Checked again: a delete may have won the race for the lock.
+            if conversion_complete(copy, source_path = source_path):
+                return copy, lease
+    return out_dir, CopyLease(out_dir)
+
+
+def remove_replaced_copies(out_dir: Path, *, source_path: os.PathLike | str) -> None:
+    try:
+        for copy in _copies_of_same_file(out_dir):
+            if copy.name == out_dir.name or not conversion_complete(copy, source_path = source_path):
+                remove_copy(copy)
+    except Exception as exc:  # noqa: BLE001 -- the model is loaded already; its load must not fail here
+        logger.warning("mlx_diffusion.old_copies_kept: %s", exc)

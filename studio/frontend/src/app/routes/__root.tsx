@@ -29,7 +29,7 @@ import {
   hasSettledAuthSession,
   useIsAccountOwner,
 } from "@/features/auth";
-import type { ChatSearch } from "@/features/chat/chat-search";
+import { type ChatSearch, queryParam } from "@/features/chat/chat-search";
 import { loadChatPage, loadedChatPage } from "@/features/chat/load-chat-page";
 import {
   openFolderAsProject,
@@ -501,6 +501,7 @@ function RootLayout() {
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
   const rawLive = rawSearch?.live === true ? true : undefined;
+  const rawQuery = queryParam(rawSearch ?? {});
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
@@ -508,8 +509,9 @@ function RootLayout() {
       new: rawNew,
       project: rawProject,
       live: rawLive,
+      q: rawQuery,
     }),
-    [rawThread, rawCompare, rawNew, rawProject, rawLive],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive, rawQuery],
   );
   // Seed only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});

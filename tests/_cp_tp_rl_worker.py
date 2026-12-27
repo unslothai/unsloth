@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One rank of a DPO / GRPO run through FastLanguageModel and Unsloth's compiled trainer on the CPU, laid out by
-UNSLOTH_PARALLEL. Writes the losses, the first step's gradients and the trained adapter. argv: out dir, repo
-root, "sft" | "dpo" | "grpo", per-device batch size, architecture ("mm:<name>": the vision language model of that
-name in _tiny_mm.py, through FastModel), and as JSON what differs from eager float LoRA:
-four (4-bit base), full (no adapters), compile (Unsloth's block compile), gc ("unsloth"), args (trainer arguments),
-save (the adapter through model.save_pretrained)."""
-
+import importlib.util
+import faulthandler
 import inspect
 import json
 import os
 import sys
+
+faulthandler.dump_traceback_later(int(os.environ.get("CP_TP_STACKS_AFTER", "600")), exit = True)
 
 out, root, kind, per_device, arch = (
     sys.argv[1],
@@ -23,7 +20,7 @@ out, root, kind, per_device, arch = (
 run = json.loads(sys.argv[6]) if len(sys.argv) > 6 else {}
 four, full, compiled = (bool(run.get(k)) for k in ("four", "full", "compile"))
 if compiled:
-    os.environ["UNSLOTH_COMPILE_DISABLE"] = "0"  # CI sets 1 for the whole run
+    os.environ["UNSLOTH_COMPILE_DISABLE"] = "0"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
 sys.path.insert(0, root)
@@ -42,7 +39,7 @@ rank, world = int(os.environ.get("RANK", "0")), int(os.environ.get("WORLD_SIZE",
 cp.DEVICE_TYPE_TORCH = "cpu"
 _cpu_route = sys.modules.get("unsloth._cpu_init")
 if _cpu_route is not None and hasattr(_cpu_route, "_refuse_cpu_cp"):
-    # The CPU route sends RL context parallelism to GPUs; the ranks here stand in for them.
+    # The CPU route refuses RL context parallel; these ranks stand in for GPUs.
     _cpu_route._refuse_cpu_cp = lambda *a, **k: None
 if world > 1 and not dist.is_initialized():
     dist.init_process_group("gloo")
@@ -51,10 +48,10 @@ vlm = arch.partition("mm:")[2]
 own_layers = vlm or arch in (
     "nemochonk",
     "deepseek_v41",
-)  # not a stock *ForCausalLM: FastModel loads it, and picks the targets
+)
 Loader = FastModel if own_layers else FastLanguageModel
 fixture = os.path.join(out, "tiny")
-if not os.path.isdir(fixture):  # the one-process run comes first and writes it
+if not os.path.isdir(fixture):
     from tokenizers import Tokenizer, models, pre_tokenizers
 
     V = 512
@@ -84,7 +81,7 @@ if not os.path.isdir(fixture):  # the one-process run comes first and writes it
         pad_token_id = 0,
         tie_word_embeddings = False,
     )
-    if four:  # bitsandbytes packs 64 weights to a scale, on every rank's share of a row too
+    if four:  # bitsandbytes packs 64 weights per scale, also in each rank's row share
         shape.update(hidden_size = 128, head_dim = 32, intermediate_size = 256)
     if arch.endswith("Moe"):
         shape.update(moe_intermediate_size = 64, num_experts = 4, num_experts_per_tok = 2)
@@ -95,7 +92,7 @@ if not os.path.isdir(fixture):  # the one-process run comes first and writes it
 
         _tiny_mm.VOCAB = V
         tiny = _tiny_mm.build(vlm, layers = 3 if vlm.startswith("qwen4") else 2, lora = False)
-        for key, value in vars(tiny.config).items():  # out of the way of the words below
+        for key, value in vars(tiny.config).items():
             if key.endswith(("_token_id", "_token_index")) and value in range(120, 125):
                 setattr(tiny.config, key, value + 380)
         tiny.save_pretrained(fixture)
@@ -111,16 +108,14 @@ if not os.path.isdir(fixture):  # the one-process run comes first and writes it
 if four:
     os.environ["UNSLOTH_CPU_LOAD_IN_4BIT"] = "1"
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
-    for patch in list(TEMPORARY_PATCHES):  # 4-bit layers on the CPU
+    for patch in list(TEMPORARY_PATCHES):
         patch()
 if run.get("gc"):
     os.environ["UNSLOTH_DISABLE_PINNED_MEMORY"] = "1"
     os.environ["UNSLOTH_DISABLE_DOUBLE_BUFFER"] = "1"
-    os.environ["UNSLOTH_CPU_AUTO_GC"] = (
-        "0"  # a tiny model fits in RAM, and checkpointing would be turned off
-    )
+    os.environ["UNSLOTH_CPU_AUTO_GC"] = "0"  # else checkpointing is turned off
 gc = run.get("gc", False)
-if vlm:  # the class a GPU loads: the CPU backend prefers the text-only one, which reads its config differently
+if vlm:  # The CPU backend prefers the text-only class, which reads config differently.
     from unsloth_zoo.cpu import loader as cpu_loader
     def full_model(name, load_kwargs, kwargs):
         config = transformers.AutoConfig.from_pretrained(name)
@@ -152,7 +147,7 @@ if not full:
         use_gradient_checkpointing = gc,
         random_state = 0,
     )
-if compiled:  # aot_eager stands in for inductor, whose kernels need a GPU
+if compiled:  # aot_eager stands in for inductor, which needs a GPU
     from unsloth.models import _block_compile
 
     real_compile, available = torch.compile, torch.cuda.is_available
@@ -166,7 +161,7 @@ if compiled:  # aot_eager stands in for inductor, whose kernels need a GPU
     _block_compile.torch.cuda.is_available = lambda: True
     _block_compile.torch.compile = aot_eager
     try:
-        # Every layer of DeepSeek-V4.1 has an attention that stays eager under context parallel.
+        # DeepSeek-V4.1 attention stays eager under context parallel.
         patched = _block_compile.patch_block_compile(model)
         assert bool(patched) == (arch != "deepseek_v41" or world == 1), patched
     finally:
@@ -174,7 +169,7 @@ if compiled:  # aot_eager stands in for inductor, whose kernels need a GPU
         _block_compile.torch.compile = real_compile
 from unsloth.models import tp_native  # noqa: E402
 
-if own_layers:  # not the class the model type maps to: that one reads this word list its own way
+if own_layers:
     tok = transformers.PreTrainedTokenizerFast.from_pretrained(fixture)
 
 common = dict(
@@ -210,9 +205,7 @@ def counted(*args, **kwargs):
     return original_ulysses(*args, **kwargs)
 
 
-if (
-    not compiled
-):  # a counter in a compiled layer is a guard: the profiler counts the exchanges there
+if not compiled:  # A counter in a compiled layer adds a guard.
     ulysses_hybrid._ulysses_hf_attention = counted
     from unsloth.utils import ulysses_deepseek_v41, ulysses_nemochonk, ulysses_qwen4
     for module, name in (
@@ -231,6 +224,7 @@ if (
             return _original(*args, **kwargs)
 
         setattr(module, name, counted_mixer)
+grpo = kind in ("grpo", "server")
 if kind == "sft":
     from trl import SFTConfig, SFTTrainer
     class Trainer(SFTTrainer):
@@ -278,6 +272,64 @@ else:
     from trl import GRPOConfig, GRPOTrainer
 
     rewarded, generated, answers = [], [], {}
+    served, synced = [], []
+    server = kind == "server"
+
+    def completion(prompt, nth):
+        seed = sum(map(ord, prompt)) * 10 + nth
+        g = torch.Generator().manual_seed(seed)
+        return torch.randint(4, 500, (4 + seed % 5,), generator = g).tolist()
+
+    one_x = importlib.util.find_spec("trl.generation") is not None
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def init_communicator(self, *args, **kwargs):
+            pass
+
+        def generate(self, prompts, n, **kwargs):
+            served.append(len(prompts) * n)
+            rows = [completion(str(p), i) for p in prompts for i in range(n)]
+            return {
+                "prompt_ids": [p if isinstance(p, list) else tok(p)["input_ids"] for p in prompts],
+                "completion_ids": rows,
+                "logprobs": [[[-1.0] if one_x else 0.0 for _ in row] for row in rows],
+                "logprob_token_ids": [[[t] for t in row] for row in rows],
+            }
+
+        def update_named_param(self, name, tensor):
+            synced.append(name)
+
+        def update_named_params(self, metadata, params):
+            synced.extend(name for name, _ in params)
+
+        def get_server_info(self):
+            return {
+                "model_config": {
+                    "logprobs_mode": "processed_logprobs",
+                    "return_sampling_mask": False,
+                }
+            }
+
+        def reset_prefix_cache(self):
+            pass
+
+    if server:
+        module = sys.modules[GRPOTrainer.__mro__[1].__module__]
+        owners = {
+            module,
+            sys.modules[GRPOTrainer.__module__],
+            sys.modules["trl.trainer.grpo_trainer"],
+        }
+        try:
+            owners.add(importlib.import_module("trl.generation.vllm_generation"))
+        except ImportError:
+            pass
+        for owner in owners:
+            owner.VLLMClient, owner.is_vllm_available = Client, lambda *a, **k: True
+        torch.cuda.current_device = lambda: 0
 
     def reward(prompts, completions, completion_ids, **kwargs):
         rewarded.append(len(completion_ids))
@@ -285,7 +337,8 @@ else:
 
     kwargs = dict(
         common,
-        use_vllm = False,
+        use_vllm = server,
+        **({"vllm_mode": "server"} if server else {}),
         beta = 0.0,
         num_generations = 2,
         max_completion_length = 8,
@@ -304,13 +357,12 @@ else:
         ),
     )
     single_turn = trainer._generate_single_turn
-    # TRL 1.x takes prompt token ids and returns the completions first; older versions put them after the prompts.
+    # TRL 1.x returns completions first; older versions after the prompts.
     place = 0 if "prompt_ids" in inspect.signature(single_turn).parameters else 1
 
     def recorded(prompts, *args, **kwargs):
         generated.append(len(prompts))
-        # The real (sharded) generation runs. Its samples depend on how the rows are split over processes, so each
-        # completion is then replaced by one its prompt and its place in the generation group decide.
+        # Samples depend on the process split, so completions are replaced.
         out = list(single_turn(prompts, *args, **kwargs))
         completions, seen_prompts = out[place], {}
         for i, answer in enumerate(completions):
@@ -319,13 +371,12 @@ else:
         for i in range(len(completions)):
             prompt = str(prompts[i * len(prompts) // len(completions)])
             nth = seen_prompts[prompt] = seen_prompts.get(prompt, -1) + 1
-            seed = sum(map(ord, prompt)) * 10 + nth
-            g = torch.Generator().manual_seed(seed)
-            row = torch.randint(4, 500, (4 + seed % 5,), generator = g)
-            completions[i] = row if isinstance(completions[i], torch.Tensor) else row.tolist()
+            row = completion(prompt, nth)
+            completions[i] = torch.tensor(row) if isinstance(completions[i], torch.Tensor) else row
         return tuple(out)
 
-    trainer._generate_single_turn = recorded
+    if not server:
+        trainer._generate_single_turn = recorded
 
 grads = {}
 
@@ -351,7 +402,7 @@ embed.register_forward_pre_hook(
 from unsloth.utils import compile_counters  # noqa: E402
 
 before = compile_counters.snapshot()
-layer_runs = {"asked": 0, "ran": 0}  # checkpointed layers: a recompute runs the layer again
+layer_runs = {"asked": 0, "ran": 0}
 
 
 def recomputes_counted(checkpoint):
@@ -372,7 +423,7 @@ def compute_loss(
     _original = trainer.compute_loss,
     **kwargs,
 ):
-    # Before every loss: GRPO sets new checkpoint functions after each rollout.
+    # GRPO sets new checkpoint functions after each rollout.
     for module in trainer.model.modules():
         checkpoint = module.__dict__.get("_gradient_checkpointing_func")
         if checkpoint is not None and not getattr(checkpoint, "counts", False):
@@ -380,7 +431,7 @@ def compute_loss(
     return _original(*args, **kwargs)
 
 
-if arch == "deepseek_v41":  # its layers pick their own checkpoint function at each call
+if arch == "deepseek_v41":
     from unsloth_zoo.temporary_patches import deepseek_v41 as own_replay
     pick = own_replay._non_reentrant_checkpoint
     own_replay._non_reentrant_checkpoint = lambda layer = None: recomputes_counted(pick(layer))
@@ -394,10 +445,10 @@ if compiled:
 else:
     trainer.train()
 compile_used = compile_counters.since(before)
-if run.get("save"):  # the files a user writes after training, from every rank
+if run.get("save"):
     from unsloth.save import patch_saving_functions
 
-    patch_saving_functions(trainer.model)  # as every GPU load does
+    patch_saving_functions(trainer.model)
     trainer.model.save_pretrained(os.path.join(out, f"adapter_{world}"))
     if dist.is_initialized():
         dist.barrier()
@@ -409,10 +460,10 @@ if run.get("generate_after"):
     from unsloth.models import tp_replica
     from unsloth.models.llama import (
         FastLlamaModel,
-    )  # the CPU loader's for_inference gathers nothing
+    )  # CPU loader's for_inference gathers nothing
 
     after = dict(refused = [])
-    if world > 1:  # one rank without room: every rank stops, and the model still works
+    if world > 1:  # one rank out of room: all stop, model still works
         free_bytes = tp_replica._free_bytes
         if dist.get_rank() == 1:
             tp_replica._free_bytes = lambda device: (0, "free")
@@ -432,7 +483,7 @@ if run.get("generate_after"):
     saved = os.path.join(out, f"saved_{world}")
     from unsloth.save import patch_saving_functions
 
-    patch_saving_functions(trainer.model)  # as every GPU load does
+    patch_saving_functions(trainer.model)
     trainer.model.save_pretrained(saved)
     if dist.is_initialized():
         dist.barrier()
@@ -484,10 +535,11 @@ torch.save(
         seen = sorted(seen),
         exchanges = len(exchanges),
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),
-        generated = generated if kind == "grpo" else None,
-        rewarded = rewarded if kind == "grpo" else None,
-        answers = answers if kind == "grpo" else None,
+        generated = generated if grpo else None,
+        rewarded = rewarded if grpo else None,
+        answers = answers if grpo else None,
         after = after,
+        served = (served, len(synced)) if grpo else None,
         metrics = {
             k: v
             for h in trainer.state.log_history

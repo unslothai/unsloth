@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cross-process cache of the text-encoder dead-tail probe verdict (diffusion_te_truncate).
-
-The probe runs several encode_prompt forwards on the host before placement (~1-7 s per load). Its verdict is
-structural, so it is stored under the Studio cache keyed by everything it can depend on: the pipeline class and
-the code of every method it can call (instance-level patches included), the encoder classes, their configs,
-module classes and forward code, parameter names / shapes / dtypes plus a sample of the weights, the model path,
-the family, the library versions and this probe's own sources. Any change is a different key, so a stale verdict
-is never read; a miss, an unkeyable pipeline or an unreadable file probes as before.
-UNSLOTH_DIFFUSION_TE_TRUNCATE_CACHE=0 turns it off."""
+"""Disk cache of the dead-tail probe verdict, keyed by all its inputs; UNSLOTH_DIFFUSION_TE_TRUNCATE_CACHE=0: off."""
 
 from __future__ import annotations
 
@@ -93,7 +85,7 @@ def _callable_digest(
     h: Any,
     depth: int = 0,
 ) -> None:
-    """Code of ``fn`` and of everything it wraps, plus simple closure values; refuses what it cannot see into."""
+    """Digests fn and everything it wraps; raises _Unkeyable for what it cannot see into."""
     if depth > 8:
         raise _Unkeyable("wrapper chain too deep")
     if isinstance(fn, (staticmethod, classmethod)):
@@ -120,7 +112,7 @@ def _callable_digest(
         for cell in fn.__closure__ or ():
             try:
                 value = cell.cell_contents
-            except ValueError:  # an empty cell
+            except ValueError:
                 h.update(b"<empty>")
                 continue
             if callable(value) and not isinstance(value, type):
@@ -170,7 +162,6 @@ def _class_digest(
     *,
     stop: tuple = (),
 ) -> None:
-    """Every function, property and wrapper defined on ``cls`` and its bases (up to ``stop``)."""
     for klass in cls.__mro__:
         if klass is object or klass in stop:
             continue
@@ -191,7 +182,7 @@ def _instance_digest(
     *,
     skip: tuple = (),
 ) -> None:
-    """Instance attributes that can steer the code: callables by code, simple values by repr, the rest by type."""
+    """Callables are digested by code, simple values by repr, the rest by type."""
     import torch
     for name in sorted(getattr(obj, "__dict__", {})):
         if name in skip:
@@ -223,7 +214,7 @@ def _config_digest(config: Any) -> str:
 
 
 def _weights_digest(module: Any, h: Any) -> None:
-    """Names, shapes, dtypes and the first few values of every parameter and buffer: views only, never a full copy."""
+    """Samples only the first few values of each tensor through views, never a full copy."""
     import torch
     with torch.no_grad():
         for kind, items in (("p", module.named_parameters()), ("b", module.named_buffers())):
@@ -253,13 +244,13 @@ def fingerprint(
     family: Optional[str] = None,
     encoder_attrs: tuple = (),
 ) -> Optional[dict]:
-    """Everything the probe's verdict on ``pipe`` depends on, or None when any of it cannot be identified."""
+    """Returns None when anything the verdict depends on cannot be identified."""
     try:
         import torch
 
         cls = type(pipe)
         if "<locals>" in cls.__qualname__:
-            return None  # a function-local stand-in (e.g. a worker's probe shim): its behaviour lives in closures
+            return None  # A function-local class keeps its behaviour in closures.
         pipe_h = hashlib.sha256()
         _class_digest(cls, pipe_h)
         _instance_digest(pipe, pipe_h, skip = encoder_attrs)
@@ -381,7 +372,6 @@ def _valid_plan(plan: Any) -> bool:
 
 
 def load(fp: Optional[dict]) -> Optional[dict]:
-    """The stored plan for exactly this fingerprint, or None."""
     if fp is None or not enabled():
         return None
     path = _cache_file()
@@ -395,7 +385,7 @@ def load(fp: Optional[dict]) -> Optional[dict]:
 
 
 def store(fp: Optional[dict], plan: Any) -> bool:
-    """Persist a successful probe's plan. Best-effort; never raises."""
+    """Best-effort; never raises."""
     if fp is None or not enabled() or not _valid_plan(plan):
         return False
     path = _cache_file()

@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import threading
+from bisect import bisect_left
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -1835,10 +1836,40 @@ def _normalized_optional_string(value: Any) -> Optional[str]:
     return value or None
 
 
+def _restore_multi_process_layout(request: TrainingStartRequest, stored: dict) -> None:
+    """config_json keeps the plan, not the request fields; without them a DDP run resumes as one process."""
+    plan = stored.get("parallel")
+    if not isinstance(plan, dict) or plan.get("launcher") != "multi_process":
+        return
+    if request.parallel_mode is not None or request.parallel_spec:
+        return
+    from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
+
+    request.parallel_mode = plan.get("mode")
+    if not request.gpu_ids:
+        request.gpu_ids = plan.get("gpu_ids")
+    request.parallel_spec = plan.get("spec") if request.parallel_mode == "custom" else None
+    request.fsdp2_row_sharded_embedding = (plan.get("env") or {}).get(
+        ROW_SHARDED_EMBEDDING_ENV
+    ) == "1"
+
+
+def _stored_local_gguf_variant(model_name: str, gguf_file: Any) -> Optional[str]:
+    if not isinstance(gguf_file, str) or not is_local_path(model_name):
+        return None
+    try:
+        folder = Path(normalize_path(model_name)).expanduser().resolve(strict = True)
+        path = Path(gguf_file)
+        if folder.is_dir() and path.is_file():
+            return path.relative_to(folder).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def _prepare_resume_resource_provenance(
     request: TrainingStartRequest, resume_run: dict
 ) -> tuple[Optional[str], bool, bool, bool, Optional[str], dict[str, Any]]:
-    stored = training_run_config(resume_run)
     from core.training.provenance import (
         ExactResumeResourcesUnavailable,
         RESOURCE_PROVENANCE_KEY,
@@ -1846,7 +1877,10 @@ def _prepare_resume_resource_provenance(
         local_model_resume_expectation,
         resource_provenance_is_complete,
         streamed_dataset_revision,
+        with_gguf_run_attestation,
     )
+
+    stored = with_gguf_run_attestation(training_run_config(resume_run))
 
     try:
         requires_exact_model, requires_exact_dataset = exact_resume_resource_requirements(stored)
@@ -1909,6 +1943,10 @@ def _prepare_resume_resource_provenance(
         )
 
     request.model_name = stored_model
+    _restore_multi_process_layout(request, stored)
+    local_gguf_variant = _stored_local_gguf_variant(stored_model, stored.get("gguf_file"))
+    if local_gguf_variant is not None:
+        request.gguf_variant = local_gguf_variant
     for field, default in _RESUME_DATASET_DEFAULTS.items():
         value = stored.get(field, default)
         setattr(request, field, list(value) if isinstance(value, list) else value)
@@ -1952,6 +1990,15 @@ def _prepare_resume_resource_provenance(
         if requires_exact_model and isinstance(marker, dict)
         else None
     )
+    if model_load_mode == "gguf_packed":
+        from utils.models.gguf_training import hf_cache_origin
+
+        overrides["gguf_file"] = stored["gguf_file"]
+        origin = hf_cache_origin(stored["gguf_file"])
+        request.gguf_variant = origin["filename"] if origin else None
+        # Without these the start asks the Hub for the format and searches only the active cache.
+        request.model_format = "gguf"
+        request.model_local_path = request.model_snapshot_path
     return (
         _normalized_optional_string(stored.get("actual_model_repo_id")),
         requires_exact_model,
@@ -3778,8 +3825,25 @@ def _training_status_identity(backend) -> TrainingStatusIdentitySnapshot:
     )
 
 
+def _first_new_step(backend, history_from: Optional[int]) -> Optional[int]:
+    """None = all steps: also when the caller is ahead of this history, so holds another one."""
+    steps = backend.step_history
+    return (
+        history_from if history_from is not None and steps and history_from <= steps[-1] else None
+    )
+
+
+def _history_from(first_step: Optional[int], steps: list, *series: list) -> list[list]:
+    start = 0 if first_step is None else bisect_left(steps, first_step)
+    return [values[start:] for values in (steps, *series)]
+
+
 def _build_training_status(
-    backend, identity: TrainingStatusIdentitySnapshot, is_active: bool
+    backend,
+    identity: TrainingStatusIdentitySnapshot,
+    is_active: bool,
+    history_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
 ) -> TrainingStatus:
     if job_is_foreign(backend):
         return TrainingStatus(
@@ -3898,15 +3962,28 @@ def _build_training_status(
 
     metric_history = None
     if exposes_owner_state and backend.step_history:
+        first = _first_new_step(backend, history_from if history_job_id == job_id else None)
+        steps, loss, lr = _history_from(
+            first, backend.step_history, backend.loss_history, backend.lr_history
+        )
+        grad_norm_steps, grad_norm = _history_from(
+            first,
+            getattr(backend, "grad_norm_step_history", []),
+            getattr(backend, "grad_norm_history", []),
+        )
+        eval_steps, eval_loss = _history_from(
+            first, backend.eval_step_history, backend.eval_loss_history
+        )
+        rl = getattr(backend, "rl_metric_history", [])
         metric_history = {
-            "steps": list(backend.step_history),
-            "loss": list(backend.loss_history),
-            "lr": list(backend.lr_history),
-            "grad_norm": list(getattr(backend, "grad_norm_history", [])),
-            "grad_norm_steps": list(getattr(backend, "grad_norm_step_history", [])),
-            "eval_loss": list(backend.eval_loss_history),
-            "eval_steps": list(backend.eval_step_history),
-            "rl": list(getattr(backend, "rl_metric_history", [])),
+            "steps": steps,
+            "loss": loss,
+            "lr": lr,
+            "grad_norm": grad_norm,
+            "grad_norm_steps": grad_norm_steps,
+            "eval_loss": eval_loss,
+            "eval_steps": eval_steps,
+            "rl": [point for point in rl if first is None or point["step"] >= first],
         }
 
     return TrainingStatus(
@@ -3931,6 +4008,8 @@ def _build_training_status(
 async def get_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    history_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
 ):
     try:
         backend = get_training_backend()
@@ -3940,7 +4019,9 @@ async def get_training_status(
             identity = _training_status_identity(backend)
             if identity != identity_before:
                 continue
-            status = _build_training_status(backend, identity, is_active)
+            status = _build_training_status(
+                backend, identity, is_active, history_job_id, history_from
+            )
             if _training_status_identity(backend) == identity:
                 return await asyncio.to_thread(
                     lambda: redact_host_paths(status, via_api_key = via_api_key)
@@ -3961,21 +4042,37 @@ async def get_training_status(
 # name= pins the OpenAPI operation id and summary; the function name does not.
 @router.get("/status", name = "get_training_status")
 async def read_training_status(
+    history_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Get the current training status; host paths are redacted for API-key callers."""
-    status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
+    """
+    Get the current training status; host paths are redacted for API-key callers.
+
+    `metric_history` holds every step, or only the steps from `history_from` on while
+    `history_job_id` is the current job.
+    """
+    status = await get_training_status(
+        current_subject = current_subject,
+        via_api_key = via_api_key,
+        history_job_id = history_job_id,
+        history_from = history_from,
+    )
     body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
     return Response(body, media_type = "application/json")
 
 
 @router.get("/metrics", response_model = TrainingMetricsResponse)
 async def get_training_metrics(
-    expected_job_id: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    expected_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
+    current_subject: str = Depends(get_current_subject),
 ):
     """
     Get training metrics (loss, learning rate, steps).
+
+    With `expected_job_id`, `history_from` leaves out the steps before it.
     """
     if job_is_foreign(get_training_backend()):
         return TrainingMetricsResponse(
@@ -3995,11 +4092,15 @@ async def get_training_metrics(
         ):
             raise HTTPException(status_code = 409, detail = "Training job was superseded")
 
-        loss_history = list(backend.loss_history)
-        lr_history = list(backend.lr_history)
-        step_history = list(backend.step_history)
-        grad_norm_history = list(getattr(backend, "grad_norm_history", []))
-        grad_norm_step_history = list(getattr(backend, "grad_norm_step_history", []))
+        first = _first_new_step(backend, history_from if expected_job_id is not None else None)
+        step_history, loss_history, lr_history = _history_from(
+            first, backend.step_history, backend.loss_history, backend.lr_history
+        )
+        grad_norm_step_history, grad_norm_history = _history_from(
+            first,
+            getattr(backend, "grad_norm_step_history", []),
+            getattr(backend, "grad_norm_history", []),
+        )
 
         if (
             getattr(backend, "_new_job_spawn_id", None) is not None
@@ -4744,6 +4845,7 @@ async def start_diffusion_training(
     config["allow_ambient"] = via_api_key is not True
     try:
         from utils.paths import account_path, outputs_root, resolve_output_dir
+        from utils.paths.storage_roots import share_outside_account
 
         config["data_dir"] = str(_resolve_diffusion_data_dir(config["data_dir"]))
         # A name cleaning to nothing resolves to the outputs root, where listings miss the adapter.
@@ -4765,6 +4867,8 @@ async def start_diffusion_training(
 
         cond_cache = str(config.get("cond_cache_dir") or "").strip()
         cond_cache_off = cond_cache_is_off(cond_cache)
+        if share_outside_account(cond_cache):
+            raise ValueError("cond_cache_dir is outside this account's workspace")
         # A resumed run sends back the default cache path; treat that as unset.
         if cond_cache_off or (
             Path(cond_cache).is_absolute()
@@ -4903,6 +5007,7 @@ async def start_diffusion_training(
     # Reserve BEFORE the dataset preflight so concurrent upload/delete is fenced.
     reserved = False
     try:
+        await asyncio.to_thread(service.wait_for_stop)
         service.reserve()
         reserved = True
         # Refuse clips only for IMAGE-trained families, or MiniMax-H3 gets refused.
@@ -4928,10 +5033,12 @@ async def start_diffusion_training(
                 target_steps = await asyncio.to_thread(
                     _diffusion_resume_target_steps, normalized_cfg, pairs
                 )
+                # The fingerprint reads parts of every file of the dataset.
+                fingerprint = await asyncio.to_thread(dataset_fingerprint, pairs)
                 await asyncio.to_thread(
                     _preflight_diffusion_resume,
                     config,
-                    resume_identity.with_dataset(dataset_fingerprint(pairs)),
+                    resume_identity.with_dataset(fingerprint),
                     target_steps,
                 )
             except ResumeError as e:
@@ -4971,7 +5078,13 @@ async def stop_diffusion_training(
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     save = body.save if body is not None else True
-    stopped = get_diffusion_training_service().stop(save = save)
+    service = get_diffusion_training_service()
+    # Bound to the run of this moment: the thread may only get to stop() after another start.
+    job_id = service.job_id
+    if job_id is None:
+        return {"status": "idle"}
+    # Offloaded: while the base model loads, stop waits seconds for the child to end.
+    stopped = await asyncio.to_thread(service.stop, save = save, job_id = job_id)
     return {"status": "stopping" if stopped else "idle"}
 
 
@@ -4980,7 +5093,8 @@ async def diffusion_training_status(current_subject: str = Depends(get_current_s
     """Poll the current diffusion training job's status/progress (JSON)."""
     from core.training.diffusion_training_service import get_diffusion_training_service
 
-    snap = get_diffusion_training_service().status()
+    # Offloaded: a stop in progress holds the lock that status takes.
+    snap = await asyncio.to_thread(get_diffusion_training_service().status)
     metric_history = DiffusionMetricHistory(
         steps = snap.pop("metric_steps", []),
         loss = snap.pop("metric_loss", []),

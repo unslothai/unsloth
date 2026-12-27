@@ -2790,6 +2790,12 @@ def _context_free_cuda_memory_info(
             # 10% slack for the driver-reserved framebuffer (#18732); partitions differ by GiBs.
             total_tolerance = max(total_bytes // 10, 1024 * 1024**2)
             if abs(driver_total_bytes - total_bytes) > total_tolerance:
+                if not IS_ROCM:
+                    row = dict(device)
+                    _reconcile_cuda_integrated_memory({"devices": [row]}, visible_ids)
+                    if row.get("vram_dedicated_gb") is not None:
+                        free_gb = device_free_vram_gb(row)
+                        return None if free_gb is None else int(free_gb * 1024**3)
                 logger.debug("Skipping whole-GPU VRAM telemetry for a partitioned GPU device")
                 break
             return _free_in_torch_scope(total_bytes, used_gb)
@@ -3082,8 +3088,39 @@ def rocm_windows_free_is_untrusted() -> bool:
     )
 
 
+# Load plans already keep 2 GiB free for the unseen (diffusion_memory.discrete_reserve_mib): 512 MiB of it stay for growth.
+_WDDM_OTHERS_COVERED_BYTES = 1536 * 1024 * 1024
+
+
+def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes: int) -> int:
+    """WDDM CUDA only: free_bytes less what other processes hold beyond the covered part."""
+    if IS_ROCM or getattr(mod, "__name__", "torch.cuda") != "torch.cuda":
+        return free_bytes
+    try:
+        props = mod.get_device_properties(mod.current_device() if device is None else device)
+        if getattr(props, "is_integrated", False) or getattr(props, "integrated", False):
+            return free_bytes
+        from .nvidia import wddm_free_bytes
+
+        whole_card = wddm_free_bytes(getattr(props, "uuid", None), total_bytes)
+    except Exception as e:
+        logger.debug("whole-card free VRAM probe failed: %s", e)
+        return free_bytes
+    if whole_card is None:
+        return free_bytes
+    return min(free_bytes, whole_card + _WDDM_OTHERS_COVERED_BYTES)
+
+
+def other_programs_bytes(device: Any = None) -> int:
+    """What trusted_mem_get_info takes off CUDA's free reading for other programs; 0 outside WDDM."""
+    import torch
+
+    free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+    return free_bytes - _without_other_programs(torch.cuda, device, free_bytes, total_bytes)
+
+
 def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
-    """Caps ROCm free over-report; on Windows the cap is an upper bound blind to other process use."""
+    """Caps ROCm free over-report; blind to other processes on Windows ROCm."""
     import torch
 
     mod = module if module is not None else torch.cuda
@@ -3093,7 +3130,7 @@ def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int
     if kernel_free_mib is not None:
         free_bytes = min(free_bytes, kernel_free_mib * 1024 * 1024)
     if not rocm_windows_free_is_untrusted():
-        return free_bytes, total_bytes
+        return _without_other_programs(mod, device, free_bytes, total_bytes), total_bytes
     try:
         reserved = int(mod.memory_reserved() if device is None else mod.memory_reserved(device))
     except Exception as e:
@@ -3500,6 +3537,9 @@ def _read_apple_gpu_stats_uncached() -> Dict[str, Any]:
     out = {"utilization_pct": stats.get("Device Utilization %", 0)}
     if "In use system memory" in stats:
         out["vram_used_bytes"] = stats["In use system memory"]
+    # Still counts what an idle process keeps allocated but no longer resident.
+    if "Alloc system memory" in stats:
+        out["vram_alloc_bytes"] = stats["Alloc system memory"]
     return out
 
 
@@ -3860,6 +3900,49 @@ def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
     ]
 
 
+# Get-Counter is slow and times out for some users (#18005), and without a reading the planner has no limit.
+_WINDOWS_GPU_PDH_ENV = "UNSLOTH_WINDOWS_GPU_PDH"
+_ALL_3D_ENGINES = -1
+
+
+def _windows_gpu_pdh_on() -> bool:
+    return os.environ.get(_WINDOWS_GPU_PDH_ENV, "1").strip().lower() not in _OFF
+
+
+def _windows_gpu_memory_samples(
+    *counters: str, instance: str = "*"
+) -> Optional[list[tuple[str, float]]]:
+    """One collection for all ``counters``; [] when any of them has no sample."""
+    from ctypes import byref, wintypes
+
+    query = pdh = None
+    try:
+        pdh = _rocm_windows_pdh()
+        handle = wintypes.HANDLE()
+        if pdh.PdhOpenQueryW(None, 0, byref(handle)):
+            return None
+        query = handle
+        handles = []
+        for counter in counters:
+            handles.append(wintypes.HANDLE())
+            path = f"\\GPU Adapter Memory({instance})\\{counter}"
+            if pdh.PdhAddEnglishCounterW(query, path, 0, byref(handles[-1])):
+                return None
+        if pdh.PdhCollectQueryData(query):
+            return None
+        samples = [_rocm_windows_pdh_samples(pdh, handle) for handle in handles]
+        return sum(samples, []) if all(samples) else []
+    except Exception as e:  # noqa: BLE001
+        logger.debug("GPU Adapter Memory counters unreadable in-process: %s", e)
+        return None
+    finally:
+        if query is not None:
+            try:
+                pdh.PdhCloseQuery(query)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, float]]]:
     """In-process PDH because a standard user's Get-Counter timed out (#18005)."""
     from ctypes import byref, wintypes
@@ -3871,7 +3954,12 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
                 query, counter = wintypes.HANDLE(), wintypes.HANDLE()
                 if pdh.PdhOpenQueryW(None, 0, byref(query)):
                     return None
-                path = f"\\GPU Engine(*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*)\\Utilization Percentage"
+                instances = (
+                    "*engtype_3D*"
+                    if luid == _ALL_3D_ENGINES
+                    else f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
+                )
+                path = f"\\GPU Engine({instances})\\Utilization Percentage"
                 if pdh.PdhAddEnglishCounterW(
                     query, path, 0, byref(counter)
                 ) or pdh.PdhCollectQueryData(query):
@@ -3903,46 +3991,16 @@ def _rocm_windows_adapter_memory_bytes(
     luid: int, names: tuple[str, ...] = ("Dedicated Usage", "Shared Usage")
 ) -> Optional[int]:
     """Bytes in use by every process, summed over ``names``. Needs every counter: past the carve-out the usage sits in Shared alone."""
-    from ctypes import byref, wintypes
-
-    query = None
-    pdh = None
-    try:
-        pdh = _rocm_windows_pdh()
-        handle = wintypes.HANDLE()
-        if pdh.PdhOpenQueryW(None, 0, byref(handle)):
-            return None
-        query = handle
-        instance = f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
-        counters = []
-        for name in names:
-            counter = wintypes.HANDLE()
-            path = f"\\GPU Adapter Memory({instance})\\{name}"
-            if pdh.PdhAddEnglishCounterW(query, path, 0, byref(counter)):
-                return None
-            counters.append(counter)
-        if pdh.PdhCollectQueryData(query):
-            return None
-        used = 0.0
-        for counter in counters:
-            samples = _rocm_windows_pdh_samples(pdh, counter)
-            if not samples or any(value < 0.0 for _name, value in samples):
-                return None
-            used += sum(value for _name, value in samples)
-        return int(used)
-    except Exception as e:  # noqa: BLE001 - no counter, no reading
-        logger.debug("GPU Adapter Memory counters unreadable: %s", e)
+    samples = _windows_gpu_memory_samples(
+        *names, instance = f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
+    )
+    if not samples or any(value < 0.0 for _name, value in samples):
         return None
-    finally:
-        if query is not None:
-            try:
-                pdh.PdhCloseQuery(query)
-            except Exception:  # noqa: BLE001
-                pass
+    return int(sum(value for _name, value in samples))
 
 
 def windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
-    """What every process holds on an AMD GPU that its driver hides. Without card_bytes: the only AMD adapter, by Total Committed (which still counts idle models Windows moved out of Dedicated). With card_bytes: the discrete card of about that size, by Dedicated Usage (its Total Committed counts page-locked RAM). None unless exactly one adapter matches and it reads."""
+    """All processes' AMD GPU bytes: Committed, or with card_bytes that card's Dedicated; None unless one matches."""
     records = _windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}
     luids = [
         luid
@@ -3994,7 +4052,7 @@ def _windows_modified_ram_bytes() -> Optional[int]:
 
 
 def windows_amd_idle_bytes(*, in_ram: bool = False) -> int:
-    """What the only AMD GPU has committed but not in use: idle models that Windows moved out. ``in_ram``: at most what still waits in RAM for the page file, which is free again once the model is used. 0 when unreadable."""
+    """Idle committed bytes on the only AMD GPU; in_ram: at most those still in RAM. 0 if unreadable."""
     committed = windows_amd_others_bytes()
     if not committed:
         return 0
@@ -4085,10 +4143,7 @@ def rocm_windows_apu_card_bytes(
 def _rocm_windows_apu_own_bytes(
     device: Any = None, more_than: int = 0
 ) -> Optional[tuple[int, int]]:
-    """(free, size) of the memory that the firmware set aside for a shared-memory AMD GPU under Windows (96 of 128 GB on
-    many Ryzen AI Max PCs), apart from the RAM that Windows shows. What spilled into RAM counts as used, so free is
-    never too high. None on every other machine, when it is not larger than ``more_than`` (the counters are not asked
-    then) and when a reading is missing."""
+    """(free, size) of firmware-set AMD shared GPU memory on Windows; None if not over more_than or unavailable."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     try:
@@ -4119,9 +4174,7 @@ def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
 
 
 def rocm_windows_apu_own_memory(device: Any = None) -> Optional[tuple[int, int]]:
-    """(free, size) in bytes to plan image and video models with, where that own memory is larger than the RAM: they
-    stay inside it. HIP's total adds a part of the RAM, which such a PC has little of, and past what Windows really
-    lends the GPU no allocation fails, the process loses the GPU. None elsewhere."""
+    """Windows ROCm APU (free, size) if own memory exceeds RAM, else None. Plan image/video models within it."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     from utils import host_memory
@@ -4134,7 +4187,9 @@ def _rocm_windows_pdh_prune(live: set[int]) -> None:
     with _rocm_win_pdh_lock:
         # The GPU inventory does not include a separately monitored NPU.
         for luid in [
-            luid for luid in _rocm_win_pdh_queries if luid not in live and luid != _npu_luid
+            luid
+            for luid in _rocm_win_pdh_queries
+            if luid not in live and luid not in (_npu_luid, _ALL_3D_ENGINES)
         ]:
             entry = _rocm_win_pdh_queries.pop(luid)
             try:
@@ -4148,7 +4203,12 @@ def _rocm_windows_perf_counter_gpu_util_pct(luid: Optional[int] = None) -> Optio
     if platform.system() != "Windows":
         return None
     try:
-        if luid is None:
+        samples = None
+        if luid is None and _windows_gpu_pdh_on():
+            samples = _rocm_windows_adapter_engine_samples(_ALL_3D_ENGINES)
+        if samples:
+            pass
+        elif luid is None:
             stdout = _rocm_windows_counter_stdout(
                 ("util", "3D"), _rocm_windows_engine_counter_ps("*engtype_3D*")
             )
@@ -4483,6 +4543,9 @@ def _rocm_windows_perf_counter_vram_by_adapter(
     if platform.system() != "Windows":
         return None
     try:
+        samples = _windows_gpu_memory_samples(counter) if _windows_gpu_pdh_on() else None
+        if samples:
+            return [(name.strip().lower(), used) for name, used in samples if used >= 0] or None
         ps = (
             f"$s=(Get-Counter '\\GPU Adapter Memory(*)\\{counter}'"
             " -ErrorAction SilentlyContinue).CounterSamples;"
@@ -4642,8 +4705,8 @@ _ADAPTER_NAME_NOISE = re.compile(r"\((?:tm|r)\)|[™®]", re.IGNORECASE)
 
 
 def _normalize_adapter_name(name: str) -> str:
-    """DirectX "AMD Radeon(TM) 780M Graphics" and HIP "AMD Radeon 780M Graphics" differ in trademark marks."""
-    return " ".join(_ADAPTER_NAME_NOISE.sub(" ", name).split()).casefold()
+    """DirectX "AMD Radeon(TM) RX 6500 XT" and HIP "AMD Radeon RX6500 XT" differ in trademark marks and spaces."""
+    return "".join(_ADAPTER_NAME_NOISE.sub(" ", name).split()).casefold()
 
 
 def _parse_adapter_family_gfx(family: str) -> str:
@@ -5481,6 +5544,7 @@ def get_gpu_utilization() -> Dict[str, Any]:
                         "power_utilization_pct": None,
                     }
                 )
+            _split_cuda_rows_without_smi(gpu_array, _numeric_ids)
             return _gpu_utilization_payload(device, gpu_array)
 
     if device == DeviceType.MLX:
@@ -5644,6 +5708,117 @@ def _integrated_cuda_rows(
     return {k: td for k, td in inventory.items() if td.get("_cuda_integrated")}, key_field
 
 
+_NVIDIA_PCI_VENDOR_ID = 0x10DE
+
+
+def _windows_nvidia_adapter() -> tuple[Optional[int], Optional[float]]:
+    if platform.system() != "Windows":
+        return None, None
+    records = _windows_amd_adapter_records_by_luid(_NVIDIA_PCI_VENDOR_ID) or {}
+    if len(records) > 1:
+        # The registry keeps the LUID of an earlier driver start.
+        samples = _windows_gpu_memory_samples("Dedicated Usage") or []
+        live = {_parse_adapter_luid(name) for name, _used in samples}
+        records = {luid: record for luid, record in records.items() if luid in live}
+    if len(records) != 1:
+        return None, None
+    ((luid, record),) = records.items()
+    dedicated = int(record.get("dedicated_memory_bytes") or 0)
+    return luid, round(dedicated / (1024**3), 2) if dedicated > 0 else None
+
+
+def _integrated_dedicated_gb(
+    cli_total_gb: Optional[float], pool_total_gb: Optional[float]
+) -> Optional[float]:
+    """GPU memory that Windows and WSL do not count as RAM (RTX Spark); None elsewhere."""
+    if not pool_total_gb:
+        return None
+    windows = platform.system() == "Windows"
+    if not windows:
+        from utils.paths.path_utils import _is_wsl
+        if not _is_wsl():
+            return None
+    if windows and cli_total_gb is None:
+        cli_total_gb = _windows_nvidia_adapter()[1]
+    if not cli_total_gb or not _integrated_total_is_understated(cli_total_gb, pool_total_gb):
+        return None
+    return cli_total_gb
+
+
+def _apply_integrated_dedicated_memory(
+    dev: Dict[str, Any], dedicated_gb: float, total_gb: float
+) -> None:
+    card_gb = dev.get("vram_used_gb")
+    borrowed_gb = 0.0
+    if platform.system() == "Windows":
+        luid = _windows_nvidia_adapter()[0]
+        if luid is not None:
+            borrowed = _rocm_windows_adapter_memory_bytes(luid, ("Shared Usage",))
+            if borrowed is not None:
+                borrowed_gb = borrowed / (1024**3)
+                if card_gb is None:
+                    card = _rocm_windows_adapter_memory_bytes(luid, ("Dedicated Usage",))
+                    card_gb = None if card is None else card / (1024**3)
+    dev["vram_total_gb"] = total_gb
+    dev["vram_dedicated_gb"] = dedicated_gb
+    if card_gb is None:
+        dev["vram_used_gb"] = dev["vram_utilization_pct"] = None
+        return
+    used_gb = min(card_gb + borrowed_gb, total_gb)
+    free_gb = total_gb - used_gb
+    ram_gb = _host_memory_available_gb()
+    if ram_gb is not None:
+        # Free RAM already excludes what the card borrows.
+        free_gb = min(free_gb, max(dedicated_gb - card_gb, 0.0) + ram_gb)
+    try:
+        from utils import host_memory
+        commit = host_memory.windows_commit_mib()
+    except Exception:  # noqa: BLE001
+        commit = None
+    if commit is not None:
+        # Windows charges every GPU allocation to commit.
+        free_gb = min(free_gb, commit[0] / 1024)
+    dev["vram_used_gb"] = round(used_gb, 2)
+    dev["vram_free_gb"] = round(free_gb, 2)
+    dev["vram_utilization_pct"] = round(used_gb / total_gb * 100, 1)
+
+
+def _split_cuda_rows_without_smi(devices: list[Dict[str, Any]], device_indices: list[int]) -> None:
+    if IS_ROCM or platform.system() != "Windows" or get_device() != DeviceType.CUDA:
+        return
+    try:
+        integrated, key_field = _integrated_cuda_rows(device_indices)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("torch inventory unavailable while splitting an integrated GPU: %s", e)
+        return
+    for dev in devices:
+        td = integrated.get(dev.get(key_field))
+        dedicated_gb = None if td is None else _integrated_dedicated_gb(None, td["total_gb"])
+        if dedicated_gb is not None:
+            dev["vram_used_gb"] = None
+            _apply_integrated_dedicated_memory(dev, dedicated_gb, td["total_gb"])
+
+
+def device_free_vram_gb(device: Dict[str, Any]) -> Optional[float]:
+    if device.get("vram_dedicated_gb") is not None:
+        return device.get("vram_free_gb")
+    total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+    if total_gb is None or used_gb is None:
+        return None
+    return max(float(total_gb) - float(used_gb), 0.0)
+
+
+def _host_memory_available_gb() -> Optional[float]:
+    try:
+        import psutil
+        available_gb = psutil.virtual_memory().available / (1024**3)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("host memory probe failed while sizing an integrated GPU: %s", e)
+        return None
+    cgroup_gb = _cgroup_available_memory_gb()
+    return available_gb if cgroup_gb is None else min(available_gb, cgroup_gb)
+
+
 def _cgroup_available_memory_gb() -> Optional[float]:
     try:
         from core.inference.llama_cpp import LlamaCppBackend
@@ -5690,6 +5865,16 @@ def _reconcile_cuda_integrated_memory(
         cli_total_gb = dev.get("vram_total_gb")
         cli_used_gb = dev.get("vram_used_gb")
         if not _integrated_total_is_understated(cli_total_gb, total_gb):
+            continue
+        dedicated_gb = _integrated_dedicated_gb(cli_total_gb, total_gb)
+        if dedicated_gb is not None:
+            _apply_integrated_dedicated_memory(dev, dedicated_gb, total_gb)
+            continue
+        if platform.system() == "Windows":
+            dev["vram_total_gb"] = total_gb
+            dev["vram_utilization_pct"] = (
+                None if cli_used_gb is None else round(cli_used_gb / total_gb * 100, 1)
+            )
             continue
         cli_free_gb = (
             max(cli_total_gb - cli_used_gb, 0.0)
@@ -6122,6 +6307,7 @@ def get_visible_gpu_utilization(*, no_context: bool = False) -> Dict[str, Any]:
             if IS_ROCM and index_kind == "physical":
                 # Physical indices only: a relative index is not a host GPU id.
                 _overlay_system_wide_vram(devices)
+            _split_cuda_rows_without_smi(devices, torch_indices)
             return {
                 "available": True,
                 "backend": _backend_label(device),
@@ -6990,12 +7176,15 @@ def _core_runs_prequantized_bnb() -> bool:
     if device_type is not None and hasattr(device_type, "ALLOW_PREQUANTIZED_MODELS"):
         return device_type.ALLOW_PREQUANTIZED_MODELS is True
     try:
-        if importlib.util.find_spec("bitsandbytes") is None:
+        from utils.bnb_stand_in import low_bit_support
+
+        support = low_bit_support()
+        if not support.four_bit:
             return False
         if IS_ROCM:
             # Below bitsandbytes 0.49.2, AMD Instinct cannot run blocksize 64.
             from packaging.version import Version
-            return Version(pkg_version("bitsandbytes")) >= Version("0.49.2")
+            return Version(support.version) >= Version("0.49.2")
     except Exception:
         return False
     return True
@@ -7052,6 +7241,8 @@ def _prequantized_weight_bytes(
 
 
 def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) -> Optional[int]:
+    from utils.paths.path_utils import is_network_or_device_path
+
     if Path(model_name).is_dir():
         # A partial download would read as a small checkpoint.
         for index in Path(model_name).glob("*.safetensors.index.json"):
@@ -7061,7 +7252,10 @@ def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) ->
                 )
             except Exception:
                 return None
-            if any(not (index.parent / shard).is_file() for shard in shards):
+            if any(
+                is_network_or_device_path(shard) or not (index.parent / shard).is_file()
+                for shard in shards
+            ):
                 return None
     local = _get_local_weight_size_bytes(model_name)
     if local:
@@ -7830,11 +8024,9 @@ def auto_select_gpu_ids(
 
     gpu_candidates = []
     for device in devices:
-        total_gb = device.get("vram_total_gb")
-        used_gb = device.get("vram_used_gb")
-        if total_gb is None or used_gb is None:
+        free_gb = device_free_vram_gb(device)
+        if free_gb is None:
             continue
-        free_gb = max(total_gb - used_gb, 0.0)
         gpu_candidates.append(
             {
                 "index": device["index"],
@@ -8541,7 +8733,47 @@ def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
         "parent_visible_gpu_ids": [],
         "devices": devices,
         "index_kind": "physical",
+        "vram_used_gb_aggregate": None if usage_known else _fill_windows_hip_usage(devices, rows),
     }
+
+
+def _fill_windows_hip_usage(
+    devices: list[Dict[str, Any]], rows: list[Dict[str, Any]]
+) -> Optional[float]:
+    """Returns the total used GB. HIP rows carry no LUID, so cards of the same name only count there."""
+    names = [_normalize_adapter_name(str(d.get("name") or "")) for d in devices]
+    useds_by_name: dict[str, dict[int, float]] = {}
+    for luid, record in (_windows_amd_adapter_records_by_luid() or {}).items():
+        name = _normalize_adapter_name(record["name"])
+        if name not in names:
+            continue
+        used = _rocm_windows_adapter_memory_bytes(luid, ("Dedicated Usage",))
+        # A removed card leaves its record but no counter.
+        if used is not None:
+            useds_by_name.setdefault(name, {})[luid] = float(used)
+    positions: dict[str, list[int]] = {}
+    for position, name in enumerate(names):
+        positions.setdefault(name, []).append(position)
+    matched = _attribute_adapter_useds_by_key(
+        {name: list(useds.values()) for name, useds in useds_by_name.items()},
+        positions,
+        [{"total_bytes": row["total_mib"] * 1024**2} for row in rows],
+    )
+    if matched is None:
+        return None
+    _rocm_windows_pdh_prune({luid for useds in useds_by_name.values() for luid in useds})
+    for device, name, used in zip(devices, names, matched[0]):
+        if used is None:
+            continue
+        (luid,) = useds_by_name[name]
+        total_gb = device["memory_total_gb"]
+        used_gb = used / 1024**3
+        device["vram_used_gb"] = round(used_gb, 2)
+        device["vram_free_gb"] = round(max(0.0, total_gb - used_gb), 2)
+        device["vram_utilization_pct"] = round(used_gb / total_gb * 100, 1)
+        device["gpu_utilization_pct"] = _rocm_windows_perf_counter_gpu_util_pct(luid)
+        device["temperature_c"] = _rocm_windows_d3dkmt_temperature_c(luid)
+    return round(matched[1] / 1024**3, 2)
 
 
 def _llama_cpp_offloads_to_metal() -> bool:
@@ -8598,6 +8830,16 @@ def get_apple_metal_inference_gpu_info() -> Optional[Dict[str, Any]]:
     }
 
 
+def _integrated_host_backed(cli_total_gb: Optional[float], total_gb: float) -> Dict[str, Any]:
+    dedicated_gb = _integrated_dedicated_gb(cli_total_gb, total_gb)
+    if dedicated_gb is None:
+        return {"shared_memory_host_backed_gb": total_gb}
+    return {
+        "vram_dedicated_gb": dedicated_gb,
+        "shared_memory_host_backed_gb": round(total_gb - dedicated_gb, 2),
+    }
+
+
 def _repair_smi_visible_devices(
     devices: list[Dict[str, Any]], parent_visible_ids: Optional[list[int]]
 ) -> bool:
@@ -8612,7 +8854,8 @@ def _repair_smi_visible_devices(
         td = inventory.get(dev.get(key_field))
         if td is None:
             continue
-        if dev.get("memory_total_gb") is None:
+        cli_total_gb = dev.get("memory_total_gb")
+        if cli_total_gb is None:
             dev["memory_total_gb"] = td["total_gb"]
         if not td.get("_cuda_integrated"):
             continue
@@ -8621,7 +8864,7 @@ def _repair_smi_visible_devices(
         dev["unified_memory"] = True
         # gpu-vram.ts splits pools on shared_memory alone; without it the row counts twice.
         dev["shared_memory"] = True
-        dev["shared_memory_host_backed_gb"] = dev["memory_total_gb"]
+        dev.update(_integrated_host_backed(cli_total_gb, dev["memory_total_gb"]))
     return all(dev.get("memory_total_gb") is not None for dev in devices)
 
 
@@ -8787,10 +9030,12 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                     "name": td["name"],
                     "memory_total_gb": td["total_gb"],
                     "shared_memory": bool(td.get("shared_memory") or td.get("_cuda_integrated")),
-                    "shared_memory_host_backed_gb": (
-                        td["total_gb"]
+                    **(
+                        _integrated_host_backed(None, td["total_gb"])
                         if td.get("_cuda_integrated")
-                        else td.get("shared_memory_host_backed_gb")
+                        else {
+                            "shared_memory_host_backed_gb": td.get("shared_memory_host_backed_gb")
+                        }
                     ),
                     # A ROCm APU's total is the GTT pool, not a VRAM ceiling, even where not shared_memory.
                     "unified_memory": bool(

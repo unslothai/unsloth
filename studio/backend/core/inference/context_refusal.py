@@ -112,7 +112,6 @@ _ROLE_ADVICE = {
         "A tool returned more than this context window can hold",
         "ask for a smaller slice of the file or page",
     ),
-    # `edit_file` with empty `old_string` creates a whole file, so the content is the argument.
     "assistant_tool_call": (
         "Most of this prompt is the file the model passed to a tool",
         "The file the model passed to a tool does not fit on its own",

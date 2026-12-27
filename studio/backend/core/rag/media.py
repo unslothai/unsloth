@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass
 
 from core.inference.video_frames import decoded_frames, frame_threads_first
+from utils.code_integrity import refused_library_message
 
 from . import config
 
@@ -117,7 +118,10 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
     try:
         import av
     except ImportError as exc:
-        raise ValueError("Video indexing needs PyAV; run `unsloth studio update`.") from exc
+        raise ValueError(
+            refused_library_message(exc, "Video indexing")
+            or "Video indexing needs PyAV; run `unsloth studio update`."
+        ) from exc
 
     from PIL import Image
 

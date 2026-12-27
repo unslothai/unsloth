@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep no local copy: studio_db is the store."""
+"""No local copy: studio_db is the store."""
 
 from storage import studio_db
 

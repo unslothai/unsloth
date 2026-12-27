@@ -783,12 +783,14 @@ export function ConnectorsPage() {
       tools?: McpServerToolInfo[];
       enabled?: boolean;
       permissions?: Record<string, McpPermission>;
+      shared?: boolean;
     },
   ) {
     setServers((current) => current.map((row) => row.id !== server.id ? row : {
       ...row,
       is_enabled: edits.isEnabled ?? row.is_enabled,
       tool_permissions: { ...row.tool_permissions, ...edits.permissions },
+      shared_with_agents: edits.shared ?? row.shared_with_agents,
       disabled_tools: edits.tools
         ? setToolsEnabled(new Set(row.disabled_tools), edits.tools, Boolean(edits.enabled))
         : row.disabled_tools,
@@ -799,6 +801,7 @@ export function ConnectorsPage() {
         const updated = await updateMcpServer(server.id, {
           isEnabled: edits.isEnabled,
           toolPermissions: edits.permissions,
+          sharedWithAgents: edits.shared,
           ...(names ? (edits.enabled ? { enableTools: names } : { disableTools: names }) : {}),
         });
         applyServer(updated);
@@ -1290,6 +1293,7 @@ export function ConnectorsPage() {
           onAddAccount={entry ? () => navigate({ kind: "connect", entryId: entry.id, anotherOf: server.id }) : undefined}
           onAllSettings={() => navigate({ kind: "settings", serverId: server.id })}
           onPermissionChange={(name, choice) => void saveServer(server, { permissions: { [name]: choice } })}
+          onShareChange={(shared) => void saveServer(server, { shared })}
           onToolChoice={(tool, choice) => void saveServer(server, choice === "off"
             ? { tools: [tool], enabled: false }
             : { tools: [tool], enabled: true, permissions: { [tool.name]: choice } })}

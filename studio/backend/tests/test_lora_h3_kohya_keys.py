@@ -96,6 +96,19 @@ def test_h3_image_kohya_file_reads_as_the_dotted_one(tmp_path):
     assert "transformer_blocks.0.attn.to_q" in got
 
 
+def test_h3_image_reads_every_layer_of_a_file_in_two_spellings(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    _, dotted = _files(tmp_path)
+    state = {
+        k.replace("lora_down", "lora.down").replace("lora_up", "lora.up") if ".0." in k else k: v
+        for k, v in _state(lambda m: "diffusion_model." + m).items()
+    }
+    save_file(state, str(tmp_path / "mixed.safetensors"))
+    got = h3i.read_lora_deltas([(str(tmp_path / "mixed.safetensors"), 0.7)])
+    _same(got, h3i.read_lora_deltas([(dotted, 0.7)]))
+
+
 def test_an_unknown_kohya_name_is_left_for_the_loader_to_refuse():
     assert video_lora.h3_kohya_module("lora_unet_blocks_0_attn_norm") is None
     assert video_lora.h3_kohya_module("blocks.0.attn.qkv_proj") is None

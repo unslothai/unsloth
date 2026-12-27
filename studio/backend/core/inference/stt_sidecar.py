@@ -24,6 +24,7 @@ from typing import Iterable, Optional
 
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
+from utils.code_integrity import refused_library_message
 
 logger = get_logger(__name__)
 
@@ -355,7 +356,8 @@ def ensure_stt_available(*, mlx: bool = False) -> None:
     except Exception as exc:
         packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
+            refused_library_message(exc, "Speech-to-text")
+            or f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
@@ -711,6 +713,8 @@ def _is_missing_local_model_error(exc: BaseException) -> bool:
 
 def _snapshot_is_complete(snapshot: Path) -> bool:
     """An aborted download leaves metadata only; a cached pytorch_model.bin never counts as usable."""
+    from utils.paths.path_utils import is_network_or_device_path
+
     index = snapshot / _STT_SAFETENSORS_INDEX
     if index.is_file():
         weight_map = _read_json_object(index).get("weight_map")
@@ -718,6 +722,8 @@ def _snapshot_is_complete(snapshot: Path) -> bool:
             return False
         shards = set(weight_map.values())
         if not all(isinstance(shard, str) and shard.endswith(".safetensors") for shard in shards):
+            return False
+        if any(is_network_or_device_path(shard) for shard in shards):
             return False
         has_weights = all((snapshot / shard).is_file() for shard in shards)
     else:
@@ -1271,7 +1277,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
         from av.error import FFmpegError, InvalidDataError
     except ImportError as exc:
         raise SttUnavailableError(
-            "Speech-to-text needs the PyAV package to decode audio. "
+            refused_library_message(exc, "Speech-to-text")
+            or "Speech-to-text needs the PyAV package to decode audio. "
             "Run `unsloth studio update` to install it."
         ) from exc
     from core.inference.audio_inputs import default_audio_stream

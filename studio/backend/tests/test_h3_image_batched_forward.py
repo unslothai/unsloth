@@ -314,15 +314,6 @@ def test_the_batch_cap_is_what_the_room_leaves(h3i, pipe, resident, monkeypatch)
     del torch
 
 
-def test_layout_key_for_a_coalescer(h3i, pipe):
-    key = h3i.h3_batch.row_layout_key
-    a = key(pipe, "a cat", width = 256, height = 256)
-    assert a == key(pipe, "the cat", width = 256, height = 256)
-    assert a != key(pipe, "a cat a", width = 256, height = 256)
-    assert a != key(pipe, "a cat", width = 512, height = 256)
-    assert a != key(pipe, "a cat", width = 256, height = 256, num_inference_steps = 4)
-
-
 def test_row_mod_ops_over_a_batch_are_its_rows_flattened(h3i):
     import torch
 

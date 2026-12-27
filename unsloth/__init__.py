@@ -75,6 +75,11 @@ from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 _let_hub_refs_be_replaced()
 del _let_hub_refs_be_replaced
 
+from ._windows_full_speed import install as _ask_for_the_fast_cores
+
+_ask_for_the_fast_cores()
+del _ask_for_the_fast_cores
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -376,6 +381,14 @@ if _IS_MLX:
         _fix_vocab_paths()
         _fix_mistral_hub()
         del _fix_untrusted_config, _fix_template_names, _fix_vocab_paths, _fix_mistral_hub
+    except Exception:
+        pass
+    try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
     except Exception:
         pass
     try:
@@ -2480,6 +2493,14 @@ else:
             pass
 
     # Both backends: the CPU path never runs _gpu_init.
+    try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()

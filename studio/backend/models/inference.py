@@ -43,6 +43,7 @@ from core.inference.llama_server_args import (
 )
 from core.inference.runtime_context import MAX_REQUESTABLE_CONTEXT
 from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
+from utils.valid_unicode import valid_unicode
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
@@ -2256,6 +2257,8 @@ class _InferenceRuntimeFields(BaseModel):
             "only part of it, where the recurrent rollback copies cost more "
             "layers than the drafting wins back -- updating won't help; choose "
             "MTP in Settings to force it. "
+            "'mtp_not_in_model' -> MTP was chosen for a GGUF with neither an MTP head nor "
+            "an MTP drafter. "
             "MLX loads report 'drafter_not_found' (no drafter of the requested kind "
             "is cached), 'drafter_incompatible' (the named or found drafter does not "
             "fit this model), 'drafter_no_memory' (a drafter whose weights and cache "
@@ -2826,6 +2829,13 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
             "client need not reload for it. None on a backend too old to report it."
         ),
     )
+    spec_dflash_sidecar_absent: Optional[bool] = Field(
+        None,
+        description = (
+            "The repo publishes no DFlash drafter for this model, so 'drafter_not_found' is "
+            "not a network fault. None on a backend too old to report it."
+        ),
+    )
     tensor_parallel_dropped_by_arch_gate: Optional[bool] = Field(
         None,
         description = (
@@ -3075,6 +3085,8 @@ class ChatMessage(BaseModel):
     only ``tool_calls`` may set ``content=None``. Missing ``tool_call_id`` on
     ``role="tool"`` is resolved at the ``ChatCompletionRequest`` layer.
     """
+
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
 
     role: Literal["system", "user", "assistant", "tool", "developer"] = Field(
         ..., description = "Message role"
@@ -3701,7 +3713,7 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, thread_id?, default_top_k?, mode?, autoinject?, "
+            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
             "autoinject_min_score?}. Candidate pools and the RRF constant come from "
             "server config. The model never sees this; the server resolves which "
             "documents to search."
@@ -3834,12 +3846,14 @@ class ChatCompletionRequest(BaseModel):
             "keeps the loaded context minus the reply reserve."
         ),
     )
-    compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
+    compaction_mode: Optional[Literal["summary", "provider", "rolling", "checkpoint"]] = Field(
         None,
         description = (
             "[x-unsloth] How a cloud connection compacts once compaction_threshold is "
             "passed, and on compact_context. "
             "'summary' (the default) asks the same model to summarise the older turns. "
+            "'provider' has Claude or OpenAI compact them itself, and is 'summary' on any "
+            "other connection or when that fails. "
             "'rolling' and 'checkpoint' make no summary call and drop whole oldest turns "
             "into the thread's archive, where search_conversation and inline recall find "
             "them: 'rolling' drops just enough on each request, 'checkpoint' resets to the "
@@ -4062,6 +4076,10 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
     """Count prompt tokens for a local chat without generating."""
 
     model_config = {"extra": "allow"}
+
+    # Must be declared: extra = "allow" would let a request body set what only the scheduler may.
+    _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
+    _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
     model: str = Field(
         "default",
@@ -4581,6 +4599,8 @@ class ResponsesFunctionTool(BaseModel):
 class ResponsesRequest(BaseModel):
     """OpenAI Responses API request."""
 
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     model: str = Field("default", description = "Model identifier")
     input: Union[str, list[ResponsesInputItem]] = Field(
         default = [],
@@ -4927,6 +4947,8 @@ def _is_repeated_claude_style_reminder(text: str, retained_system: list[str]) ->
 
 
 class AnthropicMessage(BaseModel):
+    _valid_unicode = model_validator(mode = "before")(valid_unicode)
+
     role: Literal["user", "assistant"]
     content: Union[str, list[AnthropicContentBlock]]
 
@@ -6861,7 +6883,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
     incompatible_code: Optional[str] = Field(
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
-        "check refused the pick (send allow_oversized_load to attempt it anyway); null otherwise.",
+        "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
+        "stable-diffusion.cpp has no build for this system and accelerator; null otherwise.",
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -9047,6 +9070,10 @@ class VideoStatusResponse(BaseModel):
     baked_lora_specs: list[dict] = Field(
         default_factory = list,
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none",
+    )
+    baked_lora_files: dict[str, str] = Field(
+        default_factory = dict,
+        description = "The file taken from each LoRA repo that the load named without one, by id",
     )
     lora_fuse: Optional[str] = Field(
         None,

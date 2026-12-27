@@ -15,5 +15,4 @@ def _bubble_classes() -> set[str]:
 
 
 def test_user_message_bubble_keeps_indentation():
-    # `!` beats inline pre-line
-    assert "[&_p]:whitespace-pre-wrap!" in _bubble_classes()
+    assert "[&>p]:whitespace-pre-wrap!" in _bubble_classes()

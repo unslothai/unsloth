@@ -473,6 +473,7 @@ def _resource_resume_cache_key(config: dict) -> Optional[str]:
                 "model_status",
                 "model_load_mode",
                 "dataset_status",
+                "reasons",
             )
         }
     values = {
@@ -484,6 +485,7 @@ def _resource_resume_cache_key(config: dict) -> Optional[str]:
         "resume_model_load_mode": config.get("resume_model_load_mode"),
         "hf_dataset": config.get("hf_dataset"),
         "dataset_snapshot_path": config.get("dataset_snapshot_path"),
+        "gguf_file": config.get("gguf_file"),
     }
     try:
         return json.dumps(

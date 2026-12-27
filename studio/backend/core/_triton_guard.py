@@ -93,20 +93,23 @@ def _build_driver() -> None:
 
     utils = getattr(driver.active, "utils", None)
     # Triton before 3.7 compiles C for every new kernel, so a cached helper is no proof.
-    if (
-        sys.platform.startswith("linux")
-        and utils is not None
-        and not hasattr(utils, "launch")
-        and _missing_tool() is not None
-    ):
-        raise RuntimeError("Triton compiles C code for every new kernel")
+    if sys.platform.startswith("linux") and utils is not None and not hasattr(utils, "launch"):
+        from ._linux_cc import compiler_is_pending  # noqa: PLC0415
+        if compiler_is_pending():
+            subprocess.run([os.environ["CC"], "--version"], stdout = subprocess.DEVNULL)
+        if _missing_tool() is not None:
+            raise RuntimeError("Triton compiles C code for every new kernel")
 
 
 def _missing_tool() -> tuple[str, str] | None:
-    from ._linux_cc import python_headers_present, system_c_compiler  # noqa: PLC0415
+    from ._linux_cc import (  # noqa: PLC0415
+        compiler_is_pending,
+        python_headers_present,
+        system_c_compiler,
+    )
 
     version = f"{sys.version_info.major}.{sys.version_info.minor}"
-    cc = system_c_compiler()
+    cc = None if compiler_is_pending() else system_c_compiler()
     if cc is None or shutil.which(cc) is None:
         return (
             "no C compiler was found"
@@ -318,11 +321,12 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             return True
         if sys.platform.startswith("linux"):
             from ._linux_cc import ensure_linux_c_compiler  # noqa: PLC0415
-
-            # gcc or clang, else the installer's user-level zig cc.
             ensure_linux_c_compiler(log, warn = False)
         try:
             _build_driver()
+            if sys.platform.startswith("linux"):
+                from utils.torch_native_fallback import triton_works_now  # noqa: PLC0415
+                triton_works_now()
         except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise

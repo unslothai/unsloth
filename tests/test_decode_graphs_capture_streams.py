@@ -15,6 +15,7 @@ from unsloth import FastLanguageModel
 import torch
 
 import unsloth.models._decode_graphs as G
+from tests.test_decode_cuda_graphs import same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 TINY = "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5-Coder"
@@ -28,7 +29,7 @@ PROMPTS = [
 
 def _generate(model, tok, bsz, graphs, monkeypatch):
     monkeypatch.setattr(G, "ENABLED", graphs)
-    enc = tok((PROMPTS * 16)[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok((PROMPTS * 16)[:bsz], return_tensors = "pt", padding = True).to("cuda"))
     with torch.no_grad():
         out = model.generate(**enc, max_new_tokens = 24, min_new_tokens = 24, do_sample = False)
     torch.cuda.synchronize()
@@ -82,6 +83,8 @@ _CHILD = textwrap.dedent(
     def gen(bsz, graphs):
         G.ENABLED = graphs
         enc = tok(prompts[:bsz], return_tensors = "pt", padding = True).to("cuda")
+        shortest = int(enc.attention_mask.sum(1).min())  # no padding: the kernels of the plain route, bit by bit
+        enc = {k: v[:, -shortest:] for k, v in enc.items()}
         with torch.no_grad():
             out = model.generate(**enc, max_new_tokens = 32, min_new_tokens = 32, do_sample = False)
         torch.cuda.synchronize()

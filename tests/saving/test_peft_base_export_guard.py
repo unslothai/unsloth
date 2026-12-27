@@ -112,6 +112,7 @@ _UNGUARDED_BINDINGS = {
     "unsloth_model_save_pretrained",
     "unsloth_push_to_hub",
     "unsloth_tokenizer_save_pretrained",
+    "unsloth_processor_save_pretrained",
     "unsloth_convert_lora_to_ggml_and_push_to_hub",
     "unsloth_convert_lora_to_ggml_and_save_locally",
 }

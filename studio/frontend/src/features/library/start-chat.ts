@@ -32,6 +32,7 @@ export function startLibraryChat(
 ): void {
   const nonce = createModelConfigHandoffRequestId();
   resetToNewChat();
+  useChatRuntimeStore.getState().giveUpDraft();
   void navigate({ to: "/chat", search: { new: nonce } }).then(() => {
     requestAnimationFrame(() =>
       useLibraryChatHandoffStore.getState().offer(`single:${nonce}`, handoff),
@@ -83,7 +84,7 @@ export async function chatAboutMedia(
   const loadingTimer = setTimeout(() => {
     loadingToast = toast.loading(translate(media.attaching));
   }, LOADING_TOAST_DELAY_MS);
-  // A sign-out mid-download must not hand the file to the next account's chat.
+  // Don't give the next account the file.
   const epoch = getAuthSessionEpoch();
   const startedAt = typeof window === "undefined" ? "" : window.location.pathname;
   try {

@@ -851,6 +851,137 @@ def test_a_refused_rocm_sdk_of_another_python_counts_as_missing(windows, monkeyp
         subprocess.check_output(["rocm-sdk", "version"])
 
 
+@pytest.mark.parametrize("enforced", [True, False])
+def test_web_packages_are_plain_python_only_with_smart_app_control(windows, monkeypatch, enforced):
+    module = windows.module
+    monkeypatch.setattr(module, "_smart_app_control_is_on", lambda: enforced)
+    switches = [f"{package}_NO_EXTENSIONS" for package in module._PLAIN_BY_SWITCH]
+    for switch in switches:
+        monkeypatch.setenv(switch, "")
+        monkeypatch.delenv(switch)
+    monkeypatch.setenv("YARL_NO_EXTENSIONS", "")  # the user's own choice stays
+    module._use_plain_web_packages()
+    assert [os.environ.get(switch) for switch in switches[:-1]] == ["1" if enforced else None] * 4
+    assert os.environ["YARL_NO_EXTENSIONS"] == ""
+    for name in sorted(module._PLAIN_BY_IMPORT_ERROR):
+        if enforced:
+            with pytest.raises(ImportError) as caught:
+                _open(name)
+            assert not module.came_from_refusal(caught.value)
+        else:
+            assert _open(name) == f"loaded {name}"
+    assert windows.calls == ([] if enforced else sorted(module._PLAIN_BY_IMPORT_ERROR))
+
+
+def test_the_web_packages_work_without_their_compiled_files():
+    """The real packages: a renamed switch or a dropped fallback shows up here."""
+    for package in ("aiohttp", "markupsafe", "websockets"):
+        pytest.importorskip(package)
+    code = """
+import asyncio, ctypes, sys
+from importlib.machinery import ExtensionFileLoader
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("refused", sys.argv[1])
+refused = module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: True
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
+
+import aiohttp
+import markupsafe
+import websockets.frames
+from aiohttp import web
+from multidict import CIMultiDict
+from yarl import URL
+
+
+async def answer(request):
+    return web.json_response({"word": request.query["word"], "got": await request.text()})
+
+
+async def main():
+    app = web.Application()
+    app.router.add_post("/say", answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    url = URL(f"http://127.0.0.1:{port}/say").with_query(word = "h\u00e9 llo")
+    async with aiohttp.ClientSession(headers = CIMultiDict(a = "b")) as session:
+        async with session.post(url, data = "x" * 100000) as response:
+            body = await response.json()
+    await runner.cleanup()
+    assert body == {"word": "h\u00e9 llo", "got": "x" * 100000}
+
+
+asyncio.run(main())
+assert markupsafe.escape("<a>") == "&lt;a&gt;"
+assert websockets.frames.apply_mask(b"abcde", b"1234") == bytes(a ^ b for a, b in zip(b"abcde", b"12341"))
+plain = ("aiohttp", "frozenlist", "markupsafe", "multidict", "propcache", "websockets", "yarl")
+print(sorted(name for name, module in sys.modules.items() if name.partition(".")[0] in plain
+             and isinstance(getattr(getattr(module, "__spec__", None), "loader", None), ExtensionFileLoader)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(MODULE)], capture_output = True, text = True, timeout = 120
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "[]"
+
+
+_JSONSCHEMA = """
+import pickle, sys
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("refused", sys.argv[1])
+refused = module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: sys.argv[2] == "on"
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
+
+import jsonschema
+import rpds
+
+tree = {"type": "object", "properties": {"x": {"type": "integer"}, "next": {"$ref": "#/$defs/tree"}}}
+validator = jsonschema.Draft202012Validator({"$defs": {"tree": tree}, "$ref": "#/$defs/tree"})
+print([error.message for error in validator.iter_errors({"x": 1, "next": {"next": {"x": "a"}}})])
+small = jsonschema.Draft202012Validator.TYPE_CHECKER.remove("integer").redefine("even", lambda c, n: n % 2 == 0)
+print(small.is_type(4, "even"), sorted(small._type_checkers))
+one = rpds.HashTrieMap({"a": 1})
+two = one.insert("b", 2)
+print(dict(one), sorted(two.items()), dict(two.remove("a")), two.discard("c") == two, one == {"a": 1}, hash(one) == hash(two.remove("b")))
+print(rpds.HashTrieMap.convert(one) is one, one.update(two, {"c": 3}).get("c"), pickle.loads(pickle.dumps(two)) == two)
+some = rpds.HashTrieSet({1, 2})
+print(sorted(some.insert(3)), sorted(some.update([4], [5])), sorted(some.discard(1)), sorted(some | rpds.HashTrieSet({9})), some == rpds.HashTrieSet([2, 1]), bool(rpds.HashTrieSet()))
+print(list(rpds.List([1, 2]).push_front(0)), list(rpds.List(1, 2).rest), len(rpds.List()), rpds.List([1]) == rpds.List([1]))
+for missing in (lambda: one["z"], lambda: one.remove("z"), lambda: some.remove(9)):
+    try:
+        missing()
+    except KeyError as error:
+        print(error)
+print(rpds.__spec__.origin.endswith("_plain_rpds.py"), file = sys.stderr)
+"""
+
+
+def test_jsonschema_works_the_same_without_the_library_of_rpds():
+    pytest.importorskip("jsonschema")
+    runs = [
+        subprocess.run(
+            [sys.executable, "-c", _JSONSCHEMA, str(MODULE), switch], capture_output = True, text = True
+        )
+        for switch in ("on", "off")
+    ]
+    assert [run.returncode for run in runs] == [0, 0], runs
+    assert [run.stderr.strip() for run in runs] == ["True", "False"]
+    assert runs[0].stdout == runs[1].stdout
+    assert "'a' is not of type 'integer'" in runs[0].stdout
+
+
 def test_both_files_read_the_same_switch():
     """_windows_refused_libraries.py cannot import import_fixes.py, which loads torch."""
     bodies = [

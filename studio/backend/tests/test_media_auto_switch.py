@@ -790,7 +790,7 @@ def test_the_download_plan_asks_the_engine_that_will_load_the_pick(cached_gguf, 
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 7
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 7
     assert [model_path for model_path, _kwargs in asked] == [pick.model_path]
     # The device probe stays on so bytes cover the same file list the load fetches.
     assert asked[0][1]["memory_verdict"] is False
@@ -928,7 +928,7 @@ def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 0
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == [("model.safetensors", "single_file")]
 
 
@@ -979,7 +979,7 @@ def test_a_native_prediction_also_verifies_the_diffusers_fallback(cached_gguf, m
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(0), _Planner(9_000)])
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 9_000
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 9_000
 
 
 def test_a_cache_tree_inside_a_scan_folder_still_loads_by_repo_id(catalog, tmp_path):
@@ -2756,6 +2756,50 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     with pytest.raises(HTTPException) as excinfo:
         _switch("unsloth/not-a-model")
     assert excinfo.value.status_code == 404
+
+
+def _mirrored_names():
+    from core.inference import diffusion_families as families
+    for owner, task, pairs in (
+        (arb.DIFFUSION, mas.IMAGE_TASK, families._MIRROR_PAIRS),
+        (arb.VIDEO, mas.VIDEO_TASK, families._VIDEO_MIRROR_PAIRS),
+    ):
+        for upstream, mirror in pairs:
+            yield pytest.param(owner, task, upstream, mirror, id = upstream)
+
+
+@pytest.mark.parametrize(("owner", "task", "upstream", "mirror"), list(_mirrored_names()))
+def test_a_model_downloaded_from_its_mirror_answers_to_the_name_the_page_loads(
+    catalog, tmp_path, owner, task, upstream, mirror
+):
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    assert mas._resolve_pick(owner, upstream, task) is None
+    catalog.append(_info(mirror, snapshot, task = task))
+    # A GGUF in the mirror is another build.
+    (snapshot / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
+    (snapshot / "model-Q4_K_M.gguf").unlink()
+    (snapshot / "model_index.json").write_text("{}")
+    index.invalidate_index()
+    pick = mas._resolve_pick(owner, upstream, task)
+    assert pick == mas.MediaModelPick(upstream, upstream, None, "pipeline")
+    # Loaded by either name, it is the same model.
+    own = mas._resolve_pick(owner, mirror, task)
+    for resident in (upstream, mirror):
+        status = {"loaded": True, "repo_id": resident, "model_kind": "pipeline"}
+        assert index.resident_is_pick(status, upstream, pick)
+        assert index.resident_is_pick(status, mirror, own)
+        assert not index.resident_is_pick({**status, "repo_id": "org/other"}, upstream, pick)
+        assert mas.resident_answers_media_request(status, upstream, owner = owner)
+        # One file of either repo is another build.
+        single = {**status, "model_kind": "single_file", "gguf_filename": "model-FP8.safetensors"}
+        assert not index.resident_is_pick(single, upstream, pick)
+    (snapshot / "model_index.json").unlink()
+    (snapshot / "model-FP8.safetensors").write_bytes(b"")
+    index.invalidate_index()
+    assert mas._resolve_pick(owner, upstream, task) is None
 
 
 def test_scan_folder_retains_the_native_media_alias(tmp_path, monkeypatch):

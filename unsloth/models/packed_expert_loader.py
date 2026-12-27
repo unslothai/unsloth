@@ -801,10 +801,16 @@ def expert_join_rules(model, conversions, keys) -> list:
     if not any(_EXPERT_KEY.match(key) for key in keys):
         return []
     experts = _fused_experts(model)
-    # transformers joins into F.linear stacks, one expert after another; other layouts are not guessed.
-    if not experts or any(_orientation(module) is not False for _, module in experts):
+    # transformers joins into F.linear stacks, one expert after another; unsloth_zoo keeps those of Qwen3-VL-MoE turned.
+    turned = {_orientation(module) for _, module in experts}
+    if turned not in ({False}, {True}):
         return []
-    from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+    from transformers.core_model_loading import (
+        Concatenate,
+        MergeModulelist,
+        Transpose,
+        WeightConverter,
+    )
 
     rules = []
     for stack, projs in _DEFAULT_ORDER.items():
@@ -816,6 +822,8 @@ def expert_join_rules(model, conversions, keys) -> list:
         operations = [MergeModulelist(dim = 0)]
         if len(projs) > 1:
             operations.append(Concatenate(dim = 1))
+        if True in turned:
+            operations.append(Transpose(1, 2))
         operations.append(_cast_to_the_stack())
         rules.append(
             WeightConverter(
@@ -1005,9 +1013,8 @@ def _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary):
     return reverted
 
 
-def _fp8_converted_from_16bit(model) -> bool:
-    """The load_in_fp8 conversion of a 16-bit checkpoint ran: its torchao float8 config is on the loaded model."""
-    from .loader_utils import _is_fp8_weight_quant_config, _quant_config_dict, _quant_method_name
+def _has_fp8_linears(model) -> bool:
+    from .loader_utils import _is_fp8_weight_quant_config
 
     config = getattr(model, "config", None)
     quant = getattr(config, "quantization_config", None) or getattr(
@@ -1016,33 +1023,70 @@ def _fp8_converted_from_16bit(model) -> bool:
     if not quant:
         return False
     try:
-        return _quant_method_name(
-            _quant_config_dict(quant)
-        ) == "torchao" and _is_fp8_weight_quant_config(quant)
+        return _is_fp8_weight_quant_config(quant)
     except Exception:
         return False
 
 
-# Capabilities where block-FP8 experts are measured no slower per step than bf16 (none yet: model dependent on sm120).
-_FP8_EXPERTS_MEASURED = ()
+# RTX 40 and RTX 50 (sm89, sm120): FP8 experts measured no slower than 16 bit.
+_FP8_EXPERTS_MEASURED = ((8, 9), (12, 0))
 
 
-def _fp8_experts_keep_16bit_reason(pe, model):
+def _expert_stack_modules(model):
+    for module in model.modules():
+        stacks = [module._parameters.get(name) for name in ("gate_up_proj", "down_proj")]
+        if all(
+            type(p) is torch.nn.Parameter and p.dim() == 3 and p.is_floating_point() for p in stacks
+        ):
+            yield module
+
+
+def experts_format_while_loading(
+    model,
+    load_in_fp8 = False,
+    full_finetuning = False,
+):
+    """NF4 waits for the load's end: bitsandbytes needs its forward routed first."""
+    pe = _zoo()
+    if pe is None or not hasattr(pe, "experts_quantize_format"):
+        return None
+    if full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
+        return None
+    if _expert_preloads(model) or next(_expert_stack_modules(model), None) is None:
+        return None
+    if os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip():
+        fmt = pe.experts_quantize_format()
+    elif load_in_fp8 not in (False, None) and _has_fp8_linears(model):
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        fmt = None if _fp8_experts_keep_16bit_reason(pe, model, device) else "fp8_block"
+    else:
+        fmt = None
+    if fmt == "nf4" or fmt not in getattr(pe, "EXPERTS_QUANTIZE_FORMATS", ()):
+        return None
+    return fmt
+
+
+def _fp8_experts_keep_16bit_reason(
+    pe,
+    model,
+    device = None,
+):
     """None when the block-FP8 experts run the fused kernel at no step-time cost here, else why they stay 16 bit."""
-    try:
-        stack = next(iter(pe.iter_dense_expert_stacks(model)), None)
-    except Exception:
-        stack = None
-    if stack is None:
-        return None  # nothing to quantize
-    device = stack[1].gate_up_proj.device
+    if device is None:
+        try:
+            stack = next(iter(pe.iter_dense_expert_stacks(model)), None)
+        except Exception:
+            stack = None
+        if stack is None:
+            return None
+        device = stack[1].gate_up_proj.device
     import torch
 
     if device.type != "cuda" or torch.version.hip is not None:
         return "the fused FP8 expert GEMM is CUDA only"
     capability = tuple(torch.cuda.get_device_capability(device))
     if capability not in _FP8_EXPERTS_MEASURED:
-        return f"slower per step than bf16 experts, or not measured, on sm{capability[0]}{capability[1]}"
+        return f"FP8 experts are not measured on sm{capability[0]}{capability[1]}"
     try:
         from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
         if not fp8_fused_enabled(device):
@@ -1052,17 +1096,78 @@ def _fp8_experts_keep_16bit_reason(pe, model):
     return None
 
 
+def _packed_by_4bit(module):
+    """Whether load_in_4bit packs these fused experts: unsloth_zoo's own test, without its class patching."""
+    cls = type(module)
+    if cls.__name__ in ("GptOssExperts", "Llama4TextExperts"):
+        return True  # loaded as one Linear4bit per expert
+    try:
+        from unsloth_zoo.temporary_patches import moe_utils_bnb4bit as bnb4
+        from unsloth_zoo.temporary_patches.common import (
+            is_transformers_v5_moe_quantization_available,
+        )
+        from unsloth_zoo.temporary_patches.moe_experts_interface import expert_forward_is_handled
+
+        if not (is_transformers_v5_moe_quantization_available() and bnb4._is_expert_module(module)):
+            return False
+        return (
+            getattr(cls, "_unsloth_bnb4bit_routed", False)
+            or expert_forward_is_handled(module)
+            or (
+                bnb4._is_generic_transformers_experts_forward(cls.__dict__.get("forward"))
+                and bnb4._experts_layout_is_standard(module)
+            )
+        )
+    except (ImportError, AttributeError):
+        return False
+
+
+def experts_in_16bit_note(
+    model,
+    flag,
+    reason = "",
+    setting = "",
+):
+    """The line to print when `flag` left fused MoE expert stacks in 16 bit, else None."""
+    import torch
+
+    size, seen, packs = 0, set(), False
+    for name, module in model.named_modules():
+        if "expert" not in name.lower() and "expert" not in type(module).__name__.lower():
+            continue
+        for p in module._parameters.values():
+            # Packed stacks are subclasses of Parameter.
+            if type(p) is torch.nn.Parameter and p.dim() == 3 and p.is_floating_point():
+                if p.element_size() >= 2 and id(p) not in seen:
+                    seen.add(id(p))
+                    size += p.numel() * p.element_size()
+                    packs = packs or _packed_by_4bit(module)
+    if not size:
+        return None
+    note = f"Unsloth: {flag} keeps the routed experts in 16 bit ({size / 2**30:.1f} GiB{reason})."
+    if packs:
+        note += " load_in_4bit = True packs them too and needs the least memory."
+    if setting:
+        note += f" {'Or set' if packs else 'Set'} {setting}"
+    return note
+
+
 def quantize_moe_experts_if_requested(
     model,
     full_finetuning = False,
     load_in_fp8 = False,
 ) -> int:
-    """With load_in_fp8, 16-bit expert stacks take block FP8 here unless UNSLOTH_MOE_EXPERTS_QUANTIZE is set."""
-    pe = _zoo()
+    from .onthefly_quant import packed_experts_of_this_load
+
     env = os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip()
-    fp8_default = (
-        load_in_fp8 not in (False, None) and env == "" and _fp8_converted_from_16bit(model)
-    )
+    fp8_default = load_in_fp8 not in (False, None) and env == "" and _has_fp8_linears(model)
+    back = " UNSLOTH_MOE_EXPERTS_QUANTIZE=0 keeps them in 16 bit." if fp8_default else ""
+    while_loading, loaded_as = packed_experts_of_this_load()
+    if while_loading:
+        print(_quantize_summary_lines(loaded_as, while_loading, None)[0] + back)
+        if next(_expert_stack_modules(model), None) is None:
+            return while_loading
+    pe = _zoo()
     if pe is None or not hasattr(pe, "experts_quantize_format"):
         if env not in ("", "0"):
             print(
@@ -1076,16 +1181,20 @@ def quantize_moe_experts_if_requested(
         ):
             reason = _fp8_experts_keep_16bit_reason(pe, model)
             if reason is not None:
-                print(
-                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
-                    "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
-                    "memory. Larger MoE steps measured faster, small ones slower."
+                note = experts_in_16bit_note(
+                    model,
+                    "load_in_fp8",
+                    f"; {reason}",
+                    "UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
+                    "memory. Larger MoE steps measured faster, small ones slower.",
                 )
+                if note is not None:
+                    print(note)
                 return 0
     else:
         fmt = pe.experts_quantize_format()
     if fmt is None:
-        return 0
+        return while_loading
     if full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
         if fp8_default:
             return 0  # the experts train: they stay 16 bit, as before
@@ -1107,8 +1216,13 @@ def quantize_moe_experts_if_requested(
         count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
+    if fp8_default and not count:
+        note = experts_in_16bit_note(model, "load_in_fp8")
+        if note is not None:
+            print(note)
+        return count
     for line in _quantize_summary_lines(fmt, count, summary):
-        print(line)
+        print(line + (back if " stacks to " in line else ""))
     return count
 
 

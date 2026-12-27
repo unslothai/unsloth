@@ -484,7 +484,7 @@ async def get_moe_info(
     else:
         await _require_model_access_or_caller_token(model, token)
     probe_token = token or hf_token_arg(None, allow_ambient_token = allow_ambient)
-    # The export loader follows adapter_config.json even beside a config.json.
+    # The export loader follows adapter_config.json despite config.json.
     try:
         hub_adapter = not local and await asyncio.to_thread(
             hub_file_exists, model, "adapter_config.json", probe_token
@@ -521,7 +521,6 @@ async def get_moe_info(
                 and base != model
                 and await asyncio.to_thread(hub_adapter_has_mtp_head, model, probe_token)
             ):
-                # Unsloth's loader re-attaches this adapter's MTP head, which REAP refuses.
                 base = None
             if base and base != model:
                 base_local = is_local_path(base)
@@ -531,7 +530,6 @@ async def get_moe_info(
                     await _require_model_access_or_caller_token(base, token)
                 info = await asyncio.to_thread(moe_export_info, base, probe_token, base_local)
     except MoeProbeError as exc:
-        # Unknown is not dense: REAP export stays blocked.
         raise HTTPException(status_code = 503, detail = restore_inventory_handles(str(exc))) from exc
     return MoeInfoResponse(model = restore_inventory_handles(model), **(info or {}))
 
@@ -567,7 +565,7 @@ async def export_merged_model(
                 )
             qat_distill = qat_run[1]
             if qat_distill is not None:
-                # 0 must be sent as False; Core reads a numeric 0 as a QAD config.
+                # Send 0 as False; Core reads numeric 0 as a QAD config.
                 qat_distill = float(qat_distill) if qat_distill else False
             qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_distill}
             expected_checkpoint = checkpoint
@@ -943,13 +941,12 @@ async def _drive_export_run(
     if request.lora is not None:
         exports.append((export_lora_adapter, request.lora))
     if any(body.compressed_method == QAT_EXPORT_METHOD for body in request.merged):
-        # Re-applying QAT rounds the 16-bit base in place, so QAT exports run last.
+        # Re-applying QAT rounds the 16-bit base in place: run QAT exports last.
         order = sorted(
             range(len(exports)),
             key = lambda i: getattr(exports[i][1], "compressed_method", None) == QAT_EXPORT_METHOD,
         )
         exports = [exports[i] for i in order]
-        # Outputs return in run order, and the page labels them by position.
         labels = (summary or {}).get("outputLabels")
         if isinstance(labels, list) and len(labels) == len(order):
             summary = {**summary, "outputLabels": [labels[i] for i in order]}
@@ -1018,7 +1015,6 @@ async def run_export(
     return run
 
 
-# Same event format as format_sse in routes/training.py.
 def _format_sse(
     data: str,
     event: str,

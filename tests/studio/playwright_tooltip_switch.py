@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Moving between adjacent icon buttons must show the label of the icon under the pointer (#13644).
+"""Adjacent icon buttons show the label of the icon under the pointer (#13644).
 
-Run after npm ci and Playwright browser installation:
+After npm ci and browser install:
     python tests/studio/playwright_tooltip_switch.py chromium firefox webkit
-
-Hovers each icon of the assistant action bar, moves to a neighbour, and reads the open tooltip.
 """
 
 from __future__ import annotations

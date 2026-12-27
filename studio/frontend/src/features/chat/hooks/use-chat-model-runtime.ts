@@ -104,6 +104,7 @@ import {
 import { subscribeResidentStatusRefresh } from "@/features/hub/lib/resident-status-refresh";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
@@ -2718,6 +2719,7 @@ export function useChatModelRuntime() {
               },
               {
                 fromModelDefaults: true,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
                 maxTokensCap: loadedContextCap,
               },
             );
@@ -2763,12 +2765,19 @@ export function useChatModelRuntime() {
             const clampedReasoningEffort =
               reasoningStyle === "enable_thinking_effort" ||
               reasoningStyle === "reasoning_effort"
-                ? reasoningEffortOnLoad(
+                ? ((reloadingSameModel
+                    ? null
+                    : localReasoningEffort(
+                        [loadPath, modelId],
+                        reasoningEffortLevels,
+                        loadResponse.reasoning_effort_default,
+                      )) ??
+                  reasoningEffortOnLoad(
                     existingReasoningEffort,
                     reasoningEffortLevels,
                     loadResponse.reasoning_effort_default,
                     !reloadingSameModel,
-                  )
+                  ))
                 : clampLocalReasoningEffort(existingReasoningEffort);
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({
               reasoningAlwaysOn,
@@ -2859,6 +2868,7 @@ export function useChatModelRuntime() {
             if (p !== null && (loadResponse.supports_reasoning ?? false)) {
               store.setParams({ ...store.params, ...p }, {
                 fromModelDefaults: true,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
                 maxTokensCap: loadedContextCap,
               });
             }
