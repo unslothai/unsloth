@@ -2295,9 +2295,7 @@ def test_a_replayed_context_gets_the_slot_refit_of_a_fresh_drafter_load(tmp_path
         return backend, gguf
 
     backend, gguf = slot_bound_backend()
-    auto = _launch(
-        backend, gguf, n_ctx = 0, n_parallel = 4, n_parallel_from_default = True, speculative_type = "auto"
-    )
+    auto = _launch(backend, gguf, n_ctx = 0, n_parallel = 4, speculative_type = "auto")
     assert backend.spec_fallback_reason == "drafter_no_vram"
     backend, gguf = slot_bound_backend()
     fresh = _launch(
