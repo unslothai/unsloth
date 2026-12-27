@@ -2775,7 +2775,10 @@ function panelTabs(state: { tabs: BrowserTab[]; chat: string }, open: boolean): 
   return state.tabs.filter((tab) => (tab.chat === state.chat ? open : tab.typedAt !== undefined));
 }
 
-const runsPage = (tab: BrowserTab) => currentEntry(tab).kind === "web" || tab.typedAt !== undefined;
+function runsPage(tab: BrowserTab): boolean {
+  const entry = currentEntry(tab);
+  return entry.kind === "web" || (entry.kind === "file" && fileBarKind(entry.name, entry.contentType, entry.plainText) === "html");
+}
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
@@ -2823,7 +2826,7 @@ function retainedTabs(mounted: readonly string[], tabs: BrowserTab[], activeTabI
   if (pendingDrafts.length) {
     // The pending draft takes the ordinary hidden page's slot while the reader decides.
     for (const tab of tabs) {
-      if (tab.id !== activeTabId && tab.typedAt === undefined && currentEntry(tab).kind === "web") live.delete(tab.id);
+      if (tab.id !== activeTabId && tab.typedAt === undefined && runsPage(tab)) live.delete(tab.id);
     }
     for (const tab of pendingDrafts) live.add(tab.id);
     if (tabs.filter((tab) => live.has(tab.id) && runsPage(tab)).length > MAX_TYPED_PAGES + MAX_HIDDEN_WEB_PAGES + 1 && activeTabId) {

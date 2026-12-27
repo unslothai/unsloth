@@ -12,6 +12,8 @@ import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
+register("./helpers/file-kind-resolver.mjs", import.meta.url);
+const { fileBarKind } = await import("../src/features/browser/file-kind.ts");
 const browserStore = await import("../src/features/browser/store.ts");
 const { chatTabs, currentEntry, useBrowserStore } = browserStore;
 const { isEditorPreviewTab, threadOfChatKey } = await import("../src/features/browser/editor-preview-tab.ts");
@@ -38,7 +40,7 @@ function sourceCode(file: string, names: string[], globals: Record<string, unkno
 const { liveTabIds, mountedTabIds, retainedTabs } = sourceCode(
   "features/browser/browser-panel.tsx",
   ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "runsPage", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
-  { currentEntry, isEditorPreviewTab },
+  { currentEntry, isEditorPreviewTab, fileBarKind },
 ) as {
   liveTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string | null) => Set<string>;
   mountedTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string) => string[];
@@ -96,6 +98,7 @@ function browserPanel() {
       "@tanstack/react-router": { useNavigate: () => (to: unknown) => opened.push(to) },
       "@/components/ui/alert-dialog": { AlertDialog: "question", AlertDialogAction: "unload" },
       "./editor-preview-tab": { isEditorPreviewTab, threadOfChatKey },
+      "./file-kind": { fileBarKind },
       "./store": { ...browserStore, useBrowserStore: useStore },
       "./tab-view": { TabView: "page" },
     },
@@ -354,6 +357,26 @@ test("websites and pages from chat share the three draft slots", () => {
   const { live, pendingDrafts } = pending([site, ...pages, ...sites, looked, shown]);
   assert.deepEqual(pendingDrafts.map((tab) => tab.id), [site, pages[0], pages[1]]);
   assert.ok(!live.has(shown), "the shown tab waits rather than run one more page");
+});
+
+test("unused HTML and React previews share one hidden slot without displacing drafts", () => {
+  openTabs([]);
+  const ids = Array.from({ length: 7 }, (_, i) => {
+    const react = i === 3;
+    useBrowserStore.getState().openFile({
+      blob: new Blob(["page"]), name: react ? "app.jsx" : `${i}.html`,
+      contentType: react ? REACT_PREVIEW_TYPE : "text/html", key: react ? `${REACT_PREVIEW_KEY_PREFIX}app` : `html:${i}`,
+    });
+    return useBrowserStore.getState().activeTabId!;
+  });
+  ids.slice(0, 3).forEach(type);
+  const { live, pendingDrafts } = retainedTabs(visit(ids), tabs(), ids[6]);
+  assert.deepEqual(ids.map((id) => Number(live.has(id))).join(""), "1110011");
+  assert.deepEqual(pendingDrafts, []);
+  type(ids[3]);
+  const pending = retainedTabs(visit(ids), tabs(), ids[6]);
+  assert.deepEqual(pending.pendingDrafts.map((tab) => tab.id), [ids[0]]);
+  assert.deepEqual(ids.map((id) => Number(pending.live.has(id))).join(""), "1111001");
 });
 
 test("the active draft is separate from the three hidden draft slots", () => {
