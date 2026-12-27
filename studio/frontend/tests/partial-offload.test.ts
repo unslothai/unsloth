@@ -83,30 +83,18 @@ test("an -ngl passed through extras counts as the user's own choice", () => {
 test("every load path reads the response the same way", () => {
   assert.deepEqual(
     offloadCountsFrom({
-      // biome-ignore lint/style/useNamingConvention: api schema
       offloaded_layers: 38,
-      // biome-ignore lint/style/useNamingConvention: api schema
       offload_total_layers: 60,
-      // biome-ignore lint/style/useNamingConvention: api schema
       gpu_memory_mode: "auto",
-      // biome-ignore lint/style/useNamingConvention: api schema
       gpu_layers: -1,
-      // biome-ignore lint/style/useNamingConvention: api schema
       offload_overridden: false,
-      // biome-ignore lint/style/useNamingConvention: api schema
       cpu_fallback_reason: null,
-      // biome-ignore lint/style/useNamingConvention: api schema
       gpu_backend_unavailable: false,
       gpu_backend_error: null,
-      // biome-ignore lint/style/useNamingConvention: api schema
       overflow_layers: 7,
-      // biome-ignore lint/style/useNamingConvention: api schema
       expert_cache_mib: null,
-      // biome-ignore lint/style/useNamingConvention: api schema
       gpu_weights_mib: 1228.8,
-      // biome-ignore lint/style/useNamingConvention: api schema
       host_weights_mib: 2048,
-      // biome-ignore lint/style/useNamingConvention: api schema
       disk_table_mib: 512,
     }),
     {

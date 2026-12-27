@@ -17,13 +17,9 @@ const RELEASE = "5.15.0";
 
 const BOTH_ACTIONS: TransformersUpgradeCheck = {
   upgrade: {
-    // biome-ignore lint/style/useNamingConvention: API schema
     model_type: "muse_glimmer",
-    // biome-ignore lint/style/useNamingConvention: API schema
     pypi_version: RELEASE,
-    // biome-ignore lint/style/useNamingConvention: API schema
     supported_in_pypi: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     supported_in_main: true,
   },
   requiresTrustRemoteCode: true,
@@ -60,13 +56,9 @@ test("a dev-only upgrade has no Install action to warn about", () => {
     {
       ...BOTH_ACTIONS,
       upgrade: {
-        // biome-ignore lint/style/useNamingConvention: API schema
         model_type: "muse_glimmer",
-        // biome-ignore lint/style/useNamingConvention: API schema
         pypi_version: RELEASE,
-        // biome-ignore lint/style/useNamingConvention: API schema
         supported_in_pypi: false,
-        // biome-ignore lint/style/useNamingConvention: API schema
         supported_in_main: true,
       },
     },

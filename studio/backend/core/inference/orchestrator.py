@@ -3570,6 +3570,7 @@ class InferenceOrchestrator:
                 recall_budget_tokens = recall_budget,
                 count_tokens = _count,
                 cancel_check = lambda: bool(cancel_event is not None and cancel_event.is_set()),
+                background = True,
             )
             fitted = recall["conversation"]
             truncation = {**truncation, **recall["counts"]}

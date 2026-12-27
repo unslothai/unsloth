@@ -1220,6 +1220,14 @@ def test_kept_buffer_plans_on_the_timed_launches(tmp_path, monkeypatch):
     assert _run(binary, whole, arch = "qwen35") == ([], {})
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    windows = tmp_path / "windows"
+    windows.mkdir()
+    windows = _build(windows, {"ggml-base.dll": (plans,)})
+    assert _run(windows, whole, arch = "qwen35") == ([plans], {plans: "1"})
+    for args in ([*whole, *MTP], [*whole, *CACHE], ["--fit", "on"]):
+        assert _run(windows, args, arch = "qwen35") == ([], {}), args
+    assert _run(windows, whole, arch = "qwen35", backend = "vulkan") == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
     assert _run(binary, whole, arch = "qwen35") == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setenv("UNSLOTH_ALLOC_PLANS", "off")

@@ -12,17 +12,11 @@ installLocalStorageFake();
 
 const API = {
   enabled: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_idle_seconds: 300,
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_enabled: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   idle_unload_active: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_keep_kv: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_download_model: false,
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_api_only: false,
 };
 
@@ -72,7 +66,6 @@ test("saving it alone leaves the other switches untouched", async () => {
   });
   assert.deepEqual(JSON.parse(bodies[0] ?? "{}"), {
     enabled: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     auto_unload_api_only: true,
   });
 });
