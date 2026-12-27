@@ -4103,11 +4103,6 @@ const Composer: FC<{
   const referenceThreadId = threadId ?? activeThreadId ?? null;
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
-  const enhancingThisChat = useCallback(
-    (state: ReturnType<typeof usePromptEnhanceRun.getState>) =>
-      state.running && state.owner === composerIdentity,
-    [composerIdentity],
-  );
   composerIdentityRef.current = composerIdentity;
   const stillOnScreen = useCallback(
     (identity: string) => (aui.threadListItem().getState().id ?? "") === identity,
@@ -4266,6 +4261,11 @@ const Composer: FC<{
   const [draftSource] = useState(() => Symbol("chat composer"));
   // A temporary chat's pastes never cross into the saved draft, nor back.
   const shownDraftKey = draftScope === INCOGNITO_DRAFT_SCOPE ? null : draftKey;
+  const enhancingThisChat = useCallback(
+    (state: ReturnType<typeof usePromptEnhanceRun.getState>) =>
+      state.running && (state.owner === composerIdentity || state.draftKey === shownDraftKey),
+    [composerIdentity, shownDraftKey],
+  );
   const pasteKeyShownRef = useRef(shownDraftKey);
   const pasteDraftKey = composerPasteDraftKey(draftThreadId, shareDraft);
   const lastDraftScopeRef = useRef(draftScope);

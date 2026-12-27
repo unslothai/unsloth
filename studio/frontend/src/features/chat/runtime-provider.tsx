@@ -4612,8 +4612,14 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
           register();
         }
       };
+      let lastSourceHead: string | null | undefined;
       const mirror = () => {
-        local.import(source.export());
+        const snapshot = source.export();
+        const selected = local.getState().messages.at(-1)?.id;
+        const keepBranch = lastSourceHead && selected && selected !== lastSourceHead &&
+          snapshot.messages.some(({ message }) => message.id === selected);
+        lastSourceHead = snapshot.headId;
+        local.import(keepBranch ? { ...snapshot, headId: selected } : snapshot);
         releaseIfIdle();
       };
       const unsubscribe = source.subscribe(mirror);

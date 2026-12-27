@@ -1080,8 +1080,9 @@ const SingleContent = memo(function SingleContent({
     };
   }, [browserFullView]);
 
+  const showChatDock = browserFullView && (!splitThreadId || mainHost);
   const fullViewChatTitle = useStoredChatTitle(
-    browserFullView ? artifactPanelThread : null,
+    showChatDock ? artifactPanelThread : null,
   );
 
   // Kept at one place in the tree in every layout, so switching layouts never remounts the thread.
@@ -1138,17 +1139,18 @@ const SingleContent = memo(function SingleContent({
             data-expanded={chatDock === "expanded" ? "true" : "false"}
             className={cn(
               "flex h-full min-h-0 min-w-0 flex-col overflow-hidden [html[data-panel-resizing]_&]:pointer-events-auto",
-              browserFullView &&
+              browserFullView && !showChatDock && "hidden",
+              showChatDock &&
                 (chatDock === "minimized"
                   ? "chat-full-view-dock-minimized"
                   : "chat-full-view-dock group/dock"),
             )}
           >
             <Suspense fallback={null}>
-              {browserFullView && chatDock !== "minimized" ? (
+              {showChatDock && chatDock !== "minimized" ? (
                 <FullViewChatBar title={fullViewChatTitle} />
               ) : null}
-              {browserFullView && chatDock === "minimized" ? (
+              {showChatDock && chatDock === "minimized" ? (
                 <FullViewChatButton />
               ) : null}
             </Suspense>

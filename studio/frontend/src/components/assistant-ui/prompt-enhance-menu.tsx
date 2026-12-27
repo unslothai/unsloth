@@ -94,6 +94,7 @@ async function runEnhance(
   instruction: string,
   label: string,
   keepPastes = false,
+  draftKey?: string,
 ) {
   const before = shown.getState().text;
   const pastes = composerPastes(shown.getState().attachments);
@@ -147,7 +148,7 @@ async function runEnhance(
     if (split && (state.activeThreadId === split.threadId || prev.activeThreadId === split.threadId) && sameChat()) return;
     leaveChat();
   });
-  usePromptEnhanceRun.setState({ running: true, owner: threadAtStart, leave: leaveChat });
+  usePromptEnhanceRun.setState({ running: true, owner: threadAtStart, draftKey, leave: leaveChat });
   input?.setAttribute("data-enhancing", "");
   if (input) input.readOnly = true;
   const id = toast.loading(label, {
@@ -204,7 +205,7 @@ async function runEnhance(
     stopOnSwitch();
     input?.removeAttribute("data-enhancing");
     if (input) input.readOnly = false;
-    usePromptEnhanceRun.setState({ running: false, owner: undefined, leave: undefined });
+    usePromptEnhanceRun.setState({ running: false, owner: undefined, draftKey: undefined, leave: undefined });
   }
 }
 
@@ -334,6 +335,7 @@ export function PromptEnhanceSubmenu({
       instruction,
       label,
       keepPastes,
+      saveDraft ? draftKey : undefined,
     );
   };
   const runDescribed = () => {

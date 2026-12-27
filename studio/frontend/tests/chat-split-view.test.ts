@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { MessageRepository } from "@assistant-ui/core/internal";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
@@ -161,7 +162,7 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   assert.match(pane, /NativeAttachmentTargetContext\.Provider value=\{\{ key: attachmentTargetKey, threadId \}\}/);
   assert.match(
     provider,
-    /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\)\)[\s\S]*?local\.import\(source\.export\(\)\)[\s\S]*?source\.subscribe\(mirror\)/,
+    /splitPane \? backgroundRuns : splitThreads[\s\S]*?registerRecoveredRunStop\(id, \(\) => source\.cancelRun\(\)\)[\s\S]*?source\.export\(\)[\s\S]*?local\.import\([\s\S]*?source\.subscribe\(mirror\)/,
   );
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /overlayRef\.current\?\.closest\("\.aui-thread-root"\)/);
@@ -170,6 +171,38 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   assert.match(pane, /syncActiveThreadId=\{false\}/);
   assert.match(provider, /backgroundedRef.current = passive;/);
   assert.match(provider, /backgrounded=\{passive\}/);
+});
+
+test("mirroring follows live updates without undoing a branch selection", () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const start = provider.indexOf("const mirror = () =>");
+  const selected = provider.lastIndexOf("let lastSourceHead", start);
+  const code = provider.slice(selected < 0 ? start : selected, provider.indexOf("const unsubscribe = source.subscribe", start));
+  const source = new MessageRepository();
+  const local = new MessageRepository();
+  const mirror = new Function("source", "local", "releaseIfIdle", stripTypeScriptTypes(code) + ";return mirror;")(
+    source, {
+      import: (data: ReturnType<MessageRepository["export"]>) => local.import(data),
+      getState: () => ({ messages: local.getMessages() }),
+    }, () => {},
+  );
+  const add = (id: string, parentId: string | null) => {
+    source.addOrUpdateMessage(parentId, {
+      id, role: "user", createdAt: new Date(0), content: [{ type: "text", text: id }],
+      metadata: { custom: {} }, attachments: [],
+    });
+    source.resetHead(id);
+    mirror();
+  };
+  add("old", null);
+  add("live", null);
+  assert.equal(local.headId, "live");
+  local.switchToBranch("old");
+  mirror();
+  assert.equal(local.headId, "old");
+  local.switchToBranch("live");
+  add("next", "live");
+  assert.equal(local.headId, "next");
 });
 
 test("the focused provider owns the browser context and the only open picker", () => {

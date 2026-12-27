@@ -128,6 +128,7 @@ syncAcrossWindows(usePromptEnhanceOptions);
 export const usePromptEnhanceRun = create<{
   running: boolean;
   owner?: string;
+  draftKey?: string;
   leave?: () => void;
 }>(() => ({
   running: false,

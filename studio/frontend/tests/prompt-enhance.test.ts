@@ -46,12 +46,13 @@ test("another writer wins: the rewrite stops without touching its text", () => {
 
 test("a rewrite blocks only its own composer", () => {
   assert.match(THREAD, /usePromptEnhanceRun\(enhancingThisChat\)/);
-  const selector = THREAD.split("const enhancingThisChat = useCallback(")[1].split(",\n    [composerIdentity]")[0];
-  const blocked = new Function("composerIdentity", "state",
+  const selector = THREAD.split("const enhancingThisChat = useCallback(")[1].split(",\n    [composerIdentity")[0];
+  const blocked = new Function("composerIdentity", "state", "shownDraftKey",
     ts.transpile(`return (${selector})(state)`));
-  const run = { running: true, owner: "A" };
+  const run = { running: true, owner: "A", draftKey: "shared" };
   assert.equal(blocked("A", run), true);
   assert.equal(blocked("B", run), false);
+  assert.equal(blocked("B", run, "shared"), true);
   assert.equal(blocked("A", { running: false }), false);
 });
 
