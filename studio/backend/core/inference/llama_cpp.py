@@ -6587,6 +6587,8 @@ class _AsAutoTry(NamedTuple):
     auto_batch: bool = False
     blank_batch: bool = False
     blank_ubatch: bool = False
+    # Auto takes a larger micro-batch than the user's: what it plans when it may go no higher.
+    ubatch_cap: int = 0
     auto_draft: bool = False
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
@@ -6672,6 +6674,15 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
+        named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _extra_args_n_ubatch(
+            self.now.extra_args, {}
+        )
+        if (
+            named_ubatch
+            and not self.now.ubatch_cap
+            and _DEFAULT_LLAMA_N_UBATCH < own.ubatch < auto.ubatch
+        ):
+            raise self.again(tries = (self.now._replace(ubatch_cap = own.ubatch), *rest))
         if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
@@ -45205,6 +45216,7 @@ class LlamaCppBackend:
         # Only worked out: nothing is started, written or fetched.
         _as_auto_silent = _as_auto_trial and _AS_AUTO_PLAN.silent
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
+        _as_auto_ubatch_cap = _as_auto_try.ubatch_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
         _slots_from_default = intent.n_parallel_from_default
         if _as_auto_trial and not _as_auto_try.own_settings:
@@ -53981,7 +53993,7 @@ class LlamaCppBackend:
 
                         def _room_keeps(after: Optional[float], ub: int) -> bool:
                             # MTP is worth more decode than the raise, so never take it below its floor.
-                            if after is None:
+                            if after is None or 0 < _as_auto_ubatch_cap < ub:
                                 return False
                             if _spill_edge_asked and ub <= _spill_edge_plan.ubatch:
                                 return True

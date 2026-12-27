@@ -394,7 +394,14 @@ def test_a_blank_batch_field_is_autos_to_fill(setting):
     for size in ("batch", "ubatch"):
         for other in (auto._replace(**{size: 4096}), auto._replace(**{size: 1024})):
             keeps = bool(setting) and size not in typed
-            assert _verdict(plan, other, 0) == ("auto" if keeps else "own"), (size, other)
+            asked = plan
+            if other.ubatch > own.ubatch > 512 and "ubatch" in typed:
+                # First: what Auto plans up to the user's micro-batch.
+                with pytest.raises(L._AsAutoPlan) as capped:
+                    plan.settle(other, 0, None)
+                asked = capped.value
+                assert asked.now.ubatch_cap == own.ubatch
+            assert _verdict(asked, other, 0) == ("auto" if keeps else "own"), (size, other)
             assert plan.starts(other, 0, None) == keeps
 
 
@@ -1071,3 +1078,15 @@ def test_launch_facts_read_every_spelling():
     assert short.args == tuple(base) and short.fit_target_mib == 608
     odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
     assert odd.draft_depth == odd.prompt_group == 0
+
+
+def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):
+    H.needs_fork()
+    profiles = {"ub_args": {**AUTO, "extra_args": ["--ubatch-size", "1024"]}}
+    rows = H.plan_variants(
+        tmp_path, [([QWEN4_12 + n for n in ("auto", "ub_args")], {}, RELEASE)], profiles
+    )[0]
+    auto, small = (rows[QWEN4_12 + n] for n in ("auto", "ub_args"))
+    assert (H.flag(auto[2], "--ubatch-size"), H.flag(small[2], "--ubatch-size")) == ("1536", "1024")
+    assert H.flag(small[2], "-c") == H.flag(auto[2], "-c") == "131072"
+    assert small[0]["env_added"]["LLAMA_KV_LEND"] == auto[0]["env_added"]["LLAMA_KV_LEND"]
