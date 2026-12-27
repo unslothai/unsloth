@@ -78,7 +78,9 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
@@ -2994,6 +2996,9 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
         ("--spec-type", "draft-mtp"),
     ):
         assert run((flag, value)) == {}, flag
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_EXPERTS_AT", "off")
+        assert run() == {CHAIN: "1", POOL: "192"}
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     assert run() == {}
 
@@ -3036,6 +3041,9 @@ def test_qwen4_with_the_longer_context_on_a_12_gb_windows_card_gets_the_prompt_s
         ("--spec-type", "draft-dflash"),
     ):
         assert run((flag, value)) == {}, flag
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_EXPERTS_AT", "off")
+        assert run() == {CHAIN: "1", POOL: "384"}
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     assert run() == {}
 
