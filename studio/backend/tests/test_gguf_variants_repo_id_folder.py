@@ -152,7 +152,6 @@ def test_a_folder_without_a_whole_model_is_the_repo(cached_repo, monkeypatch, fi
 
 @pytest.fixture()
 def folder_size(cached_repo, monkeypatch):
-    """Q4_K_M whole in the folder, Q8_0 only in the cache, no Hub."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     path = _cancelled_local_dir_download(cached_repo) / "model-Q4_K_M.gguf"
     path.write_bytes(b"GGUF")
@@ -166,7 +165,7 @@ def test_each_size_loads_from_where_it_is(folder_size):
     def config(size):
         return ModelConfig.from_identifier(REPO, gguf_variant = size, require_llama_server = False)
 
-    for size in ("Q4_K_M", None):  # the plain name opens the folder's size, as before
+    for size in ("Q4_K_M", None):
         assert Path(config(size).gguf_file) == folder_size.path
     assert config("Q8_0").is_local is False
     assert Path(config("Q8_0").gguf_verified[2]) == folder_size.cached
@@ -213,7 +212,6 @@ def test_a_folder_size_is_described_from_the_folder(folder_size, monkeypatch):
     assert Path(answer.variant_context_sources["q4_k_m"]) == folder_size.path
     assert answer.response.has_vision is True
 
-    # The same size in the cache as well: the folder still answers, with its own file.
     folder_size.cached.rename(folder_size.cached.with_name("model-Q4_K_M.gguf"))
     alone = asyncio.run(
         GV.get_gguf_variants_answer(REPO, offline = True, include_cache_locations = True)
@@ -255,9 +253,9 @@ def test_without_the_hub_and_the_cache_the_folder_alone_answers(cached_repo, off
 @pytest.mark.parametrize(
     "name, file",
     [
-        (REPO, "model.safetensors"),  # another format wins over the sizes the folder lacks
-        ("org/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf"),  # opened by name in Images
-        ("models/bolt", "model-Q4_K_M.gguf"),  # not named after a GGUF repo
+        (REPO, "model.safetensors"),
+        ("org/Qwen-Image-2.1-GGUF", "qwen-image-2.1-Q4_K_M.gguf"),
+        ("models/bolt", "model-Q4_K_M.gguf"),
     ],
 )
 def test_other_marked_folders_stay_the_whole_answer(cached_repo, monkeypatch, name, file):

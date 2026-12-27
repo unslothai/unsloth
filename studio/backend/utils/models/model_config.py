@@ -3480,7 +3480,6 @@ def _direct_gguf_for_variant(
 
 
 def is_hf_gguf_folder(name: str) -> bool:
-    """Only a chat GGUF download may share its name with a Hub repo."""
     if name.count("/") != 1 or "gguf" not in name.partition("/")[2].lower():
         return False
     from hub.utils.paths import is_valid_repo_id
