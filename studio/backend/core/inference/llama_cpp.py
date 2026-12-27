@@ -6645,7 +6645,7 @@ class _AsAutoPlan(Exception):
         )
 
     def _only_defaults(self) -> bool:
-        """llama-server does the same without these, unless the environment sets a layer count."""
+        """llama-server does the same without these arguments, so nothing can be lost."""
         return self.now.only_args and args_are_server_defaults(self.now.extra_args)
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
