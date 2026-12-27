@@ -35854,7 +35854,6 @@ class LlamaCppBackend:
         )
 
     def _parking_measured(self, binary: Optional[str]) -> bool:
-        """Parking is measured for Gemma-4 and Qwen4 on NVIDIA x86-64 Linux (not WSL2) only; elsewhere the user must ask for it."""
         return (
             self._architecture in _GEMMA4_ARCHS | _QWEN4_ARCHS
             and _x86_64_linux()
