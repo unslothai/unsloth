@@ -55,7 +55,6 @@ def is_integrated_unified_memory_gpu():
 
 
 def _driver_counts_cached_files():
-    # WSL2: Windows sets the GPU's share of the RAM aside, and /proc/meminfo describes only the VM.
     return (
         sys.platform == "linux"
         and not _is_rocm_torch(torch)
@@ -65,13 +64,12 @@ def _driver_counts_cached_files():
 
 
 def cuda_mem_get_info(device = None):
-    """torch.cuda.mem_get_info for what fits on the GPU."""
     free, total = torch.cuda.mem_get_info(device)
     return free_with_cached_files(free, total), total
 
 
 def free_with_cached_files(free, total):
-    """DGX Spark (Linux): the driver counts cached files as used memory, but an allocation takes them back."""
+    """DGX Spark: the driver counts cached files as used memory, but an allocation takes them back."""
     if not _driver_counts_cached_files():
         return free
     available = None
@@ -93,7 +91,6 @@ def free_with_cached_files(free, total):
 
 
 def patch_shared_memory_device_maps():
-    """Transformers splits a model by the driver's free memory and would put layers on the disk beside cached files."""
     try:
         import accelerate.utils as utils
         import accelerate.utils.modeling as modeling

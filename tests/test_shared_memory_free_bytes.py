@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DGX Spark: files in the page cache do not push a model off the GPU."""
-
 import pytest
 import torch
 from unsloth.models import _uma_safetensors as uma, _utils
@@ -74,7 +72,6 @@ def test_other_gpus_keep_the_driver_reading(card, case):
 
 
 def _patched_get_max_memory(monkeypatch, budget):
-    """The wrapper around a stand-in for the library's function, installed as at import."""
     import accelerate.utils as utils
     import accelerate.utils.modeling as modeling
     import transformers.integrations.accelerate as integration
@@ -127,7 +124,6 @@ def test_transformers_keeps_a_model_that_fits_on_the_chip(card, monkeypatch, str
     from transformers import modeling_utils
     from transformers.integrations import accelerate as integration
 
-    # Transformers 4 keeps it in modeling_utils and takes a dtype last.
     place = getattr(integration, "_get_device_map", None)
     if place is None:
 
