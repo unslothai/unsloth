@@ -47,6 +47,7 @@ from ._prepack import (
     get_or_make_weight_pack_3x3x3,
     get_or_make_winograd_hw_filter_f4x3,
     prepack_ncdhw_to_cblocked,
+    prepack_winograd_hw_filter_f4x3,
 )
 from ._utils import (
     BLOCK_K,
@@ -72,6 +73,8 @@ ALLOW_WINOGRAD = False
 # Below this the direct kernel stays: ten 1024 x 1024 layers of the Wan 2.2 5B decoder do 3% of its multiplications,
 # and their transformed filters would hold 2.1 GiB (four times the plain weight pack).
 WINOGRAD_MIN_TILES = 512
+# False for a decoder that runs each layer once per clip: LTX-2's transformed filters are 4 GiB.
+KEEP_WINOGRAD_FILTERS = True
 _DIRECT = threading.local()
 
 
@@ -381,7 +384,12 @@ def conv3d_winograd_hw_f4x3(
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
-    U, C_pad = get_or_make_winograd_hw_filter_f4x3(w_oidhw, block_k)
+    make = (
+        get_or_make_winograd_hw_filter_f4x3
+        if KEEP_WINOGRAD_FILTERS
+        else prepack_winograd_hw_filter_f4x3
+    )
+    U, C_pad = make(w_oidhw, block_k)
     _launch_winograd_hw_f4x3(
         x,
         U,

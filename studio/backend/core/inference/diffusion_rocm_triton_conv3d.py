@@ -23,6 +23,8 @@ SELFCHECK_REL_L2 = 1e-2
 # Archs / VAE classes routed with the env unset.
 DEFAULT_ON_ARCHES: tuple = ("gfx1151",)
 DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
+# Decoders that run each layer once per clip or tile.
+ONE_PASS_VAES: tuple = ("AutoencoderKLLTX2Video",)
 VAE_KILL_ENVS: dict = {"AutoencoderKLLTX2Video": "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2"}
 # Archs with tuned kernel tables (ROCm/aiter PR #6973); other gfx11 archs borrow them by explicit opt-in only.
 TUNED_ARCHES = ("gfx1151",)
@@ -478,6 +480,7 @@ def _make_conv_forward(module: Any, original: Any, logger: Any):
             COUNTS["fallback_memory"] += 1
             return original(input, weight, bias)
         if not checked:
+            mod.ALLOW_WINOGRAD = False  # the next call checks the direct kernels alone
             return original(input, weight, bias)
         w_shape, stride, padding, dilation = _args_3d(module)
         key = (
@@ -665,21 +668,33 @@ def _sc_key(
     return f"{dtype}|{bool(getattr(mod, 'ALLOW_WINOGRAD', False))}|{arch}"
 
 
+def _settled_sc_key(
+    mod: Any,
+    dtype: Any,
+    arch: Optional[str] = None,
+) -> str:
+    """The self-check that counts: once the one with Winograd failed, that of the direct kernels alone."""
+    sk = _sc_key(mod, dtype, arch)
+    if getattr(mod, "ALLOW_WINOGRAD", False) and _PB.get("selfcheck", {}).get(sk) is False:
+        mod.ALLOW_WINOGRAD = False
+        sk = _sc_key(mod, dtype, arch)
+    return sk
+
+
 def _selfcheck_ready(mod: Any, input: Any) -> bool:
     """Gated: the self-check runs in this process only once a child compiled (and passed) it."""
     import torch
 
-    state_key = (
-        "selfcheck",
-        str(input.device),
-        str(input.dtype),
-        bool(getattr(mod, "ALLOW_WINOGRAD", False)),
-    )
-    if state_key in _STATE:
+    def state_key() -> tuple:
+        winograd = bool(getattr(mod, "ALLOW_WINOGRAD", False))
+        return ("selfcheck", str(input.device), str(input.dtype), winograd)
+
+    if state_key() in _STATE:
         return True
-    sk = _sc_key(mod, input.dtype, _arch(_index(torch, input.device)))
-    if sk not in _PB.get("selfcheck", {}):
+    arch = _arch(_index(torch, input.device))
+    if _sc_key(mod, input.dtype, arch) not in _PB.get("selfcheck", {}):
         _refresh()
+    sk = _settled_sc_key(mod, input.dtype, arch)
     ok = _PB.get("selfcheck", {}).get(sk)
     if ok is None:
         _note_pending(
@@ -691,7 +706,7 @@ def _selfcheck_ready(mod: Any, input: Any) -> bool:
         )
         return False
     if not ok:
-        _STATE[state_key] = False  # the child's self-check failed: MIOpen, nothing compiled here
+        _STATE[state_key()] = False  # the child's self-check failed: MIOpen, nothing compiled here
     return True
 
 
@@ -865,7 +880,7 @@ def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, log
     import torch
 
     aligned = (not input.is_contiguous()) or input.data_ptr() % 16 == 0
-    ck = key + (bias is not None, aligned)
+    ck = key + (bias is not None, aligned, bool(getattr(mod, "ALLOW_WINOGRAD", False)))
     vk = _VKEYS.get(ck)
     if vk is None:
         try:
@@ -999,11 +1014,21 @@ def _kick(logger: Any = None) -> bool:
         return False
 
 
+def _release_winograd_filters() -> None:
+    """Up to 4 GiB for Wan 2.2 that the next clip's denoiser can use; the next decode makes them again."""
+    prepack = sys.modules.get(f"{__package__}.rocm_triton_conv3d._prepack")
+    if prepack is not None:
+        prepack._PACK_CACHE_3D_WINOGRAD_HW.release()
+
+
 @contextlib.contextmanager
 def hold_builds(tight: bool) -> Iterator[None]:
     """A child build beside a clip whose load only just fits can run its decode out of memory."""
     if not tight:
-        yield
+        try:
+            yield
+        finally:
+            _release_winograd_filters()
         return
     with _PB_LOCK:
         _PB["held"] = True
@@ -1160,7 +1185,7 @@ def prebuild(vae: Any, logger: Any = None) -> int:
                 continue
             device = _index(torch, w.device)
             arch = _arch(device)
-            sk = _sc_key(mod, w.dtype, arch)
+            sk = _settled_sc_key(mod, w.dtype, arch)
             if sk not in _PB.get("selfcheck", {}):
                 queued.setdefault(
                     "selfcheck|" + sk,
@@ -1407,10 +1432,12 @@ def install(vae: Any, logger: Any = None) -> int:
         return 0
     mod = _kernels()
     mod.ALLOW_WINOGRAD = winograd_enabled()
+    mod.KEEP_WINOGRAD_FILTERS = type(vae).__name__ not in ONE_PASS_VAES
+    pictures = _default_on_vae(type(vae).__name__)  # not in a VAE that only the env switched on
     n = 0
     for m in vae.modules():
         if (
-            not (isinstance(m, torch.nn.Conv3d) or _picture_conv(torch, m))
+            not (isinstance(m, torch.nn.Conv3d) or (pictures and _picture_conv(torch, m)))
             or m.groups != 1
             or m.padding_mode != "zeros"
         ):

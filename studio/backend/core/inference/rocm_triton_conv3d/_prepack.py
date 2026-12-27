@@ -70,7 +70,8 @@ class _LRUPackCache:
         self._by_src[id(src)] = key
         self._d[key] = (weakref.ref(src), item)
         self._d.move_to_end(key)
-        weakref.finalize(src, self._drop, id(src), key)
+        if old != key:
+            weakref.finalize(src, self._drop, id(src), key)
         while len(self._d) > self._max:
             self._d.popitem(last = False)
 
@@ -78,6 +79,9 @@ class _LRUPackCache:
         self._d.pop(key, None)
         if self._by_src.get(src_id) == key:
             self._by_src.pop(src_id, None)
+
+    def release(self):
+        self._d.clear()
 
     def clear(self):
         self._d.clear()
@@ -199,13 +203,15 @@ def prepack_winograd_hw_filter_f4x3(w_oidhw: torch.Tensor, block_c: int = BLOCK_
     if kernel not in ([3, 3, 3], [1, 3, 3], [3, 3]):
         raise ValueError(f"Winograd prepack requires 3x3x3, 1x3x3 or 3x3, got {kernel}")
     C_pad = _round_up_to_block(C, block_c)
+    # Rounded first: the copies below are then half the size.
     transformed = _transform_winograd_filter_f4x3(w_oidhw)
+    transformed = transformed.to(_winograd_transform_storage_dtype(w_oidhw.dtype))
     transformed = transformed.reshape(K_out, C, -1, 36).permute(2, 3, 0, 1).contiguous()
     transformed = _pad_last_dim(transformed, C_pad)
     spare = _round_up_to_block(K_out, block_c) - K_out
     if spare:
         transformed = torch.nn.functional.pad(transformed, (0, 0, 0, spare))
-    return transformed.to(_winograd_transform_storage_dtype(w_oidhw.dtype)), C_pad
+    return transformed, C_pad
 
 
 def _get_or_make_pack(cache, weight: torch.Tensor, block: int, packer):

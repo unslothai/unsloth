@@ -436,6 +436,36 @@ def test_memory_estimate_counts_one_strip_of_winograd_buffers(monkeypatch):
     assert extra == whole * rows // 44 + out + filters
 
 
+def test_winograd_filters_stay_only_for_the_clip_that_uses_them_again(gpu, monkeypatch):
+    pytest.importorskip("triton")
+    from core.inference.rocm_triton_conv3d import _prepack as P
+    from core.inference.rocm_triton_conv3d import conv3d as real
+
+    for name in R.DEFAULT_ON_VAES:
+        R.install(type(name, (torch.nn.Module,), {})())
+        assert gpu.KEEP_WINOGRAD_FILTERS is (name == "AutoencoderKLWan")
+
+    P.clear_conv3d_weight_pack_caches()
+    cache = P._PACK_CACHE_3D_WINOGRAD_HW
+    monkeypatch.setattr(real, "_validate_conv_devices", lambda *a, **k: None)
+    monkeypatch.setattr(real, "_launch_winograd_hw_f4x3", lambda *a: None)
+    w = torch.nn.Parameter(torch.randn(8, 8, 3, 3, 3), requires_grad = False)
+    x = torch.randn(1, 8, 3, 8, 8)
+    monkeypatch.setattr(real, "KEEP_WINOGRAD_FILTERS", False)
+    real.conv3d_winograd_hw_f4x3(x, w)
+    assert len(cache) == 0
+    monkeypatch.setattr(real, "KEEP_WINOGRAD_FILTERS", True)
+    finalizers = []
+    monkeypatch.setattr(P.weakref, "finalize", lambda *a: finalizers.append(a))
+    for _clip in range(3):
+        with R.hold_builds(False):
+            real.conv3d_winograd_hw_f4x3(x, w)
+            assert len(cache) == 1
+        assert len(cache) == 0
+    assert len(finalizers) == 1  # one per weight, not one per clip
+    P.clear_conv3d_weight_pack_caches()
+
+
 def test_winograd_that_is_not_ready_runs_the_direct_kernel(gpu, monkeypatch):
     """Cold, short of memory or failed: this call takes the direct kernel, not the slower MIOpen."""
     pytest.importorskip("triton")
@@ -485,6 +515,10 @@ def test_a_picture_convolution_takes_winograd_or_stays_as_it_is(gpu, monkeypatch
     vae.down = torch.nn.Conv2d(160, 160, 3, stride = 2, dtype = torch.bfloat16)
     vae.narrow = torch.nn.Conv2d(32, 32, 3, dtype = torch.bfloat16)
     vae.point = torch.nn.Conv2d(160, 160, 1, dtype = torch.bfloat16)
+    with monkeypatch.context() as only_env:  # a picture VAE the env switched on keeps its own
+        only_env.setattr(R, "DEFAULT_ON_VAES", ())
+        only_env.setenv(R.ENABLE_ENV, "1")
+        assert R.install(vae) == 0
     assert R.install(vae) == 1 and "_conv_forward" in vae.up.__dict__
     shapes = []
 
@@ -1000,13 +1034,41 @@ def test_failed_child_selfcheck_keeps_miopen(cold, monkeypatch):
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     vae = _vae()
     R.install(vae)
-    R._merge_manifest(
-        R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): False}
-    )
+    keys = [f"torch.bfloat16|{winograd}|gfx1151" for winograd in (True, False)]
+    R._merge_manifest(R._manifest_path(), selfcheck = dict.fromkeys(keys, False))
     with torch.no_grad():
         vae.conv(_x())
         vae.conv(_x())
     assert cold.calls == 0 and not R._PENDING
+
+
+def test_a_failed_winograd_check_leaves_the_direct_kernels(cold, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    vae = _vae()
+    assert R.install(vae) == 2 and cold.ALLOW_WINOGRAD
+    path = R._manifest_path()
+    R._merge_manifest(path, selfcheck = {"torch.bfloat16|True|gfx1151": False})
+    assert R.prebuild(vae) > 0 and not cold.ALLOW_WINOGRAD
+    job = cold.kicks[-1]
+    assert job["selfcheck"] == ["bfloat16"] and not job["winograd"]
+    keys = [s["key"] for s in job["specs"]]
+    R._merge_manifest(path, keys = keys, selfcheck = {"torch.bfloat16|False|gfx1151": True})
+    R._refresh(force = True)
+    with torch.no_grad():
+        vae.conv(_x())
+    assert cold.calls == 1
+
+
+def test_a_failed_winograd_check_in_this_process_leaves_the_direct_kernels(gpu, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_selfcheck", lambda _t, mod, _d, _y: not mod.ALLOW_WINOGRAD)
+    vae = _vae()
+    R.install(vae)
+    with torch.no_grad():
+        vae.conv(_x())
+        assert gpu.calls == 0
+        vae.conv(_x())
+    assert gpu.calls == 1
 
 
 def test_child_compiles_specs_and_writes_the_manifest(cold, monkeypatch):
