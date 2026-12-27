@@ -600,10 +600,14 @@ class NemoChonkExperts(nn.Module):
         out = self._linear("down", hidden, counts, offsets, experts)
         acc = _acc(x)
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
-        # Fixed-order combine: index_add varies per run on a card, and a decode graph must repeat its eager step.
+        out = out.to(acc) * scale
+        if torch.is_grad_enabled() or _checkpoint_frame() is not None:
+            final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
+            return final.index_add(0, order // top_k, out).to(x.dtype)
+        # index_add varies per run on a card, and a decode graph must repeat its eager step.
         from unsloth_zoo.temporary_patches.moe_utils import combine_permuted_moe_outputs
 
-        return combine_permuted_moe_outputs(out.to(acc) * scale, order, tokens, top_k, x.dtype)
+        return combine_permuted_moe_outputs(out, order, tokens, top_k, x.dtype)
 
 
 def _let_peft_read_packed_experts():

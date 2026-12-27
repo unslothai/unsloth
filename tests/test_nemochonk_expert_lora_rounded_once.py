@@ -231,8 +231,14 @@ def test_every_layer_reads_by_rows_when_writing_and_never_in_a_checkpoint(monkey
         MU, "_lora_by_routed_rows", lambda *args: answers.append(ask(*args)) or answers[-1]
     )
 
+    fixed, combine = [], MU.combine_permuted_moe_outputs
+    monkeypatch.setattr(
+        MU, "combine_permuted_moe_outputs", lambda *args: fixed.append(1) or combine(*args)
+    )
+
     def write():
         answers.clear()
+        fixed.clear()
         with torch.no_grad():
             h = x
             for layer in model.base_model.model.layers:
@@ -240,13 +246,16 @@ def test_every_layer_reads_by_rows_when_writing_and_never_in_a_checkpoint(monkey
         return list(answers)
 
     write()  # PEFT's wrapper runs the first call twice
-    assert write() == [True] * 6
+    assert (
+        write() == [True] * 6 and len(fixed) == 3
+    )  # writing adds up in a fixed order, training does not
     answers.clear()
+    fixed.clear()
     h = x.clone().requires_grad_(True)
     for layer in model.base_model.model.layers:
         run = lambda h, experts = layer.experts: experts(h, index, weights)
         h = Unsloth_Gradient_Checkpointer.apply(run, h)
     assert answers == [False] * 6
     h.sum().backward()
-    assert answers == [False] * 12
+    assert answers == [False] * 12 and not fixed
     assert write() == [True] * 6
