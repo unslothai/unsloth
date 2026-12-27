@@ -268,9 +268,12 @@ def _release(engine: str) -> dict:
 
 def _driver_admits(release: dict) -> bool:
     """An unknown driver admits: an install asks support_reason first, which waits for the probe."""
+    from . import wsl_host
+
     gate = release.get("ptx_driver")
-    # Only a Linux x86_64 host installs these locks; elsewhere status polls must not probe the GPU.
-    if not gate or sys.platform != "linux" or platform.machine() != "x86_64":
+    # Only a Linux x86_64 host or the WSL guest installs these locks; elsewhere status polls must not probe the GPU.
+    linux_x86 = sys.platform == "linux" and platform.machine() == "x86_64"
+    if not gate or not (linux_x86 or wsl_host.active()):
         return True
     rows = _driver_rows(None, wait = False)
     if rows is _PENDING or not rows:
