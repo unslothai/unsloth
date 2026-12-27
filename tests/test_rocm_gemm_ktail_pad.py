@@ -371,6 +371,44 @@ def test_other_weight_gradients_get_memory_behind_their_inputs(ktail, K, M, N, c
         assert _rel(out, a.double() @ b.double()) < 1e-5
 
 
+class _FreeBytes(TorchDispatchMode):
+    """Bytes behind both inputs of every product as it runs, after autocast's casts."""
+
+    def __init__(self):
+        super().__init__()
+        self.free = {}
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        if func._schema.name == "aten::mm":
+            free = []
+            for x in args[:2]:
+                last = x.storage_offset() + sum((n - 1) * s for n, s in zip(x.shape, x.stride()))
+                free.append(x.untyped_storage().nbytes() - (last + 1) * x.element_size())
+            self.free[(*args[0].shape, args[1].shape[1])] = (args[0].dtype, *free)
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize("weight_dtype", [torch.float32, torch.bfloat16])
+def test_a_trained_output_layer_keeps_the_memory_under_autocast(ktail, weight_dtype):
+    from unsloth.models.diffusion_loss import chunked_cross_entropy
+
+    ktail(True)
+    hidden = torch.randn(20, 40, dtype = weight_dtype, requires_grad = True)
+    weight = torch.randn(30, 40, dtype = weight_dtype, requires_grad = True)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        loss = chunked_cross_entropy(hidden, torch.arange(20), weight = weight)[0]
+    with _FreeBytes() as rec:
+        loss.backward()
+    dtype, *free = rec.free[(30, 32, 40)]  # vocabulary, one padded chunk of tokens, width
+    assert dtype == torch.bfloat16 and min(free) >= 126, rec.free
+
+
 def test_the_traced_lora_op_and_the_qat_adapter_use_it(ktail, monkeypatch):
     from unsloth.kernels import utils
     from unsloth.models import _qat_lora_merged as qat

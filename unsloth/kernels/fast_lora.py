@@ -489,6 +489,9 @@ def tokens_mm(a, b):
     """a @ b summed over the tokens, for the weight gradients outside of the functions below. Only sides off _KTAIL fault."""
     if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
         return torch.mm(a, b)
+    if torch.is_autocast_enabled(a.device.type):  # mm would cast the copies to new, tight ones
+        dtype = torch.get_autocast_dtype(a.device.type)
+        a, b = a.to(dtype), b.to(dtype)
     if a.shape[0] % _KTAIL:
         a = _spare_rows(a.t()).t()
     if b.shape[1] % _KTAIL:
