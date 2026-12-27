@@ -1313,7 +1313,7 @@ def test_both_cpu_recovery_call_sites_pass_the_vision_state(tmp_path):
         "self._vision_disabled_by_user = bool("
     )
     assert keyword_uses == calls
-    assert source.count("disable_vision = disable_vision,") == calls
+    assert source.count("disable_vision = intent.disable_vision,") == calls
 
 
 @pytest.mark.parametrize("cache_type_kv", [None, "q8_0"])

@@ -23,13 +23,13 @@ def test_oversized_source_is_bounded_by_the_requested_box():
 
 
 def test_bound_is_the_box_not_just_the_longest_side():
-    # Height binds here, which a longest-side clamp would miss.
+    # Here height binds.
     assert _fit_within(_img(1024, 1024), 1024, 256).size == (256, 256)
     assert _clamp_max_side(_img(1024, 1024), 1024).size == (1024, 1024)
 
 
 def test_small_source_is_never_enlarged():
-    # Growing a source is the Upscale workflow's job, not Transform's.
+    # Growing a source is Upscale's job.
     src = _img(384, 256)
     assert _fit_within(src, 2048, 2048) is src
     on_box = _img(512, 512)

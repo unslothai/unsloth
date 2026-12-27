@@ -14,7 +14,11 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from loggers import get_logger
+
 from .diffusion_load_stop import raise_if_load_stopped
+
+logger = get_logger(__name__)
 
 # Shared with core/inference/diffusion.py.
 LORAS_ATTR = "_unsloth_loras"
@@ -511,6 +515,7 @@ def _hub_curve_replaced_target(
     family: Optional[str],
     hf_token: Optional[str],
     find: Any = _curve_replaced_module,
+    task: Optional[str] = None,
 ) -> Optional[str]:
     """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time."""
     from .diffusion_lora import lora_file_keys, lora_sources
@@ -522,7 +527,7 @@ def _hub_curve_replaced_target(
         try:
             names = (
                 find(lora_file_keys(source, hf_token))
-                for source in lora_sources(loras, family = family, hf_token = hf_token)
+                for source in lora_sources(loras, family = family, hf_token = hf_token, task = task)
             )
             out["target"] = next(filter(None, names), None)
         except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
@@ -611,6 +616,7 @@ def planned_side_branch_quant(
     hf_token: Optional[str],
     local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
+    task: Optional[str] = None,
 ) -> Optional[str]:
     """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
@@ -619,6 +625,8 @@ def planned_side_branch_quant(
         _precision_unset(transformer_quant) or str(transformer_quant).strip().lower() == "int8"
     ):
         return transformer_quant
+    from .diffusion_lora import LoraFileChoiceError
+
     planning = local_files_only is None
     family = getattr(fam, "name", None)
     hub_error: Optional[Exception] = None
@@ -626,7 +634,9 @@ def planned_side_branch_quant(
         from .hub_reachability import offline_mode
         if not offline_mode():
             try:
-                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token)
+                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token, task = task)
+            except LoraFileChoiceError:
+                raise
             except Exception as exc:  # noqa: BLE001 - the cached copies decide
                 hub_error = exc
             else:
@@ -639,6 +649,7 @@ def planned_side_branch_quant(
             cancel_event = cancel_event,
             local_files_only = True if planning else local_files_only,
             expert_pair = bool(getattr(fam, "is_moe", False)),
+            task = task,
         )
     except Exception:
         if not planning:
@@ -689,9 +700,11 @@ def resolve(
     cancel_event: Optional[threading.Event] = None,
     local_files_only: bool = False,
     expert_pair: bool = False,
+    task: Optional[str] = None,
 ) -> tuple[tuple[str, str, float, Optional[str]], ...]:
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
+    from core.inference.lora_repo_files import made_for_another
 
     from . import video_lora_diffs
     from .video_gguf_lora import WAN_FAMILIES
@@ -702,6 +715,7 @@ def resolve(
         hf_token = hf_token,
         cancel_event = cancel_event,
         local_files_only = local_files_only,
+        task = task,
     )
     bad = [r.id for r in resolved if r.fmt != "safetensors"]
     if bad:
@@ -720,6 +734,8 @@ def resolve(
         seen.add(name)
         for path in filter(None, (r.path, r.path_2)):
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
+            if family == "minimax-h3" and Path(path).name == "adapter.safetensors":
+                _fetch_beside(path, "manifest.json", hf_token, local_files_only)
             unsupported = _unbakeable_feature(path)
             if unsupported == _FULL_WEIGHT and family in WAN_FAMILIES:
                 refusal = video_lora_diffs.refusal(r.id, _extra_keys(path))
@@ -730,6 +746,13 @@ def resolve(
                 raise diffusion_lora.LoraSelectionError(
                     f"'{r.id}' is a {unsupported} adapter; video loads bake plain LoRA deltas into the weights only, so "
                     "it would merge wrong. Use a plain LoRA adapter."
+                )
+        if _names_no_file(r.id):
+            logger.info("video.lora_file: '%s' gave %s", r.id, _file_in_repo(r.path))
+            if made_for_another(r.id, _file_in_repo(r.path), task):
+                logger.warning(
+                    "video.lora_file: '%s' says it was made for the other model",
+                    _file_in_repo(r.path),
                 )
         out.append((name, r.path, r.weight, r.path_2))
     return tuple(out)
@@ -816,7 +839,11 @@ def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
 
 def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_only: bool) -> None:
     """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads only weights."""
-    if Path(str(path)).with_name("adapter_config.json").is_file():
+    _fetch_beside(path, "adapter_config.json", hf_token, local_files_only)
+
+
+def _fetch_beside(path: str, name: str, hf_token: Optional[str], local_files_only: bool) -> None:
+    if Path(str(path)).with_name(name).is_file():
         return
     where = _hub_cache_location(path)
     if where is None:
@@ -827,13 +854,13 @@ def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_on
         from huggingface_hub import hf_hub_download
         hf_hub_download(
             repo_id,
-            folder + "adapter_config.json",
+            folder + name,
             revision = revision,
             token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
         )
-    except Exception:  # noqa: BLE001 - no config in the repo (or offline): the file's own metadata decides
+    except Exception:  # noqa: BLE001 - no such file in the repo (or offline): the file's own metadata decides
         pass
 
 
@@ -1430,8 +1457,6 @@ def rescale_side_branch_(
     import torch
 
     from . import diffusion_gguf_dense_cache, video_lora_diffs
-    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
-    from .diffusion_offload_prefetch import module_prefetcher
 
     files = list(files)
     deltas = _side_branch_deltas(
@@ -1452,34 +1477,7 @@ def rescale_side_branch_(
             raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
         writes.append((modules[m], weight, terms))
     changed = video_lora_diffs.rewrites(module, files)
-    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
-    pinner = kept.get("pinner") and kept["pinner"]()
-    if pinner is not None:
-        pinner.wait(module)
-    groups = _offload_groups(module)
-    for group in groups:
-        # A pin in progress copies the old values: let it finish.
-        wait = getattr(getattr(group, _BG_PIN_ATTR, None), "wait", None)
-        if callable(wait):
-            wait(group)
-    prefetcher = module_prefetcher(module)
-    if prefetcher is not None:
-        prefetcher.drop_carried()
-    held = [
-        getattr(group, name, None) or {}
-        for group in groups
-        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
-    ]
-    # Whole-module offload restores these unless it sees the card's copy change, which a write below hides.
-    whole = kept.get("host") or {}
-    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
-    swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
-
-    def write(param: Any, value: Any) -> None:
-        copies = [param.data, swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
-        for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
-            copy.copy_(value)
-
+    write = video_lora_diffs.every_copy(module)
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():
@@ -1530,6 +1528,28 @@ def baked_lora_names(pipe: Any) -> list[str]:
         if name:
             names.append(str(name))
     return names
+
+
+def _names_no_file(lora_id: str) -> bool:
+    return "/" in lora_id and ":" not in lora_id
+
+
+def _file_in_repo(path: str) -> str:
+    where = _hub_cache_location(path)
+    return where[3] if where else Path(str(path)).name
+
+
+def baked_lora_files(pipe: Any) -> dict[str, str]:
+    """The file Studio took from each repo that was named without one."""
+    if not baked_lora_names(pipe):
+        return {}
+    applied = getattr(pipe, LORAS_ATTR, ()) or ()
+    specs = getattr(pipe, BAKED_SPECS_ATTR, ()) or ()
+    return {
+        str(i): _file_in_repo(entry[1])
+        for (i, _w), entry in zip(specs, applied)
+        if _names_no_file(str(i))
+    }
 
 
 def held_loras(pipe: Any) -> list[str]:

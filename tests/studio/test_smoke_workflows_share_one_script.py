@@ -107,7 +107,7 @@ def test_history_grounding_is_still_checked(script):
 
 
 def test_grounding_is_asserted_on_a_turn_a_270m_model_can_carry(script):
-    """Grounding is on the last turn: a 270M model's turn 2 may not restate the earlier answer."""
+    """On the last turn: a 270M model's turn 2 may not restate the answer."""
     macos = ["58 + 27 = 95", "You haven't provided the previous question.", "paris", "paris"]
     script.check("macos", macos, list(macos))
 
@@ -217,7 +217,7 @@ def test_the_probe_refuses_a_backend_that_cannot_be_reproducible(script, monkeyp
 @pytest.mark.parametrize("before", [True, False])
 @pytest.mark.parametrize("last_turn", ["paris", "Okay, I'm ready."])
 def test_the_answers_do_not_depend_on_the_day(script, monkeypatch, date_setting, before, last_turn):
-    """The date stays out of the prompt while the check runs, and the setting comes back after a failure too."""
+    """The date stays out of the prompt; the setting comes back after a failure too."""
     date_setting.enabled = before
     seen = []
 

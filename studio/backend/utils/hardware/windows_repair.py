@@ -22,7 +22,7 @@ def _dist_version(name: str) -> Optional[str]:
     try:
         from importlib.metadata import version
         return version(name)
-    except Exception:  # noqa: BLE001 -- not installed or unreadable
+    except Exception:  # missing or unreadable
         return None
 
 
@@ -35,7 +35,7 @@ def _capabilities() -> dict:
     try:
         from utils.hardware.nvidia import get_compute_capabilities
         return get_compute_capabilities()
-    except Exception:  # noqa: BLE001 -- unreadable counts as no card
+    except Exception:  # unreadable counts as no card
         return {}
 
 
@@ -63,6 +63,19 @@ _UV_INDEX_LINE = re.compile(
     r"^\s*(\[\[(tool\.uv\.)?index\]\]|(pip\.)?(index|index-url|default-index|extra-index-url|no-index)\s*=)",
     re.M,
 )
+
+
+# The installers' own mirror; _UNSLOTH_MIRROR_PROBED is "1", or "user" for the user's.
+_INSTALLER_PYPI_MIRROR = "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple"
+
+
+def _user_index_in_env(environ) -> bool:
+    default = environ.get("UV_DEFAULT_INDEX")
+    if default == _INSTALLER_PYPI_MIRROR and environ.get("_UNSLOTH_MIRROR_PROBED") == "1":
+        default = None
+    return bool(default) or any(
+        environ.get(name) for name in ("UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
+    )
 
 
 def _uv_config_files(environ) -> list[str]:
@@ -108,10 +121,7 @@ def _installer_admits_managed_torch(environ = os.environ) -> bool:
         return False
     if environ.get("UV_EXCLUDE_NEWER") or environ.get("UV_EXCLUDE_NEWER_PACKAGE"):
         return False
-    if any(
-        environ.get(name)
-        for name in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
-    ):
+    if _user_index_in_env(environ):
         return False
     for path in _uv_config_files(environ):
         try:

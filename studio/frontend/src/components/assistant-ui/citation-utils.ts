@@ -164,7 +164,7 @@ export function citedPagesPerDocument(
   );
 }
 
-type MessageParts = readonly {
+export type MessageParts = readonly {
   type: string;
   toolName?: string;
   result?: unknown;

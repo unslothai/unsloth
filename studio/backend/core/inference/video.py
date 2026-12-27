@@ -43,6 +43,7 @@ import tempfile
 import threading
 import weakref
 from utils.account_context import account_thread, current_account, current_account_id, run_as
+from utils.code_integrity import refused_library_message
 import time
 import types
 from dataclasses import dataclass, field
@@ -217,6 +218,7 @@ from .diffusion_memory import (
     reclaim_host_memory,
     reclaim_offload_host_memory,
     offload_after_failed_render,
+    other_programs_mib,
     refine_memory_plan_for_components,
     applied_plan,
     defer_late_expert_pins,
@@ -1004,6 +1006,15 @@ def _h3_single_file_task(
         return h3_task
     from .video_minimax_h3_comfy import h3_comfy_task
     return h3_task or h3_comfy_task(gguf_filename)
+
+
+def _lora_task(
+    fam: Any, kind: str, gguf_filename: Optional[str], h3_task: Optional[str]
+) -> Optional[str]:
+    """The task a LoRA has to fit; None where a repo's files are not told apart by task."""
+    if getattr(fam, "name", None) != "minimax-h3":
+        return None
+    return _h3_single_file_task(fam, kind, gguf_filename, h3_task) or "fl2va"
 
 
 def _modelopt_planned_gb(
@@ -3109,7 +3120,8 @@ def _ensure_mp4_encoder_available() -> None:
         import av  # noqa: F401
     except Exception as exc:  # noqa: BLE001 -- any import failure means no encoder
         raise ValueError(
-            "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
+            refused_library_message(exc, "Video generation")
+            or "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
             "is missing it. Update Unsloth to restore it (in the desktop app: Settings, Check for "
             "updates; from a terminal: unsloth studio update). On a plain pip install: "
             "pip install av"
@@ -5392,6 +5404,7 @@ def _h3_residency_budget_bytes(
     top_gb: float = 0.0,
     pipe: Any = None,
     sink_vae_gb: Optional[float] = None,
+    others_bytes: int = 0,
 ) -> int:
     try:
         from .diffusion_memory import cuda_reusable_cache_bytes
@@ -5407,7 +5420,10 @@ def _h3_residency_budget_bytes(
         # The conditioner's device share is demotable like a resident block (and it yields first).
         held = getattr(residency, "device_bytes", None)
         available = (
-            int(free) + cached + int(held() if callable(held) else residency.resident_bytes())
+            int(free)
+            + int(others_bytes)
+            + cached
+            + int(held() if callable(held) else residency.resident_bytes())
         )
         te_gb = (
             H3_TE_STREAMED_GB
@@ -9823,6 +9839,7 @@ class VideoBackend:
                     hf_token = kwargs.get("hf_token"),
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
+                    task = _lora_task(fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")),
                 )
                 if kwargs["transformer_quant"] != asked_quant:
                     _h3_refuse_host_short_load(
@@ -12839,7 +12856,11 @@ class VideoBackend:
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
-                fam, transformer_quant, loras, hf_token = hf_token
+                fam,
+                transformer_quant,
+                loras,
+                hf_token = hf_token,
+                task = _lora_task(fam, kind, gguf_filename, h3_task),
             )
             if (
                 transformer_quant != asked_quant
@@ -14130,6 +14151,7 @@ class VideoBackend:
                 cancel_event = self._cancel_event if _load_token is not None else None,
                 local_files_only = local_files_only,
                 expert_pair = bool(getattr(fam, "is_moe", False)),
+                task = _lora_task(fam, kind, gguf_filename, h3_task),
             )
             transformer_quant = video_lora.side_branch_transformer_quant(
                 fam, transformer_quant, baked_loras
@@ -16565,6 +16587,8 @@ class VideoBackend:
             plan = _video_refine_for_multigpu(fam, pipe, plan, logger)
             vram_floor_mib = _video_offload_vram_floor_mib(pipe, plan)
             free_mib = _planned_free_less_user_reserve_mib(getattr(plan, "device_memory", None))
+            if free_mib is not None:
+                free_mib += other_programs_mib(target.torch_device)
             if vram_floor_mib is not None and free_mib is not None:
                 shortfall = video_offload_shortfall_message(
                     family = fam.name,
@@ -17254,6 +17278,7 @@ class VideoBackend:
             hf_token = asked.get("hf_token"),
             cancel_event = cancel_event,
             local_files_only = bool(asked.get("local_files_only")),
+            task = _lora_task(fam, "pipeline", None, state.h3_task),
         )
         files = video_lora.strength_change_files(
             state.pipe, asked.get("_lora_request"), loras, baked
@@ -20580,9 +20605,10 @@ class VideoBackend:
                     if device_module is not None and hasattr(device_module, "mem_get_info"):
                         reference_volume = h3_reference_mpixel_frames(references, frames)
                         # Windows ROCm over-reports free memory and this is a hard refusal, so cap it by the allocator (#8403).
+                        others_bytes = other_programs_mib(device_obj) << 20
                         available_vram_gb = (
-                            _request_available_bytes(device_obj, device_module) / 1_000_000_000
-                        )
+                            _request_available_bytes(device_obj, device_module) + others_bytes
+                        ) / 1_000_000_000
                         sink_vae_gb = _h3_sink_decode_vae_gb(
                             state, out_fps, references = references, rows = batch_rows
                         )
@@ -20720,19 +20746,22 @@ class VideoBackend:
                                 te_scheme = state.text_encoder_quant,
                                 pipe = state.pipe,
                             )
+                            asked = (width, height, frames)
                             floor_room = _h3_residency_budget_bytes(
                                 residency,
                                 state.device,
                                 fragmentation = False,
                                 top_gb = residency.top_bytes / 1_000_000_000,
                                 sink_vae_gb = sink_vae_gb,
-                                **fit_kwargs,
+                                **{**fit_kwargs, "others_bytes": others_bytes},
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
+                            if others_bytes and host_ram_refusal(plan_clip(asked)[1], asked):
+                                # The RAM cannot take the blocks that would make room for other programs.
+                                fit_kwargs["others_bytes"] = others_bytes
                             required_vram_gb = available_vram_gb - floor_room / 1_000_000_000
                             # A refusal comes before the fit moves a block.
                             if available_vram_gb + 0.25 >= required_vram_gb:
-                                asked = (width, height, frames)
                                 unknown = not residency.released_bytes
                                 budget, planned = plan_clip(asked)
                                 if residency.released_bytes:
@@ -20797,10 +20826,9 @@ class VideoBackend:
                 ):
 
                     def _available_mib(ordinal: int) -> int:
-                        available = _request_available_bytes(
-                            torch.device("cuda", ordinal), torch.cuda
-                        )
-                        return int(available // (1024 * 1024))
+                        card = torch.device("cuda", ordinal)
+                        available = _request_available_bytes(card, torch.cuda)
+                        return int(available // (1024 * 1024)) + other_programs_mib(card)
 
                     def _split_refusal() -> Optional[str]:
                         return video_split_shortfall_message(
@@ -21017,8 +21045,10 @@ class VideoBackend:
                             ),
                         )
 
-                    def _reading() -> tuple:
-                        available = _request_available_bytes(device_obj, torch.cuda)
+                    def _reading(others_mib: int = 0) -> tuple:
+                        available = _request_available_bytes(device_obj, torch.cuda) + (
+                            others_mib << 20
+                        )
                         available_mib = int(available // (1024 * 1024))
                         decode_mib = _decode_mib(int(frames), available_mib)
                         return available, decode_mib, _refusal(available_mib, decode_mib)
@@ -21105,6 +21135,8 @@ class VideoBackend:
                         logger = logger,
                     )
                     shortfall = _refusal(int(available_bytes // (1024 * 1024)), request_decode_mib)
+                    if shortfall is not None and (others_mib := other_programs_mib(device_obj)):
+                        shortfall = _reading(others_mib)[2]
                     if shortfall is not None:
                         if batch_rows > 1:
                             from .video_batch import BatchDoesNotFit
@@ -23273,6 +23305,7 @@ class VideoBackend:
             ),
             "baked_loras": video_lora.baked_lora_names(getattr(state, "pipe", None)),
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
+            "baked_lora_files": video_lora.baked_lora_files(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),

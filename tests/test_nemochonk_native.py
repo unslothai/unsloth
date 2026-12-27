@@ -298,6 +298,33 @@ def test_routed_experts_train_only_when_named(checkpoint, monkeypatch, capsys, r
     assert "stay frozen" not in adapters(target_modules = names[:4])[1]
 
 
+def test_packed_experts_take_a_lora_without_the_patches_of_a_gpu_load(checkpoint):
+    """The CPU loader runs none of them: PEFT refused the packed experts."""
+    code = """
+import sys, torch, unsloth
+from peft import LoraConfig, get_peft_model
+from transformers import AutoModelForCausalLM
+from unsloth._cpu_init import _import_without_triton
+_import_without_triton("models.nemochonk").register_nemochonk()
+assert not hasattr(sys.modules["unsloth.models"], "FastLanguageModel")
+model = AutoModelForCausalLM.from_pretrained(sys.argv[1], dtype = torch.float32)
+names = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj"], target_parameters = names))
+ids = torch.arange(24)[None]
+model(input_ids = ids, labels = ids).loss.backward()
+grads = [p.grad for n, p in model.named_parameters() if ".experts." in n and "lora_B" in n]
+assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
+"""
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1")
+    for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK"):
+        env.pop(name, None)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+    command = [sys.executable, "-c", code, checkpoint[1]]
+    run = subprocess.run(command, env = env, capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
 def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path):
     """A merged stack is saved as a plain tensor while the config still says MXFP4: it must be read, not left random."""
     import shutil

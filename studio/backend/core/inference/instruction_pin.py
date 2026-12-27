@@ -9,7 +9,7 @@ import re
 from core.inference.context_window import (
     _without_named_lines,
     estimate_messages_tokens_dense,
-    goes_on_from_notes,
+    is_loop_notice,
     newest_users_group,
     window_groups,
 )
@@ -110,7 +110,7 @@ def _has_non_text_part(message: dict) -> bool:
 
 
 def is_substantive(message: dict, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
-    if message.get("role") != "user" or goes_on_from_notes(message):
+    if message.get("role") != "user" or is_loop_notice(message):
         return False
     if _has_non_text_part(message):
         return True
