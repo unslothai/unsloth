@@ -129,6 +129,82 @@ def test_a_weight_written_while_its_file_is_read_is_copied(mapped, monkeypatch, 
     made.close()
 
 
+def _room(src):
+    raw = np.empty(src.nbytes + 3 * 4096, dtype = np.uint8)
+    skip = -raw.ctypes.data % 4096
+    return torch.from_numpy(raw)[skip : skip + src.nbytes + 2 * 4096]
+
+
+@pytest.mark.parametrize("disk", ["direct", "no direct reads", "short direct reads"])
+@pytest.mark.parametrize("smaps", [False, True], ids = ["pagemap", "smaps"])
+def test_reads_past_the_page_cache_have_the_files_bytes(mapped, reader, monkeypatch, smaps, disk):
+    if smaps:
+        _use_smaps(reader)
+        monkeypatch.setattr(torch, "equal", lambda *_a: pytest.fail("every page faulted in"))
+    if disk == "short direct reads":
+        monkeypatch.setattr(reader, "_read_direct", lambda *_a: False)
+    if disk == "no direct reads":
+        real = os.open
+
+        def no_direct(path, flags, *a, **k):
+            if flags & os.O_DIRECT:
+                raise OSError(22, "Invalid argument")
+            return real(path, flags, *a, **k)
+
+        monkeypatch.setattr(pfr.os, "open", no_direct)
+    weights = _weights(mapped[1])
+    weights["the file's end"] = mapped[1][-SIZE:]
+    for name, src in weights.items():
+        room, flat = _room(src), src.reshape(-1).view(torch.uint8)
+        skip = reader.fill_direct(room, flat)
+        assert skip == (src.data_ptr() - mapped[1].data_ptr()) % 4096, name
+        assert _sha(room[skip : skip + src.nbytes]) == _sha(src), name
+
+
+def test_a_file_system_says_whether_it_takes_direct_reads(mapped, reader, monkeypatch):
+    src = _weights(mapped[1])["gguf"]
+    seen = []
+    real = reader._read_direct
+    monkeypatch.setattr(reader, "_read_direct", lambda *a: seen.append(a) or real(*a))
+    try:
+        os.close(os.open(mapped[0], os.O_RDONLY | os.O_DIRECT))
+    except OSError:
+        assert not reader.reads_direct(src)
+    else:
+        assert reader.reads_direct(src) and seen[0][2] % 4096 == 0
+    monkeypatch.setattr(reader, "_read_direct", lambda *_a: False)
+    assert not reader.reads_direct(src) and not reader.reads_direct(torch.zeros(SIZE))
+
+
+@pytest.mark.parametrize(
+    "how", ["written", "written, no pagemap", "written during the read", "replaced", "error"]
+)
+def test_reads_past_the_page_cache_leave_the_rest_to_the_mapping(mapped, reader, monkeypatch, how):
+    if "during" in how and reader._pagemap is None:
+        pytest.skip("pagemap is unreadable in this process")
+    src = _weights(mapped[1])["gguf"]
+    real = reader._read_direct
+    if how in ("written", "written, no pagemap"):
+        if "no pagemap" in how:
+            _use_smaps(reader)
+        src[700] ^= 1
+        reader.look_again()
+    elif how == "replaced":
+        other = mapped[0].with_suffix(".new")
+        other.write_bytes(b"\0" * mapped[0].stat().st_size)
+        os.replace(other, mapped[0])
+    else:
+
+        def read(*args):
+            if how == "error":
+                raise MemoryError
+            src[700] ^= 1
+            return real(*args)
+
+        monkeypatch.setattr(reader, "_read_direct", read)
+    assert reader.fill_direct(_room(src), src) is None
+
+
 def test_rocm_keeps_its_path(mapped, tmp_path, monkeypatch):
     from core.inference import diffusion_fast_load as fast
     from core.inference import rocm_bf16

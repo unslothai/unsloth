@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Verify dpo_trainer_vision_process_row forwards prompt and images verbatim."""
 
 import ast

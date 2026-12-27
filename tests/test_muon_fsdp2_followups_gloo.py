@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UnslothMuon on FSDP2 / HSDP row shards, beyond the plain float32 step (tests/test_muon_fsdp2_owner_gloo.py):
-bfloat16 stochastic rounding, stable local tensors for the CUDA graph cache, the HSDP half-Gram replica rule,
-optimizer state offload chunks, and the UNSLOTH_MUON_FSDP2_OWNER=0 kill switch on expert stacks."""
-
 import multiprocessing
 import os
 
@@ -28,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import _free_port  # noqa: E402
 
 SHAPES = [(64, 48), (48, 64), (3, 16, 24), (96, 16), (48,)]
-MUON = 3  # the first three train with Muon, the rest with AdamW
+MUON = 3
 
 
 def _load(filename, name):
@@ -145,7 +141,7 @@ def _worker(rank, world, port, out, case):
                 opt.step()
             result["seen"] = seen
         elif name == "replicas":
-            # 2-D weights only: expert stacks step locally under the replica rule in either layout.
+            # 2-D only, as expert stacks step locally under the replica rule.
             shapes = [(64, 48), (48, 64), (96, 16), (48,)]
             params = shard(_weights(torch.float32, shapes))
             opt = M.UnslothMuon(_groups(params, muon = 2), lr = 0.02)
@@ -164,10 +160,9 @@ def _worker(rank, world, port, out, case):
             result["full"] = [p.detach().full_tensor() for p in params]
         elif name == "offload":
             SO = _load("state_offload.py", "_offload_followups")
-            # Loaded from its file: give the class the module name the package import has, which is what marks
-            # Unsloth's optimizers chunk safe.
+            # Loaded from file: this module name marks Unsloth optimizers as chunk safe.
             M.UnslothMuon.__module__ = "unsloth.optimizers.muon"
-            # Uneven rows: each rank's local state bytes differ, so per-rank chunks would differ too.
+            # Uneven rows make per-rank state bytes, and so chunks, differ.
             shapes = [(13, 64)] * 3
             params = shard(_weights(torch.float32, shapes))
             opt = M.UnslothMuon(_groups(params, muon = 3), lr = 0.02)
@@ -227,8 +222,6 @@ def _launch(world, case):
 
 @pytest.mark.parametrize("hsdp", [False, True])
 def test_bf16_stochastic_rounding_covers_sharded_weights(hsdp):
-    """bfloat16 weights on FSDP2 shards keep Unsloth's stochastic rounding: tiny updates are kept on average, as on
-    one process, instead of being rounded away. HSDP replicas round identically."""
     world = 4 if hsdp else 2
     results = _launch(world, dict(name = "sr", steps = 50, hsdp = hsdp))
     first = results[0]
@@ -241,7 +234,6 @@ def test_bf16_stochastic_rounding_covers_sharded_weights(hsdp):
 
 
 def test_rounded_expert_stacks_keep_the_stack_byte_cap():
-    """Stochastically rounded expert stacks split Newton-Schulz by the stack byte cap, as unrounded stacks do."""
     results = _launch(2, dict(name = "sr", steps = 50, stack_bytes = 16 * 24 * 4))
     assert results[0]["stacks"] and set(results[0]["stacks"]) == {1}, results[0]["stacks"]
     assert len(results[0]["stacks"]) == 2 * 50
@@ -257,16 +249,13 @@ def test_rounded_expert_stacks_follow_the_owner_rule():
 
 
 def test_expert_stacks_keep_stable_local_tensors():
-    """The CUDA graph cache is keyed by object identity: expert stacks must reach it as the same local tensors
-    every step (DTensor.to_local() makes a new wrapper on each call)."""
+    """The CUDA graph cache is keyed by identity; DTensor.to_local() makes a new wrapper."""
     results = _launch(2, dict(name = "graph_ids"))
     seen = results[0]["seen"]
     assert len(seen) == 3 and seen[0] == seen[1] == seen[2], seen
 
 
 def test_hsdp_owner_newton_schulz_follows_the_replica_rule():
-    """FSDP2 (one shard group): one owner per weight, the half-Gram needs no agreement. HSDP: every replica group
-    runs the same owner Newton-Schulz, so only replica-agreed stacks may take the half-Gram."""
     fsdp2 = _launch(2, dict(name = "replicas"))
     hsdp = _launch(4, dict(name = "replicas", hsdp = True))
     assert any(fsdp2[0]["inside"]) is False and fsdp2[0]["inside"]
@@ -276,16 +265,14 @@ def test_hsdp_owner_newton_schulz_follows_the_replica_rule():
 
 
 def test_state_offload_steps_sharded_muon_in_one_call():
-    """Optimizer state offload chunks by each rank's local bytes: chunked Muon steps on uneven shards would pair
-    different all_to_alls across ranks. The step runs unchunked and matches one process."""
+    """Chunking by local bytes would mispair all_to_alls across ranks on uneven shards."""
     results = _launch(2, dict(name = "offload"))
     assert results[0]["chunk_safe"] is False
     assert results[0]["error"] < 1e-5, results[0]["error"]
 
 
 def test_kill_switch_keeps_expert_stacks_local():
-    """UNSLOTH_MUON_FSDP2_OWNER=0 turns off the 2-D owner gather only; expert stacks still step locally (a DTensor
-    Newton-Schulz cannot unbind them along the sharded dim)."""
+    """DTensor can't unbind stacks on the sharded dim."""
     off = _launch(2, dict(name = "kill_switch", env = {"UNSLOTH_MUON_FSDP2_OWNER": "0"}))
     on = _launch(2, dict(name = "kill_switch"))
     for a, b in zip(on[0]["full"], off[0]["full"]):

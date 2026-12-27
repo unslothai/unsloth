@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resource factories for route isolation tests. Add a table entry to cover another route."""
-
 import hashlib
 import json
 import os
@@ -71,17 +69,15 @@ def seed_project(account) -> dict[str, str]:
 
 @seeder("project-files")
 def seed_project_files(account) -> dict[str, str]:
-    """A project whose tool folder is a Git repository with one changed file."""
     from core.inference.tools import _get_workdir, project_session_id
 
     params = seed_project(account)
-    # Where this account's own tools run: a managed account never uses the project's host path.
+    # A managed account never uses the project's host path, so use its own sandbox.
     sandbox = Path(run_as(account, _get_workdir, project_session_id(PROJECT_ID)))
     notes = sandbox / "notes.txt"
-    # Only this repository's own settings, whatever Git setup the machine has.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL = os.devnull, GIT_CONFIG_NOSYSTEM = "1")
-    # A commit otherwise starts maintenance in the background, whose lock file races the snapshots.
+    # Auto maintenance is off because its background lock file races the snapshots.
     config = ["-c", "maintenance.auto=false", "-c", "user.name=matrix"]
     config += ["-c", "user.email=matrix@example.invalid"]
     notes.write_text("before\n", encoding = "utf-8")
@@ -205,7 +201,6 @@ CORE_FACTORIES = {
         "chat", {"messages": [MESSAGE]}, fragment = SENTINEL
     ),
     "routes.chat_history:GET:/projects/{project_id}": Factory("project", fragment = SENTINEL),
-    # #17849: the project's folder browser and git status, read through the project's own lookup.
     "routes.chat_history:GET:/projects/{project_id}/files": Factory("project"),
     "routes.chat_history:GET:/projects/{project_id}/files/search": Factory(
         "project", query = {"q": "notes"}
@@ -223,13 +218,12 @@ CORE_FACTORIES = {
     "routes.chat_history:DELETE:/projects/{project_id}/working-folder": Factory(
         "project", fragment = SENTINEL
     ),
-    # Host folders are owner-only: a managed account is refused before its project is looked up.
     "routes.chat_history:PUT:/projects/{project_id}/working-folder": Factory(
         "project",
         {"nativePathLease": "matrix"},
         right = (403,),
         wrong = (403,),
-        # No desktop grant can be minted here, so the owner's own project stops at the grant check.
+        # No desktop grant can be minted here, so the owner's request stops at the grant check.
         self_expected = (400,),
         reason = "owner-only route: a managed account gets 403 whether or not the project is its own",
     ),
@@ -266,7 +260,7 @@ CORE_FACTORIES = {
     ),
     "routes.skills:POST:/{name}/open": _SKILL_ON_DESKTOP,
     "routes.skills:POST:/{name}/reveal": _SKILL_ON_DESKTOP,
-    # No folder here: a managed account cannot have one, and test_project_skills covers the owner's.
+    # A managed account cannot have a project folder; test_project_skills covers the owner's.
     "routes.skills:GET:/projects/{project_id}/folder": Factory(
         "project", fragment = '"skills":[]', absent = SENTINEL
     ),

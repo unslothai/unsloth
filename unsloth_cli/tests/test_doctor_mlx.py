@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth doctor` on Apple Silicon, where the MLX backend runs and torch sees no GPU.
-
-These tests never need an Apple Silicon host: the verdict is a pure function of the
-collected facts, exactly like `verdict` for the CUDA path.
-"""
+"""The MLX verdict is a pure function of the facts, so no Apple Silicon host is needed."""
 
 from __future__ import annotations
 
@@ -44,7 +40,6 @@ def _healthy_info(**overrides):
 
 
 def _fake_studio_gate(monkeypatch, mlx_active):
-    """Install a fake studio.backend.core.training.training with the MLX gate."""
     for name in ("studio", "studio.backend", "studio.backend.core", "studio.backend.core.training"):
         module = types.ModuleType(name)
         module.__path__ = []
@@ -86,7 +81,7 @@ def test_verdict_mlx_reports_missing_device():
 
 def _broken_studio_gate(monkeypatch):
     _fake_studio_gate(monkeypatch, True)
-    # A None entry makes the import raise ImportError, like a studio backend missing a dependency.
+    # A None entry makes the import raise ImportError.
     monkeypatch.setitem(sys.modules, "studio.backend.core.training.training", None)
 
 
@@ -165,7 +160,7 @@ def test_mlx_backend_active_on_apple_silicon(monkeypatch):
 
 
 def test_mlx_backend_active_without_mlx_installed(monkeypatch):
-    # Missing mlx still routes to the MLX checks, whose verdict says how to install it.
+    # Missing mlx still routes to the MLX checks, which say how to install it.
     _fake_studio_gate(monkeypatch, True)
     monkeypatch.setitem(sys.modules, "mlx", None)
     monkeypatch.delenv("UNSLOTH_FORCE_GPU_PATH", raising = False)

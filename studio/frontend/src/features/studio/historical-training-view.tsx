@@ -238,8 +238,6 @@ export function HistoricalTrainingView({
         configOverride={configOverride}
       />
       <ChartsSection
-        currentStep={viewData.currentStep}
-        totalSteps={viewData.totalSteps}
         isTraining={false}
         evalEnabled={viewData.evalEnabled}
         lossHistory={viewData.lossHistory}

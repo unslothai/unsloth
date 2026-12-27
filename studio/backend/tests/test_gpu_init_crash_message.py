@@ -104,9 +104,7 @@ def _run_cpu_fallback_load(
     gpu_memory = None,
     staged_env = None,
 ):
-    """``stall_launches``: 0-based launch indexes whose child stays alive while the
-    health wait reports a startup stall (a hung driver rather than a crash), ended
-    the way ``stall_kind`` says (``no_progress`` or ``ceiling``)."""
+    """stall_launches: 0-based launch indexes that stall instead of crashing."""
     if platform is not None:
         monkeypatch.setattr(llama_cpp.sys, "platform", platform)
 

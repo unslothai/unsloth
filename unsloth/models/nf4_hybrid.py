@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""NF4 on hybrid MoE models quantizes only the routed experts by default: NF4 on their other linears costs measurable
-quality, while the experts hold nearly all the bytes, so keeping the rest in 16 bit is cheap."""
+"""On hybrid MoE models only routed experts go NF4 by default: other linears lose quality and hold few bytes."""
 
 import os
 
@@ -383,8 +382,6 @@ def nf4_hybrid_auto_resident_fits(
     variant = None,
     dtype_bytes = 2,
 ):
-    """(keep, extra_bytes, reason) once the planner placed the old NF4 load fully resident: the new weights, plus a
-    quarter of the added bytes, must fit the planner's budgets less the reserve, on the same number of cards."""
     try:
         if not budgets:
             return False, None, "the planner reported no GPU budget"

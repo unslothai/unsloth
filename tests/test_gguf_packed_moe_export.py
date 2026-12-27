@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Export round trip of a packed GGUF MoE model with LoRA on attention, shared expert and the routed expert stacks.
 
-merged_16bit and save_pretrained_gguf both merge onto the dequantized base. Every merged tensor, the 3-D expert
-stacks included, must be the fp32 merge of transformers' own dense load of the same GGUF plus the same adapter
-(base rounded to 16 bits once, delta added, rounded once), so an expert stack merged transposed, per expert in the
-wrong order, or without the LoRA scale is caught here. CPU, a synthetic Qwen3.6 (qwen35moe) GGUF written by the test.
-"""
-
+import errno
 import os
 
 import numpy as np
@@ -32,8 +26,7 @@ _C = dict(
     vocab = 512,
 )
 _F16_FIELDS = {"Q8_0": (0,), "Q4_K": (0, 2), "Q6_K": (208,)}
-# Block scales that keep every weight O(0.01 to 0.1) (the K-quants multiply theirs by 6 / 8-bit sub-scales), so
-# activations stay O(1) and routing is stable under fp32 rounding.
+# Small block scales keep activations O(1), so routing is stable under fp32 rounding.
 _SCALES = {"Q8_0": 1e-3, "Q4_K": 1e-5, "Q6_K": 1e-5}
 _EXPERT_STACKS = ("mlp.experts.gate_up_proj", "mlp.experts.down_proj")
 _LORA_RANK = 4
@@ -113,7 +106,7 @@ def _write_qwen35moe_gguf(path):
         p = f"blk.{layer}."
         floats(p + "attn_norm.weight", H, offset = 1.0)
         floats(p + "post_attention_norm.weight", H, offset = 1.0)
-        # Routed experts (gate / up share a type: transformers concatenates them before dequantizing) and the shared expert.
+        # Gate and up share a type: transformers concatenates them before dequantizing.
         floats(p + "ffn_gate_inp.weight", E, H, std = 1.0)
         quantized(p + "ffn_gate_exps.weight", c["expert_ffn"], H, "Q4_K", experts = E)
         quantized(p + "ffn_up_exps.weight", c["expert_ffn"], H, "Q4_K", experts = E)
@@ -150,7 +143,7 @@ def _write_qwen35moe_gguf(path):
 def _lora_config(peft):
     return peft.LoraConfig(
         r = _LORA_RANK,
-        lora_alpha = 16,  # scale 4: a merge that drops it is far outside the tolerance below
+        lora_alpha = 16,  # Scale 4: a merge that drops it is far outside the tolerance.
         target_modules = ["q_proj", "o_proj", "in_proj_qkv", "out_proj", "gate_proj", "down_proj"],
         target_parameters = list(_EXPERT_STACKS),
     )
@@ -180,7 +173,6 @@ def _assert_is_the_oracle_merge(
     merged,
     dtype = torch.bfloat16,
 ):
-    """`got` (a saved checkpoint) against the fp32 oracle: base rounded once, fp32 delta added, rounded once."""
     assert not [k for k in got if "weight_packed" in k or "lora_" in k]
     assert set(got) == set(merged), sorted(set(got) ^ set(merged))[:10]
     changed = []
@@ -194,13 +186,7 @@ def _assert_is_the_oracle_merge(
             continue
         changed.append(key)
         assert value.shape == want.shape, (key, value.shape, want.shape)
-        # Within one 16-bit ulp of the oracle, plus the float32 rounding of the delta itself: the save computes
-        # B @ A in another order than the oracle (a per-expert loop on CPU, one bmm on an accelerator, and the
-        # BLAS kernels differ by OS and CPU), which moves it by up to (rank + 1) float32 eps of |base| + |B| |A|.
-        # Where base and delta nearly cancel that is many ulps of the tiny result (want 1e-8 from a base of
-        # 1.7e-3 here: 4 float32 ulps of delta move it 14 bf16 ulps; Windows CI saw 22), so the slack is absolute,
-        # 2 (rank + 2) eps of the tensor's largest |base| + |delta|. A wrong expert merge is off by about |delta|,
-        # orders of magnitude more, and the delta must be far above the tolerance, so it still fails here.
+        # Absolute slack: B @ A order differs by CPU/BLAS, and base-delta cancellation inflates ulp error.
         spacing = torch.ldexp(
             torch.ones_like(want, dtype = torch.float32),
             torch.frexp(want.float().abs().clamp_min(1e-30))[1] - 8,
@@ -235,19 +221,17 @@ def moe_case(tmp_path_factory):
         packed = AutoModelForCausalLM.from_pretrained(
             folder,
             gguf_file = "tiny-moe.gguf",
-            dtype = torch.bfloat16,  # what users train in, and what the merge writes
+            dtype = torch.bfloat16,
             attn_implementation = "eager",
             quantization_config = gp.gguf_packed_quantization_config(),
         )
     census = packed._unsloth_gguf_packed_census
-    # Older unsloth_zoo dequantizes the experts at load; the stacks are only exercised packed with a current one.
     if census["packed_experts"] == 0:
         pytest.skip("this unsloth_zoo has no packed expert stacks")
     assert census["packed_experts"] == 2 * _C["layers"], census
     base = {k: v.detach().clone() for k, v in dense.state_dict().items()}
     lora = peft.get_peft_model(packed, _lora_config(peft))
     _randomize_lora(lora)
-    # The oracle: the same adapter on transformers' dense load, merged in fp32.
     oracle = peft.get_peft_model(dense, _lora_config(peft))
     state = peft.get_peft_model_state_dict(lora)
     assert any(".experts." in k for k in state), sorted(state)[:5]
@@ -258,7 +242,6 @@ def moe_case(tmp_path_factory):
         with oracle.disable_adapter():
             base_logits = oracle(input_ids = ids).logits
     merged = {k: v.detach().clone() for k, v in oracle.merge_and_unload().state_dict().items()}
-    # (The packed forward itself is covered by test_gguf_packed_lora.py; it is slow on CPU in bf16.)
     packed_state = {k: v.detach().clone() for k, v in lora.state_dict().items()}
     return dict(
         folder = folder,
@@ -281,8 +264,6 @@ def _assert_packed_model_untouched(case):
 
 
 def test_the_oracle_merge_is_the_lora_forward(moe_case):
-    # The adapter changes the model, and the fp32 merge of the dense load reproduces the unmerged dense forward,
-    # so the oracle the saves are held to is the trained function.
     effect = (moe_case["oracle_logits"] - moe_case["base_logits"]).abs().max()
     assert effect > 0.1, float(effect)
     from transformers import AutoModelForCausalLM
@@ -302,25 +283,91 @@ def test_the_oracle_merge_is_the_lora_forward(moe_case):
 
 @pytest.fixture
 def cpu_merge(monkeypatch):
-    # The suite's CUDA spoof says DEVICE_TYPE == "cuda"; the merge's T4 probe would then initialise CUDA.
+    # The suite spoofs CUDA; the merge's T4 probe would otherwise initialise CUDA.
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SPOOFED")
 
 
-def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge):
+@pytest.mark.parametrize("reuse", ["1", "0"])
+def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, monkeypatch, reuse):
     from unsloth.save import unsloth_generic_save
 
+    shards = {}
+    write = gp.write_gguf_dense_base
+
+    def record_shards(model, directory, **kwargs):
+        result = write(model, directory, **kwargs)
+        for name in os.listdir(directory):
+            if name.endswith(".safetensors"):
+                shards[name] = os.stat(os.path.join(directory, name))
+        return result
+
+    monkeypatch.setenv("UNSLOTH_GGUF_REUSE_MERGE_BASE", reuse)
+    monkeypatch.setattr(gp, "write_gguf_dense_base", record_shards)
     out = tmp_path / "merged"
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert shards
+    for name, stat in shards.items():
+        assert os.path.samestat(stat, (out / name).stat()) == (reuse == "1"), name
+    assert oct(out.stat().st_mode)[-3:] != "700"
     changed = _assert_is_the_oracle_merge(
         _read_checkpoint(out), moe_case["base"], moe_case["merged"]
     )
     for layer in range(_C["layers"]):
         for stack in _EXPERT_STACKS:
             assert f"model.layers.{layer}.{stack}" in changed, (layer, stack)
-    # The temporary dense base is created beside the save directory.
     assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
-    # The save leaves the live model as it was: packed base, same adapter.
     _assert_packed_model_untouched(moe_case)
+
+
+def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
+    moe_case, tmp_path, cpu_merge, monkeypatch
+):
+    import inspect
+    import shutil
+
+    from unsloth.save import unsloth_generic_save
+    from unsloth_zoo.saving_utils import prepare_saving
+
+    if "merges_in_place" not in inspect.signature(prepare_saving).parameters:
+        pytest.skip("this unsloth_zoo checks the disk for a second copy")
+    write, usage = gp._write_gguf_dense_base, type(shutil.disk_usage(tmp_path))
+    monkeypatch.setattr(
+        gp,
+        "_write_gguf_dense_base",
+        lambda model, folder, dtype, _: write(model, folder, dtype, 1 << 20),
+    )
+    unsloth_generic_save(moe_case["lora"], None, str(tmp_path / "full"), save_method = "merged_16bit")
+    size = sum(f.stat().st_size for f in (tmp_path / "full").iterdir())
+    shutil.rmtree(tmp_path / "full")
+
+    def limited(_path):
+        used = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
+        return usage(int(size * 1.3), used, int(size * 1.3) - used)
+
+    monkeypatch.setattr(shutil, "disk_usage", limited)
+    out = tmp_path / "merged"
+    unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+
+
+def test_merged_16bit_save_moves_across_file_systems(moe_case, tmp_path, cpu_merge, monkeypatch):
+    # `link/../out` puts the temporary folder and the output on different file systems.
+    from unsloth.save import unsloth_generic_save
+
+    out = tmp_path / "merged"
+    replace, refused = os.replace, []
+
+    def cross_device(src, dst, **kwargs):
+        if os.path.dirname(os.fspath(dst)) == str(out):
+            refused.append(dst)
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", cross_device)
+    unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert refused
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+    assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
 
 
 def test_gguf_export_of_packed_moe_lora_hands_the_converter_the_merge(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Estimate invariants hold on every platform and accelerator; only host seams move, nothing launches."""
-
 from __future__ import annotations
 
 import importlib.util as _ilu
@@ -16,7 +14,7 @@ import pytest
 
 from ._sparse_file import extend_sparse
 
-# Stub heavy deps before import; test_backend_tests_stub_heavy_imports.py enforces this.
+# test_backend_tests_stub_heavy_imports.py enforces these stubs.
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -73,7 +71,7 @@ import routes.inference as ri  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 from models.inference import EstimateMemoryRequest  # noqa: E402
 
-# Load shared fixtures by path, not copied; `tests` is not importable on every runner.
+# `tests` is not importable on every runner.
 _TESTS_DIR = Path(__file__).resolve().parent
 
 _kv_spec = _ilu.spec_from_file_location(
@@ -91,7 +89,6 @@ _plat_mod = _ilu.module_from_spec(_plat_spec)
 _plat_spec.loader.exec_module(_plat_mod)
 
 PLATFORMS = _plat_mod.PLATFORMS
-# Deliberately does NOT move os.name; see _apply_cell.
 _apply_platform = _plat_mod._apply_platform
 
 _GIB = 1024**3
@@ -117,7 +114,6 @@ _CPU_ONLY = "cpu-only"
 
 
 def _reachable(platform_label: str, accelerator_label: str) -> bool:
-    """Apple unified memory exists only under Darwin, so that pair is excluded; every other cell is kept."""
     return accelerator_label != _UNIFIED or platform_label == "macos"
 
 
@@ -132,7 +128,6 @@ assert len(MATRIX) == 4 * 6 - 3 == 21
 
 
 def _snapshot(memory) -> tuple:
-    """Fills the real main._system_gpu_cache, keeping an empty probed list distinct from unfilled."""
     devices = [
         {"index": index, "memory_total_gb": round(total / 1024, 2), "vram_free_gb": free / 1024}
         for index, free, total in memory
@@ -142,7 +137,7 @@ def _snapshot(memory) -> tuple:
 
 
 def _apply_cell(monkeypatch, platform_row, accelerator_row) -> None:
-    """Patch only host seams; never os.name, which swaps pathlib's flavour and breaks tmp_path files."""
+    """Never patch os.name: it swaps pathlib's flavour and breaks tmp_path files."""
     platform_label = platform_row[0]
     accelerator_label, vulkan, memory = accelerator_row
 
@@ -219,7 +214,6 @@ def _apply_cell(monkeypatch, platform_row, accelerator_row) -> None:
 
 @pytest.fixture(autouse = True)
 def _clear_estimate_caches():
-    """Both module caches outlive a cell, so clear them each time or stale entries satisfy assertions."""
     ri._estimate_files_cache.clear()
     ri._estimate_config_cache.clear()
     yield
@@ -229,8 +223,7 @@ def _clear_estimate_caches():
 
 @pytest.fixture(autouse = True)
 def _metal_budget_tripwire(monkeypatch):
-    """Never reach _apple_metal_memory_budget_bytes: its bare mlx.core import aborts the process on
-    macOS."""
+    """The bare mlx.core import in _apple_metal_memory_budget_bytes aborts on macOS."""
     calls: list[str] = []
 
     def _tripwire() -> int:
@@ -261,7 +254,6 @@ _GQA_FIELDS = {
     "vocab_size": 152064,
 }
 
-# Sparse 3 GiB pad so file sizes are not rounded to noise.
 _WEIGHTS_BYTES = 3 * _GIB
 _PROJECTOR_BYTES = 600 * 1024 * 1024
 _DRAFTER_BYTES = 400 * 1024 * 1024
@@ -270,7 +262,7 @@ _DENSE_PAD_DIVISOR = 12
 
 
 def _try_make_sparse(handle) -> bool:
-    """Windows needs FSCTL_SET_SPARSE before extending the file, or the extension is committed in full."""
+    """Windows needs FSCTL_SET_SPARSE before extending, or the extension is committed in full."""
     if os.name != "nt" and not os.environ.get("FORCE_DENSE_PAD"):
         return True
     try:
@@ -296,7 +288,6 @@ def _try_make_sparse(handle) -> bool:
 
 
 def _pad_to(path: Path, pad: int) -> None:
-    """Extend `path` to `pad` bytes without paying for them where that is possible."""
     with open(path, "r+b") as handle:
         if not _try_make_sparse(handle):
             pad = max(len(handle.read()), pad // _DENSE_PAD_DIVISOR)
@@ -331,7 +322,6 @@ def _config(gguf_path: str, **overrides) -> SimpleNamespace:
 
 @pytest.fixture(scope = "module")
 def shapes(tmp_path_factory):
-    """Module scope: the ten sparse shapes are reused across cells, and nothing below mutates them."""
     root = tmp_path_factory.mktemp("platform-matrix-shapes")
     built: dict[str, tuple[str, SimpleNamespace]] = {}
 
@@ -377,7 +367,7 @@ def shapes(tmp_path_factory):
     )
     built["hybrid_mamba"] = (hybrid, _config(hybrid))
 
-    # Pure SSM loads with no attention dims in llama.cpp; the kv_estimable=False path.
+    # Pure SSM loads with no attention dims in llama.cpp.
     ssm = _write_gguf(
         root,
         "pure-ssm.gguf",
@@ -459,7 +449,6 @@ CONTEXTS = (4096, 32768, 131072)
 
 
 def _price(shapes, shape_name: str, **kwargs):
-    """Goes through the real route: the invariants are claims about the response, not the breakdown."""
     gguf_path, config = shapes[shape_name]
     spec = _SPEC_SHAPES.get(shape_name)
     if spec is not None:
@@ -488,7 +477,6 @@ _NON_NEGATIVE = (*_ITEMS, "drafter_runtime_gpu_bytes", "total_bytes", "gpu_bytes
 
 
 def _itemized_sum(response) -> int:
-    """The itemization sums five terms: projector_runtime_bytes is a fifth line inside total_bytes."""
     return sum(getattr(response, item) for item in _ITEMS)
 
 
@@ -499,7 +487,6 @@ def _assert_core_invariants(
     shape: str,
     note: str = "",
 ) -> None:
-    """Everything that must hold of any answer, on any host, for any model."""
     where = f"[{cell}] {shape}{' ' + note if note else ''}"
 
     assert response.available is True, f"{where}: {response.reason}"
@@ -535,7 +522,6 @@ def _assert_core_invariants(
 def test_platform_matrix_every_shape_is_internally_consistent(
     monkeypatch, shapes, platform, accelerator
 ):
-    """Asserts properties, never magnitudes: a sum off by one byte or a GPU share above total fails."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
 
@@ -550,7 +536,6 @@ def test_platform_matrix_every_shape_is_internally_consistent(
 def test_platform_matrix_weights_do_not_move_with_the_context_slider(
     monkeypatch, shapes, platform, accelerator
 ):
-    """weights_bytes is derived by subtracting the context term, so it must not move as n_ctx changes."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
 
@@ -578,7 +563,6 @@ def test_platform_matrix_weights_do_not_move_with_the_context_slider(
 def test_platform_matrix_settings_do_not_break_the_itemization(
     monkeypatch, shapes, platform, accelerator
 ):
-    """Each common setting reaches a different arm of the split, and none may break the itemization."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
 
@@ -608,7 +592,6 @@ def test_platform_matrix_settings_do_not_break_the_itemization(
 def test_platform_matrix_an_offloaded_byte_is_never_a_freed_byte(
     monkeypatch, shapes, platform, accelerator
 ):
-    """Offloading moves bytes out of gpu_bytes, never total_bytes, since an offloaded byte is not freed."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
 
@@ -642,7 +625,6 @@ def test_platform_matrix_an_offloaded_byte_is_never_a_freed_byte(
 def test_platform_matrix_a_probed_empty_inventory_shows_no_gpu_footprint(
     monkeypatch, shapes, platform, accelerator
 ):
-    """gpu_bytes is zero only where a probe ran and found no GPU; an unfilled snapshot is not absence."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
     cpu_only = accelerator[0] == _CPU_ONLY
@@ -670,7 +652,6 @@ def test_platform_matrix_a_probed_empty_inventory_shows_no_gpu_footprint(
 def test_platform_matrix_an_unsizable_kv_still_carries_its_layer_count(
     monkeypatch, shapes, platform, accelerator
 ):
-    """A pure-SSM header must still report block_count, or the offloaded layer fraction defaults to 1.0."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
 
@@ -694,7 +675,6 @@ def test_platform_matrix_an_unsizable_kv_still_carries_its_layer_count(
 def test_platform_matrix_an_unreadable_header_answers_without_inventing_a_cache(
     monkeypatch, shapes, platform, accelerator
 ):
-    """A truncated GGUF: a well-formed "cannot size this", never a partial number."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
 
@@ -707,7 +687,6 @@ def test_platform_matrix_an_unreadable_header_answers_without_inventing_a_cache(
 
 
 def test_platform_matrix_the_itemization_is_five_terms_not_four(monkeypatch, shapes):
-    """Four terms sum to the total only without a vision projector; projector_runtime_bytes is the fifth."""
     _apply_cell(monkeypatch, PLATFORMS[0], ACCELERATORS[0])
 
     ri._estimate_files_cache.clear()
@@ -738,7 +717,6 @@ def test_platform_matrix_the_metal_budget_is_never_reached(
     apple = accelerator[0] == _UNIFIED
 
     if apple:
-        # is_apple_silicon() is True here, the only gate before the mlx import.
         from utils.hardware import is_apple_silicon
         assert is_apple_silicon() is True
 
@@ -768,7 +746,6 @@ def test_platform_matrix_the_metal_budget_is_never_reached(
 
 
 def test_platform_matrix_the_platform_label_alone_changes_nothing(monkeypatch, shapes):
-    """The estimate reads the host, not the OS, so the platform label alone must change no answer."""
     answers = {}
     for platform_row in PLATFORMS:
         for accelerator_row in ACCELERATORS:
@@ -795,7 +772,6 @@ def test_platform_matrix_the_platform_label_alone_changes_nothing(monkeypatch, s
             len(set(by_platform.values())) == 1
         ), f"{accelerator_label} priced differently per platform: {by_platform}"
 
-    # Unified memory is a capacity fact; the frontend uses singleMemoryPool to read the row.
     assert answers[("macos", _UNIFIED)] == answers[("linux", "nvidia-single")]
 
 
@@ -803,7 +779,6 @@ def test_platform_matrix_the_platform_label_alone_changes_nothing(monkeypatch, s
 def test_platform_matrix_the_probed_inventory_owns_the_split_on_a_vulkan_build(
     monkeypatch, shapes, platform, accelerator
 ):
-    """A Vulkan build sees zero CUDA devices, so the split decision must trust the probed inventory."""
     _apply_cell(monkeypatch, platform, accelerator)
     cell = f"{platform[0]}-{accelerator[0]}"
     vulkan = accelerator[1]
@@ -877,9 +852,6 @@ def test_platform_matrix_the_tensor_latch_lookup_runs_on_every_cell(
         f"answered instead, so this cell priced a tensor split it never checked."
     )
     assert asked[0][1] == ("q8_0", "q8_0"), f"[{cell}]: latch asked about {asked[0][1]}"
-
-
-# Explicit --gpu-layers 0 is knowable without a layer count.
 
 
 def test_platform_matrix_a_manual_zero_offload_is_honoured_on_an_unreadable_header(

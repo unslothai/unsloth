@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bnb 4-bit shardable under native FSDP2; after_native_shard checks no trainable param skips FSDP2."""
+"""bitsandbytes 4-bit weights under native FSDP2."""
 
 __all__ = [
     "native_quant_context",
@@ -30,14 +30,13 @@ def _dtensor_class():
 
 @contextlib.contextmanager
 def native_quant_context(model, dtype = None):
-    """Enter around the fully_shard calls; yields None for models without bitsandbytes 4-bit weights
-    (untouched), else prepare_fsdp2_qlora info; dtype is float storage of packed bytes."""
+    """Enter around the fully_shard calls; yields None for models without bitsandbytes 4-bit weights."""
     with fsdp2_qlora_wrap(model, native = True, dtype = dtype) as info:
         yield info
 
 
 def sharding_report(model):
-    """DTensor and sharded 4-bit counts; unmanaged param names (trainable get no reduction)."""
+    """Unmanaged trainable params get no gradient reduction from FSDP2."""
     DTensor = _dtensor_class()
     report = {
         "dtensor": 0,
@@ -62,8 +61,7 @@ def sharding_report(model):
 
 
 def after_native_shard(model):
-    """After fully_shard: install DCP state-dict handling for bitsandbytes 4-bit weights, and
-    DDP-average grads of unmanaged trainable params so replicas do not drift."""
+    """Call after fully_shard; averages grads of unmanaged trainable params so replicas do not drift."""
     from .fsdp2_save import install_dcp_bnb_state_dict, reduce_unsharded_trainable_grads
 
     if any(

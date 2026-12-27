@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Qwen-Image-2.1 SwiGLU MLP install (shared gate / value quant, SwiGLU-fused down projection) judges a baked LoRA's
-PEFT layers by their swapped base Linears, so a LoRA load keeps it; the forward then adds the adapters through the
-LoRA-aware shared quant, and an active adapter on the down projection takes the wrapper (it needs the product).
-CPU, the int8 swap records and GPU pieces stubbed."""
-
 from __future__ import annotations
 
 import pytest

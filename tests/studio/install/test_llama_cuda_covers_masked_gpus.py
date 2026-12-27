@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A CUDA_VISIBLE_DEVICES mask that hides a card of another SM must not narrow the llama.cpp
-CUDA bundle to the visible cards: the install outlives the mask. Torch and setup.sh already
-target every physical GPU. When no bundle covers them all, the visible-only choice stands."""
 
 from __future__ import annotations
 
@@ -116,7 +113,7 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(m, "detected_windows_runtime_lines", lambda: (["cuda12"], {}))
 
 
-# GTX 1080 (sm_61) + RTX 4090 (sm_89), CUDA_VISIBLE_DEVICES=1 leaves only the 4090 visible.
+# sm_61 + sm_89 cards; CUDA_VISIBLE_DEVICES=1 leaves only sm_89 visible.
 MASKED_LINUX = host("Linux", ["89"], ["61", "89"])
 MASKED_WINDOWS = host("Windows", ["89"], ["61", "89"])
 
@@ -127,7 +124,6 @@ class TestLinux:
             MASKED_LINUX, release([LINUX_NEWER, LINUX_WIDE])
         )
         assert selection is not None
-        # The visible-only pick stays as the fallback attempt.
         assert [a.bundle_profile for a in selection.attempts] == ["cuda12-wide", "cuda12-newer"]
         assert any("physical_sms=61,89" in line for line in selection.selection_log)
 
@@ -163,7 +159,7 @@ class TestWindows:
         assert any("selecting for the visible GPUs" in line for line in attempts[0].selection_log)
 
     def test_unknown_coverage_is_not_a_widening(self):
-        # A bundle without SM metadata cannot prove it covers the hidden card, so the visible pick stays.
+        # A bundle without SM metadata cannot prove it covers the hidden card.
         unknown = m.PublishedLlamaArtifact(
             asset_name = "llama-app-win-cuda12-unknown-x64.zip",
             install_kind = "windows-cuda",
@@ -192,5 +188,5 @@ class TestKeptInstallProfile:
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
 def test_unknown_visible_caps_keep_the_unknown_gpu_safeguard(system):
-    # An empty or unresolvable mask hides which card runs: no widening, main's safeguard decides.
+    # An empty or unresolvable mask hides which card runs, so no widening.
     assert m._mask_widened_sms(host(system, [], ["61", "89"], visible = "")) is None

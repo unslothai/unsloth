@@ -20,7 +20,7 @@ import {
 export { getAppliedInterfaceZoom };
 
 export const INTERFACE_SCALE_STORAGE_KEY = "unsloth_interface_scale";
-// Floor is 50: browser Cmd/Ctrl+0 resets the browser zoom, and at 25% the undo row is ~3.5px.
+// Min 50: at 25% the undo row is unreadable.
 export const INTERFACE_SCALE_RANGE = {
   min: 50,
   max: 200,
@@ -39,7 +39,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // ignore: the scale stays in memory for this session
+      // Scale stays in memory.
     }
   },
   removeItem: (name) => {
@@ -109,10 +109,7 @@ export const INTERFACE_SCALE_VAR = "--ui-interface-scale";
 
 let appliedWebZoom: number | null = null;
 
-/**
- * The browser scales through the UI tokens, not CSS `zoom`: root zoom inflates
- * viewport units (a 100dvh shell overflows at 125%).
- */
+/** Not CSS `zoom`: root zoom inflates viewport units. */
 function applyWebInterfaceScale(scale: number): void {
   if (typeof document === "undefined") return;
   const zoom = interfaceScaleToZoom(scale);
@@ -126,7 +123,6 @@ function applyWebInterfaceScale(scale: number): void {
   else style.setProperty(INTERFACE_SCALE_VAR, String(zoom));
 }
 
-/** 1 on desktop, which uses webview zoom. */
 export function webInterfaceScaleFactor(scale: number): number {
   return isTauri ? 1 : interfaceScaleToZoom(scale);
 }
@@ -163,7 +159,7 @@ export function applyInterfaceScale(scale: number): Promise<void> {
       releaseContainmentAfterZoom();
     }
     if (nextScale !== requestedInterfaceScale) {
-      // a timed-out command can overwrite a newer native zoom when it finishes.
+      // a timed-out command finishing can overwrite a newer native zoom.
       appliedInterfaceScale = null;
       void applyInterfaceScale(requestedInterfaceScale).catch(() => undefined);
       return;
@@ -175,8 +171,6 @@ export function applyInterfaceScale(scale: number): Promise<void> {
   return application;
 }
 
-/** Applying before first render avoids a 100% frame, but a hung Tauri IPC would blank the window,
- * so render at 100% past this deadline and let `provider.tsx` apply it later. */
 export const INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS = 1000;
 
 export function applyInterfaceScaleBeforeFirstPaint(
@@ -186,7 +180,7 @@ export function applyInterfaceScaleBeforeFirstPaint(
   const applied = applyInterfaceScale(scale).catch(() => undefined);
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
-      // Cut the queue loose from the hung call, or every later scale change is dead until restart.
+      // Free the queue from the hung call, or later scale changes never apply.
       interfaceScaleApplicationQueue = Promise.resolve();
       releaseContainmentAfterZoom();
       resolve();

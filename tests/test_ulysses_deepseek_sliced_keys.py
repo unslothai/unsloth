@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DeepSeek Ulysses CP attention scores each query chunk only against the keys it can attend to:
-V4 sink attention the causal sliding window plus the compressed blocks, V3.2 sparse MLA the causal
-prefix. Outputs and gradients must match the full-width masked computation, with fewer FLOPs."""
-
 import pytest
 import torch
 import torch.nn.functional as F
@@ -14,7 +10,6 @@ from unsloth.utils import ulysses_deepseek as ud
 
 
 def _dense_sink(q, kv, block_bias, sinks, window, scaling):
-    # Full-width reference: every query row against every token key, masked afterwards.
     batch, _, rows, _ = q.shape
     full_seq = rows
     dtype = q.dtype
@@ -62,7 +57,6 @@ def _block_bias(batch, seq, n_blocks, ratio, dtype):
 
 
 def _close(actual, expected, dtype):
-    # expected is the float64 full-width reference on the same (rounded) inputs.
     if dtype == torch.float32:
         torch.testing.assert_close(actual.double(), expected, rtol = 1e-5, atol = 1e-6)
     else:  # bf16 rounding of the outputs and the probabilities: relative to the tensor's scale
@@ -70,7 +64,6 @@ def _close(actual, expected, dtype):
         assert err <= 3e-2 * expected.abs().max(), (err, expected.abs().max())
 
 
-# Lengths around the window (8) and chunk (16 / 7) boundaries, odd lengths included.
 SINK_CASES = [
     (seq, chunk, window, n_blocks)
     for seq in (7, 8, 9, 16, 17, 33, 64)
@@ -104,7 +97,7 @@ def test_sink_attention_matches_full_width(seq, chunk, window, n_blocks, dtype, 
     _close(out, ref, dtype)
     for got, want in zip(leaves, ref_leaves):
         _close(got.grad, want.grad, dtype)
-    with torch.no_grad():  # the no-grad route (no recompute) gives the same values
+    with torch.no_grad():
         _close(ud._sink_attention(q, kv, bias, sinks, window, 0.3, 0.0, False), ref, dtype)
 
 
@@ -179,8 +172,7 @@ def _flops(fn, *args):
 
 
 def test_chunked_attention_scores_only_reachable_keys(monkeypatch):
-    # 256 tokens in 64-row chunks: the 8-token window needs at most 71 keys per chunk, causal
-    # sparse MLA on average 160 of 256. Full-width scoring would cost 256 keys per chunk.
+    # The 8-token window needs at most 71 keys per chunk; causal sparse MLA averages 160 of 256.
     monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", "64")
     seq, heads, dim = 256, 2, 16
     q = torch.randn(1, heads, seq, dim)

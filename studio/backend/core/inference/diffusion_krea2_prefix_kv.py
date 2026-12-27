@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 block attention over the valid key prefix, with no mask.
-
-The text trim puts each row's pads first (``[pad | valid text | image]``; text rows all sit at the rotary origin), so
-blocks run ``attention(q, k[:, start:], v[:, start:])`` mask-free: same math, and flash / the INT8 route can take it.
-The start lives in a CPU tensor an opaque custom op reads (one compiled graph for every prompt). A non-zero start is
-never CUDA-graph recorded (the graph key hook raises = run eager). Unplanned calls (CFG-stacked batches, deepcopy
-replicas whose root hooks never run) read the plan off their own mask; grad calls run the stock processor.
-``UNSLOTH_DIFFUSION_KREA2_PREFIX_KV=0`` turns it off.
-
-With the text trim on the start is non-zero for nearly every prompt, so graphs would never record yet arming them
-still sizes the placement (every offloaded block streamed): the denoiser is marked graph-unsafe instead.
-``UNSLOTH_DIFFUSION_KREA2_PREFIX_GRAPHS=1`` arms them as before.
-"""
+"""The text trim puts each row's pads first, so maskless attention over k[:, start:] is the same math."""
 
 from __future__ import annotations
 
@@ -23,7 +11,7 @@ import weakref
 from typing import Any, Optional
 
 PREFIX_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_KV"
-# auto: only auto's cuDNN pick moves to native flash, on FLASH_FASTER_CAPABILITIES cards; explicit backends stay.
+# Backend auto: only its cuDNN pick moves to native flash, on FLASH_FASTER_CAPABILITIES cards.
 BACKEND_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_KV_BACKEND"
 SHARED_ROTQ_ENV = "UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ"
 CLASS_NAME = "Krea2Transformer2DModel"
@@ -71,7 +59,7 @@ def shared_rotq_enabled() -> bool:
 
 
 def cuda_shared_rotq_enabled() -> bool:
-    """NVIDIA: q / k / v / gate, and the MLP's gate / up, share one rotation (bit for bit what each computes alone)."""
+    """On NVIDIA, q / k / v / gate and the MLP's gate / up share one rotation, bit for bit."""
     if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
         return False
     return not _rocm_torch()
@@ -94,7 +82,7 @@ def cuda_shared_swiglu_ok(cls: Any) -> bool:
 
 
 def _shared_rotq_candidate(module: Any, gemm: Any) -> bool:
-    """True when ``module`` is an RDNA native W8A8 rotated Linear (never a swapped CUDA ConvRot Linear)."""
+    """RDNA native W8A8 rotated Linears only, never a swapped CUDA ConvRot Linear."""
     return bool(gemm.rdna_native_rotated(module))
 
 
@@ -131,7 +119,7 @@ def _dead() -> None:
 
 
 class _Slot:
-    """Per-transformer state. A deep copy (CFG replica) is never planned: its root hooks do not run."""
+    """A deep copy (CFG replica) is never planned: its root hooks do not run."""
 
     __slots__ = ("starts", "proc", "owner", "planned", "__weakref__")
 
@@ -172,7 +160,7 @@ def _slot_of(starts: Any) -> Optional[_Slot]:
 class PlanNotRecordable(RuntimeError):
     """Graph-key hook raise for a non-zero key start: the CUDA graph layers then run the call eager."""
 
-    # diffusion_cuda_graph.GRAPH_DECLINE_ATTR: the status and log name this decline, not a non-tensor argument.
+    # Read through diffusion_cuda_graph.GRAPH_DECLINE_ATTR.
     graph_decline = (
         "declined by Krea 2 prefix K/V attention (the per-prompt key start is read on the host, "
         "a CUDA graph would freeze it)"
@@ -188,7 +176,7 @@ def plan_key(transformer: Any) -> tuple:
 
 
 def _flash_runs(device: Any, dtype: Any) -> bool:
-    """Whether flash SDPA runs here (PyTorch Windows 2.10-2.14 ship without it); never probed under graph capture."""
+    """PyTorch Windows 2.10-2.14 ship without flash SDPA; never probed under graph capture."""
     import torch
 
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -260,7 +248,7 @@ def _dispatch() -> Any:
 
 
 def mask_plan(mask: Any, batch: int) -> Optional[list]:
-    """Each row's key start when its masked keys are exactly a leading run, else None. One host read per mask."""
+    """Each row's key start when its masked keys are exactly a leading run, else None."""
     import torch
 
     held = _MASK_MEMO.get(id(mask))
@@ -452,7 +440,6 @@ def _wants_grad(attn: Any, hidden_states: Any) -> bool:
 
 
 def _make_swiglu_forward(stock: Any) -> Any:
-    """``Krea2SwiGLU.forward`` sharing one ConvRot rotation + act quant across ``gate`` and ``up``."""
     import functools
     import torch
     import torch.nn.functional as F
@@ -509,7 +496,6 @@ def _patch_swiglu(logger: Any = None) -> bool:
 
 
 def share_small_host_int8(transformer: Any, logger: Any = None) -> int:
-    """Flag each block's SwiGLU so ``gate`` and ``up`` share one prepared input; returns how many blocks."""
     if type(transformer).__name__ != CLASS_NAME or not _patch_swiglu(logger):
         return 0
     blocks = [b.ff for b in transformer.transformer_blocks if getattr(b, "ff", None) is not None]
@@ -519,7 +505,6 @@ def share_small_host_int8(transformer: Any, logger: Any = None) -> int:
 
 
 def uninstall_swiglu_shared(transformer: Any = None) -> None:
-    """Restore stock ``Krea2SwiGLU.forward`` and clear per-block shared-rotq marks."""
     stock = _STATE.get("swiglu_stock")
     if stock is not None:
         try:
@@ -544,7 +529,7 @@ def installed(transformer: Any) -> bool:
 
 
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap the main-block processors (before the attention backend / INT8 route); returns how many."""
+    """Call before the attention backend / INT8 route."""
     if type(transformer).__name__ != CLASS_NAME or not enabled():
         return 0
     if installed(transformer):

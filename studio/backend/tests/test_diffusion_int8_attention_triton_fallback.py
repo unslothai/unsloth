@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's INT8 attention on NVIDIA cards where the CUDA kernel cannot be built or loaded: the Triton kernel serves
-the same calls (with its own accuracy check), native attention where Triton or a Triton config is missing.
-
-CPU: NVRTC, the module load and the first launch fail on a faked card; ``UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL``,
-the kill switch, and that a CUDA verdict never stands in for the Triton path. NVIDIA GPU (sm80+ with Triton): the
-forced Triton path against fp32 attention through the registered op."""
-
 from __future__ import annotations
 
 import contextlib
@@ -65,8 +58,7 @@ def _fake_nvidia(
     capability = (8, 9),
     triton = True,
 ):
-    """A CPU stand-in for an NVIDIA card: probes and kernels run on CPU tensors. Returns the Triton kernel's calls
-    (the fake computes fp32 attention, so its accuracy check passes)."""
+    """The fake Triton kernel computes fp32 attention, so its accuracy check passes."""
     from core.inference import rocm_bf16
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -100,7 +92,6 @@ def _fake_nvidia(
 
 
 def _no_nvrtc(monkeypatch):
-    """No NVRTC anywhere (a Windows install without the CUDA runtime wheels): every candidate fails to load."""
     monkeypatch.setattr(K, "_NVRTC", None)
     monkeypatch.setattr(K, "_nvrtc_candidates", lambda: ["nvrtc64_missing_0.dll"])
 
@@ -152,9 +143,7 @@ def test_a_cuda_kernel_that_cannot_load_falls_back_to_triton(monkeypatch, failur
 def test_the_fallback_engages_on_install_and_serves_the_op(monkeypatch):
     calls = _fake_nvidia(monkeypatch)
     _no_nvrtc(monkeypatch)
-    monkeypatch.setenv(
-        I.INT8_ATTENTION_ENV, "1"
-    )  # unraced: the race is test_a_requested_stand_in_still_has_to_win_its_race
+    monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
     dit = _fake_dit()
     assert I.install_int8_attention(dit, device = "cuda", dtype = torch.float32, force = True) == 2
     assert [m.processor._unsloth_int8 for m in dit.blocks] == [True, True, False]
@@ -189,8 +178,7 @@ def test_without_triton_a_failed_cuda_kernel_keeps_native(monkeypatch, failure):
 
 
 def test_a_card_without_a_triton_config_keeps_native(monkeypatch):
-    """sm75 has a CUDA config but no Triton one (no int8 tensor-core dot in Triton there): a CUDA failure keeps
-    native attention."""
+    """sm75 has a CUDA config but no Triton one (no int8 tensor-core dot there)."""
     assert (7, 5) in I.KERNEL_CONFIGS and (7, 5) not in I.TRITON_KERNEL_CONFIGS
     calls = _fake_nvidia(monkeypatch, capability = (7, 5))
     _no_nvrtc(monkeypatch)
@@ -209,8 +197,7 @@ def test_impl_cuda_never_runs_triton(monkeypatch):
         I.install_int8_attention(_fake_dit(), device = "cuda", dtype = torch.float32, force = True) == 0
     )
     assert not calls and not I._VERIFIED
-    # also with a CUDA kernel that works, and on a card with no CUDA config but a Triton one (below every listed
-    # card: a newer unlisted one is offered the nearest listed CUDA config instead)
+    # Below every listed card: newer unlisted ones get the nearest CUDA config.
     monkeypatch.setattr(I, "_CUDA_FAILED", {})
     assert I.implementation(0, 128) == "cuda"
     monkeypatch.setitem(I.TRITON_KERNEL_CONFIGS, (7, 0), I.TRITON_KERNEL_CONFIGS[(8, 0)])
@@ -269,7 +256,7 @@ def test_a_cuda_verdict_never_stands_in_for_triton(monkeypatch):
         device = torch.device("cuda:0"), shape = (1, 8, 2, 128), dtype = torch.bfloat16
     )
     assert I._verified(q, q, q)
-    # the Triton path is not verified by it: the op keeps native until Triton's own check passes
+    # A CUDA verdict never verifies the Triton path.
     monkeypatch.setenv(I.IMPL_ENV, "triton")
     assert not I._verified(q, q, q)
     found = I.verdict("cuda", torch.bfloat16, 4, 128, timed = False)
@@ -280,18 +267,17 @@ def test_a_cuda_verdict_never_stands_in_for_triton(monkeypatch):
         and len(calls) == 2
     )
     assert I._verified(q, q, q)
-    # and the other way round: a Triton pass does not verify the CUDA path
+    # A Triton pass does not verify the CUDA path.
     monkeypatch.setattr(I, "_VERIFIED", {(0, 128, "torch.bfloat16", "triton")})
     monkeypatch.setenv(I.IMPL_ENV, "auto")
     assert not I._verified(q, q, q)
-    # the same after a CUDA failure in this process: the CUDA pass no longer counts
+    # After a CUDA failure in this process, the CUDA pass no longer counts.
     monkeypatch.setattr(I, "_VERIFIED", {(0, 128, "torch.bfloat16", "cuda")})
     I._CUDA_FAILED[(0, 128)] = "NVRTC not found"
     assert not I._verified(q, q, q)
 
 
 def test_the_triton_race_times_the_triton_kernel(monkeypatch):
-    """Timed (not forced) verdicts race the implementation that will serve: the int8 side is the Triton kernel."""
     calls = _fake_nvidia(monkeypatch)
     _no_nvrtc(monkeypatch)
     timed = []
@@ -318,27 +304,26 @@ def test_triton_configs_cover_the_nvidia_cards():
         assert set(table) == set(I.HEAD_DIMS)
         for head_dim, c in table.items():
             assert c["pv"] in T.PV_MODES and c.get("kscale", "key") in ("key", "tile")
-            # the padded key count is a multiple of QUANT_ROWS and of bn; bm divides the padded query count
+            # Padded keys are a multiple of QUANT_ROWS and bn; bm divides padded queries.
             assert int(c["bn"]) in (16, 32, 64, 128) and int(c["bm"]) in (16, 32, 64, 128)
             assert int(c["warps"]) in (1, 2, 4, 8, 16) and int(c["stages"]) >= 1
 
 
 def test_the_attention_kernel_compiles_through_the_8bit_prefetch_fix(monkeypatch):
-    """Triton >= 3.8 spills 8-bit dots on sm_8x unless its prefetch pass is skipped for them: the Triton attention
-    kernel installs that fix before it compiles and carries it in its cache key."""
+    """Triton >= 3.8 spills 8-bit dots on sm_8x unless its prefetch pass is skipped."""
     pytest.importorskip("triton")
     from core.inference import diffusion_triton_prefetch as P
 
     installed = []
     monkeypatch.setattr(P, "fix_triton_sm8x_8bit_prefetch", lambda: installed.append(1) or True)
     monkeypatch.setattr(T, "_PREFETCH_FIX_ON", None)
-    # an NVIDIA build: no HIP version and no ROCm tag (a ROCm host's own torch.__version__ carries "+rocm")
+    # Fake an NVIDIA build: a ROCm host's torch.__version__ carries "+rocm".
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
     T.kernels()
     assert installed == [1] and T.prefetch_fix() is True and installed == [1]
     assert "PREFETCH_FIX" in T.kernels().attn.arg_names
-    # ROCm builds never install it: a HIP version, or only the tag (AMD SDK / Radeon wheels leave hip unset)
+    # AMD SDK / Radeon wheels leave hip unset and carry only the ROCm tag.
     for hip, version in (("6.4", "2.11.0+rocm6.4"), (None, "2.11.0+rocm7.13.0")):
         monkeypatch.setattr(T, "_PREFETCH_FIX_ON", None)
         monkeypatch.setattr(torch.version, "hip", hip)
@@ -368,7 +353,6 @@ def test_forced_triton_path_on_the_card(monkeypatch, head_dim):
     assert I.STATS["triton"] == before["triton"] + 1 and I.STATS["int8"] == before["int8"] + 1
     acc = I.accuracy(got, I.reference_attention(q, k, v))
     assert acc["cos"] > 0.999 and acc["rel_l1"] < I.MAX_REL_L1, acc
-    # strided views (a fused QKV projection) and a key count off the tile size
     qkv = torch.randn(1, 1037, 3, 4, head_dim, device = "cuda", dtype = torch.bfloat16)
     q, k, v = qkv.unbind(2)
     got = torch.ops.unsloth_studio.int8_attention_nhd(q, k, v)
@@ -379,8 +363,6 @@ def test_forced_triton_path_on_the_card(monkeypatch, head_dim):
 
 @pytest.mark.parametrize("wins", [True, False])
 def test_a_requested_stand_in_still_has_to_win_its_race(monkeypatch, wins):
-    """Asked for by name (force) on a card whose CUDA kernel cannot load: the Triton stand-in is timed against the
-    incumbent and engages only where it is faster; the env switch 1 and IMPL=triton take it unraced."""
     calls = _fake_nvidia(monkeypatch)
     _no_nvrtc(monkeypatch)
     raced = []
@@ -415,7 +397,6 @@ def test_a_requested_stand_in_still_has_to_win_its_race(monkeypatch, wins):
 
 
 def test_a_requested_cuda_kernel_is_not_raced(monkeypatch):
-    """The CUDA kernel itself keeps its forced semantics: asked for by name it engages on accuracy alone."""
     _fake_nvidia(monkeypatch)
     monkeypatch.setattr(I, "quantise", lambda *a, **k: None)
     monkeypatch.setattr(I, "attend", lambda p: None)

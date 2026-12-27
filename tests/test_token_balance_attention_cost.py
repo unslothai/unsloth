@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows hold about the same number of tokens, so token balancing cannot even out data-parallel
-ranks; document-masked attention costs the sum of squared document lengths. With a `seq_lengths`
-column the balancer weighs each row by tokens + w * sum(seq_lengths ** 2), w from the model config.
-Every optimizer step keeps its rows (same loss); rows without `seq_lengths` and
-UNSLOTH_TOKEN_BALANCE_ATTN=0 keep plain token balancing. CPU only."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -46,7 +40,6 @@ def _config(**overrides):
 
 
 def _packed(n = 96, seed = 0):
-    """Rows of exactly SEQ tokens: some one long document, some many short ones."""
     rng = random.Random(seed)
     rows = []
     for _ in range(n):
@@ -128,10 +121,9 @@ def test_weight_from_config():
     weight = tb.attention_cost_weight(_config())
     linear = 28 * (2 * 1024 * 2048 + 2 * 1024 * 1024 + 3 * 1024 * 3072) + 151936 * 1024
     assert weight == pytest.approx(28 * 2048 / linear)
-    # A text config nested in a multimodal one is read through get_text_config.
     outer = SimpleNamespace(get_text_config = lambda: _config())
     assert tb.attention_cost_weight(outer) == pytest.approx(weight)
-    # Sliding-window layers are left out; all sliding means no quadratic term.
+    # Sliding-window layers are left out of the quadratic term.
     half = ["sliding_attention", "full_attention"] * 14
     assert tb.attention_cost_weight(_config(layer_types = half)) == pytest.approx(weight / 2)
     assert tb.attention_cost_weight(_config(layer_types = ["sliding_attention"] * 28)) is None
@@ -155,7 +147,7 @@ def test_square_sums_follow_the_row_order():
     sums = tb._packed_square_sums(shuffled, lengths)
     assert sums == [sum(s * s for s in seg) for seg in shuffled["seq_lengths"]]
     assert lengths == [sum(seg) for seg in shuffled["seq_lengths"]]
-    # Stale seq_lengths (rows truncated after packing) or no column: no attention term.
+    # Stale seq_lengths (rows truncated after packing) get no attention term.
     stale = datasets.Dataset.from_dict({"input_ids": [[1] * 10], "seq_lengths": [[6, 6]]})
     assert tb._packed_square_sums(stale, [10]) is None
     plain = datasets.Dataset.from_dict({"input_ids": [[1] * 10]})
@@ -174,7 +166,7 @@ def test_kill_switch_and_scale(monkeypatch, value, scale):
 
 
 class _PerLayerSizes(SimpleNamespace):
-    """transformers' heterogeneous configs (Gemma 4): a global read of a size that differs by layer raises."""
+    """Mimics Gemma 4 configs: a global read of a per-layer size raises."""
 
     def __getattribute__(self, name):
         if name in ("head_dim", "num_key_value_heads"):
@@ -201,7 +193,7 @@ def test_weight_reads_each_layer_of_a_config_whose_sizes_differ_by_layer():
         getattr(config, "head_dim", None)
     linear = sum(2 * 1024 * (16 + kv) * d + 3 * 1024 * 3072 for d, kv in sizes) + 151936 * 1024
     assert tb.attention_cost_weight(config) == pytest.approx(16 * 2 * 512 / linear)
-    # A wrong number of per-layer configs keeps the balance: hidden_size / heads as for a config without head_dim.
+    # A wrong number of per-layer configs falls back to hidden_size / heads.
     config.per_layer_config = config.per_layer_config[:3]
     assert tb.attention_cost_weight(config) > 0
 
@@ -243,16 +235,13 @@ def test_packed_rows_balance_attention_cost_with_the_same_rows(ddp_env, capsys):
         step_rows = lambda per_rank: sorted(
             i for r in range(WS) for b in per_rank[r][s * GA : (s + 1) * GA] for i in b
         )
-        # Every optimizer step keeps its rows: only which rank / accumulation slot runs them moves.
         assert step_rows(costed) == step_rows(tokens)
         c_tok = _rank_cost(tokens, rows, s, weight)
         c_cost = _rank_cost(costed, rows, s, weight)
-        # Never a heavier slowest rank than token balancing gives.
         assert max(c_cost) <= max(c_tok) + 1
         worst_tokens += max(c_tok) / (sum(c_tok) / WS) - 1
         worst_costed += max(c_cost) / (sum(c_cost) / WS) - 1
     assert worst_costed < 0.5 * worst_tokens
-    # Deterministic: the same layout again.
     again, _ = _layout(dataset, ddp_env)
     assert again == costed
 
@@ -261,7 +250,6 @@ def test_kill_switch_keeps_token_layout(ddp_env):
     dataset, _ = _packed()
     tokens, trainer = _layout(dataset, ddp_env, attn = "0")
     assert trainer._unsloth_token_balance_attention is False
-    # Same layout as a dataset without seq_lengths (the existing token-only behaviour).
     plain = dataset.remove_columns("seq_lengths")
     unpacked, trainer = _layout(plain, ddp_env)
     assert trainer._unsloth_token_balance_attention is False

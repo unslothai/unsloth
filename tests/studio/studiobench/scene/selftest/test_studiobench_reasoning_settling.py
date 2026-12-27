@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""reasoning_toggle must wait for a quiet DOM before reading, and say so when it cannot settle."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,8 +11,6 @@ from tests.studio.studiobench.scene.actions import reasoning_toggle
 
 @dataclass
 class _Page:
-    """Stub page with a canned reply; accepts old timeoutMs and new pair argument shapes."""
-
     reply: dict
     last_arg: Any = None
 
@@ -40,7 +36,6 @@ def _run(reply: dict):
 
 
 def test_the_settle_is_told_how_quiet_is_quiet_enough():
-    """A settle with no quiet-frame requirement is not a settle, it is a timeout."""
     page = _Page(_settled_reply())
     reasoning_toggle(_Ctx(page))
     assert isinstance(page.last_arg, list) and len(page.last_arg) == 2, (
@@ -85,7 +80,6 @@ def test_a_settled_toggle_reports_its_census_and_passes():
 
 
 def test_an_unsettled_census_is_withheld_rather_than_guessed():
-    """An unsettled span census is withheld with a reason, not returned as if it were the answer."""
     res = _run(
         _settled_reply(
             spansOpen = None,
@@ -105,7 +99,7 @@ def test_an_unsettled_census_is_withheld_rather_than_guessed():
 
 
 def test_a_censored_timing_is_absent_not_none():
-    """A `None` in `timings` is dropped downstream and becomes an invisible missing cell."""
+    """A None in timings is dropped downstream and becomes an invisible missing cell."""
     res = _run(
         _settled_reply(openMs = None, openCensored = True, openCensoredReason = "never went quiet")
     )
@@ -119,7 +113,6 @@ def test_a_censored_timing_is_absent_not_none():
 
 
 def test_the_failure_reason_names_the_clause_that_actually_failed():
-    """The failure message must name the clause that failed, not one that describes success."""
     res = _run(
         _settled_reply(
             panes = 16,
@@ -152,7 +145,6 @@ def test_panes_left_open_after_collapse_are_reported():
 
 
 def test_the_ruler_resolution_is_reported_beside_the_timing():
-    """`open_ms` is quantised to the paint interval, so the frame count has to travel with it."""
     res = _run(_settled_reply())
     assert res.expect["open_frames"] == 42
     assert res.expect["quiet_frames_required"] == 4

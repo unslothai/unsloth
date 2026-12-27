@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""check-format's ``total_rows`` for a Hub id (datasets server ``/size``) and an uploaded JSON / JSONL /
-CSV file (bounded scan): exact or None, never an error and never a long wait."""
-
 from __future__ import annotations
 
 import json

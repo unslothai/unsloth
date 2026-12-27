@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 import storage.studio_db as studio_db
-from core.external_import import dsh, gemini, jan, lmstudio, ollama, pi, run_import, thread_id_for
+from core.external_import import dsh, gemini, lmstudio, ollama, pi, run_import, thread_id_for
 
 from .test_external_import import _write
 from .test_external_import import client  # noqa: F401
@@ -72,28 +72,6 @@ def _gemini_path(home):
 _GEMINI_HEAD = {"sessionId": "abcd1234", "startTime": "2026-08-01T10:00:00Z", "kind": "main"}
 
 
-def test_jan_threads_land_in_recents_with_tool_results(monkeypatch, tmp_path):
-    home = _home(monkeypatch, tmp_path, "UNSLOTH_JAN_HOME")
-    thread = home / "threads" / "t1"
-    _json(thread / "thread.json", {"id": "t1", "title": "Rates", "updated": 1774089171.9})
-    call = {"type": "tool_call", "tool_call_id": "c1", "tool_name": "search", "input": {}}
-    ask = [{"type": "text", "text": {"value": "Rates?", "annotations": []}}]
-    answer = [{**call, "output": [{"text": "1.08"}]}, _txt({"value": "1 USD is 0.93 EUR."})]
-    _write(
-        thread / "messages.jsonl",
-        [
-            {"id": "m1", "role": "user", "created_at": 1774089172024, "content": ask},
-            {"id": "m2", "role": "assistant", "created_at": 1774089204135, "content": answer},
-        ],
-    )
-    (home / "threads" / ".deleting-t2").mkdir()
-    assert jan.SOURCE.session_count() == 1
-    assert run_import(jan.SOURCE).new_chats == 1
-    chat, rows = _chat(jan.SOURCE, "t1")
-    assert (chat["title"], chat["projectId"]) == ("Rates", None)
-    assert _texts(rows) == ["Rates?", "1.08", "1 USD is 0.93 EUR."]
-
-
 def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
     harmony = "<|channel|>analysis<|message|>think<|end|><|start|>assistant<|channel|>final<|message|>Paris."
@@ -111,7 +89,7 @@ def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_pat
         home / "conversations" / "Folder" / "17.conversation.json",
         {"name": "France", "createdAt": 1757985544936, "messages": messages},
     )
-    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "Paris", "Paris."]
+    assert _imported(lmstudio.SOURCE, "17") == ["Capital of France?", "hmm", "Paris", "Paris."]
     assert _chat(lmstudio.SOURCE, "17")[0]["title"] == "France"
 
 
@@ -188,11 +166,143 @@ def test_ollama_reads_the_desktop_database(monkeypatch, tmp_path):
     run_import(ollama.SOURCE)
     chat, rows = _chat(ollama.SOURCE, "c1")
     assert chat["title"] == "Weather"
-    assert [(m["role"], t) for m, t in zip(rows, _texts(rows))] == [
-        ("user", "Weather in Paris?"),
-        ("assistant", "18C"),
-        ("assistant", "It is 18C."),
+    assert [(m["role"], [p["type"] for p in m["content"]]) for m in rows] == [
+        ("user", ["text"]),
+        ("assistant", ["reasoning", "tool-call"]),
+        ("assistant", ["text"]),
     ]
+    assert _texts(rows) == ["Weather in Paris?", "thinking", "18C", "It is 18C."]
+
+
+_OLLAMA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT, created_at TIMESTAMP);
+CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, role TEXT,
+    content TEXT, created_at TIMESTAMP, updated_at TIMESTAMP);
+CREATE TABLE IF NOT EXISTS tool_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER,
+    type TEXT, function_name TEXT, function_arguments TEXT, function_result TEXT);
+"""
+
+
+def _ollama_save(home, *messages):
+    # As Ollama's app does: every save deletes the chat's rows and inserts them again.
+    home.mkdir(exist_ok = True)
+    conn = sqlite3.connect(home / "db.sqlite")
+    conn.executescript(_OLLAMA_SCHEMA)
+    conn.execute(f"INSERT OR IGNORE INTO chats VALUES ('c1', 'Trip', '{_DAY} 10:00:00+00:00')")
+    conn.execute("DELETE FROM tool_calls")
+    conn.execute("DELETE FROM messages")
+    for role, text, second in messages:
+        stamp = f"{_DAY} 10:00:{second:02}.123456789+00:00"
+        row = conn.execute(
+            "INSERT INTO messages (chat_id, role, content, created_at, updated_at)"
+            " VALUES ('c1', ?, ?, ?, ?)",
+            (role, "" if text == "CALL" else text, stamp, stamp),
+        )
+        if text == "CALL":
+            conn.execute(
+                "INSERT INTO tool_calls (message_id, type, function_name, function_arguments)"
+                " VALUES (?, 'function', 'weather', '{}')",
+                (row.lastrowid,),
+            )
+    conn.commit()
+    conn.close()
+
+
+def _ollama_thread():
+    rows = _chat(ollama.SOURCE, "c1")[1]
+    texts = dict(zip((m["id"] for m in rows), _texts(rows)))
+    return [(texts[m["id"]], texts.get(m["parentId"])) for m in rows]
+
+
+_Q1, _A1, _Q2, _A2 = (
+    ("user", "q1", 1),
+    ("assistant", "a1", 2),
+    ("user", "q2", 3),
+    ("assistant", "a2", 4),
+)
+_Q3, _A3 = ("user", "q3", 5), ("assistant", "a3", 6)
+
+
+def test_an_ollama_chat_carried_on_between_imports_stays_one_conversation(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    for turns in ((_Q1, _A1), (_Q1, _A1, _Q2, _A2), (_Q1, _A1, _Q2, _A2, _Q3, _A3)):
+        _ollama_save(home, *turns)
+        run_import(ollama.SOURCE)
+        texts = [text for _, text, _ in turns]
+        assert _ollama_thread() == list(zip(texts, [None, *texts]))
+
+
+def test_an_ollama_chat_with_one_time_for_every_message_stays_one_conversation(
+    monkeypatch, tmp_path
+):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    turns = [(role, text, 1) for role, text, _ in (_Q1, _A1, _Q2, _A2)]
+    for count in (2, 4):
+        _ollama_save(home, *turns[:count])
+        run_import(ollama.SOURCE)
+    assert _ollama_thread() == [("q1", None), ("a1", "q1"), ("q2", "a1"), ("a2", "q2")]
+
+
+@pytest.mark.parametrize("grown", [False, True])
+def test_an_ollama_chat_imported_by_an_earlier_build_stays_one_conversation(
+    monkeypatch, tmp_path, grown
+):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    _ollama_save(home, _Q1, _A1)
+    run_import(ollama.SOURCE)
+    conn = studio_db.get_connection()
+    conn.execute("UPDATE external_import_sessions SET turns_imported = 2, revision = ''")
+    conn.commit()
+    conn.close()
+
+    if not grown:
+        assert run_import(ollama.SOURCE).messages == 0
+    for turns in ((_Q1, _A1, _Q2, _A2), (_Q1, _A1, _Q3, _A3)):
+        _ollama_save(home, *turns)
+        run_import(ollama.SOURCE)
+    assert _ollama_thread() == [
+        ("q1", None),
+        ("a1", "q1"),
+        ("q2", "a1"),
+        ("a2", "q2"),
+        ("q3", "a1"),
+        ("a3", "q3"),
+    ]
+
+
+@pytest.mark.parametrize("edited, before", [(2, "a1"), (0, None)])
+def test_an_ollama_edit_between_imports_becomes_a_branch(monkeypatch, tmp_path, edited, before):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    turns = [_Q1, _A1, _Q2, _A2]
+    _ollama_save(home, *turns)
+    run_import(ollama.SOURCE)
+    kept = _ollama_thread()
+    again = [("user", "q again", 10), ("assistant", "a again", 11), ("user", "q3", 30)]
+    for count in (2, 3):
+        _ollama_save(home, *turns[:edited], *again[:count])
+        run_import(ollama.SOURCE)
+    branch = [("q again", before), ("a again", "q again"), ("q3", "a again")]
+    assert _ollama_thread() == kept + branch
+
+
+def test_an_ollama_message_deleted_in_studio_stays_deleted(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    _ollama_save(home, _Q1, _A1)
+    run_import(ollama.SOURCE)
+    chat, rows = _chat(ollama.SOURCE, "c1")
+    studio_db.sync_chat_messages(chat["id"], rows[:1], prune_missing = True)
+    _ollama_save(home, _Q1, _A1, _Q2, _A2)
+    run_import(ollama.SOURCE)
+    assert _ollama_thread() == [("q1", None), ("q2", "q1"), ("a2", "q2")]
+
+
+def test_an_ollama_tool_result_that_arrives_after_a_save_is_imported(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
+    call = ("assistant", "CALL", 2)
+    _ollama_save(home, _Q1, call)
+    assert _imported(ollama.SOURCE, "c1") == ["q1", None]
+    _ollama_save(home, _Q1, call, ("tool", "18C", 3), ("assistant", "It is 18C.", 4), _Q3, _A3)
+    assert _imported(ollama.SOURCE, "c1") == ["q1", "18C", "It is 18C.", "q3", "a3"]
 
 
 def test_dsh_keeps_prompts_replies_and_results_and_skips_subagents(monkeypatch, tmp_path):

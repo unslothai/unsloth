@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The H3 preflight must refuse every host before the four-file download, CPU fallback included."""
-
 from __future__ import annotations
 
 import threading
@@ -31,7 +29,7 @@ H3_FILE = "minimax_h3_fl2va-Q4_K_M.gguf"
 _BANNER = "stable-diffusion.cpp version unknown, commit unknown\n"
 _H3_HELP = _BANNER + "  --ref-video   MiniMax-H3 Ref2VA reference video frame directory\n"
 _PRE_H3_HELP = _BANNER + "  -M, --mode    run mode, one of [img_gen, vid_gen, upscale]\n"
-# Debian/Ubuntu's find-and-replace `sd`, and Homebrew ships the same tool on macOS.
+# Debian/Ubuntu and Homebrew ship an unrelated find-and-replace tool named `sd`.
 _UNRELATED_HELP = "sd 1.0.0\nFind & replace CLI\n\nUSAGE:\n    sd <find> <replace-with>\n"
 
 # (label, DiffusionDeviceTarget.backend, .device)
@@ -41,7 +39,7 @@ HARDWARE = [
     ("apple", "mps", "mps"),
     ("cpu", "cpu", "cpu"),
 ]
-# WSL is the linux platform string; listed separately because PATH can reach a Windows install.
+# WSL reports linux; listed separately because PATH can reach a Windows install.
 PLATFORMS = ["linux", "wsl", "darwin", "win32"]
 
 
@@ -60,12 +58,11 @@ class _Engine:
 
 @pytest.fixture
 def h3_host(monkeypatch, tmp_path):
-    """Drive `_run_load_h3_native` on a chosen host with a chosen binary, recording downloads."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
     from core.inference import video_minimax_h3
 
-    # Ample host RAM unless a test sets its own: the runner's real free RAM (3 GiB on macOS) must not decide routing.
+    # The runner's real free RAM (3 GiB on macOS) must not decide routing.
     monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (256 << 30, 0))
 
     def _setup(
@@ -169,7 +166,7 @@ def h3_host(monkeypatch, tmp_path):
 def test_h3_preflight_refuses_before_downloading(
     h3_host, platform, hw_label, backend, device, state, help_text, expected
 ):
-    """Every refusal costs zero downloads, since the bundle is tens of GB and must not be fetched first."""
+    """The bundle is tens of GB, so every refusal must cost zero downloads."""
     host = h3_host(platform = platform, backend = backend, device = device, help_text = help_text)
     with pytest.raises(RuntimeError, match = expected):
         host.run()
@@ -181,8 +178,6 @@ def test_h3_preflight_refuses_before_downloading(
 def test_h3_preflight_admits_a_capable_build_and_downloads_once(
     h3_host, platform, hw_label, backend, device
 ):
-    """The other direction: a genuine H3 build is not refused anywhere, and the load proceeds to
-    fetch exactly the four files. Guards against an identity check that is too strict."""
     host = h3_host(platform = platform, backend = backend, device = device, help_text = _H3_HELP)
     backend_obj = host.run()
     assert len(host.downloads) == 4
@@ -303,7 +298,7 @@ def test_h3_on_two_cards_stays_on_one_when_the_encoder_cannot_move(h3_host, monk
 
 
 def test_h3_on_a_paravirtual_mac_commits_cpu_and_drops_the_video_claim(h3_host, monkeypatch):
-    # sd.cpp runs a paravirtual Metal GPU on the CPU backend, so the load must not keep the VIDEO claim.
+    # sd.cpp runs paravirtual Metal on the CPU backend.
     from core.inference import gpu_arbiter
 
     released = []
@@ -323,8 +318,7 @@ def test_h3_on_a_paravirtual_mac_commits_cpu_and_drops_the_video_claim(h3_host, 
     "hw_label,backend,device", [h for h in HARDWARE if h[1] in ("cuda", "rocm")]
 )
 def test_h3_gpu_host_falls_back_to_the_cpu_build(h3_host, platform, hw_label, backend, device):
-    """Upstream publishes no Linux CUDA archive, so a GPU host routinely ends up on the CPU
-    prebuilt. It must still load, committed on the CPU rather than on a GPU it never ran on."""
+    """Upstream publishes no Linux CUDA archive, so GPU hosts often get the CPU prebuilt."""
     host = h3_host(
         platform = platform,
         backend = backend,
@@ -343,8 +337,7 @@ def test_h3_gpu_host_falls_back_to_the_cpu_build(h3_host, platform, hw_label, ba
 def test_h3_cancellation_during_the_preflight_stops_before_the_asset_calls(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """The ensure takes no cancel_event and can spend minutes installing the prebuilt, so a cancel
-    arriving during it is already late. It must not then cost four more model_info round trips."""
+    """The binary ensure takes no cancel_event and can spend minutes installing."""
     from core.inference import sd_cpp_backend
 
     cancelled = threading.Event()
@@ -360,7 +353,6 @@ def test_h3_cancellation_during_the_preflight_stops_before_the_asset_calls(
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         host.run(cancel_event = cancelled)
     assert host.downloads == []
-    # A cancelled load must stop before the four sequential size-estimate round trips.
     assert host.asset_calls == []
 
 
@@ -369,7 +361,6 @@ def test_h3_cancellation_during_the_preflight_stops_before_the_asset_calls(
 def test_h3_revets_a_user_supplied_binary_swapped_during_the_download(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """User-supplied binaries are re-vetted after the download, so a mid-fetch swap is caught."""
     from core.inference import sd_cpp_backend
 
     host = h3_host(platform = platform, backend = backend, device = device, help_text = _H3_HELP)
@@ -403,7 +394,7 @@ def test_h3_revets_a_user_supplied_binary_swapped_during_the_download(
 def test_h3_revet_checks_identity_not_just_the_h3_marker(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """The re-vet checks binary identity too, since --ref-video is a plain option other tools expose."""
+    """--ref-video is a plain option other tools expose, so identity is re-checked."""
     host, real_probe, sd_cpp_backend, swapped = _shared_setup_1(backend, device, h3_host, platform)
 
     def _probe(binary, *args):
@@ -434,11 +425,10 @@ def test_h3_revet_checks_identity_not_just_the_h3_marker(
 def test_h3_revet_catches_a_user_binary_whose_accelerator_changed(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """The device list is re-probed at commit, since a GPU device committed around a CPU binary is wrong."""
     host, real_probe, sd_cpp_backend, swapped = _shared_setup_1(backend, device, h3_host, platform)
 
     def _probe(binary, *args):
-        # Identity and capability pass; only the device list changed, which the H3 re-vet cannot see.
+        # Only the device list changes here, which the H3 re-vet cannot see.
         if args == ("--list-devices",) and swapped["done"]:
             return "CPU\tIntel(R) Xeon(R)\n"
         return real_probe(binary, *args)
@@ -465,9 +455,7 @@ def test_h3_revet_catches_a_user_binary_whose_accelerator_changed(
 def test_h3_revet_tolerates_an_unreadable_accelerator_reprobe(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """ "Could not tell" is not "it changed". sd_cpp_lists_accelerator_device folds an unreadable
-    probe into True, so comparing THAT against a recorded False would refuse the CPU fallback that
-    recorded it -- the load must proceed on the reading it already has."""
+    """sd_cpp_lists_accelerator_device folds an unreadable probe into True; don't compare that."""
     host, real_probe, sd_cpp_backend, swapped = _shared_setup_1(backend, device, h3_host, platform)
 
     def _probe(binary, *args):
@@ -496,7 +484,6 @@ def test_h3_revet_tolerates_an_unreadable_accelerator_reprobe(
 def test_h3_probes_devices_only_where_the_answer_is_used(
     h3_host, platform, hw_label, backend, device
 ):
-    """--list-devices is probed only on GPU targets, since CPU and MPS never use the answer."""
     host = h3_host(platform = platform, backend = backend, device = device, help_text = _H3_HELP)
     host.run()
     expected = 2 if backend not in ("cpu", "mps") else 0
@@ -506,7 +493,6 @@ def test_h3_probes_devices_only_where_the_answer_is_used(
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("hw_label,backend,device", HARDWARE)
 def test_h3_cancellation_precedes_the_binary_install(h3_host, platform, hw_label, backend, device):
-    """A preflight download has no cancel_event, so a load cancelled early must not reach it."""
     from core.inference import sd_cpp_backend
 
     host = h3_host(platform = platform, backend = backend, device = device, help_text = _H3_HELP)
@@ -534,7 +520,7 @@ def test_h3_cancellation_precedes_the_binary_install(h3_host, platform, hw_label
 def test_h3_revet_catches_a_managed_tree_rebuilt_for_another_accelerator(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """A ROCm build installed over the tree mid-download answers the boolean re-vet exactly as the Vulkan rung did."""
+    """A ROCm swap answers the boolean re-vet exactly as the Vulkan build did."""
     host, real_probe, sd_cpp_backend, swapped = _shared_setup_1(backend, device, h3_host, platform)
 
     def _accelerator_of(binary):
@@ -560,7 +546,7 @@ def test_h3_revet_catches_a_managed_tree_rebuilt_for_another_accelerator(
 def test_h3_revet_does_not_invent_a_change_for_an_unrecorded_tree(
     h3_host, platform, hw_label, backend, device, monkeypatch
 ):
-    """None is "cannot tell", not "it changed"; refusing on it would refuse every SD_CLI_PATH build."""
+    """None means "cannot tell"; refusing on it would refuse every SD_CLI_PATH build."""
     host, real_probe, sd_cpp_backend, swapped = _shared_setup_1(backend, device, h3_host, platform)
 
     import utils.hf_xet_fallback as xet
@@ -582,7 +568,6 @@ def test_h3_revet_does_not_invent_a_change_for_an_unrecorded_tree(
 
 
 def _h3_load_with_vae_fetch(monkeypatch, h3_host, error, *, local_files_only):
-    """Run a native H3 load whose video VAE fetch raises ``error``; the other files resolve."""
     from core.inference.video_minimax_h3 import H3_VIDEO_VAE
     import utils.hf_xet_fallback as xet
 
@@ -607,7 +592,7 @@ def _h3_load_with_vae_fetch(monkeypatch, h3_host, error, *, local_files_only):
 
 
 def test_h3_cache_only_load_names_the_missing_vae_and_the_fix(h3_host, monkeypatch):
-    """VAEs cached before the vae/official/ move miss on a cache-only load; say which file and how to fetch it."""
+    """VAEs cached before the vae/official/ move miss on a cache-only load."""
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     from core.inference.video_minimax_h3 import H3_VIDEO_VAE
@@ -622,7 +607,6 @@ def test_h3_cache_only_load_names_the_missing_vae_and_the_fix(h3_host, monkeypat
     assert f"video VAE ({H3_VIDEO_VAE})" in text
     assert "Load MiniMax-H3 once while online (or reconnect)" in text
     assert isinstance(caught.value.__cause__, LocalEntryNotFoundError)
-    # The load worker stores exactly this as the progress error the UI and API read.
     assert (modelscope_missing(caught.value) or redact_native_paths(text)) == text
 
 

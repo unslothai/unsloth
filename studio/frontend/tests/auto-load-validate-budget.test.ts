@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Rejected /validate preflights never reach loadAttempts, so a separate budget counts dead-end
-// preflights (refusals and rejections), not passing ones. Loop conditions are lifted from source.
+// Dead-end preflights never reach loadAttempts, so they have a separate budget.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -16,7 +15,6 @@ const source = readFileSync(
   "utf8",
 );
 
-// Hoisted: biome's useTopLevelRegex flags a literal recompiled per call.
 const VALIDATE_CAP_RE = /const (MAX_AUTO_VALIDATE_[A-Z_]+) = (\d+);/;
 const LOAD_CAP_RE = /const MAX_AUTO_LOAD_ATTEMPTS = (\d+);/;
 
@@ -54,7 +52,7 @@ function braced(from: number, what: string): string {
   throw new Error(`unbalanced block for ${what}`);
 }
 
-/** Function body at `from`; skips a `{` opened by a return type annotation like Promise<{...}>. */
+/** Skips a `{` opened by a return type annotation like Promise<{...}>. */
 function functionBody(from: number, what: string): string {
   for (
     let i = source.indexOf("{", from);
@@ -73,7 +71,7 @@ const loadCapMatch = LOAD_CAP_RE.exec(source);
 assert.ok(loadCapMatch, "MAX_AUTO_LOAD_ATTEMPTS is no longer defined");
 const MAX_AUTO_LOAD_ATTEMPTS = Number(loadCapMatch[1]);
 
-// A missing cap is the defect, reported as an unbounded sweep; the cap name is read from source too.
+// A missing cap is the defect, reported as an unbounded sweep.
 const validateCapMatch = VALIDATE_CAP_RE.exec(source);
 const VALIDATE_CAP_NAME =
   validateCapMatch?.[1] ?? "MAX_AUTO_VALIDATE_UNDEFINED";
@@ -321,7 +319,6 @@ test("cancellation stops the sweep before the next POST", () => {
 });
 
 test("the budget is per cascade, not module-global", () => {
-  // A module-level counter would leave a second auto-load with a spent budget.
   assert.doesNotMatch(source, new RegExp(`^let ${COUNTER_NAME} = 0;$`, "m"));
   assert.ok(
     cascadeBody.includes(`let ${COUNTER_NAME} = 0;`),
@@ -344,7 +341,7 @@ test("every dead-ended /validate is counted, and no passing one is", () => {
   assert.ok(post >= 0, "canAutoLoad no longer POSTs /validate");
   const increment = `${COUNTER_NAME} += 1;`;
 
-  // Counting before the POST would also charge passing preflights, truncating the happy path.
+  // Counting before the POST would also charge passing preflights.
   assert.ok(
     !body.slice(0, post).includes(increment),
     "canAutoLoad must not count the preflight before it knows the outcome",
@@ -369,7 +366,7 @@ test("every dead-ended /validate is counted, and no passing one is", () => {
       "failure, so a dead backend would otherwise POST once per cached repo",
   );
 
-  // Exactly the dead ends: three refusals and one rejection, nothing on the passing path.
+  // Three refusal exits and one rejection; nothing on the passing path.
   assert.equal(
     body.split(increment).length - 1,
     4,

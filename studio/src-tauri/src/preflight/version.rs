@@ -1,16 +1,15 @@
 use std::cmp::Ordering;
 
 pub(crate) const DESKTOP_PROTOCOL_VERSION: u16 = 1;
-// 2: the CLI reports studio_install_ok from `studio desktop-capabilities`; a CLI reporting 1 is Stale.
+// 2: CLI reports studio_install_ok in `studio desktop-capabilities`; 1 is Stale.
 pub(crate) const DESKTOP_MANAGEABILITY_VERSION: u16 = 2;
-// What a RUNNING backend must report to be adopted and stopped. studio_install_ok is CLI-side,
-// so this stays separate. Bump only for a backend contract change; keep it <= main.py's.
+// What a running backend must report to be adopted and stopped; bump on contract change, keep <= main.py's.
 pub(crate) const DESKTOP_BACKEND_MANAGEABILITY_VERSION: u16 = 1;
-// Backend package minimum, independent of the app version. Verify the package exists on PyPI.
+// Backend package minimum, independent of app version; verify it exists on PyPI.
 pub(super) const MIN_DESKTOP_BACKEND_VERSION: &str = "2026.8.4";
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct ParsedVersion {
+pub(crate) struct ParsedVersion {
     release: [u64; 3],
     suffix: VersionSuffix,
 }
@@ -27,7 +26,7 @@ enum VersionSuffix {
     Post(u64),
 }
 
-pub(super) fn parse_version(value: &str) -> Option<ParsedVersion> {
+pub(crate) fn parse_version(value: &str) -> Option<ParsedVersion> {
     let value = value.trim();
     let mut parts = value.splitn(3, '.');
     let major = parts.next()?.parse().ok()?;
@@ -97,7 +96,7 @@ fn suffix_part_valid(value: &str) -> bool {
         })
 }
 
-pub(super) fn compare_versions(left: &ParsedVersion, right: &ParsedVersion) -> Ordering {
+pub(crate) fn compare_versions(left: &ParsedVersion, right: &ParsedVersion) -> Ordering {
     match left.release.cmp(&right.release) {
         Ordering::Equal => compare_suffixes(&left.suffix, &right.suffix),
         ordering => ordering,
@@ -117,7 +116,16 @@ fn compare_suffixes(left: &VersionSuffix, right: &VersionSuffix) -> Ordering {
         | (VersionSuffix::Beta(left), VersionSuffix::Beta(right))
         | (VersionSuffix::Rc(left), VersionSuffix::Rc(right))
         | (VersionSuffix::Post(left), VersionSuffix::Post(right)) => left.cmp(right),
-        (VersionSuffix::PreRelease(left), VersionSuffix::PreRelease(right)) => left.cmp(right),
+        (VersionSuffix::Rc(left), VersionSuffix::PreRelease(right)) => {
+            compare_numbered_prefix_to_prerelease("rc", *left, right).unwrap_or(Ordering::Equal)
+        }
+        (VersionSuffix::PreRelease(left), VersionSuffix::Rc(right)) => {
+            compare_numbered_prefix_to_prerelease("rc", *right, left)
+                .map_or(Ordering::Equal, Ordering::reverse)
+        }
+        (VersionSuffix::PreRelease(left), VersionSuffix::PreRelease(right)) => {
+            compare_prerelease(left, right)
+        }
         _ => Ordering::Equal,
     }
 }
@@ -131,6 +139,55 @@ fn suffix_precedence(suffix: &VersionSuffix) -> u8 {
         VersionSuffix::Stable | VersionSuffix::Build => 4,
         VersionSuffix::Post(_) => 5,
     }
+}
+
+fn compare_prerelease(left: &str, right: &str) -> Ordering {
+    for (left_part, right_part) in left.split('.').zip(right.split('.')) {
+        let ordering = compare_prerelease_part(left_part, right_part);
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    left.split('.').count().cmp(&right.split('.').count())
+}
+
+fn compare_prerelease_part(left: &str, right: &str) -> Ordering {
+    let left_number = left.parse::<u64>();
+    let right_number = right.parse::<u64>();
+    match (left_number, right_number) {
+        (Ok(left), Ok(right)) => return left.cmp(&right),
+        (Ok(_), Err(_)) => return Ordering::Less,
+        (Err(_), Ok(_)) => return Ordering::Greater,
+        (Err(_), Err(_)) => {}
+    }
+
+    match (split_alpha_numeric(left), split_alpha_numeric(right)) {
+        (Some((left_prefix, left_number)), Some((right_prefix, right_number)))
+            if left_prefix == right_prefix =>
+        {
+            return left_number.cmp(&right_number);
+        }
+        _ => {}
+    }
+
+    left.cmp(right)
+}
+
+fn compare_numbered_prefix_to_prerelease(
+    prefix: &str,
+    number: u64,
+    prerelease: &str,
+) -> Option<Ordering> {
+    let (other_prefix, other_number) = split_alpha_numeric(prerelease)?;
+    (other_prefix == prefix).then(|| number.cmp(&other_number))
+}
+
+fn split_alpha_numeric(value: &str) -> Option<(&str, u64)> {
+    let digit_start = value.find(|c: char| c.is_ascii_digit())?;
+    if digit_start == 0 || value[digit_start..].bytes().any(|b| !b.is_ascii_digit()) {
+        return None;
+    }
+    Some((&value[..digit_start], value[digit_start..].parse().ok()?))
 }
 
 pub(super) fn backend_version_compatible(version: Option<&str>) -> bool {
@@ -165,7 +222,7 @@ pub(crate) fn backend_version_stale_reason(version: Option<&str>) -> Option<Stri
     }
 }
 
-// Stamped by the release workflow; unset in local and CI builds, which use the floor alone.
+// Stamped by the release workflow; local and CI builds use the floor.
 pub(crate) fn expected_backend_version() -> &'static str {
     option_env!("UNSLOTH_DESKTOP_BACKEND_VERSION").unwrap_or(MIN_DESKTOP_BACKEND_VERSION)
 }
@@ -177,15 +234,14 @@ pub(super) fn backend_version_outdated_reason(
     if let Some(reason) = backend_version_stale_reason(version) {
         return Some(reason);
     }
-    // Anything unparseable here already cleared the floor, so leave it there.
+    // Unparseable versions already cleared the floor.
     let actual = version.and_then(parse_version)?;
     let expected = parse_version(expected)?;
     (compare_versions(&actual, &expected) == Ordering::Less)
         .then(|| "desktop_backend_version_outdated".to_string())
 }
 
-// Managed venv only: the shared venv can clear the floor yet predate this app, and only repair
-// moves it. Running backends keep the floor alone so older ones stay adoptable.
+// Managed venv only: it can clear the floor yet predate the app. Running backends need just the floor.
 pub(super) fn managed_backend_version_stale_reason(version: Option<&str>) -> Option<String> {
     backend_version_outdated_reason(version, expected_backend_version())
 }
