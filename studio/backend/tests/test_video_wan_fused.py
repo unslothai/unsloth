@@ -263,6 +263,8 @@ def test_fused_forward_survives_group_offload_hooks():
             self.blocks = torch.nn.ModuleList(
                 _block(dim = D, ffn = 256, heads = 2, device = "cpu", dtype = torch.float16) for _ in range(3)
             )
+            # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+            self.register_buffer("outside", torch.ones(1))
 
         def forward(self, x, enc, temb, rot):
             for blk in self.blocks:
