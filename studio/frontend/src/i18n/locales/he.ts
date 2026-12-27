@@ -4124,6 +4124,8 @@ export const he = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "ממתין לזיכרון: הצ'אטים האחרים שפועלים ממלאים את ההקשר המשותף. הצ'אט הזה ימשיך מעצמו.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "תשובות" },

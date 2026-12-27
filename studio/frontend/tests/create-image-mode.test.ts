@@ -22,6 +22,7 @@ const {
   deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  namesModel,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -30,6 +31,10 @@ const { UNSLOTH_STUDIO_TOOLS_MCP_URL } = await import(
 );
 const { PLUS_MENU_ORDER, plusMenuGroups, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+
+const { IMAGE_CATALOG } = await import(
+  "../src/features/model-picker/components/model-selector/model-catalog.ts"
 );
 
 type Row = Parameters<typeof findUnslothToolsServer>[0][number];
@@ -336,6 +341,7 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
   const { onDevice, recommended } = splitDownloaded(
     rows,
     new Set(["a/a-gguf"]),
+    [],
   );
   assert.deepEqual(
     onDevice.map((r) => r.repoId),
@@ -383,7 +389,31 @@ test("the picker shows the server's on-device models, less the repos its catalog
       ["Pipe", "", "/cache/snapshots/abc", "pipeline", undefined, "org/Pipe", false],
     ],
   );
-  assert.deepEqual(splitDownloaded(rows, new Set()), { onDevice: rows, recommended: [] });
+  assert.deepEqual(splitDownloaded(rows, new Set(), []), { onDevice: rows, recommended: [] });
+});
+
+test("a model downloaded from its mirror repo is on device, once", () => {
+  for (const group of IMAGE_CATALOG) {
+    for (const { repoId, fetchedFrom } of group.artifacts) {
+      if (!fetchedFrom || !group.description.startsWith("Text-to-image")) continue;
+      const rows = imageModelChoices(IMAGE_CATALOG, new Set([repoId]), () => null);
+      const cached = {
+        name: fetchedFrom, repo_id: fetchedFrom, model_path: "/cache/snapshots/abc",
+        model_kind: "pipeline" as const, gguf_filename: null, quant: null, loaded: false,
+      };
+      assert.deepEqual(deviceModelChoices([cached], IMAGE_CATALOG), []);
+      const single = { ...cached, model_kind: "single_file" as const, gguf_filename: "m-FP8.safetensors" };
+      assert.equal(deviceModelChoices([single], IMAGE_CATALOG).length, 1);
+      const cachedIds = new Set([fetchedFrom.toLowerCase()]);
+      assert.deepEqual(splitDownloaded(rows, cachedIds, [cached]), { onDevice: rows, recommended: [] });
+      // One file of the source repo, or a download that stopped half way.
+      for (const models of [[single], []])
+        assert.deepEqual(splitDownloaded(rows, cachedIds, models), { onDevice: [], recommended: rows });
+      assert.ok(namesModel(rows[0], { repoId: fetchedFrom, filename: null }));
+      assert.ok(namesModel(rows[0], { repoId, filename: null }));
+      assert.ok(!namesModel(rows[0], { repoId: fetchedFrom, filename: "m-FP8.safetensors" }));
+    }
+  }
 });
 
 test("a turn with no saved pick uses the model the server would swap in", async () => {

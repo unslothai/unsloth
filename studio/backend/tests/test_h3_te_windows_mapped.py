@@ -35,7 +35,7 @@ def _pc(monkeypatch):
     ):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 1)
-    monkeypatch.setattr(sh, "host_ram_mib", lambda: (TOTAL, AVAILABLE))
+    monkeypatch.setattr(sh, "host_ram_mib", lambda keep_mib = 0: (TOTAL, AVAILABLE))
     monkeypatch.setattr(sh, "host_commit_mib", lambda: COMMIT)
 
 

@@ -8,6 +8,7 @@ import sys
 import pytest
 import torch
 
+from kernel_copy import load_kernel_copy
 from real_accelerator import has_real_cuda
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
@@ -18,14 +19,7 @@ _PATH = os.path.join(
 )
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("_unsloth_large_head_attention", _PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-LH = _load()
+LH = load_kernel_copy(_PATH, "_unsloth_large_head_attention")
 _SM80 = (
     has_real_cuda() and not LH._is_rocm_torch(torch) and torch.cuda.get_device_capability()[0] >= 8
 )

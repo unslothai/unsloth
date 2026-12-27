@@ -8,6 +8,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 NAMES = (
+    "_kept_decoded_bytes",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",
@@ -169,6 +170,8 @@ def _load(
             layers, n, depth, placement
         ),
         "training_step_bytes": None,
+        "decoded_layer_bytes": None,
+        "plan_margin": lambda device = None: 0,
         "_STEP_SURELY_TAKES": 0.85,
         "_MEDIA_COLUMN": re.compile("image|pixel|video|audio|input_features"),
         "np": np,

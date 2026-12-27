@@ -4293,6 +4293,8 @@ export const vi = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Đang chờ bộ nhớ: các cuộc trò chuyện khác đang chạy đã lấp đầy ngữ cảnh dùng chung. Cuộc trò chuyện này sẽ tự tiếp tục.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Phản hồi" },
