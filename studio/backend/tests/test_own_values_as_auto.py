@@ -60,6 +60,9 @@ PROFILES = {
     "kv_f16": {"kv": "f16"},
     "ub": {"n_ubatch": 2048},
     "ub_1024": {"n_ubatch": 1024},
+    # One of Auto's two batch sizes, the other field left blank.
+    "ub_1536": {"n_ubatch": 1536},
+    "b_3072": {"n_batch": 3072},
     "drafter": {"spec": "mtp"},
     "drafter_ctx": {"spec": "mtp", "depth": 2, "ctx": 32768},
     "gemma": GEMMA,
@@ -76,6 +79,8 @@ SAME = (
     (R9700, "ub"),
     (QWEN38_6, "drafter"),
     (IQ3, "drafter_ctx"),
+    (QWEN4_12, "b_3072"),
+    (IQ3_12, "ub_1536"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -362,6 +367,24 @@ def test_slots_and_batch_set_by_hand():
     assert _verdict(L._AsAutoPlan(OWN, batch), AUTO_FACTS, 0) == "own"
     assert _verdict(L._AsAutoPlan(four, tries), AUTO_FACTS) == [(0, False, 0)]
     assert _verdict(L._AsAutoPlan(four, tries[:1]), AUTO_FACTS, 0) == "own"
+
+
+@pytest.mark.parametrize("setting", [{"n_batch": 3072}, {"n_ubatch": 1536}, {}])
+def test_a_blank_batch_field_is_autos_to_fill(setting):
+    auto = AUTO_FACTS._replace(batch = 3072, ubatch = 1536)
+    both = setting or {"n_batch": 2048, "n_ubatch": 512}
+    own = OWN._replace(batch = both.get("n_batch", 2048), ubatch = both.get("n_ubatch", 512))
+    intent = L.GgufLoadIntent(model_identifier = "m", n_ctx = 0, n_parallel_from_default = True, **both)
+    plan = L._AsAutoPlan(own, L._as_auto_tries(intent))
+    # A size that the user typed is never changed, the blank one is what Auto wants.
+    assert _verdict(plan, auto, 0) == ("auto" if setting else "own")
+    assert plan.starts(auto, 0, None) == bool(setting)
+    typed = {f.removeprefix("n_") for f in both}
+    for size in ("batch", "ubatch"):
+        for other in (auto._replace(**{size: 4096}), auto._replace(**{size: 1024})):
+            keeps = bool(setting) and size not in typed
+            assert _verdict(plan, other, 0) == ("auto" if keeps else "own"), (size, other)
+            assert plan.starts(other, 0, None) == keeps
 
 
 def test_a_drafter_set_by_hand_is_autos_or_the_users_own():

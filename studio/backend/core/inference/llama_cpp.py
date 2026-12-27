@@ -6573,6 +6573,9 @@ class _AsAutoTry(NamedTuple):
     slots: int = 0
     auto_slots: bool = False
     auto_batch: bool = False
+    # Which of the two batch fields the user left blank: Auto fills it.
+    blank_batch: bool = False
+    blank_ubatch: bool = False
     auto_draft: bool = False
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
@@ -6614,7 +6617,8 @@ class _AsAutoPlan(Exception):
         own = self.own
         return (
             (auto.slots == own.slots or not self.now.auto_slots)
-            and ((auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch)
+            and (not self.now.auto_batch or self.now.blank_batch or auto.batch == own.batch)
+            and (not self.now.auto_batch or self.now.blank_ubatch or auto.ubatch == own.ubatch)
             and (
                 not self.now.auto_draft
                 or own.drafter
@@ -6760,6 +6764,8 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
             _AsAutoTry(
                 auto_slots = n,
                 auto_batch = b,
+                blank_batch = b and asked.n_batch is None,
+                blank_ubatch = b and asked.n_ubatch is None,
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
                 all_auto = (d, n, b) == set_now,
