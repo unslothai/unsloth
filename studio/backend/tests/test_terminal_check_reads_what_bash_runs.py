@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -48,6 +49,23 @@ HIDDEN = [
     "echo ${{x#y}} #\\\n {}",
     "cat <<E\\\nOF\nit's\nEOF\n{}",
     'echo "$(case a in\n# )\n a) ls\n{};; esac)"',
+    "bash -c $'# it\\'s\n{}'",
+    "bash -c '\necho $'\"'\"'a\\'\"'\"'#'\"'\"' # x\n{}'",
+    "ls\v#a; {}",
+    "ls <(ls)#a; {}",
+    "ls <(# it's )\n{})",
+    "[[ $x == #* ]] && {}",
+    "[[ $x =~ ^(a|#)$ ]] && {}",
+    "echo $[1<<2]\n# '\n{}\n2]",
+    "echo $((((1+(2*3))<<2)))\n# '\n{}\n2",
+    'echo "$((ls)\n{}\n)"',
+    'echo "${{x:-$({})}}"',
+    "cat <<E\r\nit's\r\nE\r\n{} # it's",
+    "cat <<E $(cat <<F\nit's F\nF\n)\nit's\nE\n# x\n{}",
+    "cat <<$'E'\nit's\nE\n# x\n{}",
+    "cat <<E\n$(ls # )\n) $(ls # '\n) $({})\nE",
+    "# it's\n(\nbash\n) <<'E'\n{}\nE",
+    "# it's\n. /dev/stdin <<'E'\n{}\nE",
 ]
 
 
@@ -71,6 +89,10 @@ def test_a_continued_line_is_read_as_one(split):
     "command",
     [
         *(line.format("git status") for line in HIDDEN[:20] if "don't" not in line),
+        "bash <<'EOF'\n# it's\necho \"$(git status)\"\nEOF",
+        'cat > run.sh <<\'EOF\'\n# note\nx="$(pwd)"\neval "$1"\nEOF',
+        "bash a.sh | tail -1; cat > a.txt <<'EOF'\nit is $5 (a\nEOF",
+        'case "$1" in\n  # note\n  a*|*.py) ls ;;\n  *) echo "no" ;;\nesac',
         f"# {RISKY}\nls",
         f"ls # {RISKY}",
         f'echo "# {RISKY}"',
@@ -93,6 +115,19 @@ def test_the_scan_for_blocked_commands_reads_the_same(line, monkeypatch):
 def test_deep_or_endless_text_ends_the_scan_without_an_error(unit):
     tools._find_blocked_commands(unit * 1500, posix = True)
     _asks(unit * (4000 // len(unit)))
+
+
+@pytest.mark.parametrize("unit", ["cat <<E\n$(#\n", "sh <<E\n$(", "sh <<E\n${x:-$(", "bash <<< "])
+def test_nested_text_does_not_double_the_work_at_each_level(unit):
+    text = unit * (4000 // len(unit))
+    start = time.process_time()
+    tools._find_blocked_commands(text, posix = True)
+    _asks(text)
+    assert time.process_time() - start < 3
+
+
+def test_a_shell_is_blocked_by_the_text_it_reads():
+    assert "reboot" in tools._find_blocked_commands("bash <<< '# x\nreboot now'", posix = True)
 
 
 @pytest.mark.parametrize("line", ["{}", "ls # it's\n{}", "echo a#b; {}", "cat <<E\nx # y\nE\n{}"])

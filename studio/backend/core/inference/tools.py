@@ -1046,7 +1046,8 @@ _EXPANSION_CHARS = frozenset("$`")
 _QUOTED_EXPANSION_MARK = "\x04"
 _HASH_MARK = "\x05"
 _MAX_SUBST_DEPTH = 8
-_MAX_HEREDOC_SUBSTS = 8
+_NESTED_SCAN_BUDGET = 16
+_HEREDOC_OWNER_CHARS = 1000
 # punctuation_chars glue runs like `|&` that match no separator entry; `{}` must stay a word.
 _OPERATOR_TOKEN_CHARS = frozenset(";&|()`\n")
 _COMMAND_POSITION_PUNCTUATION = ";&|()`\n"
@@ -1858,30 +1859,62 @@ _BLOCKED_WORD_RE_WITH_ASSIGNMENTS = _blocked_word_re(True)
 
 
 # With one of these, what shlex reads may not be what the shell runs.
-_HIDES_FROM_SHLEX = ("#", "<<", "\\\n", "$(", "`")
+_HIDES_FROM_SHLEX = ("#", "<<", "\\\n", "$(", "`", "eval")
 # `$((1<<2))` is no heredoc.
-_ARITHMETIC_RE = re.compile(r"\$?\(\([^()]*(?:\([^()]*\)[^()]*)*\)(?:\\\n)*\)")
-_ANSI_C_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.DOTALL)
-_HEREDOC_TO_A_SHELL_RE = re.compile(r"\b(?:ba|z|da|k|a|fi)?sh\b")
-_HEREDOC_START_RE = re.compile(
-    r"<<<|<<(?P<dash>-?)(?:[ \t]|\\\n)*(?P<word>(?:\\\n|'[^']*'|\"[^\"]*\"|\\[^\n]|[^\s;&|()<>'\"\\$`])+)"
+_ARITHMETIC_BODY = r"[^()]*"
+for _ in range(4):
+    _ARITHMETIC_BODY = rf"[^()]*(?:\({_ARITHMETIC_BODY}\)[^()]*)*"
+_ARITHMETIC_RE = re.compile(rf"\$?\(\({_ARITHMETIC_BODY}\)(?:\\\n)*\)|\$\[[^\[\]()`]{{0,200}}\]")
+# The `#` in `[[ x == #* ]]`, `[[ x =~ (#|a) ]]` and `@(#|a)` is text.
+_PATTERN_RE = re.compile(
+    r"\[\[[ \t](?:\"[^\"`()]{0,200}\"|[^#'\"`;&|()\n]){0,200}[=!]=[ \t]+#"
+    r"|(?:=~[ \t]+[^\s;&<>'\"`$\\()]*|[?*+@])\([^()'\"`$\\\n]*\)"
 )
+_ANSI_C_SPAN_RE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.DOTALL)
+_CASE_PATTERN_RE = re.compile(r"(?:\bin|;[;&]&?)\s*\(?[^;&()`$\n]*$")
+_CASE_PATTERN_LOOKBACK = 200
+# Not the `sh` of `cat > run.sh`. A compound command may hold a shell.
+_FOR_A_SHELL_RE = re.compile(
+    r"(?<![\w.-])(?:ba|z|da|k|a|fi)?sh\b|/dev/stdin|^\s*(?:[)}]|(?:fi|done|esac)\b|\$\{?\w+\}?\s*$)"
+)
+_HEREDOC_START_RE = re.compile(
+    r"<<<|<<(?P<dash>-?)(?:[ \t]|\\\n)*(?P<word>(?:\\\n|\$?'[^']*'|\$?\"[^\"]*\"|\\[^\n]|\$(?!\()|[^ \t\n;&|()<>'\"\\$`])+)"
+)
+
+
+def _live_substitutions(command: str, quoted: bool = True) -> "list[str]":
+    found = []
+    pending = [(run, 0) for run in reversed(_shell_expansions(command, quoted))]
+    while pending:
+        run, depth = pending.pop()
+        if run.startswith("${") and depth < _MAX_SUBST_DEPTH:
+            inside = _shell_expansions(run[2:], quoted = False)
+            pending += [(part, depth + 1) for part in reversed(inside)]
+        elif run.startswith(("$(", "`")):
+            found.append(run)
+    return found
 
 
 def _command_substitutions(command: str) -> "list[str]":
     return [
-        run[2:].removesuffix(")") if run.startswith("$(") else run.strip("`")
-        for run in _shell_expansions(command)
-        if run.startswith(("$(", "`"))
+        run[2:].removesuffix(")") if run[0] == "$" else run.strip("`")
+        for run in _live_substitutions(command)
     ]
 
 
-def _heredoc_expansions(
-    text: str, start: int, heredocs: list, to_a_shell: bool
-) -> "tuple[str, int]":
+def _is_for_a_shell(out: "list[str]", at: int) -> bool:
+    """Whether the command around `at`, or one it is piped to, may run what it reads."""
+    start, first = at, max(0, at - _HEREDOC_OWNER_CHARS)
+    while start > first and out[start - 1][-1:] not in ";|(`\n":
+        start -= 1
+    piped_to = re.split(r";|&&", "".join(out[at : at + _HEREDOC_OWNER_CHARS]))[0]
+    return bool(_FOR_A_SHELL_RE.search("".join(out[start:at]) + piped_to))
+
+
+def _heredoc_expansions(text: str, start: int, heredocs: list, depth: int) -> "tuple[str, int]":
     """What runs of the bodies that begin at `start`, and where they end."""
     kept, i, n = [], start, len(text)
-    for delimiter, dash, quoted in heredocs:
+    for delimiter, dash, quoted, to_a_shell in heredocs:
         body = []
         while i < n:
             line = ""
@@ -1898,29 +1931,47 @@ def _heredoc_expansions(
                 break
             body.append(line)
         if to_a_shell:
-            kept.append("bash -c " + shlex.quote("\n".join(body)) + "\n")
+            kept.append("bash -c " + shlex.quote("\n" + "\n".join(body)) + "\n")
         if not quoted:
             live = re.sub(r"\\[\\$`]", "", "\n".join(body))
-            runs = [r for r in _shell_expansions(live, quoted = False) if r.startswith(("$(", "`"))]
-            starts = []
-            if "#" in live:
+            if depth >= _MAX_SUBST_DEPTH:
+                kept.append(f": {live}\n")
+                continue
+            runs = _live_substitutions(live, quoted = False)
+            if "#" in live or "case" in live:
+                # A comment or a pattern can hold a `)`: each is read to where the shell ends it.
                 runs = [run for run in runs if run[0] == "`"]
-                starts = [match.start() for match in re.finditer(r"\$\((?!\()", live)]
-            # Each is cut to its end only once the comments in it are out.
-            for start in starts[:_MAX_HEREDOC_SUBSTS]:
-                rest = _join_escaped_newlines(live[start:], only_what_runs = True)
-                runs += _shell_expansions(rest, quoted = False)[:1]
-            runs += [live[start:] for start in starts[_MAX_HEREDOC_SUBSTS:][:1]]
-            kept += [f": {_join_escaped_newlines(run, only_what_runs = True)}\n" for run in runs]
+                rest = [live]
+                while opening := re.search(r"\$\((?!\()", rest[-1]):
+                    behind = rest.pop()[opening.start() :]
+                    run = _join_escaped_newlines(
+                        behind, only_what_runs = True, _depth = depth + 1, _behind_first = rest
+                    )
+                    kept.append(f": {run}\n")
+                    if not rest:
+                        break
+            kept += [
+                f": {_join_escaped_newlines(run, only_what_runs = True, _depth = depth + 1)}\n"
+                for run in runs
+            ]
     return "".join(kept), min(i, n)
 
 
-def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
+def _join_escaped_newlines(
+    text: str,
+    *,
+    only_what_runs: bool = False,
+    _depth: int = 0,
+    _behind_first: "list[str] | None" = None,
+) -> str:
     """Removes backslash-LF only where the shell does: not in single quotes, comments, or before CRLF.
 
-    `only_what_runs` also leaves out comments and heredoc bodies, except what a body expands."""
-    if "\\\n" not in text and not (
-        only_what_runs and any(mark in text for mark in ("#", "<<", "case"))
+    `only_what_runs` also leaves out comments and heredoc bodies, except what a body expands.
+    With `_behind_first` it ends with the first substitution and puts the text behind it there."""
+    if (
+        _behind_first is None
+        and "\\\n" not in text
+        and not (only_what_runs and any(mark in text for mark in ("#", "<<", "case")))
     ):
         return text
     out: list[str] = []
@@ -1937,10 +1988,11 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
     # Open `${...}` count per substitution: a `)` inside is part of the expansion.
     brace_depth = 0
     brace_depths: list[int] = []
-    heredocs: "list[tuple[str, bool, bool]]" = []
+    # Delimiter, `<<-`, quoted, open substitutions, where in `out`.
+    heredocs: "list[tuple[str, bool, bool, int, int]]" = []
     # Open backticks, by the count of open substitutions: the closing one ends a comment or quote too.
     backticks: list[int] = []
-    escaped_end = -1
+    word_end = -1
     word = ""
     # `esac` closes a case only at command position; `case` counts anywhere (errs towards inside).
     at_command_position = True
@@ -1956,14 +2008,21 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
                 if text.startswith("\\\n", at):
                     text, n = text[:at] + text[at + 2 :], n - 2
                     continue
-            if ch == "\n" and heredocs and not in_single and not in_double:
-                at = len(out)
-                while at and not out[at - 1].endswith("\n"):
-                    at -= 1
-                to_a_shell = bool(_HEREDOC_TO_A_SHELL_RE.search("".join(out[at:])))
-                body, i = _heredoc_expansions(text, i + 1, heredocs, to_a_shell)
+            if (
+                ch == "\n"
+                and not (in_single or in_double)
+                and any(heredoc[-2] >= len(substitutions) for heredoc in heredocs)
+            ):
+                # Those of the text around a substitution wait for its own line to end.
+                due = [
+                    (*heredoc[:3], _is_for_a_shell(out, heredoc[-1]))
+                    for heredoc in heredocs
+                    if heredoc[-2] >= len(substitutions)
+                ]
+                body, i = _heredoc_expansions(text, i + 1, due, _depth)
                 out.append("\n" + body)
-                heredocs, in_comment, word, at_command_position = [], False, "", True
+                heredocs = [heredoc for heredoc in heredocs if heredoc[-2] < len(substitutions)]
+                in_comment, word, at_command_position = False, "", True
                 continue
             if ch == "`" and (backticks or not (in_single or in_comment)):
                 if backticks:
@@ -1987,23 +2046,35 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
                 i += 1
                 continue
             if not (in_single or in_double or in_comment):
-                verbatim = _ANSI_C_SPAN_RE.match(text, i) or _ARITHMETIC_RE.match(text, i)
+                verbatim = (
+                    _ANSI_C_SPAN_RE.match(text, i)
+                    or _ARITHMETIC_RE.match(text, i)
+                    or _PATTERN_RE.match(text, i)
+                )
                 heredoc = None if brace_depth else _HEREDOC_START_RE.match(text, i)
                 if heredoc and heredoc["word"]:
                     name = heredoc["word"].replace("\\\n", "")
                     heredocs.append(
                         (
-                            re.sub(r"\\(.)|['\"]", r"\1", name),
+                            re.sub(r"\\(.)|\$?['\"]", r"\1", name),
                             heredoc["dash"] == "-",
                             bool(re.search(r"[\\'\"]", name)),
+                            len(substitutions),
+                            len(out),
                         )
                     )
                     out.append(" ")
                     i = heredoc.end()
                     continue
+                if heredoc and _is_for_a_shell(out, len(out)):
+                    out.append(" -c ")
+                    i = heredoc.end()
+                    continue
                 if verbatim or heredoc:
                     out.append((verbatim or heredoc)[0].replace("\\\n", ""))
                     i = (verbatim or heredoc).end()
+                    # A `#` right behind it is text, but after the command `((1))` a comment.
+                    word_end = len(out) if verbatim and ch != "(" else word_end
                     continue
         if not in_single and not in_double and not in_comment:
             if ch.isalpha() or ch == "_":
@@ -2032,14 +2103,15 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
             out.append(ch)
             i += 1
             continue
-        if not in_single and not in_comment and ch == "$" and text[i + 1 : i + 2] == "(":
+        opens = ch == "$" or (only_what_runs and ch in "<>" and not in_double and not brace_depth)
+        if not in_single and not in_comment and opens and text[i + 1 : i + 2] == "(":
             substitutions.append((in_single, in_double, in_comment))
             group_depths.append(group_depth)
             case_depths.append(case_depth)
             brace_depths.append(brace_depth)
             group_depth = case_depth = brace_depth = 0
             in_single = in_double = in_comment = False
-            out.append("$(")
+            out.append(ch + "(")
             i += 2
             continue
         if ch == "(" and not in_single and not in_double and not in_comment and not brace_depth:
@@ -2051,8 +2123,14 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
             if group_depth:
                 group_depth -= 1
             elif case_depth:
-                # The end of a case pattern: a separator that closes nothing.
-                ch = ";" if only_what_runs else ch
+                # The end of a case pattern: a separator that closes nothing. Its `*` names no file.
+                if only_what_runs:
+                    ch = ";"
+                    tail = "".join(out[-_CASE_PATTERN_LOOKBACK:])
+                    if pattern := _CASE_PATTERN_RE.search(tail):
+                        named = tail[: pattern.start()] + re.sub(r"[*?\[]", "", pattern[0])
+                        out[-_CASE_PATTERN_LOOKBACK:] = named
+                        word_end = -1
             elif substitutions and (not backticks or backticks[-1] + 1 < len(substitutions)):
                 in_single, in_double, in_comment = substitutions.pop()
                 group_depth = group_depths.pop()
@@ -2062,6 +2140,9 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
                 out.append(ch)
                 i += 1
                 closed_substitution = True
+                if _behind_first is not None and not substitutions:
+                    _behind_first.append(text[i:])
+                    break
                 continue
             out.append(ch)
             i += 1
@@ -2083,8 +2164,12 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
             ch == "#"
             and not in_double
             and not was_substitution_close
-            and (not out or out[-1][-1:].isspace() or out[-1] in ";&|()")
-            and not (only_what_runs and (brace_depth or escaped_end == len(out)))
+            and (
+                not out
+                or (out[-1][-1:] in " \t\n;&|()" if only_what_runs else out[-1].isspace())
+                or out[-1] in ";&|()"
+            )
+            and not (only_what_runs and (brace_depth or word_end == len(out)))
         ):
             in_comment = True
             if not only_what_runs:
@@ -2099,7 +2184,7 @@ def _join_escaped_newlines(text: str, *, only_what_runs: bool = False) -> str:
                 continue
             out.append(ch)
             out.append(nxt)
-            escaped_end = len(out)
+            word_end = len(out)
             i += 2
             continue
         if ch == "'" and not in_double:
@@ -2128,10 +2213,16 @@ def _scan_blocked_shell_words(
     *,
     as_run: bool = False,
     _depth: int = 0,
+    _budget: "list[int] | None" = None,
 ) -> set[str]:
     blocked: set[str] = set()
 
     if as_run:
+        # The text for a shell and what it expands overlap, so each level of nesting could double the work.
+        _budget = [_NESTED_SCAN_BUDGET * (len(command) + 1)] if _budget is None else _budget
+        _budget[0] -= len(command)
+        if _budget[0] < 0:
+            return blocked
         command = _join_escaped_newlines(command, only_what_runs = True)
         # Each `$(...)` is read on its own, without the quotes around it.
         around, inside, end = [], [], 0
@@ -2142,11 +2233,11 @@ def _scan_blocked_shell_words(
             end = start + len(run)
         if inside and _depth < _MAX_SUBST_DEPTH:
             blocked |= _scan_blocked_shell_words(
-                "\n".join(inside), posix = posix, as_run = True, _depth = _depth + 1
+                "\n".join(inside), posix = posix, as_run = True, _depth = _depth + 1, _budget = _budget
             )
         # A `#` left is text, but not to shlex.
         command = "".join([*around, command[end:]]).replace("#", _HASH_MARK)
-    command = _decode_ansi_c(command, keep_one_word = True)
+    command = _decode_ansi_c(command, keep_one_word = True, as_run = as_run)
 
     command = _join_escaped_newlines(command)
 
@@ -2483,11 +2574,13 @@ def _scan_blocked_shell_words(
             prev_base = os.path.basename(prev).lower()
             if is_unix_c and prev_base in _SHELLS:
                 payload = tokens[i + 1].replace(_HASH_MARK, "#")
+                payload = payload.replace(_ANSI_C_NEWLINE_MARK, "\n")
                 blocked |= _scan_blocked_shell_words(
                     payload,
                     posix = posix,
                     as_run = as_run and _depth < _MAX_SUBST_DEPTH,
                     _depth = _depth + 1,
+                    _budget = _budget,
                 )
             elif is_win_c and prev_base in _SHELLS_WIN:
                 # The cmd lexer keeps quote marks, so `"powershell` would match nothing.
@@ -5143,6 +5236,9 @@ _SHELL_ASSIGN_KEYWORDS = frozenset(
 _SHELL_ASSIGN_RE = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|)]*)")
 # bash expands $'...' after this classifier, so decode first.
 _ANSI_C_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
+_ANSI_C_OR_QUOTED_RE = re.compile(
+    _ANSI_C_RE.pattern + r"|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL
+)
 # bash concatenates quoted pieces (enviro''n), so strip quotes before the scan.
 _SHELL_QUOTE_RE = re.compile(r"['\"]")
 # [s] -> s, so .s[s]h is scanned as .ssh.
@@ -5510,12 +5606,20 @@ def _folded_str_literal(node) -> "str | None":
     return None
 
 
-def _decode_ansi_c(command: str, *, keep_one_word: bool = False) -> str:
+def _decode_ansi_c(
+    command: str,
+    *,
+    keep_one_word: bool = False,
+    as_run: bool = False,
+) -> str:
     """Decode bash ANSI-C quoted words (cat $'/etc/pass\x77d') so an escape-obfuscated path is
     visible to the scan. Fail-open: only adds detections. With ``keep_one_word`` the decoded text
-    cannot introduce new shell syntax, which is what bash does with it."""
+    cannot introduce new shell syntax, which is what bash does with it. ``as_run`` (comments are out)
+    skips a ``$'`` that other quotes hold."""
 
     def dec(m):
+        if m.group(1) is None:
+            return m.group(0)
         try:
             text = bytes(m.group(1), "utf-8").decode("unicode_escape")
         except (UnicodeDecodeError, ValueError):
@@ -5528,7 +5632,7 @@ def _decode_ansi_c(command: str, *, keep_one_word: bool = False) -> str:
             return "'" + body.replace("'", "'\\''") + "'"
         return _ANSI_C_SEPARATOR_RE.sub("_", text)
 
-    return _ANSI_C_RE.sub(dec, command)
+    return (_ANSI_C_OR_QUOTED_RE if as_run else _ANSI_C_RE).sub(dec, command)
 
 
 def _brace_range(lo: str, hi: str, step: "str | None") -> "list[str]":
@@ -8072,6 +8176,12 @@ def _shell_expansions(command: str, quoted: bool = True) -> "list[str]":
             continue
         if command.startswith("$((", i) or command.startswith("$[", i):
             end = _arithmetic_span(command, i)
+            if command[i + 1] == "(" and command[i:end].endswith(")") and command[end - 2] != ")":
+                # `$((ls) ; ls)` starts with a subshell.
+                end = _substitution_span(command, i)
+                found.append(command[i:end])
+                i = end
+                continue
             # A nested `$(` inside the arithmetic must still be scanned.
             i = i + 2 if _HAS_COMMAND_SUBST_RE.search(command[i:end]) else end
             continue
@@ -8727,7 +8837,7 @@ def _terminal_is_high_risk(
     if "<<" in command and _heredoc_feeds_risky_program(command, _depth):
         return True
     # shlex reads newlines as whitespace; ANSI-C quoting hides names.
-    decoded = _decode_ansi_c(command, keep_one_word = True)
+    decoded = _decode_ansi_c(command, keep_one_word = True, as_run = _as_run)
     normalized = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
     quoted_newlines_kept = (
         _separate_unquoted_newlines(decoded) if "\n" in decoded or "\r" in decoded else normalized
@@ -9130,7 +9240,8 @@ def _terminal_is_high_risk(
                 continue
             if shell_c_pending:
                 shell_c_pending = False
-                payload = " ".join(tokens[_tok_idx:])
+                raw = raw.replace(_ANSI_C_NEWLINE_MARK, "\n")
+                payload = " ".join(tokens[_tok_idx:]).replace(_ANSI_C_NEWLINE_MARK, "\n")
                 if _depth >= 3:
                     return True
                 if _terminal_is_high_risk(payload, _depth + 1):
@@ -9206,7 +9317,7 @@ def _terminal_is_high_risk(
                     scan_forward = False
                 current_command = base
                 command_arg_pending = base == "trap"
-                if base == "eval":
+                if base == "eval" and _as_run:
                     shell_c_pending = True
                 if base in _CHDIR_COMMANDS:
                     chdir_pending = True
@@ -11054,7 +11165,7 @@ def _host_path_lexings(text: str):
         (text, False),
     ):
         # Decoded like the approval classifier, or cat $'/home/u/x' prompts yet stays isolated.
-        decoded = _decode_ansi_c(command, keep_one_word = True)
+        decoded = _decode_ansi_c(command, keep_one_word = True, as_run = as_run)
         command = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
         for variant in {command, _expand_shell_assignments(_expand_param_defaults(command))}:
             lexer = shlex.shlex(variant, posix = True, punctuation_chars = ";&|()")
