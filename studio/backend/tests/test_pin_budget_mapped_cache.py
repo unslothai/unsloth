@@ -75,7 +75,6 @@ def test_same_live_set_reads_the_same_budget_on_either_lru_list(cg):
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 0, active_file = 20 * GIB, **common)
     on_active = dm._pin_budget_mib()
     assert on_inactive == on_active == 30 * 1024 - _reserve(70)
-    # The general reader is stricter.
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
 

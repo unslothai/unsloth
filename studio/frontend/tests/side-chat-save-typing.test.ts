@@ -77,6 +77,7 @@ function openSideChat(t: test.TestContext, messages: Record<string, unknown>[], 
     "@assistant-ui/react": { useAui: () => aui, useAuiState: () => false },
     "@hugeicons/core-free-icons": nothing,
     "@hugeicons/react": nothing,
+    "@/components/assistant-ui/composer-model-picker/context": nothing,
     "@/components/assistant-ui/thread": nothing,
     "@/components/ui/dropdown-menu": nothing,
     "@/components/ui/tooltip": nothing,
@@ -96,7 +97,6 @@ function openSideChat(t: test.TestContext, messages: Record<string, unknown>[], 
     "../thread-scroll-flag": nothing,
     "../utils/chat-thread-tombstones": { onChatThreadsDeleted() {} },
     "./chat-file-icon": { CHAT_FILE_ICON_BUTTON: "" },
-    "./side-chat-composer-model-picker": nothing,
   });
   const instance = call(elementNamed(SideChatHost({ active: true }), "SideChatInstance"));
   call(elementNamed(instance, "SideChatMemory"));

@@ -756,3 +756,28 @@ class CancelResult(ToolOutput):
     id: Optional[RouteText] = None
     cancelled: bool
     message: Optional[RouteText] = None
+
+
+class SharedApp(ToolOutput):
+    app_id: str
+    app: str
+    tools: list[str] = []
+    problem: Optional[RouteText] = None
+
+
+class AppTool(ToolOutput):
+    app_id: str
+    app: str
+    tool: str
+    description: str
+    input_schema: dict[str, Any]
+    needs_permission: bool
+
+
+class AppTools(ToolOutput):
+    apps: list[SharedApp]
+    tools: list[AppTool] = []
+
+
+class AppToolResult(ToolOutput):
+    text: str

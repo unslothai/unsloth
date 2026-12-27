@@ -649,10 +649,13 @@ def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch)
     import core.inference.video as V
 
     spy = _spoof(monkeypatch, tier_gib = 24)
-    monkeypatch.setattr(V, "_video_offload_vram_floor_mib", lambda pipe, plan: 30000)
+    monkeypatch.setattr(V, "_video_offload_vram_floor_mib", lambda pipe, plan, **k: 30000)
     with pytest.raises(RuntimeError, match = "needs about"):
         VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
     assert not spy.plans
+    monkeypatch.setattr("utils.hardware.other_programs_bytes", lambda *_a: 16 * 1024**3)
+    VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert spy.plans
 
 
 def test_generate_refuses_below_the_offload_floor(fake_runtime, monkeypatch, tmp_path):
@@ -681,6 +684,9 @@ def test_generate_refuses_below_the_offload_floor(fake_runtime, monkeypatch, tmp
     backend.generate(prompt = "a sloth", width = 256, height = 256, num_frames = 9, fps = 8)
     free["bytes"] = 20 * 1024**3
     with pytest.raises(RuntimeError, match = "needs about"):
+        backend.generate(prompt = "a sloth", width = 256, height = 256, num_frames = 9, fps = 8)
+    with monkeypatch.context() as beside_a_game:
+        beside_a_game.setattr("utils.hardware.other_programs_bytes", lambda *_a: 11 * 1024**3)
         backend.generate(prompt = "a sloth", width = 256, height = 256, num_frames = 9, fps = 8)
     free["bytes"] = 31 * 1024**3
     backend.generate(prompt = "a sloth", width = 256, height = 256, num_frames = 9, fps = 8)

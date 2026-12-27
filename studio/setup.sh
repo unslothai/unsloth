@@ -5371,6 +5371,9 @@ else
             : > "$WHISPER_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
         rm -f "$_WHISPER_LOG"
+    elif [ "$_WHISPER_STATUS" -eq 3 ] && [ ! -d "$WHISPER_CPP_DIR" ]; then
+        step "whisper.cpp" "another install is still running; run unsloth studio update once it has ended" "$C_WARN"
+        rm -f "$_WHISPER_LOG"
     elif [ "$_WHISPER_STATUS" -eq 3 ]; then
         step "whisper.cpp" "install busy; keeping existing runtime" "$C_WARN"
         rm -f "$_WHISPER_LOG"
@@ -5454,10 +5457,14 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
+    elif [ "$_AUDIO_CPP_STATUS" -eq 3 ] && [ ! -d "$AUDIO_CPP_DIR" ]; then
+        step "audio.cpp" "another install is still running; run unsloth studio update once it has ended" "$C_WARN"
     elif [ "$_AUDIO_CPP_STATUS" -eq 3 ]; then
         step "audio.cpp" "install busy; keeping existing runtime" "$C_WARN"
+    elif grep -Fq "keeping the installed runtime" "$_AUDIO_CPP_LOG"; then
+        step "audio.cpp" "update failed, existing runtime kept; run unsloth studio update to try again" "$C_WARN"
     else
-        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; retry setup or inspect verbose output; other audio engines remain available" "$C_WARN"
+        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; run unsloth studio update to try again; other audio engines remain available" "$C_WARN"
     fi
     rm -f "$_AUDIO_CPP_LOG"
 fi

@@ -779,6 +779,7 @@ export const es419 = {
     sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
+    quoted: "Esta llamada aparece palabra por palabra en un archivo, página o mensaje de este chat.",
   },
   askUser: {
     label: "Pregunta",
@@ -961,7 +962,7 @@ export const es419 = {
     title: "Redactor",
     draftPreview: "Vista previa con formato al escribir",
     draftPreviewDescription:
-      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia.",
+      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia. Los mensajes enviados también se muestran con formato.",
     richPaste: "Pegar texto con formato",
     richPasteDescription: "Pega enlaces, tablas y formato como Markdown. {shortcut} pega texto sin formato. Pronto, un editor de texto enriquecido completo.",
     showContext: "Uso de la ventana de contexto",
@@ -1695,6 +1696,8 @@ export const es419 = {
       askChanges: "Preguntar antes de hacer cambios",
       askAlways: "Preguntar siempre",
       allowAlways: "Permitir siempre",
+      shareAgents: "Compartir con agentes",
+      shareAgentsHint: "Los agentes conectados por MCP, como Claude Code, pueden usar esta app sin ver su inicio de sesión. No pueden ejecutar herramientas configuradas en “Preguntar”.",
       allSettings: "Toda la configuración",
       saveAnyway: "Guardar de todos modos",
       slackAccess: "Permisos de Slack",
@@ -5259,6 +5262,8 @@ export const es419 = {
         exportModel: "Exportar modelo",
         listMedia: "Contenido guardado",
         voices: "Voces",
+        findAppTools: "Buscar herramientas de apps",
+        useAppTool: "Usar apps compartidas",
         cancel: "Cancelar trabajo",
       },
       toolDescriptions: {
@@ -5284,6 +5289,8 @@ export const es419 = {
         exportModel: "Exportar un modelo entrenado, por ejemplo a GGUF.",
         listMedia: "Ver las imágenes, audios y videos guardados.",
         voices: "Listar, guardar, renombrar o eliminar voces.",
+        findAppTools: "Consultar qué pueden hacer las apps que compartes con los agentes.",
+        useAppTool: "Ejecutar una herramienta de una app que compartes con los agentes.",
         cancel: "Detener un trabajo en curso, como un entrenamiento o una exportación.",
       },
     },

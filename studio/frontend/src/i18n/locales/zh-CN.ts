@@ -713,6 +713,7 @@ export const zhCN = {
     sandboxedNoPaths: "仍在系统沙盒中运行。所列路径对其保持隐藏。",
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
+    quoted: "此调用逐字出现在本聊天的某个文件、网页或消息中。",
   },
   askUser: {
     label: "问题",
@@ -872,7 +873,7 @@ export const zhCN = {
     title: "消息输入",
     draftPreview: "输入时显示格式化预览",
     draftPreviewDescription:
-      "在输入框上方显示草稿，并渲染 Markdown、代码和表格。发送的内容不会改变。",
+      "在输入框上方显示草稿，并渲染 Markdown、代码和表格。发送的内容不会改变。已发送的消息也会以渲染后的格式显示。",
     richPaste: "粘贴富文本",
     richPasteDescription: "将链接、表格和格式粘贴为 Markdown。{shortcut} 粘贴纯文本。完整的富文本输入框即将推出。",
     showContext: "显示上下文窗口使用量",
@@ -1580,6 +1581,8 @@ export const zhCN = {
       askChanges: "更改前询问",
       askAlways: "始终询问",
       allowAlways: "始终允许",
+      shareAgents: "与智能体共享",
+      shareAgentsHint: "通过 MCP 连接的智能体（如 Claude Code）可以使用此应用，但看不到其登录信息。它们无法运行设为“询问”的工具。",
       allSettings: "所有设置",
       saveAnyway: "仍然保存",
       slackAccess: "Slack 权限",
@@ -4618,6 +4621,8 @@ export const zhCN = {
         exportModel: "导出模型",
         listMedia: "已保存媒体",
         voices: "语音",
+        findAppTools: "查找应用工具",
+        useAppTool: "使用共享应用",
         cancel: "取消工作",
       },
       toolDescriptions: {
@@ -4643,6 +4648,8 @@ export const zhCN = {
         exportModel: "导出训练好的模型，例如导出为 GGUF。",
         listMedia: "浏览已保存的图片、音频和视频。",
         voices: "列出、保存、重命名或删除声音。",
+        findAppTools: "查看与智能体共享的应用能做什么。",
+        useAppTool: "运行与智能体共享的应用中的工具。",
         cancel: "停止正在进行的工作，例如训练或导出。",
       },
     },
