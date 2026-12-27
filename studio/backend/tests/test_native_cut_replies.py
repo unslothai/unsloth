@@ -1033,6 +1033,37 @@ def test_a_model_that_writes_such_calls_again_ends(monkeypatch):
     assert len(_cards(writer)) == 4
 
 
+_THREE = "; ".join(_call("llama", f"echo {n}", "terminal") for n in range(3))
+
+
+@pytest.mark.parametrize("window", [4096, None])
+def test_a_whole_list_of_such_calls_is_one_card_too(monkeypatch, window):
+    writer = _Writer([_THREE, "1. item-1"], 4096)
+    writer.engine.models["m"]["context_length"] = window
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    assert ran == [] and shown == ["1. item-1"] and len(writer.prompts) == 2
+    start, end = _cards(writer)
+    assert all(call in end["result"] for call in _THREE.split("; "))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        f"Three calls:\n{_THREE}",
+        f"{_THREE}\n\nThese are three calls.",
+        f"```json\n{_THREE}\n```",
+        _THREE.replace("terminal", "shell"),
+        "[" + _THREE.replace(";", ",") + "]",
+        "; ".join(['{"name": "terminal", "version": 3}'] * 3),
+    ],
+    ids = ["words before", "words after", "a fence", "other tools", "an array", "no calls"],
+)
+def test_calls_in_an_answer_stay_the_text_they_are(monkeypatch, answer):
+    writer = _Writer([answer], 4096)
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    assert ran == [] and _cards(writer) == [] and shown[-1] == answer and len(writer.prompts) == 1
+
+
 @pytest.mark.parametrize("count", [1, 2])
 def test_one_or_two_such_calls_stay_the_text_they_are(monkeypatch, count):
     whole = "; ".join(

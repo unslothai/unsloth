@@ -274,6 +274,10 @@ class CutReplies:
                 if not cut and _half_written(self._parts(text)[1], calls_in):
                     cut = unfinished = True
                     stats["finish_reason"] = "length"
+        if bare and runs and not cut:
+            said = self._parts(text)[1]
+            if len(listed := bare(said) or ()) >= _LIST and not calls_in(said):
+                self.unrun = listed
         if not self._window or not cut or not (spent or unfinished):
             self.stopped = 0
             return self._ended(spent)

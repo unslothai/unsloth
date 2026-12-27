@@ -3717,7 +3717,11 @@ def bare_calls_alone(text: str, enabled_tool_names: Optional[set]) -> Optional[l
     while _call_begins(rest) and (end := _balanced_brace_end(rest, 0)) is not None:
         calls.append(rest[: end + 1])
         rest = rest[end + 1 :].lstrip(" \t\n\r;")
-    if rest and not rest.startswith("{"):
+    if (
+        rest
+        and not rest.startswith("{")
+        or any('"parameters"' not in call and '"arguments"' not in call for call in calls)
+    ):
         return None
     # A call that is spelled too badly to end hides the ones behind it.
     begins = [
