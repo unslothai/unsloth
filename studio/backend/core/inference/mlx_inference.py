@@ -710,12 +710,19 @@ def share_kv_rows(entries, base):
     return shared
 
 
-def kv_skeleton(entries, keeps_rows = None):
+def kv_skeleton(
+    entries,
+    keeps_rows = None,
+    *,
+    batched = False,
+):
     """Drop in-order KV rows (offset kept; only keeps_rows' rows if given), copy recurrent state; else None."""
     import mlx.core as mx
 
     classes = _kv_classes()
     recurrent = _cache_classes("ArraysCache")
+    language = sys.modules.get("mlx_vlm.models.qwen4_exp.language")
+    qsa = getattr(language, "QSAKVCache", None) if batched else None
     in_order = lambda entry: type(entry) in classes[0] + classes[1] and _rows_in_order(
         entry, classes
     )
@@ -727,6 +734,17 @@ def kv_skeleton(entries, keeps_rows = None):
         if (moves if keeps_rows else in_order)(entry):
             entry = copy.copy(entry)
             entry.keys = entry.values = None
+        elif (
+            type(entry) is qsa
+            and entry.offset > 0
+            and entry.keys is not None
+            and entry.values is not None
+        ):
+            # Indexer and pooling state belong to this prefix, only KV rows can come from retire.
+            entry = copy.copy(entry)
+            entry.keys = entry.values = None
+            for name, value in vars(entry).items():
+                setattr(entry, name, _copy_value(value, mx))
         elif keeps_rows is not None or isinstance(entry, recurrent):
             entry = _copy_value(entry, mx)
         else:
@@ -856,11 +874,15 @@ def fill_kv_skeleton(skeleton, final):
     if len(final) != len(skeleton):
         return False
     pairs = [
-        (entry, source) for entry, source in zip(skeleton, final) if type(entry) in plain + rings
+        (entry, source)
+        for entry, source in zip(skeleton, final)
+        if type(entry) in plain + rings or _moved(entry)
     ]
     if not all(
         type(source) is type(entry)
         and source.keys is not None
+        and source.values is not None
+        and min(source.keys.shape[2], source.values.shape[2]) >= entry.offset
         and getattr(source, "_idx", source.offset) == source.offset >= entry.offset
         for entry, source in pairs
     ):
@@ -1576,7 +1598,9 @@ class VLMBatchRowCache:
             self._skeletons = [
                 (len(ids), skeleton, is_replay)
                 for ids, held_entries, is_replay in held
-                if len(ids) <= prefix and (skeleton := kv_skeleton(held_entries))
+                if len(ids) <= prefix
+                and tuple(token_ids[: len(ids)]) == ids
+                and (skeleton := kv_skeleton(held_entries, batched = True))
             ]
         return cache, lengths
 
@@ -1589,7 +1613,9 @@ class VLMBatchRowCache:
         try:
             replay = token_count == self._replay
             skeleton = (
-                self._alone is not None and self._store.over_budget(cache) and kv_skeleton(cache)
+                self._alone is not None
+                and self._store.over_budget(cache)
+                and kv_skeleton(cache, batched = True)
             )
             if skeleton:
                 self._skeletons.append((token_count, skeleton, replay))
