@@ -19,7 +19,7 @@ class _Module(torch.nn.Module):
 def rocm(monkeypatch):
     def install(arch = "gfx1151", hip = "7.13.99004"):
         monkeypatch.setattr(torch.version, "hip", hip, raising = False)
-        monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+        u._rocm_card_takes_short_rows.cache_clear()
         monkeypatch.setattr(
             torch.cuda, "get_device_properties", lambda index = 0: SimpleNamespace(gcnArchName = arch)
         )
@@ -30,7 +30,8 @@ def rocm(monkeypatch):
     monkeypatch.setattr(u, "_flex_tuned_bwd_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_small_smem_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)
-    return install
+    yield install
+    u._rocm_card_takes_short_rows.cache_clear()
 
 
 def _mask(kind, length):
@@ -128,3 +129,30 @@ def test_flex_stays_where_the_rule_does_not_apply(rocm, monkeypatch, case):
     wrapped, calls = _count_flex(monkeypatch)
     wrapped(_Module(), *_inputs(150), _mask("sliding", 150), scaling = 0.05)
     assert calls == [150]
+
+
+@pytest.mark.parametrize(
+    "chips", [("gfx1036", "gfx1200"), ("gfx1200", "gfx1036"), ("gfx1036", "gfx1201")]
+)
+def test_the_card_of_the_tensor_decides(rocm, monkeypatch, chips):
+    """The graphics of a Ryzen processor (gfx1036) are often card 0. The current card must not matter."""
+    rocm()
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda index: SimpleNamespace(gcnArchName = chips[index])
+    )
+    wrapped, calls = _count_flex(monkeypatch)
+    q, k, v = _inputs(150)
+    for index, chip in enumerate(chips):
+        real = u._rocm_card_takes_short_rows
+        with monkeypatch.context() as patch:
+            asked = []
+            patch.setattr(
+                u,
+                "_rocm_card_takes_short_rows",
+                lambda i, index = index: asked.append(i) or real(index),
+            )
+            calls.clear()
+            wrapped(_Module(), q, k, v, _mask("sliding", 150), scaling = 0.05)
+        assert asked == [q.device.index]
+        assert calls == ([150] if chip == "gfx1200" else [])
