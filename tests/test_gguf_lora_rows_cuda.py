@@ -402,6 +402,14 @@ def test_a_lora_on_reordered_inputs_takes_one_launch(monkeypatch, ggml_type):
     assert D.GGUF_GENERIC_DECODE_STATS["lora"] - before == (2 if CARD else 0)
 
 
+def test_a_layer_moved_to_another_device_gets_a_new_buffer():
+    kept, order = {}, torch.randperm(8)
+    for device in ("cpu", "meta", "cpu"):
+        A = torch.ones(4, 8, device = device)
+        assert D._reordered(A, order.to(device), kept).device == A.device
+    assert len(kept) == 1
+
+
 def test_only_recorded_steps_take_the_one_launch_route(monkeypatch):
     monkeypatch.setattr(G, "_most_rows", lambda index: 32)
     monkeypatch.setattr(G.C, "arch", lambda index: 120)
@@ -539,6 +547,51 @@ def test_a_block_stays_whole_and_plain_steps_keep_their_code(monkeypatch, dynami
             assert len(graphs) == taken
             assert plain.isfinite().all() and torch.equal(again, plain)
     assert 2 in graphs
+
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_every_reordered_layer_of_a_chain_takes_one_launch_and_the_trained_lora(
+    monkeypatch, compiled
+):
+    source = inspect.getsource(D._with_lora)
+    assert source.count("or not x.is_cuda") == 1
+    monkeypatch.setattr(D, "_with_lora", D._with_lora)
+    exec(compile(source.replace("or not x.is_cuda", ""), D.__file__, "exec"), D.__dict__)
+    order = torch.randperm(256, generator = torch.Generator().manual_seed(2))
+    chain = torch.nn.Sequential(*(_lora_layer(12, 256, 256, "cpu") for _ in range(4))).eval()
+    for layer in chain:
+        layer.base_layer._set_input_permutation(order)
+        layer.base_layer.compute_dtype = torch.bfloat16
+        layer.__dict__[D._ROWS] = {"default": ((1, 32),)}
+        D._own_launches(layer.base_layer)
+    taken = []
+
+    def backend(graph, inputs):
+        nodes = sum("gguf_lora_step" in str(node.target) for node in graph.graph.nodes)
+        return lambda *args: taken.append(nodes) or graph(*args)
+
+    if not compiled:
+        real = D._lora_op
+        monkeypatch.setattr(D, "_lora_op", lambda *args: taken.append(1) or real(*args))
+    run = torch.compile(chain, backend = backend) if compiled else chain
+    x = torch.randn(4, 1, 256, dtype = torch.bfloat16) * 1e-3
+    with torch.no_grad():
+        for _ in range(2):
+            want = x.double()
+            for layer in chain:
+                A, B = (
+                    part["default"].weight.bfloat16().double()
+                    for part in (layer.lora_A, layer.lora_B)
+                )
+                W = layer.base_layer.dequantize_weight(torch.float32).double()
+                want = want @ (W + layer.scaling["default"] * (B @ A)).T
+            taken.clear()
+            with _recorded_step():
+                y = run(x)
+            assert taken == ([4] if compiled else [1] * 4)
+            assert (y.double() - want).norm() < 0.03 * want.norm()
+            for layer in chain:
+                layer.lora_A["default"].weight.mul_(-3)
 
 
 def test_a_model_without_packed_layers_gets_no_hook(monkeypatch):

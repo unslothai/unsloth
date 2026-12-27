@@ -86,12 +86,13 @@ def _casts(A, B, dtype):
 
 
 def _reordered(A, permutation, kept):
-    """A for inputs in the order of the weight's blocks. Copied on every step: a graph that replays sees a trained adapter."""
+    """A in the order of the weight's blocks, copied on every step: a replayed graph sees a trained adapter."""
     key = ("A", A.shape, A.dtype)
-    if key not in kept:
+    found = kept.get(key)
+    if found is None or found.device != A.device:
         with torch.inference_mode(False):
-            kept[key] = torch.empty(A.shape, dtype = A.dtype, device = A.device)
-    return torch.index_select(A, 1, permutation, out = kept[key])
+            found = kept[key] = torch.empty(A.shape, dtype = A.dtype, device = A.device)
+    return torch.index_select(A, 1, permutation, out = found)
 
 
 @torch.library.custom_op("unsloth::gguf_lora_step", mutates_args = ())

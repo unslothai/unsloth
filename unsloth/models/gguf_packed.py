@@ -842,9 +842,9 @@ class UnslothGGUFLinear(nn.Linear):
         if (
             not self.training
             and x.is_cuda
-            and not getattr(gguf_ops(), "fused_bias_per_value", True)
+            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
         ):
-            return None  # older zoo kernels unpack the whole weight for a per-row delta
+            return None  # not timed on Radeon; older zoo kernels unpack the whole weight for a per-row delta
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
