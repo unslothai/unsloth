@@ -242,6 +242,14 @@ def _backend_for(filename: Any, diffusers: bool = False) -> Optional[str]:
     return None
 
 
+def open_options(path: Any) -> dict[str, str]:
+    """For a direct ``safe_open``, which the patched loaders do not cover."""
+    from safetensors import safe_open
+
+    pread = _supports_backend(safe_open) and _backend_for(path, diffusers = True) == "pread"
+    return {"backend": "pread"} if pread else {}
+
+
 def _core_pread_below(safe_open: Any) -> bool:
     # unsloth's Windows pread patch (transformers < 5.17) may sit underneath
     fn = safe_open
@@ -463,8 +471,7 @@ def pread_safetensors(
 
 
 def shared_memory_loads() -> Any:
-    """A scope for whole runs that load models: on an NVIDIA chip that shares its memory with the CPU (DGX Spark)
-    a copy from a mapped file to the GPU runs at about 0.13 GB/s, so shards are read into memory first."""
+    """DGX Spark copies a mapped file to the GPU at about 0.13 GB/s, so a whole run reads its shards first."""
     from .host_pinning import cuda_is_integrated
     return (
         pread_safetensors(integrated_cuda = True)
