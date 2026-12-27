@@ -662,6 +662,10 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeyp
     binary = _build(tmp_path, dict([model, common, cuda]))
     off = ([], {})
     assert _run(binary, args, **card) == ([tree], {tree: "32", compact: "1"})
+    # Typing the default changes nothing.
+    for value in ("auto", "-1"):
+        assert _run(binary, [*args, "--spec-draft-ngl", value], **card)[0] == [tree]
+    assert _run(binary, [*args, "--spec-draft-ngl", "0"], **card) == off
     for change in (
         dict(cuda_sm = 89),
         dict(gpu_free_mib = [22000]),
