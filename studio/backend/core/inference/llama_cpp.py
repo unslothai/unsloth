@@ -42679,8 +42679,8 @@ class LlamaCppBackend:
     _CUDA_HANG_NOTICE = (
         "The NVIDIA driver ended llama-server because the graphics card did not answer in time. "
         "Studio restarted it without recorded CUDA graphs, which usually helps, but not always. "
-        "Until you load the model again, replies can be written more slowly: not measurably in our "
-        f"test, 10 to 30% in reports from others. {_CUDA_HANG_RETRY_ENV}=0 turns this off."
+        "Until you load the model again, replies can be written more slowly; how much depends on "
+        f"the model. {_CUDA_HANG_RETRY_ENV}=0 turns this off."
     )
     _CUDA_HANG_AGAIN = (
         "The NVIDIA driver ended llama-server again because the graphics card did not answer in "
