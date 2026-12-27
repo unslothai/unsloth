@@ -63,7 +63,9 @@ def test_a_trainer_without_a_count_is_plain_data_parallel():
 
 
 @pytest.mark.parametrize("change", [lambda base: base, _calls_super, _wrapped])
-@pytest.mark.parametrize("config", [None, SimpleNamespace(tp_size = 2, non_data_parallel_size = 2)])
+@pytest.mark.parametrize(
+    "config", [None, SimpleNamespace(tp_size = 2, cp_size = 1, sp_size = 1, non_data_parallel_size = 2)]
+)
 def test_factor_matches_the_installed_trainer(config, change):
     trainer = object.__new__(change(Trainer))
     trainer.model = SimpleNamespace(_tp_size = 2)

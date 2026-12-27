@@ -235,7 +235,8 @@ def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
 
 
 @pytest.mark.parametrize(
-    "config", [None, types.SimpleNamespace(tp_size = 2, non_data_parallel_size = 2)]
+    "config",
+    [None, types.SimpleNamespace(tp_size = 2, cp_size = 1, sp_size = 1, non_data_parallel_size = 2)],
 )
 def test_tensor_parallel_ranks_give_the_loss_of_one_process(config):
     # Two data parallel ranks x two tensor parallel ranks, counted by the installed Trainer.
