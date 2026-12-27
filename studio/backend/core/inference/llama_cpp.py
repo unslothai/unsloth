@@ -17878,7 +17878,6 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
-# RTX 30 (an RTX 3060 behind PCIe 3 x16) and RTX 50.
 _QWEN4_12GB_LEND_SMS = frozenset({86, 120})
 
 
@@ -18529,7 +18528,7 @@ _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
 _QWEN4_STEP_KERNELS = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE")
-_QWEN4_STEP_EXPERT_SMS = frozenset({86, 89})  # on 86 only where the rows they require are set
+_QWEN4_STEP_EXPERT_SMS = frozenset({86, 89})
 _QWEN4_STEP_EXPERT_KERNELS = (
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
@@ -18567,11 +18566,10 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Timed on an RTX 3060 only together with the prompt switches of ``_QWEN4_12GB_LEND_SMS``."""
     return env.get("LLAMA_MOE_PROMPT_CHAIN_LAYER") == "1" and _qwen4_step_kernels(cmd, env)
 
 
-# Faster only on these cards (89 = RTX 40, 86 = RTX 30). Any quant: llama.cpp skips what it cannot join.
+# Faster only on these cards (89 = RTX 40, 86 = RTX 30), and on 86 only with the LAYER prompt switch.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (
