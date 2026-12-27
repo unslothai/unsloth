@@ -4,7 +4,6 @@
 import type { GpuDropout } from "@/hooks/use-system";
 import { withTimeFormat } from "../lib/time-format.ts";
 
-/** Per drop, so the next one shows again after this one is dismissed. */
 export function dropoutKey(drop: GpuDropout): string {
   return `${drop.pci_id}@${drop.lost_at}`;
 }

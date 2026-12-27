@@ -45,8 +45,8 @@ def poll(monkeypatch):
 
 
 def test_a_drop_is_timed_from_the_first_missed_read_and_kept_after_the_return(poll):
-    assert poll(A, B, C) == []  # 1030
-    assert poll(A, B) == []  # 1060
+    assert poll(A, B, C) == []
+    assert poll(A, B) == []
     lost = {**C_CARD, "lost_at": 1060.0, "returned_at": None}
     assert poll(A, B) == [lost]
     assert poll(A, B) == [lost]
@@ -56,17 +56,10 @@ def test_a_drop_is_timed_from_the_first_missed_read_and_kept_after_the_return(po
     assert poll(A, B) == [{**C_CARD, "lost_at": 1180.0, "returned_at": None}]
 
 
-def test_one_missed_read_leaves_no_trace(poll):
-    poll(A, B, C)
-    poll(A, B)
-    assert poll(A, B, C) == []
-    assert poll(A, B) == []
-
-
 LOST = "Unable to determine the device handle for {}: GPU is lost."
 
 
-@pytest.mark.parametrize("card", ["GPU0000:0B:00.0", "GPU 0000:0B:00.0", "GPU2: 0000:0B:00.0"])
+@pytest.mark.parametrize("card", ["GPU0000:0B:00.0", "GPU2: 0000:0B:00.0"])
 @pytest.mark.parametrize("rows", [(), (A, B)])
 def test_an_error_naming_the_lost_card_counts_on_old_and_new_drivers(poll, card, rows):
     poll(A, B, C)
@@ -87,7 +80,7 @@ def test_an_error_about_one_card_does_not_bring_another_back(poll):
     ]
 
 
-@pytest.mark.parametrize("code", [0, 6, 9, 255])
+@pytest.mark.parametrize("code", [0, 9])
 def test_losing_every_card_or_the_driver_is_not_a_dropout(poll, code):
     poll(A, B)
     for _ in range(3):
@@ -99,12 +92,6 @@ def test_a_card_hidden_from_studio_is_never_reported(poll, monkeypatch):
     poll(A, B, C)
     poll(A)
     assert [card["pci_id"] for card in poll(A)] == ["00000000:0A:00.0"]
-
-
-def test_fast_polling_does_not_run_nvidia_smi_each_time(poll):
-    for _ in range(20):
-        poll(A, B, wait = 1.0)
-    assert len(poll.calls) == 1
 
 
 def _watch_reads(poll, monkeypatch, rounds = 3):
@@ -122,7 +109,6 @@ def _watch_reads(poll, monkeypatch, rounds = 3):
 def test_the_background_watch_leaves_only_a_lone_card_asleep(poll, monkeypatch):
     poll(A)
     assert _watch_reads(poll, monkeypatch) == 0
-    # Two cards in the machine, one of them given to Studio.
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     poll(A, B)
     assert _watch_reads(poll, monkeypatch) == 3

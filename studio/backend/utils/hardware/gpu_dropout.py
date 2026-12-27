@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA cards that answered earlier in this process and no longer do; other vendors cannot prove it."""
+"""NVIDIA cards that answered earlier and no longer do."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ logger = get_logger(__name__)
 
 _CHECK_EVERY_S = 30.0
 _WATCH_EVERY_S = 60.0
-# A child stuck in the driver may never exit, so do not start another soon.
+# A child stuck in the driver may never exit.
 _HUNG_BACKOFF_S = 900.0
-# "...device handle for GPU0000:0B:00.0: GPU is lost.", or "GPU2: 0000:0B:00.0: ..." on newer drivers.
+# "GPU0000:0B:00.0", or "GPU2: 0000:0B:00.0" on newer drivers.
 _LOST_CARD = re.compile(
     r"device handle for GPU\s*(?:\d+:\s+)?([0-9a-f]+:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])",
     re.IGNORECASE,
@@ -65,7 +65,7 @@ def _record(result: subprocess.CompletedProcess) -> None:
         for bus_id in _LOST_CARD.findall(f"{result.stdout or ''}\n{result.stderr or ''}")
     }
     absent = {uuid for uuid, card in _seen.items() if card["bus"] in lost} - present
-    # A failed read can stop early, and all gone at once is a driver restart or a laptop GPU switched off.
+    # A failed read can stop early; all gone at once is a driver restart or a laptop GPU switched off.
     if result.returncode == 0 and present:
         absent |= set(_seen) - present
 
@@ -118,8 +118,6 @@ def check(timeout: float = 5) -> None:
 
 
 def dropouts() -> list[dict[str, Any]]:
-    """Each card's latest drop, kept after it returns: a loose riser comes and goes."""
-    # The watch skips a lone card, so it is read while someone is looking.
     if _most_listed == 1:
         check()
     with _lock:
@@ -132,7 +130,7 @@ def dropouts() -> list[dict[str, Any]]:
 def _watch(stop: threading.Event) -> None:
     check(timeout = 20)
     while not stop.wait(_CHECK_EVERY_S if _suspects else _WATCH_EVERY_S):
-        # nvidia-smi wakes a sleeping laptop GPU, so a lone card is left alone.
+        # nvidia-smi wakes a sleeping laptop GPU.
         if _most_listed != 1:
             check(timeout = 20)
 
