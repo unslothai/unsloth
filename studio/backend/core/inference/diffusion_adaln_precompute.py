@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import inspect
 import os
@@ -120,15 +121,19 @@ class AdaLNTable(_torch().nn.Module):
         return f"{self.site_name}, kind={self.kind}, in={self.in_features}, out={self.out_features}"
 
 
-class _LinearTable(AdaLNTable, _torch().nn.Linear):
+@functools.lru_cache(maxsize = 1)
+def _linear_table() -> type:
     """What a stand-in is while an adapter loads: PEFT wraps only layers whose kind it knows."""
 
-    # diffusers and PEFT take shapes and the dtype from them
-    weight = property(lambda self: self._unsloth_orig.weight)
-    bias = property(lambda self: self._unsloth_orig.bias)
+    class LinearTable(AdaLNTable, _torch().nn.Linear):
+        # diffusers and PEFT take shapes and the dtype from them
+        weight = property(lambda self: self._unsloth_orig.weight)
+        bias = property(lambda self: self._unsloth_orig.bias)
 
-    def _save_to_state_dict(self, destination: Any, prefix: str, keep_vars: bool) -> None:
-        self._unsloth_orig._save_to_state_dict(destination, prefix, keep_vars)
+        def _save_to_state_dict(self, destination: Any, prefix: str, keep_vars: bool) -> None:
+            self._unsloth_orig._save_to_state_dict(destination, prefix, keep_vars)
+
+    return LinearTable
 
 
 class _Adapter:
@@ -790,7 +795,7 @@ def takes_adapters(model: Any) -> Any:
         yield
         return
     for stand in st.stand_ins:
-        stand.__class__ = _LinearTable
+        stand.__class__ = _linear_table()
     try:
         yield
     finally:
