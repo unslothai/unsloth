@@ -58,7 +58,6 @@ def plans(tmp_path_factory):
     H.needs_fork()
     return H.plan_variants(
         tmp_path_factory.mktemp("commit_left"),
-        # Qwen4 spends a part of the memory left on a larger micro-batch, so both plans keep 512.
         [(CELLS, KEEP_512, RELEASE), (CELLS, {SWITCH: "0", **KEEP_512}, RELEASE)],
         PROFILES,
     )

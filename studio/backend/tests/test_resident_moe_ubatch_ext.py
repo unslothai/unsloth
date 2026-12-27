@@ -229,7 +229,7 @@ def _spark_now() -> dict:
 
 
 def test_spark_win_qwen4_commit_floor_counts_what_the_plan_misses():
-    # Measured at 399,616 tokens: 4,826 MiB left where the plan had 7,227.
+    # MiB left on an RTX Spark at 399,616 tokens.
     planned, measured = 7227, 4826
     floor = lc._SPARK_WIN_UBATCH_COMMIT_LEFT_MIB
     assert floor <= planned
@@ -250,7 +250,7 @@ def test_spark_win_qwen4_manual_context_keeps_the_commit_floor(tmp_path):
     (plans,) = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)
     roomy, tight = (plans[c["id"]][2] for c in cells)
     assert H.flag(roomy, "-ub", "--ubatch-size") == "4096"
-    # 4096 and 2048 fit here too, but would leave Windows under 4 GiB.
+    # 4096 and 2048 fit too, but would leave Windows under 4 GiB.
     assert H.flag(tight, "-ub", "--ubatch-size") == "1024"
     assert H.flag(tight, "-c", "--ctx-size") == "262144"
 
@@ -330,7 +330,6 @@ def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp
         off_ctx = H.flag(off[cid][0]["argv"], "-c", "--ctx-size")
         for plan in (default, on):
             ctx = H.flag(plan[cid][0]["argv"], "-c", "--ctx-size")
-            # Qwen4's larger micro-batch comes with shared compute buffers, which may leave more room.
             assert ctx == off_ctx or ("qwen4" in cid and int(ctx) > int(off_ctx))
         if cid != gemma_cid and "qwen4" not in cid:
             assert default[cid][1] == off[cid][1], (cid, default[cid][1], off[cid][1])
