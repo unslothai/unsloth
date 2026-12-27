@@ -4130,6 +4130,45 @@ def _torchao_apply(
 _torchao_apply.__name__ = "_apply"
 
 
+class _Float8TensorLinearAdd(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, delta, X, weight):
+        from ..kernels.fp8 import fp8_linear_onto
+        from ..kernels.utils import _fp8_add_operands
+
+        ctx.weight = weight
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, X, codes, scale, product = torch.bfloat16)
+
+    @staticmethod
+    def backward(ctx, dY):
+        return dY, dY @ ctx.weight.dequantize().to(dY.dtype), None
+
+
+def _float8_tensor_lora_add(self, x):
+    """Returns fn(delta) = delta + this layer's output without its bias, rounded once; None if it cannot.
+    Gemma 4 E2B on an RTX 4060 Ti: a whole step takes the same time at 512 tokens and 2% less at 2 x 1,024 and up."""
+    from ..kernels.fp8 import fp8_linear_onto
+    from ..kernels.utils import _fp8_add_operands
+
+    weight = self.weight
+    if (
+        weight.requires_grad
+        or x.dtype is not torch.bfloat16
+        or weight.device != x.device
+        or _fp8_add_operands(weight, None) is None
+    ):
+        return None
+
+    def add(delta):
+        if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
+            return _Float8TensorLinearAdd.apply(delta, x, weight)
+        codes, scale = _fp8_add_operands(weight, None)
+        return fp8_linear_onto(delta, x, codes, scale, product = torch.bfloat16)
+
+    return add
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4152,6 +4191,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         ):
             forward = types.MethodType(_float8_tensor_linear_forward, module)
             setattr(module, forward_slot(module), forward)
+            if isinstance(getattr(weight, "data", weight), Float8Tensor):
+                module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
