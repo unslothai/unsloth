@@ -550,7 +550,7 @@ def runtime_ok() -> bool:
 # ROCm runs only the layout-preserving RMS norm: MIOpen convs are slower on channels-last output.
 ROCM_ENV = "UNSLOTH_VAE_FUSED_ROCM"
 _ROCM_ARCHS = frozenset({"gfx1151"})
-_ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage"})
+_ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage", "AutoencoderKLWan"})
 _ROCM_BLOCK_S = 128
 _ROCM_BLOCK_C = 16
 

@@ -429,9 +429,7 @@ def test_memory_estimate_counts_one_strip_of_winograd_buffers(monkeypatch):
     # Wan 2.2 decoder, 720p, 384 channels, 4 frames with cache
     route, extra, _biggest = R.plan(k, *_WAN_720P)
     assert route.name.startswith("WINOGRAD_HW")
-    whole = (
-        36 * 4 * 44 * 80 * 384 * 2 + 36 * 2 * 44 * 80 * 384 * 4
-    )  # V + M of the frame in one piece: 0.7 GiB
+    whole = 36 * (4 + 2) * 44 * 80 * 384 * 2  # V + M of the frame in one piece: 0.5 GiB
     rows = real_utils.winograd_strip_rows(384, 4, 2, 384, 44, 80)
     assert 1 <= rows < 44 and whole * rows // 44 <= real_utils.WINOGRAD_STRIP_BYTES
     out, filters = 384 * 2 * 176 * 320 * 2, 3 * 36 * 384 * 384 * (2 + 4)
@@ -564,11 +562,12 @@ for (wino, N, c, D, H, W, K, k, s, p) in [
     (False, 1, 160, 2, 20, 12, 96, (3, 3, 3), 1, (1, 1, 1)),
     (True, 1, 160, 4, 28, 28, 96, (3, 3, 3), 1, (0, 1, 1)),
     (True, 2, 160, 4, 18, 21, 96, (3, 3, 3), 1, (0, 1, 1)),
+    (True, 1, 160, 4, 10, 70, 96, (3, 3, 3), 1, (0, 1, 1)),
     (False, 1, 16, 3, 8, 8, 16, (1, 3, 3), (1, 2, 2), 0),
 ]:
     C.ALLOW_WINOGRAD, C.WINOGRAD_MIN_TILES = wino, 30
     # Two tile rows per strip (the last strip has one), so every strip offset is used.
-    _utils.WINOGRAD_STRIP_BYTES = 36 * -(-W // 4) * (D * -(-c // 64) * 64 * 2 + D * K * 4) * 2
+    _utils.WINOGRAD_STRIP_BYTES = 36 * -(-W // 4) * (D * -(-c // 64) * 64 + D * K) * 2 * 2
     x = torch.randn(N, c, D, H, W, dtype = torch.float16)
     w = (torch.randn(K, c, *k) * 0.05).half()
     b = torch.randn(K).half()
@@ -580,7 +579,7 @@ for (wino, N, c, D, H, W, K, k, s, p) in [
     assert y.dtype == x.dtype and y.shape == ref.shape and rel < 1e-2, (k, rel)
     if wino:  # points 0, +-1, +-2 give 3.0e-3 here
         print("winograd", (D, H, W), "%.2e" % rel)
-        assert rel < 1.8e-3, rel
+        assert rel < 2.2e-3, rel
 assert seen == {
     (False, "ONE_X_ONE_X_ONE"), (False, "GENERAL"), (False, "CBLOCKED_NCDHW"), (True, "WINOGRAD_HW")
 }, seen

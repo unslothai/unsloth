@@ -206,11 +206,29 @@ def test_install_rocm_skips_other_classes_and_archs(rocm, monkeypatch):
         up_block_types = ("UpDecoderBlock2D",) * 2, latent_channels = 4, norm_num_groups = 32, layers_per_block = 1,
     )  # fmt: skip
     assert F.install(kl) == 0 and not any("forward" in m.__dict__ for m in kl.modules())
-    wan = diffusers.AutoencoderKLWan(base_dim = 16, z_dim = 4, dim_mult = [1, 2], num_res_blocks = 1)
-    assert F.install(wan) == 0  # video decode (temporal caches) not measured on ROCm
     rocm["arch"] = "gfx1201"
     vae = _qwen21()
     assert F.install(vae) == 0 and not any("forward" in m.__dict__ for m in vae.modules())
+
+
+def test_a_wan_clip_decodes_the_same_through_the_norm_pass(rocm, monkeypatch):
+    """Several latent frames, so the decoder's caches of earlier frames are used too."""
+    calls = _fake_kernel(monkeypatch)
+    diffusers = pytest.importorskip("diffusers")
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKLWan(
+        base_dim = 16, z_dim = 4, dim_mult = [1, 2], num_res_blocks = 1, temperal_downsample = [True]
+    ).eval()
+    z = torch.randn(1, 4, 3, 6, 10)
+    with torch.inference_mode():
+        ref = vae.decode(z, return_dict = False)[0]
+        assert F.install(vae) > 0
+        out = vae.decode(z, return_dict = False)[0]
+    assert ref.shape[2] > 1 and torch.allclose(out, ref, atol = 1e-5)
+    assert calls
+    F.uninstall(vae)
+    with torch.inference_mode():
+        assert torch.equal(vae.decode(z, return_dict = False)[0], ref)
 
 
 def test_rocm_nonfusable_input_runs_stock_and_is_counted(rocm):

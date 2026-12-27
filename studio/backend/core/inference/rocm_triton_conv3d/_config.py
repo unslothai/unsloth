@@ -357,14 +357,14 @@ TABLES = {
                 "BLOCK_N": 64,
                 "GROUP_SIZE_M": 8,
                 "num_stages": 1,
-                "num_warps": 2,
+                "num_warps": 4,
             },
         },
         "CONV3D-WINO-HW-F4X3-INPUT": {
-            "any": {"BLOCK_T": 8, "BLOCK_C": 32, "num_stages": 1, "num_warps": 8},
+            "any": {"BLOCK_T": 16, "BLOCK_C": 32, "num_stages": 1, "num_warps": 8},
         },
         "CONV3D-WINO-HW-F4X3-OUTPUT": {
-            "any": {"BLOCK_T": 8, "BLOCK_K": 32, "num_stages": 1, "num_warps": 8},
+            "any": {"BLOCK_T": 16, "BLOCK_K": 32, "num_stages": 1, "num_warps": 8},
         },
     }
 }

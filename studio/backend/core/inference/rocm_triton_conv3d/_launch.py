@@ -497,7 +497,7 @@ def _launch_winograd_hw_f4x3(
     gemm_config = _get_config_wino_hw_gemm()
     spare = gemm_config["BLOCK_M"] * C_pad  # the last program of the GEMM reads past the end
     V = torch.empty(36 * T_v * C_pad + spare, device = x_in.device, dtype = transform_dtype)
-    M = torch.empty((36, T_out, K_out), device = x_in.device, dtype = torch.float32)
+    M = torch.empty((36, T_out, K_out), device = x_in.device, dtype = transform_dtype)
     output_config = _get_config_wino_hw_output()
 
     for row0 in range(0, tile_H, rows):

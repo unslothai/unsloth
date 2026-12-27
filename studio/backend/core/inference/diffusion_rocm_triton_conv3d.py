@@ -208,7 +208,7 @@ def plan(
             tiles = winograd_strip_rows(c_pad, D, OD, K, tile_h, tile_w) * tile_w
             v = 36 * D * tiles * c_pad
             m = 36 * OD * tiles * K
-            extra += v * 2 + m * 4 + 3 * 36 * K * c_pad * 2 + 3 * 36 * K * C * 4
+            extra += (v + m) * 2 + 3 * 36 * K * c_pad * 2 + 3 * 36 * K * C * 4
             biggest = max(biggest, v, m, 3 * 36 * K * c_pad)
     return route, extra, biggest
 
