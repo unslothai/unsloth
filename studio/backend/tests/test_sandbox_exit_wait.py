@@ -49,6 +49,7 @@ def _spawn(script):
 
 
 def _open_pidfds():
+    """Only the descriptors under test: other threads open and close files of their own."""
     if not os.path.isdir("/proc/self/fd"):
         return None
     count = 0

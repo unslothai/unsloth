@@ -342,6 +342,7 @@ def test_cold_codex_resolves_vision_before_offering_viewer(monkeypatch, enabled)
 
 
 def _open_in(folder):
+    """Only the descriptors under test: other threads open and close files of their own."""
     count = 0
     for fd in os.listdir("/proc/self/fd"):
         try:

@@ -8,6 +8,8 @@ import threading
 
 
 class LoopProbe:
+    """Slow work that ends once the event loop has run, so a paused machine cannot change the answer."""
+
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.loop_ran = threading.Event()
