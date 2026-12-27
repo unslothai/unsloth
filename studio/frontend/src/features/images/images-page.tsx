@@ -3361,7 +3361,7 @@ export function ImagesPage({
     setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
     setLocalizedLayer(null);
     setLocalizedColors([]);
-    // An edit larger than the model makes now cannot be repeated: match Image 1 instead of the largest size.
+    // An edit over the model's limit cannot be repeated at its own size, so it matches Image 1.
     const overLimit =
       reopened === "edit" &&
       (Math.max(base.width, base.height) > sizeLimits.maxSide ||

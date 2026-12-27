@@ -59779,7 +59779,6 @@ async def _generate_diffusion_image_run(
                     )
             loaded = status is not None and status.get("loaded")
             size = default_txt2img_size(status) if loaded and request.init_image is None else None
-            # An edit-only model edits without the workflow field too.
             size_omitted = bool(
                 loaded and request.init_image is not None and status.get("workflows") == ["edit"]
             )

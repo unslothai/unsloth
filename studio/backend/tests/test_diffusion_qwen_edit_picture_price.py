@@ -66,7 +66,6 @@ def _edit(backend, pictures, **kwargs):
 
 
 def _large_edit(backend):
-    # past the family's own output limit, to reach the refusal
     family = dataclasses.replace(
         backend._state.family, max_output_side = 3072, max_output_pixels = 3072 * 3072
     )

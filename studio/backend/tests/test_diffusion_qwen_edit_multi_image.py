@@ -95,7 +95,6 @@ def test_extra_images_reach_the_pipeline_in_request_order(qwen_edit):
     images = pipe.last_kwargs["image"]
     assert isinstance(images, list) and len(images) == 3
     assert [img.getpixel((0, 0)) for img in images] == COLORS
-    # The output takes the source's shape, not the last image's.
     assert (pipe.last_kwargs["width"], pipe.last_kwargs["height"]) == (1184, 896)
 
 

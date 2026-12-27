@@ -7203,7 +7203,6 @@ class SdCppDiffusionBackend:
         full_fidelity = self._native_reference_fidelity(state)
         conditioning["alpha"] = full_fidelity
         notes: list[str] = []
-        # Notes cover the unified family's RGBA path; edit-only families are RGB.
         if "edit" in workflows and getattr(state.family, "unified_edit", False):
             if not full_fidelity:
                 notes.append(

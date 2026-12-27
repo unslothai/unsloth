@@ -137,7 +137,6 @@ class DiffusionFamily:
     # Never infer from reference: a reference family is not necessarily trained to edit.
     unified_edit: bool = False
     reference_edit: bool = False
-    # Edit-only, but the output size is chosen: about 1 MP at Image 1's shape unless the request names one.
     edit_output_size: bool = False
     layer_count: int = 0
     layer_resolution: int = 640

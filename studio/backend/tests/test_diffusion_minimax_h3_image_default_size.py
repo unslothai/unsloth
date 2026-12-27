@@ -91,7 +91,6 @@ class _Engine:
         ("sdxl", {}, (1024, 1024)),
         ("minimax-h3-image", {"workflow": "edit", "init_image": "x"}, (None, None)),
         ("minimax-h3-image", {"init_image": "x"}, (1024, 1024)),
-        # an edit-only model needs no workflow field; a named size is a choice for every model
         ("qwen-image-edit", {"init_image": "x"}, (None, None)),
         ("qwen-image-edit", {"workflow": "edit", "init_image": "x"}, (None, None)),
         ("qwen-image-edit", {"init_image": "x", "width": 1920, "height": 1088}, (1920, 1088)),

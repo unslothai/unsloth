@@ -262,7 +262,7 @@ def test_server_body_carries_the_source_as_the_one_ref_image(
         workflow = "edit",
     )
     body = server.payloads[-1]
-    size = (768, 496) if fam is KONTEXT else (1280, 832)  # Qwen-Image-Edit renders about 1 MP
+    size = (768, 496) if fam is KONTEXT else (1280, 832)
     assert (body["width"], body["height"]) == size
     assert body["sample_params"]["guidance"] == expect_guidance
     for key, value in expect_sampling.items():

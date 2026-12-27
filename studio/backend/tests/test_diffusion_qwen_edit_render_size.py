@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Edit renders about 1 MP at the photo's shape, as its own pipeline does, or the size a request names."""
-
 from __future__ import annotations
 
 import io
@@ -33,7 +31,6 @@ PHOTOS = [
 
 
 def _makers(width, height):
-    """diffusers pipeline_qwenimage_edit_plus.calculate_dimensions(1024 * 1024, width / height)."""
     ratio = width / height
     w = math.sqrt(1024 * 1024 * ratio)
     return round(w / 32) * 32, round(w / ratio / 32) * 32
@@ -90,7 +87,6 @@ def test_a_named_size_wins(qwen_edit):  # noqa: F811
 @pytest.mark.parametrize("photo", [*PHOTOS, (2560, 1080), (1080, 2560)])
 def test_the_native_engine_renders_the_same_size_without_a_border(photo):
     size = match_source_size(QWEN, photo, 1024)
-    # the reference is the photo scaled to the output, never padded in white
     assert _native(photo) == _native(photo, *size) == (size, size)
     assert _native((1920, 1080), 1024, 1024) == ((1024, 1024), (1920, 1920))
 
