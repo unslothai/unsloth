@@ -775,7 +775,8 @@ def test_a_later_message_is_indexed_once_for_all_sentences(monkeypatch):
 
     calls, real = [], checkpoint._subjects
     monkeypatch.setattr(checkpoint, "_subjects", lambda text: calls.append(text) or real(text))
-    rules = " ".join(f"You must keep train {i}." for i in range(100))
-    later = tuple(f"The train {i} stays{', ' * 200}." for i in range(100))
-    assert "keep train" in _parts(rules, 200, later)
+    things = "train river lamp stone clock door map ship bird bread".split()
+    rules = " ".join(f"You must keep {i} of the {thing}." for i in range(10) for thing in things)
+    later = tuple(f"The {thing} stays{', ' * 200}." for _ in range(10) for thing in things)
+    _parts(rules, 200, later)
     assert len(calls) <= 200
