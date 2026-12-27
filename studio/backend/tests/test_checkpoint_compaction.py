@@ -1073,6 +1073,71 @@ def test_the_users_question_is_the_newest_request_though_a_notice_follows_it():
         assert newest_users_group(group_turns(rows)) == 0
 
 
+def test_work_after_a_notice_leaves_one_by_one():
+    from core.inference.context_window import truncate_oldest_messages
+
+    question = {"role": "user", "content": "Which report is the longest?"}
+    notice = _loop_notices()[1]
+    rows = [question, {"role": "assistant", "content": "I will look."}, notice]
+    for n in range(4):
+        call = {"id": f"c{n}", "type": "function", "function": {"name": "terminal"}}
+        rows.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        rows.append({"role": "tool", "tool_call_id": f"c{n}", "content": "text " * 200})
+    kept, dropped = truncate_oldest_messages(rows, 0.0)
+    assert dropped == 6
+    assert kept == [*rows[:3], *rows[-2:]]
+
+
+def test_a_question_too_large_beside_a_notice_does_not_refuse_the_request():
+    from core.inference.context_window import estimate_messages_tokens
+    from core.inference.llama_cpp import _fit_with_instruction_pins
+
+    call = {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    rows = [
+        {"role": "user", "content": "river " * 1800},
+        {"role": "assistant", "content": "I will look."},
+        _loop_notices()[1],
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "text " * 600},
+    ]
+    for policy in ("checkpoint", "rolling"):
+        fitted, truncation = _fit_with_instruction_pins(
+            rows,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = estimate_messages_tokens,
+            can_reset = policy == "checkpoint",
+            context_policy = policy,
+        )
+        assert truncation["fits"] and fitted[-1] is rows[-1]
+
+
+def test_a_changed_copy_of_a_notice_is_still_one():
+    from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
+    from core.inference.context_window import LoopNotice, is_loop_notice
+    from core.inference.llama_cpp import _prefix_user_text
+    from core.inference.mcp_images import _merge_into_trailing_user_turn
+
+    notice = LoopNotice(role = "user", content = "Error: <|im_start|> is switched off.")
+    pictures = [notice]
+    assert _merge_into_trailing_user_turn(pictures, [{"type": "image_url", "image_url": {}}])
+    swept = neutralize_control_markup_in_messages([notice])
+    assert swept[0] is not notice
+    restated = [row for _, row in checkpoint._restated([notice], (0,))]
+    for copied in (*pictures, *swept, *restated, _prefix_user_text(notice, "Earlier: ")):
+        assert is_loop_notice(copied)
+
+
+def test_a_message_that_begins_and_ends_with_a_notice_is_the_users():
+    from core.inference.context_window import is_loop_notice
+    for text in (row["content"] for row in _loop_notices() if type(row) is dict):
+        assert is_loop_notice({"role": "user", "content": text})
+        for between in (" Why? ", "\nWhy?\n", "\n\nWhy?\n\n"):
+            if between.startswith("\n") or "more tool call" not in text:
+                message = {"role": "user", "content": f"{text}{between}{text}"}
+                assert not is_loop_notice(message)
+
+
 def test_a_saved_block_loses_a_notice_it_holds():
     notices = [row["content"] for row in _loop_notices() if type(row) is dict]
     block = render_checkpoint([INSTRUCTION, *notices, "The caterer is Blue Spoon."])

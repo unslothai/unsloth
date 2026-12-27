@@ -12,6 +12,7 @@ import os
 import re
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Sequence
+from copy import copy
 from functools import cache, lru_cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
@@ -730,7 +731,7 @@ def _result_excerpt(message: dict) -> str:
 
 
 def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, dict]]:
-    copies = [dict(messages[index]) for index in span]
+    copies = [copy(messages[index]) for index in span]
     if len(span) > 2:
         exchange, _ = compact_completed_tool_arguments(copies[1:-1])
         copies[1:-1] = [
@@ -759,8 +760,8 @@ def _with_turns(
         last = order.get(id(message), last)
         rows.append((last, len(rows), message))
     for span in spans:
-        for position, copy in _restated(messages, span):
-            rows.append((position, len(rows), copy))
+        for position, restated in _restated(messages, span):
+            rows.append((position, len(rows), restated))
     out: list[dict] = []
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
         if out and out[-1].get("role") == "user" and message.get("role") == "user":
@@ -962,8 +963,8 @@ def _notes(
     alive = {id(message) for message in kept}
     given = {id(message) for message in messages}
     # A look-up or a notice joined to a kept message makes a copy of it.
-    for copy in reversed([m for m in kept if m.get("role") == "user" and id(m) not in given]):
-        lines = f"\n{_text_of(copy)}\n"
+    for joined in reversed([m for m in kept if m.get("role") == "user" and id(m) not in given]):
+        lines = f"\n{_text_of(joined)}\n"
         for message in reversed(messages):
             if message.get("role") == "user" and id(message) not in alive:
                 raw = _text_of(message).strip()

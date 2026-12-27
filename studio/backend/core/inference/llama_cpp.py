@@ -94,8 +94,10 @@ from core.inference.context_window import (
     evicted_messages,
     first_changed_message,
     fit_rolling_context,
+    goes_on_from_notes,
     LoopNotice,
     is_loop_notice,
+    question_may_leave,
     with_content,
     has_unpriced_media,
     image_dimensions,
@@ -575,6 +577,17 @@ def _fit_with_instruction_pins(
             ):
                 return fitted, truncation
     fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
+    if (
+        truncation
+        and not (truncation.get("fits") or truncation.get("dropped_messages"))
+        and not kwargs.get("replay_only")
+        and any(map(is_loop_notice, messages))
+    ):
+        token = question_may_leave.set(True)
+        try:
+            fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
+        finally:
+            question_may_leave.reset(token)
     if (
         continue_final_message
         and (trims_reply or kwargs.get("keeps_boundary"))
@@ -2787,14 +2800,14 @@ def _sticky_compaction_boundary(
 def _prefix_user_text(message: dict, prefix: str) -> dict:
     content = message.get("content")
     if isinstance(content, str) or content is None:
-        return {**message, "content": prefix + (content or "")}
+        return with_content(message, prefix + (content or ""))
     if isinstance(content, list):
         parts = list(content)
         for index, part in enumerate(parts):
             if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
                 parts[index] = {**part, "text": prefix + str(part.get("text") or "")}
-                return {**message, "content": parts}
-        return {**message, "content": [{"type": "text", "text": prefix}] + parts}
+                return with_content(message, parts)
+        return with_content(message, [{"type": "text", "text": prefix}] + parts)
     return message
 
 
@@ -70119,7 +70132,7 @@ class LlamaCppBackend:
 
         def _recovery_turn(rows):
             for i in range(len(rows) - 1, -1, -1):
-                if rows[i].get("role") == "user" and not is_loop_notice(rows[i]):
+                if rows[i].get("role") == "user" and not goes_on_from_notes(rows[i]):
                     return rows[i:]
             return rows
 
@@ -74958,12 +74971,12 @@ class LlamaCppBackend:
                         ):
 
                             def _noted(message):
-                                return {
-                                    **message,
-                                    "content": with_appended_text(
+                                return with_content(
+                                    message,
+                                    with_appended_text(
                                         message["content"], f"\n\n{_FINAL_ANSWER_RETRY_NUDGE}"
                                     ),
-                                }
+                                )
 
                             stream_payload["messages"] = [
                                 *stream_payload["messages"][:-1],

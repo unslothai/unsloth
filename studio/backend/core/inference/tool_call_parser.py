@@ -445,16 +445,24 @@ def continue_after_length_message() -> str:
 
 
 _NOTICE = re.compile(
-    rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}[^\n]*{re.escape(_ACT_CLOSES)}"
+    rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\S+(?:(?: or|,) \S+)*){re.escape(_ACT_CLOSES)}"
     rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\s*\Z"
-    r"|\A\d+ more tool call\(s\) in this batch were not executed because .* you did not receive\.\Z",
-    re.DOTALL,
+    r"|\A\d+ more tool call\(s\) in this batch were not executed because [^\n]* you did not receive\.\Z",
+)
+
+
+_NOTICE_ENDS = (
+    _ACT_CLOSES,
+    BUDGET_EXHAUSTED_NUDGE,
+    continue_after_length_message(),
+    " you did not receive.",
 )
 
 
 def without_loop_notice(text: str) -> str:
     """A user message without what the tool loop wrote into it or after it."""
-    return _NOTICE.sub("", text)
+    # Far cheaper than the search in a long message.
+    return _NOTICE.sub("", text) if text.rstrip().endswith(_NOTICE_ENDS) else text
 
 
 _TC_JSON_START_RE = re.compile(r"<tool_call>\s*\{")

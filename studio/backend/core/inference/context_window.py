@@ -235,6 +235,10 @@ def with_content(message: dict, content) -> dict:
     return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
 
 
+# Set for a fit in which the newest question may leave once a notice follows it.
+question_may_leave: ContextVar[bool] = ContextVar("question_may_leave", default = False)
+
+
 def is_loop_notice(message: dict) -> bool:
     if message.get("role") != "user":
         return False
@@ -248,8 +252,9 @@ def is_loop_notice(message: dict) -> bool:
 
 
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    skipped = goes_on_from_notes if question_may_leave.get() else is_loop_notice
     for at in range(len(groups) - 1, -1, -1):
-        if any(m.get("role") == "user" and not is_loop_notice(m) for m in groups[at]):
+        if any(m.get("role") == "user" and not skipped(m) for m in groups[at]):
             return at
     return None
 
@@ -361,6 +366,9 @@ def truncate_oldest_messages(
                 next_index += 1
         if not any(group_index in protected_groups for group_index in unit):
             eviction_units.append(unit)
+        elif is_loop_notice(groups[index][0]):
+            # The work after a notice of the running turn leaves one by one, as after a request.
+            eviction_units += [[at] for at in unit[1:] if at not in protected_groups]
         index = next_index if starts_user_turn else index + 1
 
     dropped_groups: set[int] = set()
