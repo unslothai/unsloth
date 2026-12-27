@@ -17,7 +17,7 @@ export {
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 
-/** The compaction fields a local completion sends for the loaded model; rolling for character chats. */
+/** Rolling compaction is for character chats. */
 export function localCompactionFields(
   state: ChatRuntimeState,
   rolling: boolean,
@@ -33,6 +33,7 @@ export function localCompactionFields(
     isMlx: state.loadedIsMlx === true,
     isManagedEngine: state.loadedEngine !== "auto",
     isNpu: isNpuModelId(state.params.checkpoint),
+    isTransformers: state.loadedIsGguf === false && state.loadedIsMlx === false,
     autoCompactEnabled: state.autoCompactEnabled,
     rolling,
     percent: localAutoCompactPercent(state, threadId),

@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/// Mirrors WORKING_DIRECTORY_UNAVAILABLE in studio/src-tauri/src/preflight/managed.rs.
+/// These four mirror studio/src-tauri/src/preflight/managed.rs.
 export const WORKING_DIRECTORY_UNAVAILABLE = "working_directory_unavailable";
 
-/// Mirrors PATH_SETTING_UNRESOLVABLE in studio/src-tauri/src/preflight/managed.rs.
 export const PATH_SETTING_UNRESOLVABLE = "path_setting_unresolvable";
 
-/// Mirrors MANAGED_ENVIRONMENT_BUSY in studio/src-tauri/src/preflight/managed.rs.
 export const MANAGED_ENVIRONMENT_BUSY = "managed_environment_busy";
 
-/// Mirrors MANAGED_ENVIRONMENT_UPDATING in studio/src-tauri/src/preflight/managed.rs.
 export const MANAGED_ENVIRONMENT_UPDATING = "managed_environment_updating";
 
 /// Mirrors installed_runtime_health() reasons in studio/install_llama_prebuilt.py.
@@ -43,9 +40,7 @@ export function preflightStaleMessage(
   disposition: string,
   reason: string | null,
 ): string {
-  // The backend appends `reason:NAME` for the setting it could not preserve.
   const [kind, setting] = (reason ?? "").split(":", 2);
-  // Home folder unreachable (probed everywhere); roaming-profile cause offered, not asserted.
   if (kind === WORKING_DIRECTORY_UNAVAILABLE) {
     const cause =
       typeof navigator !== "undefined" && /Win/i.test(navigator.platform ?? "")
@@ -57,9 +52,7 @@ export function preflightStaleMessage(
     const which = setting ? `${setting} points` : "One of Unsloth's folder settings points";
     return `${which} somewhere that cannot be resolved, so Unsloth has nowhere safe to run from. Set it to a full path, such as D:\\unsloth-cache, and try again.`;
   }
-  // The install is current but files are gone (usually quarantine), so "too old" would mislead.
   if (isLlamaRuntimeReason(kind)) {
-    // Names the default root (UNSLOTH_LLAMA_CPP_PATH can move it), hence "usually".
     return `The Unsloth optimized llama.cpp runtime is missing files, which usually means security software quarantined them. Run \`unsloth studio update\` to reinstall it, and allow the folder it installs into, usually ${llamaRuntimeFolder()}, in your antivirus if it happens again.`;
   }
   if (disposition === "owned_stale") {

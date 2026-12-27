@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """#1013: downcast DoRA's fp32 q/k/v under autocast; keep an fp32 model (no autocast) fp32 via SDPA."""
 
 import torch

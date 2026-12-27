@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batches waiting image requests from any account; a shared outcome reaches only the leader's account."""
+"""Batches waiting image requests from any account; shared outcomes reach only the leader's account."""
 
 from __future__ import annotations
 
@@ -29,10 +29,58 @@ class _RunAlone(Exception):
     """Retry this request individually."""
 
 
-# A member a fired batch could not take (no admitted size): it may coalesce again, behind that batch.
+# A member a fired batch could not take may coalesce again, behind that batch.
 _LEFT_OUT_MSG = "left out"
 _LEFT_OUT = object()
 REJOIN_ROUNDS = 3
+PAIR_WAIT_S = 2.0
+
+
+class Pair:
+    """Two queued jobs started together; the first waits until the second joins or no longer can."""
+
+    def __init__(self, first: Any) -> None:
+        self._first = first
+        self._arrived: set[int] = set()
+        self._opened = asyncio.Event()
+        self._full = asyncio.Event()
+        self._first_ended = asyncio.Event()
+
+    def arrive(self, job: Any) -> None:
+        self._arrived.add(id(job))
+        if job is self._first:
+            self._opened.set()
+        if len(self._arrived) >= 2:
+            self._full.set()
+
+    async def join(self, job: Any) -> None:
+        """Nothing may yield between this and the join, so the first job wakes to a complete call."""
+        if job is not self._first:
+            await self._bounded(self._opened)
+        self.arrive(job)
+
+    async def turn_to_save(self, job: Any) -> None:
+        """The gallery lists pictures by write time, so the first job's is written first."""
+        if job is not self._first:
+            await self._first_ended.wait()
+
+    def ended(self, job: Any) -> None:
+        self.arrive(job)
+        if job is self._first:
+            self._first_ended.set()
+
+    def waiting(self) -> bool:
+        return not self._full.is_set()
+
+    async def wait(self) -> None:
+        await self._bounded(self._full)
+
+    @staticmethod
+    async def _bounded(event: asyncio.Event) -> None:
+        try:
+            await asyncio.wait_for(event.wait(), timeout = PAIR_WAIT_S)
+        except asyncio.TimeoutError:
+            event.set()
 
 
 @dataclass
@@ -42,10 +90,12 @@ class _Member:
     future: "asyncio.Future[dict[str, Any]]"
     owner: Hashable = None
     seeded: bool = False
-    # The member's own stop check, read once more just before the call so a stopped member is not rendered.
+    # The member's own stop check, reread just before the call so no stopped member is rendered.
     check: Optional[Callable[[], None]] = None
-    # True once the member is stopped: until then it counts as a holder of the slot its call runs under.
+    # Until True, the member counts as holding the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
+    # A queued job's Stop is not shared with its account's other requests.
+    own_stop: bool = False
 
 
 @dataclass
@@ -90,7 +140,7 @@ def _split(
     *,
     prefix: bool = False,
 ) -> list[dict[str, Any]]:
-    """Each member's slice; ``prefix``: only leading members whose images all finished get a part."""
+    """``prefix``: only leading members whose images all finished get a part."""
     images = list(result.get("images") or [])
     seeds = list(result.get("seeds") or [])
     wanted = sum(len(member.seeds) for member in members)
@@ -126,9 +176,11 @@ def _split(
     return parts
 
 
-def _share(exc: BaseException, members: list[_Member], owner: Hashable) -> None:
+def _share(exc: BaseException, members: list[_Member], leader: _Member) -> None:
     for member in members:
-        if member.owner == owner and not member.future.done():
+        if leader.own_stop or member.own_stop or member.owner != leader.owner:
+            continue
+        if not member.future.done():
             member.future.set_exception(type(exc)(*exc.args))
 
 
@@ -137,7 +189,6 @@ def _fitting_prefix(
     fits: Optional[Callable[[int], bool]],
     seeded_fits: Optional[Callable[[int], bool]] = None,
 ) -> list[_Member]:
-    """Longest prefix whose size ``fits`` (and ``seeded_fits`` once it holds a seeded member)."""
     best, total, seeded = 0, 0, False
     for index, member in enumerate(members):
         total += len(member.seeds)
@@ -159,8 +210,7 @@ async def _render_group(
     adapter: Any = None,
     seeded_fits: Optional[Callable[[int], bool]] = None,
 ) -> dict[int, dict[str, Any]]:
-    """One call for ``group``; on failure keep finished images and split the rest by member. Sizes respect ``fits``.
-    ``adapter`` (diffusion_batch_adapters.BatchAdapter) runs the call and splits it; None = the list call."""
+    """One call for ``group``; on failure keeps finished images and may split the rest. ``adapter`` None: list call."""
     group = [member for member in group if not member.future.done()]
     if fits is not None or seeded_fits is not None:
         group = _fitting_prefix(group, fits, seeded_fits)
@@ -169,7 +219,7 @@ async def _render_group(
     prompts = [member.prompt for member in group for _ in member.seeds]
     seeds = [s for member in group for s in member.seeds]
     owners = [member.owner for member in group]
-    # Seeded rows are exact only at admitted sizes: let the OOM reach the split below, which re-applies ``seeded_fits``.
+    # Seeded rows are exact only at admitted sizes: the OOM must reach the split below.
     pinned = seeded_fits is not None and any(member.seeded for member in group)
     from hub.services.models.account_access import slot_riders
 
@@ -205,8 +255,7 @@ async def _render_group(
             len(group),
         )
         split = len(rest) > 1 and splittable is not None and splittable(exc)
-        # The traceback pins the failed call's frames and every tensor they hold (an OOM's activations): drop it
-        # before the halves run, or they start with that memory still allocated.
+        # The traceback pins the failed call's tensors: drop it before the halves run.
         _drop_tracebacks(exc)
         del exc
     if not split:
@@ -277,9 +326,7 @@ async def generate(
     on_rejoin: Optional[Callable[[], None]] = None,
     **kwargs: Any,
 ) -> Optional[dict[str, Any]]:
-    """None = render alone. A member that a fired batch left out (its size was not admitted) coalesces again behind
-    that batch, at most ``REJOIN_ROUNDS`` times; ``on_rejoin`` runs first (the caller's busy signal then waits for the
-    generation running now). Keyword arguments as ``_generate_once``."""
+    """None = render alone. A left-out member rejoins at most ``REJOIN_ROUNDS`` times, after ``on_rejoin`` runs."""
     for _ in range(REJOIN_ROUNDS + 1):
         result = await _generate_once(key, prompt, n, seed, **kwargs)
         if result is not _LEFT_OUT:
@@ -313,10 +360,9 @@ async def _generate_once(
     adapter: Any = None,
     seed_is_random: bool = False,
     stopped: Optional[Callable[[], bool]] = None,
+    own_stop: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """None = render alone. ``check`` raises when a joined member must leave. ``seeded_ok``: an explicitly seeded
-    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any).
-    ``seed_is_random``: the client drew ``seed``; it is used, but the request batches like one without a seed."""
+    """None = render alone; ``check`` raises to leave; ``seeded_ok``/``seeded_fits`` gate explicitly seeded requests."""
     seeded = seed is not None and not seed_is_random
     cap = batch_max()
     if seeded_join_enabled():
@@ -332,7 +378,14 @@ async def _generate_once(
     if batch is not None:
         if batch.images + n <= cap:
             member = _Member(
-                prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, check, stopped
+                prompt,
+                request_seeds(seed, n),
+                loop.create_future(),
+                owner,
+                seeded,
+                check,
+                stopped,
+                own_stop,
             )
             batch.members.append(member)
             batch.images += n
@@ -355,7 +408,13 @@ async def _generate_once(
     batch = _OPEN[key] = _Batch(key)
     batch.members.append(
         _Member(
-            prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, stopped = stopped
+            prompt,
+            request_seeds(seed, n),
+            loop.create_future(),
+            owner,
+            seeded,
+            stopped = stopped,
+            own_stop = own_stop,
         )
     )
     batch.images = n
@@ -363,7 +422,7 @@ async def _generate_once(
     left_out: set = set()
     try:
         try:
-            # Reserve the slot turn now so later arrivals cannot overtake the leader.
+            # Reserve the slot turn now so later arrivals cannot pass the leader.
             if on_lead is not None:
                 on_lead()
             while busy():
@@ -373,8 +432,7 @@ async def _generate_once(
                     await asyncio.sleep(POLL_S)
         except BaseException as exc:
             if isinstance(exc, Exception) and shared_outcome(exc):
-                _share(exc, batch.members[1:], owner)
-            # Nothing ran: the rest coalesce again behind the slot, not each alone.
+                _share(exc, batch.members[1:], batch.members[0])
             left_out = {id(member) for member in batch.members[1:] if member.prompt.strip()}
             raise
         _close(batch)
@@ -387,7 +445,6 @@ async def _generate_once(
                     member.future.cancel()
                     trace.count("dropped_before_call")
         leader = batch.members[0]
-        # A blank prompt fails the whole call: render it alone.
         if not leader.prompt.strip():
             trace.fallback("blank prompt")
             return None
@@ -403,7 +460,7 @@ async def _generate_once(
             for member in batch.members[1:]
             if id(member) not in taken and member.prompt.strip()
         }
-        # Told now, not after the call: they coalesce again behind it while it runs.
+        # Told now, not after the call, to coalesce again behind it as it runs.
         for member in batch.members[1:]:
             if id(member) in left_out and not member.future.done():
                 member.future.set_exception(_RunAlone(_LEFT_OUT_MSG))
@@ -428,7 +485,7 @@ async def _generate_once(
                 seeded_fits = seeded_fits,
             )
         except Exception as exc:
-            _share(exc, members[1:], owner)
+            _share(exc, members[1:], leader)
             raise
         for member in members[1:]:
             part = done.get(id(member))

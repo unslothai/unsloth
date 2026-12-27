@@ -1,10 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Hardware detection must not hold the GIL across the CUDA driver init.
-
-torch.cuda.is_available() reaches cuInit inside cudaGetDeviceCount with the GIL held, for seconds on a
-multi-GPU host, so every other thread (the event loop answering /images/load-progress included) froze
-for that long during the first load. Detection now runs cuInit through ctypes first, which releases
-the GIL, and torch's own call then returns at once."""
 
 import os
 import subprocess
@@ -35,8 +29,6 @@ def isolated(monkeypatch):
 
 
 class _FakeCuInit:
-    """Stands in for a ctypes foreign function (argtypes / restype are set on it)."""
-
     def __init__(
         self,
         calls,
@@ -107,12 +99,12 @@ def test_prime_runs_cuinit_once(fake_cdll):
 @pytest.mark.parametrize(
     "torch_kw, env",
     [
-        ({"cuda": None}, {}),  # CPU build
-        ({"hip": "7.1"}, {}),  # ROCm build
-        ({"initialized": True}, {}),  # torch already initialised CUDA
+        ({"cuda": None}, {}),
+        ({"hip": "7.1"}, {}),
+        ({"initialized": True}, {}),
         ({}, {"PYTORCH_NVML_BASED_CUDA_CHECK": "1"}),  # user opted out of cuInit here
-        ({}, {"UNSLOTH_STUDIO_DISABLE_CUDA_PRIME": "1"}),  # kill switch
-        ({}, {"CUDA_VISIBLE_DEVICES": ""}),  # CUDA hidden
+        ({}, {"UNSLOTH_STUDIO_DISABLE_CUDA_PRIME": "1"}),
+        ({}, {"CUDA_VISIBLE_DEVICES": ""}),
         ({}, {"CUDA_VISIBLE_DEVICES": "-1"}),
     ],
 )
@@ -172,7 +164,7 @@ def test_prime_never_raises_without_a_driver(monkeypatch):
 
 
 def test_concurrent_caller_waits_for_the_init_in_flight(fake_cdll):
-    """A second thread must not fall through to torch's GIL-holding probe while the init runs."""
+    """A second caller must wait, not fall through to torch's GIL-holding probe."""
     calls, _opened, gate = fake_cdll
     release = threading.Event()
     gate.append(release)
@@ -324,8 +316,7 @@ def _real_cuda_host() -> bool:
 
 @pytest.mark.skipif(not _real_cuda_host(), reason = "needs an NVIDIA driver and a CUDA torch")
 def test_real_detection_keeps_other_threads_running():
-    """A fresh process (cold driver) runs detection while a 5 ms ticker thread measures its largest gap.
-    Before: the gap is the whole cuInit (0.4-6.8 s measured on B200 hosts). After: under 20 ms."""
+    """Needs a fresh process: a warm driver makes cuInit too quick to show the stall."""
     out = subprocess.run(
         [sys.executable, "-c", _GIL_PROBE, str(BACKEND)],
         capture_output = True,

@@ -17,14 +17,14 @@ class _Experts(nn.Module):
     def __init__(self, transposed, rows, cols):
         super().__init__()
         self.is_transposed = transposed
-        # transformers' transposed stacks are (E, in, out).
+        # Transposed stacks are (E, in, out).
         shape = (4, cols, rows) if transposed else (4, rows, cols)
         self.down_proj = nn.Parameter(torch.empty(shape), requires_grad = False)
 
 
 class _Kernel:
     def supports(self, ggml_type):
-        return True
+        return ggml_type in ref.GGML_BLOCK
 
 
 @pytest.fixture
@@ -39,6 +39,15 @@ def test_cut_follows_the_packed_row_length(cut_everything, transposed):
     model = nn.Module()
     model.experts = _Experts(transposed, rows = 300, cols = 512)
     assert set(gp._expert_parallel_cuts(model, plan, _Kernel())) == {"experts"}
-    # 300 input columns is not whole Q4_K blocks: the stack stays dense, so it is not cut.
+    # 300 columns is not whole Q4_K blocks.
     model.experts = _Experts(transposed, rows = 512, cols = 300)
+    assert gp._expert_parallel_cuts(model, plan, _Kernel()) == {}
+
+
+def test_a_stack_of_two_types_is_cut_too(cut_everything):
+    plan = {"experts.down_proj": gp._halves_type(_Q4_K, ref.GGML_TYPE_IDS["Q8_0"])}
+    model = nn.Module()
+    model.experts = _Experts(False, rows = 300, cols = 512)
+    assert set(gp._expert_parallel_cuts(model, plan, _Kernel())) == {"experts"}
+    model.experts = _Experts(False, rows = 512, cols = 32)
     assert gp._expert_parallel_cuts(model, plan, _Kernel()) == {}

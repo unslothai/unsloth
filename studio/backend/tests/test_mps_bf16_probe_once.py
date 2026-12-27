@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MPS bfloat16 probe runs one Metal op per process, never one per status poll: concurrent MPS ops from two threads
-crash the process (issue #22537, pytorch/pytorch#197805)."""
+"""Concurrent MPS ops from two threads crash the process (#22537, pytorch/pytorch#197805)."""
 
 from __future__ import annotations
 
@@ -77,7 +76,6 @@ def _hammer(call, n = 8):
 
 
 def test_concurrent_status_resolves_run_one_probe(monkeypatch):
-    """The reported path: status polls on worker threads each resolve the MPS target."""
     monkeypatch.delenv(dd.MPS_HIGH_WATERMARK_ENV, raising = False)
     fake = _FakeMpsTorch()
     targets = _hammer(lambda: dd._mps_or_cpu_target(fake))

@@ -206,8 +206,7 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
         snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
         return [s for s in snapshots if _complete_copy(s, gguf_file, build)] or None
 
-    # The Hub check stays outside the search, whose time-bounded probe would drop a copy while the
-    # Hub is slow; a rejected cache resumes the search past every cache already tried.
+    # The Hub check stays outside the search, whose time-bounded probe would drop a copy while the Hub is slow.
     while True:
         try:
             copies = find_in_hub_caches(QWEN4_REPO, complete_copies)
@@ -574,8 +573,7 @@ class Strata(ServerEngine):
                 None if has_build or linked is None else _cached_build(launch, gguf_file, build)
             )
             if linked is not None:
-                # Off the load path: a source on a stalled network mount blocks its probe. The
-                # build's own folder, just linked, is left to this load.
+                # Off the load path: a source on a stalled network mount blocks its probe.
                 threading.Thread(
                     target = prune_cached_build_links,
                     args = (launch.hub_cache, build if cached else None),
@@ -606,8 +604,7 @@ class Strata(ServerEngine):
                 *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,
-                # Strata checks --gpu against the Windows order until its device probe is installed, then
-                # against HIP's. This setting is always a HIP index, and setup finds the only card itself.
+                # Before Strata installs its probe, --gpu uses Windows order, not HIP order.
                 *(
                     ["--set", f"HIP_VISIBLE_DEVICES={launch.gpu_ids[0]}"]
                     if launch.by_hip_index

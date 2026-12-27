@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto-Heal runs a second call glued after the first: a second DeepSeek envelope, or a second
-call object inside one <tool_call>. Strict mode, quoted markup and split arguments are unchanged."""
+"""Auto-Heal runs a second call glued after the first."""
 
 from __future__ import annotations
 

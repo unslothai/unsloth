@@ -88,7 +88,7 @@ function useLeadingText(file: File, enabled: boolean): { text: string } | "faile
   return state.text === null ? "failed" : { text: state.text };
 }
 
-/** First page of the file, scaled to fill the card. Display only: never focused or clicked. */
+/** Display only: never focused or clicked. */
 export const AttachmentCardPreview: FC<{
   file: File;
   preview: AttachmentPreview;

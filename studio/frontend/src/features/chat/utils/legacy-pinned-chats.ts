@@ -12,7 +12,6 @@ function ids(value: unknown): string[] {
   return [...new Set(value.filter(isValidPinId))].slice(0, 10_000);
 }
 
-/** Read the old browser-only pins once the server confirms it has no pin state. */
 export function readLegacyPinnedChatIds(
   storage: Pick<Storage, "getItem">,
 ): string[] {
@@ -28,17 +27,15 @@ export function readLegacyPinnedChatIds(
       const organization = JSON.parse(layout ?? "null");
       order = ids(organization?.state?.manualOrder?.pinned);
     } catch {
-      // A damaged sidebar preference must not discard otherwise valid pins.
+      // Damaged: skip.
     }
     const rank = new Map(order.map((id, index) => [id, index]));
-    // Match the old sidebar: newly pinned (unranked) chats lead the dragged rows.
     return pinned.sort((a, b) => (rank.get(a) ?? -1) - (rank.get(b) ?? -1));
   } catch {
     return [];
   }
 }
 
-/** Older servers: keep the full order in one browser write, read back as-is. */
 export function writeLocalPinnedChatIds(
   storage: Pick<Storage, "setItem">,
   pinnedIds: string[],
@@ -52,7 +49,7 @@ export function writeLocalPinnedChatIds(
   );
 }
 
-/** Sign-out clears the session-scoped journal; keep what an older backend saved only there. */
+/** Sign-out clears the journal: keep pins saved only there. */
 export function preserveFallbackPins(
   storage: Pick<Storage, "setItem">,
   readFallback: () => { pinnedIds: string[] } | undefined,
@@ -61,7 +58,7 @@ export function preserveFallbackPins(
     const saved = readFallback();
     if (saved) writeLocalPinnedChatIds(storage, saved.pinnedIds);
   } catch {
-    // A damaged journal holds nothing worth keeping.
+    // ignore
   }
 }
 

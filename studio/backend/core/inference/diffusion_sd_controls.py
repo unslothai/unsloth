@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A1111 CLIP skip N = diffusers N-1 on SD 1.x, N-2 on SDXL; variation seeds follow webui rng; base
-noise still drawn in prepare_latents, so generator advances as before"""
+"""Variation seeds follow webui rng; base noise is still drawn in prepare_latents."""
 
 from __future__ import annotations
 
@@ -29,8 +28,6 @@ VARY_STRENGTH = 0.15
 
 @dataclass(frozen = True)
 class SdControls:
-    """Request values. ``None`` everywhere = today's behaviour."""
-
     prompt_weighting: Optional[bool] = None
     clip_skip: Optional[int] = None
     cfg_rescale: Optional[float] = None
@@ -47,7 +44,6 @@ class SdControls:
 
 
 def supports_sd_controls(family: Any, pipe: Any) -> bool:
-    """The loaded pipeline is a CLIP-conditioned U-Net family these controls are defined for."""
     name = getattr(family, "name", None)
     if name not in _CLIP_SKIP_BASE or pipe is None:
         return False
@@ -92,7 +88,6 @@ def _prediction_type(pipe: Any) -> Optional[str]:
 
 
 def status_fields(family: Any, pipe: Any) -> Optional[dict[str, Any]]:
-    """``sd_controls`` for the status poll: None when the loaded model has none of these controls."""
     if not supports_sd_controls(family, pipe):
         return None
     prediction = _prediction_type(pipe)
@@ -119,7 +114,6 @@ def status_fields(family: Any, pipe: Any) -> Optional[dict[str, Any]]:
 def validate(
     controls: Optional[SdControls], family: Any, pipe: Any, call_params: Any, workflow: str
 ) -> None:
-    """Refuse (ValueError -> 400) a control the loaded model or workflow cannot apply, before any GPU work."""
     if controls is None or not controls.requested():
         return
     label = getattr(family, "label", None) or getattr(family, "name", "this model")
@@ -167,8 +161,7 @@ def _clip_skip_engaged(controls: SdControls, family: Any) -> bool:
 def weighting_engaged(
     controls: Optional[SdControls], family: Any, pipe: Any, texts: Sequence[Optional[str]]
 ) -> bool:
-    """Encodes here for weight syntax, prompts past 75 tokens, or a CLIP skip past the model layer;
-    else the pipeline encodes, bit-identically."""
+    """When False, the pipeline encodes the prompt itself, bit-identically."""
     if not supports_sd_controls(family, pipe):
         return False
     controls = controls or SdControls()
@@ -180,9 +173,7 @@ def weighting_engaged(
 
 
 def chunk_count_runs(controls: Optional[SdControls], family: Any, pipe: Any, chunk: list) -> list:
-    """Split ``(prompt, seed)`` jobs into ordered runs of equal CLIP chunk count.
-
-    The chunked encoder pads a batch to its longest prompt with empty chunks, changing shorter rows' pixels."""
+    """The chunked encoder pads a batch to its longest prompt, changing shorter rows' pixels."""
     if len(chunk) < 2 or all(job[0] == chunk[0][0] for job in chunk):
         return [chunk]
     prompts = [job[0] for job in chunk]
@@ -211,8 +202,7 @@ def apply_prompt_controls(
     *,
     guidance: float,
 ) -> bool:
-    """Swap ``prompt`` / ``negative_prompt`` for weighted embeddings in ``call_kwargs`` when engaged.
-    True when weight syntax was applied. Runs inside the render thread and grad mode."""
+    """Returns True when weight syntax was applied; must run inside the render thread and grad mode."""
     prompt = call_kwargs.get("prompt")
     negative = call_kwargs.get("negative_prompt")
     prompts = [prompt] if isinstance(prompt, str) else list(prompt or [])
@@ -250,7 +240,7 @@ def guidance_rescale_kwargs(controls: Optional[SdControls], call_params: Any) ->
 
 
 def slerp(val: float, low: Any, high: Any) -> Any:
-    """webui ``modules/rng.py`` ``slerp`` on one image's ``[C, H, W]`` noise (norms over dim 1, as webui)."""
+    """webui modules/rng.py slerp on one [C, H, W] image; norms over dim 1, as webui."""
     import torch
 
     low_norm = low / torch.norm(low, dim = 1, keepdim = True)
@@ -298,7 +288,6 @@ def variation_seeds(variation_seed: int, count: int) -> list[int]:
 def variation_latents(
     pipe: Any, seeds: Optional[Sequence[int]], strength: Optional[float]
 ) -> Iterator[None]:
-    """For one pipeline call, slerp the initial latents toward ``seeds``' noise by ``strength``. No-op when off."""
     if not strength or not seeds:
         yield
         return
@@ -333,7 +322,7 @@ def variation_latents(
             device = latents.device,
             dtype = latents.dtype,
         )
-        # Same scaling prepare_latents applied to the base noise, so strength 1 is exactly the variation seed's noise.
+        # prepare_latents scales the base noise this way, so strength 1 is exactly the variation seed's noise.
         var = var * pipe.scheduler.init_noise_sigma
         return variation_noise(latents, var, float(strength))
 
@@ -356,7 +345,7 @@ def record_fields(
     weighting_used: bool,
     variation_seed_list: Optional[Sequence[int]],
 ) -> dict[str, Any]:
-    """Result / recipe fields for what actually ran; None = off (prompt_weighting: False = turned off)."""
+    """None = off; prompt_weighting False = turned off by the request."""
     controls = controls or SdControls()
     varied = bool(controls.variation_strength) and bool(variation_seed_list)
     return {

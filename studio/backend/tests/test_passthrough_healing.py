@@ -1101,8 +1101,7 @@ class TestNudgeRetryOpenai:
                     cancel_event = cancel_event,
                 )
             )
-            # Waits only bound a hang, so keep them generous (0.2 s timed out on a saturated CI
-            # runner); an absorbed cancel still fails, since the task never raises.
+            # Timeouts only bound a hang; keep them generous for saturated CI runners.
             await asyncio.wait_for(hanging.started.wait(), 10)
             cancel_event.set()
 
@@ -2127,8 +2126,6 @@ class TestClientToolSchemaTyping:
         assert arguments == {"pattern": "false", "head_limit": 25, "multiline": False}
 
     def test_each_call_is_typed_through_its_own_tools_schema(self):
-        """The same key is milliseconds on Grep but a duration on WebFetch, so type each call by its
-        tool."""
         call = (
             "<function=%s><parameter=%s>x</parameter><parameter=timeout>30</parameter></function>"
         )
@@ -2257,3 +2254,36 @@ def test_llama_stream_keeps_remapping_split_native_call(monkeypatch, parallel):
             assert json.loads(calls[1]["args"]) == {"q": "y"}
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("tail, runs", [("", True), (" is the format.", False)])
+def test_only_at_end_applies_to_a_native_format(tail, runs):
+    from core.inference.passthrough_healing import native_tool_format_for_parser
+
+    call = "<tool_call>lookup<arg_key>q</arg_key><arg_value>x</arg_value></tool_call>"
+    healer = StreamToolCallHealer(
+        {"lookup"}, native = native_tool_format_for_parser("glm45"), only_at_end = True
+    )
+    events = healer.feed(call + tail) + healer.finalize()
+    assert [kind for kind, _ in events] == (["tool_call"] if runs else ["text", "text"])
+    if not runs:
+        assert "".join(value for _, value in events) == call + tail
+
+
+def test_only_at_end_does_not_reparse_a_finished_call(monkeypatch):
+    from core.inference import passthrough_healing as healing
+
+    parses = []
+    parse = healing.parse_tool_calls_from_text
+    monkeypatch.setattr(
+        healing,
+        "parse_tool_calls_from_text",
+        lambda text, **kwargs: parses.append(len(text)) or parse(text, **kwargs),
+    )
+    call = '<tool_call>{"name": "lookup", "arguments": {"q": "' + "x" * 4000 + '"}}</tool_call>'
+    healer = StreamToolCallHealer({"lookup"}, only_at_end = True)
+    text = call + call
+    events = [e for i in range(0, len(text), 4) for e in healer.feed(text[i : i + 4])]
+    events += healer.finalize()
+    assert [kind for kind, _ in events] == ["tool_call", "tool_call"]
+    assert len(parses) < 10

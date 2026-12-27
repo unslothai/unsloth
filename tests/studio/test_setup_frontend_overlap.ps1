@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-#
-# setup.ps1 runs `npm run build` in the background on a source install (#8818). These run the
-# real helpers (and the real Exit-SetupFailure) in child shells against a stand-in build: the
-# join reports the build's exit code and output, a failure elsewhere kills the build's process
-# tree and puts back what it hid while keeping the build mark, and the gate keeps Desktop,
-# staged updates, verbose, opted-out and small machines serial.
 $ErrorActionPreference = "Stop"
 $script:failures = 0
 function Check($name, $cond) {
@@ -43,8 +37,7 @@ function Redact-InstallOutput($t) { $t }
 function Get-UsableMemoryMb { if ($env:FAKE_MB -eq "throw") { throw "no probe" }; [long]$env:FAKE_MB }
 '@
 Set-Content -LiteralPath $helpers -Value ($prelude + "`n" + ($src -join "`n")) -Encoding utf8
-# A script-scope trap would turn errors the script tolerates under ErrorActionPreference
-# Continue into fatal ones; a rerun recovers a build left running instead (Wait-FrontendBuildOwner).
+# No script-scope trap: it would make errors tolerated under ErrorActionPreference Continue fatal.
 $setupAst = [System.Management.Automation.Language.Parser]::ParseFile($setupPath, [ref]$null, [ref]$null)
 Check "setup.ps1 has no script-scope trap" (-not $setupAst.EndBlock.Traps)
 $pwshExe = (Get-Process -Id $PID).Path

@@ -26,7 +26,7 @@ export function GenerationStatsUpdatesRow() {
     >
       <div
         className="hub-tab-toggle inline-flex h-8 items-center rounded-full"
-        // biome-ignore lint/a11y/useSemanticElements: matches Scroll while generating; a fieldset's default box would break the pill row.
+        // biome-ignore lint/a11y/useSemanticElements: a fieldset's default box would break the pill row
         role="group"
         aria-label={t("settings.chat.generationStatsUpdates")}
       >

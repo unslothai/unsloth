@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""text_only = True must not send Qwen3-Omni to AutoModelForCausalLM, which rejects its config."""
 
 import re
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 transformers = pytest.importorskip("transformers")
 omni_config = pytest.importorskip(
@@ -20,7 +19,7 @@ DEVICE = "cuda" if has_real_cuda() else "cpu"
 
 @pytest.fixture(autouse = True)
 def _stock_causal_lm_loss_on_cpu():
-    """On CPU use transformers' loss and restore LOSS_MAPPING, since Unsloth's Triton loss needs a GPU."""
+    """CPU uses transformers' loss because Unsloth's Triton loss needs a GPU."""
     if DEVICE != "cpu":
         yield
         return
@@ -230,7 +229,7 @@ def test_a_kept_qwen3_omni_wrapper_forwards_through_its_thinker(capsys, monkeypa
 
 
 def _thinker_decoder(model):
-    """Path of the thinker's text decoder: transformers 5.27 nests it as thinker.model.language_model."""
+    """transformers 5.27 nests the text decoder as thinker.model.language_model."""
     inner = model.thinker.model
     return "thinker.model.language_model" if hasattr(inner, "language_model") else "thinker.model"
 
@@ -271,7 +270,6 @@ def test_the_off_switch_leaves_the_wrapper_without_a_forward(monkeypatch):
 
 
 def test_a_kept_wrapper_scopes_lora_to_the_thinker_decoder():
-    """get_peft_model's regex must reach thinker.model.layers, not only the vision tower."""
     import inspect
     import re
     from unsloth.models.vision import _text_core_decoder_prefix, _text_trainable_core
@@ -295,8 +293,7 @@ def test_a_kept_wrapper_scopes_lora_to_the_thinker_decoder():
         for name, _ in model.named_modules()
         if re.fullmatch(before, name)
     )
-    # Up to transformers 5.2x the decoder is thinker.model, which no default tag names, so only the
-    # extra tag reaches it; 5.27's thinker.model.language_model already matches the "language" tag.
+    # Up to transformers 5.2x only the extra tag reaches thinker.model; 5.27's path matches "language".
     assert reached_by_default == (decoder != "thinker.model")
     assert _text_core_decoder_prefix(_tiny_omni()) is None
 
@@ -330,7 +327,6 @@ def test_get_peft_model_passes_the_thinker_decoder_as_a_language_tag(monkeypatch
 
 
 def test_a_kept_wrapper_with_an_accelerate_hook_forwards_through_the_hook(monkeypatch):
-    """A device-mapped load wraps forward on the instance; the hook must reach the thinker."""
     hooks = pytest.importorskip("accelerate.hooks")
     from unsloth.models.vision import _text_trainable_core
 
@@ -508,7 +504,7 @@ def test_an_audio_only_wrapper_adapter_stays_on_the_wrapper():
 
 
 def test_only_a_forwardless_composition_redirects_adapter_reloads():
-    """Every VLM maps to an image-text auto class; routing their adapters to text_only dropped the vision tower."""
+    """Every VLM maps to an image-text auto class; text_only adapter routing drops the vision tower."""
     from transformers import Gemma3Config, Qwen2_5_VLConfig
     from unsloth.models.loader import _is_forwardless_composition
 
@@ -539,7 +535,7 @@ def test_a_kept_wrapper_resolves_its_layer_count_through_the_thinker():
 
 
 def test_an_explicit_leaf_list_on_a_kept_wrapper_is_scoped_to_the_thinker(monkeypatch):
-    """PEFT suffix-matches ["q_proj", "v_proj"] in the talker too; those adapters never train."""
+    """PEFT suffix-matches leaf names in the talker too; those adapters never train."""
     import functools
     from unsloth.models import vision
 
@@ -579,7 +575,6 @@ def _kept_wrapper_peft(monkeypatch, **peft_kwargs):
 
 
 def test_a_qualified_target_on_a_kept_wrapper_reaches_peft_unchanged(monkeypatch):
-    """get_peft_regex treats entries as leaves, so a full path raised "No layers to finetune"."""
     target = _thinker_decoder(_tiny_omni()) + ".layers.0.self_attn.q_proj"
     peft_model = _kept_wrapper_peft(monkeypatch, target_modules = [target])
     trained = {n for n, p in peft_model.named_parameters() if p.requires_grad}
@@ -587,7 +582,7 @@ def test_a_qualified_target_on_a_kept_wrapper_reaches_peft_unchanged(monkeypatch
 
 
 def test_saved_modules_on_a_kept_wrapper_skip_the_talker(monkeypatch):
-    """An unqualified "lm_head" also suffix-matched talker.code_predictor.lm_head, a ModuleList PEFT refuses."""
+    """An unqualified "lm_head" also matches talker.code_predictor.lm_head, a ModuleList PEFT refuses."""
     peft_model = _kept_wrapper_peft(
         monkeypatch, target_modules = ["q_proj"], modules_to_save = ["lm_head"]
     )
@@ -597,7 +592,6 @@ def test_saved_modules_on_a_kept_wrapper_skip_the_talker(monkeypatch):
 
 
 def test_full_finetuning_keeps_a_kept_wrappers_siblings_frozen(monkeypatch):
-    """prepare_model_for_training(full_finetuning = True) turned every parameter back on."""
     from unsloth.models import vision
 
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "1")
@@ -612,7 +606,6 @@ def test_full_finetuning_keeps_a_kept_wrappers_siblings_frozen(monkeypatch):
 
 
 def test_suffix_target_parameters_on_a_kept_wrapper_skip_the_talker(monkeypatch):
-    """PEFT suffix-matches target_parameters; bare expert names also adapted the talker's experts."""
     peft_model = _kept_wrapper_peft(
         monkeypatch, target_modules = ["q_proj"], target_parameters = ["mlp.experts.gate_up_proj"]
     )

@@ -51,7 +51,6 @@ function createModalBlockStore(): ModalBlockStore {
   const listeners = new Set<() => void>();
 
   const update = () => {
-    // No trigger to ask (a child that drops the ref) falls back to the whole modal.
     const next =
       getModalLayer() &&
       (triggerElement === null || isBlockedByActiveModal(triggerElement));
@@ -90,7 +89,6 @@ function getServerModalBlock(): boolean {
 
 function TooltipProvider({
   delayDuration = 0,
-  // Off, so neighbouring icons switch labels at once; link tooltips pass `false` to stay hoverable.
   disableHoverableContent = true,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
@@ -110,10 +108,9 @@ function Tooltip({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
   const isControlled = controlledOpen !== undefined;
-  // Hover is tracked here and `open` always supplied: `undefined` would re-expose a stale `true`.
+  // `open={undefined}` would re-expose Radix's old `true`.
   const [hoverOpen, setHoverOpen] = useState(false);
   const [clickOpen, setClickOpen] = useState(false);
-  // A controlled tooltip missed the swallowed pointerleave; stay shut until owner says false.
   const [dismissedUntilOwnerResets, setDismissedUntilOwnerResets] =
     useState(false);
   const [modalBlockStore] = useState(createModalBlockStore);
@@ -136,9 +133,6 @@ function Tooltip({
     setClickOpen((prev) => !prev);
   }, []);
 
-  // Closes an open tooltip when a modal takes over so it does not reappear on dialog close;
-  // controlled owners are told since they never see pointerleave, and only a tooltip its owner held
-  // open is latched, so a shut one never sends another false
   const controlledOpenRef = useRef(controlledOpen);
   controlledOpenRef.current = controlledOpen;
   useEffect(() => {
@@ -149,17 +143,16 @@ function Tooltip({
     controlledOnOpenChange?.(false);
   }, [blocked, controlledOnOpenChange]);
 
-  // `panel-resize-handle.tsx` passes `open` with no onOpenChange, so its say-so alone is not enough.
+  // Some owners pass `open` without onOpenChange.
   useEffect(() => {
     if (controlledOpen === false) setDismissedUntilOwnerResets(false);
   }, [controlledOpen]);
 
-  // A pin must not outlive its interaction: under a dialog Radix can no longer close it.
   useEffect(() => {
     if (!clickOpen) return;
     const release = (event: Event) => {
       const target = event.target as Node | null;
-      // Matched by element, not data-slot: an `asChild` child can drop the attribute.
+      // An `asChild` child can drop data-slot.
       if (target && modalBlockStore.getTriggerElement()?.contains(target)) {
         return;
       }
@@ -215,7 +208,6 @@ function TooltipTrigger({
   const toggle = useContext(TooltipToggleCtx);
   const setTriggerElement = useContext(TooltipTriggerElementCtx);
 
-  // The trigger stays mounted, unlike the content, so it always says which layer owns this.
   const triggerRef = useCallback(
     (el: HTMLElement | null) => {
       assignRef(ref, el);
@@ -226,10 +218,9 @@ function TooltipTrigger({
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
-      // Composed handler first: a wrapped Radix trigger skips its action if already default-prevented.
+      // onClick first: a wrapped Radix trigger skips defaultPrevented clicks.
       onClick?.(e);
-      // With a mouse, hover already shows it and a pin only strands it. A wrapped popover
-      // trigger runs after this handler, so the preventDefault below would cancel its open.
+      // preventDefault would cancel a wrapped popover trigger's later open.
       if (
         disableClickToggle ||
         !toggle ||
@@ -237,7 +228,7 @@ function TooltipTrigger({
         opensPopup(e.currentTarget)
       )
         return;
-      // preventDefault stops Radix's close-on-click undoing the tap-toggle below.
+      // Stops Radix's close-on-click undoing the tap toggle.
       e.preventDefault();
       toggle();
     },
@@ -267,7 +258,7 @@ function TooltipContent({
 }: React.ComponentProps<typeof TooltipPrimitive.Content> & {
   variant?: TooltipVariant;
 }) {
-  // A ref callback, not an effect: Radix mounts the portal content without re-rendering this.
+  // Not an effect: Radix mounts the content without re-rendering this.
   const contentRef = useCallback(
     (el: React.ComponentRef<typeof TooltipPrimitive.Content> | null) => {
       assignRef(ref, el);
