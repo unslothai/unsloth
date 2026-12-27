@@ -40,12 +40,23 @@ def test_qwen35_9b_parks_and_keeps_its_context_and_slots(tmp_path, vram):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_other_systems_and_qwen38_do_not_park(tmp_path):
+def test_other_systems_do_not_park(tmp_path):
     cells = [
         "rocm-linux|qwen35_9b_q4kxl|v16|g4|r64|auto",
         "cuda-win|qwen35_9b_q4kxl|v08|g4|r64|auto",
-        "cuda-linux|qwen38_27b_q4kxl|v24|g4|r64|auto",
     ]
     [plans] = H.plan_variants(tmp_path, [(cells, {})], profiles = PROFILES)
     for cell in cells:
         assert H.flag(plans[cell][2], "--preempt-ram") is None, cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen38_qwen36_and_the_expert_model_keep_their_launch(tmp_path):
+    models = ("qwen38_27b_q4kxl", "qwen36_27b_q4kxl", "qwen35_35b_a3b_q4kxl")
+    cells = [f"cuda-linux|{m}|v{v}|g4|r64|auto" for m in models for v in (24, 32)]
+    on, off = H.plan_variants(tmp_path, [(cells, {}), (cells, {OFF: "0"})], profiles = PROFILES)
+    for cell in cells:
+        argv = on[cell][2]
+        assert int(H.flag(argv, "--parallel") or 1) > 1, (cell, argv)
+        assert H.flag(argv, "--preempt-ram") is None, cell
+        assert argv == off[cell][2], cell
