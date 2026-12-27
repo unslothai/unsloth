@@ -173,10 +173,12 @@ from core.inference.llama_server_args import (
     _CACHE_TYPE_V_FLAGS,
     _CTX_CHECKPOINTS_FLAGS,
     _DEVICE_FLAGS,
+    _FIT_TARGET_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
     _MOE_OFFLOAD_FLAGS,
     _PARALLEL_FLAGS,
+    _SAME_VALUE_FLAGS,
     _SCALE_RE,
     _SPLIT_MODE_FLAGS,
     _TENSOR_SPLIT_FLAGS,
@@ -6437,11 +6439,13 @@ def _argv_without_run_values(argv: Iterable[str], also: Iterable[str] = ()) -> t
         "--cache-ram",
         *also,
     }
+    changing.update(*(group for group in _SAME_VALUE_FLAGS if group & changing))
     out, skip = [], False
     for arg in argv:
-        if not skip and arg not in changing:
+        drop = not skip and _flag_name(arg) in changing
+        if not skip and not drop:
             out.append(arg)
-        skip = not skip and arg in changing
+        skip = drop and "=" not in arg
     return tuple(out)
 
 
@@ -6464,7 +6468,7 @@ class _LaunchFacts(NamedTuple):
     experts: float = 0.0
     # Dropped because spilled experts gain more from its memory: a measured choice, not a loss.
     drafter_declined: bool = False
-    prompt_cache_mib: int = 0
+    prompt_cache_mib: float = 0
     args: tuple[str, ...] = ()
     fit_target_mib: float = 0
     draft_kind: str = ""
@@ -6483,28 +6487,27 @@ class _LaunchFacts(NamedTuple):
         types = _effective_main_cache_types(argv, env)
         drafter = "draft-" in str(_last_flag_value(argv, frozenset({"--spec-type"})) or "")
         depth = _last_flag_value(argv, frozenset({"--spec-draft-n-max"})) if drafter else 0
+        prompt_cache = _prompt_cache_host_bytes(None, argv, env, supports_cache_ram = True)
         return cls(
             drafter = drafter,
             resident = resident,
             expert_cache = resident or str(cache or "0") != "0",
             ctx = parse_ctx_override(argv) or 0,
             slots = _extra_args_n_parallel(argv, env) or 1,
-            draft_depth = int(depth or 0),
+            draft_depth = _int_or_zero(depth),
             kv_bytes = min(_kv_bytes_per_elem(t) for t in types),
             lends = str(env.get("LLAMA_KV_LEND") or "0") != "0",
-            prompt_group = int(env.get(_LM_BATCH_ENV) or 0),
+            prompt_group = _int_or_zero(env.get(_LM_BATCH_ENV)),
             ubatch = _extra_args_n_ubatch(argv) or _DEFAULT_LLAMA_N_UBATCH,
             batch = _named_batch_sizes(argv, {})[0],
             launch = (_argv_without_run_values(argv), frozenset(env.items())),
             kv_types = types,
             experts = 1.0 if resident else experts or 0.0,
             drafter_declined = drafter_declined,
-            prompt_cache_mib = int(
-                _last_flag_value(argv, frozenset({"--cache-ram"})) or _LLAMA_CACHE_RAM_DEFAULT_MIB
-            ),
+            prompt_cache_mib = math.inf if prompt_cache is None else prompt_cache / 1024**2,
             args = _argv_without_run_values(argv, {"--fit-target"}),
             fit_target_mib = (
-                _fit_target_entries(_last_flag_value(argv, frozenset({"--fit-target"})) or "", 1)
+                _fit_target_entries(_last_flag_value(argv, _FIT_TARGET_FLAGS) or "", 1)
                 or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
             )[0],
             draft_kind = str(_last_flag_value(argv, frozenset({"--spec-type"})) or ""),
@@ -9753,6 +9756,10 @@ def _is_positive_int(value: Optional[str]) -> bool:
         return int(str(value).strip()) > 0
     except (TypeError, ValueError):
         return False
+
+
+def _int_or_zero(value: Optional[str]) -> int:
+    return int(str(value).strip()) if _is_positive_int(value) else 0
 
 
 def _args_place_tensors_on_cpu(extra_args: Optional[Iterable[str]] = None) -> bool:
