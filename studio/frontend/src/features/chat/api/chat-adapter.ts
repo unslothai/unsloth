@@ -6728,6 +6728,7 @@ export function createOpenAIStreamAdapter(
       let contextWindowExceeded = false;
       let quoteCut = false;
       let repeating = false;
+      let tokenLimit = false;
       let reasoningCheckpoint: boolean | undefined;
       // Provisional reason on every yield, as aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
@@ -8234,6 +8235,13 @@ export function createOpenAIStreamAdapter(
 
               if (chunk.repeating) {
                 repeating = true;
+                continue;
+              }
+
+              if (chunk.token_limit) {
+                tokenLimit = true;
+                // Hold queued messages: each would only be refused.
+                notifyPromptQueueRunFailed(resolvedThreadId);
                 continue;
               }
 
@@ -9853,6 +9861,7 @@ export function createOpenAIStreamAdapter(
           ...documentCitationParts,
         ];
         const finalIncompleteReason =
+          (tokenLimit ? "token_limit" : null) ??
           (repeating ? "repeating" : null) ??
           resolveIncompleteReason(incompleteReason, contextWindowExceeded) ??
           (quoteCut ? "quote_cut" : null) ??

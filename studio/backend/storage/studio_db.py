@@ -34,7 +34,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Optio
 
 
 from core import chat_originals
-from storage import db_repair, sqlite_gate
+from storage import db_repair, sqlite_gate, usage_cap_db
 from utils.account_context import is_owner_context
 from utils.paths import (
     ensure_account_dir,
@@ -1474,6 +1474,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     _ensure_character_schema(conn)
+    usage_cap_db.ensure_schema(conn)
     inventory_state = conn.execute(
         """
         SELECT inventory_version, dirty

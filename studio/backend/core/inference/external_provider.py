@@ -43,6 +43,7 @@ from core.inference.sse_control_frames import (
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
+from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
     finish_first_token_wait,
@@ -2273,6 +2274,14 @@ class ExternalProviderClient:
             return True
         return not self._is_openai_compatible() and self.provider_type != "gemini"
 
+    def token_source(self) -> str:
+        managed = getattr(self, "_managed_loopback", False)
+        return usage_cap.source_of(self.base_url, managed = managed)
+
+    # Claude Agent's own transport meters each of its steps.
+    @usage_cap.meters_chat_lines(
+        lambda self: None if self.provider_type == "claude_agent" else self.token_source()
+    )
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -3031,6 +3040,14 @@ class ExternalProviderClient:
                 self.provider_type,
             )
             return
+
+        # Only the second call's usage reaches the meter around this stream, so charge the first here.
+        async with usage_cap.ModelCall(self.token_source(), body) as first_call:
+            for text in (
+                *reasoning_parts,
+                *(c["function"]["arguments"] for c in tool_calls_acc.values()),
+            ):
+                first_call.hear(text)
 
         search_calls = [
             tc for tc in tool_calls_acc.values() if tc["function"]["name"] == "$web_search"
@@ -7543,19 +7560,21 @@ class ExternalProviderClient:
 
         url = _append_provider_path(self.base_url, "/chat/completions")
         headers = self._chat_headers(None)
-        response = await _client().post(
-            url,
-            json = body,
-            headers = headers,
-            timeout = self._timeout,
-        )
-        if "max_tokens" in body and _rejects_max_tokens(response.status_code, response.text):
+        async with usage_cap.ModelCall(self.token_source(), body) as metered:
             response = await _client().post(
                 url,
-                json = _with_max_completion_tokens(body),
+                json = body,
                 headers = headers,
                 timeout = self._timeout,
             )
+            if "max_tokens" in body and _rejects_max_tokens(response.status_code, response.text):
+                response = await _client().post(
+                    url,
+                    json = _with_max_completion_tokens(body),
+                    headers = headers,
+                    timeout = self._timeout,
+                )
+            metered.read_response(response)
         response.raise_for_status()
         return response.json()
 

@@ -73,6 +73,10 @@ export interface ChatGenerationRunUpdate {
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
+  if ((payload as OpenAIChatChunk | null)?.token_limit === true) {
+    // The text beside it says so to other clients; the chat has its own notice.
+    return { token_limit: true };
+  }
   if (payload !== null && typeof payload === "object" && "type" in payload) {
     const frameType = (payload as { type?: unknown }).type;
     if (frameType === "skill_load") {

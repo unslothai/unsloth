@@ -142,7 +142,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import chat_swap_kv, context_refusal, hub_replay
+from core.inference import chat_swap_kv, context_refusal, hub_replay, usage_cap
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
@@ -421,9 +421,12 @@ _VLLM_CONTEXT_LIMIT_RE = _re.compile(
 )
 
 
+_REQUEST_REFUSED = (context_refusal.ContextBudgetExceeded, usage_cap.TokenLimitReached)
+
+
 def _friendly_error(exc: Exception) -> str:
     """Extract a user-friendly message from known llama-server errors."""
-    if isinstance(exc, context_refusal.ContextBudgetExceeded):
+    if isinstance(exc, _REQUEST_REFUSED):
         return str(exc)
     if isinstance(exc, httpx.ReadTimeout):
         if "stopped producing tokens" in str(exc).lower():
@@ -1018,6 +1021,8 @@ def _openai_stream_error_chunk(exc) -> dict:
             if isinstance(error.detail, dict)
             else openai_error_body(str(error.detail), status = error.status_code)
         )
+    if isinstance(exc, usage_cap.TokenLimitReached):
+        return openai_error_body(str(exc), status = 429, code = usage_cap.REACHED)
     _cls = _classify_llama_generation_error(exc)
     if _cls:
         return openai_error_body(
@@ -1028,6 +1033,14 @@ def _openai_stream_error_chunk(exc) -> dict:
     if _cls is False:
         return openai_error_body(_friendly_error(exc), status = 400)
     return openai_error_body(_friendly_error(exc), status = 500)
+
+
+def _openai_http_error_chunk(exc: HTTPException) -> dict:
+    if isinstance(exc, usage_cap.TokenLimitReached):
+        return _openai_stream_error_chunk(exc)
+    if isinstance(exc.detail, dict) and "error" in exc.detail:
+        return exc.detail
+    return openai_error_body(str(exc.detail), status = exc.status_code or 500)
 
 
 def _context_budget_http_error(exc) -> "HTTPException":
@@ -1443,9 +1456,10 @@ def _anthropic_stream_error_event(exc, *, force: bool = False):
 
     mark_current_response_failed()
     _cls = _classify_llama_generation_error(exc)
-    if _cls is None and not force:
+    _limited = isinstance(exc, usage_cap.TokenLimitReached)
+    if _cls is None and not force and not _limited:
         return None
-    status = 400 if _cls is not None else 500
+    status = 429 if _limited else 400 if _cls is not None else 500
     return build_anthropic_sse_event(
         "error",
         anthropic_error_body(_friendly_error(exc), status = status),
@@ -1742,6 +1756,18 @@ def _chat_text_chunk(completion_id, created, model_name, delta: dict) -> str:
 
 def _chat_content_chunk(completion_id, created, model_name, text) -> str:
     return _chat_text_chunk(completion_id, created, model_name, {"content": text})
+
+
+def _token_limit_chunk(completion_id, created, model_name, text) -> str:
+    """Unsloth's own chat reads the flag and shows its notice in place of the text."""
+    return _chat_chunk_sse(
+        completion_id,
+        created,
+        model_name,
+        delta = ChoiceDelta(content = text),
+        finish_reason = None,
+        extra = {"token_limit": True},
+    )
 
 
 def _speech_reply_audio(item: dict) -> dict:
@@ -6255,6 +6281,14 @@ class _LlamaUpstream:
     async def send_stream(
         self, client: httpx.AsyncClient, body, cancel_event, request, **kwargs
     ) -> Optional[httpx.Response]:
+        async with usage_cap.ModelCall(usage_cap.LOCAL, body) as metered:
+            return metered.follow(
+                await self._send_stream(client, body, cancel_event, request, **kwargs)
+            )
+
+    async def _send_stream(
+        self, client: httpx.AsyncClient, body, cancel_event, request, **kwargs
+    ) -> Optional[httpx.Response]:
         while True:
             self.first_token_deadline = start_first_token_wait(_first_token_timeout_s())
             try:
@@ -6349,6 +6383,18 @@ class _LlamaUpstream:
         return httpx.Response(reply.status_code, json = data)
 
     async def post(
+        self,
+        body,
+        *,
+        path: Optional[str] = None,
+        **kwargs,
+    ) -> httpx.Response:
+        if (path or self._path).endswith(("/embeddings", "/tokenize")):
+            return await self._post(body, path = path, **kwargs)
+        async with usage_cap.ModelCall(usage_cap.LOCAL, body) as metered:
+            return metered.read_response(await self._post(body, path = path, **kwargs))
+
+    async def _post(
         self,
         body,
         *,
@@ -26272,6 +26318,7 @@ async def generate_stream(
 
     For vision models, provide image_base64 (base64-encoded image).
     """
+    await usage_cap.require(usage_cap.LOCAL)
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -34217,7 +34264,9 @@ async def _finish_external_compaction(
                 )
                 first_line_timeout = cloud_compaction.summary_first_line_timeout(request_tokens)
                 try:
-                    summary = await _summarise(request, reply_tokens, first_line_timeout)
+                    summary = await usage_cap.rereading_the_chat(
+                        _summarise(request, reply_tokens, first_line_timeout)
+                    )
                 except cloud_compaction.SummaryCutOff:
                     # Retry only on the last chunk: later chunks are sized for a reply-length summary.
                     if index < len(chunks) - 1:
@@ -34227,7 +34276,9 @@ async def _finish_external_compaction(
                         retry_tokens = min(retry_tokens, room - request_tokens - 1_000)
                     if retry_tokens <= reply_tokens:
                         raise
-                    summary = await _summarise(request, retry_tokens, first_line_timeout)
+                    summary = await usage_cap.rereading_the_chat(
+                        _summarise(request, retry_tokens, first_line_timeout)
+                    )
         except cloud_compaction.SummaryFailed as exc:
             logger.warning("external_provider.summary_failed", error = str(exc), model = model)
             summary_failed = True
@@ -34652,6 +34703,7 @@ async def _proxy_to_external_provider(
                 pin_public_egress()
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
+    await usage_cap.require(usage_cap.source_of(base_url, managed = managed is not None))
 
     if provider_type == "openai_codex":
         from core.inference.openai_codex_auth import (
@@ -36349,7 +36401,7 @@ async def _proxy_to_external_provider(
             api_monitor.fail(monitor_id, _friendly_error(exc))
             error = (
                 _openai_stream_error_chunk(exc)
-                if isinstance(exc, context_refusal.ContextBudgetExceeded)
+                if isinstance(exc, _REQUEST_REFUSED)
                 else {"error": {"message": _friendly_error(exc), "type": "server_error"}}
             )
             if _non_stream_custom_responses:
@@ -36545,9 +36597,14 @@ def _relay_to_remote_unsloth(
         remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
 
     async def _stream():
+        # The peer runs its tool steps itself, so its whole reply is one call here.
         gen = _stop_on_cancel(
-            remote_unsloth.stream_remote_chat(
-                _external_http_client(), base_url, headers, body, client._stream_timeout
+            usage_cap.metered_lines(
+                client.token_source(),
+                body,
+                remote_unsloth.stream_remote_chat(
+                    _external_http_client(), base_url, headers, body, client._stream_timeout
+                ),
             ),
             cancel_event,
         )
@@ -36586,7 +36643,11 @@ def _relay_to_remote_unsloth(
                 else _friendly_error(exc)
             )
             api_monitor.fail(monitor_id, message)
-            error = {"error": {"message": message, "type": "server_error"}}
+            error = (
+                _openai_stream_error_chunk(exc)
+                if isinstance(exc, _REQUEST_REFUSED)
+                else {"error": {"message": message, "type": "server_error"}}
+            )
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
@@ -37796,6 +37857,9 @@ async def _collect_chat_completion(lines, model: str):
             continue
         error = chunk.get("error")
         if is_sse_error(error):
+            if isinstance(error, dict) and error.get("code") == usage_cap.REACHED:
+                # Reached after the route let this request in, and nothing is sent yet.
+                await usage_cap.require()
             message = error.get("message") if isinstance(error, dict) else str(error)
             try:
                 status_code = int(error.get("code"))
@@ -38076,6 +38140,7 @@ async def produce_openai_chat_completions(
     request_image_model.set(payload.image_generator)
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
+    usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     _drop_keepalive = _DroppedFrameKeepalive()
 
     # Normalize "developer" to "system" before routing; some providers reject it.
@@ -38156,6 +38221,7 @@ async def produce_openai_chat_completions(
             payload, request, current_subject, size_memory = size_memory
         )
 
+    await usage_cap.require(usage_cap.LOCAL)
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     # Local path only: the lift targets audio_base64, which the proxy never reads.
     _normalise_chat_content_parts(payload)
@@ -38970,7 +39036,7 @@ async def produce_openai_chat_completions(
                         cancel_event.set()
                         api_monitor.finish(monitor_id, "cancelled")
                         raise
-                    except context_refusal.ContextBudgetExceeded as e:
+                    except _REQUEST_REFUSED as e:
                         api_monitor.fail(monitor_id, _friendly_error(e))
                         yield _openai_stream_error_sse(_openai_stream_error_chunk(e))
                     except Exception as e:
@@ -40111,6 +40177,14 @@ async def produce_openai_chat_completions(
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
 
+                        if event["type"] == "token_limit":
+                            for chunk in _release_held_mention() + _flush_reasoning_extractor():
+                                yield chunk
+                            yield _token_limit_chunk(
+                                completion_id, created, model_name, event["text"]
+                            )
+                            continue
+
                         if event["type"] in ("quote_cut", "repeating"):
                             # Bypass content handling to avoid resetting the text cursor.
                             if _ui_events:
@@ -40339,15 +40413,8 @@ async def produce_openai_chat_completions(
                         api_monitor.finish(monitor_id, "cancelled")
                         raise
                     except HTTPException as exc:
-                        status_code = getattr(exc, "status_code", 500) or 500
-                        detail = exc.detail
-                        error = (
-                            detail
-                            if isinstance(detail, dict) and "error" in detail
-                            else openai_error_body(str(detail), status = status_code)
-                        )
-                        api_monitor.fail(monitor_id, str(detail))
-                        yield _openai_stream_error_sse(error)
+                        api_monitor.fail(monitor_id, str(exc.detail))
+                        yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
                     finally:
                         if lease is not None:
                             lease.release()
@@ -40418,6 +40485,8 @@ async def produce_openai_chat_completions(
                             # preamble emitted before a tool call (its own earlier
                             # turn) isn't carried -- only the final turn is.
                             raw_text = event.get("text", "")
+                        elif event.get("type") == "token_limit":
+                            raw_text = (raw_text or "") + event["text"]
                     provenance = {**_gguf_think_prov, **snapshot_mark}
                     if raw_text is not None:
                         # Strip once: stripping every cumulative event is quadratic in the turn.
@@ -40622,6 +40691,9 @@ async def produce_openai_chat_completions(
                     status_code = 499,
                     detail = _openai_admission_error_body(exc, status_code = 499),
                 )
+            except usage_cap.TokenLimitReached as e:
+                api_monitor.fail(monitor_id, str(e))
+                raise
             except Exception as e:
                 logger.error(f"Error during GGUF tool completion: {e}", exc_info = True)
                 api_monitor.fail(monitor_id, _friendly_error(e))
@@ -41026,15 +41098,8 @@ async def produce_openai_chat_completions(
                     api_monitor.finish(monitor_id, "cancelled")
                     raise
                 except HTTPException as exc:
-                    status_code = getattr(exc, "status_code", 500) or 500
-                    detail = exc.detail
-                    error = (
-                        detail
-                        if isinstance(detail, dict) and "error" in detail
-                        else openai_error_body(str(detail), status = status_code)
-                    )
-                    api_monitor.fail(monitor_id, str(detail))
-                    yield _openai_stream_error_sse(error)
+                    api_monitor.fail(monitor_id, str(exc.detail))
+                    yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
                 finally:
                     if lease is not None:
                         lease.release()
@@ -41332,6 +41397,9 @@ async def produce_openai_chat_completions(
                 cancel_event.set()
                 await _drain_cancelled_gguf_task()
                 api_monitor.finish(monitor_id, "cancelled")
+                raise
+            except usage_cap.TokenLimitReached as e:
+                api_monitor.fail(monitor_id, str(e))
                 raise
             except Exception as e:
                 logger.error(f"Error during GGUF completion: {e}", exc_info = True)
@@ -42202,6 +42270,12 @@ async def produce_openai_chat_completions(
                             yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                         continue
 
+                    if event["type"] == "token_limit":
+                        for _c in _sf_release_held_mention() + _sf_flush_reasoning():
+                            yield _c
+                        yield _token_limit_chunk(completion_id, created, model_name, event["text"])
+                        continue
+
                     if event["type"] == "skill_load":
                         approval_flush_pending = event.get("status") == "awaiting_approval"
                         if _ui_events:
@@ -42334,7 +42408,7 @@ async def produce_openai_chat_completions(
                 _msg = _friendly_gen_stream_error(exc)
                 api_monitor.fail(monitor_id, _msg)
                 yield _openai_stream_error_sse({"error": {"message": _msg, "type": "server_error"}})
-            except context_refusal.ContextBudgetExceeded as e:
+            except _REQUEST_REFUSED as e:
                 backend.reset_generation_state(cancel_event)
                 api_monitor.fail(monitor_id, _friendly_error(e))
                 yield _openai_stream_error_sse(_openai_stream_error_chunk(e))
@@ -42431,6 +42505,8 @@ async def produce_openai_chat_completions(
                         _sf_context_truncation = _accumulate_context_truncation(
                             _sf_context_truncation, event
                         )
+                    elif _event_type == "token_limit":
+                        raw_text = (raw_text or "") + event["text"]
                 _tally_pass()
                 if raw_text is not None:
                     full_text = _strip_tool_xml_for_display(
@@ -43123,7 +43199,7 @@ async def produce_openai_chat_completions(
                     if _refused
                     else {"error": {"message": _msg, "type": "server_error"}}
                 )
-            except context_refusal.ContextBudgetExceeded as e:
+            except _REQUEST_REFUSED as e:
                 backend.reset_generation_state(cancel_event)
                 api_monitor.fail(monitor_id, _friendly_error(e))
                 yield _openai_stream_error_sse(_openai_stream_error_chunk(e))
@@ -45630,6 +45706,8 @@ def _mlx_completion_sampling(body: dict, model_id) -> dict:
 
 
 def _mlx_completion_error(failure, message: str, body: dict) -> tuple:
+    if isinstance(failure, usage_cap.TokenLimitReached):
+        return 429, _openai_stream_error_chunk(failure)
     if isinstance(failure, context_refusal.ContextBudgetExceeded):
         code, param = "context_length_exceeded", "prompt"
     else:
@@ -45938,6 +46016,9 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         tracker.__exit__(None, None, None)
     if failure is not None:
         backend.reset_generation_state(cancel_event)
+        if isinstance(failure, usage_cap.TokenLimitReached):
+            api_monitor.fail(monitor_id, str(failure))
+            raise failure
         message = (
             _friendly_gen_stream_error(failure)
             if isinstance(failure, GenStreamError)
@@ -45998,6 +46079,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         _pre = _UNPARSEABLE_BODY
     if connection_api.is_published_id(_raw_body_model(_pre)):
         raise HTTPException(status_code = 400, detail = "Use /v1/chat/completions for this model.")
+    await usage_cap.require(usage_cap.LOCAL)
     _mlx_device = await asyncio.to_thread(get_device) == DeviceType.MLX
     # Grammar compiles off the event loop.
     _mlx_refusal = (
@@ -48256,6 +48338,8 @@ async def _responses_non_streaming(
 
 
 def _responses_error_code(exc: Exception) -> str:
+    if isinstance(exc, usage_cap.TokenLimitReached):
+        return "rate_limit_exceeded"
     if _classify_llama_generation_error(exc):
         return "context_length_exceeded"
     return "server_error"
@@ -49719,6 +49803,8 @@ async def openai_responses(
                     param = "tool_choice",
                 ),
             )
+    if connection is None:
+        await usage_cap.require(usage_cap.LOCAL)
     if payload.stream or connection is not None:
         if connection is None:
             # Either source may serve the stream, so refuse before loading what chat would refuse.
@@ -52864,6 +52950,7 @@ async def anthropic_messages(
         return await _anthropic_messages_via_connection(
             payload, request, current_subject, *connection
         )
+    await usage_cap.require(usage_cap.LOCAL)
     await _route_to_extra_slot(_switch_model_for_payload(payload))
     await _await_crash_reload(request, payload.cancel_id)
     llama_backend = get_llama_cpp_backend()
@@ -53620,7 +53707,7 @@ async def anthropic_messages(
                 ).strip()
 
         def _run_tool_gen():
-            return llama_backend.generate_chat_completion_with_tools(
+            events = llama_backend.generate_chat_completion_with_tools(
                 reasoning_provenance = _think_prov,
                 messages = openai_messages,
                 replayed_image_parts = tuple(_anthropic_replayed_image_parts),
@@ -53660,6 +53747,7 @@ async def anthropic_messages(
                 record_cut_thought = False,
                 **_reasoning_args,
             )
+            return usage_cap.limit_as_text(events)
 
         if payload.stream:
             return await _admitted_anthropic(
@@ -54061,6 +54149,8 @@ async def _anthropic_plain_stream(
 
 
 def _anthropic_map_generation_error(e: Exception) -> HTTPException:
+    if isinstance(e, usage_cap.TokenLimitReached):
+        return e
     if _classify_llama_generation_error(e) is not None:
         return HTTPException(
             status_code = 400,
@@ -55304,7 +55394,7 @@ async def _anthropic_passthrough_non_streaming(
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, retry_data)
                     else:
                         data = _sum_passthrough_attempt_stats(first_data, retry_data, first_data)
-            except (httpx.RequestError, ValueError) as exc:
+            except (httpx.RequestError, ValueError, usage_cap.TokenLimitReached) as exc:
                 logger.warning("tool-call nudge retry failed; keeping original: %s", exc)
 
         return _anthropic_message_from_openai_completion(
@@ -56145,15 +56235,8 @@ async def _openai_passthrough_stream(
             api_monitor.finish(monitor_id, "cancelled")
             raise
         except HTTPException as exc:
-            status_code = getattr(exc, "status_code", 500) or 500
-            detail = exc.detail
-            error = (
-                detail
-                if isinstance(detail, dict) and "error" in detail
-                else openai_error_body(str(detail), status = status_code)
-            )
-            api_monitor.fail(monitor_id, str(detail))
-            yield _openai_stream_error_sse(error)
+            api_monitor.fail(monitor_id, str(exc.detail))
+            yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
         finally:
             if not admitted_started:
                 api_monitor.finish(monitor_id, "cancelled")
@@ -56724,15 +56807,8 @@ async def _openai_passthrough_stream_admitted(
                     raise
                 api_monitor.finish(monitor_id, "cancelled")
             except HTTPException as exc:
-                status_code = getattr(exc, "status_code", 500) or 500
-                detail = exc.detail
-                error_payload = (
-                    detail
-                    if isinstance(detail, dict) and "error" in detail
-                    else openai_error_body(str(detail), status = status_code)
-                )
-                api_monitor.fail(monitor_id, str(detail))
-                yield _openai_stream_error_sse(error_payload)
+                api_monitor.fail(monitor_id, str(exc.detail))
+                yield _openai_stream_error_sse(_openai_http_error_chunk(exc))
             except Exception as e:
                 if cancel_event.is_set():
                     api_monitor.finish(monitor_id, "cancelled")
@@ -57029,7 +57105,7 @@ async def _openai_passthrough_non_streaming_upstream(
         except asyncio.CancelledError:
             api_monitor.finish(monitor_id, "cancelled")
             raise
-        except (httpx.RequestError, ValueError) as exc:
+        except (httpx.RequestError, ValueError, usage_cap.TokenLimitReached) as exc:
             logger.warning("tool-call nudge retry failed; keeping original: %s", exc)
 
     changed = usage_aggregated

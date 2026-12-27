@@ -327,6 +327,7 @@ import {
   runningReplyTail,
   ToolCallsPausedNotice,
 } from "@/features/chat";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
 import {
@@ -3510,6 +3511,7 @@ const ComposerAnimated: FC<{
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
+      <LimitBanner />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -8866,7 +8868,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy && !(reason === "repeating" && resumable) ? null : (
+      {remedy && !((reason === "repeating" || reason === "token_limit") && resumable) ? null : (
         <Button
           type="button"
           size="sm"

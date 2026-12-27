@@ -190,6 +190,10 @@ type StreamErrorFrame = {
   metadata?: { retry_after?: string; terminal?: boolean };
 };
 
+/** The account's own limit: waiting a few seconds and trying again cannot help. */
+const isTokenLimitError = (error?: { code?: unknown }) =>
+  error?.code === "token_limit_reached";
+
 const NAMES_RATE_LIMIT =
   /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
 const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
@@ -2313,12 +2317,13 @@ export function createReasoningOnlyLengthCheck({
   let promptTokens: number | null = null;
   let windowCount: number | null = null;
   let providerReportedWindow = false;
-  let repeating = false;
+  let endedByStudio = false;
 
   return {
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
-      repeating ||= (chunk as { repeating?: unknown }).repeating === true;
+      const { repeating, token_limit } = chunk as OpenAIChatChunk;
+      endedByStudio ||= repeating === true || token_limit === true;
       const {
         reasoning_checkpoint,
         usage: parsedUsage,
@@ -2364,7 +2369,7 @@ export function createReasoningOnlyLengthCheck({
       if (
         terminalFinishReason === "length" &&
         !checkpoint &&
-        !repeating &&
+        !endedByStudio &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
@@ -2465,6 +2470,11 @@ export async function* streamChatCompletions(
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
+      if (isTokenLimitError(body?.error)) {
+        signal.removeEventListener("abort", stopStream);
+        yield { token_limit: true };
+        return;
+      }
       throw new Error(parseErrorText(response.status, body));
     }
 
@@ -2561,6 +2571,10 @@ export async function* streamChatCompletions(
           | OpenAIChatChunk
           | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
+          if (isTokenLimitError(parsed.error)) {
+            yield { token_limit: true };
+            continue;
+          }
           throw new ProviderStreamError(parsed.error);
         }
         const chunk = normalizeChatGenerationChunkPayload(parsed);

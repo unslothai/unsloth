@@ -16,6 +16,7 @@ from functools import partial
 from typing import Any, Callable, Optional
 
 from core.inference import claude_agent_sessions as sessions
+from core.inference import usage_cap
 from core.inference.claude_agent import (
     CLI_MISSING,
     EFFORTS,
@@ -215,6 +216,7 @@ class ClaudeAgentTransport:
         self._completed = False
         self._emitted = False
 
+    @usage_cap.meters_chat_lines(lambda self: usage_cap.CLOUD)
     def stream(
         self,
         *,

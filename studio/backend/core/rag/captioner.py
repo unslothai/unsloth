@@ -153,6 +153,8 @@ def _vision_complete(
         )
     import httpx
 
+    from core.inference.usage_cap import LOCAL, ModelCall
+
     data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
     payload = {
         "model": model,
@@ -173,7 +175,7 @@ def _vision_complete(
         "chat_template_kwargs": _thinking_off_kwargs(),
     }
     try:
-        with _direct_llama_slot():
+        with _direct_llama_slot(), ModelCall(LOCAL, payload) as metered:
             r = httpx.post(
                 f"{base_url}/v1/chat/completions",
                 json = payload,
@@ -182,6 +184,7 @@ def _vision_complete(
                 # trust_env=False: base_url is the loopback backend; skip any HTTP(S)_PROXY.
                 trust_env = False,
             )
+            metered.read_response(r)
             r.raise_for_status()
             text = r.json()["choices"][0]["message"]["content"]
         return text.strip() or None

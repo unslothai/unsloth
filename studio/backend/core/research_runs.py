@@ -1063,6 +1063,13 @@ async def _response_format_unsupported(response: httpx.Response) -> bool:
     )
 
 
+async def _stop_at_token_limit(response: httpx.Response) -> None:
+    """Studio's own limit resets hours or weeks away, so waiting it out would hold up every other run."""
+    if response.status_code == 429 and response.headers.get("x-should-retry") == "false":
+        await response.aread()
+        raise RuntimeError(response.json()["error"]["message"])
+
+
 async def _model_unloaded(response: httpx.Response) -> str | None:
     """Names the transient refusal (empty, named, switching) a durable run waits out, else None."""
     if response.status_code not in (400, 404, 503):
@@ -2556,11 +2563,10 @@ class ResearchSupervisor:
                                 response = None
                                 await self._check_active(run["id"])
                                 continue
-                            unloaded = (
-                                await _model_unloaded(exc.response)
-                                if isinstance(exc, httpx.HTTPStatusError)
-                                else None
-                            )
+                            unloaded = None
+                            if isinstance(exc, httpx.HTTPStatusError):
+                                await _stop_at_token_limit(exc.response)
+                                unloaded = await _model_unloaded(exc.response)
                             rate_limited = (
                                 isinstance(exc, httpx.HTTPStatusError)
                                 and exc.response.status_code == 429

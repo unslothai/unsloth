@@ -61,6 +61,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
@@ -1699,6 +1700,7 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        limit_reached: TokenLimitReached | None = None
         try:
             async for line in generator:
                 if _is_done_sentinel(line):
@@ -1861,6 +1863,10 @@ async def _stream_with_studio_tools(
                     yield held_final
                     held_final = None
 
+        except TokenLimitReached as reached:
+            if provider_turns == 1:
+                raise
+            limit_reached = reached
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
             aclose = getattr(generator, "aclose", None)
@@ -1869,6 +1875,12 @@ async def _stream_with_studio_tools(
                     await aclose()
                 except (RuntimeError, GeneratorExit):
                     pass
+
+        if limit_reached is not None:
+            notice = {"index": 0, "delta": {"content": limit_reached.event()["text"]}}
+            yield _sse({"choices": [notice], "token_limit": True})
+            yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]})
+            break
 
         anchor = getattr(transport, "prompt_usage", None)
         if anchor is not None:

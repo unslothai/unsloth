@@ -378,3 +378,27 @@ test("a broken monitor detail read rejects before the page caches it", async () 
   nextResponse = () => Response.json(valid);
   assert.deepEqual(await getApiMonitorEntry("a"), valid);
 });
+
+test("a refusal at the token limit ends the reply with a notice, any other 429 with an error", async () => {
+  const read = async (response: Response) => {
+    nextResponse = () => response;
+    const chunks: unknown[] = [];
+    for await (const chunk of streamChatCompletions(
+      {} as Parameters<typeof streamChatCompletions>[0],
+      new AbortController().signal,
+    )) {
+      chunks.push(chunk);
+    }
+    return chunks;
+  };
+  const refusal = (code: string) =>
+    JSON.stringify({ error: { message: "Too much", type: "rate_limit_error", code } });
+  const before = (code: string) => read(new Response(refusal(code), { status: 429 }));
+  const during = (code: string) =>
+    read(new Response(`data: ${refusal(code)}\n\ndata: [DONE]\n\n`));
+
+  for (const refuse of [before, during]) {
+    assert.deepEqual(await refuse("token_limit_reached"), [{ token_limit: true }]);
+    await assert.rejects(refuse("rate_limit_exceeded"));
+  }
+});

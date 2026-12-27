@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
+from core.inference.usage_cap import LOCAL, ModelCall
 from utils import gpu_stop
 from utils.windows_power import full_speed_without_window
 
@@ -1609,7 +1610,10 @@ class PromptUpsamplerSidecar:
                     generated_only = self._penalize_prompt_supported
                 if generated_only:
                     payload = {**payload, **GENERATED_ONLY_PENALTIES}
-                return _post_chat(port, payload, api_key = api_key, cancel_event = cancel_event)
+                with ModelCall(LOCAL, payload) as metered:
+                    text = _post_chat(port, payload, api_key = api_key, cancel_event = cancel_event)
+                    metered.hear(text)
+                    return text
             finally:
                 with self._lock:
                     self._active_requests -= 1

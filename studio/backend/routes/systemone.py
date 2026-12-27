@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
+from core.inference import usage_cap
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.providers import answers_decisions_only, validate_provider_base_url
 from core.systemone import catalog, laya_runtime
@@ -373,14 +374,11 @@ async def _decide(
             images or None,
         )
     try:
-        result = await run_in_threadpool(
-            laya_runtime.decide,
-            checkpoint,
-            state,
-            {name: q.model_dump() for name, q in questions.items()},
-            images or None,
-            audio or None,
-        )
+        asked = {name: q.model_dump() for name, q in questions.items()}
+        async with usage_cap.ModelCall(usage_cap.LOCAL, {"system": asked, "prompt": state}):
+            result = await run_in_threadpool(
+                laya_runtime.decide, checkpoint, state, asked, images or None, audio or None
+            )
     except laya_runtime.Unavailable as exc:
         raise _error(exc.status, exc.error_type, exc.message, exc.retry_after) from None
     if result.pop("truncated"):
@@ -433,7 +431,10 @@ async def _connection_decide(
         **({"extra_headers": headers} if headers else {}),
     )
     try:
-        result = await client.create_decision(connection.model, state, questions, images)
+        async with usage_cap.ModelCall(
+            client.token_source(), {"system": questions, "prompt": state}
+        ):
+            result = await client.create_decision(connection.model, state, questions, images)
     except httpx.HTTPStatusError as exc:
         raise _upstream_error(config["display_name"], exc.response) from None
     except (httpx.HTTPError, ValueError) as exc:
