@@ -108,17 +108,30 @@ def _has_packed_leaf(mixer):
     return False
 
 
+def runs_as_plain_linear(module):
+    kind = type(module)
+    return isinstance(module, torch.nn.Linear) and (
+        kind.forward is torch.nn.Linear.forward or kind.__name__ == "FalconLinear"
+    )
+
+
 def decode_raw_read_leaves(model):
-    """torchao FP8 tensors cannot compute `self.dt_proj.weight @ x`, so these layers go back to 16 bit."""
+    """Layers whose forward torchao FP8 tensors cannot compute or train go back to 16 bit."""
     decoded = 0
     for mixer in model.modules():
-        if not _is_mamba_mixer(mixer):
+        if isinstance(mixer, torch.nn.Linear) and not runs_as_plain_linear(mixer):
+            # DeepSeek-V4's grouped layer (bmm), the routers of Llama 4 and Phi-3.5-MoE.
+            modules = [mixer]
+        elif _is_mamba_mixer(mixer):
+            multiplied = _leaves_multiplied(type(mixer))
+            modules = [
+                mixer._modules.get(leaf) for leaf in _RAW_WEIGHT_LEAVES if leaf in multiplied
+            ]
+        else:
             continue
-        multiplied = _leaves_multiplied(type(mixer))
-        for leaf in _RAW_WEIGHT_LEAVES:
-            module = mixer._modules.get(leaf)
+        for module in modules:
             weight = getattr(module, "weight", None)
-            if leaf not in multiplied or weight is None or not _is_torchao(weight):
+            if weight is None or not _is_torchao(weight):
                 continue
             dense = getattr(weight, "data", weight).dequantize()
             module.weight = torch.nn.Parameter(dense, requires_grad = weight.requires_grad)

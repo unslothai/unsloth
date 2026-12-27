@@ -4081,7 +4081,9 @@ class _Float8TensorLinear(torch.autograd.Function):
 def _float8_tensor_linear_forward(self, input):
     # A trainable fp8 weight keeps torchao's backward-less path: an error beats a silently missing gradient.
     if torch.is_grad_enabled() and input.requires_grad and not self.weight.requires_grad:
-        return _Float8TensorLinear.apply(input, self.weight, self.bias)
+        out = _Float8TensorLinear.apply(input, self.weight, self.bias)
+        # Falcon adds to the result in place, which autograd refuses on a view.
+        return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
         return torch.nn.functional.linear(input, self.weight, self.bias)
     return _float8_tensor_linear(input, self.weight, self.bias)
@@ -4089,12 +4091,12 @@ def _float8_tensor_linear_forward(self, input):
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
-    from ._mamba_lora import decode_raw_read_leaves
+    from ._mamba_lora import decode_raw_read_leaves, runs_as_plain_linear
 
     decode_raw_read_leaves(model)
     for module in model.modules():
         weight = getattr(module, "weight", None)
-        if type(module) is torch.nn.Linear and isinstance(
+        if runs_as_plain_linear(module) and isinstance(
             getattr(weight, "data", weight), Float8Tensor
         ):
             # Behind an Accelerate hook, which moves offloaded weights in: replacing `forward` would drop it.
