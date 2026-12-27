@@ -47,7 +47,7 @@ def cached_gguf_source_partial(repo_id: str, quant: str, snapshot: Path) -> bool
         repo_signal_applies = inventory_scan.repo_signal_applies_to_snapshot(
             repo_cache_dir, snapshot
         ),
-    )
+    ) and not inventory_scan.update_left_whole_copy(repo_id, quant, repo_cache_dir, snapshot)
 
 
 def _prefer_duplicate(
@@ -80,8 +80,10 @@ def cached_gguf_manifest_complete(repo_id: str, quant: str, snapshot: Path) -> b
     if _gguf_path_task(snapshot, (repo_id,)) not in CHAT_GGUF_TASKS:
         return True
     manifest = read_manifest("model", repo_id, quant, hub_cache = snapshot.parent.parent.parent)
-    if manifest is None or manifest.commit_hash not in (None, snapshot.name):
+    if manifest is None:
         return True
+    if manifest.commit_hash not in (None, snapshot.name):
+        return manifest.older_copies.get(snapshot.name) is not False
     return verify_against_disk(manifest, snapshot).ok
 
 

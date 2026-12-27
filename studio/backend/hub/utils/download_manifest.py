@@ -13,7 +13,7 @@ import stat
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator, Optional, Sequence
@@ -79,6 +79,8 @@ class Manifest:
     version: int = _LEGACY_MANIFEST_VERSION
     commit_hash: Optional[str] = None
     metadata_derived: bool = False
+    # Revisions this download replaces: whether each one's copy was whole when it started.
+    older_copies: dict[str, bool] = field(default_factory = dict, hash = False)
 
 
 class VariantState:
@@ -245,7 +247,18 @@ def _manifest_from_payload(
         version = version,
         commit_hash = commit_hash if metadata_derived else None,
         metadata_derived = metadata_derived,
+        older_copies = _payload_older_copies(data.get("older_copies")),
     )
+
+
+def _payload_older_copies(raw: object) -> dict[str, bool]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        commit: whole
+        for commit, whole in raw.items()
+        if normalized_commit_hash(commit) == commit and isinstance(whole, bool)
+    }
 
 
 def _legacy_state_applies(
@@ -448,6 +461,7 @@ def write_manifest(
     hub_cache: Optional[str | Path] = None,
     commit_hash: Optional[str] = None,
     metadata_derived: bool = False,
+    older_copies: Optional[dict[str, bool]] = None,
     _schema_version: int = _LEGACY_MANIFEST_VERSION,
 ) -> bool:
     """Best-effort: callers must not treat False (write failure) as fatal."""
@@ -483,8 +497,28 @@ def write_manifest(
         "hub_cache": recorded_hub_cache,
         "commit_hash": normalized_commit if metadata_attestation else None,
         "metadata_derived": metadata_attestation,
+        **({"older_copies": older_copies} if older_copies else {}),
     }
     return _atomic_write_json(path, payload)
+
+
+def older_copies_for_update(
+    repo_id: str, variant: str, commit_hash: Optional[str], repo_dir: Path
+) -> dict[str, bool]:
+    """Call before overwriting a manifest: it is the only record of what the older copy should hold."""
+    previous = read_manifest("model", repo_id, variant, hub_cache = repo_dir.parent)
+    if previous is None:
+        return {}
+    copies = dict(previous.older_copies)
+    if previous.commit_hash:
+        copies[previous.commit_hash] = verify_against_disk(
+            previous, repo_dir / "snapshots" / previous.commit_hash
+        ).ok
+    return {
+        commit: whole
+        for commit, whole in copies.items()
+        if commit != commit_hash and (repo_dir / "snapshots" / commit).is_dir()
+    }
 
 
 def normalized_commit_hash(value: Optional[str]) -> Optional[str]:

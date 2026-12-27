@@ -1763,6 +1763,47 @@ def is_variant_partial(
     )
 
 
+def update_left_whole_copy(
+    repo_id: str,
+    variant: str,
+    repo_cache_dir: Optional[Path],
+    snapshot_dir: Optional[Path] = None,
+    variant_state = None,
+) -> bool:
+    """A stopped update leaves its manifest or cancel marker behind, but the copy it was replacing still loads.
+
+    Judges only snapshot_dir when given, else every snapshot of the repo.
+    """
+    from hub.utils import download_manifest
+
+    manifest = (
+        variant_state.manifest_for(variant)
+        if variant_state is not None
+        else download_manifest.read_manifest(
+            "model", repo_id, variant, hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
+        )
+    )
+    if manifest is None or manifest.commit_hash is None:
+        return False
+    wants_projector = any(is_mmproj_filename(file.path) for file in manifest.expected_files)
+    for snapshot in (
+        [snapshot_dir]
+        if snapshot_dir is not None
+        else _manifest_snapshot_dirs("model", repo_id, repo_cache_dir)
+    ):
+        if snapshot.name == manifest.commit_hash:
+            # The update was cancelled before it wrote its own manifest.
+            whole = download_manifest.verify_against_disk(manifest, snapshot).ok
+        else:
+            whole = manifest.older_copies.get(snapshot.name)
+            if whole is None:
+                # Manifests from before older_copies existed: the projector is the one companion to ask for.
+                whole = not wants_projector or snapshot_has_gguf_projector(snapshot)
+        if whole and variant.lower() in {q.lower() for q in _completed_gguf_variants(snapshot)}:
+            return True
+    return False
+
+
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:
     if snapshot_dir is None or snapshot_dir.parent.name != "snapshots":
         return False
@@ -1787,6 +1828,7 @@ def is_gguf_repo_partial(
     """Partial only when every variant is broken, since one clean quant keeps the row chattable."""
     from hub.utils import download_manifest
 
+    pinned_snapshot = snapshot_dir
     if snapshot_dir is None:
         snapshot_dir = resolve_snapshot_dir_for_scan(
             "model",
@@ -1853,6 +1895,8 @@ def is_gguf_repo_partial(
             # A quant whole in the pinned snapshot loads whatever a newer attempt says.
             repo_signal_applies = repo_signal_applies or variant not in complete_here,
             variant_state = variant_state,
+        ) and not update_left_whole_copy(
+            repo_id, variant, repo_cache_dir, pinned_snapshot, variant_state
         ):
             has_broken = True
         else:

@@ -2380,6 +2380,11 @@ async def get_gguf_variants_answer(
                         repo_signal_applies = (
                             repo_signal_applies if key in complete_here else not detail.downloaded
                         ),
+                    ) and not (
+                        detail.downloaded
+                        and hf_cache_scan.update_left_whole_copy(
+                            repo_id, detail.quant, repo_cache_dir, snapshot_scope
+                        )
                     )
                 except Exception as e:
                     logger.warning(
@@ -3101,16 +3106,24 @@ async def get_gguf_variants_answer(
                                 manifest = download_manifest.read_manifest(
                                     "model", repo_id, quant, hub_cache = snap.parent.parent.parent
                                 )
-                                if (
-                                    manifest is None
-                                    or manifest.commit_hash != snap.name
+                                if manifest is None:
+                                    break
+                                if manifest.older_copies.get(snap.name):
+                                    # Its sizes were checked before the update replaced its manifest.
+                                    copied_sizes = {
+                                        main: files.get(main.lower())
+                                        for main in requirement.main_filenames
+                                    }
+                                elif (
+                                    manifest.commit_hash != snap.name
                                     or not download_manifest.verify_against_disk(manifest, snap).ok
                                 ):
                                     break
-                                copied_sizes = {
-                                    expected.path: expected.size
-                                    for expected in manifest.expected_files
-                                }
+                                else:
+                                    copied_sizes = {
+                                        expected.path: expected.size
+                                        for expected in manifest.expected_files
+                                    }
                             if (
                                 not blob.is_relative_to(snapshot_dir)
                                 or copied_sizes.get(name) != size
@@ -3126,6 +3139,30 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
+        def _is_whole_but_outdated(variant, requirement: _GgufVariantRequirement) -> bool:
+            return _variant_update_available_from_requirement(
+                local_blobs_by_quant.get(variant.quant.lower(), {}),
+                requirement,
+                variant.quant,
+                alternates,
+                missing_is_update = False,
+            ) and _has_previous_download(variant.quant, requirement)
+
+        # A failed or cancelled update leaves the copy it was replacing out of date, not partial.
+        for variant in partial_scan_variants:
+            if variant.quant not in partial_quants:
+                continue
+            requirement = requirements_by_quant.get(variant.quant.lower())
+            if (
+                requirement is not None
+                and hf_cache_scan.update_left_whole_copy(
+                    repo_id, variant.quant, repo_cache_dir, snapshot_scope
+                )
+                and _is_whole_but_outdated(variant, requirement)
+            ):
+                partial_quants.discard(variant.quant)
+                partial_quant_transports.pop(variant.quant, None)
+
         # A complete main with an unstarted companion gives no partial signal; keep it visible.
         for variant in partial_scan_variants:
             if variant.quant in partial_quants:
@@ -3134,13 +3171,7 @@ async def get_gguf_variants_answer(
             if requirement is None or _is_fully_downloaded(variant):
                 continue
             # A finished copy of a revision changed upstream is out of date, not partial.
-            if _variant_update_available_from_requirement(
-                local_blobs_by_quant.get(variant.quant.lower(), {}),
-                requirement,
-                variant.quant,
-                alternates,
-                missing_is_update = False,
-            ) and _has_previous_download(variant.quant, requirement):
+            if _is_whole_but_outdated(variant, requirement):
                 continue
             if not (
                 _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
