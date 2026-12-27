@@ -4439,6 +4439,9 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
     _SLOT_SAVE_HTTP_TIMEOUT = 30.0
 
 
+# Bytes per second that a slot file is written and, after the reload, read back.
+_SLOT_FILE_BYTES_PER_S = 1 << 30
+
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
 
@@ -8011,6 +8014,35 @@ def _llama_lib_has_nemochonk_rollback(binary: Optional[str]) -> bool:
     try:
         return _lib_dir_matches(
             _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _NEMOCHONK_MTP_ROLLBACK_RE
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# "id  0 | task 57 | created context checkpoint 5 of 32 (pos_min = ..., size = 7.506 MiB)"
+_CHECKPOINT_LINE_RE = re.compile(
+    r"\bid\s+(\d+) \| task -?\d+ \| created context checkpoint (\d+) of \d+ \(.*size = ([\d.]+) MiB\)$"
+)
+
+# ggml-org/llama.cpp#26004: a slot file holds the context checkpoints, which a compact SWA cache rolls back to.
+_SLOT_FILE_CHECKPOINTS_BUILD = 11506
+_SLOT_FILE_CHECKPOINTS_RE = re.compile(rb"context checkpoint\(s\) from")
+_LLAMA_SERVER_GLOBS = (
+    "libllama-server-impl.so*",
+    "libllama-server-impl*.dylib",
+    "llama-server-impl.dll",
+    "llama-server",
+    "llama-server.exe",
+)
+
+
+def _slot_files_keep_checkpoints(binary: str, build: Optional[int]) -> bool:
+    if build is not None:
+        return build >= _SLOT_FILE_CHECKPOINTS_BUILD
+    # A build without a number: ask the program itself.
+    try:
+        return _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_SERVER_GLOBS, _SLOT_FILE_CHECKPOINTS_RE
         )
     except Exception:  # noqa: BLE001
         return False
@@ -21991,6 +22023,8 @@ class LlamaCppBackend:
         # Lets a slot save detect swapped model files.
         self._slot_loaded_identity: Optional[tuple] = None
         self._slot_ctx_checkpoints: int = 0
+        # (process, {slot: bytes its context checkpoints hold}), from the server's log.
+        self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
         self._prompt_cache_disabled: bool = False
         self._swa_full: bool = False
         self._kv_cache_unified: bool = False
@@ -37875,6 +37909,8 @@ class LlamaCppBackend:
                             and getattr(self, "_served_process", None) is not proc
                         ):
                             self._served_process = proc
+                    if "created context checkpoint" in line:
+                        self._note_slot_checkpoint(proc, line)
                     if startup_len is None and "devices" in line:
                         found = _GPU_DEVICE_COUNT_RE.search(line)
                         if found:
@@ -66686,8 +66722,8 @@ class LlamaCppBackend:
         env = (os.environ.get("LLAMA_ARG_CACHE_PROMPT") or "").strip().lower()
         return env in _LLAMA_ARG_FALSE_VALUES
 
-    def _slot_cached_tokens(self) -> Optional[int]:
-        """Tokens GET /slots reports, or None; a restored slot counts 0 until it runs a task."""
+    def _slot_tokens(self) -> Optional[dict[int, int]]:
+        """Tokens GET /slots reports for each slot, or None; a restored slot counts 0 until it runs a task."""
         try:
             resp = httpx.get(
                 f"{self.base_url}/slots",
@@ -66698,9 +66734,76 @@ class LlamaCppBackend:
             )
             if resp.status_code != 200:
                 return None
-            return sum(int(slot["n_prompt_tokens"]) for slot in resp.json() if "id_task" in slot)
+            return {
+                int(slot.get("id", i)): int(slot["n_prompt_tokens"])
+                for i, slot in enumerate(resp.json())
+                if "id_task" in slot
+            }
         except Exception:
             return None
+
+    def _prompt_tokens_per_s(self) -> Optional[float]:
+        """How fast this server has read prompts so far, or None."""
+        from core.inference.llama_stats import _METRIC_RE
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/metrics",
+                headers = self._auth_headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            found = {name: float(value) for name, value in _METRIC_RE.findall(resp.text)}
+            return found["prompt_tokens_total"] / found["prompt_seconds_total"]
+        except Exception:
+            return None
+
+    def _compact_swa(self) -> bool:
+        # phi3 GGUFs have a window but no key/value length; llama.cpp uses a non-SWA cache.
+        return (
+            (self._sliding_window or 0) > 0
+            and self._kv_key_length is not None
+            and self._kv_value_length is not None
+            and not self._swa_full
+        )
+
+    def _slot_file_keeps_checkpoints(self) -> bool:
+        if self._slot_ctx_checkpoints <= 0 or not self._slot_save_binary:
+            return False
+        binary = self._slot_save_binary[0]
+        return _slot_files_keep_checkpoints(binary, self.probe_build_number(binary))
+
+    def _note_slot_checkpoint(self, proc, line: str) -> None:
+        found = _CHECKPOINT_LINE_RE.search(line)
+        if found:
+            held = self._slot_checkpoints_held
+            if held is None or held[0] is not proc:
+                held = self._slot_checkpoints_held = (proc, {})
+            held[1][int(found[1])] = int(found[2]) * float(found[3]) * (1 << 20)
+
+    def _slots_quicker_to_read_again(self, slot_tokens: Mapping[int, int]) -> set[int]:
+        """Slots whose file, with its checkpoints, takes longer to write and read back than their prompt."""
+        rate = self._prompt_tokens_per_s()
+        if not rate:
+            return set()
+        cache_type = max(self._effective_cache_types, key = _kv_bytes_per_elem)
+        shape = dict(swa_full = self._swa_full, flash_attn = self._flash_attn_enabled)
+        held = self._slot_checkpoints_held
+        held = held[1] if held is not None and held[0] is self._process else None
+
+        def file_bytes(slot: int, tokens: int) -> float:
+            kv = self._estimate_kv_cache_bytes(tokens, cache_type, n_ubatch = self._n_ubatch, **shape)
+            if held is not None:
+                return kv + held.get(slot, 0)
+            # No such log line: as many as the slot may hold.
+            most = self._slot_ctx_checkpoints * self._ctx_checkpoint_bytes(cache_type, **shape)
+            return kv + most * min(1.0, tokens / self._sliding_window)
+
+        return {
+            slot
+            for slot, tokens in slot_tokens.items()
+            if tokens <= 0 or 2 * file_bytes(slot, tokens) / _SLOT_FILE_BYTES_PER_S > tokens / rate
+        }
 
     def save_slots_for_resume(
         self, should_abort: Optional[Callable[[], bool]] = None
@@ -66712,13 +66815,8 @@ class LlamaCppBackend:
             or self._prompt_cache_off()
         ):
             return None
-        # phi3 GGUFs have a window but no key/value length; llama.cpp uses a non-SWA cache.
-        if (
-            (self._sliding_window or 0) > 0
-            and self._kv_key_length is not None
-            and self._kv_value_length is not None
-            and not self._swa_full
-        ):
+        compact_swa = self._compact_swa()
+        if compact_swa and not self._slot_file_keeps_checkpoints():
             logger.debug("Skipping slot save: compact SWA cache cannot be reused after restart")
             return None
         save_dir = Path(self._slot_save_dir)
@@ -66742,7 +66840,13 @@ class LlamaCppBackend:
         ):
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
-        cached = self._slot_cached_tokens()
+        slot_tokens = self._slot_tokens()
+        cached = None if slot_tokens is None else sum(slot_tokens.values())
+        skip: set[int] = set()
+        if compact_swa and slot_tokens:
+            skip = self._slots_quicker_to_read_again(slot_tokens)
+            if skip:
+                logger.info("Not saving slots %s: reading them again is quicker", sorted(skip))
         try:
             context_total = (
                 self._kv_cache_context_total
@@ -66783,6 +66887,8 @@ class LlamaCppBackend:
         entries: list[dict] = []
         total_bytes = 0
         for slot in range(self.effective_parallel_slots):
+            if slot in skip:
+                continue
             if should_abort is not None and should_abort():
                 break
             filename = f"resume-{token}-slot{slot}.bin"
