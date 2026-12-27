@@ -1257,6 +1257,7 @@ def _unsloth_complete_reference_adapter(model):
                 continue
             if ref is not param and ref.shape == param.shape:
                 ref.copy_(param)
+    model._unsloth_trainer_ref = True  # GRPO / RLOO pass over it
 
 
 def preference_trainer_complete_reference_adapter(function_name, function):

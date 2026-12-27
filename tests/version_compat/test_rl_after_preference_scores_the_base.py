@@ -84,18 +84,69 @@ def test_rl_after_preference_training_equals_a_reloaded_model(algo, preference, 
     assert _largest_change(same_session, fresh_session) == 0.0
 
 
-def test_only_the_copy_of_a_trainer_is_passed_over():
+def _picked(model):
     from types import SimpleNamespace
 
     from unsloth.models import rl
 
-    line = 'pick = "ref" if "ref" in model.peft_config else None'
-    source = rl._score_base_not_copied_ref(line)
-    for copied, names, expected in (
-        (True, ["default", "ref"], None),
-        (False, ["default", "ref"], "ref"),
-        (False, ["default"], None),
-    ):
-        scope = {"model": SimpleNamespace(peft_config = names, _unsloth_copied_ref = copied)}
-        exec(source, scope)
-        assert scope["pick"] == expected
+    line = 'pick = "ref" if "ref" in unwrapped.model.peft_config else None'
+    source = rl._score_base_not_trainer_ref(line)
+    assert source != line
+    scope = {"unwrapped": SimpleNamespace(model = model)}
+    exec(source, scope)
+    return scope["pick"]
+
+
+def test_only_the_copy_of_a_trainer_is_passed_over(tmp_path):
+    import peft
+
+    if not _uses_ref_copy("DPOTrainer"):
+        pytest.skip("this TRL's DPOTrainer never copies the adapter")
+    _run("DPOTrainer", tmp_path / "first")
+    checkpoint = str(tmp_path / "first" / "checkpoint-4")
+    trainer, _ = _run("DPOTrainer", tmp_path / "second", adapter = checkpoint)
+    model = trainer.accelerator.unwrap_model(trainer.model)
+    assert "ref" in model.peft_config and _picked(model) is None
+
+    model.load_adapter(checkpoint, "ref")
+    assert _picked(model) == "ref"
+    model.delete_adapter("ref")
+    assert _picked(model) is None
+    # The config object of "default", as TRL itself does it.
+    model.add_adapter("ref", model.peft_config["default"])
+    assert _picked(model) == "ref"
+    model.delete_adapter("ref")
+    model.add_adapter("ref", peft.LoraConfig(r = 2, target_modules = ["q_proj"]))
+    assert _picked(model) == "ref"
+
+    second = str(tmp_path / "second" / "checkpoint-2")
+    resumed, _ = _run("DPOTrainer", tmp_path / "third", adapter = second, resume = second)
+    model = resumed.accelerator.unwrap_model(resumed.model)
+    assert "ref" in model.peft_config and _picked(model) is None
+
+
+def test_dpo_after_grpo_after_dpo_copies_the_adapter_again(tmp_path):
+    import torch
+    import trl
+
+    if not _uses_ref_copy("DPOTrainer"):
+        pytest.skip("this TRL's DPOTrainer never copies the adapter")
+    _run("DPOTrainer", tmp_path / "first")
+    trainer, _ = _run(
+        "DPOTrainer", tmp_path / "second", adapter = str(tmp_path / "first" / "checkpoint-4")
+    )
+    model = trainer.accelerator.unwrap_model(trainer.model)
+    _run_rl("GRPO", model, tmp_path / "grpo")
+    again = trl.DPOTrainer(
+        model = model,
+        processing_class = trainer.processing_class,
+        args = trainer.args,
+        train_dataset = trainer.train_dataset,
+    )
+    model = again.accelerator.unwrap_model(again.model)
+    params = dict(model.named_parameters())
+    pairs = [
+        (p, params[n.replace(".default.", ".ref.")]) for n, p in params.items() if ".default." in n
+    ]
+    assert pairs and all(torch.equal(a, b) for a, b in pairs)
+    assert _picked(model) is None

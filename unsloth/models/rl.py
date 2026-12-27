@@ -5299,10 +5299,10 @@ _RL_REF_ADAPTER_CHOICE = re.compile(
 )
 
 
-def _score_base_not_copied_ref(source):
+def _score_base_not_trainer_ref(source):
     """DPO / KTO leave their "ref" copy on the model: GRPO / RLOO take the base, or a "ref" the user added."""
     return _RL_REF_ADAPTER_CHOICE.sub(
-        r"\1 and not getattr(\2, '_unsloth_copied_ref', False)", source
+        r"\1 and not getattr(\2, '_unsloth_trainer_ref', False)", source
     )
 
 
@@ -5354,7 +5354,10 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if trainer_ref:
+            self.model._unsloth_trainer_ref = True
         # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
         if (
             model is None
@@ -5795,7 +5798,7 @@ def patch_functions(
         for edit_function in edit_functions:
             source = edit_function(function, source)
         if trainer_file in ("grpo_trainer", "rloo_trainer"):
-            source = _score_base_not_copied_ref(source)
+            source = _score_base_not_trainer_ref(source)
         source = _allow_list_train_dataset(function, source, trainer_file)
 
         """
