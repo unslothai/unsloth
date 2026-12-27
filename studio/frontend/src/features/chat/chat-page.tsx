@@ -4172,6 +4172,12 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  const attachmentThreadId =
+    (baseView?.mode === "single" ? baseView.threadId : undefined) ?? unroutedThreadId;
+  const baseAttachmentTarget = useMemo(
+    () => ({ key: baseAttachmentTargetKey, threadId: attachmentThreadId }),
+    [baseAttachmentTargetKey, attachmentThreadId],
+  );
   const hubChatKey = hubAutoLoadChatKey(search, {
     implicitKey: implicitDropTarget.current,
     projectNonce: projectNewThreadNonce,
@@ -5880,7 +5886,7 @@ export function ChatPage({
                   value={nativeModelDropState.status === "attach"}
                 >
                   <NativeAttachmentTargetContext.Provider
-                    value={baseAttachmentTargetKey}
+                    value={baseAttachmentTarget}
                   >
                       {contextMeterHost && active && !baseBackgrounded && createPortal(
                         <LiveContextUsageBar

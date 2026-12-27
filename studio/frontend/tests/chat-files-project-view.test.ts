@@ -89,7 +89,7 @@ function bridges(view: View): number {
     handleCompactionCountChange: () => {},
     NativeAttachmentTargetContext: { Provider: "target" },
     NativeAttachmentDragContext: { Provider: "drag" },
-    baseAttachmentTargetKey: "key",
+    baseAttachmentTarget: { key: "key", threadId: null },
     nativeModelDropState: { status: "idle" },
     ProjectLanding: "project",
     SingleContent: "single",

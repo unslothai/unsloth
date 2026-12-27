@@ -51,6 +51,8 @@ type Destination = {
   runtimeId: string;
   epoch?: number;
   liveEpoch?: number;
+  remoteId?: string;
+  routeId?: string;
 };
 const original: Destination = {
   key: "project:project-a:draft-one",
@@ -245,7 +247,17 @@ function harness(
       },
     },
   );
-  const ownerFor = ({ runtimeId, epoch = 0 }: Destination) => nativeAttachmentOwner(runtimeId, epoch, false);
+  const ownerFor = ({ runtimeId, epoch = 0, remoteId }: Destination) =>
+    nativeAttachmentOwner(runtimeId, epoch, remoteId !== undefined);
+  const { useNativeAttachmentTargetKey } = loadWithStubs<
+    typeof import("../src/features/native-intents/attachment-target.ts")
+  >(
+    new URL("../src/features/native-intents/attachment-target.ts", import.meta.url),
+    { react: {
+      createContext: () => null,
+      useContext: () => ({ key: destination.key, threadId: destination.routeId ?? null }),
+    } },
+  );
   const cancelQueuedSendRef = {
     current: () => void cancelled.push(destination.key),
   };
@@ -258,9 +270,9 @@ function harness(
       useNativeAttachmentDrain(
         kind,
         {
-          targetKey: destination.key,
+          targetKey: useNativeAttachmentTargetKey(destination.runtimeId, destination.remoteId),
           owner: ownerFor(destination),
-          draftEpoch: destination.epoch ?? 0,
+          draftEpoch: destination.remoteId ? undefined : destination.epoch ?? 0,
           disabled: gated,
           cancelQueuedSendRef,
         },
@@ -441,6 +453,28 @@ test("a render from before the draft switch cannot claim a project's waiting dro
     await settle();
     assert.deepEqual(h.attached, []);
     assert.deepEqual(h.pending(original.key), [h.intent]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a saved project's delayed read cannot follow the route ahead of the runtime", async () => {
+  const h = harness("OpenDocument");
+  const saved = { ...original, remoteId: "saved", routeId: "saved" };
+  try {
+    await h.suspended;
+    h.mount(saved);
+    h.mount({ ...original, key: "single:new", remoteId: "saved" });
+    h.store.getState().addOpenDocumentAttachments("single:new", [attachment("OpenDocument", "new.txt")]);
+    await h.finishRead();
+    assert.deepEqual(h.attached, []);
+    h.mount({ key: "single:new", runtimeId: "fresh" });
+    await settle();
+    const fresh = { key: "single:new", name: "new.txt" };
+    assert.deepEqual(h.attached, [fresh]);
+    h.mount(saved);
+    await settle();
+    assert.deepEqual(h.attached, [fresh, { key: original.key, name: h.intent.displayLabel }]);
   } finally {
     h.cleanup();
   }

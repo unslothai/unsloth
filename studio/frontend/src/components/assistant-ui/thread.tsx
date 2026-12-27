@@ -3940,7 +3940,10 @@ const Composer: FC<{
   const threadListItemId = useAuiState(
     ({ threadListItem }) => threadListItem.id,
   );
-  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey();
+  const threadListItemRemoteId = useAuiState(
+    ({ threadListItem }) => threadListItem.remoteId,
+  );
+  const nativeAttachmentTargetKey = useNativeAttachmentTargetKey(threadListItemId, threadListItemRemoteId);
   const nativeAttachmentTargetKeyRef = useRef(nativeAttachmentTargetKey);
   nativeAttachmentTargetKeyRef.current = nativeAttachmentTargetKey;
 
@@ -4004,9 +4007,6 @@ const Composer: FC<{
   const cancelQueuedSendRef = useRef<(() => void) | null>(null);
   const composerIdentityRef = useRef("");
   const draftEpoch = useChatRuntimeStore((s) => s.draftEpoch);
-  const threadListItemRemoteId = useAuiState(
-    ({ threadListItem }) => threadListItem.remoteId,
-  );
   const nativeDrop = {
     targetKey: nativeAttachmentTargetKey,
     owner: nativeAttachmentOwner(threadListItemId ?? "", draftEpoch, threadListItemRemoteId !== undefined),

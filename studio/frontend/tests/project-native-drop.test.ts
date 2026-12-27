@@ -131,8 +131,9 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
           prop.initializer?.getText(source) === '"base"',
       ),
   );
+  const targetBindings = ["attachmentThreadId", "baseAttachmentTarget"].map(declaration);
   const rendered = evaluate<StubElement>(
-    `return (${runtime.getText(source)});`,
+    `${targetBindings.join("\n")} return (${runtime.getText(source)});`,
     {
       ChatRuntimeProvider: "runtime",
       baseView: view,
@@ -144,6 +145,8 @@ function consumerContexts(view: View, targetKey: string, dragging = true) {
       NativeAttachmentTargetContext: { Provider: "target" },
       NativeAttachmentDragContext: { Provider: "drag" },
       baseAttachmentTargetKey: targetKey,
+      unroutedThreadId: null,
+      useMemo: (get: () => unknown) => get(),
       nativeModelDropState: { status: dragging ? "attach" : "idle" },
       ProjectLanding: "project",
       SingleContent: "single",
@@ -328,7 +331,7 @@ for (const [label, view] of [
       assert.deepEqual(consumerContexts(view, key), [
         {
           component: view.mode,
-          target: key,
+          target: { key, threadId: "threadId" in view ? view.threadId : null },
           dragging: true,
         },
       ]);
