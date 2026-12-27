@@ -21,9 +21,14 @@ from unsloth.models._utils import (  # noqa: E402
 LAYERS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
 
-def _model(tied = True, **lora):
+def _model(
+    tied = True,
+    family = "Qwen3",
+    **lora,
+):
     torch.manual_seed(0)
-    config = transformers.Qwen3Config(
+    config_cls = {"Qwen3": "Qwen3Config", "Gemma3": "Gemma3TextConfig"}[family]
+    config = getattr(transformers, config_cls)(
         vocab_size = 256,
         hidden_size = 128,
         intermediate_size = 256,
@@ -33,7 +38,7 @@ def _model(tied = True, **lora):
         head_dim = 64,
         tie_word_embeddings = tied,
     )
-    model = transformers.Qwen3ForCausalLM(config)
+    model = getattr(transformers, f"{family}ForCausalLM")(config)
     return peft.get_peft_model(model, peft.LoraConfig(r = 8, target_modules = LAYERS, **lora))
 
 
@@ -45,7 +50,7 @@ def _prepare(
     try:
         return _prepare_model_for_qat(model, scheme, lora_mode = mode)
     except (ImportError, NotImplementedError, RuntimeError) as exc:
-        pytest.skip(f"{scheme} QAT unavailable here: {exc}")
+        pytest.skip(reason = f"this torch / torchao cannot run {scheme} QAT: {exc}")
 
 
 def _rounds(module):
@@ -56,10 +61,11 @@ def _rounded_layers(model):
     return sum(_rounds(m) for m in model.modules())
 
 
+@pytest.mark.parametrize("family", ["Qwen3", "Gemma3"])
 @pytest.mark.parametrize("mode", ["auto", "base"])
-@pytest.mark.parametrize("scheme", ["int4", "int8", "cactus", "fp8-int4", "fp8-fp8"])
-def test_a_tied_head_trains_with_the_table_that_is_saved(scheme, mode):
-    model = _prepare(_model(), scheme, mode)
+@pytest.mark.parametrize("scheme", ["int4", "int8", "fp8-int4", "fp8-fp8"])
+def test_a_tied_head_trains_with_the_table_that_is_saved(scheme, mode, family):
+    model = _prepare(_model(family = family), scheme, mode)
     head = model.get_output_embeddings()
     assert not _rounds(head)
     assert head.weight is model.get_input_embeddings().weight
@@ -79,6 +85,12 @@ def test_a_head_of_its_own_is_still_rounded(scheme):
 
 def test_int8_int4_unties_the_head_and_still_rounds_it():
     assert _rounds(_prepare(_model(), "int8-int4").get_output_embeddings())
+
+
+def test_cactus_rounds_the_table_itself_so_its_head_stays_rounded():
+    model = _prepare(_model(), "cactus")
+    assert _rounds(model.get_output_embeddings())
+    assert _rounded_layers(model) == len(LAYERS) + 1
 
 
 def test_the_old_behaviour_is_a_switch_away(monkeypatch):

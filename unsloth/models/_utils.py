@@ -12754,13 +12754,16 @@ def _is_lora_adapter_name(fqn: str) -> bool:
 
 
 def _exclude_tied_head_from_qat(model, torchao_config) -> None:
-    """The merged export saves one 16-bit table for a head tied to its embedding, so train with that table too."""
+    """The merged export saves one 16-bit table for a head tied to its embedding, so train with that table too.
+    Cactus itself rounds that table to int8, so its head stays rounded."""
     if os.environ.get("UNSLOTH_QAT_QUANTIZE_TIED_HEAD", "0") == "1":
+        return
+    if torchao_config.qat_scheme == "cactus":
         return
     if not hasattr(model, "peft_config") or not _model_ties_embeddings(model):
         return
     head, embedding = model.get_output_embeddings(), model.get_input_embeddings()
-    if type(head) is not torch.nn.Linear or type(embedding) is not torch.nn.Embedding:
+    if type(head) is not torch.nn.Linear or not isinstance(embedding, torch.nn.Embedding):
         return
     if head.weight is not embedding.weight or head.weight.requires_grad:
         return
