@@ -5,11 +5,9 @@ import json
 
 import pytest
 from fastmcp.exceptions import ToolError
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from studio_mcp import inputs, media
-from pydantic import TypeAdapter
-
 from studio_mcp.inputs import ImageInput, OptionalImageInput
 from studio_mcp.outputs import ToolOutput
 
@@ -109,19 +107,28 @@ def test_oversized_inline_data_is_refused_before_decoding(monkeypatch):
 
 
 def test_blank_image_fields_count_as_not_given():
-    # Chat clients that present every media field send "" for the unused ones.
     image = ImageInput(path = "/a.png", data_url = "", gallery_id = "  ", video_id = "")
-    assert image.path == "/a.png"
-    assert image.data_url is None and image.gallery_id is None and image.video_id is None
+    assert image.model_dump(exclude_none = True) == {"path": "/a.png"}
 
 
-def test_an_all_blank_optional_image_counts_as_omitted():
+BLANK_IMAGE = {"path": "", "data_url": "", "gallery_id": "", "video_id": ""}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, {}, BLANK_IMAGE, {**BLANK_IMAGE, "frame": "first"}, {**BLANK_IMAGE, "frame": 0}],
+)
+def test_an_all_blank_optional_image_counts_as_omitted(value):
+    assert TypeAdapter(OptionalImageInput).validate_python(value) is None
+
+
+def test_an_optional_image_with_a_source_is_still_checked():
     adapter = TypeAdapter(OptionalImageInput)
-    blank = {"path": "", "data_url": "", "gallery_id": "", "video_id": "", "frame": None}
-    assert adapter.validate_python(blank) is None
-    assert adapter.validate_python({}) is None
-    assert adapter.validate_python(None) is None
-    given = adapter.validate_python({"gallery_id": "abc", "path": ""})
-    assert given is not None and given.gallery_id == "abc"
-    with pytest.raises(ValidationError):
-        adapter.validate_python({"path": "/a.png", "gallery_id": "abc"})
+    assert adapter.validate_python({**BLANK_IMAGE, "gallery_id": "abc"}).gallery_id == "abc"
+    for wrong in (
+        {"path": "/a.png", "gallery_id": "abc"},
+        {"url": "https://example.com/a.png"},
+        {**BLANK_IMAGE, "url": "https://example.com/a.png"},
+    ):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(wrong)

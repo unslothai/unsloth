@@ -30,11 +30,10 @@ _MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def _blank_to_none(value: Any) -> Any:
-    """An empty string is how some chat clients spell an unused field."""
     return None if isinstance(value, str) and not value.strip() else value
 
 
-# Optional media fields accept blank strings as "not given".
+# Some chat models fill every unused field with "".
 _BlankStr = Annotated[Optional[str], BeforeValidator(_blank_to_none)]
 
 
@@ -64,21 +63,14 @@ class ImageInput(BaseModel):
 
 
 def _empty_image_to_none(value: Any) -> Any:
-    """A media object whose fields are all blank is an omitted optional input.
-
-    Chat clients that present ``init_image``/``mask_image`` as required send
-    ``{"path": "", "data_url": "", ...}`` for plain text-to-image; that must
-    behave like leaving the argument out, not fail validation.
-    """
+    # frame has no blank value, so a filled-in one does not count. Any other key does: a misspelled source must fail.
     if isinstance(value, dict) and all(
-        _blank_to_none(value.get(key)) is None
-        for key in ("path", "data_url", "gallery_id", "video_id", "frame")
+        key == "frame" or _blank_to_none(item) is None for key, item in value.items()
     ):
         return None
     return value
 
 
-#: An optional image argument: an all-blank object counts as omitted.
 OptionalImageInput = Annotated[Optional[ImageInput], BeforeValidator(_empty_image_to_none)]
 
 
