@@ -25,6 +25,9 @@ export function useSplitPaneStatus(
   const generating = useChatRuntimeStore((state) =>
     threadId ? Boolean(state.runningByThreadId[threadId]) : false,
   );
+  const running = useChatSplitStore(
+    (state) => state.split?.threadId === threadId && state.runtimeRunning,
+  );
   const starting = useSyncExternalStore(subscribePreStreamRunReservations, () =>
     Boolean(threadId && hasPreStreamRunReservation([threadId])),
   );
@@ -32,7 +35,7 @@ export function useSplitPaneStatus(
     threadId ? state.threadIds.has(threadId) : false,
   );
   if (generating && approval) return "approval";
-  return generating || starting ? "generating" : "idle";
+  return generating || running || starting ? "generating" : "idle";
 }
 
 export function focusSplitComposer(): boolean {

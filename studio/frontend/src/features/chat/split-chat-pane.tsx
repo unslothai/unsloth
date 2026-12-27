@@ -2,11 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
-import { useAui } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useLayoutEffect, useState } from "react";
 
 import { Thread } from "@/components/assistant-ui/thread";
 import { Spinner } from "@/components/ui/spinner";
@@ -89,6 +89,12 @@ export function SplitChatPane(props: PaneProps): ReactElement {
 
 function SplitContent({ split, focused, status }: PaneProps): ReactElement {
   const aui = useAui();
+  const running = useAuiState(({ thread }) => thread.isRunning);
+  useLayoutEffect(() => {
+    if (!running) return;
+    useChatSplitStore.setState({ runtimeRunning: true });
+    return () => useChatSplitStore.setState({ runtimeRunning: false });
+  }, [running]);
   const { ref } = useNativeFileDrop({
     onFiles: async (files) => {
       await Promise.all(

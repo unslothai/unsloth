@@ -103,6 +103,10 @@ test("a pending send or live reply blocks both close and replacement", () => {
   } finally {
     releasePreStreamRunReservation(token);
   }
+  useChatSplitStore.setState({ runtimeRunning: true });
+  for (const next of [null, chat("C")])
+    assert.equal(changeSplit(store, next), false);
+  useChatSplitStore.setState({ runtimeRunning: false });
   store.runningByThreadId.B = true;
   for (const next of [null, chat("C")])
     assert.equal(changeSplit(store, next), false);

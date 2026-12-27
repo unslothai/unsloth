@@ -21,12 +21,14 @@ type ChatSplitState = {
   split: ChatSplit | null;
   returnTo: string | null | undefined;
   dragging: boolean;
+  runtimeRunning: boolean;
 };
 
 export const useChatSplitStore = create<ChatSplitState>(() => ({
   split: null,
   returnTo: undefined,
   dragging: false,
+  runtimeRunning: false,
 }));
 
 export function mainThreadId(
@@ -61,7 +63,12 @@ export function focusPane(runtime: Runtime, right: boolean) {
 export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
   const state = useChatSplitStore.getState();
   const id = state.split?.threadId;
-  if (id && (runtime.runningByThreadId[id] || hasPreStreamRunReservation([id])))
+  if (
+    id &&
+    (state.runtimeRunning ||
+      runtime.runningByThreadId[id] ||
+      hasPreStreamRunReservation([id]))
+  )
     return false;
   if (
     next &&

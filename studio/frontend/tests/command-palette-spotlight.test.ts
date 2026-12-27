@@ -583,6 +583,8 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.match(spotlightSource, /setMcpEnabledForChat/);
   assert.match(spotlightSource, /openAppsPage\(\)/);
   assert.match(spotlightSource, /navigate\(\{ to: "\/chat" \}\)\.then/);
+  assert.match(spotlightSource, /s\.returnTo !== undefined && s\.split \? s\.split\.projectId : mainProject/);
+  assert.match(spotlightSource, /ChatProjectScopeContext\.Provider value=\{project\}>\s*<SpotlightActions/);
   assert.match(spotlightSource, /useSkillsSwitch\(\)/);
   assert.match(
     spotlightSource,

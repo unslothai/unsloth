@@ -8,9 +8,11 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 // eslint-disable-next-line no-restricted-imports
+import { ChatProjectScopeContext } from "@/features/chat/chat-project-scope";
 import { useSkillsSwitch } from "@/features/chat/skills-composer-button";
 // eslint-disable-next-line no-restricted-imports
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 // eslint-disable-next-line no-restricted-imports
 import { openAppsPage } from "@/features/connectors";
 // eslint-disable-next-line no-restricted-imports
@@ -158,7 +160,19 @@ export interface CommandPaletteSpotlightProps {
   runAfterClose: (action: () => void) => () => void;
 }
 
-export function CommandPaletteSpotlight({
+export function CommandPaletteSpotlight(props: CommandPaletteSpotlightProps) {
+  const mainProject = useChatRuntimeStore((s) => s.activeProjectId);
+  const project = useChatSplitStore((s) =>
+    s.returnTo !== undefined && s.split ? s.split.projectId : mainProject,
+  );
+  return (
+    <ChatProjectScopeContext.Provider value={project}>
+      <SpotlightActions {...props} />
+    </ChatProjectScopeContext.Provider>
+  );
+}
+
+function SpotlightActions({
   isOpen,
   runAndClose,
   runAfterClose,
