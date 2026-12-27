@@ -349,6 +349,28 @@ def test_blocks_released_for_a_large_request_come_back_with_the_lora(rig):
     assert torch.equal(_run(rig.dit, rig.family), want)
 
 
+def test_a_lokr_reserves_room_for_a_forward_nobody_priced(rig, monkeypatch):
+    needs = []
+    release = dm.release_resident_groups
+    monkeypatch.setattr(
+        dm,
+        "release_resident_groups",
+        lambda p, need, *a, **k: needs.append(need) or release(p, need, *a, **k),
+    )
+    bare = _run(rig.dit, rig.family)
+    layer = rig.dit.get_submodule(LAYERS[rig.family][1])
+    w1, w2 = (
+        torch.randn(4, 4) * 0.1,
+        torch.randn(layer.out_features // 4, layer.in_features // 4) * 0.1,
+    )
+    with diffusion_lora_placement.keep_placement(rig.pipe):
+        rig.pipe.__dict__[dlf.KRON_ATTR] = {"k": [dlf.KronAdapter(rig.dit, layer, w1, w2, 1.0)]}
+    assert needs[0] >= diffusion_lora_placement._UNPRICED_MIB
+    assert not torch.equal(_run(rig.dit, rig.family), bare)
+    dlf.unload_adapters(rig.pipe)
+    assert torch.equal(_run(rig.dit, rig.family), bare)
+
+
 def test_too_few_resident_blocks_stream_the_lora_as_before(rig, monkeypatch):
     from core.inference import diffusion_lora_memory as lm
 

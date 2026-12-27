@@ -188,6 +188,7 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
 
 
 def _make_room(pipe: Any, state: dict, moves: dict) -> bool:
+    from .diffusion_lora_files import kron_names
     from .diffusion_lora_memory import forward_mib
     from .diffusion_memory import (
         _HOST_DROPPED_ATTR,
@@ -205,7 +206,8 @@ def _make_room(pipe: Any, state: dict, moves: dict) -> bool:
         if getattr(g, _HOST_DROPPED_ATTR, None)
     ]
     held = sum(sum(_storage_nbytes(t)) for new in moves.values() for t in new)
-    forward = [forward_mib(state["roots"][key]) for key in moves]
+    # forward_mib reads PEFT layers only
+    forward = [None if kron_names(pipe) else forward_mib(state["roots"][key]) for key in moves]
     need = -(-held // (1 << 20)) + max(_UNPRICED_MIB if f is None else f for f in forward)
     parts = []
     for only in (True, False):
