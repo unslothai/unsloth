@@ -8716,6 +8716,11 @@ export function ImagesPage({
               onOpenChange={(open) => !open && setViewerId(null)}
               title={viewerImage.prompt || t("library.viewer.untitledImage")}
               meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
+              mark={
+                viewerImage.unfinished
+                  ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") }
+                  : undefined
+              }
               media={true}
               noun="image"
               editor={{
