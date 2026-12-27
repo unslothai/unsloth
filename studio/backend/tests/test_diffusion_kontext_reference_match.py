@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A FLUX.1 Kontext edit has the size that was asked for, about 1 MP if none was, and reads the photo on that grid."""
-
 from __future__ import annotations
 
 import base64
@@ -27,7 +25,6 @@ from .test_diffusion_backend import _FakeImage, _FakePipe, fake_runtime  # noqa:
 from .test_diffusion_unified_edit import _flux2, _png  # noqa: E402
 
 KONTEXT = detect_family("black-forest-labs/FLUX.1-Kontext-dev")
-# Taken before fake_runtime replaces the module.
 REAL = getattr(diffusers, "FluxKontextPipeline", None)
 PHOTOS = [
     (4032, 3024),
@@ -53,7 +50,6 @@ def _edit(
     height = None,
     **kwargs,
 ):  # noqa: F811
-    """The keyword arguments Studio's request path hands to the pipeline."""
     sent: dict = {}
 
     class _Pipe(_FakePipe):
@@ -74,7 +70,6 @@ def _edit(
 
 
 def _grids(sent) -> tuple:
-    """(output size, size of the photo) that the installed pipeline makes of them."""
     from diffusers.image_processor import VaeImageProcessor
 
     seen: list = []
@@ -122,7 +117,7 @@ def test_the_photo_is_read_at_the_size_of_the_output(fake_runtime, tmp_path, pho
         ((2048, 1536), (2048, 1536)),
         ((592, 448), (592, 448)),
         ((800, 1328), (800, 1328)),
-        ((1024, 1024), (1184, 880)),  # another shape: the photo keeps its own, at the same area
+        ((1024, 1024), (1184, 880)),
     ],
 )
 def test_a_named_size_is_the_size_of_the_output(fake_runtime, tmp_path, size, read, workflow):  # noqa: F811
@@ -145,7 +140,6 @@ def test_the_photo_is_cut_evenly_and_not_stretched(fake_runtime, tmp_path):  # n
     Image.fromarray(x).convert("RGB").save(buf, format = "PNG")
     image = _edit(fake_runtime, tmp_path, base64.b64encode(buf.getvalue()).decode())["image"]
     row = np.asarray(image)[384, :, 0].astype(float)
-    # 1920x1080 covers 1360x768 at 1365x768: 2 to 3 px go on each side.
     assert image.size == (1360, 768) and abs(row[0] + row[-1] - 255) <= 1
     assert np.abs(row - (np.arange(1360) + 2.7) * 255 / 1365).max() <= 1.5
 

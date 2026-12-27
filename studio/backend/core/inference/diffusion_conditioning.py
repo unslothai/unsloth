@@ -117,7 +117,6 @@ def fit_photo_to_output(
     height: int,
     multiple: int = 16,
 ) -> Any:
-    """The edited photo on the output's own grid: its size when they differ by the rounding only, else its area."""
     from PIL import Image, ImageOps
 
     sw, sh = image.size

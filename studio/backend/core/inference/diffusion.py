@@ -1957,7 +1957,6 @@ def _compile_shape_dims(
     return int(iw), int(ih)
 
 
-# "0": FluxKontextPipeline reads the photo at one of its trained sizes, up to 2 columns off the output.
 KONTEXT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_KONTEXT_REFERENCE_MATCH"
 
 
@@ -1971,14 +1970,13 @@ def _kontext_size_kwargs(photo: Any, width: int, height: int) -> dict[str, Any]:
 
 
 def _kontext_guard_size(width: int, height: int) -> tuple[int, int]:
-    """A photo's 1 MP size, up to 2% above it by the grid's rounding, keeps the 1 MP price it was loaded with."""
+    """Shrinks a photo up to 2% over 1 MP (grid rounding) to 1 MP or less, so it keeps the 1 MP price it loaded at."""
     while 1024 * 1024 < width * height <= 1.02 * 1024 * 1024:
         width, height = (width - 16, height) if width >= height else (width, height - 16)
     return width, height
 
 
 def _kontext_photo_pixels(fam: Any, has_photo: bool, width: int, height: int) -> int:
-    """Kontext's photo grows with the output; the estimate holds a 1 MP one."""
     if not has_photo or getattr(fam, "pipeline_class", None) != "FluxKontextPipeline":
         return 0
     return int(max(0, width * height - 1024 * 1024) * fam.condition_pixel_weight)

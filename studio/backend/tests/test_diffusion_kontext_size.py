@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The edit-only models compile and preview at the size they render, not at the upload's."""
-
 import pytest
 from PIL import Image
 

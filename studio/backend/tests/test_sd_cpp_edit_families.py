@@ -199,7 +199,6 @@ def test_oneshot_kontext_sends_the_source_as_a_ref_image_at_the_output_size(monk
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--ref-image"] == [
         engine.calls[0][1].ref_images[0]
     ]
-    # About 1 MP at the source's shape.
     assert argv[argv.index("--width") + 1] == "1264" and argv[argv.index("--height") + 1] == "832"
     assert seen["ref"].size == (1264, 832)
     assert (
@@ -316,7 +315,6 @@ def test_unified_edit_readiness_is_unchanged(tmp_path):
 
 @pytest.mark.parametrize("size", [(64, 64), (200, 100), (4000, 3000), (4000, 400), (513, 1999)])
 def test_a_source_of_any_size_is_edited_not_refused(size):
-    # A caller that names no size cannot repair one.
     for fam in (QWEN_EDIT, KONTEXT):
         w, h, _blobs = bk._native_condition_images(
             fam,
