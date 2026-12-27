@@ -14894,11 +14894,11 @@ def _moe_cpu_miss_physical_cores() -> Optional[int]:
         return None
 
 
-def _cpu_free_for_moe_misses() -> bool:
+def _cpu_free_for_moe_misses(min_cores: int = _MOE_CPU_MISS_MIN_CORES) -> bool:
     if not _x86_64_linux():
         return False
     cores, logical = _moe_cpu_miss_physical_cores(), os.cpu_count()
-    if cores is None or logical is None or not _MOE_CPU_MISS_MIN_CORES <= cores <= logical - 2:
+    if cores is None or logical is None or not min_cores <= cores <= logical - 2:
         return False
     try:
         # llama.cpp runs misses on slower threads when an affinity mask or quota takes CPUs away
@@ -17630,6 +17630,68 @@ def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_QWEN4_16GB_LEND_SWITCH = "UNSLOTH_QWEN4_16GB_LEND"
+_QWEN4_16GB_LEND_SETS = (
+    *_KV_LEND_KEEP_SETS,
+    ("LLAMA_KV_LEND_REPLY_ROOM", "1024"),
+    (_LLAMA_MOE_CPU_MISS_ENV, "1"),
+    (_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),
+    ("LLAMA_MOE_CPU_LIMIT", "0"),
+)
+# The fewest cores measured (i5-12400).
+_QWEN4_16GB_LEND_MIN_CORES = 6
+# PCIe 4 x8. At 28.8 GB/s (PCIe 5 x8) uploads beat the CPU: writing was 0.90x with CPU misses.
+# Slower links already get LLAMA_MOE_PROMPT_LEND, which lends the same VRAM: not timed together.
+_QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
+# At 672 only 253 MiB of VRAM stayed free after pictures, now 287.
+_QWEN4_16GB_LEND_FIT_TARGET_MIB = 736
+# llama.cpp places everything itself with "auto", so the drafter's experts need a size; --fit shrinks it to what is free.
+_QWEN4_16GB_LEND_CACHE = "16384"
+_QWEN4_DRAFTER_EXPERTS_ON_GPU = (
+    "-ot",
+    r"blk\.40\.ffn_(up|down|gate_up|gate)_(ch|)exps=CUDA0",
+    "--cpu-moe",
+)
+
+
+def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The one launch this was timed on: UD-Q4_K_XL with MTP, 65,536 tokens of f16 K/V."""
+    return (
+        _qwen4_cpu_misses(cmd, env)
+        and all(
+            _moe_switch(name) != "off"
+            for name in (_QWEN4_16GB_LEND_SWITCH, "UNSLOTH_KV_LEND", _MOE_CPU_MISS_SWITCH_ENV)
+        )
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
+        and fit_is_effectively_on(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
+        and not _extra_args_set_any_flag(cmd, _CPU_PLACEMENT_FLAGS)
+    )
+
+
+def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    sets = dict(_QWEN4_16GB_LEND_SETS, LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS))
+    return all(env.get(k) == v for k, v in sets.items()) and _qwen4_16gb_can_lend(
+        cmd, {k: v for k, v in env.items() if k not in sets}
+    )
+
+
+def _qwen4_16gb_lend_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    if arch not in _QWEN4_ARCHS or not _qwen4_16gb_lends(cmd, env):
+        return None
+    out = list(cmd)
+    for flags, value in (
+        (("--moe-cache-mib",), _QWEN4_16GB_LEND_CACHE),
+        (("--fit-target", "-fitt"), str(_QWEN4_16GB_LEND_FIT_TARGET_MIB)),
+    ):
+        out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = value
+    return [*out, *_QWEN4_DRAFTER_EXPERTS_ON_GPU]
+
+
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
@@ -18633,6 +18695,30 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    # Lends unused K/V to the expert cache, computes missing experts on the CPU and keeps the drafter's experts on the
+    # GPU (_qwen4_16gb_lend_argv). Timed on an RTX 5060 Ti. Not bit-identical: KL divergence to BF16 0.0415, was 0.0418.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_16gb_can_lend,
+        host = lambda: _cpu_free_for_moe_misses(_QWEN4_16GB_LEND_MIN_CORES),
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _QWEN4_16GB_LEND_SETS,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[0],
+        max_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[1],
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            _LLAMA_MOE_CPU_MISS_ENV.encode(),
+            b"LLAMA_MOE_CPU_LIMIT",
+        ),
+    ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -18962,6 +19048,23 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_16gb_lends,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            cuda_sms = frozenset({120}),
+            markers = markers,
+        )
+        for name, requires, markers in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",), (_MOE_CACHE_PLACED_MARKER,)),
+        )
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
@@ -44045,7 +44148,8 @@ class LlamaCppBackend:
             rows = tuple(
                 r
                 for r in rows
-                if r.when is not _qwen4_dflash_lends_24gb  # measured with the raised target only
+                # measured with the raised target only
+                if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
                 and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
         _set = _pin_opt_in_env(
@@ -44237,7 +44341,8 @@ class LlamaCppBackend:
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
             total_mib = getattr(self, "_detected_gpu_total_mib", None)
             raised = (
-                _measured_reserve_argv(cmd, env, arch, total_mib)
+                _qwen4_16gb_lend_argv(cmd, env, arch)
+                or _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
