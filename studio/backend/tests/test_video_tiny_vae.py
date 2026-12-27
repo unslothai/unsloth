@@ -70,7 +70,7 @@ def test_decode_shapes_and_range(tmp_path, channels, patch):
 
 def test_decode_is_causal(tmp_path):
     path = _random_checkpoint(tmp_path, 16, 1, "c.safetensors")
-    # float64: random weights amplify float32 rounding past any tight tolerance.
+    # float64: the random weights amplify float32 rounding.
     model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float64)
     lat = torch.randn(1, 16, 3, 4, 4, dtype = torch.float64)
     full = model.decode(lat)
@@ -111,7 +111,7 @@ def test_draft_decode_swaps_and_restores_vae_decode(tmp_path):
     path = _random_checkpoint(tmp_path, 16, 1, "d.safetensors")
     model = TV.load_from_file(path, 16, 1, device = "cpu", dtype = torch.float64)
     vae = _fake_vae(16)
-    # Multiples of 1/64 survive the scaling below exactly; random weights would amplify any rounding.
+    # Multiples of 1/64 keep the scaling below exact.
     norm = torch.randn(1, 16, 2, 3, 3).mul(64).round().div(64)
     with TV.TinyVaeDraftDecode(vae, model) as ctx:
         assert ctx.engaged
