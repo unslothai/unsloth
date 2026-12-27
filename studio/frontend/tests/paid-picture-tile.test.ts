@@ -37,7 +37,7 @@ useChatRuntimeStore.getInitialState().toolConfirmations = { c1: {} };
 const asking = card();
 useChatRuntimeStore.getInitialState().toolConfirmations = {};
 status = { type: "complete", reason: "stop" };
-part = { ...part, result: "done" };
+part = { ...part, result: { image_b64: "eA==" } };
 const made = card();
 part = { ...part, toolName: "edit_picture" };
 const edited = card();
