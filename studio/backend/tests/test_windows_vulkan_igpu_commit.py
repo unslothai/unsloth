@@ -23,6 +23,7 @@ STRIX = "AMD Radeon(TM) 8060S Graphics"
 
 
 def _pc(gb, own, used, card, growth, **extra):
+    """gb of memory, own MiB of it set aside for the GPU, a 2 GB page file that can grow by growth MiB."""
     ram = gb * 1024 - own
     shared = ram // 2
     pc = dict(
