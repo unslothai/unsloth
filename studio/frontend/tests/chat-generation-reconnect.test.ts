@@ -313,6 +313,30 @@ test("a Stop does not wait for a question asked ahead", async () => {
   await assert.rejects(supported, { name: "AbortError" });
 });
 
+test("a Stop after the early answer starts nothing", async () => {
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    init?.signal?.throwIfAborted();
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(supported(AbortSignal.abort()), { name: "AbortError" });
+});
+
+test("an old early answer is asked again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ runs: [] }), { status: 200 });
+  }) as typeof fetch;
+  const supported = askChatGenerationSupport("thread-1");
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  assert.equal(await supported(new AbortController().signal), true);
+  assert.equal(calls, 2);
+});
+
 test("durable admission survives the network drop of a locked phone", async () => {
   let calls = 0;
   let hidden = true;

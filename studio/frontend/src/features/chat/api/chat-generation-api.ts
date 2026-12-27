@@ -284,12 +284,15 @@ async function readChatGenerationSupport(
   return true;
 }
 
-/** Asks before the answer is needed. A question that failed is asked again, with retries, on use. */
+const EARLY_ANSWER_TTL_MS = 5_000;
+
+/** Asks ahead of use. A failed or old answer is asked again on use, with retries. */
 export function askChatGenerationSupport(
   threadId: string,
 ): (signal: AbortSignal) => Promise<boolean> {
   const early = new AbortController();
-  const asked = readChatGenerationSupport(threadId, early.signal).catch(
+  const asked = readChatGenerationSupport(threadId, early.signal).then(
+    (supported) => ({ supported, at: Date.now() }),
     () => undefined,
   );
   return async (signal) => {
@@ -297,9 +300,13 @@ export function askChatGenerationSupport(
     if (signal.aborted) stop();
     signal.addEventListener("abort", stop, { once: true });
     try {
-      return (
-        (await asked) ?? (await supportsChatGenerationRuns(threadId, signal))
-      );
+      const answer = await asked;
+      // Stopped meanwhile: the late question rejects, so no run starts.
+      return answer &&
+        !signal.aborted &&
+        Date.now() - answer.at < EARLY_ANSWER_TTL_MS
+        ? answer.supported
+        : await supportsChatGenerationRuns(threadId, signal);
     } finally {
       signal.removeEventListener("abort", stop);
     }
