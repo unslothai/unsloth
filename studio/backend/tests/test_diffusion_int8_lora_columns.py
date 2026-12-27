@@ -277,6 +277,45 @@ def test_a_strength_raised_in_place_is_not_cut_off(monkeypatch, cos, raised):
     assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
 
 
+@pytest.mark.parametrize("rank", [16, 6])
+def test_another_lora_in_the_same_tensors_makes_its_own_columns(rank):
+    m, other, x = _attn(), _attn(), _x()
+    linears = tuple(getattr(m, t) for t in QKV)
+    rows = []
+    with torch.no_grad():
+        cols.install(m)
+        group = cols.group_of(linears)
+        held = [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+        first = [y.clone() for y in gemm.shared_rotq_linears(x, linears)]
+        for i, t in enumerate(QKV):
+            layer = getattr(other, t)
+            torch.manual_seed(20 + i)
+            for side, factor, std in ((0, layer.lora_A, 0.05), (1, layer.lora_B, 0.002)):
+                w = factor["style"].weight
+                torch.nn.init.normal_(w, std = std)
+                w.narrow(side, rank, 16 - rank).zero_()
+            a, b = layer.lora_A["style"].weight, layer.lora_B["style"].weight
+            rows.append((getattr(m, t), a, b, 1.0))
+        assert cols.can_take("style", rows)
+        for layer, a, b, _base in rows:
+            layer.lora_A["style"].weight.copy_(a)
+            layer.lora_B["style"].weight.copy_(b)
+        assert (
+            cols.refit(m) == 0
+        )  # the strength is the same: only the caller knows of the new factors
+        assert cols.refit(m, {(id(layer), "style") for layer in linears}) == 3
+        got = gemm.shared_rotq_linears(x, linears)
+        cols.install(other)
+        want = tuple(getattr(other, t) for t in QKV)
+        if cols.group_of(want).copies == group.copies:
+            assert all(map(torch.equal, got, gemm.shared_rotq_linears(x, want)))
+        assert _err(got, _exact(other, x, ("style",))) < 0.003
+        assert not torch.equal(got[0], first[0])
+        too_strong = [(layer, a, b * 1e4, base) for layer, a, b, base in rows]
+        assert not cols.can_take("style", too_strong)
+    assert held == [t.data_ptr() for t in (*group.args, group.scales, *group.wide)]
+
+
 def test_columns_that_cannot_be_made_again_give_way_to_the_separate_pass(monkeypatch):
     m = _attn()
     x, set_strength = _close_rows(m, 0.45), _pinned(m, monkeypatch)

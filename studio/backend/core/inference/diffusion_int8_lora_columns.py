@@ -466,8 +466,24 @@ def make_group(
     return group
 
 
-def refit(transformer: Any) -> int:
-    """Call after an in-place strength write; keeps shapes and tensors."""
+def can_take(slot: str, rows: list) -> bool:
+    """Whether other factors, ``rows`` of (layer, A, B, scale at strength 1), fit the columns that ``slot`` has now."""
+    from . import diffusion_int8_gemm as gemm
+
+    for layer, a, b, base in rows:
+        group = layer.__dict__.get(REC)
+        if group is None:
+            continue
+        rec = gemm._swapped_rec(gemm.lora_base(layer))
+        ws = gemm._payload("v2", rec[3])[1]
+        got = quantize(_rotated(a.to(ws.device), rec[1]), b.to(ws.device), ws, abs(base))
+        if got is None or got[3] > group.copies:
+            return False
+    return True
+
+
+def refit(transformer: Any, swapped: Any = ()) -> int:
+    """Call after an in-place strength write; keeps shapes and tensors. ``swapped``: (id(layer), adapter) with new factors."""
     import torch
 
     from . import diffusion_int8_gemm as gemm
@@ -480,19 +496,22 @@ def refit(transformer: Any) -> int:
     with torch.inference_mode(False), torch.no_grad():
         done = 0
         for g in groups:
-            _aq, beta, _part, _index = g.args
+            aq, beta, _part, _index = g.args
             for fit, scale in zip(g.fits, g.scales.tolist()):
                 li, layer, name, at, made = fit
                 room = _room(layer, name, scale)
-                if room == made:
+                new_factors = (id(layer), name) in swapped
+                if room == made and not new_factors:
                     continue
                 rec = gemm._swapped_rec(gemm.lora_base(layer))
                 a = _rotated(layer.lora_A[name].weight.detach(), rec[1])
                 b, ws = layer.lora_B[name].weight.detach(), gemm._payload("v2", rec[3])[1]
-                _a, new, q, _c = quantize(a, b, ws, room, g.copies, keep = True)
+                codes, new, q, _c = quantize(a, b, ws, room, g.copies, keep = True)
                 for c in range(g.copies):
                     i = at + c * a.shape[0]
                     beta[i : i + a.shape[0]] = new
+                    if new_factors:
+                        aq[i : i + a.shape[0]] = codes
                     g.wide[li][:, g.k + i : g.k + i + a.shape[0]] = q
                 fit[4] = room
                 done += 1

@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 LORA_MEASURED_ENV = "UNSLOTH_DIFFUSION_LORA_MEASURED"
@@ -236,6 +236,13 @@ def price_attached_loras(
         return pricing
     except Exception:  # noqa: BLE001 - unpriced keeps the flat placement
         return None
+
+
+def resign_priced_loras(pipe: Any) -> None:
+    """Other LoRAs in the same tensors need the same room."""
+    pricing = getattr(pipe, PRICED_ATTR, None)
+    if isinstance(pricing, LoraPricing):
+        setattr(pipe, PRICED_ATTR, replace(pricing, signature = lora_signature(pipe)))
 
 
 def priced(pipe: Any) -> Optional[LoraPricing]:

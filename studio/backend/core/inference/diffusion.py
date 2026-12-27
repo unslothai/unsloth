@@ -566,8 +566,9 @@ from .diffusion_te_vision import (
     vision_tower_skipped,
 )
 from . import diffusion_lora_files as lora_files
+from . import diffusion_lora_slot as lora_slot
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
-from .diffusion_lora_memory import price_attached_loras
+from .diffusion_lora_memory import price_attached_loras, resign_priced_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
@@ -1345,7 +1346,7 @@ def _active_lora_pairs(pipe: Any) -> list:
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if weight:
-            pairs.append((name, weight))
+            pairs.append((lora_slot.shown(pipe, name), weight))
     return pairs
 
 
@@ -1416,7 +1417,7 @@ def _baked_lora_names(pipe: Any) -> list:
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if name:
-            names.append(str(name))
+            names.append(lora_slot.shown(pipe, str(name)))
     return names
 
 
@@ -1561,8 +1562,6 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
             if not isinstance(scaling, dict) or lora_b is None:
                 continue
             for adapter, value in scaling.items():
-                if isinstance(value, torch.Tensor):
-                    continue
                 if adapter not in lora_b:
                     # A PEFT Embedding has no lora_B; pinning the rest would leave it at its bake-time weight.
                     return 0
@@ -1570,7 +1569,7 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
                 if device.type != want:
                     return 0
                 r = module.r[adapter]
-                alpha = module.lora_alpha[adapter]
+                alpha = float(module.lora_alpha[adapter])  # a tensor when the file has .alpha keys
                 rslora = bool(getattr(module, "use_rslora", {}).get(adapter, False))
                 base = alpha / (math.sqrt(r) if rslora else r)
                 found.append((module, adapter, base, float(value), device))
@@ -20415,6 +20414,8 @@ class DiffusionBackend:
             for (name, path, _w) in current
         )
         if any(wanted.values()):
+            if self._swap_loras(state, pipe, specs, desired, updated, wanted, cancel):
+                return
             raise LoraReloadRequiredError(
                 f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
                 "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
@@ -20440,6 +20441,92 @@ class DiffusionBackend:
         pipe._unsloth_loras = updated
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+
+    def _swap_loras(
+        self,
+        state: Any,
+        pipe: Any,
+        specs: list[tuple[str, float]],
+        desired: tuple,
+        updated: tuple,
+        wanted: dict,
+        cancel: threading.Event,
+    ) -> bool:
+        """LoRAs that run beside quantized weights: each new one takes the tensors of one that leaves. False: reload."""
+        if (
+            not lora_slot.enabled()
+            or lora_quant_merge.merged(pipe)
+            or not _pinned_lora_scales_ready(pipe)
+            or lora_files.kron_names(pipe)
+            or getattr(pipe, _PINNED_LORA_SIDE_ATTR, None)
+        ):
+            return False
+        names = {path: name for (name, path, _w) in desired}
+        files = [path for path, left in wanted.items() if left]
+        slots = [name for (name, _p, weight) in updated if not weight]
+        if len(files) > len(slots) or any(len(left) > 1 for left in wanted.values()):
+            return False
+        _refuse_weight_change_on_streamed_graph(state, {n: w for (n, _p, w) in desired})
+
+        def check() -> None:
+            if cancel.is_set():
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+        started = time.perf_counter()
+        try:
+            planned = lora_slot.plan(pipe, files, slots, getattr(state.family, "name", None), check)
+        except Exception as exc:  # noqa: BLE001 - nothing was written, a reload takes the new set
+            if cancel.is_set() or isinstance(exc, LoraSelectionError):
+                raise
+            logger.info("diffusion.lora_slot: the new LoRA needs a reload: %s", exc)
+            return False
+        check()
+        taken = {slot: path for (slot, _rows), path in zip(planned, files)}
+        off = tuple((n, "" if n in taken else p, 0.0) for (n, p, _w) in updated)
+        now = tuple(
+            (n, taken[n], wanted[taken[n]][0]) if n in taken else (n, p, w) for (n, p, w) in updated
+        )
+        try:
+            # all off until every tensor is written: an error in the middle must not leave half a LoRA on
+            pipe._unsloth_loras = off
+            _set_pinned_lora_scales(pipe, {})
+            bases = lora_slot.write(pipe, planned)
+            pinned = getattr(pipe, _PINNED_LORA_SCALES_ATTR)
+            setattr(
+                pipe,
+                _PINNED_LORA_SCALES_ATTR,
+                tuple((m, a, bases.get((id(m), a), base)) for (m, a, base) in pinned),
+            )
+            weights = {n: w for (n, _p, w) in now}
+            if not _set_pinned_lora_scales(pipe, weights):
+                raise RuntimeError("the LoRA strengths are no longer on the card")
+        except Exception as exc:  # noqa: BLE001 - the LoRAs are off, only a reload brings them back
+            logger.warning("diffusion.lora_slot: stopped in the middle: %s", exc)
+            if _set_pinned_lora_scales(pipe, {}):
+                return False
+            raise
+        else:
+            pipe._unsloth_loras = now
+            setattr(
+                pipe,
+                lora_slot._SHOWN_ATTR,
+                {
+                    **getattr(pipe, lora_slot._SHOWN_ATTR, {}),
+                    **{slot: names[path] for slot, path in taken.items()},
+                },
+            )
+            _record_baked_lora_specs(pipe, specs)
+            resign_priced_loras(pipe)
+            logger.info(
+                "diffusion.lora_slot: %d LoRA(s) replaced in %.2f s, without a reload",
+                len(taken),
+                time.perf_counter() - started,
+            )
+            return True
+        finally:
+            if _bypass_zero_baked_loras(pipe, {n: w for (n, _p, w) in pipe._unsloth_loras}):
+                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     @staticmethod
     def _reset_step_cache(pipe: Any) -> None:
