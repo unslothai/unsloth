@@ -512,7 +512,7 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
-import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, waitingLorasNote } from "./lib/lora-reload";
+import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { controlnetFitNote } from "./lib/controlnet-note";
@@ -2222,6 +2222,7 @@ export function ImagesPage({
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
   const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
+  const [loraRefusal, setLoraRefusal] = useState<string | null>(null);
   const [modelSelectionAction, setModelSelectionAction] = useState<"load" | "download">("load");
   const [speedMode, setSpeedMode] = useState<"auto" | "off" | "eager" | "default" | "max">("auto");
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
@@ -2730,7 +2731,6 @@ export function ImagesPage({
   }, [images, hasMore, selectedId, quant]);
 
   const loraCapable = Boolean(!external && status?.loaded && status?.supports_lora);
-  const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
   const loraWaitNote = external || !status || status.loaded ? null : waitingLorasNote(loras);
   const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
@@ -4242,6 +4242,9 @@ export function ImagesPage({
   });
   const queueRunningId = runningJob(imageQueue.jobs)?.id ?? null;
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
+  // A queued run cannot reload the model when its LoRA does not fit.
+  const tryLoras = loraCapable && !queueWaiting && lorasMayFit(status, loras);
+  const loraReload = loraCapable && !tryLoras ? loraReloadReason(status, loras) : null;
   if (
     pickedDuringRun &&
     pickReleased({
@@ -5566,6 +5569,17 @@ export function ImagesPage({
     [busy, status, workflow, reapplyLoad],
   );
 
+  const offerLoraReload = useCallback(
+    (description: string) => {
+      toast.error(LORA_RELOAD_TITLE, {
+        description,
+        duration: 20_000,
+        action: { label: LORA_RELOAD_ACTION, onClick: () => reloadWithLoras(false) },
+      });
+    },
+    [reloadWithLoras],
+  );
+
   const handleNativeReload = useCallback(() => {
     const l = nativeReloadTarget(lastLoad.current, status);
     if (!l) return;
@@ -6643,6 +6657,8 @@ export function ImagesPage({
           description: `${msg} To run the grid anyway, turn on "${ALLOW_OVERSIZED_LABEL}" and generate it again.`,
           duration: 20_000,
         });
+      } else if (report && err instanceof LoraReloadRefusalError && !compare && !vary) {
+        setLoraRefusal(msg);
       } else if (report && err instanceof LoraReloadRefusalError) {
         toast.error(LORA_RELOAD_TITLE, {
           description: msg,
@@ -6723,9 +6739,13 @@ export function ImagesPage({
   const handleQueue = useCallback(async () => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
+    if (tryLoras) {
+      offerLoraReload(loraReloadReason(status, loras) ?? "");
+      return;
+    }
     await handleGenerate(true);
     await imageQueue.refresh();
-  }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh]);
+  }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
     async (action: () => Promise<unknown>) => {
       try {
@@ -6773,6 +6793,7 @@ export function ImagesPage({
     external: Boolean(external),
     switching: pickInFlight,
     loraReload,
+    loraNote: tryLoras ? LORA_MAY_FIT_NOTE : null,
     queueWaiting,
     canQueue,
     computerProblem,
@@ -6922,6 +6943,12 @@ export function ImagesPage({
       oversizedOnce.current = false;
     });
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
+  useEffect(() => {
+    if (loraRefusal === null || busy !== null) return;
+    setLoraRefusal(null);
+    if (tryLoras) reloadWithLoras(true);
+    else offerLoraReload(loraRefusal);
+  }, [loraRefusal, busy, tryLoras, reloadWithLoras, offerLoraReload]);
 
   const canVary =
     runsHere && Boolean(status?.loaded && sdCaps?.variation_seed) && workflow === "create" && selected !== null &&
