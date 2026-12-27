@@ -325,7 +325,7 @@ def _layers_fit_again(swapper, room):
 
 
 def _return_layers(swapper, room):
-    """The first return is free; later ones wait, or alternating generates copy all layers each time."""
+    """The first return is free; later ones wait, or large and small generates in turn copy all layers each time."""
     fits = _layers_fit_again(swapper, room)
     state = swapper.__dict__.get(_RETURN)
     if state is None:
