@@ -12,7 +12,7 @@ import sys
 import threading
 import weakref
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 from . import card_room_ahead
 from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .diffusion_load_stop import raise_if_load_stopped
@@ -13578,6 +13578,100 @@ def estimate_tiled_image_runtime_mib(
     return max(1024, vae, int(denoise))
 
 
+# Long sides a refusal tries before it recommends a smaller picture.
+_ADVICE_SIDES = (1536, 1280, 1024, 768, 512)
+
+
+@dataclass(frozen = True)
+class RequestAdvice:
+    """What the guard needs to try a refusal's own advice."""
+
+    pictures: int = 0
+    # reference details below the one asked for, largest first
+    lower_details: Sequence[int] = ()
+    # (width, height, pictures, detail) -> the guard's prices of that request; no detail = the one asked for
+    prices: Optional[Callable[[int, int, int, Optional[int]], dict]] = None
+    # MiB of resident weights that a request may still stream out
+    streamable_mib: int = 0
+    # the size the user set, where it is not the rendered one (Upscale, Hires fix)
+    entered: Optional[tuple[int, int]] = None
+    # size set by the user -> size rendered; None = the same
+    renders: Optional[Callable[[int, int], tuple[int, int]]] = None
+    # the family's dimension_multiple
+    multiple: int = 16
+
+
+def _refusal_remedies(request: dict, advice: Optional[RequestAdvice]) -> list[str]:
+    """Only picks that pass the same check: a refused edit was told to shrink to a size that is refused too."""
+    from .diffusion_conditioning import MIN_OUTPUT_SIDE
+
+    advice = advice or RequestAdvice()
+    memory = request["device_memory"]
+    free = int(memory.free_mib) + max(0, int(advice.streamable_mib))
+    if memory.total_mib is not None:
+        free = min(free, int(memory.total_mib))
+    width = max(64, int(request["width"] or DEFAULT_IMAGE_WIDTH))
+    height = max(64, int(request["height"] or DEFAULT_IMAGE_HEIGHT))
+    pictures = max(0, int(advice.pictures or 0))
+    base = {**request, "device_memory": replace(memory, free_mib = free)}
+    base.update(allow_oversized = False, env_override = False, advise = False)
+
+    def fits(
+        w = width,
+        h = height,
+        n = pictures,
+        detail = None,
+        **change,
+    ) -> bool:
+        changed = {**base, "width": w, "height": h, **change}
+        if advice.prices is not None:
+            # a pass without pictures or a ControlNet stays without
+            prices = advice.prices(w, h, n, detail)
+            changed.update({k: v for k, v in prices.items() if base.get(k) and k not in change})
+        return image_activation_verdict(**changed).action != ACTIVATION_REFUSE
+
+    remedies = []
+    entered = advice.entered or (width, height)
+    renders = advice.renders or (lambda w, h: (w, h))
+    size = None
+    for side in (*_ADVICE_SIDES, 384, 256):
+        if side >= max(entered):
+            continue
+        smaller = tuple(
+            max(64, int(x * side / max(entered)) // advice.multiple * advice.multiple)
+            for x in entered
+        )
+        if not request["source_driven"] and min(smaller) < MIN_OUTPUT_SIDE:
+            break
+        rendered = renders(*smaller)
+        if max(rendered) >= _ADVICE_SIDES[-1] and fits(*rendered):
+            size = smaller
+            break
+    if size is not None:
+        remedies.append(
+            f"upload a smaller source image, such as {size[0]}x{size[1]} (this workflow takes its output size "
+            "from the image, not the Resolution setting)"
+            if request["source_driven"]
+            else f"generate at a smaller resolution, such as {size[0]}x{size[1]}"
+        )
+    if int(request["batch_size"] or 1) > 1 and fits(batch_size = 1):
+        remedies.append("or a smaller batch size" if remedies else "use a smaller batch size")
+    fewer = next((n for n in range(pictures - 1, 0, -1) if fits(n = n)), None)
+    if fewer is not None:
+        remedies.append(f"use fewer input images ({fewer} fit{'s' if fewer == 1 else ''})")
+    if advice.prices is not None and any(fits(detail = d) for d in advice.lower_details):
+        remedies.append("use a lower reference detail")
+    if request["controlnet"] and fits(controlnet = False, controlnet_mib = None):
+        remedies.append("generate without ControlNet")
+    if (
+        request["calibrated_placement"]
+        and (request["condition_pixels"] or request["controlnet"])
+        and fits(calibrated_placement = False, measured_activation = None)
+    ):
+        remedies.append("reload the model with the balanced memory mode")
+    return remedies
+
+
 def _activation_refusal_message(
     *,
     width: int,
@@ -13587,23 +13681,18 @@ def _activation_refusal_message(
     overhead_mib: int,
     budget_mib: int,
     free_mib: int,
-    source_driven: bool,
     condition_pixels: int,
     tiled: bool,
     controlnet: bool = False,
-    calibrated: bool = False,
+    remedies: Sequence[str] = (),
 ) -> str:
     batch_note = f" at a batch of {batch}" if batch > 1 else ""
     cond_note = (
         " with ControlNet" if controlnet else " with its input images" if condition_pixels else ""
     )
-    if source_driven:
-        remedy = (
-            "Upload a smaller source image (this workflow takes its output size from the image, "
-            "not the Resolution setting)"
-        )
-    else:
-        remedy = "Generate at a smaller resolution"
+    advice = ", ".join(
+        [*remedies, "or " * bool(remedies) + "free GPU memory by closing other applications"]
+    )
     # Two decimals, overhead included: refusals decided by tens of MiB must not contradict themselves.
     return (
         f"Generating at {width}x{height}{batch_note}{cond_note} needs about {total_mib / 1024:.2f} GB "
@@ -13612,12 +13701,7 @@ def _activation_refusal_message(
         f"is usable on this device (of the {free_mib / 1024:.2f} GB currently free, after reserving "
         "room for fragmentation and other processes). Working memory holds the image being "
         "generated, so unlike model weights it cannot be moved to the CPU. "
-        f"{remedy}"
-        f"{' or a smaller batch size' if batch > 1 else ''}"
-        f"{', use fewer input images or a lower reference detail' if condition_pixels else ''}"
-        f"{', generate without ControlNet' if controlnet else ''}"
-        f"{', reload the model with the balanced memory mode' if calibrated else ''}, "
-        "or free GPU memory by closing other applications. To try anyway, turn on "
+        f"{advice[0].upper()}{advice[1:]}. To try anyway, turn on "
         f"'{OVERSIZED_GENERATE_SETTING_LABEL}' under Advanced on the Images page "
         "(API callers of /api/inference/images/generate can send allow_oversized; server installs "
         f"can set {OVERSIZED_GENERATE_ENV}=1)."
@@ -13645,8 +13729,11 @@ def image_activation_verdict(
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
     env_override: bool = True,
+    advise: bool = True,
+    advice: Optional[RequestAdvice] = None,
 ) -> ImageActivationVerdict:
     """Refuse here, not in torch: Windows WDDM spills silently."""
+    request = {k: v for k, v in locals().items() if k not in ("advise", "advice")}
     override = bool(allow_oversized) or (env_override and _oversized_generate_override())
     try:
         # Unified memory skips the check: 'free' moves with the OS, and load-time refusal already owns it.
@@ -13739,8 +13826,14 @@ def image_activation_verdict(
             overridden = True,
             **numbers,
         )
+    if not advise:
+        return ImageActivationVerdict(ACTIVATION_REFUSE, **numbers)
     w = max(64, int(width or DEFAULT_IMAGE_WIDTH))
     h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+    try:
+        remedies = _refusal_remedies(request, advice)
+    except Exception:  # noqa: BLE001 - the refusal stands without a suggestion
+        remedies = []
     message = _activation_refusal_message(
         width = w,
         height = h,
@@ -13749,17 +13842,16 @@ def image_activation_verdict(
         overhead_mib = overhead,
         budget_mib = int(budget),
         free_mib = int(free),
-        source_driven = source_driven,
         condition_pixels = input_pixels,
         tiled = tiled is not None,
         controlnet = bool(controlnet),
-        calibrated = conditioned,
+        remedies = remedies,
     )
     held = max(0, int(persistent_mib or 0))
     if held:
         message = (
             f"{message} That includes about {held} MiB for the reference images' cached keys and values, which "
-            "this model holds for the whole render: fewer or smaller reference images lower it."
+            "this model holds for the whole render."
         )
     return ImageActivationVerdict(ACTIVATION_REFUSE, message = message, **numbers)
 
@@ -13784,6 +13876,7 @@ def raise_on_image_activation_shortfall(
     measured_activation: Optional["CalibratedImageActivation"] = None,
     persistent_mib: int = 0,
     conditioned_denoise_mib: Optional[int] = None,
+    advice: Optional[RequestAdvice] = None,
     logger: Any = None,
 ) -> ImageActivationVerdict:
     """Raises ValueError so the route answers 400 with the reason; RuntimeError becomes an opaque 500."""
@@ -13806,6 +13899,7 @@ def raise_on_image_activation_shortfall(
         measured_activation = measured_activation,
         persistent_mib = persistent_mib,
         conditioned_denoise_mib = conditioned_denoise_mib,
+        advice = advice,
     )
     if verdict.action == ACTIVATION_REFUSE:
         if logger is not None:
