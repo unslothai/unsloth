@@ -313,6 +313,27 @@ def _out_of_memory(*_args, **_kwargs):
     raise RuntimeError("CUDA out of memory")
 
 
+@each_family
+def test_a_new_strength_and_removal_work_after_a_streamed_picture(tmp_path, family):
+    pipe = FAMILIES[family][0]()
+    plain = _copies(_params(pipe, family))
+    state, changes, deltas = _state(pipe, family)
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    lf.set_adapter_weights(pipe, ["x"], [1.0])
+    with torch.inference_mode():
+        for param in pipe.transformer.parameters():
+            param.data = param.data.clone()
+    assert all(p.is_inference() for p in _params(pipe, family).values())
+    lf.set_adapter_weights(pipe, ["x"], [0.5])
+    got = {m: s * (b @ a) for m, (a, b, s) in _adapters(pipe).items()}
+    for module, delta in deltas.items():
+        torch.testing.assert_close(got[module], 0.5 * delta)
+    for name, param in _params(pipe, family).items():
+        torch.testing.assert_close(param, plain[name] + 0.5 * changes[name].float())
+    lf.unload_adapters(pipe)
+    assert all(torch.equal(p, plain[n]) for n, p in _params(pipe, family).items())
+
+
 def test_a_new_strength_reaches_the_norms_cached_for_mac_kernels(tmp_path):
     from core.inference.diffusion_mps_glue import _rmsnorm_weight
 

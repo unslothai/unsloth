@@ -1196,7 +1196,8 @@ def _remember_requires_grad(pipe: Any) -> None:
 def _restore_requires_grad(pipe: Any) -> None:
     for root in _lora_components(pipe):
         for param in root.parameters():
-            if param.__dict__.pop(REQUIRES_GRAD_ATTR, False) and param.is_leaf:
+            wanted = param.__dict__.pop(REQUIRES_GRAD_ATTR, False)
+            if wanted and param.is_leaf and not param.is_inference():
                 param.requires_grad_(True)
 
 
@@ -1650,7 +1651,12 @@ def set_adapter_weights(pipe: Any, names: list, weights: list) -> None:
     kron_only = pipe.__dict__.get(KRON_ONLY_ATTR, set())
     pairs = [(n, w) for n, w in zip(names, weights) if n not in kron_only]
     if pairs or not kron_only:
-        pipe.set_adapters([n for n, _w in pairs], adapter_weights = [w for _n, w in pairs])
+        import torch
+
+        # A streamed render leaves inference tensors, on which PEFT may set requires_grad only in this mode.
+        streamed = any(p.is_inference() for r in _lora_components(pipe) for p in r.parameters())
+        with torch.inference_mode(streamed):
+            pipe.set_adapters([n for n, _w in pairs], adapter_weights = [w for _n, w in pairs])
 
 
 def kron_only_selection(pipe: Any) -> bool:
