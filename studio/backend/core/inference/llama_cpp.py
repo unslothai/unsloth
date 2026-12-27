@@ -18602,7 +18602,7 @@ _PIN_OPT_INS = (
         )
         for when, free_mib, rows in (
             (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, 3),
-            # The third gained 1% here in one start.
+            # IQ3 takes two rows: the third gained only 1% here in one start.
             (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, 2),
         )
         for name, requires in (
