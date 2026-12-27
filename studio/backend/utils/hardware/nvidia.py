@@ -33,6 +33,11 @@ def _parse_smi_value(raw: str):
         return None
 
 
+def _is_npu(name: str) -> bool:
+    """RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU."""
+    return name.casefold() == "nvidia npu"
+
+
 def _build_gpu_metrics(
     vram_used_mb, vram_total_mb, power_draw, power_limit, **extra
 ) -> dict[str, Any]:
@@ -283,11 +288,15 @@ def get_visible_gpu_utilization(
     query_fields += (
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
+    name = ",name"  # last: a name can hold commas
     try:
         # Max link gen: the current gen downshifts at idle.
         extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
-            result = run_smi(f"--query-gpu={fields}", "--format=csv,noheader,nounits", timeout = 5)
+            # The name comes last: it can hold commas.
+            result = run_smi(
+                f"--query-gpu={fields},name", "--format=csv,noheader,nounits", timeout = 5
+            )
             # Exit 9, 12, 15 mean the driver is down, so no base-query retry.
             if result.returncode in (0, 9, 12, 15):
                 break
@@ -312,7 +321,7 @@ def get_visible_gpu_utilization(
     gpu_rows: list[tuple[int, list[str]]] = []
     for line in result.stdout.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < (8 if includes_uuid else 7):
+        if len(parts) < (8 if includes_uuid else 7) or _is_npu(parts[-1]):
             continue
 
         try:
@@ -488,8 +497,7 @@ def _query_gpu_inventory(caller: str) -> Any:
         except (ValueError, TypeError):
             continue
         name = parts[1] if len(parts) == 3 else ", ".join(parts[1:-1])
-        # RTX Spark's NPU is listed by nvidia-smi but is not a CUDA GPU.
-        if name.casefold() == "nvidia npu":
+        if _is_npu(name):
             continue
         # "[N/A]" memory is a missing metric, not a missing card: keep the row.
         mem_total_mb = _parse_smi_value(parts[-1])
