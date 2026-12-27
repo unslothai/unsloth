@@ -4656,6 +4656,14 @@ export function ChatPage({
   useLayoutEffect(() => {
     picksAtOpenRef.current = userPickCountRef.current;
   }, [noticeOpenKey]);
+  const shownThreadId =
+    splitFocused ? splitThreadId :
+    view.mode === "single"
+      ? (view.threadId ??
+        newChatShownId ??
+        (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
+        undefined)
+      : (projectChatShownId ?? undefined);
   const handleCheckpointChange = useCallback(
     (
       value: string,
@@ -4814,10 +4822,10 @@ export function ChatPage({
       // Restore the chat's own effort where the load applies its fields: anything after can abort.
       void (async () => {
         let showImageCompatibilityWarning = false;
-        if (view.mode === "single" && activeThreadId) {
-          const thread = await getStoredChatThread(activeThreadId);
+        if (shownThreadId) {
+          const thread = await getStoredChatThread(shownThreadId);
           if (thread?.modelId && thread.modelId !== value) {
-            const messages = await listStoredChatMessages(activeThreadId);
+            const messages = await listStoredChatMessages(shownThreadId);
             if (messages.length > 0) {
               const hasImage = messages.some(messageHasImage);
               const targetModel = modelsFromStore.find(
@@ -4874,14 +4882,13 @@ export function ChatPage({
       });
     },
     [
-      activeThreadId,
+      shownThreadId,
       externalProvidersForChat,
       loadNpuModel,
       modelsFromStore,
       readModelLoadEpochs,
       rememberedConfigFor,
       stageOrLoad,
-      view,
       modelOperationInProgress,
       loadingModel,
       cancelLoadingForReplacement,
@@ -4899,14 +4906,6 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
-      const shownThreadId =
-        splitFocused ? splitThreadId :
-        view.mode === "single"
-          ? (view.threadId ??
-            newChatShownId ??
-            (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
-            undefined)
-          : (projectChatShownId ?? undefined);
       if (value && shownThreadId) {
         const variant =
           meta.ggufVariant !== undefined
@@ -4922,16 +4921,7 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [
-      activeThreadId,
-      splitFocused,
-      splitThreadId,
-      handleCheckpointChange,
-      newChatShownId,
-      newChatThreadId,
-      projectChatShownId,
-      view,
-    ],
+    [handleCheckpointChange, shownThreadId],
   );
 
   useEffect(() => {

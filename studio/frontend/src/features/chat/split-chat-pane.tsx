@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CharacterStage } from "@/features/characters";
 import { chatKeyOfThread } from "@/features/browser/store";
 import { NativeAttachmentTargetContext } from "@/features/native-intents/attachment-target";
 import { useAuiState } from "@assistant-ui/react";
@@ -206,7 +207,9 @@ function SplitContent({ split, focused, status }: PaneProps): ReactElement {
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden [--studio-chat-header-height:0px] [--studio-content-top-inset:0px]"
       >
         <NativeAttachmentTargetContext.Provider value={{ key: chatKeyOfThread(threadId), threadId }}>
-          <Thread hideWelcome={true} targetThreadId={split.threadId} />
+          <CharacterStage threadId={threadId}>
+            <Thread hideWelcome={true} targetThreadId={split.threadId} />
+          </CharacterStage>
         </NativeAttachmentTargetContext.Provider>
       </div>
     </section>

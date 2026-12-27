@@ -21,7 +21,7 @@ export function groupRoundPending(threadId: string | null | undefined): boolean 
   return Boolean(threadId && advancing.has(threadId));
 }
 
-export function GroupRoundController() {
+export function GroupRoundController({ focused }: { focused: boolean }) {
   const aui = useAui();
   const threadId = useCharacterChat()?.threadId ?? null;
   // The runtime's thread lags the route a render; isRunning belongs to it.
@@ -75,8 +75,8 @@ export function GroupRoundController() {
   }, [running, threadId, mainThreadId, aui, ask]);
 
   useEffect(
-    () => (threadId ? registerAsk(threadId, ask, () => aui.thread().getState().messages) : undefined),
-    [threadId, ask, aui],
+    () => (focused && threadId ? registerAsk(threadId, ask, () => aui.thread().getState().messages) : undefined),
+    [focused, threadId, ask, aui],
   );
 
   return null;

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { useMainThreadId } from "@/features/chat/split-pane-status";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useAuiState } from "@assistant-ui/react";
 import { useT } from "@/i18n";
@@ -21,8 +22,9 @@ import { useThreadScene } from "./use-thread-scene";
 
 /** Keeps the thread mounted across views. */
 export function CharacterStage({ threadId, children }: { threadId: string | null | undefined; children: ReactNode }) {
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const id = threadId ?? activeThreadId ?? null;
+  const mainId = useMainThreadId();
+  const id = threadId ?? mainId;
+  const focused = useChatRuntimeStore((s) => s.activeThreadId === id);
   // Read once here so messages and composer use context, not subscriptions.
   const thread = useThreadScene(id);
   const view = thread ? chatViewOf(thread.scene.settings) : "chat";
@@ -37,7 +39,7 @@ export function CharacterStage({ threadId, children }: { threadId: string | null
         novel && "character-novel isolate [container-type:size]",
       )}
     >
-      {thread ? <GroupRoundController /> : null}
+      {thread ? <GroupRoundController focused={focused} /> : null}
       {thread ? <CharacterVoiceController /> : null}
       {stage && thread ? <StagePanel threadId={id} cast={thread.cast} /> : null}
       {novel && thread ? <NovelScene threadId={id} cast={thread.cast} /> : null}

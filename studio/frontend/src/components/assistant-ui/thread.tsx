@@ -6707,6 +6707,9 @@ const Composer: FC<{
                 maxRows={maxRows}
                 onHeightChange={handleEditorHeightChange}
                 autoFocus={!disabled}
+                unstable_focusOnRunStart={!inactivePane}
+                unstable_focusOnScrollToBottom={!inactivePane}
+                unstable_focusOnThreadSwitched={!inactivePane}
                 disabled={disabled}
                 aria-label={overlay ? t("chatComposer.imageEditInput") : t("chatComposer.messageInput")}
                 dir="auto"

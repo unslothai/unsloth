@@ -105,9 +105,10 @@ test("an explicit pick is written to the open chat before any send", () => {
     "useEffect(() => {\n    if (!active || !settingsHydrated",
   );
   assert.match(
-    picker,
-    /const shownThreadId =\s*splitFocused \? splitThreadId :\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
+    page,
+    /const shownThreadId =\s*splitFocused \? splitThreadId :\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*undefined\)\s*: \(projectChatShownId \?\? undefined\);/,
   );
+  assert.match(picker, /if \(value && shownThreadId\) \{/);
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
   assert.ok(persistAt !== -1 && delegateAt !== -1 && persistAt < delegateAt, "the chat is claimed before the pick can no-op");
@@ -119,6 +120,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   assert.match(picker, /persistChatModelSelection\(\s*shownThreadId,\s*withoutNamedQuant\(value, variant\),\s*variant,\s*\)/);
   const handler = slice(page, "const handleCheckpointChange", "const handleModelPickerChange");
   assert.doesNotMatch(handler, /persistChatModelSelection/);
+  assert.match(handler, /getStoredChatThread\(shownThreadId\)[^]*listStoredChatMessages\(shownThreadId\)/);
   assert.match(page, /import \{ persistChatModelSelection \} from "\.\/utils\/chat-model-selection-persistence";/);
 });
 
