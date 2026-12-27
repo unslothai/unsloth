@@ -2171,7 +2171,12 @@ def test_strata_on_windows_names_the_only_discrete_card_by_hip_index(
     from utils.hardware import hardware
 
     monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows")
-    for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
+    for name in (
+        "ROCR_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
         monkeypatch.delenv(name, raising = False)
     if mask:
         monkeypatch.setenv(mask, "0")
