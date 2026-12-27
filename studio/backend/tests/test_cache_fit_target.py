@@ -778,7 +778,7 @@ def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_
             assert flags[arm][0] not in ("896", "960", "1024"), (quant, card, arm)
 
 
-SMALL_RADEONS = {  # model, card, RAM: --fit-target, prompt groups, room for graphs, drafts
+SMALL_RADEONS = {
     ("iq3xxs", "v08", 32): ("864", "416", "416", "2"),
     ("iq3xxs", "v08", 64): ("864", "416", "416", "2"),
     ("iq3xxs", "v10", 32): ("832", "416", "416", "1"),
@@ -805,7 +805,7 @@ def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
         "smallrx7000": {**wait, "card": "AMD Radeon RX 7700 XT", "chat_only": True},
         "smallother": {**wait, "card": "AMD Radeon RX 7700S", "chat_only": True},
     }
-    # A 32 GB card that other programs fill: 3% of it stays free, more than was measured, so neither room nor drafter.
+    # A 32 GB card other programs fill: 3% stays free, more than measured, so no room or drafter.
     free = {"v08": 7842, "v10": 9872, "v12": 11891}
     for name, mib in free.items():
         busy = {**wait, "total_mib": 32752, "free_mib": mib, "n_parallel": 1}
@@ -832,7 +832,7 @@ def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
         assert H.normalize(row["smallchat"]["argv"], None) == H.normalize(new["argv"], None), key
         assert [row["smallchat"]["env_added"].get(x) for x in room] == [floor, graphs], key
         before = drafts(row["smalloff"])
-        for arm in ("smallx8", "smallnodraft"):  # the room stays, only the new drafter goes
+        for arm in ("smallx8", "smallnodraft"):
             assert drafts(row[arm]) == before and room[0] in row[arm]["env_added"], (key, arm)
         for arm in ("smallrx6000", "smallrx7000"):
             assert H.flag(row[arm]["argv"], "--fit-target") == target, (key, arm)
