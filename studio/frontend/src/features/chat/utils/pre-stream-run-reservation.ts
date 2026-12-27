@@ -76,7 +76,7 @@ export function findPreStreamRunReservation(
   return null;
 }
 
-export function isComposerStarting(id: string | null): boolean {
+export function isRunStarting(id: string | null): boolean {
   return id ? reservationByThreadId.has(id) : reservations.size > 0;
 }
 

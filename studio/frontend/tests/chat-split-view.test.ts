@@ -13,7 +13,7 @@ import {
   useChatSplitStore,
 } from "../src/features/chat/stores/chat-split-store.ts";
 import {
-  isComposerStarting,
+  isRunStarting,
   releasePreStreamRunReservation,
   reservePreStreamRun,
 } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
@@ -83,13 +83,13 @@ test("the first send owns its settings until the draft gets a saved ID", () => {
   const token = reservePreStreamRun(["local"], { usesLocalModel: false });
   assert.ok(token);
   try {
-    assert.ok(isComposerStarting(null));
-    assert.ok(isComposerStarting("local"));
-    assert.ok(!isComposerStarting("other"));
+    assert.ok(isRunStarting(null));
+    assert.ok(isRunStarting("local"));
+    assert.ok(!isRunStarting("other"));
   } finally {
     releasePreStreamRunReservation(token);
   }
-  assert.ok(!isComposerStarting(null));
+  assert.ok(!isRunStarting(null));
 });
 
 test("a pending send or live reply blocks both close and replacement", () => {

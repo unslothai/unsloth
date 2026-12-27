@@ -397,7 +397,7 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
-import { hasPreStreamRunReservation, isComposerStarting, subscribePreStreamRunReservations } from "./utils/pre-stream-run-reservation";
+import { hasPreStreamRunReservation, isRunStarting, subscribePreStreamRunReservations } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
@@ -5699,7 +5699,7 @@ export function ChatPage({
     const apply = () => {
       if (cancelled) return;
       const runtime = useChatRuntimeStore.getState();
-      if (isComposerStarting(runtime.activeThreadId)) {
+      if (isRunStarting(runtime.activeThreadId)) {
         stop ??= subscribePreStreamRunReservations(apply);
         return;
       }

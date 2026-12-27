@@ -256,7 +256,7 @@ import {
   compactionAnchorToolCallId,
   mergeContextTruncation,
 } from "./utils/context-truncation";
-import { retainSavedDraft } from "./stores/chat-split-store";
+import { retainSavedDraft, useChatSplitStore } from "./stores/chat-split-store";
 import { registerLiveThreadView } from "./utils/live-thread-head";
 import {
   cancelReplyFinishedNotification,
@@ -345,6 +345,7 @@ import {
   isPreStreamRunReservationCancelled,
   preStreamRunThreadIdsForRuntime,
   releasePreStreamRunReservation,
+  reservePreStreamRun,
 } from "./utils/pre-stream-run-reservation";
 import {
   notifyPromptQueueRunFailed,
@@ -2537,12 +2538,23 @@ function createPersistedRunAdapter(
       const trackedRunStartThreadIds = runStartThreadIdsForMessages(
         options.messages,
       );
+      const runtime = useChatRuntimeStore.getState();
       const reservationThreadIds = preStreamRunThreadIdsForRuntime(
         [options.unstable_threadId, ...trackedRunStartThreadIds],
-        useChatRuntimeStore.getState().activeThreadId,
+        runtime.activeThreadId,
       );
-      const reservationToken =
-        findPreStreamRunReservation(reservationThreadIds);
+      let reservationToken = findPreStreamRunReservation(reservationThreadIds);
+      // Reload bypasses the composer. Keep focus until the adapter captures settings.
+      if (
+        !reservationToken &&
+        runtime.activeThreadId &&
+        reservationThreadIds.includes(runtime.activeThreadId) &&
+        useChatSplitStore.getState().split
+      ) {
+        reservationToken = reservePreStreamRun(reservationThreadIds, {
+          usesLocalModel: !isExternalModelId(runtime.params.checkpoint),
+        });
+      }
       if (reservationToken) {
         claimPreStreamRunReservation(reservationToken);
       }
