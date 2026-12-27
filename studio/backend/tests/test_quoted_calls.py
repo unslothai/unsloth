@@ -8,11 +8,14 @@ from time import perf_counter
 
 import pytest
 
-from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop
+from core.inference import llama_cpp, safetensors_agentic, studio_tool_loop, tools
 from core.inference.llama_keepwarm import unattended_activity
 from core.inference.quoted_calls import is_quoted_call
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
 
+from core.rag.conversation_archive import render_turn
+
+from . import test_mlx_context_compaction as compacted
 from . import test_studio_tool_loop as external
 from .test_llama_cpp_tool_loop import (
     _backend_and_payloads,
@@ -54,6 +57,7 @@ def _quoted(
         "<tool_call><function=terminal><parameter=command>\necho one && echo 'two'\n</parameter>",
         "terminal<arg_key>command</arg_key><arg_value>echo one && echo 'two'</arg_value>",
         "[terminal(command=\"echo one && echo 'two'\")]",
+        f"The assistant called terminal: {json.dumps(_ARGS)}",
         f"to=functions.terminal<|channel|>commentary json<|message|>{json.dumps(_ARGS)}<|call|>",
     ],
 )
@@ -220,6 +224,109 @@ def test_the_models_own_call_runs_as_before(run, monkeypatch, said, arguments, m
     monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
     asked, calls, _last, _events = run([{"role": "user", "content": said}], mode, arguments)
     assert (asked, calls) == (0, [("terminal", arguments)])
+
+
+def _answered(ran = "two"):
+    """An earlier answer with this call, and a look-up that writes the call out again."""
+    call = {"function": {"name": "terminal", "arguments": json.dumps(_ARGS)}, "id": "call_0"}
+    made = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_0", "content": ran},
+    ]
+    search = {"function": {"name": "search_conversation", "arguments": "{}"}, "id": "call_1"}
+    return [
+        *made,
+        {"role": "assistant", "content": "", "tool_calls": [search]},
+        {"role": "tool", "tool_call_id": "call_1", "content": render_turn(made)},
+        {"role": "assistant", "content": "It prints both."},
+        {"role": "user", "content": "Once more, please."},
+    ]
+
+
+def test_a_call_that_a_look_up_of_studio_writes_out_runs_as_before(run, monkeypatch):
+    monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
+    chat = [{"role": "user", "content": "Run it."}, *_answered()]
+    assert "assistant called terminal: {" in chat[4]["content"]
+    asked, calls, _last, _events = run(chat, {**_ASKS, "permission_mode": "off"})
+    assert (asked, calls) == (0, [("terminal", _ARGS)])
+
+
+@pytest.mark.parametrize(
+    "ran, runs",
+    [
+        ("two", True),
+        ("The user declined to run this tool call.", False),
+        ("The call to tool 'terminal' was not executed: the same call stands", False),
+    ],
+    ids = ["ran", "declined", "refused"],
+)
+def test_a_copied_call_is_the_models_own_once_it_was_let_through(run, monkeypatch, ran, runs):
+    monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
+    asked, calls, _last, _events = run(
+        [*_READ, *_answered(ran)], {**_ASKS, "permission_mode": "off"}
+    )
+    assert (asked, calls) == (0, [("terminal", _ARGS)] if runs else [])
+
+
+archive_calls = compacted.archive_calls
+_CHECK = {"command": "pytest -q"}
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids = ["own", "on a page first"])
+def test_the_same_check_in_each_part_of_a_long_run_without_approvals(
+    monkeypatch, archive_calls, quoted
+):
+    """Four answers, each with a compaction, a look-up and the check."""
+    call = lambda name, given: (
+        f"<tool_call>{json.dumps({'name': name, 'arguments': given})}</tool_call>"
+    )
+    backend, chat, ran, cuts = compacted._backend(), [], [], 0
+
+    def execute(name, arguments, conversation_branch, **_kwargs):
+        if name == "search_conversation":
+            return render_turn([m for m in conversation_branch if m.get("tool_calls")])
+        ran.append(arguments)
+        page = json.dumps({"name": "terminal", "arguments": _CHECK}) if quoted else ""
+        return page + "word " * 500 if arguments["command"].startswith("cat") else "3 passed"
+
+    monkeypatch.setattr(tools, "execute_tool", execute)
+    monkeypatch.setattr("state.tool_policy.off_mode_still_gates", lambda *_args: False)
+    for part in range(4):
+        turns = iter(
+            [
+                *(call("terminal", {"command": f"cat page{part}{n}"}) for n in range(2)),
+                call("search_conversation", {"query": "check"}),
+                call("terminal", _CHECK),
+                "Done.",
+            ]
+        )
+
+        def generate(**_kwargs):
+            yield next(turns)
+
+        monkeypatch.setattr(backend, "generate_chat_response", generate)
+        chat.append({"role": "user", "content": f"Part {part}: read the pages, run the check."})
+        ids = f"{part}_"
+        for event in backend.generate_chat_completion_with_tools(
+            messages = list(chat),
+            tools = [compacted.TERMINAL, compacted.SEARCH],
+            max_tokens = 200,
+            context_overflow = "truncate_oldest",
+            thread_id = "thread-1",
+            session_id = "s",
+            confirm_tool_calls = True,
+            permission_mode = "off",
+        ):
+            cuts += event["type"] == "context_truncated"
+            if event["type"] == "tool_start":
+                function = {"name": event["tool_name"], "arguments": json.dumps(event["arguments"])}
+                made = {"id": ids + event["tool_call_id"], "type": "function", "function": function}
+                chat.append({"role": "assistant", "content": "", "tool_calls": [made]})
+            elif event["type"] == "tool_end":
+                made = ids + event["tool_call_id"]
+                chat.append({"role": "tool", "tool_call_id": made, "content": event["result"]})
+        chat.append({"role": "assistant", "content": "Done."})
+    assert cuts >= 3 and ran.count(_CHECK) == (0 if quoted else 4)
 
 
 executed = external.executed

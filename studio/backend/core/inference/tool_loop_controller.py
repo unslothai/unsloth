@@ -25,7 +25,7 @@ from core.inference.mcp_images import (
     split_images as split_mcp_images,
 )
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
-from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
+from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call, ran_before
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     REPEATABLE,
@@ -1915,19 +1915,22 @@ class ToolLoopController:
         self,
         decision: ToolCallDecision,
         tool_call: Mapping[str, Any],
-        messages: Sequence[Mapping[str, Any]],
+        chat: Sequence[Mapping[str, Any]],
     ) -> bool:
-        """A code call the model only repeats from a page, a file or the user's text."""
+        """A code call the model only repeats from a page, a file or the user's text.
+        chat: every message, also those a compaction took out of the prompt, without what it wrote instead."""
         name = decision.tool_name
         if not decision.should_execute or not (
             name in QUOTABLE_TOOLS or name.startswith(MCP_TOOL_PREFIX)
         ):
             return False
-        # Studio's own notes and recalled turns repeat calls that ran.
         if any(call.executed and call.key == decision.key for call in self._history):
             return False
         written = str((tool_call.get("function") or {}).get("name") or "").strip()
-        return is_quoted_call({name, written or name}, decision.arguments, messages)
+        names = {name, written or name}
+        return is_quoted_call(names, decision.arguments, chat) and not ran_before(
+            names, decision.arguments, chat
+        )
 
     def refused_as_quote(self, decision: ToolCallDecision) -> ToolCallDecision:
         return replace(

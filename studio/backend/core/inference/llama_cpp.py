@@ -72809,7 +72809,9 @@ class LlamaCppBackend:
                                 provisional = provisional_match,
                                 allowed_tool_names = {forced_name} if forced_name else None,
                             )
-                    quoted = tool_controller.quotes_a_call(decision, tc, conversation)
+                    quoted = tool_controller.quotes_a_call(
+                        decision, tc, _extend_live_branch(conversation)
+                    )
                     if quoted:
                         _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
                         if not can_ask_the_user(

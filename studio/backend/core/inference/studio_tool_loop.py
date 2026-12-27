@@ -2085,7 +2085,10 @@ async def _stream_with_studio_tools(
                     decision = controller.reprepare_call(decision)
             # Up to a second for the longest chats, so off the event loop.
             quoted = await asyncio.to_thread(
-                controller.quotes_a_call, decision, call, [*conversation, *tool_messages]
+                controller.quotes_a_call,
+                decision,
+                call,
+                extend_live_branch(),
             )
             if quoted:
                 _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)

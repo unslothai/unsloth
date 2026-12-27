@@ -10,9 +10,14 @@ import re
 from itertools import chain
 from typing import Any, Collection, Iterable, Iterator, Mapping, Optional
 
+from core.inference.context_window import _DID_NOT_RUN_MARKERS
+
+_LOOK_UP = "search_conversation"
 QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
 _UNICODE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
+# An edit that did not fit its file was let through too.
+_REFUSED = {"not executed", *_DID_NOT_RUN_MARKERS} - {"nothing was written"}
 # White space, quotes and JSON escaping, once or more: they change when a call is copied.
 _LOOSE = re.compile(r"(?:\\+[nrtbf]?|[\s\"'`\u201c\u201d]|<\|\"\|>|</?escape>)+")
 _WORD = re.compile(r"[A-Za-z0-9_.:-]+")
@@ -74,8 +79,14 @@ def _leaves(value: Any, keys: set) -> Iterator[Any]:
 
 
 def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[str]:
+    called: dict = {}
     for message in messages:
+        for call in message.get("tool_calls") or ():
+            called[call.get("id")] = (call.get("function") or {}).get("name")
         if message.get("role") not in ("user", "tool"):
+            continue
+        # It shows earlier messages of this chat, which are read themselves, and writes out the model's own calls.
+        if (message.get("name") or called.get(message.get("tool_call_id"))) == _LOOK_UP:
             continue
         content = message.get("content")
         for part in content if isinstance(content, list) else (content,):
@@ -109,7 +120,8 @@ class _Call:
         name = "|".join(map(re.escape, names))
         heads = "|".join(map(re.escape, sorted(self._heads, key = len, reverse = True)))
         words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
-        self._items = re.compile(rf"{_OPENS}({heads})|(?<![^\W_])(?:{name})(?![^\W_])")
+        # Without white space the name touches the words around it.
+        self._items = re.compile(f"{_OPENS}({heads})|{name}")
         self._syntax = re.compile(f"{_OTHER}|{words}")
 
     def _is_syntax(self, text: str) -> bool:
@@ -167,17 +179,45 @@ class _Call:
         return False
 
 
-def is_quoted_call(
-    names: Collection[str], arguments: Any, messages: Iterable[Mapping[str, Any]]
-) -> bool:
-    keys: set = set()
+def _values(arguments: Any, keys: set) -> tuple[list[str], list[str]]:
+    """The texts of the arguments, and how they are compared; without a text, the numbers."""
     leaves = list(_leaves(arguments, keys))
     strings = [leaf for leaf in leaves if isinstance(leaf, str)]
-    values = [
+    return strings, [
         value
         for value in map(_tight, strings or map(json.dumps, leaves))
         if value and (not strings or value not in ("true", "false"))
     ]
+
+
+def ran_before(
+    names: Collection[str], arguments: Any, messages: Iterable[Mapping[str, Any]]
+) -> bool:
+    """The model has made this call before and it was let through."""
+    wanted, open_calls = set(_values(arguments, set())[1]), {}
+    for message in messages:
+        for call in message.get("tool_calls") or ():
+            open_calls[call.get("id")] = call.get("function") or {}
+        made = open_calls.pop(message.get("tool_call_id"), None)
+        if message.get("role") != "tool" or not made or made.get("name") not in names:
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and any(sign in content[:200].lower() for sign in _REFUSED):
+            continue
+        try:
+            given = json.loads(made.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            given = made.get("arguments")
+        if wanted <= set(_values(given, set())[1]):
+            return True
+    return False
+
+
+def is_quoted_call(
+    names: Collection[str], arguments: Any, messages: Iterable[Mapping[str, Any]]
+) -> bool:
+    keys: set = set()
+    strings, values = _values(arguments, keys)
     if not values:
         return False
     # Cheap for a long chat: only what stands around the rarer of two words is read closely.

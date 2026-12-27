@@ -1799,7 +1799,7 @@ def run_safetensors_tool_loop(
                     decision = tool_controller.reprepare_call(
                         decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
-            quoted = tool_controller.quotes_a_call(decision, tc, conversation)
+            quoted = tool_controller.quotes_a_call(decision, tc, _extend_live_branch(conversation))
             if quoted:
                 _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
                 if not can_ask_the_user(
