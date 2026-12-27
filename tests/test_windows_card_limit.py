@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib
 import types
 
 import pytest
@@ -37,7 +38,8 @@ def test_the_packed_layer_that_trains_on_int8_keeps_nothing(monkeypatch):
 
 @pytest.mark.parametrize("zoo_takes_margin", [True, False])
 def test_the_load_hands_the_margin_to_the_planner(monkeypatch, zoo_takes_margin):
-    import unsloth_zoo.device_map_planner as planner
+    # Another test may have reloaded the module: patch the one the loader imports.
+    planner = importlib.import_module("unsloth_zoo.device_map_planner")
 
     got = []
     plan = types.SimpleNamespace(
@@ -68,6 +70,46 @@ def test_the_load_hands_the_margin_to_the_planner(monkeypatch, zoo_takes_margin)
     assert lu.resolve_auto_block_swap("sequential", "some/model", max_seq_length = 2048)[2]
     assert got == [wcl._PLAN_MARGIN if zoo_takes_margin else None]
     assert gguf_packed.GgufPackedPlannerSizes.keeps_decoded_layer
+
+
+def test_a_card_or_ram_too_small_for_the_margin_still_gets_a_plan():
+    class DeviceMapInfeasible(Exception):
+        pass
+
+    calls = []
+
+    def plan(
+        name,
+        *,
+        prefetch_depth = 2,
+        margin_bytes = 0,
+    ):
+        calls.append((margin_bytes, prefetch_depth))
+        if margin_bytes or name == "never":
+            raise DeviceMapInfeasible(margin_bytes)
+        return "plan"
+
+    assert lu._plan_with_fewest_slots(plan, "model", margin_bytes = 5) == ("plan", None)
+    assert calls == [(5, 2), (5, 1), (0, 2)]
+    with pytest.raises(DeviceMapInfeasible):
+        lu._plan_with_fewest_slots(plan, "never", margin_bytes = 5)
+
+
+def test_preference_rows_count_the_decoded_layer(monkeypatch):
+    from unsloth_zoo import block_swap
+
+    from unsloth.models import varlen_pack
+
+    monkeypatch.setattr(
+        block_swap,
+        "training_step_bytes",
+        lambda config, tokens, device = None, decoded_bytes = 0: 2 * GIB + decoded_bytes,
+    )
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: 2.5 * GIB)
+    model = types.SimpleNamespace(config = None)
+    for decoded, fits in ((0, True), (GIB, False)):
+        monkeypatch.setattr(_utils, "_kept_decoded_bytes", lambda model: decoded)
+        assert varlen_pack.together_fits(model, 100, "cuda:0") is fits
 
 
 def test_a_plan_leaves_room_on_windows_only(monkeypatch):
