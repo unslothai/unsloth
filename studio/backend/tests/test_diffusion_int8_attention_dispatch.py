@@ -334,6 +334,41 @@ def test_auto_leaves_a_two_expert_wan_alone_and_keeps_a_one_expert_wan(card, mon
     assert D.two_expert_pipeline(pipe) and not D.two_expert_pipeline(one)
 
 
+@pytest.mark.parametrize(
+    "arch, platform, quantized, routed",
+    [
+        ("gfx1151", "linux", True, 8),
+        ("gfx1151", "linux", False, 0),
+        ("gfx1151", "win32", True, 0),
+        ("gfx1201", "linux", True, 0),
+    ],
+)
+def test_a_two_expert_wan_takes_it_on_ryzen_ai_max_with_quantized_weights(
+    card, monkeypatch, arch, platform, quantized, routed
+):
+    pipe = _Pipe(_wan_dit())
+    pipe.transformer_2 = _wan_dit()
+    for dit in (pipe.transformer, pipe.transformer_2):
+        dit.set_attention_backend("native")
+        if quantized:
+            linear = dit.blocks[0].ffn.net[2]
+            linear.weight = torch.nn.Parameter(
+                torch.zeros_like(linear.weight, dtype = torch.int8), requires_grad = False
+            )
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, arch)
+    # every platform lists Wan here, so only the rule for the second expert decides
+    monkeypatch.setattr(
+        D, "ROCM_AUTO_DITS", {(arch, platform): frozenset({"WanTransformer3DModel"})}
+    )
+    monkeypatch.setattr(D.sys, "platform", platform)
+    assert D.install(pipe, _TARGET) == routed
+    assert D.routed_count(pipe) == routed
+    pipe.transformer_2 = None
+    D.remove(pipe)
+    assert D.install(pipe, _TARGET) == 4
+
+
 def test_the_unset_speed_rule_leaves_wan_as_on_base(card, monkeypatch):
     assert (
         D.SPEED_UNSET_DITS
