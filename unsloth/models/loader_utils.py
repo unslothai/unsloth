@@ -4093,6 +4093,38 @@ def _float8_tensor_linear_forward(self, input):
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
+def _float8_tensor_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """`model.to(device)` swaps a Float8Tensor even when nothing moves; torch refuses that once a compiled graph
+    holds a weak reference to it, so a second trainer.train() stopped."""
+    from ..kernels.utils import Float8Tensor
+
+    weight = self._parameters.get("weight")
+    if not isinstance(weight, Float8Tensor):
+        return type(self)._apply(self, fn, recurse)
+    with torch.no_grad():
+        moved = fn(weight)
+    if (
+        not isinstance(moved, Float8Tensor)
+        or moved.device != weight.device
+        or moved.dtype != weight.dtype
+        or moved.qdata.data_ptr() != weight.qdata.data_ptr()
+    ):
+        del moved
+        return type(self)._apply(self, fn, recurse)
+    parameters = dict(self._parameters)
+    del self._parameters["weight"]
+    try:
+        return type(self)._apply(self, fn, recurse)
+    finally:
+        parameters.update(self._parameters)
+        self._parameters.clear()
+        self._parameters.update(parameters)
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4113,6 +4145,7 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         ):
             forward = types.MethodType(_float8_tensor_linear_forward, module)
             setattr(module, forward_slot(module), forward)
+            module._apply = types.MethodType(_float8_tensor_apply, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):

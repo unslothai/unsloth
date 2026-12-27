@@ -4,6 +4,7 @@
 """load_in_fp8 = "block" layers run in fp8_linear like an FP8 repository, never in torchao's 48-variant kernel."""
 
 import sys
+import weakref
 
 import pytest
 import torch
@@ -103,6 +104,21 @@ def test_the_codes_and_scales_are_those_of_an_fp8_repository(monkeypatch):
 def test_row_scales_stay_with_torchao(monkeypatch):
     W = _weight(monkeypatch, "row", 256, 512).weight
     assert U.float8_block_linear(torch.zeros(1, 512, dtype = torch.bfloat16), W) is None
+
+
+@pytest.mark.parametrize("mode", ["row", "block"])
+def test_a_second_training_run_can_place_the_model_again(monkeypatch, mode):
+    """Compiled graphs hold weak references to the weights; Trainer.train() calls model.to(device) every time."""
+    model = torch.nn.Sequential(_weight(monkeypatch, mode, 128, 256))
+    layer = model[0]
+    layer.bias = torch.nn.Parameter(torch.zeros(128, dtype = torch.bfloat16))
+    loader_utils._enable_float8_tensor_backward(model)
+    weight, seen = layer.weight, weakref.ref(layer.weight)
+    assert model.to("cpu") is model
+    assert layer.weight is weight is seen()
+    assert list(layer._parameters) == ["weight", "bias"]
+    model.to(torch.float16)
+    assert layer.bias.dtype == torch.float16
 
 
 def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):
