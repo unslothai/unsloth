@@ -86,6 +86,18 @@ export const WORKFLOW_TABS: Array<{
 
 export const CONNECTION_WORKFLOWS: readonly WorkflowId[] = ["create", "edit"];
 
+export function workflowTabsFor(workflows: readonly string[]): WorkflowId[] {
+  return WORKFLOW_TABS.filter((tab) => workflows.includes(tab.requires ?? "txt2img")).map((tab) => tab.id);
+}
+
+export function offeredWorkflows(
+  connection: { workflows: readonly string[] | null } | null,
+  loaded: readonly string[] | null,
+): WorkflowId[] | null {
+  if (connection) return connection.workflows ? workflowTabsFor(connection.workflows) : [...CONNECTION_WORKFLOWS];
+  return loaded && workflowTabsFor(loaded);
+}
+
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   txt2img: "Create",
   img2img: "Transform",
