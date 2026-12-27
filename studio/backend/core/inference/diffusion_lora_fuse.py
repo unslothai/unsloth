@@ -198,7 +198,7 @@ def fuse(
             chunks = [torch.empty(n, dtype = torch.uint8, device = device) for n in sizes]
         else:
             chunks = [torch.empty(n, dtype = torch.uint8, pin_memory = pin) for n in sizes]
-    except Exception:  # noqa: BLE001 - no room for the backup: stay unfused
+    except Exception:  # no room for the backup: stay unfused
         return False
     entries = []
     try:
@@ -221,7 +221,7 @@ def fuse(
             layer.merged_adapters = list(active)
             entries.append((layer, weight, backup))
         _sync(device)
-    except Exception as exc:  # noqa: BLE001 - put back what was folded, stay unfused
+    except Exception as exc:  # put back what was folded, stay unfused
         _restore(entries)
         if logger is not None:
             logger.warning("diffusion.lora_fuse: fold failed, staying unfused: %s", exc)
@@ -292,7 +292,7 @@ def _backup_on_device(device: Any, nbytes: int) -> bool:
         import torch
         from .diffusion_memory import cuda_mem_get_info
         free, total = cuda_mem_get_info(device)
-    except Exception:  # noqa: BLE001 - unreadable: the host
+    except Exception:  # unreadable: the host
         return False
     return int(free) - int(nbytes) >= max(_DEVICE_BACKUP_MIN_FREE, int(total) // 4)
 
@@ -313,7 +313,7 @@ def _host_backup_pinned(device: Any) -> bool:
 
 
 def _mapped_mib(device: Any, plan: list) -> int:
-    """Weights on the processor may still be the model file's own pages, which the first fold writes to."""
+    """Weights on the processor may be the model file's own pages, which the first fold writes to."""
     if device.type != "cpu":
         return 0
     from .video_load_host_ram import mapped_host_mib
@@ -333,7 +333,7 @@ def _host_backup_fits(nbytes: int, written_mib: int = 0) -> bool:
             from .diffusion_memory import _host_memory_after_writing_mib
             after_mib = _host_memory_after_writing_mib(written_mib)
             available_mib = min(after_mib, total_mib or after_mib)
-    except Exception:  # noqa: BLE001 - unreadable: keep the allocation
+    except Exception:  # unreadable: keep the allocation
         return True
     if available_mib is None:
         return True
