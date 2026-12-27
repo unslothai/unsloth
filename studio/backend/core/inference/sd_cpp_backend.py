@@ -4282,7 +4282,6 @@ def _request_ref_image_args(
     width: int = 0,
     height: int = 0,
 ) -> Optional[str]:
-    from core.inference.diffusion_conditioning import qwen_edit_reads_at_output
     from core.inference.diffusion_flux3 import is_flux3_family, reference_matches
 
     pngs, size = ref_pngs or [], (int(width), int(height))
@@ -4298,18 +4297,9 @@ def _request_ref_image_args(
         and reference_matches(size, *size)
     ):
         return f"vae_input_max_pixels={area}"
-    args = sd_cpp_args_mod.ref_image_args_for_family(
+    return sd_cpp_args_mod.ref_image_args_for_family(
         getattr(getattr(state, "family", None), "name", None), bool(pngs)
     )
-    if (
-        len(pngs) == 1
-        # A default output is up to 4% above 1 MP (grid rounding) and stays as it is.
-        and area > 1.05 * 1024 * 1024
-        and qwen_edit_reads_at_output(state.family, size, *size)
-        and struct.unpack(">II", pngs[0][16:24]) == size
-    ):
-        args = ",".join(filter(None, (args, f"vae_input_max_pixels={area}")))
-    return args
 
 
 def _request_scheduler(state: Any) -> Optional[str]:

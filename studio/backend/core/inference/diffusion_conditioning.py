@@ -306,15 +306,18 @@ _QWEN_EDIT_GRID = 32
 
 
 def qwen_edit_reads_at_output(fam: Any, source: Any, width: Any, height: Any) -> bool:
-    """Only a photo of the output's shape, and not at the default size, where the pipeline already reads it so."""
+    """Only for an output below 1 MP and a photo of its shape; larger outputs keep the pipeline's 1 MP."""
     value = (os.environ.get(QWEN_EDIT_REFERENCE_MATCH_ENV) or "").strip().lower()
     if value in ("0", "off", "false", "no") or not source or not width or not height:
         return False
     if getattr(fam, "pipeline_class", None) != "QwenImageEditPlusPipeline":
         return False
     size = (int(width), int(height))
+    if size[0] * size[1] >= 1024 * 1024:
+        return False
     if fitted_photo_size(source, *size, _QWEN_EDIT_GRID) != size:
         return False
+    # A default output can lie a little below 1 MP; the pipeline already reads the photo at that size.
     return size != match_source_size(fam, source, 1024)
 
 
@@ -323,14 +326,6 @@ def qwen_edit_photo(photo: Any, width: int, height: int) -> Any:
     if photo.width * height == photo.height * width:
         return photo
     return fit_photo_to_output(photo, width, height, _QWEN_EDIT_GRID)
-
-
-def qwen_edit_photo_pixels(fam: Any, source: Any, width: int, height: int) -> int:
-    """Pixels at which the first photo is read beyond the size it is read at for a default output."""
-    if not qwen_edit_reads_at_output(fam, source, width, height):
-        return 0
-    default_w, default_h = match_source_size(fam, source, 1024)
-    return max(0, int(width) * int(height) - default_w * default_h)
 
 
 @contextmanager
