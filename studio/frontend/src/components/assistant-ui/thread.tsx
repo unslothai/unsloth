@@ -9308,7 +9308,7 @@ const AssistantMessage: FC = () => {
       console.error("UI: Error during save:", error);
       toast.error(translate("messageActions.toast.saveEditsFailed"));
     } finally {
-      setEditingId(null);
+      if (useChatRuntimeStore.getState().editingMessageId === messageId) setEditingId(null);
     }
   };
 

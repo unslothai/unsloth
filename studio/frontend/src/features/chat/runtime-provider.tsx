@@ -2688,6 +2688,10 @@ function useStudioRuntimeAdapters(
         return false;
       }
     };
+    const editingReply = () => {
+      const id = useChatRuntimeStore.getState().editingMessageId;
+      return id && aui.thread().getState().messages.some((message) => message.id === id) ? id : null;
+    };
     const recoverCurrentThread = (): Promise<boolean> | undefined => {
       const remoteId = aui.threadListItem().getState().remoteId;
       if (!remoteId || !ownsVisibleThread()) return;
@@ -2724,7 +2728,7 @@ function useStudioRuntimeAdapters(
               if (
                 runningAtRead || state.isRunning ||
                 state.messages.some((message) => message.composer?.isEditing) ||
-                useChatRuntimeStore.getState().editingMessageId != null ||
+                editingReply() !== null ||
                 current.length !== parentsAtRead.size ||
                 current.some(({ message, parentId }) =>
                   parentsAtRead.get(message.id) !== parentId ||
@@ -2733,8 +2737,7 @@ function useStudioRuntimeAdapters(
               ) return false;
             }
             const applied = reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
-              editingMessageId:
-                useChatRuntimeStore.getState().editingMessageId ?? null,
+              editingMessageId: editingReply(),
               toThreadMessage,
               idsAtRead: parentsAtRead && new Set(parentsAtRead.keys()),
               ...(backendMessages && parentsAtRead && {
@@ -2794,10 +2797,8 @@ function useStudioRuntimeAdapters(
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
       isIdle: () => {
         if (!ownsVisibleThread()) return false;
-        if (useChatRuntimeStore.getState().editingMessageId != null) {
-          return false;
-        }
         try {
+          if (editingReply() !== null) return false;
           const state = aui.thread().getState();
           return (
             !state.isRunning &&
@@ -4575,6 +4576,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     ({ threadListItem }) => threadListItem.remoteId,
   );
 
+  const finishing = useRef(new Map<string, () => void>()).current;
   const loading = useAuiState(({ thread }) => thread.isLoading);
   useEffect(() => {
     if (!mainThreadId || loading) return;
@@ -4597,6 +4599,8 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       }
     };
     const id = remoteThreadId ?? mainThreadId;
+    finishing.get(id)?.();
+    finishing.delete(id);
     const local = runtime?.threads.getById(mainThreadId);
     const register = () => {
       if (local && remoteThreadId) queueThreads.set(remoteThreadId, local);
@@ -4612,9 +4616,8 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       queueThreads.set(id, source);
       const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
       const releaseIfIdle = () => {
-        if (!source.getState().isRunning) {
-          unsubscribeMirror?.();
-          unsubscribeMirror = undefined;
+        if (unsubscribeMirror && !source.getState().isRunning) {
+          unsubscribeMirror();
           register();
         }
       };
@@ -4645,6 +4648,17 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         unsubscribeLocal();
         if (queueThreads.get(id) === source) queueThreads.delete(id);
         unregisterStop();
+        unsubscribeMirror = undefined;
+        // Main caches the imported running state. Finish that snapshot without reclaiming controls.
+        if (!splitPane && source.getState().isRunning) {
+          const stop = source.subscribe(() => {
+            if (source.getState().isRunning) return;
+            stop();
+            finishing.delete(id);
+            if (runtime?.threads.getState().threadIds.includes(mainThreadId)) mirror();
+          });
+          finishing.set(id, stop);
+        }
       };
       mirror();
     } else {
@@ -4686,7 +4700,11 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
         unsubscribe();
       });
     };
-  }, [aui, loading, mainThreadId, remoteThreadId, splitPane]);
+  }, [aui, finishing, loading, mainThreadId, remoteThreadId, splitPane]);
+  useEffect(() => () => {
+    for (const stop of finishing.values()) stop();
+    finishing.clear();
+  }, [finishing]);
 
   return null;
 }

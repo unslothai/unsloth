@@ -211,6 +211,19 @@ test("the split uses its own thread and leaves global syncs to the main runtime"
   assert.match(provider, /backgrounded=\{passive\}/);
 });
 
+test("only a response in the watched history can block remote changes", () => {
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  const code = provider.slice(provider.indexOf("const editingReply ="), provider.indexOf("const recoverCurrentThread ="));
+  const editing = new Function("useChatRuntimeStore", "aui", stripTypeScriptTypes(code) + ";return editingReply;")(
+    { getState: () => ({ editingMessageId: "B1" }) },
+    { thread: () => ({ getState: () => ({ messages: [{ id: shown }] }) }) },
+  );
+  let shown = "A1";
+  assert.equal(editing(), null);
+  shown = "B1";
+  assert.equal(editing(), "B1");
+});
+
 test("mirroring follows live updates without undoing a branch selection", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   const start = provider.indexOf("const mirror = () =>");
