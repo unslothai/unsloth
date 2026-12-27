@@ -58,20 +58,32 @@ def test_projector_placement_over_free_vram(tmp_path):
     assert not unified["cpu"] and unified["ctx"] < 65536, unified
 
 
-@pytest.mark.parametrize("group", ["cuda-linux", "rocm-linux"])
-def test_smaller_projector_at_twice_the_context(tmp_path, group):
-    # Either side of the 65,536 threshold, without (21,000s) and with (23,000s) the drafter.
-    frees = (21200, 21280, 21520, 21560, 22040, 22080, 23760, 23800, 24120, 24500)
+KV_TYPES = ("auto", "f16", "q8_0", "q4_0")
+TWO_CARDS = H.PROFILES["rtx4070tis+rtx3060"]
+
+
+@pytest.mark.parametrize(
+    "cell, profile, frees",
+    [
+        # Either side of the 65,536 threshold, without (21,000s) and with (23,000s) the drafter.
+        (MUSE, CARD, (21200, 21280, 21560, 22040, 22080, 23760, 23800, 24120, 24500)),
+        (MUSE.replace("cuda", "rocm"), CARD, (21280, 21560, 22080, 23800, 24120)),
+        # From 23,700 the 1M limit of the model leaves q4_0 less than twice the context.
+        (MUSE, {**CARD, "spec": "off"}, (21100, 23600, 23700, 23800, 24500)),
+        # One slot would not double the context here, the four that launch do.
+        (MUSE.replace("v24", "v16"), TWO_CARDS, (13600, 14300, 15300, 15370, 15400)),
+    ],
+    ids = ["cuda", "rocm", "no_drafter", "two_cards"],
+)
+def test_lighter_cache_never_gets_less_context(tmp_path, cell, profile, frees):
     profiles = {
-        f"{kv}{f}": {**CARD, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
+        f"{kv}{f}": {**profile, "free_mib": f, **({} if kv == "auto" else {"kv": kv})}
         for f in frees
-        for kv in ("auto", "f16", "q8_0", "q4_0")
+        for kv in KV_TYPES
     }
-    pre = MUSE.replace("cuda-linux", group)
-    (got,) = H.plan_variants(tmp_path, [([pre + p for p in profiles], {})], profiles = profiles)
-    plans = {p: _plan(got[pre + p]) for p in profiles}
+    (got,) = H.plan_variants(tmp_path, [([cell + p for p in profiles], {})], profiles = profiles)
     for f in frees:
-        auto, f16, q8, q4 = (plans[f"{kv}{f}"]["ctx"] for kv in ("auto", "f16", "q8_0", "q4_0"))
-        assert min(q8, q4) >= max(auto, f16) and q4 >= q8, (f, auto, f16, q8, q4)
-    for p, plan in plans.items():
-        assert not plan["cpu"] and plan["ctx"] > 131072, (p, plan)
+        plans = [_plan(got[f"{cell}{kv}{f}"]) for kv in KV_TYPES]
+        auto, f16, q8, q4 = (p["ctx"] for p in plans)
+        assert max(auto, f16) <= q8 <= q4, (f, auto, f16, q8, q4)
+        assert not any(p["cpu"] for p in plans), (f, plans)

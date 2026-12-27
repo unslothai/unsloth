@@ -48257,23 +48257,24 @@ class LlamaCppBackend:
                                 proj: int,
                                 drafter: bool = True,
                                 slots: Optional[int] = None,
+                                kv_type: Optional[str] = None,
                             ) -> bool:
                                 if slots is None:
-                                    kv = _kv_bytes(ctx)
-                                    cc = _cc_bytes(ctx)
+                                    kv = _kv_bytes(ctx, kv_type = kv_type)
+                                    cc = _cc_bytes(ctx, cache_type = kv_type)
                                     mtp = _mtp_bytes(ctx)
                                 else:
                                     _ub = _ubatch_for_slots(slots)
                                     kv = self._estimate_kv_cache_bytes(
                                         ctx,
-                                        _mm_step_type or cache_type_kv,
+                                        kv_type or _mm_step_type or cache_type_kv,
                                         n_parallel = slots,
                                         swa_full = swa_full,
                                         kv_unified = planned_kv_unified,
                                         n_ubatch = _ub,
                                         flash_attn = planned_flash_attn,
                                     )
-                                    cc = _cc_bytes(ctx, 1, slots, _mm_step_type)
+                                    cc = _cc_bytes(ctx, 1, slots, kv_type or _mm_step_type)
                                     mtp = _mtp_bytes(ctx, slots, _ub)
                                 need = (
                                     gguf_size
@@ -48293,6 +48294,7 @@ class LlamaCppBackend:
                                 proj: int,
                                 drafter: bool,
                                 slots: Optional[int] = None,
+                                kv_type: Optional[str] = None,
                             ) -> int:
                                 lo, hi = 0, effective_ctx // 256
                                 drops = self._ctx_price_drops(slots or n_parallel)
@@ -48302,14 +48304,16 @@ class LlamaCppBackend:
                                         self._largest_fitting_ctx(
                                             lo,
                                             hi,
-                                            lambda u: _mm_fits_at(u * 256, proj, drafter, slots),
+                                            lambda u: _mm_fits_at(
+                                                u * 256, proj, drafter, slots, kv_type
+                                            ),
                                             (d // 256 for d in drops),
                                         )
                                         or 0
                                     )
                                 while lo < hi:
                                     mid = (lo + hi + 1) // 2
-                                    if _mm_fits_at(mid * 256, proj, drafter, slots):
+                                    if _mm_fits_at(mid * 256, proj, drafter, slots, kv_type):
                                         lo = mid
                                     else:
                                         hi = mid - 1
@@ -48335,20 +48339,31 @@ class LlamaCppBackend:
                                 and _extra_args_n_parallel(extra_args, env = {}) is None
                             )
 
-                            def _mm_keeps_drafter(proj: int) -> bool:
-                                ctx_wo = _mm_max_ctx(proj, False)
-                                if _mmproj_drafter_kept(
-                                    _mm_df_kind, ctx_wo, _mm_max_ctx(proj, True)
-                                ):
-                                    return True
+                            def _mm_drafter_ctx(proj: int, kv_type: Optional[str] = None) -> int:
+                                """Context beside a drafter the plan keeps, at the slots it keeps; 0 when it drops it."""
+                                ctx_wo = _mm_max_ctx(proj, False, None, kv_type)
+                                _c = _mm_max_ctx(proj, True, None, kv_type)
+                                if _mmproj_drafter_kept(_mm_df_kind, ctx_wo, _c):
+                                    return _c
                                 if not _mm_slots_reducible:
-                                    return False
+                                    return 0
                                 for _s in range(n_parallel - 1, _slots_floor - 1, -1):
                                     _keep = 1 - (_MTP_SLOT_CTX_TRIM if _s == 1 else 0)
-                                    _c = _mm_max_ctx(proj, True, _s)
+                                    _c = _mm_max_ctx(proj, True, _s, kv_type)
                                     if _c > 0 and _c >= ctx_wo * _keep:
-                                        return True
-                                return False
+                                        return _c
+                                return 0
+
+                            def _mm_keeps_drafter(proj: int) -> bool:
+                                return _mm_drafter_ctx(proj) > 0
+
+                            def _mm_launch_ctx(proj: int, kv_type: Optional[str] = None) -> int:
+                                if _mm_mtp_on_gpu:
+                                    if _mm_df_kind is None:
+                                        return _mm_max_ctx(proj, True, None, kv_type)
+                                    if _kept := _mm_drafter_ctx(proj, kv_type):
+                                        return _kept
+                                return _mm_max_ctx(proj, False, None, kv_type)
 
                             def _mm_plan_ctx(proj: int) -> int:
                                 drafter = _mm_mtp_on_gpu and (
@@ -48394,12 +48409,27 @@ class LlamaCppBackend:
                             def _mm_small_keeping_ctx(path, proj: int) -> Optional[tuple]:
                                 return _mm_small_where(path, proj, lambda b: not _mm_ctx_cost(b))
 
-                            def _mm_small_doubling_ctx(path, proj: int) -> Optional[tuple]:
-                                # Not _mm_ctx_beside: it may count the context without a drafter the plan keeps.
-                                least = 2 * max(1, _mm_plan_ctx(proj))
-                                return _mm_small_where(
-                                    path, proj, lambda b: _mm_plan_ctx(b) >= least
-                                )
+                            def _mm_small_as_f16(path, proj: int) -> Optional[tuple]:
+                                """The smaller file an f16 cache would take, for a drafter or twice the context.
+
+                                Every cache type follows it: a lighter one keeping the large file could get less context.
+                                """
+
+                                def _pays(b: int) -> bool:
+                                    if _mm_launch_ctx(b) <= _mm_launch_ctx(proj):
+                                        return False
+                                    if (
+                                        _mm_df_mode != "off"
+                                        and _mm_df_kind is not None
+                                        and not _mm_drafter_ctx(proj, "f16")
+                                        and _mm_drafter_ctx(b, "f16")
+                                    ):
+                                        return True
+                                    return _mm_launch_ctx(b, "f16") >= 2 * max(
+                                        1, _mm_launch_ctx(proj, "f16")
+                                    )
+
+                                return _mm_small_where(path, proj, _pays)
 
                             if (
                                 _mm_df_mode != "off"
@@ -48468,7 +48498,7 @@ class LlamaCppBackend:
                             if not _mmproj_cpu_pinned:
                                 _mm_cost = _mm_ctx_cost(mmproj_size)
                                 _mm_small = (
-                                    _mm_small_keeping_ctx if _mm_cost else _mm_small_doubling_ctx
+                                    _mm_small_keeping_ctx if _mm_cost else _mm_small_as_f16
                                 )(launch_mmproj_path, mmproj_size)
                                 if _mm_small:
                                     logger.info(
@@ -48479,7 +48509,7 @@ class LlamaCppBackend:
                                         _mm_small[1] / 1e9,
                                         Path(launch_mmproj_path).name,
                                         mmproj_size / 1e9,
-                                        _mm_cost[0] if _mm_cost else _mm_plan_ctx(mmproj_size),
+                                        _mm_cost[0] if _mm_cost else _mm_launch_ctx(mmproj_size),
                                     )
                                     model_size += _mm_small[1] - mmproj_size
                                     launch_mmproj_path, mmproj_size = _mm_small
@@ -48576,9 +48606,9 @@ class LlamaCppBackend:
                                             return (_orig or _p, "cpu")
                                 if _mm_ctx_cost is not None:
                                     _cost = _mm_ctx_cost(_sz)
-                                    _small = (
-                                        _mm_small_keeping_ctx if _cost else _mm_small_doubling_ctx
-                                    )(_p, _sz)
+                                    _small = (_mm_small_keeping_ctx if _cost else _mm_small_as_f16)(
+                                        _p, _sz
+                                    )
                                     if _small:
                                         return (_small[0], "gpu")
                                     if _cost and _mm_ctx_cpu_ok:
