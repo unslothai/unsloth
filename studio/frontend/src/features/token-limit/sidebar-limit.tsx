@@ -30,13 +30,11 @@ import { LimitMeters, periodAndReset } from "./limit-meters";
 import { continueStoppedReply } from "./stopped-reply";
 import { useTokenLimit } from "./store";
 
-/** The colours of the bar in the details. */
 function ringColor(percent: number): string {
   if (percent >= 90) return "stroke-[#df4530] dark:stroke-[#ef5b40]";
   return percent >= 70 ? "stroke-amber-500" : "stroke-control-accent";
 }
 
-/** A ring in the account row on every page while a limit is set: a summary on hover, the details on click. */
 export function SidebarLimit(): ReactElement | null {
   const t = useT();
   const locale = useLocale();
@@ -80,7 +78,6 @@ export function SidebarLimit(): ReactElement | null {
                   "absolute right-[calc(8px+34px*var(--ui-space-scale,1))] top-1/2 z-10 flex size-[calc(32px*var(--ui-space-scale,1))] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&_svg]:size-[calc(18px*var(--ui-space-scale,1))]",
                   "hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] data-open:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-open:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
                   "[--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]",
-                  // On the collapsed rail it stands above the avatar.
                   "group-data-[collapsible=icon]:static group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:mb-2 group-data-[collapsible=icon]:translate-y-0",
                 )}
               >

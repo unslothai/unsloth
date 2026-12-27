@@ -126,7 +126,6 @@ test("the reset time is told in the limit's own zone", () => {
   const soon = formatReset(midnight, "en", now);
   assert.match(soon, /Tue.*12:00\sAM/);
   assert.doesNotMatch(soon, /Jan/);
-  // Another clock than the viewer's, so it is named.
   assert.match(soon, /GMT\+9|JST/);
 
   const own = { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone };
@@ -134,7 +133,6 @@ test("the reset time is told in the limit's own zone", () => {
     formatReset(limitWith([], own), "en", now),
     /GMT|UTC|[A-Z]{3}$/,
   );
-  // A weekday alone would be ambiguous a week ahead.
   assert.match(
     formatReset(limitWith([], { resets_at: Date.UTC(2026, 1, 1) }), "en", now),
     /Feb 1|Jan 31/,

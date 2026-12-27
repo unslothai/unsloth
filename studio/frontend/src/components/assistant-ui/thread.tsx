@@ -8813,7 +8813,6 @@ const ContinueMessageBarForLastMessage: FC = () => {
 
   const resumable = Boolean(reason) && canResume;
 
-  // At the account's own limit there is nothing to press here until it lets a reply through again.
   const atTokenLimit = reason === "token_limit";
   const refused = useChatIsRefused() && atTokenLimit;
   const chatActive = useChatActive();

@@ -3,7 +3,6 @@
 
 const stopped = new Map<string, () => unknown>();
 
-/** Registers a visible chat's last reply while it is stopped at the limit; returns its removal. */
 export function offerStoppedReply(
   threadId: string,
   goOn: () => unknown,
@@ -14,7 +13,7 @@ export function offerStoppedReply(
   };
 }
 
-/** Goes on in the given chat, or in the only one stopped; false when there is none to pick. */
+/** Without a thread, goes on only if exactly one chat is stopped. */
 export function continueStoppedReply(threadId?: string): boolean {
   const [only] = stopped.size === 1 ? stopped.values() : [];
   const goOn = threadId === undefined ? only : stopped.get(threadId);

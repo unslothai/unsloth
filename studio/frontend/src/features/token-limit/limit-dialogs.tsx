@@ -74,7 +74,6 @@ export function LimitDialogs({
 }: {
   limit: TokenLimit | null;
   open: LimitDialog;
-  /** The extra reply may be sent now. */
   onAllowed: () => void;
   onClose: () => void;
 }): ReactElement | null {

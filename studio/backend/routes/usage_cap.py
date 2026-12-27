@@ -26,8 +26,6 @@ def _signed_in(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
 
 
 class PlanChange(BaseModel):
-    """Fields left out keep their value."""
-
     model_config = ConfigDict(extra = "forbid", hide_input_in_errors = True)
 
     enabled: Optional[bool] = None

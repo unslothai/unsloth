@@ -190,13 +190,11 @@ type StreamErrorFrame = {
   metadata?: { retry_after?: string; terminal?: boolean };
 };
 
-/** The account's own limit: waiting a few seconds and trying again cannot help. */
 export class TokenLimitReachedError extends Error {}
 
 const isTokenLimitError = (error?: { code?: unknown }) =>
   error?.code === "token_limit_reached";
 
-/** For a chat, which keeps the reply so far and shows its own notice. */
 export async function* endingAtTokenLimit(
   chunks: AsyncIterable<OpenAIChatChunk>,
 ): AsyncGenerator<OpenAIChatChunk> {

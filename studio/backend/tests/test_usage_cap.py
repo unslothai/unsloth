@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The token limit: periods, counting, admission, the extra reply, the password and stopping mid-reply."""
+"""The account token limit."""
 
 import asyncio
 import json
@@ -66,7 +66,6 @@ def clock(monkeypatch):
 
 
 def in_turn(action, *args):
-    """As the routes do it: after the charges handed to the ledger so far."""
     return usage_cap._ledger.submit(run_as, current_account(), action, *args).result()
 
 
@@ -161,7 +160,7 @@ def test_a_period_runs_between_local_midnights(period, zone, now, start, end):
 
 @pytest.mark.parametrize("period, days", [("daily", 1), ("weekly", 5), ("monthly", 21)])
 def test_use_counts_until_the_period_resets(clock, period, days):
-    limit(100, period = period)  # From Wednesday 10 June.
+    limit(100, period = period)
     use(80, 30)
     with pytest.raises(TokenLimitReached):
         use(1, 1)
@@ -218,7 +217,6 @@ def test_switching_what_counts_recounts_the_same_calls():
     use(1000, 50, payload = chat)
     assert used() == 1050
     change_plan({"counting": "new"})
-    # The last message is about a fifth of the prompt; the rest was already in the chat.
     assert 230 <= used() <= 270
 
 
@@ -248,7 +246,6 @@ def test_a_summary_of_the_chat_adds_no_new_input():
     [
         ({"usage": {"prompt_tokens": 10, "completion_tokens": 5}}, 15),
         ({"usage": {"input_tokens": 10, "output_tokens": 5}}, 15),
-        # Thinking left out of the completion, but not out of the total.
         ({"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 40}}, 40),
         ({"timings": {"prompt_n": 4, "cache_n": 6, "predicted_n": 5}}, 15),
     ],
@@ -290,7 +287,6 @@ def test_a_worker_that_reports_no_usage_is_charged_for_its_whole_text(in_pieces,
 def test_a_call_an_agent_made_on_its_own_is_charged_too():
     line = 'data: {"usage": {"prompt_tokens": 60, "completion_tokens": 40}}'
     limit(50, counting = "new")
-    # Too late to refuse, and its chat was sent before.
     usage_cap.charge_finished(CLOUD, line)
     usage_cap.charge_finished(CLOUD, None)
     assert used() == 40
@@ -310,7 +306,6 @@ def test_a_reply_stopped_early_is_estimated():
     stopped = reply()
     next(stopped)
     stopped.close()
-    # 10 tokens of thinking and 10 of Chinese, on about 100 of prompt.
     assert 120 <= used() <= 130
 
 
@@ -363,7 +358,6 @@ def test_calls_started_together_see_each_other():
         time.sleep(0.5)
         finish.set()
         started = sum(calls)
-    # About 107 tokens of prompt each: the fifth reaches 500.
     assert started == 5
 
 
@@ -396,7 +390,7 @@ def test_accounts_have_their_own_limit_and_count():
     run_as(ALICE, use, 90, 20)
     with pytest.raises(TokenLimitReached):
         run_as(ALICE, use, 1, 1)
-    use(90, 20)  # The owner has no limit.
+    use(90, 20)
     assert not usage_cap.standing().plan.active
     limit(1000)
     assert used() == 0
@@ -573,7 +567,6 @@ def test_an_open_cap_can_be_set_but_not_removed_without_the_password():
 
 
 def test_a_password_that_is_given_has_to_be_right():
-    """Else a harmless change would tell the slow-down that a guess was good."""
     limit(100)
     set_password("sesame")
     with pytest.raises(usage_cap.WrongPassword):
@@ -752,13 +745,11 @@ def tool_step(n):
 
 @pytest.fixture
 def server(monkeypatch):
-    """Answers every model request with another tool call, and counts them."""
     requests = []
 
     def handle(request):
         requests.append(json.loads(request.content))
         headers = {"content-type": "text/event-stream"}
-        # A stream, as from a real server: text here would arrive already read.
         body = httpx.ByteStream(tool_step(len(requests)).encode())
         return httpx.Response(200, headers = headers, stream = body)
 
@@ -850,7 +841,6 @@ def connected_loop(monkeypatch, server):
 def test_a_tool_loop_stops_between_steps_and_keeps_its_work(monkeypatch, server, loop):
     limit(100)
     ran, notices, finish = loop(monkeypatch, server)
-    # 40 tokens a step: the third call starts below 100 and finishes above it.
     assert len(server.requests) == 3
     assert [args["query"] for _name, args in ran] == ["q1", "q2", "q3"]
     assert (
@@ -986,10 +976,8 @@ def test_recipe_models_are_metered_in_the_job_process(monkeypatch):
     question = [SimpleNamespace(to_dict = lambda: {"role": "user", "content": "hi"})]
     studio = Facade("http://127.0.0.1:8888/v1", "sk-unsloth-ours")
     studio.completion(question)
-    assert used() == 0  # Charged by Studio's own API.
-    # Another machine's Unsloth is a provider like any other.
+    assert used() == 0
     elsewhere = Facade("https://desk.example/v1", "sk-unsloth-theirs")
-    # The recipe engine calls from threads of its own.
     with ThreadPoolExecutor(1) as pool:
         pool.submit(elsewhere.completion, question).result()
     assert used() == 110
@@ -1013,7 +1001,6 @@ def test_a_recipe_tells_why_studio_refused_its_calls_under_separate_limits(monke
         raise OSError("connection reset")
     assert token_meter.refusal() is None
     use(100, 0)
-    # The engine turns the 429 into an error that no longer says why.
     with pytest.raises(OSError), token_meter._metered(facade, []):
         raise OSError("429")
     assert "for models on this computer" in token_meter.refusal()

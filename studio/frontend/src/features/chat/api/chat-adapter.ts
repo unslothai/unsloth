@@ -8243,7 +8243,6 @@ export function createOpenAIStreamAdapter(
 
               if (chunk.token_limit) {
                 tokenLimit = true;
-                // Hold queued messages: each would only be refused.
                 notifyPromptQueueRunFailed(resolvedThreadId);
                 continue;
               }

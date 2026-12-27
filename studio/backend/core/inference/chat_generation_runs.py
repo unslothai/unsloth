@@ -126,7 +126,6 @@ def _chunk_error(chunk: dict[str, Any]) -> str | None:
     return None
 
 
-# The chat shows this as a stop with a notice, not as a failed reply.
 _TOKEN_LIMIT_CHUNK = {"choices": [], "token_limit": True}
 
 

@@ -11,7 +11,6 @@ import { type ComponentProps, useState } from "react";
 
 const RECOVERY_COMMAND = "unsloth studio reset-token-limit-password";
 
-/** Typed only once, so it can be shown. */
 export function PasswordInput({
   className,
   ...props
@@ -45,7 +44,6 @@ export function PasswordInput({
   );
 }
 
-/** Asks for the password already set, with the way out for someone who forgot it. */
 export function CurrentPassword({
   value,
   onChange,
@@ -56,7 +54,6 @@ export function CurrentPassword({
   error: string;
 }) {
   const t = useT();
-  // The command needs a name once there are several accounts.
   const several = useLoginMode() === "multi";
   const account = several ? sessionAccount(getAuthToken()) : null;
   return (

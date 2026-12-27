@@ -37855,7 +37855,6 @@ async def _collect_chat_completion(lines, model: str):
         error = chunk.get("error")
         if is_sse_error(error):
             if isinstance(error, dict) and error.get("code") == usage_cap.REACHED:
-                # Reached after the route let this request in, and nothing is sent yet.
                 await usage_cap.require()
             message = error.get("message") if isinstance(error, dict) else str(error)
             try:

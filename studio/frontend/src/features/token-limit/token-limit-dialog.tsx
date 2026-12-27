@@ -44,7 +44,6 @@ const MIN_PASSWORD_LENGTH = 4;
 type Change = {
   label: string;
   run: (password?: string) => Promise<unknown>;
-  /** Leaves the form open with what was typed. */
   stays?: boolean;
 };
 
@@ -113,7 +112,6 @@ export function TokenLimitDialog({
 }) {
   const t = useT();
   const locale = useLocale();
-  // Something to size the first limit by.
   const peakDay = useProfileStats().stats?.peakDay;
   const [period, setPeriod] = useState(limit.period);
   const [separate, setSeparate] = useState(limit.separate);
@@ -132,7 +130,6 @@ export function TokenLimitDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [badAmount, setBadAmount] = useState(false);
-  // The change waiting for the password, once the server has asked for it.
   const [locked, setLocked] = useState<Change | null>(null);
   const [password, setPassword] = useState("");
 

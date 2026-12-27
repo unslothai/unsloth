@@ -61,12 +61,10 @@ export function usedShare({ used, limit }: TokenLimitMeter): number {
   return limit ? used / limit : 0;
 }
 
-/** Only a reached limit reads 100%. */
 export function usedPercent(meter: TokenLimitMeter): number {
   return meter.reached ? 100 : Math.min(99, Math.floor(usedShare(meter) * 100));
 }
 
-/** A server on this computer runs on its hardware, as the backend counts it. */
 export function scopeOfConnection(
   baseUrl: string | undefined,
 ): TokenLimitScope {
@@ -99,7 +97,6 @@ export function fullestMeter(
   return fullest ?? null;
 }
 
-/** The meter to mention in a chat with these models: the fullest one, from 80%. */
 export function meterToShow(
   limit: TokenLimit | null,
   scopes: readonly TokenLimitScope[],
@@ -108,7 +105,7 @@ export function meterToShow(
   return fullest && usedShare(fullest) >= TOKEN_LIMIT_WARNING ? fullest : null;
 }
 
-/** When a limit is reached if use goes on as it has this period; null when that is after the reset. */
+/** null when the reset comes first. */
 export function reachedAtThisPace(
   limit: TokenLimit,
   now = Date.now(),
@@ -153,7 +150,6 @@ export const formatReset = (
   now?: number,
 ): string => formatMoment(limit.resets_at, limit, locale, now);
 
-/** In the limit's own zone, named only where the viewer's clock is another one. */
 export function formatMoment(
   at: number,
   { time_zone }: TokenLimit,
@@ -185,7 +181,6 @@ export type Amount = { text: string; unit: AmountUnit };
 
 const UNIT_SIZE: Record<AmountUnit, number> = { thousand: 1e3, million: 1e6 };
 
-/** Written the way `tokensOf` reads it back: decimal commas where used, but no grouping. */
 export function amountOf(tokens: number | null, locale: Locale): Amount {
   const unit = tokens !== null && tokens < 1e6 ? "thousand" : "million";
   const text =

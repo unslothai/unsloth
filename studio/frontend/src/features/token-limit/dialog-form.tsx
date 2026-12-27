@@ -33,7 +33,6 @@ export function DialogForm({
   wide?: boolean;
   footerStart?: ReactNode;
   onSubmit: () => void;
-  /** Where Cancel leads when it is not out of the dialog. */
   onCancel?: () => void;
   onClose: () => void;
   children: ReactNode;

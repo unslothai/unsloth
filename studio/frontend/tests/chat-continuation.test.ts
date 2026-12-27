@@ -293,7 +293,6 @@ test("a reply cut mid-quote is reported, and offers a retry rather than a resume
 test("a reply stopped at the token limit keeps its reason, and never goes on by itself", () => {
   const metadata = { custom: { incomplete: { reason: "token_limit" as const } } };
   assert.deepEqual(readIncompleteInfo(metadata), { reason: "token_limit" });
-  // The notice above the composer says when it resets and what can be done now.
   assert.equal(incompleteRemedy("token_limit"), null);
   assert.equal(shouldAutoContinue("token_limit", "parent-1"), false);
   assert.deepEqual(restoredAssistantStatus(metadata), {

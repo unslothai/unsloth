@@ -55,7 +55,6 @@ window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
 const warningKey = (limit: TokenLimit, meter: TokenLimitMeter) =>
   [limit.resets_at, meter.scope, meter.limit].join();
 
-/** Hides this 80% warning until the limit resets or changes. */
 export function dismissWarning(limit: TokenLimit, meter: TokenLimitMeter) {
   const dismissed = warningKey(limit, meter);
   localStorage.setItem(DISMISSED_KEY, dismissed);
@@ -106,7 +105,6 @@ export const allowExtraReply = (password?: string) =>
 export const useTokenLimitIsOn = () =>
   useStore((state) => state.limit?.enabled === true);
 
-/** What the last answer said, without asking again. */
 export const useSavedTokenLimit = () => useStore((state) => state.limit);
 
 let views = 0;
@@ -130,7 +128,6 @@ function watch(): () => void {
   };
 }
 
-/** The account's limit, kept current while one is set: asked for once however many views show it. */
 export function useTokenLimit(): TokenLimit | null {
   useEffect(() => {
     views += 1;

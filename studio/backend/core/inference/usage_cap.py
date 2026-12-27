@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An account's optional token limit. Every model call is a ``ModelCall``: it refuses to start
-once the limit is reached, and charges what the call used."""
+"""An account's optional token limit: ``ModelCall`` refuses a call once it is reached, else charges it."""
 
 from __future__ import annotations
 
@@ -44,7 +43,6 @@ MAX_CAP = 10**15
 REACHED = "token_limit_reached"
 MIN_PASSWORD_CHARS = 4
 
-# How long an account without a limit goes unread; switching it on here takes effect at once.
 _OFF_FOR_SECONDS = 5.0
 _MEDIA_TOKENS = 1000
 _MESSAGE_TOKENS = 4
@@ -110,7 +108,6 @@ class Plan:
         return midnight(first), midnight(after)
 
     def loosened_by(self, new: "Plan") -> bool:
-        """Lowering an amount is the only change that can never let more tokens through."""
         if not self.active:
             return False
         caps, new_caps = self.caps(), new.caps()
@@ -156,8 +153,6 @@ _PERIOD_TEXT = {"daily": "today", "weekly": "this week", "monthly": "this month"
 
 
 class TokenLimitReached(HTTPException, RuntimeError):
-    """A 429 to a caller still waiting; a tool loop that already did some work ends with ``event`` instead."""
-
     def __init__(self, standing: Standing, meter: Meter) -> None:
         resets = standing.resets_at
         self.resets = (
@@ -181,7 +176,6 @@ class TokenLimitReached(HTTPException, RuntimeError):
         return self.message
 
     def event(self) -> dict[str, str]:
-        """Studio's chat shows its own notice; everyone else gets this text after the reply so far."""
         return {
             "type": "token_limit",
             "text": f"\n\nStopped because the token limit was reached. {self.resets}",
@@ -293,7 +287,6 @@ def set_password(new: Optional[str], current: Optional[str] = None) -> Standing:
 
 
 def allow_extra_reply(password: Optional[str] = None) -> Standing:
-    """Once per period; asking again before it is sent changes nothing."""
     with connection("BEGIN IMMEDIATE") as conn:
         _unlock(conn, password)
         before = _standing(conn, time.time())
@@ -380,7 +373,7 @@ def _rough_tokens(value: Any) -> int:
 
 
 def _estimate_input(payload: dict[str, Any]) -> tuple[int, float]:
-    """Input tokens, and the share after the last assistant turn: all before it was sent or written earlier."""
+    """Input tokens, and the share that is new: what follows the last assistant turn."""
     parts = [payload.get(key) for key in ("messages", "system", "tools", "prompt")]
     whole = max(1, sum(map(_rough_tokens, parts)))
     if _input_is_old.get():
@@ -400,8 +393,6 @@ def _count(value: Any) -> int:
 
 
 class ModelCall:
-    """Enter it (``with`` or ``async with``) to be admitted; leaving it charges what the call used."""
-
     def __init__(self, source: str, payload: dict[str, Any]) -> None:
         self._source = source
         self._payload = payload
@@ -455,7 +446,6 @@ class ModelCall:
         self.__exit__(*exc_info)
 
     def hear(self, text: Any) -> None:
-        """Written text, counted only if the engine never reports how much it wrote."""
         if self._charge is not None and isinstance(text, str):
             plain = len(text.encode("ascii", "ignore"))
             self._heard += plain
@@ -507,7 +497,7 @@ class ModelCall:
         try:
             self.read(json.loads(text.removeprefix("data:")))
         except ValueError:
-            pass  # A comment, an event name or [DONE].
+            pass
 
     def read_response(self, response: httpx.Response) -> httpx.Response:
         if self._charge is not None:
@@ -518,7 +508,6 @@ class ModelCall:
         return response
 
     def follow(self, response: Optional[httpx.Response]) -> Optional[httpx.Response]:
-        """Reads the stream as its caller does, and settles when that closes."""
         if response is not None and self._charge is not None:
             if response.status_code == 200:
                 self._followed = True
@@ -605,7 +594,6 @@ def check(source: Optional[str] = None) -> None:
 
 
 def refusal(source: Optional[str] = None) -> Optional[str]:
-    """Why no call may start now, for work that goes on without the model or reports later."""
     try:
         check(source)
     except TokenLimitReached as exc:
@@ -614,7 +602,7 @@ def refusal(source: Optional[str] = None) -> Optional[str]:
 
 
 def charge_finished(source: str, usage_line: Optional[str]) -> None:
-    """For a call an agent made on its own between two of ours: its chat was already sent."""
+    """For a call an agent already made on its own; none of its input is new."""
     if usage_line and not _is_off():
         call = ModelCall(source, {})
         slot = int(time.time() // db.SLOT_SECONDS)
@@ -624,20 +612,19 @@ def charge_finished(source: str, usage_line: Optional[str]) -> None:
 
 
 async def require(source: Optional[str] = None) -> None:
-    """For a route: refuses while the request can still be answered with a plain 429."""
     if not _is_off():
         await on_ledger(_check, source, _reply.get())
 
 
 def begin_reply(in_chat: bool) -> None:
-    """Names the reply this request writes. Only a signed-in person's chat reply may be the extra one."""
+    """Only a signed-in person's chat reply may be the extra one."""
     account = current_account()
     signed_in = account.credential_gen is not None and not account.via_api_key
     _reply.set(_Reply(uuid.uuid4().hex, time.time()) if in_chat and signed_in else None)
 
 
 async def rereading_the_chat(work: Awaitable[Any]) -> Any:
-    """For a call that only repackages the chat, such as a summary: none of its input is new."""
+    """For a summary of the chat: none of its input is new."""
     token = _input_is_old.set(True)
     try:
         return await work
@@ -646,13 +633,11 @@ async def rereading_the_chat(work: Awaitable[Any]) -> Any:
 
 
 def source_of(base_url: Optional[str], *, managed: bool = False) -> str:
-    """A connection to a server on this machine runs on its hardware, not in the cloud."""
     host = urlsplit(base_url).hostname if base_url else None
     return LOCAL if managed or is_loopback_host(host) else CLOUD
 
 
 def limit_as_text(events: Iterator[dict]) -> Iterator[dict]:
-    """For a reader that knows only text: the stop reason as a segment of its own."""
     with closing(events):
         for event in events:
             if event.get("type") == "token_limit":
@@ -671,7 +656,7 @@ async def metered_lines(
 
 
 def meters_chat_lines(source: Callable[[Any], Optional[str]]):
-    """For a client method streaming event lines; ``source`` returns None where the call is metered elsewhere."""
+    """``source`` returns None where the call is metered elsewhere."""
 
     def decorate(method):
         @functools.wraps(method)
@@ -689,8 +674,7 @@ def meters_chat_lines(source: Callable[[Any], Optional[str]]):
 
 
 def meters_worker_reply(method, *, in_pieces: bool = False):
-    """For a method yielding a local worker's reply so far, or its next piece with ``in_pieces``;
-    its ``stats_holder`` ends with the usage."""
+    """The method yields the reply so far, or its next piece with ``in_pieces``."""
 
     @functools.wraps(method)
     def generate(self, *args, **kwargs):

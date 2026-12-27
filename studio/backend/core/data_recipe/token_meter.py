@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Applies the token limit to a recipe's model calls, which leave from the job's own process."""
+"""Applies the token limit inside a recipe's own process."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ _refusal: Optional[str] = None
 
 
 def refusal() -> Optional[str]:
-    """Why some calls never ran: the recipe engine only leaves their rows out."""
     return _refusal
 
 
@@ -30,7 +29,7 @@ def _is_our_key(key: str) -> bool:
 def _metered(facade, messages):
     global _refusal
     provider = facade.model_provider
-    # Studio's own API charges its calls, and with separate limits only it knows where a model runs.
+    # Studio's own API charges its calls.
     ours = _is_our_key(provider.api_key or "")
     source = None if ours else usage_cap.source_of(provider.endpoint)
     try:

@@ -13,7 +13,6 @@ import {
 } from "./limit";
 import { useSavedTokenLimit, useTokenLimit } from "./store";
 
-/** What the picked models count toward when the limits are separate. */
 function useScopes(checkpoints?: readonly string[]): TokenLimitScope[] {
   const current = useChatRuntimeStore((s) => s.params.checkpoint);
   const providers = useExternalProvidersStore((s) => s.providers);
@@ -36,7 +35,6 @@ export function useChatTokenLimit(checkpoints?: readonly string[]) {
   return { limit, meter: meterToShow(limit, useScopes(checkpoints)) };
 }
 
-/** Whether a reply from this chat's model would be refused now. */
 export function useChatIsRefused(): boolean {
   return isRefusing(useSavedTokenLimit(), useScopes());
 }

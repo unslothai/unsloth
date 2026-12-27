@@ -36,12 +36,11 @@ function Action({
   );
 }
 
-/** Above the composer: from 80%, once the limit is reached, and while one more reply is allowed. */
 export function LimitBanner({
   threadId,
   checkpoints,
 }: {
-  /** The chat this composer writes to; none in a comparison, where one more reply would be half of it. */
+  /** None in a comparison: one extra reply would be half of it. */
   threadId?: string;
   checkpoints?: readonly string[];
 }): ReactElement {
