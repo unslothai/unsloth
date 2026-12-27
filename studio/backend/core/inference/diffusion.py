@@ -140,6 +140,7 @@ from .diffusion_cfg_batch import (
     cfg_batch_status,
     end_cfg_batch_render,
     install_cfg_batch,
+    keep_after_rehook as keep_cfg_batch_after_rehook,
     uninstall_cfg_batch,
 )
 from .diffusion_zimage_cfg_split import (
@@ -20246,8 +20247,11 @@ class DiffusionBackend:
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
     ) -> None:
         from .diffusion_tp2 import lora_view as _tp2_lora_view
-        with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
-            self._apply_loras(state, loras, cancel)
+        try:
+            with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
+                self._apply_loras(state, loras, cancel)
+        finally:
+            keep_cfg_batch_after_rehook(state.pipe)
 
     def _apply_loras(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event

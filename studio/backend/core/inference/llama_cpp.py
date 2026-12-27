@@ -173,10 +173,12 @@ from core.inference.llama_server_args import (
     _CACHE_TYPE_V_FLAGS,
     _CTX_CHECKPOINTS_FLAGS,
     _DEVICE_FLAGS,
+    _FIT_TARGET_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
     _MOE_OFFLOAD_FLAGS,
     _PARALLEL_FLAGS,
+    _SAME_VALUE_FLAGS,
     _SCALE_RE,
     _SPLIT_MODE_FLAGS,
     _TENSOR_SPLIT_FLAGS,
@@ -188,6 +190,7 @@ from core.inference.llama_server_args import (
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
     apply_model_memory_policy,
+    args_are_server_defaults,
     args_beside_auto,
     args_repeat,
     args_set_by_hand,
@@ -6436,11 +6439,13 @@ def _argv_without_run_values(argv: Iterable[str], also: Iterable[str] = ()) -> t
         "--cache-ram",
         *also,
     }
+    changing.update(*(group for group in _SAME_VALUE_FLAGS if group & changing))
     out, skip = [], False
     for arg in argv:
-        if not skip and arg not in changing:
+        drop = not skip and _flag_name(arg) in changing
+        if not skip and not drop:
             out.append(arg)
-        skip = not skip and arg in changing
+        skip = drop and "=" not in arg
     return tuple(out)
 
 
@@ -6463,7 +6468,7 @@ class _LaunchFacts(NamedTuple):
     experts: float = 0.0
     # Dropped because spilled experts gain more from its memory: a measured choice, not a loss.
     drafter_declined: bool = False
-    prompt_cache_mib: int = 0
+    prompt_cache_mib: float = 0
     args: tuple[str, ...] = ()
     fit_target_mib: float = 0
     draft_kind: str = ""
@@ -6482,28 +6487,27 @@ class _LaunchFacts(NamedTuple):
         types = _effective_main_cache_types(argv, env)
         drafter = "draft-" in str(_last_flag_value(argv, frozenset({"--spec-type"})) or "")
         depth = _last_flag_value(argv, frozenset({"--spec-draft-n-max"})) if drafter else 0
+        prompt_cache = _prompt_cache_host_bytes(None, argv, env, supports_cache_ram = True)
         return cls(
             drafter = drafter,
             resident = resident,
             expert_cache = resident or str(cache or "0") != "0",
             ctx = parse_ctx_override(argv) or 0,
             slots = _extra_args_n_parallel(argv, env) or 1,
-            draft_depth = int(depth or 0),
+            draft_depth = _int_or_zero(depth),
             kv_bytes = min(_kv_bytes_per_elem(t) for t in types),
             lends = str(env.get("LLAMA_KV_LEND") or "0") != "0",
-            prompt_group = int(env.get(_LM_BATCH_ENV) or 0),
+            prompt_group = _int_or_zero(env.get(_LM_BATCH_ENV)),
             ubatch = _extra_args_n_ubatch(argv) or _DEFAULT_LLAMA_N_UBATCH,
             batch = _named_batch_sizes(argv, {})[0],
             launch = (_argv_without_run_values(argv), frozenset(env.items())),
             kv_types = types,
             experts = 1.0 if resident else experts or 0.0,
             drafter_declined = drafter_declined,
-            prompt_cache_mib = int(
-                _last_flag_value(argv, frozenset({"--cache-ram"})) or _LLAMA_CACHE_RAM_DEFAULT_MIB
-            ),
+            prompt_cache_mib = math.inf if prompt_cache is None else prompt_cache / 1024**2,
             args = _argv_without_run_values(argv, {"--fit-target"}),
             fit_target_mib = (
-                _fit_target_entries(_last_flag_value(argv, frozenset({"--fit-target"})) or "", 1)
+                _fit_target_entries(_last_flag_value(argv, _FIT_TARGET_FLAGS) or "", 1)
                 or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
             )[0],
             draft_kind = str(_last_flag_value(argv, frozenset({"--spec-type"})) or ""),
@@ -6643,13 +6647,20 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
+    def _only_defaults(self) -> bool:
+        """llama-server does the same without these arguments, so nothing can be lost."""
+        return self.now.only_args and args_are_server_defaults(self.now.extra_args)
+
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
         return (
             (ctx <= 0 or auto.ctx == ctx)
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
             and self._set_values_kept(auto)
-            and auto.costs_nothing(self.own, self._repeats_auto(auto, True))
+            and (
+                self._only_defaults()
+                or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
+            )
         )
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
@@ -6664,7 +6675,9 @@ class _AsAutoPlan(Exception):
         if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
-            better = not auto.same_server(own) and auto.gives_back(own, True)
+            better = self._only_defaults() or (
+                not auto.same_server(own) and auto.gives_back(own, True)
+            )
             if not self.now.own_settings:
                 if better:
                     return
@@ -9743,6 +9756,10 @@ def _is_positive_int(value: Optional[str]) -> bool:
         return int(str(value).strip()) > 0
     except (TypeError, ValueError):
         return False
+
+
+def _int_or_zero(value: Optional[str]) -> int:
+    return int(str(value).strip()) if _is_positive_int(value) else 0
 
 
 def _args_place_tensors_on_cpu(extra_args: Optional[Iterable[str]] = None) -> bool:
@@ -13487,6 +13504,13 @@ _QWEN4_10GB_UBATCH_QUANT = "ud-q4_k_xl"
 _QWEN4_10GB_UBATCH_SKIP = 1536
 _QWEN4_10GB_UBATCH_MAX_FREE_MIB = 11264
 _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
+# Desktop-driving 4090: the longer context takes 2048 to 0.885 of the experts, just under 0.9.
+# Timed at 23,200 and 23,500 MiB free vs 1536: 8K prompts 1.22x and 1.20x, writing the same (2026-12-27).
+_QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
+_QWEN4_4090_UBATCH_MIN_KEPT = 0.88
+_QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
+# Not by compute capability: an RTX 4500 Ada shares it and was not timed.
+_QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
 
 
 def _moe_spill_batch_ubatch(
@@ -13515,6 +13539,13 @@ def _moe_spill_batch_ubatch(
 _INKLING_RESIDENT_N_UBATCH = 1024
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
+_QWEN4_SPARK_WIN_N_UBATCH = 4096
+# Same PC: Qwen3.6-35B-A3B prompts +24-25%; gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B under 5%.
+_SPARK_WIN_RESIDENT_UBATCH = {
+    "qwen35moe": (4096, "Qwen3.6", "UNSLOTH_QWEN36_UBATCH"),
+}
+# 4 GiB must stay free; the server takes about 2.5 GiB beyond the plan.
+_SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
@@ -13837,6 +13868,14 @@ def _is_gemma4_resident_moe(architecture: Optional[str], n_experts: Optional[int
     return architecture == "gemma4" and (n_experts or 0) >= _GEMMA4_RESIDENT_MIN_EXPERTS
 
 
+def _has_spark_win_ubatch_default(architecture: Optional[str], n_experts: Optional[int]) -> bool:
+    return (
+        architecture == "qwen4exp"
+        or architecture in _SPARK_WIN_RESIDENT_UBATCH
+        or _is_gemma4_resident_moe(architecture, n_experts)
+    )
+
+
 def _resident_moe_ubatch_spark_win_default(
     architecture: Optional[str],
     n_experts: Optional[int],
@@ -13845,12 +13884,13 @@ def _resident_moe_ubatch_spark_win_default(
     env: Optional[Mapping[str, str]] = None,
     windows: Optional[bool] = None,
 ) -> bool:
-    """Default-on when the switch is unset: Gemma-4 MoE on an all-shared integrated CUDA SoC under Windows."""
     if _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) != "auto":
         return False
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
     return bool(
-        is_windows and integrated_all_shared and _is_gemma4_resident_moe(architecture, n_experts)
+        is_windows
+        and integrated_all_shared
+        and _has_spark_win_ubatch_default(architecture, n_experts)
     )
 
 
@@ -13861,7 +13901,10 @@ def _resident_moe_ubatch_entry(
     env: Optional[Mapping[str, str]] = None,
     ext_default: bool = False,
 ) -> Optional[tuple[int, str, str]]:
-    """``ext_default``: the caller found the Spark Windows default-on cell (Gemma-4 only)."""
+    if ext_default and architecture == "qwen4exp":
+        return (_QWEN4_SPARK_WIN_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV)
+    if ext_default and architecture in _SPARK_WIN_RESIDENT_UBATCH:
+        return _SPARK_WIN_RESIDENT_UBATCH[architecture]
     entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
     if entry is not None:
         return entry
@@ -17405,6 +17448,16 @@ def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _extra_args_requests_dflash(cmd, env) and _argv_fully_gpu_resident(cmd, env)
 
 
+def _muse_tree_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The slot counts measured, each with the drafter rows and the cache Studio gives it."""
+    slots = _extra_args_n_parallel(cmd, env)
+    return (
+        slots in (1, 2, 4)
+        and _draft_n_ubatch(cmd, env) == (68 if slots == 4 else 64)
+        and _kv_unified_from_args(cmd, env = env) == (slots != 1)
+    )
+
+
 def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if "LLAMA_Q4U" in env or any(
         key.startswith(("LLAMA_SPEC_TREE_", "GGML_CUDA_U4_")) for key in env
@@ -17416,14 +17469,13 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         == "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
         and Path(last_flag_text(cmd, _LOCAL_DRAFT_FLAGS) or "").name
         == "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
-        and _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-dflash"}
+        # The launch with pictures leaves ngram-mod out on 24 GB. Measured with and without it.
+        and _accumulated_spec_types(cmd, env) in ({"draft-dflash"}, {"ngram-mod", "draft-dflash"})
         and _extra_args_spec_draft_n_max(cmd) == 7
-        and _draft_n_ubatch(cmd, env) == 68
+        and _muse_tree_slots(cmd, env)
         and last_flag_text(cmd, _SPEC_DRAFT_SAMPLING_FLAGS) == "probabilistic"
         and _extra_args_draft_gpu_layers(cmd, env) is None
         and _extra_args_draft_device(cmd) is None
-        and _extra_args_n_parallel(cmd, env) == 4
-        and _kv_unified_from_args(cmd, env = env)
         and _cpu_fa_f16_kv_on(cmd, env)
     ):
         return False
@@ -28189,6 +28241,36 @@ class LlamaCppBackend:
         link = cls._nvidia_host_links().get(idx)
         return link is not None and link <= _QWEN4_10GB_UBATCH_MAX_LINK_GBPS + 1e-6
 
+    def _qwen4_4090_keeps_ubatch_2048(
+        self,
+        *,
+        architecture: Optional[str],
+        model_path: Optional[str],
+        detected_gpus,
+        gpu_indices,
+        tensor_parallel: bool,
+        binary: Optional[str],
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        if (
+            architecture != "qwen4exp"
+            or _QWEN4_10GB_UBATCH_QUANT not in os.path.basename(model_path or "").lower()
+            or tensor_parallel
+            or _moe_switch(_QWEN4_4090_UBATCH_ENV, env) == "off"
+            or not _x86_64_linux()
+            or len(detected_gpus or ()) != 1
+            or len(gpu_indices or ()) > 1
+        ):
+            return False
+        idx, free = detected_gpus[0]
+        low, high = _QWEN4_4090_UBATCH_FREE_MIB
+        return (
+            low < (free or 0) <= high
+            and self._mtp_draft_gpu_backend(binary) == "cuda"
+            and self._all_selected_gpus_match(_QWEN4_4090_UBATCH_GPU_RE, [idx], need_torch = False)
+            and (self._planned_gpus_host_link(detected_gpus) or 0) >= _PCIE_4_X8_GBPS
+        )
+
     @staticmethod
     def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
         """Whether ROCm: HIP lib, else ROCm prebuilt marker, else AMD-only host if build kind unknown; or a ROCm torch."""
@@ -28846,6 +28928,26 @@ class LlamaCppBackend:
         # A small PC's server takes less, so what is left is capped at a tenth of commit.
         left = max(0, min(left, commit // 10))
         return int(max(0, start - max(0, commit - left)))
+
+    def _windows_commit_after_trim_mib(
+        self,
+        gpus: Iterable[tuple],
+        need_mib: float,
+        *,
+        short_mib: int,
+        slack_mib: float,
+        trimmable_mib: float,
+    ) -> float:
+        try:
+            commit = LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(int(next(iter(gpus))[0]))
+            ram = self._available_system_memory_mib()
+        except Exception:  # noqa: BLE001
+            return 0.0
+        if commit is None:
+            return 0.0
+        start = commit if ram is None else min(int(ram), commit)
+        freed = min(max(0.0, short_mib - max(0.0, slack_mib)), max(0.0, trimmable_mib))
+        return start - (need_mib - freed)
 
     @staticmethod
     def _lone_cuda_fit_probe(
@@ -53905,6 +54007,17 @@ class LlamaCppBackend:
                             kept = (
                                 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
                                 if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
+                                else _QWEN4_4090_UBATCH_MIN_KEPT
+                                if ub == _MOE_SPILL_N_UBATCH
+                                and _block_draft_path
+                                and self._qwen4_4090_keeps_ubatch_2048(
+                                    architecture = self._architecture,
+                                    model_path = model_path,
+                                    detected_gpus = _detected_gpus,
+                                    gpu_indices = gpu_indices,
+                                    tensor_parallel = tensor_parallel,
+                                    binary = binary,
+                                )
                                 else _MOE_SPILL_CACHE_MIN_KEPT
                             )
                             return after >= kept * _share_before and not (
@@ -54534,7 +54647,9 @@ class LlamaCppBackend:
                         and _resident_moe_ubatch_spark_win_default(
                             _res_arch,
                             _res_n_experts,
-                            integrated_all_shared = _is_gemma4_resident_moe(_res_arch, _res_n_experts)
+                            integrated_all_shared = _has_spark_win_ubatch_default(
+                                _res_arch, _res_n_experts
+                            )
                             and self._integrated_cuda_selection_is_all_shared(gpu_indices),
                         )
                     )
@@ -54745,6 +54860,50 @@ class LlamaCppBackend:
                                     )
                                 )
                             )
+                            if (
+                                _res_ext_default
+                                and _res_arch != "gemma4"
+                                and _res_n == 1
+                                and ctx > 0
+                                and self._can_estimate_kv()
+                                and (_res_fits or (_res_arch == "qwen4exp" and not explicit_ctx))
+                            ):
+                                # Auto gives context back further down; the micro-batch may use part of that.
+                                def _ctx_part_mib(_c: int) -> float:
+                                    return (
+                                        _kv_bytes(_c, 0)
+                                        + _mtp_bytes(_c, ubatch = _effective_ubatch)
+                                        + _cc_bytes(_c, 1)
+                                    ) / 1024**2
+
+                                _part_mib = _ctx_part_mib(ctx)
+                                _short_mib = (
+                                    0
+                                    if explicit_ctx
+                                    else self._windows_commit_short_mib(
+                                        _detected_gpus, is_vulkan_backend
+                                    )
+                                )
+                                _slack_mib = (
+                                    _gpu_usable(_detected_gpus[0])
+                                    - model_size_fit / 1024**2
+                                    - _part_mib
+                                )
+                                _pays_context = _res_arch == "qwen4exp"
+                                _left_mib = self._windows_commit_after_trim_mib(
+                                    _detected_gpus,
+                                    _res_need_mib,
+                                    short_mib = _short_mib if _pays_context else 0,
+                                    slack_mib = _slack_mib,
+                                    trimmable_mib = _part_mib
+                                    - _ctx_part_mib(
+                                        max(32768, int(ctx * _WINDOWS_INTEGRATED_CUDA_CTX_KEPT))
+                                    ),
+                                )
+                                # Other archs must not make Auto give back context it keeps at 512.
+                                _res_fits = _left_mib >= _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB and (
+                                    _pays_context or _slack_mib - _res_cost_mib >= _short_mib
+                                )
                             if _res_fits and self._inkling2_hip_prompts:
                                 # What the ROCm prompt kernel frees buys context, not a larger micro-batch.
                                 with self._inkling2_hip_prompts_off():
@@ -54957,6 +55116,11 @@ class LlamaCppBackend:
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
                                 if _res_fits:
+                                    if (
+                                        _pre_raise[0] is None
+                                        and int(n_ubatch) <= _DEFAULT_LLAMA_N_BATCH
+                                    ):
+                                        n_batch = None
                                     logger.info(
                                         "%s on GPU: --ubatch-size %s does not fit the planned context "
                                         "%d%s; stepping down to %s.",
