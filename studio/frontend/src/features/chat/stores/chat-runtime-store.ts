@@ -3638,7 +3638,6 @@ type ChatRuntimeStore = {
   activeThreadEpoch: number;
   queuedSettingsEpoch: number;
   activeProjectId: string | null;
-  /** Moves when an unsent chat is given up, so files still being read for it are dropped. */
   draftEpoch: number;
   /** Memory only, never studio.db: a refresh always exits incognito. */
   incognito: boolean;

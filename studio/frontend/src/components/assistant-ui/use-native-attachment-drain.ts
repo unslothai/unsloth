@@ -89,7 +89,6 @@ export function useNativeAttachmentDrain(
   }, [failureCount, cancelQueuedSendRef]);
 
   useEffect(() => {
-    // The switch effect can advance the epoch before this render's effects run.
     const stale = () => draftEpoch !== undefined && draftEpoch !== useChatRuntimeStore.getState().draftEpoch;
     if (!targetKey || disabled || stale()) return;
     const store = useNativeIntentStore.getState();
@@ -178,7 +177,6 @@ export function useNativeAttachmentDrain(
       } finally {
         draining = false;
         if (stillThisComposer()) void drain();
-        // Last, so Send stays held while the file is handed over.
         store.countReading(readingKey, -1);
       }
     };

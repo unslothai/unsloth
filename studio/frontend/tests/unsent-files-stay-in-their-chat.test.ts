@@ -45,7 +45,6 @@ test("a New chat never shows with the project of the chat before it, not even at
   const code = `${between(page, "  const [currentProjectId, setCurrentProjectId] = useState", "  const {\n    projects,")}
     return [currentProjectId, setCurrentProjectId];`;
   const slots: { value: unknown }[] = [];
-  // As React does: state set while rendering renders again before anything is shown.
   const show = (search: Search) => {
     let again = true;
     let shown: [string | null, (id: string | null) => void];
