@@ -730,6 +730,11 @@ function noteLoadedModelReasoningMode(..._a: any[]) {}
 function pinnedReasoningEnabled(_x: any) { return null; }
 function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
 function resolveReasoningEnabledOnLoad(_x: any) { return false; }
+// auto-load-recommended-sampling.test.ts runs the real effort functions.
+function chatOwnsReasoningEffort() { return false; }
+function reasoningEffortSaved() { return false; }
+function localReasoningEffort(..._a: any[]) { return null; }
+function reasoningEffortOnLoad(previous: any, ..._a: any[]) { return previous; }
 function resolveToolsEnabledOnLoad(_x: any) { return {}; }
 function loadedGpuMemoryFields(_x: any) { return {}; }
 function resolveLoadedSpeculativeSettings(_x: any) { return {}; }

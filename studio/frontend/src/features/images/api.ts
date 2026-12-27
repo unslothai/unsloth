@@ -130,6 +130,7 @@ export interface DiffusionConditioning {
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
+  min_output_pixels?: number;
   reference_resolutions: number[];
   edit_output_resolution?: number | null;
   unified_edit: boolean;
@@ -152,6 +153,8 @@ export interface DiffusionGenerateProgress {
   preview?: string | null;
   preview_seq?: number;
   target?: "connection" | null;
+  run?: string | null;
+  arriving?: number;
   finished?: string[];
 }
 
@@ -262,6 +265,11 @@ export interface DiffusionGenerateRequest {
   enhance_prompt?: boolean | null;
   hires?: HiresRequest;
   upscale_model?: string | null;
+  snapback?: boolean;
+  source_image_id?: string;
+  provider_id?: string;
+  model?: string;
+  connection_options?: Record<string, string>;
   xy?: { x: XYAxisSpec; y?: XYAxisSpec };
 }
 
@@ -311,6 +319,11 @@ export interface DiffusionLoraInfo {
   recommended_steps?: number | null;
   recommended_guidance?: number | null;
   expert_pair?: boolean;
+}
+
+export interface ImageSourceRef {
+  id?: string;
+  key?: string;
 }
 
 export interface GalleryImage {
@@ -379,6 +392,11 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  snapback?: boolean | null;
+  sources?: { init?: ImageSourceRef; mask?: ImageSourceRef; references?: ImageSourceRef[] } | null;
+  parent_id?: string | null;
+  connection_options?: Record<string, string> | null;
+  provider_id?: string | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };
@@ -460,8 +478,9 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-export async function getGenerateProgress(): Promise<DiffusionGenerateProgress> {
-  return parseJson(await authFetch(withPreviewWatch("/api/inference/images/generate-progress")));
+export async function getGenerateProgress(run?: string): Promise<DiffusionGenerateProgress> {
+  const query = run ? `?run=${encodeURIComponent(run)}` : "";
+  return parseJson(await authFetch(withPreviewWatch(`/api/inference/images/generate-progress${query}`)));
 }
 
 export class VramBudgetSaveError extends Error {

@@ -3858,6 +3858,8 @@ from models.inference import (
     DiffusionStatusResponse,
     ChatImageModelRow,
     ChatImageModelsResponse,
+    ConnectedImageModel,
+    ConnectedImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
@@ -4207,9 +4209,9 @@ from core.inference.external_provider import (
     _SERVED_WINDOW_PROVIDERS,
     with_studio_timings,
 )
-from core.inference import connection_api, remote_unsloth
+from core.inference import connection_api, hosted_images, remote_unsloth
 from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
-from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
+from core.inference.media_chat_tools import ANSWER_QUESTION, MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
     delta_reasoning_text,
@@ -5262,6 +5264,32 @@ def _effective_enable_tools(payload) -> Optional[bool]:
     if get_tool_policy() is not False and _memory_tool_requested(payload):
         return True
     return _base_enable_tools(payload)
+
+
+def _attached_pictures(payload) -> tuple[str, ...]:
+    return tuple(
+        part.image_url.url
+        for message in payload.messages
+        if message.role == "user" and isinstance(message.content, list)
+        for part in message.content
+        if getattr(part, "type", None) == "image_url"
+        and part.image_url.url.startswith("data:image/")
+    )
+
+
+def _last_made_picture(payload) -> Optional[str]:
+    """None once the user attached a newer one."""
+    from core.inference.generate_image_tool import MADE_PICTURE
+
+    for message in reversed(payload.messages):
+        content = message.content
+        if message.role == "tool" and isinstance(content, str):
+            if made := MADE_PICTURE.search(content):
+                return made[1]
+        elif message.role == "user" and isinstance(content, list):
+            if any(getattr(part, "type", None) == "image_url" for part in content):
+                return None
+    return None
 
 
 async def _materialize_sandbox_attachments(payload) -> None:
@@ -35912,6 +35940,11 @@ async def _proxy_to_external_provider(
             mcp_allowed = bool(payload.mcp_enabled),
             ui_events = _ui_events,
         )
+        if managed is None and provider_type not in _MEMORY_SELF_HOSTED_PROVIDERS:
+            # It costs a second request, which a hosted model bills; only small open models were seen to need it.
+            external_studio_tools = [
+                t for t in external_studio_tools if t["function"]["name"] != ANSWER_QUESTION
+            ]
     elif _recall_only_loop:
         external_studio_tools = await _select_request_tools(
             payload,
@@ -38544,22 +38577,49 @@ async def produce_openai_chat_completions(
         cancel_on_disconnect = cancel_on_disconnect,
         stopped = stopped,
     )
-    from core.inference.chat_media_swap import request_image_model
+    from core.inference.chat_media_swap import (
+        attached_pictures,
+        connected_orders,
+        last_made_picture,
+        made_in_this_reply,
+        paid_question,
+        request_image_model,
+    )
     from core.inference.temporary_media import temporary_chat
 
+    connected_generator = hosted_images.parse_generator(payload.image_generator) is not None
     if payload.image_generator and (
         current_account().via_api_key
-        or account_access.account_scope() is not None
-        or not _loads_anything()
-        or payload.provider_id
-        or payload.provider_type
+        or not is_owner_context()
+        or (
+            not connected_generator
+            and (
+                account_access.account_scope() is not None
+                or not _loads_anything()
+                or payload.provider_id
+                or payload.provider_type
+            )
+        )
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    attached_pictures.set(_attached_pictures(payload))
+    last_made_picture.set(_last_made_picture(payload))
+    made_in_this_reply.set([])
+    connected_orders.set([])
     temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
+    # Only a chat that can show the question asks it.
+    paid_question.set(
+        hosted_images.PaidQuestion(payload.image_generator)
+        if connected_generator
+        and payload.confirm_paid_images is not False
+        and payload.stream
+        and _ui_events
+        else None
+    )
     _drop_keepalive = _DroppedFrameKeepalive()
 
     # Normalize "developer" to "system" before routing; some providers reject it.
@@ -59176,6 +59236,8 @@ def _inpaint_mask_kwargs(generate: Any, request: Any) -> dict:
         value = getattr(request, name, None)
         if value is not None and name in params:
             out[name] = value
+    if request.workflow == "outpaint" and "extending" in params:
+        out["extending"] = True
     return out
 
 
@@ -59308,30 +59370,60 @@ def _failure_text_mentions(text: str, needle: str) -> bool:
 # Keyed by account id: account_scope() moves when the first managed account appears.
 _external_image_runs: dict[str, set] = {}
 _stopped_external_image_runs: set = set()
+# X-Unsloth-Run-Sequence of the order, so one tab's Stop spares another tab's run.
+_external_image_run_sequences: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+# Pictures a provider was already asked for, and charges for whether or not anyone waits.
+_ordered_external_images: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+# The loop holds only weak refs to tasks.
+_external_image_saves: set = set()
 
 
-def _external_image_run_active() -> bool:
-    return bool(_external_image_runs.get(current_account_id()))
+def _external_image_progress(sequence: Optional[str] = None) -> dict:
+    """The run ``sequence`` names, else any. A stopped run only counts its pictures still on their way."""
+    runs = _external_image_runs.get(current_account_id()) or ()
+    stopped = _stopped_external_image_runs.intersection(runs)
+    arriving = {"arriving": sum(_ordered_external_images.get(task, 0) for task in stopped)}
+    going = [_external_image_run_sequences.get(task) for task in runs if task not in stopped]
+    if not going:
+        return arriving
+    run = sequence if sequence in going else going[-1]
+    return {**arriving, "active": True, "target": "connection", "run": run}
 
 
-def _stop_external_image_runs() -> bool:
+def _stop_external_image_runs(sequence: Optional[str] = None) -> dict:
+    """Without ``sequence`` (API users) every run of the account stops. ``ordered`` counts the pictures
+    that still come: the provider has the order and charges for it, so they are saved all the same."""
     runs = [
-        task for task in _external_image_runs.get(current_account_id()) or () if not task.done()
+        task
+        for task in _external_image_runs.get(current_account_id()) or ()
+        if not task.done() and (not sequence or _external_image_run_sequences.get(task) == sequence)
     ]
     for task in runs:
         _stopped_external_image_runs.add(task)
-        task.cancel()
-    return bool(runs)
+        if task not in _ordered_external_images:
+            task.cancel()
+    return {
+        "cancelled": bool(runs),
+        "ordered": sum(_ordered_external_images.get(task, 0) for task in runs),
+    }
 
 
 def _decode_external_images(encoded: list) -> list:
     from PIL import Image
 
-    images = []
+    images, failed = [], None
     for item in encoded:
-        image = Image.open(io.BytesIO(base64.b64decode(item)))
-        image.load()
-        images.append(image)
+        try:
+            image = Image.open(io.BytesIO(base64.b64decode(item)))
+            image.load()
+        except Exception as exc:  # noqa: BLE001 -- the pictures beside it are already paid for
+            failed = failed or exc
+        else:
+            images.append(image)
+    if failed is not None:
+        if not images:
+            raise failed
+        logger.warning("external_images.unusable_picture: kept %s of %s", len(images), len(encoded))
     return images
 
 
@@ -59339,9 +59431,13 @@ def _decode_external_images(encoded: list) -> list:
 _EXTERNAL_EDIT_MAX_SIDE = 4096
 
 
-def _external_edit_uploads(sources: list[str]) -> list[bytes]:
-    """Upright, flattened PNGs, because sd-server ignores EXIF orientation."""
+def _external_edit_uploads(sources: list[str], *, keep_jpeg: bool = False) -> list[bytes]:
+    """Upright, flattened and in sRGB, because sd-server ignores EXIF orientation and color profiles.
+
+    ``keep_jpeg``: a photo goes out as JPEG; as PNG a few of them pass a provider's request limit."""
     from PIL import Image
+
+    from core.inference.image_color import condition_srgb
 
     uploads = []
     for source in sources:
@@ -59353,9 +59449,10 @@ def _external_edit_uploads(sources: list[str]) -> list[bytes]:
             width, height = image.size
             # Checked from the header so a huge image is never loaded.
             oversized = max(width, height) > _EXTERNAL_EDIT_MAX_SIDE
+            jpeg = keep_jpeg and image.format == "JPEG"
             if not oversized:
                 image.load()
-                image = _mcp_flattened_rgb(exif_upright(image))
+                image = condition_srgb(_mcp_flattened_rgb(exif_upright(image)), in_place = True)
         except Exception as exc:  # noqa: BLE001 - surfaced as a 400
             # Not str(exc): Pillow's message includes the buffer's repr.
             raise ValueError("Could not decode the image to edit.") from exc
@@ -59365,22 +59462,34 @@ def _external_edit_uploads(sources: list[str]) -> list[bytes]:
                 f"{_EXTERNAL_EDIT_MAX_SIDE}px per side."
             )
         buffer = io.BytesIO()
-        image.save(buffer, format = "PNG", compress_level = 1)
+        # Pillow would copy a comment or XMP block into the upload.
+        profile = image.info.get("icc_profile")
+        image.info = {"icc_profile": profile} if profile else {}
+        if jpeg:
+            image.save(buffer, format = "JPEG", quality = 95, subsampling = 0, icc_profile = profile)
+        else:
+            image.save(buffer, format = "PNG", compress_level = 1)
         uploads.append(buffer.getvalue())
     return uploads
 
 
 async def _external_image_generation(
-    body: DiffusionGenerateRequest, request: Request
+    body: DiffusionGenerateRequest,
+    request: Optional[Request],
+    on_ordered: Optional[Callable[[], None]] = None,
 ) -> DiffusionGenerateResponse:
-    from core.inference import image_gallery
+    """``request`` is None from chat's generate_image tool, whose turn already passed the owner check.
+    ``on_ordered`` hears that a provider was asked and charges for it: the images are now saved whatever happens."""
+    from core.inference import image_gallery, image_sources
     from core.inference.llama_keepwarm import (
         untrack_current_media_request,
         untrack_current_request,
     )
 
-    untrack_current_request(request.scope)
-    untrack_current_media_request(request.scope)
+    if request is not None:
+        untrack_current_request(request.scope)
+        untrack_current_media_request(request.scope)
+    saved_key_allowed = request is None or not _request_has_api_key(request)
     provider_id = body.provider_id.strip()
     external_model = (body.model or "").strip()
     if not external_model:
@@ -59441,6 +59550,27 @@ async def _external_image_generation(
         base_url = validate_provider_base_url(base_url)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
+    hosted = hosted_images.find(config["provider_type"], base_url, external_model)
+    if hosted is None and config["provider_type"] == "gemini":
+        raise HTTPException(
+            status_code = 400, detail = f"'{external_model}' cannot make images on this connection."
+        )
+    hosted_choices: dict[str, str] = {}
+    if hosted is not None:
+        try:
+            hosted_choices = hosted_images.checked_choices(hosted, body.connection_options)
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from None
+        if body.batch_size > hosted.max_images:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"{hosted.label} makes at most {hosted.max_images} images per request.",
+            )
+        if editing and 1 + len(body.reference_images or []) > hosted.max_inputs:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
+            )
 
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
@@ -59459,7 +59589,7 @@ async def _external_image_generation(
             resolve_provider_api_key_or_400,
             provider_id,
             None,
-            allow_saved_key = not _request_has_api_key(request),
+            allow_saved_key = saved_key_allowed,
         )
         latest = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if latest is None or any(
@@ -59474,17 +59604,56 @@ async def _external_image_generation(
         provider_type = config["provider_type"],
         base_url = base_url,
         api_key = api_key,
-        **_saved_extra_headers_kwarg(current, request),
+        **(
+            {"extra_headers": current["extra_headers"]}
+            if saved_key_allowed and current.get("extra_headers")
+            else {}
+        ),
         timeout = 600.0,
     )
+
+    charged = hosted_images.is_charged(config["provider_type"], base_url, external_model)
+
+    async def _order() -> list[str]:
+        if editing:
+            return await _edit()
+        _sent()
+        if hosted is not None:
+            return await client.create_hosted_images(
+                hosted, body.prompt, body.batch_size, (body.width, body.height), hosted_choices, []
+            )
+        return await client.create_images(
+            prompt = body.prompt,
+            model = external_model,
+            n = body.batch_size,
+            size = f"{body.width}x{body.height}",
+        )
+
+    def _sent() -> None:
+        if charged:
+            _ordered_external_images[asyncio.current_task()] = body.batch_size
+            if on_ordered is not None:
+                on_ordered()
 
     async def _edit() -> list[str]:
         try:
             uploads = await asyncio.to_thread(
-                _external_edit_uploads, [body.init_image, *(body.reference_images or [])]
+                _external_edit_uploads,
+                [body.init_image, *(body.reference_images or [])],
+                keep_jpeg = hosted is not None,
             )
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
+        _sent()
+        if hosted is not None:
+            return await client.create_hosted_images(
+                hosted,
+                body.prompt,
+                body.batch_size,
+                hosted_images.edit_size(hosted, uploads),
+                hosted_choices,
+                uploads,
+            )
         return await client.create_image_edits(
             prompt = body.prompt, model = external_model, n = body.batch_size, images = uploads
         )
@@ -59492,31 +59661,36 @@ async def _external_image_generation(
     owner = current_account_id()
     generation_started = time.perf_counter()
     # Source normalization runs inside the tracked task, so a Stop during it cancels the edit.
-    task = asyncio.create_task(
-        _edit()
-        if editing
-        else client.create_images(
-            prompt = body.prompt,
-            model = external_model,
-            n = body.batch_size,
-            size = f"{body.width}x{body.height}",
+    task = asyncio.create_task(_order())
+    if request is not None:
+        # The page's Stop and progress; chat stops its own picture, never another tab's.
+        _external_image_runs.setdefault(owner, set()).add(task)
+        _external_image_run_sequences[task] = (
+            request.headers.get("x-unsloth-run-sequence") or uuid.uuid4().hex
         )
-    )
-    _external_image_runs.setdefault(owner, set()).add(task)
-    try:
+
+    async def _finish() -> DiffusionGenerateResponse:
         try:
-            try:
-                encoded = await task
-            except asyncio.CancelledError:
-                if task not in _stopped_external_image_runs:
-                    task.cancel()
-                    raise
-                from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-                raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
-            images = await asyncio.to_thread(_decode_external_images, encoded)
+            encoded = await task
+        except asyncio.CancelledError:
+            if task not in _stopped_external_image_runs:
+                raise
+            from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+            raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
         except HTTPException:
             raise
+        except hosted_images.HostedImageError as exc:
+            raise HTTPException(status_code = 502, detail = str(exc)) from None
         except httpx.HTTPStatusError as exc:
+            if hosted is not None:
+                try:
+                    said = exc.response.json()
+                except ValueError:
+                    said = None
+                said = hosted_images.error_text(said, exc.response.status_code)
+                if api_key:
+                    said = said.replace(api_key, "(your API key)")
+                raise HTTPException(status_code = 502, detail = said) from exc
             raise HTTPException(
                 status_code = 502,
                 detail = (
@@ -59528,7 +59702,9 @@ async def _external_image_generation(
             raise log_and_http_error(
                 exc,
                 502,
-                "Could not reach the image endpoint.",
+                "Could not reach the image endpoint."
+                if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                else "The connection was lost before the picture arrived. The provider may still charge for it.",
                 event = "external_images.transport_error",
                 log = logger,
             ) from exc
@@ -59540,7 +59716,10 @@ async def _external_image_generation(
         generation_seconds = time.perf_counter() - generation_started
         created_at = time.time()
 
-        def _persist() -> list[dict]:
+        @image_sources.saving()
+        def _persist(images: list) -> list[dict]:
+            kept_sources = _record_image_sources(body)
+            finished = [_snapback_edit(body, {"workflow": body.workflow}, im) for im in images]
             return list(
                 image_gallery.save_many(
                     (
@@ -59558,35 +59737,62 @@ async def _external_image_generation(
                             "generation_count": len(images),
                             "model": external_model,
                             "model_kind": "connection",
+                            "provider_id": provider_id,
+                            **({"connection_options": hosted_choices} if hosted_choices else {}),
                             "created_at": created_at,
                             **(
                                 {
                                     "workflow": "edit",
                                     "reference_image_count": len(body.reference_images or [])
                                     or None,
+                                    **snapped,
+                                    **({"sources": kept_sources} if kept_sources else {}),
                                 }
                                 if editing
                                 else {}
                             ),
                         },
                     )
-                    for index, image in enumerate(images)
+                    for index, (image, snapped) in enumerate(finished)
                 )
             )
 
         try:
-            records = await asyncio.to_thread(_persist)
+            images = await asyncio.to_thread(_decode_external_images, encoded)
+        except Exception as exc:
+            raise HTTPException(
+                status_code = 502, detail = "The image endpoint did not return a usable image."
+            ) from exc
+        try:
+            records = await asyncio.to_thread(_persist, images)
         except Exception as exc:
             logger.error("diffusion.persist_failed: %s", exc)
             raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
-    finally:
+
+    def _settled(finishing: asyncio.Task) -> None:
+        _external_image_saves.discard(finishing)
         runs = _external_image_runs.get(owner)
         if runs is not None:
             runs.discard(task)
             if not runs:
                 _external_image_runs.pop(owner, None)
         _stopped_external_image_runs.discard(task)
+
+    # A task of its own: a chat that was stopped or a client that left must not lose what is paid for.
+    finishing = asyncio.create_task(_finish())
+    _external_image_saves.add(finishing)
+    finishing.add_done_callback(_settled)
+    try:
+        return await asyncio.shield(finishing)
+    except asyncio.CancelledError:
+        if task not in _ordered_external_images:
+            task.cancel()
+        elif not finishing.done():
+            # A stopped chat's picture counts as on its way too.
+            _external_image_runs.setdefault(owner, set()).add(task)
+            _stopped_external_image_runs.add(task)
+        raise
 
 
 async def _enhance_generate_prompts(
@@ -59871,6 +60077,45 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
+    if request.init_image is None:
+        return None
+    from core.inference import image_gallery, image_sources, temporary_media
+
+    source_id = request.source_image_id
+    if source_id and image_gallery.owned_image_path(source_id) is None:
+        source_id = None
+    if temporary_media.temporary_chat.get() is not None:
+        # A temporary chat leaves nothing the user sent on the disk.
+        return {"init": {"id": source_id}} if source_id else None
+    return image_sources.record(
+        image_gallery.gallery_dir(),
+        init_image = request.init_image,
+        init_id = source_id,
+        mask_image = request.mask_image,
+        reference_images = request.reference_images or (),
+        init_is_built = request.workflow == "outpaint",
+    )
+
+
+def _snapback_edit(
+    request: DiffusionGenerateRequest, result: dict, image: Any
+) -> tuple[Any, dict[str, bool]]:
+    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
+        return image, {}
+    from core.inference import image_snapback
+    from core.inference.diffusion import decode_b64_image
+    from core.inference.image_color import condition_srgb
+
+    try:
+        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        restored = image_snapback.apply(image, source)
+    except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
+        logger.warning("images.snapback: skipped (%s)", exc)
+        return image, {"snapback": False}
+    return restored, {"snapback": restored is not image}
+
+
 # Direct Images-page runs waiting for another account's slot, outside any batch.
 _serial_image_stops: list[tuple[str, Any]] = []
 
@@ -59905,7 +60150,7 @@ async def _generate_diffusion_image_run(
     queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
-    from core.inference import finished_images, image_gallery, temporary_media
+    from core.inference import finished_images, image_gallery, image_sources, temporary_media
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -59961,14 +60206,19 @@ async def _generate_diffusion_image_run(
 
     def _save_images(result: dict, indices: Any, seconds: float) -> Iterator[dict]:
         """seconds is the total for all images at indices."""
+        with image_sources.saving():
+            yield from image_gallery.save_many(_records_of(result, indices, seconds))
+
+    def _records_of(result: dict, indices: Any, seconds: float) -> list[tuple[Any, dict]]:
         # A prompts/seeds list drives the image count; each is saved as a single-image recipe on its own seed.
         list_driven = bool(request.prompts or request.seeds)
         per_image_seeds = result.get("seeds")
+        kept_sources = _record_image_sources(request)
         if not created_at:
             created_at.append(time.time())
         items = []
         for index in indices:
-            image = result["images"][index]
+            image, snapped = _snapback_edit(request, result, result["images"][index])
             seed = (
                 per_image_seeds[index]
                 if per_image_seeds and index < len(per_image_seeds)
@@ -60029,7 +60279,6 @@ async def _generate_diffusion_image_run(
                             if request.controlnet and request.controlnet.strength > 0
                             else None
                         ),
-                        # Uploaded images are deliberately not persisted; the client asks for them again on restore.
                         "workflow": (
                             "outpaint"
                             if request.workflow == "outpaint"
@@ -60048,6 +60297,8 @@ async def _generate_diffusion_image_run(
                         "reference_image_count": len(request.reference_images or []) or None,
                         "reference_resolution": result.get("reference_resolution"),
                         "localized_edit": result.get("localized_edit"),
+                        **snapped,
+                        **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
                         "prompt_weighting": result.get("prompt_weighting"),
@@ -60083,7 +60334,7 @@ async def _generate_diffusion_image_run(
                     },
                 )
             )
-        return image_gallery.save_many(items)
+        return items
 
     result = None
     early: Optional[finished_images.FinishedImages] = None
@@ -60446,6 +60697,40 @@ async def get_gallery_image_file(
             return Response(content = data, media_type = "image/webp", headers = headers)
     data = await asyncio.to_thread(path.read_bytes)
     return Response(content = data, media_type = "image/png", headers = headers)
+
+
+@studio_router.get("/images/gallery/{image_id}/source/{slot}")
+async def get_gallery_source_image(
+    image_id: str,
+    slot: str,
+    current_subject: str = Depends(get_current_subject),
+):
+    """An input image kept with an edit: ``init``, ``mask`` or ``references-<n>``."""
+    from core.inference import image_gallery, image_sources
+
+    path = await asyncio.to_thread(image_gallery.source_image, image_id, slot)
+    if path is None:
+        raise HTTPException(status_code = 404, detail = "This source image is no longer kept.")
+    data = await asyncio.to_thread(path.read_bytes)
+    kind = image_sources.media_type(data)
+    if kind is None:
+        raise HTTPException(status_code = 404, detail = "This source image is no longer kept.")
+    return Response(
+        content = data,
+        media_type = kind,
+        headers = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@studio_router.get("/images/gallery/{image_id}/versions", response_model = GalleryListResponse)
+async def list_gallery_image_versions(
+    image_id: str, current_subject: str = Depends(get_current_subject)
+):
+    """The image's edit tree: what it was edited from and every edit made from those, oldest first."""
+    from core.inference import image_gallery
+
+    records = await asyncio.to_thread(image_gallery.versions, image_id)
+    return GalleryListResponse(images = [GalleryImage(**r) for r in records], has_more = False)
 
 
 @studio_router.post("/search-images/lookup")
@@ -61347,6 +61632,39 @@ async def chat_image_model_list(
     return ChatImageModelsResponse(models = await asyncio.to_thread(read))
 
 
+def _connected_image_models() -> list[ConnectedImageModel]:
+    out = []
+    from storage import credential_secrets
+
+    for row in providers_db.list_providers():
+        if not row.get("is_enabled") or not credential_secrets.provider_api_key_saved(row["id"]):
+            continue
+        base_url = row.get("base_url") or get_base_url(row["provider_type"])
+        for spec in hosted_images.provider_models(row["provider_type"], base_url):
+            if row.get("shared_by_owner") and spec.id not in (row.get("models") or []):
+                continue
+            out.append(
+                ConnectedImageModel(
+                    provider_id = row["id"],
+                    provider_name = row.get("display_name") or row["provider_type"],
+                    provider_type = row["provider_type"],
+                    **spec.describe(),
+                )
+            )
+    return out
+
+
+@studio_router.get("/images/connected-models", response_model = ConnectedImageModelsResponse)
+async def connected_image_model_list(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """Image models the saved OpenAI and Gemini connections can run, each with the settings it takes."""
+    if via_api_key:
+        return ConnectedImageModelsResponse()
+    return ConnectedImageModelsResponse(models = await asyncio.to_thread(_connected_image_models))
+
+
 @studio_router.get("/images/status", response_model = DiffusionStatusResponse)
 async def diffusion_status(
     current_subject: str = Depends(get_current_subject),
@@ -61529,15 +61847,22 @@ def _diffusion_load_progress_answer():
 
 @studio_router.get("/images/generate-progress", response_model = DiffusionGenerateProgressResponse)
 async def diffusion_generate_progress(
-    current_subject: str = Depends(get_current_subject), preview: bool = Query(False)
+    current_subject: str = Depends(get_current_subject),
+    preview: bool = Query(False),
+    run: Optional[str] = Query(None, max_length = 200),
 ):
-    """``preview``: a visible page shows the running render's live preview, so the denoise loop keeps producing it."""
-    external = _external_image_run_active()
+    """``preview``: a visible page shows the running render's live preview, so the denoise loop keeps producing it.
+    ``run``: the X-Unsloth-Run-Sequence a page ordered with; that run is reported before any other."""
+    run = run if isinstance(run, str) else None  # a direct call gets the Query default object
+    connection = _external_image_progress(run)
+    external = connection.get("active", False)
 
     def _hidden():
         if external:
-            return DiffusionGenerateProgressResponse(active = True, target = "connection")
-        return account_access.hidden_generate_progress_response(DiffusionGenerateProgressResponse)
+            return DiffusionGenerateProgressResponse(**connection)
+        return account_access.hidden_generate_progress_response(
+            functools.partial(DiffusionGenerateProgressResponse, **connection)
+        )
 
     if account_access.managed_account() and account_access.generation_is_foreign("diffusion"):
         return _hidden()
@@ -61572,8 +61897,12 @@ async def diffusion_generate_progress(
                 "phase": "enhance",
                 "message": enhancing.get("message"),
             }
-    if external and not progress["active"]:
-        progress = {**progress, "active": True, "target": "connection"}
+    if external and run and connection["run"] == run:
+        progress = connection
+    elif external and not progress["active"]:
+        progress = {**progress, **connection}
+    else:
+        progress = {**progress, "arriving": connection["arriving"]}
     # A finished generation still persisting its gallery record counts as active.
     if _diffusion_persist_active > 0 and not progress["active"]:
         progress = {**progress, "active": True}
@@ -61596,7 +61925,9 @@ def _stop_batched_image_work() -> bool:
 
 @studio_router.post("/images/generate/cancel")
 async def cancel_diffusion_generation(
-    target: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    target: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    request: Request = None,
 ):
     """Stop the in-flight image generation, mirroring POST /video/generate/cancel.
 
@@ -61606,9 +61937,11 @@ async def cancel_diffusion_generation(
     sentinel, which this module already maps to a 409. ``cancelled`` is False when nothing was
     running, so the page can settle its button back to Generate rather than wait for a
     generation that already finished. ``target=connection`` stops this account's runs on a
-    saved image connection instead."""
+    saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it;
+    ``ordered`` pictures were already asked for at the provider and are still saved."""
     if target == "connection":
-        return {"cancelled": _stop_external_image_runs()}
+        headers = request.headers if request is not None else {}
+        return _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))
     grids = _stop_xy_grids()
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids

@@ -745,6 +745,7 @@ from core.inference.tool_call_parser import (
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
+    reads_as_answer,
     no_answer_message,
     continue_after_length_message as _continue_after_length_message,
     repeated_result_message as _repeated_result_message,
@@ -4484,6 +4485,10 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
     _SLOT_SAVE_HTTP_TIMEOUT = 30.0
 
 
+# Bytes per second that a slot file is written and, after the reload, read back.
+_SLOT_FILE_BYTES_PER_S = 1 << 30
+_SLOT_SAVE_MIN_TIMEOUT = 5.0
+
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
 
@@ -8064,6 +8069,33 @@ def _llama_lib_has_nemochonk_rollback(binary: Optional[str]) -> bool:
     try:
         return _lib_dir_matches(
             _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _NEMOCHONK_MTP_ROLLBACK_RE
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_CHECKPOINT_LINE_RE = re.compile(
+    r"\bid\s+(\d+) \| task -?\d+ \| created context checkpoint (\d+) of \d+ \(.*size = ([\d.]+) MiB\)$"
+)
+
+# ggml-org/llama.cpp#26004: a slot file holds the context checkpoints, which a compact SWA cache rolls back to.
+_SLOT_FILE_CHECKPOINTS_BUILD = 11506
+_SLOT_FILE_CHECKPOINTS_RE = re.compile(rb"context checkpoint\(s\) from")
+_LLAMA_SERVER_GLOBS = (
+    "libllama-server-impl.so*",
+    "libllama-server-impl*.dylib",
+    "llama-server-impl.dll",
+    "llama-server",
+    "llama-server.exe",
+)
+
+
+def _slot_files_keep_checkpoints(binary: str, build: Optional[int]) -> bool:
+    if build is not None:
+        return build >= _SLOT_FILE_CHECKPOINTS_BUILD
+    try:
+        return _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_SERVER_GLOBS, _SLOT_FILE_CHECKPOINTS_RE
         )
     except Exception:  # noqa: BLE001
         return False
@@ -17247,6 +17279,37 @@ def _muse_with_its_drafter(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _extra_args_requests_dflash(cmd, env) and _argv_fully_gpu_resident(cmd, env)
 
 
+def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if "LLAMA_Q4U" in env or any(
+        key.startswith(("LLAMA_SPEC_TREE_", "GGML_CUDA_U4_")) for key in env
+    ):
+        return False
+    if not (
+        _muse_with_its_drafter(cmd, env)
+        and Path(last_flag_text(cmd, ("-m", "--model")) or "").name
+        == "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+        and Path(last_flag_text(cmd, _LOCAL_DRAFT_FLAGS) or "").name
+        == "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+        and _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-dflash"}
+        and _extra_args_spec_draft_n_max(cmd) == 7
+        and _draft_n_ubatch(cmd, env) == 68
+        and last_flag_text(cmd, _SPEC_DRAFT_SAMPLING_FLAGS) == "probabilistic"
+        and _extra_args_draft_gpu_layers(cmd, env) is None
+        and _extra_args_draft_device(cmd) is None
+        and _extra_args_n_parallel(cmd, env) == 4
+        and _kv_unified_from_args(cmd, env = env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    ):
+        return False
+    # Mask and weight loader live in libllama; the tree builder in common is checked separately.
+    lib_dir = _llama_lib_dir(cmd[0])
+    return (
+        _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_Q4U")
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_SPEC_TREE_N")
+        and _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, "GGML_CUDA_U4_FORCE")
+    )
+
+
 def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
@@ -18282,6 +18345,20 @@ _PIN_OPT_INS = (
         _GGML_CUDA_LIB_GLOBS,
         _MUSE_GLIMMER_ARCHS,
         when = _extra_args_requests_dflash,
+    ),
+    _PinOptIn(
+        "LLAMA_SPEC_TREE_N",
+        "UNSLOTH_MUSE_DFLASH_TREE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        when = _muse_dflash_tree,
+        host = _x86_64_linux,
+        cuda_sms = frozenset({86}),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        gpu_only = True,
+        value = "32",
+        sets = (("LLAMA_Q4U", "1"),),
+        markers = (b"draft trees of up to",),
     ),
     # Not Gemma 4 (per-expert scales keep the lookup on the host) or Qwen4 (runs out of VRAM on 12 GB).
     _PinOptIn(
@@ -22196,6 +22273,9 @@ class LlamaCppBackend:
         # Lets a slot save detect swapped model files.
         self._slot_loaded_identity: Optional[tuple] = None
         self._slot_ctx_checkpoints: int = 0
+        self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
+        # Saves that got no answer: the server may still write them until it exits.
+        self._unfinished_slot_files: list[Path] = []
         self._prompt_cache_disabled: bool = False
         self._swa_full: bool = False
         self._kv_cache_unified: bool = False
@@ -38153,6 +38233,8 @@ class LlamaCppBackend:
                             and getattr(self, "_served_process", None) is not proc
                         ):
                             self._served_process = proc
+                    if "created context checkpoint" in line:
+                        self._note_slot_checkpoint(proc, line)
                     if startup_len is None and "devices" in line:
                         found = _GPU_DEVICE_COUNT_RE.search(line)
                         if found:
@@ -66075,6 +66157,7 @@ class LlamaCppBackend:
             if stdout_thread is not None:
                 stdout_thread.join(timeout = 2)
                 self._stdout_thread = None
+            self._drop_unfinished_slot_files()
             self._close_attempt_log(
                 reason = "exited" if _exited_first else "killed", exit_code = _exit_code
             )
@@ -67113,8 +67196,7 @@ class LlamaCppBackend:
         env = (os.environ.get("LLAMA_ARG_CACHE_PROMPT") or "").strip().lower()
         return env in _LLAMA_ARG_FALSE_VALUES
 
-    def _slot_cached_tokens(self) -> Optional[int]:
-        """Tokens GET /slots reports, or None; a restored slot counts 0 until it runs a task."""
+    def _slot_tokens(self) -> Optional[dict[int, int]]:
         try:
             resp = httpx.get(
                 f"{self.base_url}/slots",
@@ -67125,9 +67207,83 @@ class LlamaCppBackend:
             )
             if resp.status_code != 200:
                 return None
-            return sum(int(slot["n_prompt_tokens"]) for slot in resp.json() if "id_task" in slot)
+            return {
+                int(slot.get("id", i)): int(slot["n_prompt_tokens"])
+                for i, slot in enumerate(resp.json())
+                if "id_task" in slot
+            }
         except Exception:
             return None
+
+    def _prompt_tokens_per_s(self) -> Optional[float]:
+        from core.inference.llama_stats import _METRIC_RE
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/metrics",
+                headers = self._auth_headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            found = {name: float(value) for name, value in _METRIC_RE.findall(resp.text)}
+            return found["prompt_tokens_total"] / found["prompt_seconds_total"]
+        except Exception:
+            return None
+
+    def _compact_swa(self) -> bool:
+        # phi3 GGUFs have a window but no key/value length; llama.cpp uses a non-SWA cache.
+        return (
+            (self._sliding_window or 0) > 0
+            and self._kv_key_length is not None
+            and self._kv_value_length is not None
+            and not self._swa_full
+        )
+
+    def _slot_file_keeps_checkpoints(self) -> bool:
+        if self._slot_ctx_checkpoints <= 0 or not self._slot_save_binary:
+            return False
+        binary = self._slot_save_binary[0]
+        return _slot_files_keep_checkpoints(binary, self.probe_build_number(binary))
+
+    def _note_slot_checkpoint(self, proc, line: str) -> None:
+        found = _CHECKPOINT_LINE_RE.search(line)
+        if found:
+            held = self._slot_checkpoints_held
+            if held is None or held[0] is not proc:
+                held = self._slot_checkpoints_held = (proc, {})
+            held[1][int(found[1])] = int(found[2]) * float(found[3]) * (1 << 20)
+
+    def _slot_checkpoint_bytes(self) -> Optional[dict[int, float]]:
+        held = self._slot_checkpoints_held
+        return dict(held[1]) if held is not None and held[0] is self._process else None
+
+    def _slots_quicker_to_read_again(
+        self, slot_tokens: Mapping[int, int], rate: Optional[float]
+    ) -> set[int]:
+        if not rate:
+            return set()
+        cache_type = max(self._effective_cache_types, key = _kv_bytes_per_elem)
+        shape = dict(swa_full = self._swa_full, flash_attn = self._flash_attn_enabled)
+        held = self._slot_checkpoint_bytes()
+
+        def file_bytes(slot: int, tokens: int) -> float:
+            kv = self._estimate_kv_cache_bytes(tokens, cache_type, n_ubatch = self._n_ubatch, **shape)
+            if held is not None:
+                return kv + held.get(slot, 0)
+            most = self._slot_ctx_checkpoints * self._ctx_checkpoint_bytes(cache_type, **shape)
+            return kv + most * min(1.0, tokens / self._sliding_window)
+
+        return {
+            slot
+            for slot, tokens in slot_tokens.items()
+            if tokens <= 0 or 2 * file_bytes(slot, tokens) / _SLOT_FILE_BYTES_PER_S > tokens / rate
+        }
+
+    def _drop_unfinished_slot_files(self) -> None:
+        for path in getattr(self, "_unfinished_slot_files", ()):
+            with contextlib.suppress(OSError):
+                path.unlink()
+        self._unfinished_slot_files = []
 
     def save_slots_for_resume(
         self, should_abort: Optional[Callable[[], bool]] = None
@@ -67139,13 +67295,8 @@ class LlamaCppBackend:
             or self._prompt_cache_off()
         ):
             return None
-        # phi3 GGUFs have a window but no key/value length; llama.cpp uses a non-SWA cache.
-        if (
-            (self._sliding_window or 0) > 0
-            and self._kv_key_length is not None
-            and self._kv_value_length is not None
-            and not self._swa_full
-        ):
+        compact_swa = self._compact_swa()
+        if compact_swa and not self._slot_file_keeps_checkpoints():
             logger.debug("Skipping slot save: compact SWA cache cannot be reused after restart")
             return None
         save_dir = Path(self._slot_save_dir)
@@ -67169,7 +67320,20 @@ class LlamaCppBackend:
         ):
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
-        cached = self._slot_cached_tokens()
+        slot_tokens = self._slot_tokens()
+        skip: set[int] = set()
+        rate = held = None
+        if compact_swa and slot_tokens:
+            rate = self._prompt_tokens_per_s()
+            held = self._slot_checkpoint_bytes()
+            skip = self._slots_quicker_to_read_again(slot_tokens, rate)
+            if skip:
+                logger.info("Not saving slots %s: reading them again is quicker", sorted(skip))
+        cached = (
+            None
+            if slot_tokens is None
+            else sum(tokens for slot, tokens in slot_tokens.items() if slot not in skip)
+        )
         try:
             context_total = (
                 self._kv_cache_context_total
@@ -67191,6 +67355,7 @@ class LlamaCppBackend:
                 )
 
             estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
+            estimate += int(sum(size for slot, size in (held or {}).items() if slot not in skip))
             if estimate > _SLOT_SAVE_MAX_BYTES:
                 logger.info(
                     "Skipping slot save: estimated %d bytes exceeds cap %d "
@@ -67210,22 +67375,29 @@ class LlamaCppBackend:
         entries: list[dict] = []
         total_bytes = 0
         for slot in range(self.effective_parallel_slots):
+            if slot in skip:
+                continue
             if should_abort is not None and should_abort():
                 break
             filename = f"resume-{token}-slot{slot}.bin"
             path = save_dir / filename
+            timeout = _SLOT_SAVE_HTTP_TIMEOUT
+            if rate and slot_tokens.get(slot):
+                timeout = min(timeout, max(_SLOT_SAVE_MIN_TIMEOUT, slot_tokens[slot] / rate))
             try:
                 resp = httpx.post(
                     f"{self.base_url}/slots/{slot}",
                     params = {"action": "save"},
                     json = {"filename": filename},
                     headers = self._auth_headers,
-                    timeout = _SLOT_SAVE_HTTP_TIMEOUT,
+                    timeout = timeout,
                     trust_env = False,
                     verify = _local_ssl_context(),
                 )
             except Exception as e:
                 logger.debug(f"slot {slot} save failed: {e}")
+                # The server opens the file again for the checkpoints, which would undo this unlink.
+                self._unfinished_slot_files.append(path)
                 with contextlib.suppress(OSError):
                     path.unlink()
                 break
@@ -70490,6 +70662,7 @@ class LlamaCppBackend:
             never_needs_approval,
             with_shorter_copies,
         )
+        from core.inference.chat_media_swap import ask_before_paid
         from core.inference.mcp_image import note_attached_image
 
         from state.tool_policy import (
@@ -73656,6 +73829,31 @@ class LlamaCppBackend:
                 if has_structured_tc and _iter_finish_reason in ("tool_calls", "stop"):
                     tool_controller.fill_empty_arguments(tool_calls)
 
+                tool_calls, _in_words = tool_controller.take_answer_sign(tool_calls)
+                if _in_words:
+                    _forced_tool_call_pending = False
+                    _last_sent_tools = None
+                    _unsent_text = _strip_tool_markup(cumulative_display, final = True, force = True)[
+                        len(_last_emitted) :
+                    ]
+                    # Blank resets the route's per-turn text cursor.
+                    yield {"type": "status", "text": ""}
+                    if _unsent_text.strip():
+                        yield {"type": "content", "text": _unsent_text}
+                        yield {"type": "status", "text": ""}
+                    if reads_as_answer(content_text or ""):
+                        _meta = _build_metadata_event(_iter_usage, _iter_timings, "stop")
+                        if _meta is not None:
+                            yield _meta
+                        return
+                    if (content_text or "").strip():
+                        yield {"type": "content", "text": "\n\n"}
+                        yield {"type": "status", "text": ""}
+                    _spent_on_sign = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                    _accumulated_completion_tokens += _spent_on_sign.get("completion_tokens", 0)
+                    _prior_passes.append(_iter_timings or {})
+                    continue
+
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:
                     _seen_keys: set = set()
@@ -73955,8 +74153,9 @@ class LlamaCppBackend:
                         thread_id = thread_id,
                         python_analyses = python_analyses,
                     )
+                    paid = ask_before_paid(decision.tool_name)
                     needs_confirm = needs_confirm or image_share is not None
-                    needs_confirm = needs_confirm or quoted
+                    needs_confirm = needs_confirm or paid is not None or quoted
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
@@ -73975,7 +74174,7 @@ class LlamaCppBackend:
                     bind_permission_upgrade(
                         decision_slot,
                         live_permissions,
-                        eligible = image_share is None and not quoted,
+                        eligible = image_share is None and paid is None and not quoted,
                     )
                     if needs_confirm:
                         note_host_access(approval_id, decision.tool_name, decision.arguments)
@@ -73989,6 +74188,9 @@ class LlamaCppBackend:
                         start_event["quoted_call"] = True
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
+                    if paid is not None:
+                        paid.asked(decision_slot)
+                        start_event["paid_picture"] = paid.card()
                     if needs_confirm:
                         sandbox_paths = sandbox_paths_for_card(
                             decision.tool_name, decision.arguments, session_id, sandbox_level
@@ -76705,6 +76907,8 @@ _binary_scan.register(
         _env_marker(name)
         for name in (
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in (*e["env"], *e["markers"])),
+            "LLAMA_Q4U",
+            "LLAMA_SPEC_TREE_N",
             *_GEMMA_HIP_AUTO_ENV,
             _LM_UNION_ENV,
             _LM_RESERVE_ENV,
@@ -76739,6 +76943,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_U4_FORCE"))
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
 _binary_scan.register(
     _GGML_GPU_LIB_GLOBS["hip"], *map(_env_marker, (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV))
