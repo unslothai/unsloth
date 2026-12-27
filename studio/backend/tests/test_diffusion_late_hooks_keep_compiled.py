@@ -155,3 +155,36 @@ def test_the_switch_leaves_the_hooks_inside_the_compiled_call(compiled, monkeypa
     _hook(model)
     assert torch.equal(_step(model), want)
     assert len(graphs) > known
+
+
+def test_int8_weights_are_frozen_before_the_compile():
+    """The hooks freeze them; a flag that flips after the compile would compile every block again."""
+    quantization = pytest.importorskip("torchao.quantization")
+    from core.inference import diffusion_speed
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(16, 16)
+
+        def forward(self, x):
+            return self.lin(x)
+
+    class Net(torch.nn.Module):
+        _repeated_blocks = ["Block"]
+
+        def __init__(self):
+            super().__init__()
+            self.transformer_blocks = torch.nn.ModuleList(Block() for _ in range(2))
+
+        def compile_repeated_blocks(self, **_kwargs):
+            seen.extend(b.lin.weight.requires_grad for b in self.transformer_blocks)
+
+    seen = []
+    net = Net()
+    quantization.quantize_(net, quantization.Int8DynamicActivationInt8WeightConfig())
+    for block in net.transformer_blocks:
+        block.lin.weight.requires_grad_(True)
+    pipe = type("Pipe", (), {"transformer": net, "components": {"transformer": net}})()
+    diffusion_speed._compile_repeated_blocks(pipe, None, offload_active = True)
+    assert seen == [False, False]
