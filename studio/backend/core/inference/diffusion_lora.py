@@ -764,7 +764,6 @@ def lora_file_keys(source: tuple[str, str] | str, hf_token: Optional[str] = None
 def lora_file_shapes(
     source: tuple[str, str] | str, hf_token: Optional[str] = None
 ) -> dict[str, list[int]]:
-    """Every tensor's shape from the file's header; a Hub file is not downloaded."""
     hf_token = (hf_token or "").strip() or None
     if isinstance(source, tuple):
         from huggingface_hub import HfApi
@@ -1088,7 +1087,6 @@ _FLUX3_NATIVE_LAYERS = {
     "proj_out.": "final_layer.image.linear.",
 }
 _KOHYA_LORA_PREFIXES = ("lora_unet_", "lycoris_")
-# sd.cpp reads FLUX.2's own layer names only, so it skips these diffusers ones.
 _FLUX2_NATIVE_LAYERS = {
     "x_embedder.": "img_in.",
     "context_embedder.": "txt_in.",
@@ -1114,7 +1112,6 @@ _FLUX2_BLOCK_LAYERS = {
 _FLUX2_BLOCK_KEY_RE = re.compile(
     r"^(single_transformer_blocks|transformer_blocks)\.(\d+)\.((?:attn|ff|ff_context)\.\w+)\.(?!\d)(.+)$"
 )
-# Names whose own underscores stay when a kohya key gets its dots back.
 _KOHYA_LAYER_NAMES = {
     "flux.2": re.compile(
         r"(double_stream_modulation_img|double_stream_modulation_txt|single_stream_modulation"
@@ -1168,12 +1165,10 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-# SD3, Krea 2 and Qwen-Image-2.1 share Qwen-Image's layer names; attention input width tells them apart.
 _NATIVE_LORA_WIDTH = {"qwen-image": 3072, "qwen-image-2.1": 4096, "krea-2": 6144}
 _ATTENTION_INPUT_RE = re.compile(
     r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
 )
-# FLUX.2 layers whose input has the model's width.
 _FLUX2_HIDDEN_INPUT_RE = re.compile(
     r"(?:double_blocks\.\d+\.(?:img|txt)_attn\.qkv|single_blocks\.\d+\.linear1"
     r"|transformer_blocks\.\d+\.attn\.(?:to_[qkv]|add_[qkv]_proj))"
@@ -1197,7 +1192,6 @@ def _native_lora_family(family: Optional[str]) -> str:
 def _dotted_kohya_name(name: str, fam: str) -> str:
     for prefix in _KOHYA_LORA_PREFIXES:
         if name.startswith(prefix):
-            # Some files write lora_unet__ with two underscores.
             stem, dot, part = name[len(prefix) :].lstrip("_").partition(".")
             pieces = _KOHYA_LAYER_NAMES[fam].split(stem)
             pieces[::2] = [piece.replace("_", ".") for piece in pieces[::2]]
@@ -1326,7 +1320,6 @@ def _check_native_lora(
         flux2_inner_dim = 6144
     if flux2_inner_dim and _native_lora_family(family) == "flux.2":
         _check_flux2_size(header, family, name, flux2_inner_dim)
-    # Qwen-Image-2.1's norm_out holds one half only, so nothing has to change order there.
     if family != "qwen-image-2.1" and any(
         re.search(r"norm_out[._]linear\.(?:lokr|hada)_", key) for key in stems
     ):
@@ -1350,7 +1343,6 @@ def native_lora_refusal(
     hf_token: Optional[str] = None,
     flux2_inner_dim: Optional[int] = None,
 ) -> Optional[str]:
-    """Why sd.cpp cannot apply one of these LoRAs, before the model is downloaded; None also when it is unknown."""
     if _native_lora_family(family) not in _NATIVE_LORA_LAYER_RE:
         return None
     try:

@@ -873,7 +873,6 @@ def test_a_lora_that_cannot_work_is_named_before_the_model_is_fetched(monkeypatc
     assert "made for FLUX.2-klein-9B" in ask("big.safetensors")
     assert "holds no LoRA weights" in ask("other.safetensors")
     assert ask("other.safetensors", "z-image") is None and ask("big.safetensors", "sdxl") is None
-    # not reachable: the load goes on and the picture's own check names it
     assert ask("missing.safetensors") is None
 
 
