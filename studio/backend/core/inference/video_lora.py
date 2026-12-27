@@ -524,55 +524,62 @@ _HUB_PLAN_SECONDS = 15.0
 _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
 
-def _hub_curve_replaced_target(
+def _hub_lora_keys(
     loras: Any,
     family: Optional[str],
     hf_token: Optional[str],
-    find: Any = None,
     task: Optional[str] = None,
-) -> Optional[str]:
-    """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time.
-
-    ``find(file name, keys)`` replaces the search for a layer that hosted int8 lacks."""
+) -> tuple[list[tuple[str, list[str]]], Optional[Exception]]:
+    """``(file name, its keys)`` from the Hub headers of the files the load will fetch, and what cut the reading short."""
     from .diffusion_lora import lora_file_keys, lora_sources
 
     slots = _HUB_PLAN_READERS
-    out: dict[str, Any] = {}
+    read: list[tuple[str, list[str]]] = []
+    ended: list[Optional[Exception]] = []
 
-    def read() -> None:
+    def read_all() -> None:
         try:
             for source in lora_sources(loras, family = family, hf_token = hf_token, task = task):
-                keys = lora_file_keys(source, hf_token)
                 name = Path(source if isinstance(source, str) else source[1]).name
-                hit = find(name, keys) if find else _curve_replaced_module(keys)
-                if hit:
-                    break
-            else:
-                hit = None
-            out["target"] = hit
-        except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
-            out["error"] = exc
+                read.append((name, lora_file_keys(source, hf_token)))
+            ended.append(None)
+        except Exception as exc:  # noqa: BLE001 - handed to the caller
+            ended.append(exc)
         finally:
             slots.release()
 
     deadline = time.monotonic() + _HUB_PLAN_SECONDS
-    stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
+    stalled = TimeoutError(f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s")
     if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
-        raise TimeoutError(stalled)
+        return [], stalled
     # Daemon: a stalled connection delays neither the plan nor Studio's exit.
     context = contextvars.copy_context()
-    reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
+    reader = threading.Thread(
+        target = context.run, args = (read_all,), name = "video-lora-plan", daemon = True
+    )
     try:
         reader.start()
     except BaseException:
         slots.release()
         raise
     reader.join(max(0.0, deadline - time.monotonic()))
-    if "error" in out:
-        raise out["error"]
-    if "target" not in out:
-        raise TimeoutError(stalled)
-    return out["target"]
+    error = ended[0] if ended else stalled
+    return list(read), error
+
+
+def _hub_curve_replaced_target(
+    loras: Any,
+    family: Optional[str],
+    hf_token: Optional[str],
+    task: Optional[str] = None,
+    headers: Optional[tuple] = None,
+) -> Optional[str]:
+    """Raises when no file read has such a layer and one could not be read, or not in time."""
+    read, error = headers or _hub_lora_keys(loras, family, hf_token, task)
+    hit = next(filter(None, (_curve_replaced_module(keys) for _name, keys in read)), None)
+    if hit is None and error is not None:
+        raise error
+    return hit
 
 
 def refuse_unusable_loras(
@@ -580,36 +587,36 @@ def refuse_unusable_loras(
     loras: Any,
     hf_token: Optional[str],
     task: Optional[str] = None,
-) -> None:
-    """Before the model is fetched. An unreadable header is left to the load, which rechecks every layer."""
+) -> tuple:
+    """Before the model is fetched. Returns the headers read; one the Hub did not give is left to the load."""
+    from .diffusion_lora import lora_refusal
     from .video_gguf_lora import WAN_FAMILIES
 
     family = getattr(fam, "name", None)
     label = getattr(fam, "label", None) or family
+    other_layer = None
     if ltx2_lora_keys_enabled(family):
         other_layer = _not_ltx2_module
     elif family in WAN_FAMILIES:
         other_layer = _not_wan_module
     elif family == _H3_FAMILY:
         other_layer = _not_h3_module
-    else:
-        return
 
-    def find(name: str, keys: list[str]) -> Optional[str]:
-        layer = other_layer(keys)
-        if layer is None:
-            return _kind_refusal(name, _unbakeable_keys(keys), keys, family)
-        return (
-            f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
-            f"Pick a LoRA made for {label}."
-        )
-
-    try:
-        refusal = _hub_curve_replaced_target(active_specs(loras), family, hf_token, find, task)
-    except Exception:  # noqa: BLE001
-        return
+    headers = read, error = _hub_lora_keys(active_specs(loras), family, hf_token, task)
+    for name, keys in read:
+        layer = other_layer and other_layer(keys)
+        if layer:
+            raise ValueError(
+                f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
+                f"Pick a LoRA made for {label}."
+            )
+        refusal = _kind_refusal(name, _unbakeable_keys(keys), keys, family)
+        if refusal:
+            raise ValueError(refusal)
+    refusal = None if error is None else lora_refusal(error)
     if refusal is not None:
-        raise ValueError(refusal)
+        raise refusal from error
+    return headers
 
 
 def side_branch_transformer_quant(
@@ -651,8 +658,9 @@ def planned_side_branch_quant(
     local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
     task: Optional[str] = None,
+    headers: Optional[tuple] = None,
 ) -> Optional[str]:
-    """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers."""
+    """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers, unless given."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
         return transformer_quant
     if not (
@@ -668,7 +676,9 @@ def planned_side_branch_quant(
         from .hub_reachability import offline_mode
         if not offline_mode():
             try:
-                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token, task = task)
+                hit = _hub_curve_replaced_target(
+                    active_specs(loras), family, hf_token, task = task, headers = headers
+                )
             except LoraFileChoiceError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the cached copies decide

@@ -12853,7 +12853,7 @@ class VideoBackend:
             if lora_refusal:
                 raise ValueError(lora_refusal)
             lora_task = _lora_task(fam, kind, gguf_filename, h3_task)
-            video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
+            headers = video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             transformer_quant = video_lora.planned_side_branch_quant(
@@ -12862,6 +12862,7 @@ class VideoBackend:
                 loras,
                 hf_token = hf_token,
                 task = lora_task,
+                headers = headers,
             )
             if (
                 transformer_quant != asked_quant

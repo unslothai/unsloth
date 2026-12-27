@@ -14,10 +14,12 @@ from core.inference import video as video_mod
 from core.inference.video_families import detect_video_family
 
 H3, LTX, WAN = "MiniMaxAI/MiniMax-H3", "Lightricks/LTX-2.3", "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+HUNYUAN = "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v"
 LAYER = {
     H3: "transformer.transformer_blocks.0.attn.to_q",
     LTX: "diffusion_model.transformer_blocks.0.attn1.to_q",
     WAN: "diffusion_model.blocks.0.self_attn.q",
+    HUNYUAN: "transformer.transformer_blocks.0.attn.to_q",
 }
 
 
@@ -68,8 +70,14 @@ def pick(monkeypatch, tmp_path):
         monkeypatch.setattr(video_mod, "_h3_refuse_host_short_load", lambda *a, **k: None)
         out.fam, out.path = fam, str(path)
 
-    def plan(repo, loras = ({"id": "some/repo", "weight": 1},)):
-        video_mod.VideoBackend().download_plan(repo, model_kind = "pipeline", loras = list(loras))
+    def plan(
+        repo,
+        loras = ({"id": "some/repo", "weight": 1},),
+        **asked,
+    ):
+        video_mod.VideoBackend().download_plan(
+            repo, model_kind = "pipeline", loras = list(loras), **asked
+        )
 
     out.use, out.plan = use, plan
     return out
@@ -91,7 +99,7 @@ def _load_refuses(pick, monkeypatch):
     return False
 
 
-@pytest.mark.parametrize("repo", [H3, LTX, WAN])
+@pytest.mark.parametrize("repo", list(LAYER))
 @pytest.mark.parametrize(
     "extra, says",
     [
@@ -161,7 +169,42 @@ def test_the_plan_reads_the_file_that_the_task_picks(pick):
     pick.use(H3, _pair(LAYER[H3]))
     with pytest.raises(_Planned):
         pick.plan(H3)
-    assert pick.tasks and set(pick.tasks) == {"fl2va"}
+    assert pick.tasks == ["fl2va"] and pick.reads == 1
+
+
+@pytest.mark.parametrize("repo", [H3, LTX, WAN])
+def test_the_second_lora_is_checked_too(pick, monkeypatch, repo):
+    layer = LAYER[repo]
+    pick.use(repo, _pair(layer))
+    files = {
+        "good.safetensors": _pair(layer),
+        "bad.safetensors": _pair(layer) + [layer + ".dora_scale"],
+    }
+    monkeypatch.setattr(diffusion_lora, "lora_sources", lambda *_a, **_k: [("r", n) for n in files])
+    monkeypatch.setattr(diffusion_lora, "lora_file_keys", lambda source, *_a: files[source[1]])
+    with pytest.raises(ValueError, match = "'bad.safetensors' is a DoRA"):
+        pick.plan(repo)
+
+
+@pytest.mark.parametrize("repo", [H3, LTX, WAN])
+@pytest.mark.parametrize("quant", [None, "none"])
+@pytest.mark.parametrize(
+    "error, ends",
+    [
+        (diffusion_lora.LoraFileChoiceError("holds several LoRA files"), True),
+        (FileNotFoundError("no LoRA file found"), True),
+        (ConnectionError("no route"), False),
+        (TimeoutError("slow"), False),
+    ],
+)
+def test_a_lora_the_load_cannot_open_ends_the_plan(pick, monkeypatch, repo, quant, error, ends):
+    def refused(*_a, **_k):
+        raise error
+
+    pick.use(repo, _pair(LAYER[repo]))
+    monkeypatch.setattr(diffusion_lora, "lora_sources", refused)
+    with pytest.raises(diffusion_lora.LoraSelectionError if ends else _Planned):
+        pick.plan(repo, transformer_quant = quant)
 
 
 def test_no_lora_no_header_read(pick):
