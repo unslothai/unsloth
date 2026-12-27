@@ -13,13 +13,15 @@ import pytest
 from hub.services.models import gguf_variants
 from hub.utils import download_manifest, gguf_sources, inventory_scan, state_dir
 
-REPO = "Org/Tiny-GGUF"
+REPO = "unsloth/Qwen3.8-Flash-Next-GGUF"
 QUANT = "Q4_K_M"
-MAIN = "Tiny-Q4_K_M.gguf"
+MAIN = "Qwen3.8-Flash-Next-Q4_K_M.gguf"
 MMPROJ = "mmproj-F16.gguf"
 OLD, NEW = "a" * 40, "b" * 40
 OLD_FILES = {MAIN: b"GGUF" + b"o" * 96, MMPROJ: b"GGUF" + b"p" * 16}
 NEW_FILES = {MAIN: b"GGUF" + b"n" * 116, MMPROJ: OLD_FILES[MMPROJ]}
+DRAFTER = "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
+WITH_DRAFTER = {**NEW_FILES, DRAFTER: b"GGUF" + b"d" * 36}
 
 
 def _sha(data):
@@ -39,25 +41,28 @@ def _no_network(*_args, **_kwargs):
 class _Cache:
     def __init__(self, root):
         self.hub = root / "hub"
-        self.repo = self.hub / "models--Org--Tiny-GGUF"
+        self.repo = self.hub / "models--unsloth--Qwen3.8-Flash-Next-GGUF"
         (self.repo / "blobs").mkdir(parents = True)
         (self.repo / "refs").mkdir()
         (self.repo / "refs" / "main").write_text(OLD)
         self.old = self.repo / "snapshots" / OLD
+        self.listing = NEW_FILES
 
     def place(
         self,
         name,
         data,
         copy = False,
+        commit = OLD,
     ):
-        self.old.mkdir(parents = True, exist_ok = True)
+        snapshot = self.repo / "snapshots" / commit
+        snapshot.mkdir(parents = True, exist_ok = True)
         if copy:
-            (self.old / name).write_bytes(data)
+            (snapshot / name).write_bytes(data)
             return
         blob = self.repo / "blobs" / _sha(data)
         blob.write_bytes(data)
-        (self.old / name).symlink_to(os.path.relpath(blob, self.old))
+        (snapshot / name).symlink_to(os.path.relpath(blob, snapshot))
 
     def manifest(
         self,
@@ -121,7 +126,7 @@ def cache(monkeypatch, tmp_path):
                     size = len(data),
                     lfs = SimpleNamespace(sha256 = _sha(data), size = len(data)),
                 )
-                for name, data in NEW_FILES.items()
+                for name, data in built.listing.items()
             ],
         ),
     )
@@ -170,6 +175,53 @@ def test_an_older_copy_missing_its_own_file_stays_partial(cache, recorded):
     assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo) is True
 
 
+@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
+def test_an_older_copy_damaged_after_the_update_stopped_is_partial(cache, copies):
+    for name, data in OLD_FILES.items():
+        cache.place(name, data, copy = copies)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(NEW_FILES, NEW)
+    assert cache.row(prefer_local_cache = True).downloaded is True
+
+    with open(cache.old / MAIN, "r+b") as main:
+        main.truncate(25)
+
+    for row in (cache.row(prefer_local_cache = True), cache.row()):
+        assert (row.partial, row.downloaded) == (True, False)
+    assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo) is True
+
+
+@pytest.mark.parametrize("copies", [False, True], ids = ["symlinks", "copies"])
+def test_an_update_stopped_after_its_main_file_keeps_the_older_copy(cache, copies):
+    """The finished new file must not hide that the older copy is out of date."""
+    cache.listing = WITH_DRAFTER
+    for name, data in OLD_FILES.items():
+        cache.place(name, data, copy = copies)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(WITH_DRAFTER, NEW)
+    for name, data in NEW_FILES.items():
+        cache.place(name, data, copy = copies, commit = NEW)
+
+    assert cache.row(prefer_local_cache = True).downloaded is True
+    card = cache.row()
+    assert (card.partial, card.downloaded, card.update_available) == (False, True, True)
+    # The On Device row names the newest snapshot whose weights are whole.
+    newest = cache.repo / "snapshots" / NEW
+    assert inventory_scan.is_gguf_repo_partial(REPO, cache.repo, snapshot_dir = newest) is False
+
+
+def test_a_stopped_drafter_only_update_still_offers_just_the_drafter(cache):
+    cache.listing = {**OLD_FILES, DRAFTER: WITH_DRAFTER[DRAFTER]}
+    for name, data in OLD_FILES.items():
+        cache.place(name, data)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(cache.listing, NEW)
+
+    assert cache.row(prefer_local_cache = True).downloaded is True
+    card = cache.row()
+    assert (card.partial, card.pending_drafter_filename) == (True, DRAFTER)
+
+
 def test_a_retry_does_not_forget_what_the_first_attempt_recorded(cache):
     cache.place(MAIN, OLD_FILES[MAIN])
     cache.manifest(OLD_FILES, OLD)
@@ -177,7 +229,7 @@ def test_a_retry_does_not_forget_what_the_first_attempt_recorded(cache):
     cache.manifest(NEW_FILES, NEW)
 
     manifest = download_manifest.read_manifest("model", REPO, QUANT, hub_cache = cache.hub)
-    assert manifest.older_copies == {OLD: False}
+    assert manifest.older_copies == {OLD: tuple(_expected(OLD_FILES))}
 
 
 def test_a_cancelled_first_download_stays_partial(cache):

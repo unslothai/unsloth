@@ -708,6 +708,8 @@ def _local_main_gguf_blobs_by_quant(
     repo_id: str,
     repo_cache_dir: Optional[Path] = None,
     hf_token: Optional[str] = None,
+    *,
+    commit: Optional[str] = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Shared companions are copied into every quant bucket, so update checks need no remote call."""
     result: dict[str, dict[str, set[str]]] = {}
@@ -725,7 +727,8 @@ def _local_main_gguf_blobs_by_quant(
         for path, hashes in cache_inventory._repo_gguf_blob_map(
             repo_info,
             include_companions = True,
-            snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
+            snapshot_hashes = lambda revision: _snapshot_file_hashes(repo_id, revision, hf_token),
+            commit = commit,
         ).items():
             normalized = str(path).replace("\\", "/")
             if not hashes:
@@ -2382,7 +2385,7 @@ async def get_gguf_variants_answer(
                         ),
                     ) and not (
                         detail.downloaded
-                        and hf_cache_scan.update_left_whole_copy(
+                        and hf_cache_scan.whole_copy_left_by_update(
                             repo_id, detail.quant, repo_cache_dir, snapshot_scope
                         )
                     )
@@ -3106,24 +3109,16 @@ async def get_gguf_variants_answer(
                                 manifest = download_manifest.read_manifest(
                                     "model", repo_id, quant, hub_cache = snap.parent.parent.parent
                                 )
-                                if manifest is None:
-                                    break
-                                if manifest.older_copies.get(snap.name):
-                                    # Its sizes were checked before the update replaced its manifest.
-                                    copied_sizes = {
-                                        main: files.get(main.lower())
-                                        for main in requirement.main_filenames
-                                    }
-                                elif (
-                                    manifest.commit_hash != snap.name
-                                    or not download_manifest.verify_against_disk(manifest, snap).ok
+                                own = manifest.for_snapshot(snap.name) if manifest else None
+                                if (
+                                    own is None
+                                    or own.commit_hash != snap.name
+                                    or not download_manifest.verify_against_disk(own, snap).ok
                                 ):
                                     break
-                                else:
-                                    copied_sizes = {
-                                        expected.path: expected.size
-                                        for expected in manifest.expected_files
-                                    }
+                                copied_sizes = {
+                                    expected.path: expected.size for expected in own.expected_files
+                                }
                             if (
                                 not blob.is_relative_to(snapshot_dir)
                                 or copied_sizes.get(name) != size
@@ -3139,9 +3134,9 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
-        def _is_whole_but_outdated(variant, requirement: _GgufVariantRequirement) -> bool:
+        def _is_whole_but_outdated(variant, requirement, local_blobs) -> bool:
             return _variant_update_available_from_requirement(
-                local_blobs_by_quant.get(variant.quant.lower(), {}),
+                local_blobs.get(variant.quant.lower(), {}),
                 requirement,
                 variant.quant,
                 alternates,
@@ -3149,29 +3144,35 @@ async def get_gguf_variants_answer(
             ) and _has_previous_download(variant.quant, requirement)
 
         # A failed or cancelled update leaves the copy it was replacing out of date, not partial.
+        kept_by_update: set[str] = set()
         for variant in partial_scan_variants:
-            if variant.quant not in partial_quants:
-                continue
             requirement = requirements_by_quant.get(variant.quant.lower())
-            if (
-                requirement is not None
-                and hf_cache_scan.update_left_whole_copy(
-                    repo_id, variant.quant, repo_cache_dir, snapshot_scope
-                )
-                and _is_whole_but_outdated(variant, requirement)
+            if variant.quant not in partial_quants or requirement is None:
+                continue
+            kept = hf_cache_scan.whole_copy_left_by_update(
+                repo_id, variant.quant, repo_cache_dir, snapshot_scope
+            )
+            # That copy's own blobs: the update may have finished some of its files already.
+            if kept is not None and _is_whole_but_outdated(
+                variant,
+                requirement,
+                _local_main_gguf_blobs_by_quant(
+                    repo_id, repo_cache_dir, hf_token, commit = kept.name
+                ),
             ):
+                kept_by_update.add(variant.quant)
                 partial_quants.discard(variant.quant)
                 partial_quant_transports.pop(variant.quant, None)
 
         # A complete main with an unstarted companion gives no partial signal; keep it visible.
         for variant in partial_scan_variants:
-            if variant.quant in partial_quants:
+            if variant.quant in partial_quants or variant.quant in kept_by_update:
                 continue
             requirement = requirements_by_quant.get(variant.quant.lower())
             if requirement is None or _is_fully_downloaded(variant):
                 continue
             # A finished copy of a revision changed upstream is out of date, not partial.
-            if _is_whole_but_outdated(variant, requirement):
+            if _is_whole_but_outdated(variant, requirement, local_blobs_by_quant):
                 continue
             if not (
                 _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
@@ -3199,8 +3200,11 @@ async def get_gguf_variants_answer(
             key = v.quant.lower()
             requirement = requirements_by_quant.get(key)
             local_blobs = local_blobs_by_quant.get(key, {})
-            has_update = not is_partial and _variant_update_available_from_requirement(
-                local_blobs, requirement, v.quant, alternates
+            has_update = v.quant in kept_by_update or (
+                not is_partial
+                and _variant_update_available_from_requirement(
+                    local_blobs, requirement, v.quant, alternates
+                )
             )
             downloaded = not is_partial and (
                 _is_fully_downloaded(v)

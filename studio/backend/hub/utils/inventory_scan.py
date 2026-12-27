@@ -1763,14 +1763,14 @@ def is_variant_partial(
     )
 
 
-def update_left_whole_copy(
+def whole_copy_left_by_update(
     repo_id: str,
     variant: str,
     repo_cache_dir: Optional[Path],
     snapshot_dir: Optional[Path] = None,
     variant_state = None,
-) -> bool:
-    """A stopped update leaves its manifest or cancel marker behind, but the copy it was replacing still loads.
+) -> Optional[Path]:
+    """The snapshot a failed or cancelled update was replacing, if it is still whole by its own revision.
 
     Judges only snapshot_dir when given, else every snapshot of the repo.
     """
@@ -1784,24 +1784,22 @@ def update_left_whole_copy(
         )
     )
     if manifest is None or manifest.commit_hash is None:
-        return False
+        return None
     wants_projector = any(is_mmproj_filename(file.path) for file in manifest.expected_files)
     for snapshot in (
         [snapshot_dir]
         if snapshot_dir is not None
         else _manifest_snapshot_dirs("model", repo_id, repo_cache_dir)
     ):
-        if snapshot.name == manifest.commit_hash:
-            # The update was cancelled before it wrote its own manifest.
-            whole = download_manifest.verify_against_disk(manifest, snapshot).ok
+        own = manifest.for_snapshot(snapshot.name)
+        if own is not None:
+            whole = download_manifest.verify_against_disk(own, snapshot).ok
         else:
-            whole = manifest.older_copies.get(snapshot.name)
-            if whole is None:
-                # Manifests from before older_copies existed: the projector is the one companion to ask for.
-                whole = not wants_projector or snapshot_has_gguf_projector(snapshot)
+            # Manifests from before older_copies existed: the projector is the one companion to ask for.
+            whole = not wants_projector or snapshot_has_gguf_projector(snapshot)
         if whole and variant.lower() in {q.lower() for q in _completed_gguf_variants(snapshot)}:
-            return True
-    return False
+            return snapshot
+    return None
 
 
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:
@@ -1828,7 +1826,6 @@ def is_gguf_repo_partial(
     """Partial only when every variant is broken, since one clean quant keeps the row chattable."""
     from hub.utils import download_manifest
 
-    pinned_snapshot = snapshot_dir
     if snapshot_dir is None:
         snapshot_dir = resolve_snapshot_dir_for_scan(
             "model",
@@ -1895,8 +1892,8 @@ def is_gguf_repo_partial(
             # A quant whole in the pinned snapshot loads whatever a newer attempt says.
             repo_signal_applies = repo_signal_applies or variant not in complete_here,
             variant_state = variant_state,
-        ) and not update_left_whole_copy(
-            repo_id, variant, repo_cache_dir, pinned_snapshot, variant_state
+        ) and not whole_copy_left_by_update(
+            repo_id, variant, repo_cache_dir, variant_state = variant_state
         ):
             has_broken = True
         else:
