@@ -64,6 +64,18 @@ def _qwenimage21():
     return install, qf.uninstall, [(mod, qf._PREPARE)]
 
 
+def _qwenimage21_eager(monkeypatch):
+    from core.inference import diffusion_qwenimage21_eager as qe
+    from diffusers.models.transformers import transformer_qwenimage21 as mod
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def install():
+        assert qe.install()
+
+    return install, qe.uninstall, [(mod, "_qwenimage21_prepare_qkv")]
+
+
 def _wan(monkeypatch):
     from core.inference import video_wan_fused as wf
     from diffusers.models.transformers.transformer_wan import WanTransformerBlock
@@ -76,14 +88,14 @@ def _wan(monkeypatch):
     return install, wf.uninstall, [(WanTransformerBlock, "forward")]
 
 
-@pytest.mark.parametrize("family", ["zimage", "flux", "krea2", "qwenimage21", "wan"])
+@pytest.mark.parametrize(
+    "family", ["zimage", "flux", "krea2", "qwenimage21", "qwenimage21_eager", "wan"]
+)
 def test_a_reload_puts_the_same_functions_back(family, monkeypatch):
+    patched = {"qwenimage21_eager": _qwenimage21_eager, "wan": _wan}
+    plain = {"zimage": _zimage, "flux": _flux, "krea2": _krea2, "qwenimage21": _qwenimage21}
     install, uninstall, spots = (
-        _wan(monkeypatch)
-        if family == "wan"
-        else {"zimage": _zimage, "flux": _flux, "krea2": _krea2, "qwenimage21": _qwenimage21}[
-            family
-        ]()
+        patched[family](monkeypatch) if family in patched else plain[family]()
     )
     uninstall()
     stock = [getattr(owner, attr) for owner, attr in spots]
