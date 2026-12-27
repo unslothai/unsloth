@@ -8944,7 +8944,7 @@ class _PrefillProgressSignal:
         self.decoded = 0
 
     def tool_event(self, event: dict) -> None:
-        # A card drawn while the call is still being written has no arguments_text, and starts again when it runs.
+        # A tool_start without arguments_text is still being written, not running.
         self.tool_running = event["type"] == "tool_start" and "arguments_text" in event
         if event["type"] == "tool_end":
             self.round_ended()
@@ -9056,8 +9056,6 @@ class _PrefillProgressSignal:
 
 
 class _PauseWatch:
-    """Tells the page when llama-server silently holds this chat back: it pauses the newest chat and starts no other chat."""
-
     _AHEAD = 32
 
     def __init__(self, llama_backend, signal: _PrefillProgressSignal):
@@ -9081,7 +9079,7 @@ class _PauseWatch:
                 step = step[0]
             decoded = _live_count(step.get("n_decoded")) if isinstance(step, dict) else None
             near = 0 <= (decoded or 0) - mine <= self._AHEAD
-            # A pause drops the tokens (n_prompt_tokens 0); parking keeps a copy in RAM (is_preempted).
+            # A paused slot shows n_prompt_tokens 0, or is_preempted when parked.
             if decoded and (slot.get("is_preempted") or slot.get("n_prompt_tokens") == 0):
                 waits = waits or near or not mine
             elif near:
