@@ -277,6 +277,7 @@ def test_layers_merged_into_a_quantized_model_leave_the_changes_applied(tmp_path
     from core.inference import diffusion_memory
 
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     family = "krea-2"
     pipe = krea2()
     params = _params(pipe, family)
