@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-# The spawned exports import this file too, without conftest.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _zoo_aggressive_cuda_spoof  # noqa: E402
-
-_zoo_aggressive_cuda_spoof.apply()
+if multiprocessing.current_process().name != "MainProcess":
+    # The spawned exports import this file without conftest.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _zoo_aggressive_cuda_spoof
+    _zoo_aggressive_cuda_spoof.apply()
 pytest.importorskip("unsloth_zoo")
 pytest.importorskip("trl.trainer")
 
