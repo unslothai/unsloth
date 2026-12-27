@@ -16368,7 +16368,7 @@ def _cache_fit_target_argv(
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
     want = int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
-    if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
+    if _lends_kv(env) and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
     elif model.startswith(
         _QWEN4_LONG_CTX_QUANTS
@@ -24909,7 +24909,7 @@ class LlamaCppBackend:
             _x86_64_windows()
             and low < free_mib <= high
             and self._single_cuda_gpu_sm(gpu_id) == 120
-            and (self._nvidia_host_links().get(gpu_id) or 0.0) >= _PCIE_4_X8_GBPS
+            and (self._planned_gpus_host_link([(gpu_id, free_mib)]) or 0.0) >= _PCIE_4_X8_GBPS
         )
 
     def _qwen4_kv_rocm_f16_applies(self, binary: Optional[str], gpu_indices) -> bool:
