@@ -310,7 +310,6 @@ export function apiCompactionRequestFields(options: {
   const { autoCompactEnabled, contextLength, compactNow } = options;
   const mode = options.compactionMode;
   const chosen = mode && mode !== "summary" ? { compaction_mode: mode } : {};
-  // Sent with auto-compact off: an earlier /compact replays only in its own mode.
   if (!autoCompactEnabled && !compactNow) return chosen;
   const requested = requestedCompactionThreshold(
     contextLength,

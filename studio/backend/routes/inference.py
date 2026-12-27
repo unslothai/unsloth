@@ -34402,7 +34402,6 @@ async def _compact_by_provider(
         )
         for message in plan.body
     ):
-        # Only one block may be sent, and an older version saved one.
         return False
     kept = {id(message) for message in plan.body[plan.cut :]}
     older = [message for message in plan.current if id(message) not in kept]
@@ -34423,7 +34422,6 @@ async def _compact_by_provider(
         current = cloud_compaction.apply_summary(
             plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
         )
-        # Too big a result would be compacted again on the next message.
         beside = plan.count([message for message in current if id(message) not in kept])
         room = (1 - cloud_compaction.TAIL_BUDGET_SHARE) * (plan.budget or math.inf)
         if beside > room or plan.count(current) >= plan.count(plan.current):
@@ -34487,7 +34485,6 @@ async def _finish_external_compaction(
         summary_failed = True
     elif plan.to_summarise and not summarised_now:
         if plan.covered and not plan.summary:
-            # Only the provider can read its block: start from the messages.
             plan.to_summarise = plan.body[: plan.cut]
         reply_tokens = cloud_compaction.summary_max_tokens(plan.budget)
         # The whole window when it is known: the threshold only says when to compact.
@@ -36304,7 +36301,6 @@ async def _proxy_to_external_provider(
                 _external_truncation = earlier
             yield step if changed else (None, None, None)
 
-    # With auto-compact off, the user gets a prompt's refusal as is, but not a saved block's.
     _overflow_recovery = managed is None and (_rolling or _compaction_writer is not None)
 
     _deferred_fit_plan = None

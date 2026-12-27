@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compaction for cloud connections: Unsloth's summary, and what a provider wrote itself."""
 
 from __future__ import annotations
 
@@ -657,7 +656,7 @@ def summary_was_cut_off(thread_id: Optional[str], model: Optional[str]) -> bool:
         return bool(thread_id) and (thread_id, model) in _cut_off_summaries
 
 
-# Older versions read only text, so a row without any must not match for them.
+# Older versions read only text: a row without any must not match them.
 _OPAQUE = "opaque:"
 
 
@@ -777,7 +776,6 @@ def quote_budget(prompt_budget_tokens: Optional[int], replaced_tokens: int) -> i
 
 
 def _shortened_to_fit(texts: list[str], tokens: int) -> list[str]:
-    """Every text keeps its start and end: only the longest lose their middle."""
     sizes = [len(text.encode("utf-8", "replace")) for text in texts]
     left, limit = tokens * 4, 0
     for done, size in enumerate(sorted(sizes)):
@@ -793,7 +791,6 @@ def _shortened_to_fit(texts: list[str], tokens: int) -> list[str]:
 
 
 def is_provider_block(part: Any) -> bool:
-    """`tokens` tells it from a block saved in an older chat's message."""
     return isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part
 
 
@@ -818,7 +815,6 @@ def apply_summary(
     ]
     pins = _PINS_HEADER + "\n\n".join(p for p in pinned if p) if any(pinned) else ""
     if state and state.get("quoted_tokens"):
-        # OpenAI's block can drop what the user said, so Codex keeps those messages beside it too.
         said = [
             message_text(without_image_notes(m)).strip()
             for m in body[:covered]

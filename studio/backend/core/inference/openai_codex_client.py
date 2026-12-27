@@ -111,7 +111,6 @@ def _responses_input(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str
             continue
         if role == "assistant":
             if holds_provider_block(message):
-                # The item stands for everything before it.
                 items = [
                     {"type": "compaction", "encrypted_content": part["encrypted_content"]}
                     for part in content

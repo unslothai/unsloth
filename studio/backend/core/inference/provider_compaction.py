@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compaction written by Claude or OpenAI itself; ``SummaryFailed`` means Unsloth writes it."""
-
 from __future__ import annotations
 
 import threading
@@ -105,7 +103,6 @@ async def compact(
     hosted_tools: Optional[list[str]],
     count: Callable[[list[dict]], int],
 ) -> dict:
-    """Sent like the chat itself: keeps its cached prefix and the thinking Claude signed valid."""
     calls_off = isinstance(payload.tool_choice, str) and payload.tool_choice == "none"
     limit = _reply_limit(writer, payload.reasoning_effort, count(messages), payload.context_window)
     found: dict[str, Any] = {}
@@ -121,7 +118,6 @@ async def compact(
                         max_tokens = limit,
                         tools = tools,
                         tool_choice = "none" if calls_off else None,
-                        # Would replay earlier images by response id, in place of the messages.
                         enabled_tools = [t for t in hosted_tools or () if t != "image_generation"],
                         enable_thinking = payload.enable_thinking,
                         reasoning_effort = payload.reasoning_effort,
@@ -134,7 +130,6 @@ async def compact(
                     ),
                     found,
                 ),
-                # The result arrives whole: silence is not a stall.
                 first_line_timeout = SUMMARY_TIMEOUT_S,
                 idle_timeout = SUMMARY_TIMEOUT_S,
             )

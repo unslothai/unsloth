@@ -811,13 +811,11 @@ def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
 
 
 def _refuses_thinking(line: str) -> bool:
-    """Claude binds signed thinking to the exact history before it, which any compaction rewrites."""
     return "bound to a different conversation" in line and '"error"' in line
 
 
 def _refused_line(line: str, response_text: str, sent_block: bool) -> str:
     error = _json.loads(line.removeprefix("data: "))["error"]
-    # Claude may name the reason only in details.error_code.
     if not (sent_block and names_compacted_block(error["code"], response_text)):
         return line
     return f"data: {_json.dumps({'error': {**error, 'compaction_refused': True}})}"
@@ -3439,7 +3437,7 @@ class ExternalProviderClient:
                     if part.get("type") == "text" and _anthropic_text_is_sendable(part.get("text")):
                         anthropic_parts.append({"type": "text", "text": part["text"]})
                     elif is_provider_block(part):
-                        # Sent back exactly as it came, or its signature fails.
+                        # Sent back as received minus `tokens`, or its signature fails.
                         anthropic_parts.append(
                             {key: value for key, value in part.items() if key != "tokens"}
                         )
