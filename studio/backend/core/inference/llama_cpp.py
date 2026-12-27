@@ -36057,10 +36057,13 @@ class LlamaCppBackend:
             wide = wide,
         )
 
-    def _parking_measured(self, binary: Optional[str]) -> bool:
-        """Parking is measured for Gemma-4 on NVIDIA x86-64 Linux (not WSL2) only; elsewhere the user must ask for it."""
+    def _parking_measured(self, binary: Optional[str], model_path: Optional[str]) -> bool:
+        # Qwen3.8 Flash Next is qwen4exp too, but was never measured.
         return (
-            self._architecture in _GEMMA4_ARCHS
+            (
+                self._architecture in _GEMMA4_ARCHS
+                or (self._architecture in _QWEN4_ARCHS and self._is_qwen4_model(model_path))
+            )
             and _x86_64_linux()
             and not os.path.exists("/dev/dxg")
             and "cuda" in self._installed_ggml_backends(binary)
@@ -45527,7 +45530,7 @@ class LlamaCppBackend:
                 has_preempt_marker = _has_preempt,
                 has_dsv4_pool_marker = _has_dsv4_pool,
                 has_resident_marker = _has_resident,
-                measured = self._parking_measured(binary),
+                measured = self._parking_measured(binary, model_path),
                 hybrid_unfixed = _hybrid_unfixed,
                 extra_args = extra_args,
             ) and _preempt.host_can_park(
@@ -58228,6 +58231,8 @@ class LlamaCppBackend:
                     or (
                         bool(_detected_gpus)
                         and not self._child_runs_on_cpu(binary, extra_args, os.environ)
+                        # Qwen4 is measured with two chats only.
+                        and (n_parallel == 2 or self._architecture not in _QWEN4_ARCHS)
                     )
                 )
                 if _parking_planned and n_parallel > 1:
