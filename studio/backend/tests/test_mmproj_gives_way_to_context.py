@@ -75,7 +75,7 @@ DRAFT_Q8 = ["--cache-type-k-draft", "q8_0", "--cache-type-v-draft", "q8_0"]
         # One slot would not double the context here, the four that launch do.
         # At 15,885 the f16 compute buffer of each card decides.
         (MUSE.replace("v24", "v16"), TWO_CARDS, (13600, 14300, 15300, 15370, 15885, 15887)),
-        # On Vulkan the drafter's cache follows the main type, unless it is set by hand.
+        # On Vulkan the drafter's cache follows the main type. One set by hand must not move the file.
         (VULKAN_32, {}, (26683, 26740, 26801)),
         (VULKAN_32, {"extra_args": DRAFT_Q8}, (26683, 26740, 26801)),
     ],

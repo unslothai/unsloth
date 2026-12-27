@@ -47434,9 +47434,6 @@ class LlamaCppBackend:
                     )
                     _mtp_draft_ck = _mtp_draft_ck or _budget_draft_cache or _env_draft_ck
                     _mtp_draft_cv = _mtp_draft_cv or _budget_draft_cache or _env_draft_cv
-                    _mtp_draft_mirrors_main = bool(
-                        _budget_draft_cache and not (spec_draft_cache_type or "").strip()
-                    )
 
                     # Byte-accurate drafter reserve when dims allow; None selects the flat fallback.
                     mtp_overhead_fn: Optional[Callable[[int], int]] = None
@@ -47565,17 +47562,14 @@ class LlamaCppBackend:
                         ctx: int,
                         slots: Optional[int] = None,
                         ubatch: Optional[int] = None,
-                        main_kv_type: Optional[str] = None,
+                        draft_kv_type: Optional[str] = None,
                     ) -> int:
                         if mtp_overhead_fn is None:
                             return 0
                         if _gemma_resident_draft_ub:
                             ubatch = _gemma_resident_draft_ub
-                        # Another main type moves only a mirrored drafter cache, not one set by hand.
                         types = (
-                            {"_ck": main_kv_type, "_cv": main_kv_type}
-                            if main_kv_type and _mtp_draft_mirrors_main
-                            else {}
+                            {"_ck": draft_kv_type, "_cv": draft_kv_type} if draft_kv_type else {}
                         )
                         if slots is None:
                             if ubatch:
@@ -47919,6 +47913,9 @@ class LlamaCppBackend:
                             _n_ubatch: Optional[int] = _effective_ubatch,
                             _n: int = _mtp_eff_n_max,
                             _rollback: bool = _target_rollback,
+                            # Unused: the drafter's cache is in host RAM.
+                            _ck: Optional[str] = None,
+                            _cv: Optional[str] = None,
                         ) -> int:
                             if _n <= 0:
                                 return 0
@@ -47930,8 +47927,6 @@ class LlamaCppBackend:
                             if _cpu_draft_target_state(effective_ctx) > 0
                             else None
                         )
-                        # A drafter in host RAM keeps its cache there too, so nothing here depends on its type.
-                        _mtp_draft_mirrors_main = False
                         _mtp_kv_unsized = False
 
                     # When the load does not fit, the projector goes to host RAM first; vision is never dropped.
@@ -48280,7 +48275,7 @@ class LlamaCppBackend:
                                 if slots is None:
                                     kv = _kv_bytes(ctx, kv_type = kv_type)
                                     cc = _cc_bytes(ctx, cache_type = kv_type)
-                                    mtp = _mtp_bytes(ctx, main_kv_type = kv_type)
+                                    mtp = _mtp_bytes(ctx, draft_kv_type = kv_type)
                                 else:
                                     _ub = _ubatch_for_slots(slots)
                                     kv = self._estimate_kv_cache_bytes(
@@ -48432,7 +48427,8 @@ class LlamaCppBackend:
                             def _mm_small_as_f16(path, proj: int) -> Optional[tuple]:
                                 """The smaller file an f16 cache would take, for a drafter or twice the context.
 
-                                Every cache type follows it: a lighter one keeping the large file could get less context.
+                                Every cache type follows it, the drafter's too: a lighter one keeping the large file
+                                could get less context.
                                 """
 
                                 def _pays(b: int) -> bool:
