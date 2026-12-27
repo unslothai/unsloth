@@ -13,7 +13,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from unsloth.kernels import fast_lora
 from unsloth.kernels.fast_lora import LoRA_MLP, LoRA_QKV, LoRA_W
 
-# Not a multiple of 64, so the unpadded backward contracts over the raw token count.
+# Not a multiple of 128, so the unpadded backward contracts over the raw token count.
 BSZ, SEQ = 2, 77
 TOKENS = BSZ * SEQ
 D, H, R = 48, 80, 8
@@ -154,7 +154,7 @@ def _rel(a, b):
     return ((a.double() - b.double()).norm() / b.double().norm().clamp_min(1e-30)).item()
 
 
-@pytest.mark.parametrize("K", [1, 37, 63, 64, 65, 127, 154, 1495])
+@pytest.mark.parametrize("K", [1, 37, 64, 127, 128, 129, 192, 1495])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_tokens_addmm_matches_addmm(ktail, K, dtype):
     ktail(True)
@@ -177,7 +177,7 @@ def test_no_token_count_gemm_when_padded(ktail, kind, dropout_p):
     ktail(True)
     _, padded = _run(kind, torch.float32, dropout_p, record = True)
     assert TOKENS not in padded, padded
-    assert all(k % 64 == 0 for k in padded if k >= 64 and k not in (D, H, 3 * R, 2 * R, R)), padded
+    assert all(k % 128 == 0 for k in padded if k >= 64 and k not in (D, H, 3 * R, 2 * R, R)), padded
 
 
 @pytest.mark.parametrize("kind", ["w", "qkv", "mlp"])
@@ -316,7 +316,7 @@ class _Ops(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
-@pytest.mark.parametrize("K", [65, 127, 154, 1495])
+@pytest.mark.parametrize("K", [129, 192, 255, 1495])
 @pytest.mark.parametrize("wide_a", [True, False])
 def test_eager_tail_reads_last_tokens_in_place(ktail, K, wide_a):
     ktail(True)
@@ -335,11 +335,11 @@ def test_eager_tail_reads_last_tokens_in_place(ktail, K, wide_a):
 
 def test_eager_tail_misaligned_view_falls_back(ktail):
     ktail(True)
-    K, M, N = 101, 3, 5
+    K, M, N = 165, 3, 5
     g = torch.Generator().manual_seed(1)
     a = torch.randn(K, M, generator = g).t()
     b = torch.randn(K, N, generator = g)
-    assert b[K - 64 :].data_ptr() % 16
+    assert b[K - 128 :].data_ptr() % 16
     out = torch.empty((M, N))
     with _Ops() as rec:
         fast_lora._tokens_addmm_(out, a, b, 1.0)
@@ -358,7 +358,16 @@ def test_tail_mask_cached_outside_inference_mode(ktail, monkeypatch):
 
 @pytest.mark.parametrize(
     "K, M, N, copies",
-    [(77, 8, 128, 1), (77, 128, 8, 1), (77, 8, 30, 2), (77, 64, 128, 0), (128, 8, 30, 0)],
+    [
+        (77, 8, 512, 1),
+        (77, 512, 8, 1),
+        (77, 8, 30, 2),
+        (77, 5760, 8, 2),
+        (77, 256, 512, 1),
+        (77, 512, 1024, 0),
+        (64, 8, 30, 2),
+        (128, 8, 30, 0),
+    ],
 )
 def test_other_weight_gradients_get_memory_behind_their_inputs(ktail, K, M, N, copies):
     a, b = torch.randn(K, M).t(), torch.randn(K, N)
@@ -368,6 +377,13 @@ def test_other_weight_gradients_get_memory_behind_their_inputs(ktail, K, M, N, c
             out = fast_lora.tokens_mm(a, b)
         assert rec.ops.count("cat") == (copies if force else 0), rec.ops
         assert _rel(out, a.double() @ b.double()) < 1e-5
+
+
+@pytest.mark.parametrize("wide", [1, 2, 3, 8, 300])
+def test_a_narrow_input_gets_a_kilobyte_behind_it(wide):
+    x = torch.randn(77, wide, dtype = torch.bfloat16)
+    y = fast_lora._spare_rows(x)
+    assert torch.equal(x, y) and y.untyped_storage().nbytes() - y.nbytes >= 1024
 
 
 class _FreeBytes(TorchDispatchMode):
@@ -403,7 +419,35 @@ def test_a_trained_output_layer_keeps_the_memory_under_autocast(ktail, weight_dt
     with _FreeBytes() as rec:
         loss.backward()
     dtype, *free = rec.free[(30, 32, 40)]
-    assert dtype == torch.bfloat16 and min(free) >= 126, rec.free
+    assert dtype == torch.bfloat16 and min(free) >= 1022, rec.free
+
+
+def test_the_head_of_a_decision_model_keeps_the_memory(ktail):
+    from unsloth.models import clef
+
+    batch, length, hidden, width = 2, 77, 48, 32
+    args = (
+        torch.randn(batch, length, width),
+        torch.randn(batch, 1, hidden),
+        torch.randn(batch, length, hidden),
+        torch.ones(hidden),
+        torch.zeros(hidden),
+        torch.randn(width, hidden),
+        torch.zeros(batch, 1, dtype = torch.long),
+        torch.full((batch, 1), length),
+        1e-5,
+        64,
+        torch.bfloat16,
+    )
+    grads = []
+    for force in (False, True):
+        ktail(force)
+        with _FreeBytes() as rec:
+            grads.append(clef._norm_pool_backward(*args)[3])
+        for tokens in (2 * 64, 2 * 13):
+            free = rec.free[(width, tokens, hidden)][1:]
+            assert (min(free) >= 1022) is (force and tokens % 128 != 0), rec.free
+    assert _rel(grads[1], grads[0]) < 1e-5
 
 
 def test_the_traced_lora_op_and_the_qat_adapter_use_it(ktail, monkeypatch):

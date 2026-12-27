@@ -417,8 +417,10 @@ def _t(x):
     return None if x is None else x.t()
 
 
-# gfx12 bf16 GEMMs can read past operands when the inner dim is not a multiple of 64 (#22051).
-_KTAIL = 64
+# gfx12 16-bit GEMMs can read past operands when the inner dim is not a multiple of 128 (#22051),
+# except past an operand whose width is a multiple of 512.
+_KTAIL = 128
+_KWIDTH = 512
 _KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
 _KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
 _KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
@@ -487,16 +489,17 @@ def tokens_mm(a, b):
     if torch.is_autocast_enabled(a.device.type):  # mm would cast the copies to new, tight ones
         dtype = torch.get_autocast_dtype(a.device.type)
         a, b = a.to(dtype), b.to(dtype)
-    if a.shape[0] % _KTAIL:
+    if a.shape[0] % _KWIDTH:
         a = _spare_rows(a.t()).t()
-    if b.shape[1] % _KTAIL:
+    if b.shape[1] % _KWIDTH:
         b = _spare_rows(b)
     return torch.mm(a, b)
 
 
 def _spare_rows(x):
-    # Not a no-op: the kernel reads up to 126 bytes past x, and 64 spare rows are at least 128.
-    return torch.cat((x, x.new_zeros((_KTAIL, x.shape[1]))))[: x.shape[0]]
+    # Not a no-op: the kernel reads on to the end of its tile, at most 512 values (1 KB) past x.
+    rows = max(_KTAIL, -(-512 // x.shape[1]))
+    return torch.cat((x, x.new_zeros((rows, x.shape[1]))))[: x.shape[0]]
 
 
 def _tokens_addmm_(out, a, b, alpha):
@@ -506,7 +509,7 @@ def _tokens_addmm_(out, a, b, alpha):
     K = a.shape[1]
     K0 = K - K % _KTAIL
     if K0 and not _is_compiling():
-        # Tail GEMM reads the last 64 tokens in place, overlap masked to 0; the view must be 16-byte aligned.
+        # Tail GEMM reads the last 128 tokens in place, overlap masked to 0; the view must be 16-byte aligned.
         tail_a, tail_b = a[:, K - _KTAIL :], b[K - _KTAIL :]
         copy_a = a.shape[0] <= b.shape[1]
         if (tail_b if copy_a else tail_a).data_ptr() % 16 == 0:
