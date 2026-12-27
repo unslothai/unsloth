@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in GGUF embedder; never LlamaCppBackend(), which reaps servers when built."""
+"""Opt-in GGUF embedder; never LlamaCppBackend(): it reaps servers when built."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import atexit
 import logging
 import os
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -54,56 +53,11 @@ _TRANSPORT_ERRORS = (
 )
 
 
-_GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
 # llama.cpp's -ub default; a longer embedding prompt gets a 500.
 _UBATCH_SIZE = 512
 _TOKEN_COUNT_CACHE_SIZE = 4096
 _TOKENIZE_BATCH = 256
 _TOKENIZE_BATCH_CHARS = 262144
-
-
-def _skip_gguf_value(f, vtype: int) -> None:
-    if vtype == 8:
-        f.seek(struct.unpack("<Q", f.read(8))[0], 1)
-    elif vtype == 9:
-        elem_type, count = struct.unpack("<IQ", f.read(12))
-        if elem_type in _GGUF_SCALAR_WIDTHS:
-            f.seek(_GGUF_SCALAR_WIDTHS[elem_type] * count, 1)
-        else:
-            for _ in range(count):
-                _skip_gguf_value(f, elem_type)
-    else:
-        f.seek(_GGUF_SCALAR_WIDTHS[vtype], 1)
-
-
-def _gguf_arch_uint(path: str, field: str) -> tuple[str | None, int | None]:
-    try:
-        with open(path, "rb") as f:
-            if f.read(4) != b"GGUF":
-                return None, None
-            f.read(4)
-            _, kv_count = struct.unpack("<QQ", f.read(16))
-            arch = None
-            values: dict[str, int] = {}
-            for _ in range(kv_count):
-                key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8")
-                vtype = struct.unpack("<I", f.read(4))[0]
-                if key == "general.architecture" and vtype == 8:
-                    arch = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8")
-                elif key.endswith(f".{field}") and vtype in (4, 10):
-                    values[key] = int.from_bytes(f.read(_GGUF_SCALAR_WIDTHS[vtype]), "little")
-                else:
-                    _skip_gguf_value(f, vtype)
-                if arch is not None and f"{arch}.{field}" in values:
-                    return arch, values[f"{arch}.{field}"]
-    except (OSError, struct.error, UnicodeDecodeError, KeyError, ValueError):
-        return None, None
-    return arch, None
-
-
-def _gguf_context_length(path: str) -> int | None:
-    return _gguf_arch_uint(path, "context_length")[1] or None
 
 
 _GGUF_POOLING = {1: "mean", 2: "cls", 3: "last"}
@@ -121,23 +75,14 @@ def _embed_host(host: str) -> str:
     return (v4 or ips or [host])[0]
 
 
-@lru_cache(maxsize = 32)
-def _gguf_pooling_at(path: str, mtime_ns: int, size: int) -> str:
-    arch, value = _gguf_arch_uint(path, "pooling_type")
-    if value in _GGUF_POOLING:
-        return _GGUF_POOLING[value]
+def _gguf_pooling(path: str) -> str:
+    from utils.models.gguf_metadata import read_gguf_arch_uint, read_gguf_architecture
+
+    value = read_gguf_arch_uint(path, "pooling_type")
     if value is None:
         # Older Nomic embedders omit pooling metadata; unknown archs keep legacy CLS.
-        return _GGUF_POOLING_DEFAULT.get((arch or "").lower(), "cls")
-    return "cls"
-
-
-def _gguf_pooling(path: str) -> str:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return "cls"
-    return _gguf_pooling_at(path, st.st_mtime_ns, st.st_size)
+        return _GGUF_POOLING_DEFAULT.get((read_gguf_architecture(path) or "").lower(), "cls")
+    return _GGUF_POOLING.get(value, "cls")
 
 
 def _resolve_entrypoint(binary: str) -> str:
@@ -180,7 +125,7 @@ class LlamaServerBackend:
         self._operation_condition = threading.Condition()
         self._active_operations = 0
         self._operation_local = threading.local()
-        # Repo/pooling of this thread's last encode; the shared backend may switch models meanwhile.
+        # This thread's last encode: the shared backend may switch models.
         self._served_identity_local = threading.local()
         self._closed = False
         self._process: subprocess.Popen | None = None
@@ -486,7 +431,7 @@ class LlamaServerBackend:
         return None if path is None else _gguf_pooling(path)
 
     def _resolve_model_path(self, model_name: str | None = None) -> str:
-        """Uses the caller's pinned model: the live setting could resolve other weights."""
+        """The caller's pinned model: the live setting could resolve other weights."""
         account_path(model_name, reference = True)
         model = model_name or config.effective_embedding_model()
         # Captured once, so a mid-download setting change reads as stale.
@@ -501,7 +446,7 @@ class LlamaServerBackend:
         local = self._resolve_local_gguf(model)
         if local is not None:
             return self._adopt_model_path(local, desired)
-        # Identity lacks the file: a preferred variant cached later would swap weights under the same tag.
+        # Identity lacks the file: a variant cached later would swap weights under the same tag.
         planned = self._planned_family_path(model, desired)
         if planned is not None:
             try:
@@ -515,7 +460,7 @@ class LlamaServerBackend:
         # Preferred repo only: a fallback-cached file must not beat a resolvable companion.
         cached = self._resolve_cached_gguf(desired)
         if cached is not None:
-            # Retire the pending marker, or the model stays cache-only and an eviction reads as "never downloaded".
+            # Retire the pending marker, or an eviction reads as "never downloaded".
             try:
                 from utils.embedding_model_settings import clear_stored_download_pending
                 clear_stored_download_pending(model)
@@ -528,7 +473,7 @@ class LlamaServerBackend:
         except Exception:  # noqa: BLE001 - old/unavailable settings store
             download_pending = False
         if download_pending:
-            # A published repo may not carry the configured quant, so accept any complete cached quant; never
+            # A repo may lack the configured quant, so accept any complete cached quant; never
             # fall through to the online loader while the transfer is pending or cancelled.
             cached = self._resolve_cached_gguf(desired, require_variant = False)
             if cached is not None:
@@ -601,7 +546,7 @@ class LlamaServerBackend:
     _LIST_DEADLINE_S = 20.0
 
     def _resolve_uncached_model_path(self, desired: str, candidates: list[str]) -> str:
-        """list_repo_files has no timeout, so the listing needs a deadline."""
+        """list_repo_files has no timeout, so it needs a deadline."""
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
         from utils.utils import call_with_deadline
@@ -696,7 +641,7 @@ class LlamaServerBackend:
         pooling: str | None = None,
         mmproj: str | None = None,
     ) -> list[str]:
-        # No --embd-normalize (missing in some builds; Python normalizes); --fit off keeps ctx fixed.
+        # No --embd-normalize (some builds lack it; Python normalizes); --fit off keeps ctx fixed.
         cmd = [
             binary,
             "-m",
@@ -753,7 +698,7 @@ class LlamaServerBackend:
             if _pinned:
                 from core.inference.llama_cpp import LlamaCppBackend
 
-                # prefer_rocr: a HIP-only mask still lets HSA enumerate, and die on, the unsupported agent.
+                # prefer_rocr: a HIP-only mask lets HSA enumerate, and die on, the unsupported agent.
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )
@@ -1485,7 +1430,9 @@ class LlamaServerBackend:
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             if self._max_tokens is None and self._model_path:
-                limit = _gguf_context_length(self._model_path)
+                from utils.models.gguf_metadata import read_gguf_arch_uint
+
+                limit = read_gguf_arch_uint(self._model_path, "context_length")
                 running = self._server_context()
                 if limit and running:
                     limit = min(limit, running)

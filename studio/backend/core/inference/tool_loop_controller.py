@@ -1022,6 +1022,32 @@ def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
 
+_STUDIO_NOTE = re.compile(
+    r"\[(?:No room in the window for this result, so |[^\n\]]+ returned exactly this "
+    r"(?:\d+ times; it will not change|for the last \d+ calls))[^\n]*\]"
+    r"|Hint: (?:that absolute path does not exist in this sandbox\.|Full access is on, "
+    r"|'[^\n]*' does not exist on this machine\.|[^\n]* was missing and is installed now\.)[^\n]*"
+    # Quotes what the installer printed, which can be many lines.
+    r"|Hint: [^\n]* is needed and could not be installed \([\s\S]*"
+)
+
+
+def own_output(result: str) -> str:
+    """A result without the notes Studio wrote under it."""
+    if is_tool_error(result):
+        above, _, after = result.rpartition(TOOL_ERROR_NUDGE)
+        # Followed by anything but a further note, it is a quote in the output.
+        if above and (not after or after.startswith("\n\n")):
+            result = above
+    while True:
+        result = result.rstrip()
+        starts = (result.rfind("\n["), result.rfind("\nHint: "))
+        note = next((s for s in starts if s > 0 and _STUDIO_NOTE.fullmatch(result, s + 1)), None)
+        if note is None:
+            return result
+        result = result[:note]
+
+
 TOOL_MODEL_SUFFIX_KEY = "studio_model_suffix"
 
 

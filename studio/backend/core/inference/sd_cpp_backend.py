@@ -3509,27 +3509,10 @@ def _unmeasured_card_free_mib(
 
 
 def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
-    import subprocess
+    from utils.hardware.nvidia import query_rows
 
-    from utils.hardware.nvidia import _nvidia_smi_executable
-
-    smi = shutil.which("nvidia-smi") or shutil.which(_nvidia_smi_executable())
-    if not smi:
-        return None, None
-    out = subprocess.run(
-        [
-            smi,
-            "--query-gpu=memory.total,memory.used,mig.mode.current",
-            "--format=csv,noheader,nounits",
-        ],
-        capture_output = True,
-        text = True,
-        encoding = "utf-8",
-        errors = "replace",
-        timeout = 10,
-    )
-    rows = [r.split(",") for r in out.stdout.strip().splitlines() if r.strip()]
-    if out.returncode != 0 or len(rows) != 1 or rows[0][2].strip().lower() == "enabled":
+    rows = query_rows("memory.total,memory.used,mig.mode.current", timeout = 10)
+    if not rows or len(rows) != 1 or rows[0][2].lower() == "enabled":
         return None, None
     total, used = int(float(rows[0][0])), int(float(rows[0][1]))
     return max(total - used, 0), total
@@ -3667,6 +3650,9 @@ def _shared_gpu_flags(
         "the processor from its file",
         _SHARED_GPU_COMPUTE_MIB - spare,
     )
+    if sys.platform == "win32" and spare >= 0:
+        # The weights fit without mapping, which on Windows counts them a second time.
+        mapped = _SHARED_GPU_FLAGS
     return mapped + attention + _shared_gpu_vae_tile(files, binary, family, ordinal)
 
 

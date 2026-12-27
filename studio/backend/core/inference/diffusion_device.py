@@ -457,12 +457,12 @@ def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
 
 def _h3_encoder_fits_ram(request: Any, small: bool) -> bool:
     """RAM can hold MiniMax-H3's text encoder beside the streamed denoiser."""
-    from .diffusion_memory import _available_system_memory_mib
+    from .diffusion_memory import _allocatable_host_memory_mib
     from .diffusion_minimax_h3_image import dit_gb_for, h3_image_te_scheme, te_gb_for
 
     encoder = h3_image_te_scheme(getattr(request, "text_encoder_quant", None))
     need_gb = dit_gb_for("int8" if small else None) + te_gb_for(encoder) + 4.0  # as plan_placement
-    return (_available_system_memory_mib() or 0) * 2**20 >= need_gb * 1e9
+    return (_allocatable_host_memory_mib() or 0) * 2**20 >= need_gb * 1e9
 
 
 def card_rule(request: Any, fam: Any) -> dict[str, Any]:

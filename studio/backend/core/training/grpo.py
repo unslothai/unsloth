@@ -162,10 +162,58 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+_EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
+_UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"
+_UNIT_SPACE = r"(?:~|\\[,:;! ]|\\(?:q?quad|enspace|(?:neg)?(?:thin|med|thick)space)\b)"
+_AFTER_QUANTITY = rf"(?:(?<=[\d}}π)$])|(?<=(?<![A-Za-z])pi))(?:\s|{_UNIT_SPACE})+"
+_UNIT = (
+    r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
+    r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
+    rf"|sec(?=(?:\s*\}})?{_UNIT_POWER}(?:[\s}}$.,;:!?)]|\\[)\]])*$))"
+)
+_UNIT_WRAPPER = r"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)"
+_UNIT_SYMBOL = r"(?:kg|g|[cdkmnµμ]?m|[sNJW]|ft|in)"
+_UNIT_FACTOR = (
+    rf"(?:{_UNIT_SYMBOL}|{_UNIT_WRAPPER}\s*\{{\s*{_UNIT_SYMBOL}(?:{_UNIT_POWER})?\s*\}})"
+    rf"(?:{_UNIT_POWER})?"
+)
+_UNIT_PAIR = rf"{_UNIT_FACTOR}\s*[/·*]\s*{_UNIT_FACTOR}(?![A-Za-z])"
+_UNIT_RATIO = rf"\\[dt]?frac\s*\{{\s*{_UNIT_FACTOR}\s*\}}\s*\{{\s*{_UNIT_FACTOR}\s*\}}"
+_UNIT_EXPONENT = _re.compile(
+    rf"(?:{_AFTER_QUANTITY}|(?<=[\d}}π$])|(?<=\\\())(?:{_UNIT_PAIR}|{_UNIT_RATIO})"
+    rf"|{_UNIT_WRAPPER}\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"
+    rf"(?:\s*\}}{_UNIT_POWER}|{_UNIT_POWER}\s*\}})"
+    rf"|(?:(?<![A-Za-z\\]){_UNIT}"
+    rf"|{_AFTER_QUANTITY}[ms]"
+    rf"|(?<![A-Za-z])(?:kg|g|[ckm]?m|N|J|W)[/·*][ms]){_UNIT_POWER}"
+)
+_UNIT_SPAN = _re.compile(
+    _AFTER_QUANTITY + r"(?:\$\$([^$\n]+)\$\$|\$([^$\n]+)\$|\\\(([^()\n]+)\\\)|\\\[([^\[\]\n]+)\\\])"
+)
+
+
+def _strip_unit_span(match) -> str:
+    inner = match[match.lastindex]
+    if "^" not in inner and "**" not in inner:
+        return match[0]
+    unit = inner.strip()
+    start = match.start(match.lastindex) + len(inner) - len(inner.lstrip())
+    power = _UNIT_EXPONENT.match(match.string, start)
+    if (power and power[0] == unit) or _re.fullmatch(rf"[ms]{_EXPONENT}", unit):
+        return " "
+    return match[0]
+
+
+def _without_unit_exponents(text: str) -> str:
+    if "^" not in text and "**" not in text:
+        return text
+    plain = _UNIT_SPAN.sub(_strip_unit_span, text) if "$" in text or "\\" in text else text
+    plain = _UNIT_EXPONENT.sub(lambda m: " " if "^" in m[0] or "**" in m[0] else m[0], plain)
+    return plain if _re.search(r"[\dπ]|\bpi\b", plain) else text
 
 
 def _last_number_text(text: str) -> Optional[str]:
-    found = _NUMBER.findall(text or "")
+    found = _NUMBER.findall(_without_unit_exponents(text or ""))
     return found[-1] if found else None
 
 
@@ -305,7 +353,8 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
 
 
 def _plain_math(text: str) -> str:
-    text = _LATEX_GROUP_COMMA.sub(",", text.replace("\N{MINUS SIGN}", "-"))
+    text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
+    text = _LATEX_GROUP_COMMA.sub(",", text)
     return _FRAC_SHORTHAND.sub(
         lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
     )
@@ -342,7 +391,8 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
 _ROOT_OR_PI = _re.compile(
     rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
-    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*(?:\{{(-?{_DECIMAL})\}}|\((-?{_DECIMAL})\)|(-?{_DECIMAL})))"
+    rf"(?:(?:\\pi|π|pi)|(?:\\sqrt|sqrt|√)\s*"
+    rf"(?:\{{\s*(-?{_DECIMAL})\s*\}}|\(\s*(-?{_DECIMAL})\s*\)|(-?{_DECIMAL})))"
 )
 
 
@@ -352,8 +402,13 @@ def _root_or_pi_number(text: str):
     if not any(mark in text for mark in markers):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
-    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    text = text.replace("\N{MINUS SIGN}", "-")
+    plain = _without_unit_exponents(text)
+    lines = reversed(plain.splitlines())
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    removed_unit = plain != text
+    if removed_unit:
+        answer = _re.sub(_UNIT_SPACE, " ", answer)
     answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
@@ -380,6 +435,8 @@ def _root_or_pi_number(text: str):
         sign = ""
         if not slash:
             bottom = "1"
+    if removed_unit and not bottom.strip():
+        bottom = "1"
 
     def factor(part):
         part = part.strip()

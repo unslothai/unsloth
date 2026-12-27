@@ -32,7 +32,7 @@ export function useGpuRenderingSetting({
   const { settings: status, error, setError, saving } = setting;
   const [restarting, setRestarting] = useState(false);
 
-  // Re-selecting the current value is how "Try GPU again" clears the fallback.
+  // "Try GPU again" saves the same value to clear the fallback.
   const update = (next: GpuRenderingSetting) =>
     setting.save(() => updateGpuRendering(next));
 
