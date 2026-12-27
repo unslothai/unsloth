@@ -1145,11 +1145,16 @@ export function ChatProvidersSettings({
       : baseUrl;
   }
 
+  function savedServerUrl(provider: ExternalProviderConfig): string {
+    const entry = registryByType.get(toExternalBackendProviderType(provider.providerType));
+    return provider.baseUrl || entry?.base_url || "";
+  }
+
   function savedKeyStaysBehind(): boolean {
     if (!editingProvider || clearApiKeyRequested) return false;
     try {
       return pointsToAnotherServer(
-        editingProvider.baseUrl,
+        savedServerUrl(editingProvider),
         parseBaseUrlForProvider(baseUrlDraft, false, providerType),
       );
     } catch {
@@ -1772,7 +1777,7 @@ export function ChatProvidersSettings({
         isEditingCustomProvider,
         existing.providerType,
       );
-      if (credentialEdit.action === "keep" && pointsToAnotherServer(existing.baseUrl, baseUrl)) {
+      if (credentialEdit.action === "keep" && pointsToAnotherServer(savedServerUrl(existing), baseUrl)) {
         throw new Error(OTHER_SERVER_MESSAGE);
       }
       const maxOutputTokens = supportsMaxOutputTokens
