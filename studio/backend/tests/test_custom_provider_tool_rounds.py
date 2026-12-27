@@ -4,6 +4,7 @@
 """Tool rounds against a real local server that refuses invalid UTF-8 and unanswered calls (#27193)."""
 
 import asyncio
+import contextlib
 import json
 import sys
 
@@ -143,6 +144,52 @@ def test_a_request_the_server_worked_on_is_not_sent_again(monkeypatch):
     asyncio.run(run())
 
 
+def test_only_streamed_chats_and_reads_are_sent_again():
+    async def run(ask):
+        async with _Server() as server, SteadyAsyncClient() as client:
+            url, body = f"{server.url}/images/generations", {"messages": _USER}
+            await client.post(url, json = body)
+            with contextlib.suppress(httpx.RemoteProtocolError):
+                await ask(client, url, body)
+            return server.requests
+
+    async def post(client, url, body):
+        await client.post(url, json = body)
+
+    async def get(client, url, body):
+        await client.request("GET", url, json = body)
+
+    async def stream(client, url, body):
+        async with client.stream("POST", url, json = body):
+            pass
+
+    assert [asyncio.run(run(ask)) for ask in (post, get, stream)] == [2, 3, 3]
+
+
+def test_a_slow_upload_does_not_count_as_work_of_the_server(monkeypatch):
+    monkeypatch.setattr("core.inference.steady_http._STALE_CONNECTION_S", 0.2)
+
+    async def upload():
+        await asyncio.sleep(0.4)
+        yield b"{}"
+
+    class Body(httpx.AsyncByteStream):
+        def __aiter__(self):
+            return upload()
+
+    async def run():
+        async with _Server() as server, SteadyAsyncClient() as client:
+            url = f"{server.url}/chat/completions"
+            await client.post(url, json = {"messages": _USER})
+            request = client.build_request("POST", url, headers = {"Content-Length": "2"})
+            request.stream = Body()
+            with contextlib.suppress(httpx.RemoteProtocolError):
+                await client.send(request, stream = True)
+            return server.requests
+
+    assert asyncio.run(run()) == 3
+
+
 def test_a_fresh_connection_that_drops_is_not_tried_again():
     async def run():
         seen = 0
@@ -168,7 +215,8 @@ def test_a_client_closed_during_a_request_reports_the_connection():
             client = SteadyAsyncClient()
             url, body = f"{server.url}/chat/completions", {"messages": _USER}
             await client.post(url, json = body)
-            waiting = asyncio.create_task(client.post(url, json = body))
+            request = client.build_request("POST", url, json = body)
+            waiting = asyncio.create_task(client.send(request, stream = True))
             await asyncio.sleep(0.2)
             await client.aclose()
             with pytest.raises(httpx.HTTPError):
@@ -188,7 +236,7 @@ def test_a_failure_before_anything_was_sent_is_not_tried_again():
     async def run():
         async with SteadyAsyncClient(transport = httpx.MockTransport(fail)) as client:
             with pytest.raises(httpx.ReadError):
-                await client.post("http://server.example/", json = {})
+                await client.get("http://server.example/")
 
     asyncio.run(run())
 
