@@ -54,7 +54,7 @@ def test_entry_lookup_respects_switch_and_expert_floor():
     assert lc._resident_moe_ubatch_entry("nemochonk", env = {}, ext_default = True) is None
 
 
-def test_spark_win_default_cell_needs_windows_integrated_gemma4_and_unset_switch():
+def test_spark_win_default_cell_needs_windows_integrated_gpu_and_unset_switch():
     def default(
         arch = "gemma4",
         n = 128,
@@ -71,7 +71,10 @@ def test_spark_win_default_cell_needs_windows_integrated_gemma4_and_unset_switch
     assert not default(shared = False)
     assert not default(n = 8)
     assert not default(arch = "nemochonk")
-    assert not default(arch = "qwen4exp")
+    assert default(arch = "qwen4exp", n = 256)
+    assert not default(arch = "qwen4exp", n = 256, windows = False)
+    assert not default(arch = "qwen4exp", n = 256, shared = False)
+    assert not default(arch = "qwen4exp", n = 256, env = {SWITCH: "0"})
     assert not default(env = {SWITCH: "0"})
     # =1 is the explicit opt-in path, not the default cell.
     assert not default(env = {SWITCH: "1"})
@@ -205,6 +208,71 @@ def test_gb10_linux_and_96gb_nemochonk_and_gemma4_ubatch_without_context_loss(tm
     )
 
 
+def _spark_win_cell(model: str, profile: str = "spark_win") -> dict:
+    return dict(
+        id = f"cuda-win|{model}|v110|g4|r64|{profile}",
+        group = "cuda-win",
+        model = model,
+        vram_gb = 110,
+        gen = 4,
+        ram_gb = 64,
+        profile = profile,
+    )
+
+
+def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
+    # The machine as measured, with what the current llama.cpp release supports.
+    profile = {
+        k: v
+        for k, v in H.PROFILES["spark_win"].items()
+        if k not in ("hide", "prebuilt", "release_tag") and not k.endswith("_lib")
+    }
+    cell = _spark_win_cell("qwen4_35b_a3b_q4kxl", "spark_now")
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {lc._QWEN4_UBATCH_ENV: "0"}, release)],
+        {"spark_now": profile},
+    )
+    now, off = (p[cell["id"]][2] for p in plans)
+    assert H.flag(now, "-ub", "--ubatch-size") == "4096"
+    assert int(H.flag(now, "-b", "--batch-size")) >= 4096
+    assert H.flag(now, "--spec-draft-n-ubatch") == "512"
+    assert H.flag(off, "-ub", "--ubatch-size") is None
+    # Auto's context may move by a rounding step, never down.
+    assert 0 <= int(H.flag(now, "-c", "--ctx-size")) - int(H.flag(off, "-c", "--ctx-size")) <= 1024
+    for flag in ("--parallel", "--fit", "--spec-type", "--spec-draft-n-max", "--cache-ram"):
+        assert H.flag(now, flag) == H.flag(off, flag), flag
+
+
+@pytest.mark.parametrize(
+    "commit, need, short, slack, trimmable, left",
+    [
+        (56000, 52039, 3896, 0, 9000, 7857),
+        (56000, 52039, 3896, 0, 1000, 4961),  # Auto keeps 70% of its context, so it gives back less
+        (56000, 48000, 4096, 5000, 9000, 8000),  # room is left already: Auto gives nothing back
+        (None, 1000, 0, 0, 0, 0),
+    ],
+)
+def test_commit_left_after_auto_gives_context_back(
+    monkeypatch, commit, need, short, slack, trimmable, left
+):
+    B = lc.LlamaCppBackend
+    monkeypatch.setattr(B, "_WINDOWS_COMMIT_FREE_MIB", {} if commit is None else {0: commit})
+    monkeypatch.setattr(B, "_available_system_memory_mib", staticmethod(lambda: 60000))
+    assert (
+        B._windows_commit_after_trim_mib(
+            object.__new__(B),
+            [(0, 1, 1)],
+            need,
+            short_mib = short,
+            slack_mib = slack,
+            trimmable_mib = trimmable,
+        )
+        == left
+    )
+
+
 def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp_path):
     win_cells = [
         dict(
@@ -231,9 +299,11 @@ def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp
         cid = cell["id"]
         assert "ub=-" in off[cid][1], (cid, off[cid][1])
         off_ctx = H.flag(off[cid][0]["argv"], "-c", "--ctx-size")
-        assert H.flag(default[cid][0]["argv"], "-c", "--ctx-size") == off_ctx
-        assert H.flag(on[cid][0]["argv"], "-c", "--ctx-size") == off_ctx
-        if cid != gemma_cid:
+        for plan in (default, on):
+            ctx = H.flag(plan[cid][0]["argv"], "-c", "--ctx-size")
+            # Qwen4's larger micro-batch comes with shared compute buffers, which may leave more room.
+            assert ctx == off_ctx or ("qwen4" in cid and int(ctx) > int(off_ctx))
+        if cid != gemma_cid and "qwen4" not in cid:
             assert default[cid][1] == off[cid][1], (cid, default[cid][1], off[cid][1])
     for plans in (default, on):
         assert H.flag(plans[gemma_cid][0]["argv"], "-ub", "--ubatch-size") == "2048", plans[
@@ -243,8 +313,8 @@ def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp
         tmp_path, "cuda-win", [win_cells[0]], {lc._GEMMA4_UBATCH_ENV: "0"}
     )
     assert gemma_off[gemma_cid][1] == off[gemma_cid][1]
-    # Qwen4 and Inkling-2 saturate commit on Auto, so they stay at ubatch 512 to keep context.
-    for sat_model in ("qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl", "inkling2_mini_q4kxl_dspark"):
+    # Inkling-2 saturates commit on Auto, so it stays at ubatch 512 to keep its context.
+    for sat_model in ("inkling2_mini_q4kxl", "inkling2_mini_q4kxl_dspark"):
         sat_cid = f"cuda-win|{sat_model}|v110|g4|r64|spark_win"
         assert H.flag(on[sat_cid][0]["argv"], "-ub", "--ubatch-size") is None, on[sat_cid][1]
 
