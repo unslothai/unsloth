@@ -111,3 +111,25 @@ def test_layers_of_an_eager_model_stay_eager_in_a_wrapped_class(monkeypatch):
     monkeypatch.setattr(bc, "_layers", lambda model: [(layer, False)])
     assert bc.patch_block_compile(_load(**{COMPILE: "partial"})) == []
     assert layer._unsloth_block_mode == bc._OFF
+
+
+def test_a_loaded_adapter_tells_the_model_inside():
+    """generate() of a PeftModel runs on the model inside, and a loaded adapter skips get_peft_model."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from unsloth.models import _block_compile as bc
+
+    sizes = dict(vocab_size = 8, hidden_size = 8, intermediate_size = 8, num_attention_heads = 2)
+    inner = LlamaForCausalLM(LlamaConfig(num_hidden_layers = 1, **sizes))
+    assert len(bc._layers(inner)) == 1
+
+    @_restore_load_scoped_env
+    def from_pretrained():
+        os.environ.update({COMPILE: "partial", STATIC: "1"})
+        return get_peft_model(inner, LoraConfig(target_modules = ["q_proj"])), None
+
+    model = from_pretrained()[0]
+    assert load_disables_compile(model) and load_disables_compile(inner)
+    assert load_env(inner, STATIC) == "1"
+    assert inner.model.layers[0].__dict__["_unsloth_block_mode"] == bc._OFF
