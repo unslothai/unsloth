@@ -1669,7 +1669,7 @@ class ToolLoopController:
             for call in tool_calls or ()
         )
         self._pictures = None
-        if pictures > 1:
+        if pictures:
             from .chat_media_swap import PictureBatch
             self._pictures = PictureBatch()
 

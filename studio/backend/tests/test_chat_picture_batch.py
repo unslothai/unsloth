@@ -295,10 +295,20 @@ def test_an_edit_of_the_new_picture_uses_the_same_load(studio):
     assert studio.steps().count("image.load") == 1
 
 
-def test_one_picture_brings_chat_back_as_before(studio):
-    reply = Reply(studio, _calls("a"))
-    assert reply.run(0) == "Generated a"
-    assert studio.box["chat"].resident
+def test_one_picture_is_shown_before_the_chat_model_is_back(monkeypatch, studio):
+    streams = [
+        [_sse({"tool_calls": _calls("a")}), _finish("tool_calls"), _done()],
+        [_sse({"content": "Here it is."}), _finish("stop"), _done()],
+    ]
+    backend = _make_backend(monkeypatch, streams, [])
+    monkeypatch.setattr("core.inference.tools.execute_tool", studio.execute)
+    chat_was_back = {}
+    for event in backend.generate_chat_completion_with_tools(
+        messages = [{"role": "user", "content": "draw"}], tools = TOOLS, max_tool_iterations = 1
+    ):
+        chat_was_back.setdefault(event["type"], bool(studio.box) and studio.box["chat"].resident)
+    assert (chat_was_back["tool_end"], chat_was_back["content"]) == (False, True)
+    assert studio.steps() == ["chat.unload", "image.load", "image.generate", "chat.reload"]
 
 
 def test_an_image_model_that_fits_beside_the_chat_is_not_held(monkeypatch, studio):
