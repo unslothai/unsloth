@@ -417,6 +417,91 @@ def test_a_chat_model_gets_the_card_of_a_kept_picture_model(monkeypatch):
     assert stopped and backend._state is None
 
 
+OUT_OF_MEMORY = "sd-server generation failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
+
+
+@pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])
+@pytest.mark.parametrize("error", [None, OUT_OF_MEMORY])
+def test_a_card_that_filled_up_after_the_load_still_makes_the_picture(monkeypatch, flags, error):
+    """The weights go back to RAM, then the memory limit is tried as for any model there."""
+    from test_sd_cpp_backend import _VRAM_REFUSAL, _gen_kwargs, _vram_refusal_backend
+
+    in_ram = ("--offload-to-cpu", *(f for f in flags if f not in ("--params-backend", "te=cpu")))
+    for refusals, starts in ((1, 1), (2, 1 if error else 2)):
+        backend, events = _vram_refusal_backend(
+            monkeypatch,
+            refusals = refusals,
+            error = error or _VRAM_REFUSAL,
+            planned_free_mib = {"Vulkan0": 20_000},
+        )
+        backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = flags)
+        if error and refusals == 2:
+            with pytest.raises(RuntimeError, match = "ErrorOutOfDeviceMemory"):
+                backend._generate_server(backend._state, **_gen_kwargs())
+        else:
+            assert backend._generate_server(backend._state, **_gen_kwargs())[0]
+        started = [e[1:] for e in events if e[0] == "start"]
+        assert [offload for _extra, offload in started] == [in_ram] * starts
+        assert started[0][0] == ()
+        assert backend._state.offload_flags == in_ram
+
+
+@pytest.mark.parametrize("fits_in_ram", [True, False])
+@pytest.mark.parametrize("error", [None, OUT_OF_MEMORY])
+def test_a_picture_by_the_command_line_tool_also_falls_back_to_ram(monkeypatch, error, fits_in_ram):
+    from test_sd_cpp_backend import _VRAM_REFUSAL, _FakeEngine, _loaded_backend
+
+    error = error or _VRAM_REFUSAL
+    plans = []
+
+    class Engine(_FakeEngine):
+        def generate(self, *args, **kwargs):
+            plans.append(tuple(kwargs["offload"]))
+            if "--offload-to-cpu" not in plans[-1] or not fits_in_ram:
+                raise RuntimeError(error)
+            return super().generate(*args, **kwargs)
+
+    backend = _loaded_backend(engine = Engine())
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    in_ram = ("--offload-to-cpu", "--clip-on-cpu", *RESIDENT[3:])
+    request = {"prompt": "x", "steps": 4, "seed": 1, "batch_size": 2}
+    if fits_in_ram:
+        assert len(backend.generate(**request)["images"]) == 2
+        assert plans == [RESIDENT, in_ram, in_ram]
+    else:
+        with pytest.raises(RuntimeError):
+            backend.generate(**request)
+        assert plans == [RESIDENT, in_ram]
+    assert backend._state.offload_flags == in_ram
+
+
+@pytest.mark.parametrize(
+    "error", ["sd-server generation failed: invalid sampler", "host malloc failed"]
+)
+def test_another_error_leaves_the_weights_on_the_card(monkeypatch, error):
+    from test_sd_cpp_backend import _gen_kwargs, _vram_refusal_backend
+
+    backend, events = _vram_refusal_backend(monkeypatch, refusals = 1, error = error)
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    with pytest.raises(RuntimeError, match = error):
+        backend._generate_server(backend._state, **_gen_kwargs())
+    assert not events and backend._state.offload_flags == RESIDENT
+
+
+def test_a_kept_model_that_moves_to_the_processor_decodes_in_tiles(monkeypatch):
+    from test_sd_cpp_backend import _gen_kwargs, _vram_refusal_backend
+
+    lost = "sd-server generation failed: vk::Queue::submit: ErrorDeviceLost"
+    backend, events = _vram_refusal_backend(monkeypatch, refusals = 2, error = lost)
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    monkeypatch.setattr(bk, "find_sd_server_binary", lambda: "/bin/sd-server")
+    monkeypatch.setattr(bk, "_device_loss_cpu_fallback_applies", lambda _state: True)
+    backend._generate_server(backend._state, **_gen_kwargs())
+    extra, offload = [e[1:] for e in events if e[0] == "start"][-1]
+    assert extra == tuple(bk.CPU_BACKEND_FLAGS)
+    assert offload[0] == "--offload-to-cpu" and "--vae-tiling" in offload
+
+
 @pytest.mark.parametrize("flags", [RESIDENT, RESIDENT[1:]])
 def test_the_processor_backend_drops_the_plan_of_the_card(flags):
     assert bk._cpu_backend_offload(flags, types.SimpleNamespace(), "/sd/sd-cli") == []

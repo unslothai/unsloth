@@ -3970,6 +3970,21 @@ def _weights_on_card(flags: Any) -> bool:
     return flags[n : n + 2] == _SHARED_GPU_FLAGS[1:]
 
 
+def _weights_off_card(state: Any) -> Any:
+    """The offload a Vulkan load that keeps its weights on the card had without that; else the same object."""
+    flags = tuple(getattr(state, "offload_flags", ()) or ())
+    if getattr(state, "device", None) != "vulkan" or not _weights_on_card(flags):
+        return state
+    n = 1 if flags[:1] == _SHARED_GPU_FLAGS[:1] else 0
+    return replace(state, offload_flags = ("--offload-to-cpu", *flags[:n], *flags[n + 2 :]))
+
+
+def _card_ran_out(error_text: str) -> bool:
+    return sd_cpp_args_mod.is_vram_refusal_text(error_text) or sd_cpp_args_mod.is_device_oom_text(
+        error_text
+    )
+
+
 def _card_resident_flags(
     offload: Sequence[str],
     files: Any,
@@ -6651,6 +6666,10 @@ class SdCppDiffusionBackend:
                                         payload,
                                         _vae_tile(state, server, out_w, out_h, bool(ref_pngs)),
                                     )
+                        if server is None:
+                            server, in_ram = self._restart_server_off_card(state, str(exc), cancel)
+                            if server is not None:
+                                state = replace(state, offload_flags = in_ram)
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -6667,7 +6686,9 @@ class SdCppDiffusionBackend:
                                 state,
                                 device = "cpu",
                                 offload_flags = tuple(
-                                    without_device_backend_flags(state.offload_flags)
+                                    without_device_backend_flags(
+                                        _weights_off_card(state).offload_flags
+                                    )
                                 ),
                                 physical_gpu_id = None,
                                 multi_gpu = None,
@@ -6829,6 +6850,47 @@ class SdCppDiffusionBackend:
             extra_args = state.vram_budget_args(),
         )
 
+    def _restart_server_off_card(
+        self, state: _SdState, error_text: str, cancel: threading.Event
+    ) -> tuple[Optional[SdCppServer], tuple[str, ...]]:
+        """The card filled up after the load, or this picture needs more: the weights go back to RAM."""
+        in_ram = _weights_off_card(state)
+        if in_ram is state or not _card_ran_out(error_text):
+            return None, ()
+        if self._cpu_backend_forced or state.server is None or cancel.is_set():
+            return None, ()
+        if not self._begin_replacement(state):
+            return None, ()
+        logger.warning(
+            "sd-server ran out of graphics memory with the model kept on the card; restarting it with the model in "
+            "RAM. Details: %s",
+            error_text[:300],
+        )
+        state.server.stop()
+        server = SdCppServer(state.server.binary)
+        with self._lock:
+            self._pending_server = server
+        offload = _with_mmap_when_ram_short(
+            in_ram.offload_flags,
+            state.files,
+            server.binary,
+            state.device,
+            cancel,
+            getattr(state.family, "name", None),
+        )
+        started = self._start_replacement(
+            state,
+            server,
+            cancel,
+            vae_format = state.vae_format,
+            offload = offload,
+            native_speed = state.native_speed,
+            threads = state.threads,
+            env = state.spawn_env(),
+            extra_args = state.vram_budget_args(),
+        )
+        return started, offload
+
     def _ended_for_job(self, state: _SdState) -> bool:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
         return getattr(state.server, "ended_for_job", False) is True
@@ -6843,7 +6905,7 @@ class SdCppDiffusionBackend:
             extra_args = state.vram_budget_args()
             if self._cpu_backend_forced:
                 offload = _cpu_backend_offload(
-                    state.offload_flags,
+                    _weights_off_card(state).offload_flags,
                     state.files,
                     old_server.binary,
                     getattr(state.family, "name", None),
@@ -7007,7 +7069,7 @@ class SdCppDiffusionBackend:
             vae_format = state.vae_format,
             # Drop the device pin: sd.cpp joins --backend values and diffusion=CUDA0 outranks the cpu default.
             offload = _cpu_backend_offload(
-                state.offload_flags,
+                _weights_off_card(state).offload_flags,
                 state.files,
                 server_binary,
                 getattr(state.family, "name", None),
@@ -7059,6 +7121,13 @@ class SdCppDiffusionBackend:
         ref_image_args = _request_ref_image_args(state, bool(ref_pngs))
         if ref_image_args:
             extra_args += ["--ref-image-args", ref_image_args]
+
+        def _offload_args(state: _SdState) -> Optional[list[str]]:
+            tile = _vae_tile(state, engine, int(width), int(height), bool(ref_pngs))
+            return [
+                *sd_cpp_args_mod.with_vae_tile(state.offload_flags, tile),
+                *state.vram_budget_args(),
+            ] or None
 
         images = []
         seeds: list[int] = []
@@ -7124,14 +7193,7 @@ class SdCppDiffusionBackend:
                         state.files,
                         params,
                         output_path = out_path,
-                        offload = [
-                            *sd_cpp_args_mod.with_vae_tile(
-                                state.offload_flags,
-                                _vae_tile(state, engine, int(width), int(height), bool(ref_pngs)),
-                            ),
-                            *state.vram_budget_args(),
-                        ]
-                        or None,
+                        offload = _offload_args(state),
                         native_speed = state.native_speed,
                         threads = state.threads,
                         extra_args = extra_args or None,
@@ -7147,7 +7209,20 @@ class SdCppDiffusionBackend:
                     try:
                         oneshot()
                     except RuntimeError as exc:
-                        if not (
+                        in_ram = _weights_off_card(state)
+                        if in_ram is not state and _card_ran_out(str(exc)) and not cancel.is_set():
+                            logger.warning(
+                                "sd-cli ran out of graphics memory with the model kept on the card; retrying with "
+                                "the model in RAM. Details: %s",
+                                str(exc)[:300],
+                            )
+                            with self._lock:
+                                if self._state is state:
+                                    self._state = in_ram
+                            media_load_ids.forget_key("diffusion")
+                            state = in_ram
+                            oneshot(offload = _offload_args(state))
+                        elif not (
                             is_ggml_unsupported_op_abort(str(exc))
                             and "--clip-on-cpu" not in state.offload_flags
                             and state.device != "cpu"
@@ -7155,12 +7230,13 @@ class SdCppDiffusionBackend:
                             and sd_cpp_args_mod.latch_metal_te_on_cpu()
                         ):
                             raise _with_low_vram_budget_hint(state, exc)
-                        logger.warning(
-                            "sd-cli aborted on an op Metal cannot run; retrying with the text encoder on the CPU. "
-                            "Details: %s",
-                            str(exc)[:300],
-                        )
-                        oneshot()
+                        else:
+                            logger.warning(
+                                "sd-cli aborted on an op Metal cannot run; retrying with the text encoder on the CPU. "
+                                "Details: %s",
+                                str(exc)[:300],
+                            )
+                            oneshot()
                 outputs = sd_cli_output_paths(out_path, (layers + 1) if layers else 1)
                 for path in _keep_layers(outputs, layers or 0):
                     with Image.open(path) as im:
@@ -7581,6 +7657,11 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         self, *_args: Any, **_kwargs: Any
     ) -> Optional[SdCppServer]:
         return None
+
+    def _restart_server_off_card(
+        self, *_args: Any, **_kwargs: Any
+    ) -> tuple[Optional[SdCppServer], tuple[str, ...]]:
+        return None, ()
 
     def _restart_server_with_vram_headroom(
         self, *_args: Any, **_kwargs: Any
