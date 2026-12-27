@@ -24,6 +24,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference.tool_loop_controller import (
+    restore_replayed_tool_results,
     UNPARSED_ARGUMENTS_KEY,
     ToolCallDecision,
     ToolLoopController,
@@ -1769,7 +1770,10 @@ def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
     for i, (name, result) in enumerate(steps):
         controller.begin_batch()
         completion = controller.record_result(
-            controller.prepare_call(_call(name, {"prompt": f"try {i}", "code": str(i)})), result
+            controller.prepare_call(
+                _call(name, {"code" if name == "python" else "prompt": f"try {i}"})
+            ),
+            result,
         )
     assert controller.force_final_answer is ends
     # Without the note a small model writes the same call once more, as its answer.
@@ -1777,11 +1781,43 @@ def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
     assert completion.model_message()["content"].endswith(note) is ends
 
 
-def test_two_pictures_refused_in_one_batch_leave_the_model_a_second_try():
-    controller = ToolLoopController(tools = [_tool("generate_image")])
-    controller.begin_batch()
-    for i in range(2):
-        controller.record_result(
-            controller.prepare_call(_call("generate_image", {"prompt": f"p{i}"})), _REFUSED
-        )
-    assert not controller.force_final_answer
+_TOO_LONG = "Error: the prompt is too long."
+
+
+@pytest.mark.parametrize(
+    ("batches", "ends"),
+    [
+        ([[({}, _REFUSED), ({"prompt": "q"}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [("python", "42"), ({}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [({}, "made"), ({}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [({}, _REFUSED), ({}, "made")]], False),
+        ([[({"width": 1000}, _REFUSED)], [({"width": 1024}, _REFUSED)]], False),
+        ([[({}, _TOO_LONG)], [({"prompt": "q"}, _TOO_LONG)]], False),
+        # The user's answers are not failures of the tool.
+        ([[({}, "answered")], [({"prompt": "q"}, "answered")]], False),
+        ([[({}, _REFUSED)], [({}, "answered")]], False),
+        ([[({}, _REFUSED)], [({}, "expired")]], False),
+        ([[({}, _REFUSED), ({}, _TOO_LONG)], [({}, _REFUSED), ({}, _TOO_LONG)]], True),
+    ],
+)
+def test_a_reply_that_can_still_make_the_picture_goes_on(batches, ends):
+    controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
+    for i, batch in enumerate(batches):
+        calls = [
+            _call("python", {"code": "1"}, f"c{i}_{j}")
+            if what == "python"
+            else _call("generate_image", {"prompt": "p", **what}, f"c{i}_{j}")
+            for j, (what, _) in enumerate(batch)
+        ]
+        controller.begin_batch(calls)
+        for call, (_, result) in zip(calls, batch):
+            decision = controller.prepare_call(call)
+            if result in ("answered", "expired"):
+                controller.record_refusal(result, decision.key)
+                shown = decision.tool_denied_event(result)["result"]
+                assert restore_replayed_tool_results([{"role": "tool", "content": shown}]) == [
+                    {"role": "tool", "content": shown}
+                ]
+            else:
+                controller.record_result(decision, result)
+    assert controller.force_final_answer is ends

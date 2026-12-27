@@ -188,36 +188,58 @@ def test_a_refused_picture_clip_or_sound_is_not_tried_with_other_tools(name, med
     refusal = "Error: no downloaded image model matches 'org/model'."
     controller = ToolLoopController(tools = [_tool(name)])
     call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": "{}"}}
-    seen = controller.record_result(controller.prepare_call(call), refusal).model_message()
+    completion = controller.record_result(controller.prepare_call(call), refusal)
+    seen = completion.model_message()
     assert seen["content"].startswith(refusal)
     assert ("different approach" in seen["content"]) is not media
     assert ("tell the user in plain words" in seen["content"]) is media
     # A replay sends the same bytes, once, and the note never counts as the tool's own output.
-    once = restore_replayed_tool_results([{**seen, "content": refusal}])
+    tool_facts._mcp_media.discard(name)  # The server is gone, or Studio has restarted.
+    once = restore_replayed_tool_results([_saved(completion)])
     assert once == [seen] == restore_replayed_tool_results(once)
     assert own_output(seen["content"]) == refusal
 
 
-def test_the_note_under_the_last_refusal_of_a_picture_is_replayed():
+def _saved(completion) -> dict:
+    """The page keeps the end event and sends its suffix back beside the result."""
+    ended = completion.tool_end_payload()
+    message = {**completion.model_message(), "content": ended["result"]}
+    if suffix := ended["provenance"].get("model_suffix"):
+        message["extra_content"] = {"studio_model_suffix": suffix}
+    return message
+
+
+@pytest.mark.parametrize("name", ["generate_image", _STUDIO + "generate_image"])
+def test_a_refused_picture_saved_before_the_media_note_replays_as_it_was_sent(name):
+    tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = True)
     refusal = "Error: no downloaded image model matches 'org/model'."
-    controller = ToolLoopController(tools = [_tool("generate_image")])
+    saved = {"role": "tool", "name": name, "content": refusal}
+    assert restore_replayed_tool_results([saved])[0]["content"] == refusal + TOOL_ERROR_NUDGE
+
+
+def test_a_server_that_takes_over_the_name_gets_the_common_note():
+    name = _STUDIO + "generate_image"
+    for studio in (True, False, True):
+        tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = studio)
+        assert tool_facts.makes_media(name) is studio
+
+
+@pytest.mark.parametrize(
+    "envelope", ["", '\n__MCP_IMAGES__:[{"mimeType": "image/png", "data": "iVBORw0KGgo="}]']
+)
+def test_the_note_under_the_last_refusal_of_a_picture_is_replayed(envelope):
+    name = _STUDIO + "generate_image"
+    tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = True)
+    refusal = "Error: no downloaded image model matches 'org/model'."
+    controller = ToolLoopController(tools = [_tool(name)])
     for _ in range(2):
         controller.begin_batch()
-        call = {
-            "id": "call_1",
-            "type": "function",
-            "function": {"name": "generate_image", "arguments": "{}"},
-        }
-        completion = controller.record_result(controller.prepare_call(call), refusal)
+        call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+        completion = controller.record_result(controller.prepare_call(call), refusal + envelope)
     seen = completion.model_message()
-    # The page keeps the end event and sends its suffix back beside the result.
-    ended = completion.tool_end_payload()
-    replayed = {
-        **seen,
-        "content": ended["result"],
-        "extra_content": {"studio_model_suffix": ended["provenance"]["model_suffix"]},
-    }
 
     assert seen["content"].endswith(tool_facts.MEDIA_GIVES_UP_NOTE)
-    assert ended["result"] == refusal == own_output(seen["content"])
-    assert restore_replayed_tool_results([replayed]) == [seen]
+    assert own_output(seen["content"]) == refusal
+    replayed = restore_replayed_tool_results([_saved(completion)])
+    assert replayed == [{**seen, "content": seen["content"] + envelope}]
+    assert restore_replayed_tool_results(replayed) == replayed
