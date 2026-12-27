@@ -17565,6 +17565,8 @@ _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
+# From the least that was timed, a desktop on the card, up to a card with nothing on it.
+_PROMPTS_FREE_MIB_8 = (7296, 8192)
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
 _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
@@ -19826,6 +19828,42 @@ _PIN_OPT_INS = (
         sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
         markers = (_KV_LEND_KEEP_MARKER,),
         cuda_sms = _QWEN4_12GB_LEND_SMS,
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    # 8 GB cards cache 17% to 21% of the experts, and under 25% prompts copy whole layers. Turns after 8K and 27K prompts
+    # 1.17x and 1.26x behind 8 lanes (RTX 4060 Ti held to 7,300 MiB), 1.05x and 1.06x behind 16 (RTX 3070). UD-Q4_K_XL
+    # has no room for this: its prompts took up to 1.3 times as long.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = functools.partial(
+            _prompt_free_floor_launch,
+            row = _PromptFreeFloor(
+                _QWEN4_ARCHS,
+                _QWEN4_LONG_CTX_QUANTS[1],
+                _PROMPTS_FREE_MIB_8,
+                296,
+                launch = (32768, 1024, "q8_0", "draft-mtp"),
+                pinned = True,
+            ),
+        ),
+        host = _x86_64_linux,
+        free_mib = _PROMPTS_FREE_MIB_8,
+        sets = (
+            ("LLAMA_MOE_EXPERTS_AT", "1"),
+            ("LLAMA_MOE_PROMPT_CHAIN_LAYER", "1"),
+            ("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX", "0.10"),
+            ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "296"),
+        ),
+        markers = (
+            b"LLAMA_MOE_EXPERTS_AT",
+            b"LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            b"LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+            b"LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+        ),
+        cuda_sms = frozenset({86, 89}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
