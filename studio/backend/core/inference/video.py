@@ -16649,7 +16649,6 @@ class VideoBackend:
             from . import diffusion_gguf_w8a8
 
             denoisers = [getattr(pipe, "transformer", None)]
-            # Wan 2.2 A14B has a second one for the low-noise steps.
             if getattr(pipe, "transformer_2", None) is not None:
                 denoisers.append(pipe.transformer_2)
             if diffusion_gguf_w8a8.install_all(

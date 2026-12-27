@@ -15,10 +15,11 @@ from typing import Any, Optional
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
-# Ryzen AI Max only, with files of up to 4 bits: wider ones were picked for their precision.
 WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b"})
 WAN_ARCHS = frozenset({"gfx1151"})
-_WAN_MAX_BITS = 5.4  # mean per weight: Q4_K_M has 5.3, Q5_K_S 5.5
+_WAN_MAX_BITS = (
+    5.4  # mean bits per weight: Q4_K_M 5.3, Q5_K_S 5.5; wider files were picked for precision
+)
 VIDEO_FAMILIES = FAMILIES | WAN_FAMILIES
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 # gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
@@ -216,7 +217,6 @@ def install_all(
     logger: Any = None,
     **kwargs: Any,
 ) -> int:
-    """Every denoiser multiplies in INT8, or none does."""
     counts = [install(dit, family, target, logger = logger, **kwargs) for dit in denoisers]
     if all(counts):
         return sum(counts)
@@ -281,7 +281,7 @@ def mark(
         if not (wanted(module, fqn) if listed is None else fqn in listed):
             continue
         if family in WAN_FAMILIES and not fqn.startswith("blocks."):
-            continue  # the text projection would save no time
+            continue
         on = (
             isinstance(module, GGUFLinear)
             and _packed(module, types)

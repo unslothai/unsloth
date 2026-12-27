@@ -195,7 +195,6 @@ def test_a_wan_gguf_takes_it_on_ryzen_ai_max_only(w8, radeon, name, backend, arc
     assert w8.early_build_spec(family, radeon.target) is None
     pytest.importorskip("peft")
     dit = _pack_wan(_wan_dit())
-    # Q, K, V and out of both attentions, two feed-forward layers, in each of two blocks
     assert w8.install(dit, family, radeon.target) == (20 if taken else 0)
     assert len(w8._marked(dit)) == (20 if taken else 0)
 
@@ -204,7 +203,7 @@ def test_a_wan_gguf_takes_it_on_ryzen_ai_max_only(w8, radeon, name, backend, arc
     "kind, wide, taken",
     [
         ("Q4_0", (), 20),
-        ("Q4_0", ("to_v",), 20),  # as Q4_K_M: some layers are wider
+        ("Q4_0", ("to_v",), 20),
         ("Q5_0", (), 0),
         ("Q8_0", (), 0),
     ],
@@ -425,7 +424,7 @@ def test_a_wan_lora_changes_strength_beside_the_int8_multiply(
             specs, baked = wan._asked([(path, strength)])
             fam = backend._state.family
             backend._bake_video_loras(backend._state.pipe, baked, specs, fam = fam, packed = True)
-            assert w8._mean_bits(dit) == 4.5  # the LoRA's own weights do not count
+            assert w8._mean_bits(dit) == 4.5
         assert w8.install(dit, backend._state.family, radeon.target, min_rows = 1) == 20
         if strength:
             assert video_lora.record_packed_source(
@@ -442,5 +441,4 @@ def test_a_wan_lora_changes_strength_beside_the_int8_multiply(
         assert w8.call_count() == calls + 20 * 3
         assert np.array_equal(got, _wan_clip(loaded(strength), saved, f"fresh{strength}"))
         assert not np.array_equal(got, first)
-    # Off again without a new load: Wan gains no INT8 attention from that, unlike LTX.
     assert wan._change(monkeypatch, backend, [])
