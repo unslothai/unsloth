@@ -140,6 +140,45 @@ def test_the_device_cache_is_restored_when_the_re_enable_raises(monkeypatch):
     assert module.empty_device_cache is original
 
 
+class _Adapted(torch.nn.Module):
+    """A layer as PEFT wraps it: its weight is now ``base_layer.weight``."""
+
+    def __init__(self, base):
+        super().__init__()
+        self.base_layer = base
+        self.lora_A = torch.nn.Linear(16, 2, bias = False)
+
+    def forward(self, x):
+        return self.base_layer(x)
+
+
+@pytest.mark.parametrize("change", ["taken out", "added"])
+def test_a_lora_change_keeps_the_pinned_copies(fake_pin, change):
+    """The hooks stay when a LoRA leaves, so the weights come back under other names."""
+    pipe = _pipe("cpu", "transformer")
+    module = pipe.transformer
+    if change == "taken out":
+        for i in range(N_LAYERS):
+            module[i] = _Adapted(module[i])
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    _onload(pipe)
+    state = module.__dict__[dm._KEEP_ATTR]
+    weights = {id(p) for n, p in module.named_parameters() if "lora" not in n}
+    chunks = [buf.data_ptr() for buf, _entries in state["pin_layout"]]
+    assert chunks
+    for i in range(N_LAYERS):
+        module[i] = module[i].base_layer if change == "taken out" else _Adapted(module[i])
+    _onload(pipe)
+    named = {n: p for n, p in module.named_parameters() if "lora" not in n}
+    assert {id(p) for p in named.values()} == weights
+    assert all(state["owner"][n] is p for n, p in named.items())
+    assert all(state["host"][n].data_ptr() == p.data_ptr() for n, p in named.items())
+    entries = {name for _buf, es in state["pin_layout"] for name, *_rest in es}
+    assert set(named) <= entries and entries <= {n for n, _p in module.named_parameters()}
+    assert [b.data_ptr() for b, es in state["pin_layout"] if any(e[0] in named for e in es)]
+
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
 
 
@@ -160,6 +199,26 @@ def _render(
 
 def _device_allocs():
     return torch.cuda.memory_stats().get("num_device_alloc", 0)
+
+
+@cuda
+def test_no_second_host_copy_once_a_lora_is_out(monkeypatch):
+    monkeypatch.setattr(dm, "_PIN_CHUNK_BYTES", 4096)
+    pipe = _pipe("cuda", "transformer")
+    module = pipe.transformer
+    for i in range(N_LAYERS):
+        module[i] = _Adapted(module[i])
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    _onload(pipe)
+    module._hf_hook.init_hook(module)
+    for i in range(N_LAYERS):
+        module[i] = module[i].base_layer
+    before = [p.data_ptr() for p in module.parameters()]
+    _onload(pipe)
+    assert all(p.device.type == "cuda" for p in module.parameters())
+    module._hf_hook.init_hook(module)
+    assert [p.data_ptr() for p in module.parameters()] == before
 
 
 @cuda
