@@ -763,11 +763,11 @@ def test_an_unloaded_merge_drops_the_packed_weights_and_survives_a_second_lora(u
         model.merge_adapter()
         merged = model.unload()
     kept = vars(merged[0])
-    assert kept["_unsloth_mxfp4_packed_state"] is None  # the save finds dense layers by this name
+    assert kept["_unsloth_mxfp4_packed_state"] is None
     assert "_unsloth_packed_state" not in kept
     first = merged[0].weight.detach().clone()
     second = peft.get_peft_model(merged, peft.LoraConfig(r = 4, target_modules = ["0"]))
-    second.merge_adapter()  # its lora_B is still zero
+    second.merge_adapter()
     second.unmerge_adapter()
     layer = second.base_model.model[0].base_layer
     assert type(layer) is nn.Linear and torch.equal(layer.weight, first)

@@ -1002,8 +1002,7 @@ def patch_peft_merge_for_mxfp4_packed_linears() -> bool:
     @functools.wraps(original_unload)
     def _unload_and_optionally_merge(self, *args, **kwargs):
         model = original_unload(self, *args, **kwargs)
-        # Unloaded, a merge is permanent: the packed weights would stay in memory, and come back when a second LoRA is
-        # unmerged. The empty mark stays, as the save writes marked layers as dense.
+        # Drop the stash (else a second LoRA's unmerge restores it); keep the key as None: the save writes it dense.
         for module in model.modules():
             if _PACKED_STATE in module.__dict__:
                 module.__dict__[_PACKED_STATE] = None
