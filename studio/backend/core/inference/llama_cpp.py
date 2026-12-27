@@ -54296,6 +54296,40 @@ class LlamaCppBackend:
                     )
                     if _ink_w1_host:
                         _fit_load_mode_kwargs["host_only_bytes"] += _ink_w1_host
+                    if _slots_kept is not None and not explicit_ctx:
+                        # What the context pushes off the card must fit in RAM beside the server: no swapping.
+                        _kept_embd = max(0, _host_input_embd - _fit_lazy_bytes)
+                        _kept_host = _fit_load_mode_kwargs["host_only_bytes"] - _ckpt_host_bytes
+
+                        def _kept_load(ctx: int) -> dict[str, Any]:
+                            ckpt = _kv_bytes(ctx, _effective_ctx_checkpoints) - _kv_bytes(ctx, 0)
+                            return dict(
+                                kv_cache_bytes = _kv_bytes(ctx, 0),
+                                mtp_bytes = _mtp_bytes(ctx, ubatch = _effective_ubatch),
+                                compute_buffer_ctx = _cc_bytes(ctx, _fit_devices),
+                                host_only_bytes = _kept_host + max(0, ckpt),
+                            )
+
+                        def _kept_in_ram(ctx: int) -> bool:
+                            load = {**_fit_load_mode_kwargs, **_kept_load(ctx), "announce": False}
+                            load["model_size"] = max(1, (load["model_size"] or 0) - _kept_embd)
+                            load["host_only_bytes"] += _kept_embd + _LLAMA_SERVER_HOST_MIB * 1024**2
+                            return self._fit_derived_load_mode(**load) == self._FIT_LOAD_MODE
+
+                        if self._host_ram_budget_mib() is not None and not _kept_in_ram(
+                            effective_ctx
+                        ):
+                            _kept_steps = self._largest_fitting_ctx(
+                                min(effective_ctx, _FIT_MIN_CTX) // 256,
+                                effective_ctx // 256,
+                                lambda i: _kept_in_ram(i * 256),
+                            )
+                            if _kept_steps:
+                                effective_ctx = max_available_ctx = _kept_steps * 256
+                                _fit_load_mode_kwargs.update(_kept_load(effective_ctx))
+                                _ckpt_host_bytes = (
+                                    _fit_load_mode_kwargs["host_only_bytes"] - _kept_host
+                                )
                     _private_host_bytes = sum(
                         max(0, int(_fit_load_mode_kwargs.get(k) or 0))
                         for k in (

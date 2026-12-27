@@ -26,6 +26,8 @@ _LOADS = {
     _MUSE + "slots4muse": ({"n_parallel": 4, "ctx": 27520}, "3"),
 }
 _DEFAULT = _MUSE + "default"
+_OPEN = {**_SMALL_24, "n_parallel": 4, "kv": "f16"}
+_OPEN_16, _OPEN_32 = (f"cuda-win|qwen36_35b_a3b_q4kxl|v24|g4|r{gb}|open" for gb in (16, 32))
 
 
 @pytest.fixture(scope = "module")
@@ -34,7 +36,8 @@ def plans(tmp_path_factory):
         c.rsplit("|", 1)[1]: {**_AUTO, **p, "server_runs": 1} for c, (p, _n) in _LOADS.items()
     }
     profiles["default"] = {**_AUTO, "ctx": 27520, "server_runs": 1}
-    cells = [*_LOADS, _DEFAULT]
+    profiles["open"] = {**_AUTO, **_OPEN}
+    cells = [*_LOADS, _DEFAULT, _OPEN_16, _OPEN_32]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     return H.plan_variants(
         tmp_path_factory.mktemp("plans"),
@@ -69,3 +72,15 @@ def test_default_slots_may_still_be_lowered(plans):
     off, on = plans
     assert on[_DEFAULT][2] == off[_DEFAULT][2]
     assert int(H.flag(on[_DEFAULT][2], "--parallel")) < 4
+
+
+def test_an_open_context_grows_only_as_far_as_the_ram_holds(plans):
+    off, on = plans
+    facts = lambda rows, cell: [
+        int(H.flag(rows[cell][2], name) or -1) for name in ("--parallel", "-c", "--cache-ram")
+    ]
+    assert facts(off, _OPEN_16) == [1, 8448, 3163]
+    # 237,056 tokens would need 10,506 MiB of the 9,728 that a PC with 16 GB can give without swapping.
+    # Studio sizes the prompt cache only when the rest of the load fits: 0 says it does, and that nothing is left.
+    assert facts(on, _OPEN_16) == [4, 203776, 0]
+    assert facts(on, _OPEN_32) == facts(off, _OPEN_32) == [4, 237056, 2097]
