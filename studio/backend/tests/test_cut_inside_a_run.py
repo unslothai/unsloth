@@ -13,7 +13,11 @@ import pytest
 import test_llama_cpp_tool_loop as loop
 
 from core.inference import cloud_compaction, cut_thought, llama_cpp, tools, turn_record
-from core.inference.context_window import counted_without_thoughts
+from core.inference.context_window import (
+    counted_without_thoughts,
+    local_fit_limits,
+    prompt_ceiling,
+)
 from core.rag import config as rag_config
 
 CHAT = "run"
@@ -490,6 +494,30 @@ def test_a_message_just_over_the_line_does_not_have_the_run_read_again(chat, sha
     assert size < WINDOW * 0.7
     sent, _ = chat.say("x" * 3 * int(WINDOW * share - size))
     assert (_own(sent[0])[: len(before)] == before) == goes_on
+
+
+def test_the_look_up_keeps_its_room_in_a_large_window(chat, monkeypatch):
+    monkeypatch.setitem(globals(), "WINDOW", 8 * WINDOW)
+    chat = chat(reserve = 2048)
+    chat.say("Read all files.", calls = 8 * CALLS)
+    before = chat.payloads[-1]["messages"]
+    question = "What did step 0-3 print? "
+    question += "x" * 3 * int(WINDOW * 0.77 - _tokens(before) - len(question))
+    chat.say(question)
+    sent = chat.payloads[-1]["messages"]
+    assert sent[: len(before)] == before
+    assert len(_look_ups(sent)) == len(_look_ups(before)) + 1
+    assert WINDOW * 3 // 4 < _tokens(sent) <= WINDOW * 13 // 16
+
+
+@pytest.mark.parametrize("max_tokens, kept", [(400, 400), (2048, 2048), (4000, 1536), (None, 1536)])
+def test_a_reply_limit_that_had_its_whole_room_keeps_it(max_tokens, kept):
+    assert WINDOW - prompt_ceiling(WINDOW, max_tokens) == kept
+
+
+def test_auto_compact_at_a_high_share_keeps_the_room_of_a_reply_limit():
+    limits = local_fit_limits(WINDOW, 700, 90)
+    assert WINDOW - prompt_ceiling(*limits, (WINDOW, 700)) == 700
 
 
 @pytest.mark.parametrize("calls", [56, 64])

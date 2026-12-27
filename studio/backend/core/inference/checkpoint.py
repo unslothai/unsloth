@@ -39,6 +39,7 @@ from core.inference.context_window import (
     is_loop_notice,
     newest_users_group,
     prompt_budget,
+    prompt_ceiling,
     reply_lends,
     truncate_oldest_messages,
     window_groups,
@@ -1141,7 +1142,7 @@ def fit_old_thoughts_first(
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
-    most = target + reply_lends(window, kwargs.get("max_tokens"))
+    most = prompt_ceiling(window, kwargs.get("max_tokens"), kwargs.get("attachment_window"))
     protected = kwargs.get("protected_message_ids")
     estimate = kwargs.get("estimate_message", estimate_message_tokens)
     before = None

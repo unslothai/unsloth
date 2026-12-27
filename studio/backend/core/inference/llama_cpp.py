@@ -69863,10 +69863,13 @@ class LlamaCppBackend:
                         recall_done = not truncation["fits"]
                         or bool(truncation.get("continuation_trimmed")),
                         # This single-shot answer never returns to the prompt.
-                        recall_budget_tokens = _retrieval_budget(
-                            self._effective_context_length,
-                            payload["max_tokens"],
-                            truncation.get("prompt_tokens_after") or 0,
+                        recall_budget_tokens = max(
+                            _record.look_up_room,
+                            _retrieval_budget(
+                                self._effective_context_length,
+                                payload["max_tokens"],
+                                truncation.get("prompt_tokens_after") or 0,
+                            ),
                         ),
                         count_tokens = _count_fitted,
                         cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
@@ -72054,11 +72057,14 @@ class LlamaCppBackend:
                             or not truncation["fits"]
                             or _full_reply is not None,
                             recall_budget_tokens = min(
-                                _retrieval_budget(
-                                    self._effective_context_length,
-                                    _iteration_max_tokens,
-                                    truncation.get("prompt_tokens_after") or 0,
-                                    reply_returns = True,
+                                max(
+                                    _turn_record.look_up_room,
+                                    _retrieval_budget(
+                                        self._effective_context_length,
+                                        _iteration_max_tokens,
+                                        truncation.get("prompt_tokens_after") or 0,
+                                        reply_returns = True,
+                                    ),
                                 ),
                                 _fit_recall_cap,
                                 # Later recalls are budgeted, or each would bring on the next reset.
