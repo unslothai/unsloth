@@ -221,7 +221,6 @@ def _spark_win_cell(model: str, profile: str = "spark_win") -> dict:
 
 
 def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
-    # The machine as measured, with what the current llama.cpp release supports.
     profile = {
         k: v
         for k, v in H.PROFILES["spark_win"].items()
@@ -239,7 +238,6 @@ def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
     assert int(H.flag(now, "-b", "--batch-size")) >= 4096
     assert H.flag(now, "--spec-draft-n-ubatch") == "512"
     assert H.flag(off, "-ub", "--ubatch-size") is None
-    # Auto's context may move by a rounding step, never down.
     assert 0 <= int(H.flag(now, "-c", "--ctx-size")) - int(H.flag(off, "-c", "--ctx-size")) <= 1024
     for flag in ("--parallel", "--fit", "--spec-type", "--spec-draft-n-max", "--cache-ram"):
         assert H.flag(now, flag) == H.flag(off, flag), flag
@@ -249,8 +247,8 @@ def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
     "commit, need, short, slack, trimmable, left",
     [
         (56000, 52039, 3896, 0, 9000, 7857),
-        (56000, 52039, 3896, 0, 1000, 4961),  # Auto keeps 70% of its context, so it gives back less
-        (56000, 48000, 4096, 5000, 9000, 8000),  # room is left already: Auto gives nothing back
+        (56000, 52039, 3896, 0, 1000, 4961),
+        (56000, 48000, 4096, 5000, 9000, 8000),
         (None, 1000, 0, 0, 0, 0),
     ],
 )
@@ -313,7 +311,6 @@ def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp
         tmp_path, "cuda-win", [win_cells[0]], {lc._GEMMA4_UBATCH_ENV: "0"}
     )
     assert gemma_off[gemma_cid][1] == off[gemma_cid][1]
-    # Inkling-2 saturates commit on Auto, so it stays at ubatch 512 to keep its context.
     for sat_model in ("inkling2_mini_q4kxl", "inkling2_mini_q4kxl_dspark"):
         sat_cid = f"cuda-win|{sat_model}|v110|g4|r64|spark_win"
         assert H.flag(on[sat_cid][0]["argv"], "-ub", "--ubatch-size") is None, on[sat_cid][1]

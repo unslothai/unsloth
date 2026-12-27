@@ -13512,7 +13512,6 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # RTX Spark, Windows: prompts +32 to 34% against 512 (2048: +24 to 26%), the same writing speed, about 0.8 GiB more.
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
-# What Windows must still be able to promise beside that launch, by the plan.
 _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 6144
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
@@ -13848,7 +13847,6 @@ def _resident_moe_ubatch_spark_win_default(
     env: Optional[Mapping[str, str]] = None,
     windows: Optional[bool] = None,
 ) -> bool:
-    """Default-on when the switch is unset: Gemma-4 MoE and Qwen4 on an all-shared integrated CUDA SoC under Windows."""
     if _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV, env) != "auto":
         return False
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
@@ -13866,7 +13864,6 @@ def _resident_moe_ubatch_entry(
     env: Optional[Mapping[str, str]] = None,
     ext_default: bool = False,
 ) -> Optional[tuple[int, str, str]]:
-    """``ext_default``: the caller found the Spark Windows default-on cell."""
     if ext_default and architecture == "qwen4exp":
         return (_QWEN4_SPARK_WIN_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV)
     entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
@@ -28690,11 +28687,10 @@ class LlamaCppBackend:
         slack_mib: float,
         trimmable_mib: float,
     ) -> float:
-        """Commit left beside a launch of need_mib on a lone integrated CUDA GPU, once Auto gave short_mib of context back."""
         try:
             commit = LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(int(next(iter(gpus))[0]))
             ram = self._available_system_memory_mib()
-        except Exception:  # noqa: BLE001 - unread: nothing is known to be left
+        except Exception:  # noqa: BLE001
             return 0.0
         if commit is None:
             return 0.0
@@ -54550,7 +54546,7 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and self._can_estimate_kv()
                             ):
-                                # Auto gives context back to Windows further down: the micro-batch may use a part of that.
+                                # Auto gives context back further down; the micro-batch may use part of that.
                                 def _ctx_part_mib(_c: int) -> float:
                                     return (
                                         _kv_bytes(_c, 0)
