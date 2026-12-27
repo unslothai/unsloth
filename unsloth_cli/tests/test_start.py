@@ -5011,7 +5011,11 @@ def test_session_flags_ride_in_the_agent_config_on_a_running_server(
     result = CliRunner().invoke(start.start_app, [agent, "--no-launch", *_SESSION_FLAGS])
     assert result.exit_code == 0, result.output
     assert "already running" not in result.output
-    assert _session_request_body(agent, tmp_path, result.output) == _SESSION_BODY
+    body = dict(_SESSION_BODY)
+    if agent == "pi":
+        del body["enable_thinking"]
+        assert "--thinking off" in result.output
+    assert _session_request_body(agent, tmp_path, result.output) == body
 
 
 @pytest.mark.parametrize("agent", ["pi", "hermes", "openclaw", "opencode", "claude"])
@@ -5072,7 +5076,8 @@ def test_pi_subagent_carries_the_session_flags(fake_studio, tmp_path, monkeypatc
     assert result.exit_code == 0, result.output
     assert "already running" not in result.output
     config = json.loads((tmp_path / "agents" / "pi-subagent" / "subagent.json").read_text())
-    assert config["samplingParams"] == _SESSION_BODY
+    assert config["samplingParams"] == {"temperature": 0.3, "top_k": 40}
+    assert config["thinkingLevel"] == "off"
 
 
 def test_codex_carries_reasoning_and_warns_about_sampling(fake_studio, tmp_path, monkeypatch):
@@ -5107,7 +5112,6 @@ def test_agent_too_old_to_send_the_flags_keeps_the_server_pin(
     monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: f"/bin/{name}")
     monkeypatch.setattr(start, "_codex_executable_version", lambda executable: version)
     monkeypatch.setattr(start, "_launch", lambda *args, **kwargs: None)
-    _serve_reasoning_model(monkeypatch)
     result = CliRunner().invoke(start.start_app, [agent, mode, *_SESSION_FLAGS])
     assert result.exit_code == 0, result.output
     assert "cannot send --temperature, --top-k itself" in result.output
@@ -9383,6 +9387,31 @@ def test_pi_offers_thinking_levels_for_a_reasoning_model(
     assert "--thinking" not in result.output
 
 
+@pytest.mark.parametrize("as_subagent", [False, True])
+@pytest.mark.parametrize(
+    "status, flags, server_keeps",
+    [
+        ({}, ["--reasoning", "auto"], "--reasoning auto"),
+        ({}, ["--reasoning-effort", "ultra"], "--reasoning-effort ultra"),
+        ({"reasoning_always_on": True}, [], None),
+        ({"supports_reasoning": False}, [], None),
+    ],
+)
+def test_pi_sends_no_level_that_would_override_the_server(
+    status, flags, server_keeps, as_subagent, fake_studio, tmp_path, monkeypatch
+):
+    _serve_reasoning_model(monkeypatch, **status)
+    args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), *flags]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    model = _pi_generated_model(tmp_path, as_subagent)
+    assert not {"reasoning", "thinkingLevelMap", "thinkingLevel", "samplingParams"} & model.keys()
+    assert "--thinking" not in result.output
+    if server_keeps:
+        assert f"cannot send {server_keeps} itself" in result.output
+
+
+@pytest.mark.parametrize("known", [True, False])
 @pytest.mark.parametrize("version", [(0, 83, 0), (0, 84, 0)])
 @pytest.mark.parametrize("as_subagent", [False, True])
 @pytest.mark.parametrize(
@@ -9392,14 +9421,16 @@ def test_pi_offers_thinking_levels_for_a_reasoning_model(
         (["--reasoning", "off", "--reasoning-effort", "high"], "off"),
         (["--reasoning-effort", "none"], "off"),
         (["--reasoning-effort", "low"], "low"),
+        (["--reasoning-effort", "max"], "max"),
         (["--reasoning", "on"], "medium"),
         (["--reasoning", "on", "--reasoning-effort", "high"], "high"),
     ],
 )
 def test_pi_reasoning_flags_set_the_thinking_level(
-    flags, level, as_subagent, version, fake_studio, tmp_path, monkeypatch
+    flags, level, as_subagent, version, known, fake_studio, tmp_path, monkeypatch
 ):
-    _serve_reasoning_model(monkeypatch)
+    if known:
+        _serve_reasoning_model(monkeypatch)
     monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: f"/bin/{name}")
     monkeypatch.setattr(start, "_codex_executable_version", lambda executable: version)
     args = ["pi", "--no-launch", *(["--as-subagent"] if as_subagent else []), *flags]
@@ -9409,6 +9440,8 @@ def test_pi_reasoning_flags_set_the_thinking_level(
     model = _pi_generated_model(tmp_path, as_subagent)
     # samplingParams would override the level the user picks later in the session.
     assert "samplingParams" not in model
+    assert model["reasoning"] is True
+    assert model["thinkingLevelMap"].get("max") == ("max" if level == "max" else None)
     if as_subagent:
         assert model["thinkingLevel"] == level
     else:

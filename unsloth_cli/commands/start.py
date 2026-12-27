@@ -522,7 +522,8 @@ _REASONING_OPTION = typer.Option(
     rich_help_panel = _PANEL_SERVER,
     help = (
         "Reasoning mode for this agent session. Defaults to auto so the model's chat "
-        "template decides; use 'on' or 'off' to override it."
+        "template decides; use 'on' or 'off' to override it. Pi uses its own thinking level "
+        "unless you pass this."
     ),
 )
 _REASONING_EFFORT_OPTION = typer.Option(
@@ -532,7 +533,7 @@ _REASONING_EFFORT_OPTION = typer.Option(
     help = (
         "Reasoning effort for this agent session, e.g. 'medium'. The "
         "levels are the model's own, so pass one its chat template accepts. Default: "
-        "unset, which keeps the template's level."
+        "unset, which keeps the template's level (Pi uses its own thinking level)."
     ),
 )
 # Sampling rides in the agent's config; what an agent cannot send pins the auto-started server.
@@ -8127,25 +8128,31 @@ def _pi_compaction(agent_dir: Path, model: dict) -> None:
             manifest.unlink(missing_ok = True)
 
 
-def _pi_reasoning(status: dict) -> dict:
-    """The model fields without which Pi turns every thinking level into off."""
-    if status.get("supports_reasoning") is not True:
-        return {}
-    # Pi sends nothing for off, and lowers xhigh and max to high, unless the map names them.
-    offered = status.get("reasoning_effort_levels") or ()
-    levels = {"off": "none", **{name: name for name in ("xhigh", "max") if name in offered}}
-    return {"reasoning": True, "thinkingLevelMap": levels}
-
-
-def _pi_thinking_level(body: dict) -> Optional[str]:
-    """Take the reasoning flags out of body as a Pi level, which /thinking can still change."""
-    enabled = body.pop("enable_thinking", None)
-    effort = body.pop("reasoning_effort", None)
-    if enabled is False or (enabled is None and effort == "none"):
+def _pi_thinking_level(options: ServerOptions) -> Optional[str]:
+    """The reasoning flags as a Pi level, which /thinking can still change; None if Pi has none."""
+    if options.reasoning == "off":
+        return "off"
+    effort = options.reasoning_effort
+    if effort == "none" and options.reasoning != "on":
         return "off"
     if effort not in (None, "none"):
-        return effort
-    return "medium" if enabled else None
+        return effort if effort in _STUDIO_REASONING_EFFORTS else None
+    return "medium" if options.reasoning == "on" else None
+
+
+def _pi_reasoning(status: dict, options: ServerOptions) -> dict:
+    """The model fields without which Pi turns every thinking level into off."""
+    level = _pi_thinking_level(options)
+    if level is None:
+        # auto and custom efforts live on the server, where any level Pi sends would override them.
+        if options.reasoning or options.reasoning_effort:
+            return {}
+        if status.get("supports_reasoning") is not True or status.get("reasoning_always_on"):
+            return {}
+    # Pi sends nothing for off, and lowers xhigh and max to high, unless the map names them.
+    offered = (*(status.get("reasoning_effort_levels") or ()), level)
+    levels = {"off": "none", **{name: name for name in ("xhigh", "max") if name in offered}}
+    return {"reasoning": True, "thinkingLevelMap": levels}
 
 
 def write_pi_config(
@@ -10933,11 +10940,14 @@ def pi(
     if launch:
         _warn_if_node_older("Pi", _PI_MIN_NODE, "@earendil-works/pi-coding-agent@legacy-node20")
     server_options = _server_options(ctx, _ALL_REQUEST_FIELDS)
+    thinking_level = _pi_thinking_level(server_options)
     if server_options.request_body() and not _agent_version_at_least(
         "pi", _PI_SAMPLING_PARAMS_MIN_VERSION
     ):
-        # Reasoning needs no samplingParams: it goes out as Pi's thinking level.
-        server_options = server_options._replace(carried = _REASONING_FIELDS)
+        # A thinking level needs no samplingParams, so every Pi can carry it.
+        server_options = server_options._replace(
+            carried = _REASONING_FIELDS if thinking_level else frozenset()
+        )
     base, key, entry = _connect(
         api_key,
         model,
@@ -10947,14 +10957,16 @@ def pi(
         server_options = server_options,
     )
     status = _resident_status(base, key, entry)
-    reasoning_fields = _pi_reasoning(status)
     request_body = server_options.request_body()
-    thinking_level = _pi_thinking_level(request_body) if reasoning_fields else None
+    if thinking_level:
+        # Left in samplingParams, these would override the level picked later in the session.
+        request_body.pop("enable_thinking", None)
+        request_body.pop("reasoning_effort", None)
     model_options = dict(
         max_tokens = max_tokens,
         request_body = request_body,
         vision = status.get("is_vision") is True,
-        reasoning = reasoning_fields,
+        reasoning = _pi_reasoning(status, server_options),
     )
     if as_subagent:
         subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
