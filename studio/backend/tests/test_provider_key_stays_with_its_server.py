@@ -39,11 +39,16 @@ def _save(
     url,
     key = "sk-old",
     headers = None,
+    provider_type = "custom",
 ):
     providers_db.delete_provider("row")
     credential_secrets.delete_provider_api_key("row")
     providers_db.create_provider(
-        id = "row", provider_type = "custom", display_name = "A", base_url = url, extra_headers = headers
+        id = "row",
+        provider_type = provider_type,
+        display_name = "A",
+        base_url = url,
+        extra_headers = headers,
     )
     if key:
         credential_secrets.save_provider_api_key("row", key)
@@ -101,6 +106,29 @@ def test_the_same_server_keeps_its_key(fields):
     assert _state() == (fields.get("base_url") or SAVED, "sk-old")
 
 
+@pytest.mark.parametrize(
+    ("saved", "sent"),
+    [
+        ("http://[0:0:0:0:0:0:0:1]:8000/v1", "http://[::1]:8000/v1"),
+        ("https://b\u00fccher.example/v1", "https://xn--bcher-kva.example/v1"),
+        ("https://A.example:443/v1/", "https://a.example/v1"),
+        ("http://127.1:8000/v1", "http://127.0.0.1:8000/v1"),
+    ],
+)
+def test_another_spelling_of_the_same_server_keeps_its_key(saved, sent):
+    _save(saved)
+    assert _update(base_url = sent, display_name = "Renamed").has_api_key
+    assert _state() == (sent, "sk-old")
+
+
+def test_a_built_in_connection_without_an_address_uses_the_default_one():
+    _save("", provider_type = "openai")
+    assert _update(base_url = "https://api.openai.com/v1").has_api_key
+    _save("", provider_type = "openai")
+    with pytest.raises(HTTPException):
+        _update(base_url = "https://b.example/v1")
+
+
 def test_a_connection_without_a_key_moves_freely():
     _save(SAVED, key = None)
     _update(base_url = "http://b.example/v1")
@@ -109,8 +137,9 @@ def test_a_connection_without_a_key_moves_freely():
 
 def test_saved_headers_can_hold_a_key_too():
     _save(SAVED, key = None, headers = {"X-Key": "secret"})
-    with pytest.raises(HTTPException):
-        _update(base_url = "https://b.example/v1")
+    with pytest.raises(HTTPException) as refused:
+        _update(base_url = "https://b.example/v1", encrypted_api_key = "new")
+    assert "extra headers" in refused.value.detail
     _update(base_url = "https://b.example/v1", extra_headers = {"X-Key": "other"})
     assert providers_db.get_provider("row")["extra_headers"] == {"X-Key": "other"}
 

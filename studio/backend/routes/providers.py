@@ -13,7 +13,7 @@ import re
 import sys
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import date, datetime, timezone
 from typing import Optional, get_args
 from urllib.parse import urlsplit
@@ -45,6 +45,8 @@ from core.inference.openai_realtime_speech import (
     openai_speech_voices,
 )
 from core.inference.providers import (
+    _canonical_host,
+    _transport_host,
     CLAUDE_AGENT_OFF,
     answers_decisions_only,
     claude_agent_available,
@@ -201,7 +203,23 @@ def _log_provider_failure(event: str, exc: Exception, **fields) -> None:
 _OTHER_SERVER = (
     "This address is another server. Enter the API key for it, or remove the saved key, then save."
 )
+_OTHER_SERVER_HEADERS = (
+    "This address is another server, and this connection has saved extra headers. "
+    "Reload the page, check the headers, then save."
+)
 _SHARED_READ_ONLY = "This connection is shared by the installation owner. Only they can change it."
+
+
+def _server_of(url: str | None) -> tuple[str, str, int] | None:
+    """The origin, with one spelling per host: the form rewrites IPv6 and international names."""
+    origin = origin_of(url)
+    if origin is None:
+        return None
+    scheme, host, port = origin
+    host = _transport_host(_canonical_host(host))
+    with suppress(ValueError):
+        host = str(ipaddress.ip_address(host))
+    return scheme, host, port
 
 
 def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
@@ -714,19 +732,18 @@ async def update_provider_config(
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
 
-    if base_url and origin_of(base_url) != origin_of(
+    if base_url and _server_of(base_url) != _server_of(
         existing["base_url"] or existing_info.get("base_url")
     ):
         # Otherwise the next request sends the old server's key, or a key in the headers, to the new one.
-        keeps_key = (
+        if (
             not payload.encrypted_api_key
             and not payload.clear_api_key
             and credential_secrets.provider_api_key_saved(provider_id)
-        )
-        if keeps_key or (
-            existing.get("extra_headers") and "extra_headers" not in payload.model_fields_set
         ):
             raise HTTPException(status_code = 400, detail = _OTHER_SERVER)
+        if existing.get("extra_headers") and "extra_headers" not in payload.model_fields_set:
+            raise HTTPException(status_code = 400, detail = _OTHER_SERVER_HEADERS)
 
     replacement_api_key = None
     if payload.encrypted_api_key:
