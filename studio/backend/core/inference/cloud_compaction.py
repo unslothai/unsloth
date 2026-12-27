@@ -9,6 +9,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -251,6 +252,12 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
     if isinstance(error, dict):
         return overflow_counts(json.dumps(error))
     return overflow_counts(str(error) if error is not None else line)
+
+
+def names_compacted_block(status: Any, text: str) -> bool:
+    return str(status) in ("400", "403", "404", "422") and bool(
+        re.search(r"compaction|encrypted.content", text, re.IGNORECASE)
+    )
 
 
 def compacted_block_refused() -> bool:
@@ -757,6 +764,29 @@ def stored_summary(
 
 
 _PINS_HEADER = "## Instructions kept word for word\n"
+_QUOTES_HEADER = "## What the user wrote earlier, already answered\n"
+_QUOTES_MAX_TOKENS = 64_000
+
+
+def quote_budget(prompt_budget_tokens: Optional[int], replaced_tokens: int) -> int:
+    share = TAIL_BUDGET_SHARE * (prompt_budget_tokens or math.inf)
+    return int(min(_QUOTES_MAX_TOKENS, replaced_tokens // 3, share))
+
+
+def _shortened_to_fit(texts: list[str], tokens: int) -> list[str]:
+    """Every text keeps its start and end: only the longest lose their middle."""
+    sizes = [len(text.encode("utf-8", "replace")) for text in texts]
+    left, limit = tokens * 4, 0
+    for done, size in enumerate(sorted(sizes)):
+        limit = left // (len(sizes) - done)
+        if size > limit:
+            break
+        left -= size
+    kept = []
+    for text, size in zip(texts, sizes):
+        half = len(text) * limit // (2 * size) if size > limit else None
+        kept.append(text if half is None else f"{text[:half]} [...] {text[len(text) - half :]}")
+    return kept
 
 
 def is_provider_block(part: Any) -> bool:
@@ -764,7 +794,7 @@ def is_provider_block(part: Any) -> bool:
     return isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part
 
 
-def _holds_provider_block(message: dict) -> bool:
+def holds_provider_block(message: dict) -> bool:
     content = message.get("content")
     return isinstance(content, list) and any(map(is_provider_block, content))
 
@@ -784,6 +814,15 @@ def apply_summary(
         message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
     ]
     pins = _PINS_HEADER + "\n\n".join(p for p in pinned if p) if any(pinned) else ""
+    if state and state.get("quoted_tokens"):
+        # OpenAI's block can drop what the user said, so Codex keeps those messages beside it too.
+        said = [
+            message_text(without_image_notes(m)).strip()
+            for m in body[:covered]
+            if m.get("role") == "user" and id(m) not in keep_ids
+        ]
+        quotes = "\n\n".join(_shortened_to_fit(list(filter(None, said)), state["quoted_tokens"]))
+        pins = "\n\n".join(filter(None, (pins, quotes and _QUOTES_HEADER + quotes)))
     if state:
         block = {"type": "compaction", **state["block"], "tokens": state.get("tokens")}
         turns = [{"role": "assistant", "content": [block]}]
@@ -813,9 +852,9 @@ def summary_turn_ids(messages: list[dict]) -> set[int]:
     """The summary turn and its acknowledgement, which an evicting fit must keep."""
     for index, message in enumerate(messages[:-1]):
         content = message.get("content")
-        if _holds_provider_block(message):
+        if holds_provider_block(message):
             pins = messages[index + 1]
-            quoted = str(pins.get("content") or "").startswith(_PINS_HEADER)
+            quoted = str(pins.get("content") or "").startswith((_PINS_HEADER, _QUOTES_HEADER))
             return {id(message), id(pins)} if quoted else {id(message)}
         if (
             message.get("role") == "user"

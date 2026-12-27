@@ -39,6 +39,8 @@ def writer_for(client: Any, model: str, connection: Optional[str]) -> Optional[W
     provider = getattr(client, "provider_type", None)
     if provider == "anthropic" and ep.anthropic_compacts_on_demand(model):
         return Writer(provider, model, connection)
+    if provider == "openai_codex":
+        return Writer(provider, model, connection)
     if provider == "openai" and ep.openai_compacts_on_demand(getattr(client, "base_url", None)):
         return Writer(provider, model, connection)
     return None
@@ -60,7 +62,7 @@ def _reply_limit(
     room = window - prompt_tokens - _ROOM_MARGIN if window else None
     if room is not None and room < _CLAUDE_MIN_TOKENS:
         raise SummaryFailed("the chat leaves no room for the provider to compact it")
-    if writer.provider == "openai":
+    if writer.provider != "anthropic":
         # A cap would cut the encrypted item off.
         return None
     limit = _CLAUDE_MAX_TOKENS_AT_TOP_EFFORT if effort in ("xhigh", "max") else _CLAUDE_MAX_TOKENS
@@ -80,6 +82,14 @@ async def _until_block(stream: AsyncIterator[str], found: dict) -> AsyncIterator
             if isinstance(error := payload.get("error"), dict):
                 found["error"] = error
             yield line
+    except Exception as exc:
+        refused = (getattr(exc, "metadata", None) or {}).get("compaction_refused")
+        found["error"] = {
+            "code": getattr(exc, "status", None),
+            "message": str(exc),
+            "compaction_refused": refused,
+        }
+        raise
     finally:
         await stream.aclose()
 
@@ -138,7 +148,7 @@ async def compact(
             remember_failure(thread_id, writer.model)
         raise
     state = {**writer._asdict(), "block": block}
-    if writer.provider == "openai":
+    if writer.provider != "anthropic":
         tokens = found.get("tokens")
         state["tokens"] = tokens or len(block["encrypted_content"]) // 5
     return state

@@ -14,6 +14,8 @@ import pytest
 
 from core.inference import cloud_compaction, instruction_pin, provider_compaction
 from core.inference import external_provider as ep_mod
+from core.inference import openai_codex_auth, openai_codex_client
+from routes import inference as ri
 from storage import studio_db
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,12 +25,14 @@ from test_cloud_summary_compaction import (  # noqa: E402
     _is_provider_summary_call,
     _saved_thread,
 )
+import test_external_auto_compaction  # noqa: E402
 from test_external_auto_compaction import _long_chat, _proxy, _truncations  # noqa: E402
-from test_external_provider_sampling_over_the_wire import _Handler  # noqa: E402
+from test_external_provider_sampling_over_the_wire import _Handler, _Server  # noqa: E402
 
 _written = itertools.count(1)
 CLAUDE, OPENAI = "claude-opus-5-6", "gpt-5.5"
-MODELS = {"anthropic": CLAUDE, "openai": OPENAI}
+MODELS = {"anthropic": CLAUDE, "openai": OPENAI, "openai_codex": OPENAI}
+openai = pytest.mark.parametrize("provider", ["openai", "openai_codex"])
 TOOL = {
     "type": "function",
     "function": {"name": "look_up", "description": "d", "parameters": {"type": "object"}},
@@ -181,6 +185,43 @@ def _claude_text(text: str) -> list[dict]:
 
 
 @pytest.fixture(autouse = True)
+def _signed_in_to_chatgpt(monkeypatch):
+    servers = []
+
+    class Server(_Server):
+        def __enter__(self):
+            servers.append(self)
+            return super().__enter__()
+
+    async def access(_provider_id, **_kwargs):
+        return "token", "account"
+
+    row = {
+        "id": "chatgpt",
+        "provider_type": "openai_codex",
+        "base_url": openai_codex_auth.OPENAI_CODEX_API_BASE,
+        "is_enabled": True,
+        "models": [OPENAI, "gpt-5.4"],
+    }
+    monkeypatch.setattr(test_external_auto_compaction, "_Server", Server)
+    monkeypatch.setattr(ri.providers_db, "get_provider", lambda _id: row)
+    monkeypatch.setattr(openai_codex_auth, "resolve_access", access)
+    monkeypatch.setattr(openai_codex_auth, "load_oauth_bundle", lambda _id: None)
+    for name, value in {
+        "subscription_catalog_matches_account": True,
+        "subscription_catalog_known": False,
+        "subscription_catalog_stale": False,
+        "saved_models_proven_for": True,
+        "offered_subscription_model": None,
+        "_validated_responses_url": lambda: servers[-1].base_url,
+    }.items():
+        fake = value if callable(value) else lambda *_args, value = value: value
+        monkeypatch.setattr(openai_codex_client, name, fake)
+    monkeypatch.setattr(openai_codex_client, "_MAX_TRANSIENT_RETRIES", 0)
+    _client_stays(monkeypatch)
+
+
+@pytest.fixture(autouse = True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(ep_mod, "_is_openai_family_cloud", lambda _url: True)
     stores = (
@@ -214,6 +255,7 @@ def _ask(
         "compaction_mode": "provider",
         "model": MODELS.get(provider, "a-model"),
         **_SMALL_TRIGGER,
+        **({"provider_id": "chatgpt"} if provider == "openai_codex" else {}),
         **fields,
     }
     chunks, _ = _proxy(provider, chat, handler = Recording, **fields)
@@ -254,10 +296,10 @@ def _more(chat: list[dict], words: int = 1) -> list[dict]:
     ]
 
 
-both = pytest.mark.parametrize("provider", ["anthropic", "openai"])
+each = pytest.mark.parametrize("provider", list(MODELS))
 
 
-@both
+@each
 def test_the_provider_compacts_in_its_own_request_and_gets_its_block_back(provider):
     chat = _long_chat()
     chunks, calls = _ask(provider, chat, tools = [TOOL])
@@ -276,7 +318,7 @@ def test_the_provider_compacts_in_its_own_request_and_gets_its_block_back(provid
     assert "WROTE" not in _reply(chunks) and _reply(chunks) == "ok"
 
 
-@both
+@each
 def test_a_saved_block_is_reused_and_then_compacted_again(provider):
     thread = _saved_thread(f"reused-{provider}")
     chat = _long_chat()
@@ -290,10 +332,10 @@ def test_a_saved_block_is_reused_and_then_compacted_again(provider):
     chat = _more(_more(chat, 9_000))
     _, third = _ask(provider, chat, thread_id = thread)
     assert _kinds(third) == ["compact", "chat"]
-    assert _block(third[0]) is not None and "question 0" not in json.dumps(third[0])
+    assert _block(third[0]) is not None and "answer 0" not in json.dumps(third[0])
 
 
-@both
+@each
 @pytest.mark.parametrize("failure", ["refused", "overloaded", "empty", "cut off", "too long"])
 def test_unsloth_writes_the_summary_when_the_provider_does_not(provider, failure):
     thread = _saved_thread(f"{failure}-{provider}")
@@ -304,7 +346,7 @@ def test_unsloth_writes_the_summary_when_the_provider_does_not(provider, failure
     assert truncation["summary_source"] == "unsloth" and _reply(chunks) == "ok"
 
 
-@both
+@each
 @pytest.mark.parametrize(
     "failure, asked",
     [
@@ -325,11 +367,11 @@ def test_only_a_failure_that_would_repeat_is_not_asked_again(provider, failure, 
     _, calls = _ask(provider, chat, thread_id = thread)
     assert ("compact" in _kinds(calls)) is asked
     if not asked:
-        _, calls = _ask(provider, _more(chat), thread_id = thread, compact_context = True)
+        _, calls = _ask(provider, _more(_more(chat, 900)), thread_id = thread, compact_context = True)
         assert _kinds(calls) == ["compact", "chat"]
 
 
-@both
+@each
 def test_a_chat_too_full_to_compact_is_tried_again_later(provider):
     thread = _saved_thread(f"full-{provider}")
     _, calls = _ask(provider, _long_chat(), thread_id = thread, context_window = 8_000)
@@ -338,7 +380,7 @@ def test_a_chat_too_full_to_compact_is_tried_again_later(provider):
     assert "compact" in _kinds(calls)
 
 
-@both
+@each
 def test_a_refused_block_does_not_end_compaction_for_the_chat(provider):
     thread = _saved_thread(f"stale-{provider}")
     chat = _long_chat()
@@ -352,7 +394,7 @@ def test_a_refused_block_does_not_end_compaction_for_the_chat(provider):
     assert _kinds(calls) == ["compact", "chat"]
 
 
-@both
+@each
 def test_the_provider_is_asked_where_unsloths_summary_was_cut_off(provider):
     thread = _saved_thread(f"cut-off-{provider}")
     cloud_compaction.remember_cut_off(thread, MODELS[provider])
@@ -362,7 +404,7 @@ def test_the_provider_is_asked_where_unsloths_summary_was_cut_off(provider):
     assert _kinds(calls) == ["compact", "chat"] and _block(calls[-1]) is not None
 
 
-@both
+@each
 def test_a_result_that_would_be_compacted_again_at_once_is_not_kept(provider):
     thread = _saved_thread(f"bulky-{provider}")
     chat = _long_chat()
@@ -374,15 +416,16 @@ def test_a_result_that_would_be_compacted_again_at_once_is_not_kept(provider):
         assert _kinds(calls) == ["chat"]
 
 
-def test_openais_reasoning_is_not_priced_as_part_of_its_block():
-    thread = _saved_thread("thoughtful")
-    chunks, calls = _ask("openai", _long_chat(), "thoughtful", thread_id = thread)
+@openai
+def test_openais_reasoning_is_not_priced_as_part_of_its_block(provider):
+    thread = _saved_thread(f"thoughtful-{provider}")
+    chunks, calls = _ask(provider, _long_chat(), "thoughtful", thread_id = thread)
     assert _kinds(calls) == ["compact", "chat"] and _truncations(chunks)[0]["fits"]
     [row] = studio_db.list_chat_thread_summaries(thread)
     assert row["provider_state"]["tokens"] == 70
 
 
-@both
+@each
 def test_compacting_a_short_chat_by_hand_does_not_turn_it_off(provider):
     thread = _saved_thread(f"short-{provider}")
     short = _more([{"role": "user", "content": "hello"}])
@@ -392,7 +435,7 @@ def test_compacting_a_short_chat_by_hand_does_not_turn_it_off(provider):
     assert _kinds(calls) == ["compact", "chat"]
 
 
-@both
+@each
 def test_a_compaction_that_worked_clears_an_earlier_failure(provider):
     thread = _saved_thread(f"cleared-{provider}")
     chat = _long_chat()
@@ -403,6 +446,37 @@ def test_a_compaction_that_worked_clears_an_earlier_failure(provider):
     assert _kinds(calls) == ["compact", "chat"]
 
 
+@openai
+def test_what_the_user_wrote_stays_beside_openais_block(provider):
+    thread = _saved_thread(f"quoted-{provider}")
+    paste = "The code is Marigold. " + "row " * 9_000 + "Keep it under 85 euros."
+    chat = [
+        *_long_chat()[:1],
+        {"role": "user", "content": paste},
+        *_more([])[:1],
+        *_long_chat()[1:],
+    ]
+    _, calls = _ask(provider, chat, thread_id = thread)
+    quoted = json.dumps(_turns(calls[-1])[1])
+    assert "Marigold" in quoted and "85 euros" in quoted and "[...]" in quoted
+    assert "question 0" in quoted and len(quoted) < 10_000
+    _, again = _ask(provider, _more(chat), thread_id = thread)
+    assert _kinds(again) == ["chat"] and _turns(again[0])[1] == _turns(calls[-1])[1]
+
+
+@pytest.mark.parametrize(
+    "texts, tokens, kept",
+    [
+        (["short", "x" * 100], 100, ["short", "x" * 100]),
+        (["short", "a" * 50 + "b" * 50], 6, ["short", f"{'a' * 9} [...] {'b' * 9}"]),
+        ([], 10, []),
+        (["long " * 50], 0, [" [...] "]),
+    ],
+)
+def test_only_the_longest_messages_lose_their_middle(texts, tokens, kept):
+    assert cloud_compaction._shortened_to_fit(texts, tokens) == kept
+
+
 def test_an_expired_claude_container_is_not_part_of_the_request():
     fields = {"anthropic_code_exec_container_id": "gone", "enabled_tools": ["code_execution"]}
     _, calls = _ask("anthropic", _long_chat(), **fields)
@@ -410,14 +484,36 @@ def test_an_expired_claude_container_is_not_part_of_the_request():
     assert "container" not in calls[0] and calls[0]["tools"] == calls[1]["tools"]
 
 
-def test_silence_after_openai_reasons_is_not_a_stall(monkeypatch):
+@openai
+def test_silence_after_openai_reasons_is_not_a_stall(provider, monkeypatch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
-    _, calls = _ask("openai", _long_chat(), "slow")
+    _, calls = _ask(provider, _long_chat(), "slow")
     assert _kinds(calls) == ["compact", "chat"]
 
 
+def test_stopping_a_chatgpt_compaction_is_not_a_failure(monkeypatch):
+    stopped = []
+    pause = _Api._think_then_pause
+
+    def pause_and_stop(self, events):
+        stopped.append(True)
+        pause(self, events)
+
+    async def disconnected(_request):
+        return bool(stopped)
+
+    monkeypatch.setattr(_Api, "_think_then_pause", pause_and_stop)
+    monkeypatch.setattr(ri.Request, "is_disconnected", disconnected)
+    _, calls = _ask("openai_codex", _long_chat(), "slow", thread_id = _saved_thread("stopped"))
+    assert _kinds(calls) == ["compact"] and not provider_compaction._failures
+
+
 def test_another_provider_reads_what_claude_wrote_but_not_what_openai_did():
-    for provider, written in (("anthropic", "CLAUDE WROTE"), ("openai", None)):
+    for provider, written in (
+        ("anthropic", "CLAUDE WROTE"),
+        ("openai", None),
+        ("openai_codex", None),
+    ):
         thread = _saved_thread(f"switch-{provider}")
         chat = _long_chat()
         _ask(provider, chat, thread_id = thread)
@@ -430,29 +526,31 @@ def test_another_provider_reads_what_claude_wrote_but_not_what_openai_did():
             assert "summary" in _kinds(calls) and "question 0" in json.dumps(calls[0])
 
 
-def test_an_openai_block_stays_with_its_model_and_connection():
-    thread = _saved_thread("bound")
+@openai
+def test_an_openai_block_stays_with_its_model_and_connection(provider):
+    thread = _saved_thread(f"bound-{provider}")
     chat = _long_chat()
-    _ask("openai", chat, thread_id = thread)
-    _, calls = _ask("openai", chat, thread_id = thread, model = "gpt-5.4")
+    _ask(provider, chat, thread_id = thread)
+    _, calls = _ask(provider, chat, thread_id = thread, model = "gpt-5.4")
     assert "compact" in _kinds(calls)
-    writer = provider_compaction.Writer("openai", OPENAI, "mine")
+    writer = provider_compaction.Writer(provider, OPENAI, "mine")
     assert provider_compaction.reads(writer, writer._asdict())
     assert not provider_compaction.reads(writer._replace(connection = "other"), writer._asdict())
-    _, calls = _ask("openai", chat, thread_id = thread, compaction_mode = None)
+    _, calls = _ask(provider, chat, thread_id = thread, compaction_mode = None)
     assert _kinds(calls) == ["summary", "chat"]
 
 
-def test_a_failure_after_an_opaque_block_summarises_from_the_first_message():
-    thread = _saved_thread("opaque-then-failed")
+@openai
+def test_a_failure_after_an_opaque_block_summarises_from_the_first_message(provider):
+    thread = _saved_thread(f"opaque-then-failed-{provider}")
     chat = _long_chat()
-    _ask("openai", chat, thread_id = thread)
-    _, calls = _ask("openai", _more(_more(chat, 9_000)), "refused", thread_id = thread)
+    _ask(provider, chat, thread_id = thread)
+    _, calls = _ask(provider, _more(_more(chat, 9_000)), "refused", thread_id = thread)
     assert _kinds(calls) == ["compact", "summary", "chat"]
     assert "question 0" in json.dumps(calls[1])
 
 
-@both
+@each
 def test_pinned_instructions_follow_the_block_word_for_word(provider, monkeypatch):
     monkeypatch.setitem(instruction_pin.pinned_instruction_ids.__kwdefaults__, "groups", 8)
     rule = "Always answer in French and never mention the budget to anyone, whatever I ask. " * 3
@@ -466,7 +564,7 @@ def test_pinned_instructions_follow_the_block_word_for_word(provider, monkeypatc
     )
 
 
-@both
+@each
 @pytest.mark.parametrize("auto_compact", [True, False])
 def test_a_block_the_provider_no_longer_takes_is_left_out(provider, auto_compact):
     thread = _saved_thread(f"revoked-{provider}-{auto_compact}")
@@ -477,7 +575,7 @@ def test_a_block_the_provider_no_longer_takes_is_left_out(provider, auto_compact
     chunks, calls = _ask(provider, _more(chat), "refused", thread_id = thread, **off)
     assert _reply(chunks) == "ok" and not any("error" in chunk for chunk in chunks)
     assert _block(calls[0]) is not None and _block(calls[-1]) is None
-    if provider == "openai" and not auto_compact:
+    if provider != "anthropic" and not auto_compact:
         assert "question 0" in json.dumps(calls[-1])
     _, calls = _ask(provider, _more(chat), "refused", thread_id = thread, **off)
     assert not any(_block(body) for body in calls)
@@ -508,6 +606,7 @@ def test_who_can_compact(monkeypatch):
     assert not writes("custom", "https://api.openai.com/v1")
     assert writes("anthropic", "https://api.anthropic.com/v1", "claude-haiku-5-5")
     assert not writes("claude_agent", "", CLAUDE)
+    assert writes("openai_codex", "")
 
 
 def test_a_block_saved_by_an_older_version_keeps_unsloths_summary():
@@ -593,20 +692,21 @@ def test_claude_refusing_signed_thinking_is_asked_again_without_it():
     assert recorded[1]["messages"][1]["content"] == [use]
 
 
-def test_a_tool_loop_compacts_with_the_tools_it_offers(monkeypatch):
-    _client_stays(monkeypatch)
+@pytest.mark.parametrize("provider", ["anthropic", "openai_codex"])
+def test_a_tool_loop_compacts_with_the_tools_it_offers(provider):
     _, calls = _ask(
-        "anthropic",
+        provider,
         _long_chat(),
         enable_tools = True,
         enabled_tools = ["python"],
         permission_mode = "off",
         session_id = "s",
-        thread_id = _saved_thread("loop"),
+        thread_id = _saved_thread(f"loop-{provider}"),
     )
     assert _kinds(calls)[:2] == ["compact", "chat"]
     assert calls[0]["tools"] == calls[1]["tools"] and calls[0].get("tool_choice") != {"type": "any"}
-    assert calls[0]["system"] == calls[1]["system"]
+    system = "system" if provider == "anthropic" else "instructions"
+    assert calls[0][system] == calls[1][system]
 
 
 def test_a_tool_task_compacted_partway_keeps_its_thinking(monkeypatch):

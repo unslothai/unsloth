@@ -80,10 +80,11 @@ test("only the known modes survive a saved or synced connection", () => {
   }
 });
 
-test("only Claude and OpenAI API keys offer the provider's own compaction", () => {
+test("only Claude and OpenAI connections offer the provider's own compaction", () => {
   assert.equal(compactingProviderName("anthropic"), "Claude");
   assert.equal(compactingProviderName("openai"), "OpenAI");
-  for (const type of ["openai_codex", "claude_agent", "openrouter", "custom", "toString", "", null]) {
+  assert.equal(compactingProviderName("openai_codex"), "OpenAI");
+  for (const type of ["claude_agent", "openrouter", "custom", "toString", "", null]) {
     assert.equal(compactingProviderName(type), null);
   }
 });

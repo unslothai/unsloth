@@ -34372,10 +34372,11 @@ async def _compact_by_provider(
         # Only one block may be sent, and an older version saved one.
         return False
     kept = {id(message) for message in plan.body[plan.cut :]}
+    older = [message for message in plan.current if id(message) not in kept]
     try:
         state = await provider_compaction.compact(
             plan.writer,
-            as_sent([message for message in plan.current if id(message) not in kept]),
+            as_sent(older),
             payload,
             client = client,
             thread_id = thread_id,
@@ -34384,6 +34385,8 @@ async def _compact_by_provider(
             count = plan.count,
         )
         summary = state["block"].get("content") or ""
+        if not summary:
+            state["quoted_tokens"] = cloud_compaction.quote_budget(plan.budget, plan.count(older))
         current = cloud_compaction.apply_summary(
             plan.messages, summary, plan.cut, keep_ids = plan.pins, state = state
         )
@@ -35167,19 +35170,46 @@ async def _proxy_to_external_provider(
             from core.inference import cloud_compaction
 
             class _SummaryClient:
-                def stream_chat_completion(self, *, messages, max_tokens, **kwargs):
-                    return client.stream(
+                provider_type = "openai_codex"
+
+                async def stream_chat_completion(
+                    self,
+                    *,
+                    messages,
+                    max_tokens,
+                    tools = None,
+                    tool_choice = None,
+                    reasoning_effort = None,
+                    compact = False,
+                    read_timeout = None,
+                    **_kwargs,
+                ):
+                    stream = client.stream(
                         provider_id = payload.provider_id,
                         thread_id = payload.thread_id,
                         messages = messages,
                         model = model,
                         max_tokens = max_tokens,
-                        reasoning_effort = None,
-                        tools = None,
-                        tool_choice = "none",
+                        reasoning_effort = reasoning_effort,
+                        tools = tools,
+                        tool_choice = tool_choice,
                         cancel_event = cancel_event,
+                        **({"compact": True, "read_timeout": read_timeout} if compact else {}),
                     )
+                    try:
+                        async for line in stream:
+                            yield line
+                    finally:
+                        await stream.aclose()
+                    if cancel_event.is_set():
+                        raise CodexTransportError("The reply was stopped.")
 
+            compaction_writer = None
+            if payload.compaction_mode == "provider":
+                from core.inference import provider_compaction
+                compaction_writer = provider_compaction.writer_for(
+                    _SummaryClient, model, payload.provider_id
+                )
             manual = bool(payload.compact_context and payload.thread_id)
             checkpoint = payload.compaction_mode == "checkpoint"
             replay = False
@@ -35201,8 +35231,19 @@ async def _proxy_to_external_provider(
                 from core.inference.prompt_usage import PromptUsage
                 codex_usage = PromptUsage(_codex_window)
 
-            async def fit_turn(messages, tools, refused):
+            async def fit_turn(
+                messages,
+                tools,
+                refused,
+                block_refused = False,
+            ):
                 nonlocal manual
+                if block_refused:
+                    refused = None
+                    await asyncio.to_thread(
+                        cloud_compaction.forget_provider_state, payload.thread_id
+                    )
+                    written[:] = cloud_compaction.without_provider_state(written)
                 if refused is not None:
                     if not _codex_auto:
                         yield None
@@ -35264,6 +35305,7 @@ async def _proxy_to_external_provider(
                         branch = chat_messages,
                         written = tuple(written),
                         anchor = codex_usage,
+                        writer = compaction_writer,
                     )
                     if plan.to_summarise:
                         yield cloud_compaction.COMPACTING_SSE_LINE
@@ -35275,6 +35317,9 @@ async def _proxy_to_external_provider(
                         tools = tools,
                         branch = chat_messages,
                         tool_loop = bool(policy),
+                        as_sent = lambda sent: _date_a_fitted_system_turn(
+                            sent, request, bool(policy)
+                        ),
                     )
                     if plan.record:
                         written.append(plan.record)

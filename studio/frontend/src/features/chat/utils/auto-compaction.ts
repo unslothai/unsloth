@@ -222,7 +222,7 @@ export function compactingProviderName(
   providerType: string | null | undefined,
 ): "Claude" | "OpenAI" | null {
   if (providerType === "anthropic") return "Claude";
-  return providerType === "openai" ? "OpenAI" : null;
+  return providerType === "openai" || providerType === "openai_codex" ? "OpenAI" : null;
 }
 
 export function normalizeCompactionMode(

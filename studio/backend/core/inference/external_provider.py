@@ -40,7 +40,11 @@ from core.inference.sse_control_frames import (
     PEER_UI_FRAME_TYPES,
     UI_EVENTS_HEADER,
 )
-from core.inference.cloud_compaction import is_provider_block, stream_with_overflow_retry
+from core.inference.cloud_compaction import (
+    is_provider_block,
+    names_compacted_block,
+    stream_with_overflow_retry,
+)
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
@@ -813,8 +817,7 @@ def _refuses_thinking(line: str) -> bool:
 def _refused_line(line: str, response_text: str, sent_block: bool) -> str:
     error = _json.loads(line.removeprefix("data: "))["error"]
     # Claude may name the reason only in details.error_code.
-    about_it = re.search(r"compaction|encrypted.content", response_text, re.IGNORECASE)
-    if not (sent_block and about_it and error["code"] in ("400", "403", "404", "422")):
+    if not (sent_block and names_compacted_block(error["code"], response_text)):
         return line
     return f"data: {_json.dumps({'error': {**error, 'compaction_refused': True}})}"
 
