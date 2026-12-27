@@ -4029,6 +4029,8 @@ export const ja = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "メモリを待機中：実行中の他のチャットが共有コンテキストを使い切っています。このチャットは自動的に再開します。",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "応答" },
