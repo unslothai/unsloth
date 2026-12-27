@@ -1187,7 +1187,7 @@ class _Sent(NamedTuple):
     boundary: dict
     # The chat is longer than this many tokens.
     over: int
-    thinking: Optional[tuple]
+    thinking: Optional[str]
 
 
 # By account and chat; in memory, as the server's prompt cache dies with the process.
@@ -1201,8 +1201,8 @@ class TurnRecord:
         self,
         branch: Callable[[], list[dict]],
         chat: Optional[tuple] = None,
-        extends: Callable[[bool, Optional[tuple]], bool] = lambda _thought, _then: True,
-        thinking: Optional[tuple] = None,
+        extends: Callable[[bool, Optional[str]], bool] = lambda _thought, _then: True,
+        thinking: Optional[str] = None,
     ):
         """``extends``: whether the next prompt starts with a run that had thoughts or not and was sent with these settings."""
         self._branch = branch
@@ -1311,7 +1311,7 @@ class TurnRecord:
             return None, []
         return self._sent.cut, prompt[place + 1 :]
 
-    def _stays(self, run: list[dict], then: Optional[tuple]) -> bool:
+    def _stays(self, run: list[dict], then: Optional[str]) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
         return self._extends(any(message.get("reasoning_content") for message in run), then)
 

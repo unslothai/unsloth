@@ -617,9 +617,31 @@ def test_a_run_made_again_never_gets_the_prompt_of_the_first(chat, saved):
 @pytest.mark.parametrize("reads_again", [True, False])
 def test_thinking_switched_after_the_run(chat, reads_again):
     chat = chat(template = "{% if enable_thinking %}[on]{% endif %}" * reads_again + KEEPS)
+    chat.backend._supports_reasoning = True
     chat.say("Read all files.", calls = CALLS, enable_thinking = True)
     _, report = chat.say("Make a commit.", enable_thinking = False)
     assert report["checkpoint_started"] == reads_again
+
+
+# Refuses an effort it does not know, and any effort while Thinking is off, as Qwen4 does.
+PICKY = (
+    "{% if reasoning_effort is defined and (reasoning_effort != 'low' or not enable_thinking) %}"
+    "{{ raise_exception('effort') }}{% endif %}"
+) + KEEPS
+
+
+@pytest.mark.parametrize("thinking", [True, False])
+def test_an_effort_the_template_does_not_know(chat, thinking):
+    chat = chat(template = PICKY)
+    chat.backend._supports_reasoning = True
+    chat.backend._reasoning_style = "enable_thinking_effort"
+    chat.backend._reasoning_effort_levels = ["low"]
+    asked = dict(enable_thinking = thinking, reasoning_effort = "medium")
+    chat.say("Read all files.", calls = CALLS, **asked)
+    before = chat.payloads[-1]["messages"]
+    _, report = chat.say("Make a commit.", **asked)
+    assert not report["checkpoint_started"]
+    assert chat.payloads[-1]["messages"][: len(before)] == before
 
 
 def test_what_was_looked_up_inside_a_question_stays_there(chat, monkeypatch):

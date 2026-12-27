@@ -3287,11 +3287,13 @@ def _earlier_record(
     backend,
     thread_id,
     messages,
-    thinking: tuple,
+    template_kwargs: Optional[dict],
     branch = list,
 ):
-    """Without ``branch`` for a message without tools: it calls none, but goes on from a run that did."""
+    """``template_kwargs`` as sent. Without ``branch`` for a message without tools: it calls none, but goes on from a run that did."""
     from core.inference.turn_record import TurnRecord
+
+    thinking = json.dumps(template_kwargs or {}, sort_keys = True, default = str)
     return TurnRecord(
         branch,
         _record_key(backend, thread_id, messages),
@@ -3303,7 +3305,7 @@ def _earlier_record(
 
 
 @functools.lru_cache(maxsize = 32)
-def _next_message_extends(template: Optional[str], thought: bool, then: tuple, now: tuple) -> bool:
+def _next_message_extends(template: Optional[str], thought: bool, then: str, now: str) -> bool:
     """Whether the prompt of a run is the start of the next message's prompt; if not, the server reads all of it."""
     from core.inference.chat_template_helpers import render_template_probe
 
@@ -3321,17 +3323,9 @@ def _next_message_extends(template: Optional[str], thought: bool, then: tuple, n
     ]
     after = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
 
-    def render(messages: list[dict], thinking: tuple) -> str:
-        names = "enable_thinking", "preserve_thinking", "reasoning_effort"
-        asked = {name: value for name, value in zip(names, thinking) if value is not None}
-        return render_template_probe(
-            template,
-            messages = messages,
-            bos_token = "",
-            eos_token = "",
-            add_generation_prompt = False,
-            **asked,
-        )
+    def render(messages: list[dict], thinking: str) -> str:
+        fixed = dict(messages = messages, bos_token = "", eos_token = "", add_generation_prompt = False)
+        return render_template_probe(template, **{**json.loads(thinking), **fixed})
 
     try:
         return render([*run, *after], now).startswith(render(run, then))
@@ -69136,7 +69130,7 @@ class LlamaCppBackend:
                     self,
                     thread_id,
                     openai_messages,
-                    (enable_thinking, preserve_thinking, reasoning_effort),
+                    _reasoning_kw,
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -70100,7 +70094,10 @@ class LlamaCppBackend:
         ]
         from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
 
-        _thinking = enable_thinking, preserve_thinking, reasoning_effort
+        _thinking = _with_template_extras(
+            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, preserve_thinking),
+            chat_template_kwargs,
+        )
         _earlier = EarlierRecalls(
             thread_id,
             conversation,
