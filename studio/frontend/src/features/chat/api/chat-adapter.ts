@@ -5748,13 +5748,13 @@ export function createOpenAIStreamAdapter(
       ) {
         throw new Error("The loaded LoRA changed. Reload the adapter saved with this comparison.");
       }
-      // Both are needed further on: ask beside the chat's record, not one after the other.
       const chatRunsSupported =
         resolvedThreadId &&
         unstable_assistantMessageId &&
         !isThreadIncognito(resolvedThreadId)
           ? askChatGenerationSupport(resolvedThreadId)
           : undefined;
+      // Fills the cache the instructions read below.
       void resolveAgentsMd(composerProjectIdAtSend);
       const sandboxSessionId = await resolveSandboxSessionId(
         resolvedThreadId,

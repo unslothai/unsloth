@@ -286,7 +286,6 @@ async function readChatGenerationSupport(
 
 const EARLY_ANSWER_TTL_MS = 5_000;
 
-/** Asks ahead of use. A failed or old answer is asked again on use, with retries. */
 export function askChatGenerationSupport(
   threadId: string,
 ): (signal: AbortSignal) => Promise<boolean> {
@@ -301,7 +300,7 @@ export function askChatGenerationSupport(
     signal.addEventListener("abort", stop, { once: true });
     try {
       const answer = await asked;
-      // Stopped meanwhile: the late question rejects, so no run starts.
+      // Stopped meanwhile: re-asking with the aborted signal throws, so no run starts.
       return answer &&
         !signal.aborted &&
         Date.now() - answer.at < EARLY_ANSWER_TTL_MS

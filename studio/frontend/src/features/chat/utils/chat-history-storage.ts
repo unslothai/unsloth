@@ -1155,7 +1155,6 @@ function forgetChatThreads(threadIds: string[]): void {
   clearServerOwnedChatMessages();
 }
 
-/** `thread`: an `ensureStoredChatThread` of this chat that the caller has already begun. */
 export async function saveStoredChatMessage(
   incoming: MessageRecord,
   thread?: Promise<ThreadRecord | undefined>,

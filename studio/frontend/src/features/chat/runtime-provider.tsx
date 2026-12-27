@@ -3229,7 +3229,6 @@ function useStudioRuntimeAdapters(
               });
             }
           }
-          // Beside the read: the reply waits for both. Other roles may turn out to need no save.
           const thread =
             message.role === "user"
               ? ensureStoredChatThread(remoteId)
