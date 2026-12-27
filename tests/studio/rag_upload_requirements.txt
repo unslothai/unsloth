@@ -58,6 +58,7 @@ typing-extensions==4.16.0
 typing-inspection==0.4.4
 urllib3==2.8.0
 usearch==2.26.6
+uvicorn==0.52.1
 hypothesis==6.167.1
 playwright==1.62.0
 selenium==4.48.0

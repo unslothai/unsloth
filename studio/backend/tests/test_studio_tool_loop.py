@@ -2788,6 +2788,68 @@ def test_each_python_call_runs_with_the_analysis_its_own_classification_made(exe
     assert [a for _code, a in classified] == handed
 
 
+_SIGN = {"type": "object", "properties": {}, "required": []}
+_SIGN = {"type": "function", "function": {"name": "answer_question", "parameters": _SIGN}}
+_PICTURE = [_tool("generate_image"), _tool("edit_picture"), _SIGN]
+
+
+def _sign_turn(said = ""):
+    call = {"index": 0, "id": "c1", "function": {"name": "answer_question", "arguments": ""}}
+    return [
+        *([_sse({"content": said})] if said else []),
+        _sse({"role": "assistant", "content": None, "tool_calls": [call]}),
+        _sse({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        _sse(finish = "tool_calls"),
+        _DONE,
+    ]
+
+
+@pytest.mark.parametrize("others", [[], [WEB]])
+@pytest.mark.parametrize("text_form", [False, True])
+def test_a_question_about_a_photo_is_answered_and_shows_no_call(executed, others, text_form):
+    first = _sign_turn()
+    if text_form:
+        call = '<tool_call>{"name": "answer_question", "arguments": {}}</tool_call>'
+        first = [_sse({"content": call}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport(
+        [first, [_sse({"content": "Four boats."}), _sse(finish = "stop"), _DONE]]
+    )
+    withheld = []
+    lines = _run(
+        transport, tools = _PICTURE + others, on_withheld_tool_call = lambda: withheld.append(1)
+    )
+    assert executed == [] and _visible_text(lines) == "Four boats." and withheld
+    assert "answer_question" not in "".join(lines) and not _events(lines, "tool_start")
+    first, second = transport.requests
+    assert first["messages"] == second["messages"]
+    assert (second["tools"] or []) == others
+
+
+@pytest.mark.parametrize(
+    "said, rounds", [("Let me look at the photo.", 2), ("There are four boats here.", 1)]
+)
+def test_words_before_the_sign_stand_when_they_are_the_answer(executed, said, rounds):
+    second = [_sse({"content": "Four boats."}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([_sign_turn(said), second])
+    lines = _run(transport, tools = _PICTURE)
+    assert len(transport.requests) == rounds
+    assert _visible_text(lines) == (said if rounds == 1 else f"{said}\n\nFour boats.")
+    assert '"finish_reason": "stop"' in "".join(lines) or '"finish_reason":"stop"' in "".join(lines)
+
+
+def test_a_call_beside_the_sign_keeps_its_card(executed):
+    both = [
+        {"index": 0, "id": "c1", "function": {"name": "answer_question", "arguments": "{}"}},
+        {"index": 1, "id": "c2", "function": {"name": "web_search", "arguments": '{"query": "a"}'}},
+    ]
+    first = [_sse({"tool_calls": both}), _sse(finish = "tool_calls"), _DONE]
+    transport = FakeTransport([first, [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    lines = _run(transport, tools = [*_PICTURE, WEB])
+    assert [call["name"] for call in executed] == ["web_search"]
+    assert '"c2"' in lines[0] and "answer_question" not in "".join(lines)
+    assert "answer_question" not in json.dumps(transport.requests[1]["messages"])
+
+
 _EXAMPLE = '<tool_call>{"name": "web_search", "arguments": {"query": "example"}}</tool_call>'
 
 

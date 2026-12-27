@@ -373,6 +373,21 @@ _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
         "--reasoning",
         "--reasoning-budget",
         "--reasoning-budget-message",
+        # How a draft is made and dropped; its longest length and memory stay Auto's.
+        "--spec-draft-p-min",
+        "--draft-p-min",
+        "--spec-draft-p-split",
+        "--draft-p-split",
+        "--spec-draft-n-min",
+        "--spec-draft-sampling",
+        "--spec-draft-prio",
+        "--prio-draft",
+        "--spec-draft-prio-batch",
+        "--prio-batch-draft",
+        "--spec-draft-poll",
+        "--poll-draft",
+        "--spec-draft-poll-batch",
+        "--poll-batch-draft",
         # The planner prices its value, as it does for the setting.
         *_CACHE_RAM_FLAGS,
     }
@@ -401,6 +416,9 @@ _NEUTRAL_SWITCHES: frozenset[str] = frozenset(
         "--no-log-prefix",
         "--log-timestamps",
         "--no-log-timestamps",
+        "--spec-draft-adaptive",
+        "--spec-draft-backend-sampling",
+        "--no-spec-draft-backend-sampling",
     }
 )
 # They change nothing that a plan is about, but today's launch may give more than Auto's: both are compared.
@@ -485,6 +503,13 @@ _SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
         ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
     )
 )
+_SERVER_DEFAULTS: dict[Any, str] = {
+    next(g for g in _SAME_VALUE_FLAGS if flag in g): env_name
+    for flag, env_name in (
+        ("-ngl", "LLAMA_ARG_N_GPU_LAYERS"),
+        ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT"),
+    )
+}
 _ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
 
 
@@ -508,6 +533,8 @@ def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
         for on, off in _SAME_SWITCHES:
             if flag in on or flag in off:
                 key, value = on, [*value, str(flag in on)]
+        if key in _SERVER_DEFAULTS and value == ["-1"]:
+            value = ["auto"]
         values.setdefault(key, []).append(" ".join(v.strip() for v in value))
     return values
 
@@ -526,8 +553,19 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
+def args_are_server_defaults(args: Optional[Iterable[str]]) -> bool:
+    by_hand = _argument_values(args_set_by_hand(args))
+    return bool(by_hand) and all(
+        key in _SERVER_DEFAULTS and typed[-1] == "auto" for key, typed in by_hand.items()
+    )
+
+
 def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
     has = _argument_values(command)
+    for key, name in _SERVER_DEFAULTS.items():
+        # llama-server takes a value from the environment once the typed one is left out.
+        if (os.environ.get(name) or "").strip() in ("", "auto", "-1"):
+            has.setdefault(key, ["auto"])
     by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
     for key, typed in _argument_values(by_hand).items():
         there = has.get(key)

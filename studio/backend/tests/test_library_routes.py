@@ -1641,6 +1641,17 @@ def test_storage_counts_what_the_audio_page_keeps_outside_its_clips(client, monk
     assert body["unlistedBytes"] == {"audio": hidden + 1000 + 500}
 
 
+def test_storage_counts_images_kept_with_an_edit(client, monkeypatch):
+    from core.inference import image_gallery, image_sources
+
+    monkeypatch.setattr(library, "_SOURCES", ())
+    assert "image" not in client.get("/api/library").json()["unlistedBytes"]
+    kept = image_gallery.gallery_dir() / image_sources.SOURCES_DIR
+    kept.mkdir(parents = True)
+    (kept / ("a" * 64)).write_bytes(b"x" * 700)
+    assert client.get("/api/library").json()["unlistedBytes"]["image"] == 700
+
+
 def test_the_listing_reports_the_library_disk_and_the_sources_on_it(client, monkeypatch):
     from utils.paths.storage_roots import exports_root
 
