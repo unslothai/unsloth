@@ -115,6 +115,17 @@ def test_after_an_unload_or_a_failed_picture_the_model_loads(client, engine, mon
     assert engine._load_token == 4
 
 
+def test_a_model_whose_server_ended_loads_again(client, engine):  # noqa: F811
+    _load(client)
+    server = types.SimpleNamespace(is_alive = lambda: False, ended_for_job = True)
+    engine._state.server = server
+    _load(client)
+    assert engine._load_token == 1
+    server.ended_for_job = False
+    _load(client)
+    assert engine._load_token == 2
+
+
 def test_a_load_that_is_still_running_is_not_joined(client, engine):  # noqa: F811
     _load(client)
     engine.loading = (PICK["model_path"],)

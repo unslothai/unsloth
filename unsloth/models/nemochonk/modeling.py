@@ -551,18 +551,25 @@ class NemoChonkExperts(nn.Module):
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
+        _let_peft_read_packed_experts()
         return self
 
     def _linear(self, name, rows, counts, offsets):
         param = getattr(self, f"{name}_proj")
+        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
+        inside = {}
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
+
             _count("experts_mxfp4")
-            out = mxfp4_grouped_linear(rows, param, counts)
+            inside = _lora_inside(lora, rows)
+            out = mxfp4_grouped_linear(rows, param, counts, **inside)
         elif getattr(param, "packed_format", None):
             from unsloth_zoo.packed_experts import packed_expert_grouped_linear
+
             _count("experts_packed")
-            out = packed_expert_grouped_linear(rows, param, counts, True)
+            inside = _lora_inside(lora, rows)
+            out = packed_expert_grouped_linear(rows, param, counts, True, **inside)
         elif rows.is_cuda and rows.dtype != torch.float64:
             # Not torch._grouped_mm: torch 2.8 raises on non-sm90 cards, and older torch lacks it.
             from unsloth_zoo.temporary_patches.moe_utils import native_moe_grouped_mm
@@ -572,8 +579,7 @@ class NemoChonkExperts(nn.Module):
             _count("experts_loop")
             parts = torch.split(rows, counts.tolist())
             out = torch.cat([F.linear(p, w.to(p.dtype)) for p, w in zip(parts, param.unbind(0))])
-        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
-        return out if lora is None else out + lora
+        return out if lora is None or inside else out + lora
 
     def forward(self, x, top_k_index, weights):
         # offload_layers reads only the routed experts in generate: it finds their ids by this name.
@@ -597,6 +603,21 @@ class NemoChonkExperts(nn.Module):
         return final.index_add(0, order // top_k, out.to(acc) * scale).to(x.dtype)
 
 
+def _let_peft_read_packed_experts():
+    """The CPU loader runs no patches of unsloth_zoo, and PEFT alone refuses a LoRA on packed experts."""
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return
+    if hasattr(ParamWrapper.forward, "_unsloth_moe_peft_forward"):
+        return
+    from unsloth_zoo.temporary_patches.moe_utils import patch_param_wrapper_for_moe
+    from unsloth_zoo.temporary_patches.mxfp4 import patch_peft_param_wrapper_mxfp4
+
+    patch_param_wrapper_for_moe()
+    patch_peft_param_wrapper_mxfp4()
+
+
 def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
     for name in ("gate_up", "down"):
         param = module._parameters.get(f"{name}_proj")
@@ -605,6 +626,15 @@ def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
             state_dict[f"{prefix}{name}_blocks"] = param.data
             state_dict[f"{prefix}{name}_scales"] = param.mxfp4_scales
     return state_dict
+
+
+def _lora_inside(lora, rows):
+    """Packed kernels add the LoRA before they round, so that a small one is not lost. An older unsloth_zoo adds it after."""
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import _lora_joins_packed_base
+    except ImportError:
+        return {}
+    return {"addend": lora} if lora is not None and _lora_joins_packed_base(rows) else {}
 
 
 def _expert_lora(module, name, rows, offsets):
