@@ -678,7 +678,7 @@ def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_on
     }
     cell = "rocm-linux|qwen4_35b_a3b_{}|v16|g4|r{}|{}".format
     ids = [cell("q4kxl", 64, card) for card in cards]
-    ids += [cell("q4kxl", 32, "new"), cell("iq3xxs", 64, "new")]  # 32 GB: read from the file
+    ids += [cell("q4kxl", 32, "new"), cell("iq3xxs", 64, "new")]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
     rows = {id_: plans[id_][0] for id_ in ids}

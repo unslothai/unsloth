@@ -3115,7 +3115,7 @@ def test_qwen4_q4_k_xl_on_a_16_gb_r9700_uploads_beside_the_kernels(tmp_path, lin
     "case",
     [
         {"args": _from_ram("1024", IQ3_GGUF)},
-        {"args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1024"]},  # weights stay in the file
+        {"args": ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1024"]},
         {"env": {}},
         {"env": {POOL: "544"}},
         {"env": {POOL: "416", GRAPHS: "416"}},
@@ -3123,12 +3123,11 @@ def test_qwen4_q4_k_xl_on_a_16_gb_r9700_uploads_beside_the_kernels(tmp_path, lin
         {"gpu_free_mib": (32554,)},
         {"gpu_free_mib": None},
         {"n_gpus": 2},
-        {"hip_arch": "gfx1200"},  # RX 9060 XT: not timed yet
+        {"hip_arch": "gfx1200"},
         {"hip_arch": "gfx1101"},
         {"hip_arch": None},
         {"backend": "vulkan"},
         {"arch": "gemma4"},
-        # a llama.cpp that lacks one of them gets none
         *({"reads": tuple(x for x in RADEON_PROMPTS if x != gone)} for gone in RADEON_PROMPTS),
     ],
 )
@@ -3137,7 +3136,7 @@ def test_radeon_prompt_switches_stay_off_where_they_were_not_timed(tmp_path, lin
 
 
 def test_radeon_prompt_switches_can_be_turned_off(tmp_path, linux, monkeypatch):
-    for name in RADEON_PROMPTS:  # the user's own value stays
+    for name in RADEON_PROMPTS:
         got = _radeon_prompts(tmp_path, env = {**ROOM_RADEON, name: "0"})
         assert got == (
             {name: "0"} if name == CHAIN else {**dict.fromkeys(RADEON_PROMPTS, "1"), name: "0"}
