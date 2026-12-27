@@ -228,7 +228,6 @@ def main() -> None:
             dialog.get_by_role("button", name = re.compile(r"^Download")).click()
             expect(dialog).to_have_count(0)
         first = SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID
-        # The files of one model download together; the second selection waits.
         first_plan = [REPO_ID, COMPANION] if first == REPO_ID else [first]
         wait_for(lambda: len(state["starts"]) >= len(first_plan))
         page.wait_for_timeout(300)
