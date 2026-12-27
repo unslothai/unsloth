@@ -628,7 +628,7 @@ def test_stop_in_one_tab_spares_the_run_another_tab_ordered_there(studios):
     replies = [stop("gone"), stop("b")]
     tabs[1].join(5)
     stopped = dict(done)
-    # Checked last: a failure with an order still open never ends.
+    # Checked last: a failure with an order still open waits for teardown.
     studios.engine.gate.set()
     tabs[0].join(5)
     assert [reply["cancelled"] for reply in replies] == [False, True]
