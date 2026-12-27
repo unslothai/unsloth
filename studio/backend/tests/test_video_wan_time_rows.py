@@ -256,6 +256,88 @@ def test_compiled_blocks_take_text_and_start_frames_with_one_graph(monkeypatch):
     assert counts[0] and len(set(counts)) == 1, "a start frame compiled the block again"
 
 
+def _int8_wan():
+    """Studio's INT8 route: bf16 blocks, float32 modulation, W8A8 linears with rotation."""
+    from core.inference import diffusion_native_quant as nq
+    from diffusers import WanTransformer3DModel
+
+    torch.manual_seed(0)
+    dit = WanTransformer3DModel(
+        patch_size = (1, 2, 2),
+        num_attention_heads = 4,
+        attention_head_dim = 128,
+        in_channels = 16,
+        out_channels = 16,
+        text_dim = 32,
+        freq_dim = 256,
+        ffn_dim = 512,
+        num_layers = 2,
+        cross_attn_norm = True,
+        qk_norm = "rms_norm_across_heads",
+    )
+    dit = dit.eval().to(torch.bfloat16)
+    dit.condition_embedder.time_embedder.float()
+    for part in (dit, *dit.blocks):
+        part.scale_shift_table.data = part.scale_shift_table.data.float()
+    for block in dit.blocks:
+        block.norm2.float()
+    layers = nq.apply_native_weight_quant(
+        dit,
+        nq.NATIVE_INT8,
+        filter_fn = lambda module, name: (
+            isinstance(module, torch.nn.Linear) and name.startswith("blocks.")
+        ),
+        act_int8 = True,
+    )
+    assert layers == 20
+    owner = types.new_class("Pipe")()
+    owner.transformer, owner.config = dit, types.SimpleNamespace(expand_timesteps = True)
+    dit._pipe = [owner]
+    return dit
+
+
+def _int8_pass(dit):
+    torch.manual_seed(1)
+    timestep = torch.full((1, 3 * 256), 900.0)
+    timestep[:, :256] = 0.0
+    with torch.no_grad():
+        return dit(
+            hidden_states = torch.randn(1, 16, 3, 32, 32, dtype = torch.bfloat16),
+            timestep = timestep,
+            encoder_hidden_states = torch.randn(1, 6, 32, dtype = torch.bfloat16),
+            return_dict = False,
+        )[0].double()
+
+
+def test_int8_blocks_give_the_stock_bits_uncompiled_and_the_old_rounding_compiled(monkeypatch):
+    """Compiling rounds the block differently with either table: rows must stay as near to the stock block."""
+    dit = _int8_wan()
+    stock = _int8_pass(dit)
+    assert _module().install_for_pipe(dit._pipe[0])
+    assert torch.equal(_int8_pass(dit), stock)
+    _own_blocks(monkeypatch)
+    assert torch.equal(_int8_pass(dit), stock)
+
+    # Inductor's operators without its code generation: its layer norm rounds differently.
+    from torch._dynamo.backends.common import aot_autograd
+    from torch._inductor.decomposition import select_decomp_table
+
+    backend = aot_autograd(
+        fw_compiler = lambda graph, _example: graph, decompositions = select_decomp_table()
+    )
+    for block in dit.blocks:
+        block.compile(backend = backend, fullgraph = True, dynamic = True)
+    dit._unsloth_regional_compile_kwargs = {}
+    off, seen = {}, []
+    dit.blocks[0].register_forward_pre_hook(lambda m, args: seen.append(_held(args[2])[1]))
+    for rows in ("0", "1"):
+        monkeypatch.setenv(ENV, rows)
+        off[rows] = float((_int8_pass(dit) - stock).norm() / stock.norm())
+    assert seen == [3 * 256, FRAMES]
+    assert 0 < off["0"] < 0.02, "the full table is not exact either once the block is compiled"
+    assert off["1"] <= 1.25 * off["0"]
+
+
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_the_rows_have_the_bits_of_the_full_table_at_the_models_width(dtype):
     wan = pytest.importorskip("diffusers.models.transformers.transformer_wan")
