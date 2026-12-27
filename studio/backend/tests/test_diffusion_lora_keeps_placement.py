@@ -488,6 +488,45 @@ def test_a_lora_without_room_streams_in_the_blocks_it_belongs_to(rig, monkeypatc
     assert (ahead.window, ahead.nbytes) == (window, sizes)
 
 
+def test_blocks_come_back_after_a_larger_lora_replaced_one_that_streamed(rig, monkeypatch):
+    _forward_takes(monkeypatch, 100_000)
+    bare, blocks = _run(rig.dit, rig.family), _resident(rig.dit)
+    name = LAYERS[rig.family][1]
+    layer, g = rig.dit.get_submodule(name), torch.Generator().manual_seed(1)
+    rank = (6 << 20) // (4 * (layer.in_features + layer.out_features))
+    a, b = (
+        torch.randn(*shape, generator = g) * 0.01
+        for shape in ((rank, layer.in_features), (layer.out_features, rank))
+    )
+    save_file(
+        {f"transformer.{name}.lora_A.weight": a, f"transformer.{name}.lora_B.weight": b},
+        rig.path / "large.safetensors",
+    )
+    for loras in ([("a", 1.0)], [("large", 1.0)]):
+        assert torch.equal(rig.apply(loras), rig.expected(loras)), loras
+    assert torch.equal(rig.apply([]), bare)
+    assert _resident(rig.dit) == blocks
+
+
+def test_a_lokr_strength_set_before_the_first_step_reaches_the_streamed_copy(rig, monkeypatch):
+    _forward_takes(monkeypatch, 100_000)
+    # pinning copies: the block then uploads another tensor than the one the layer held
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda _t: True)
+    monkeypatch.setattr(prefetch, "_pin_or_pageable", lambda t: t.clone())
+    bare = _run(rig.dit, rig.family)
+    layer = rig.dit.get_submodule(LAYERS[rig.family][1])
+    w1, w2 = torch.ones(4, 4), torch.ones(layer.out_features // 4, layer.in_features // 4)
+    with diffusion_lora_placement.keep_placement(rig.pipe):
+        kron = dlf.KronAdapter(rig.dit, layer, w1, w2, 1.0)
+        rig.pipe.__dict__[dlf.KRON_ATTR] = {"k": [kron]}
+    dlf.set_kron_weights(rig.pipe, {"k": 0.0})
+    assert torch.equal(_run(rig.dit, rig.family), bare)
+    dlf.set_kron_weights(rig.pipe, {"k": 1.0})
+    assert not torch.equal(_run(rig.dit, rig.family), bare)
+    dlf.unload_adapters(rig.pipe)
+    assert torch.equal(_run(rig.dit, rig.family), bare)
+
+
 def _guided(pipe, seed = 3):
     """Four guided steps, each branch its own call as the pipelines make them."""
     g = torch.Generator().manual_seed(seed)

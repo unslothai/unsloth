@@ -118,8 +118,11 @@ def _stream_along(module: Any, groups: list, base: dict, new: list) -> None:
             outside.pop(id(t), None)
             t.data = t.data.to(group.offload_device)
             for copy in copies:
-                pinned = next(iter(copy.values())).is_pinned()
-                copy[t] = _pin_or_pageable(t.data) if pinned else t.data
+                if next(iter(copy.values())).is_pinned():
+                    t.data = _pin_or_pageable(t.data)
+                copy[t] = (
+                    t.data
+                )  # the same memory: a LoKr strength is written into the layer's tensor
     # an embedder's group holds the layer the adapter now wraps, not the adapter: a few MiB, they stay on the card
     for t in outside.values():
         t.data = t.data.to(groups[0].onload_device)
@@ -131,6 +134,7 @@ def _forget_adapters(module: Any, groups: list, base: dict) -> None:
         for copy in _host_copies(group):
             for t in [t for t in copy if id(t) not in base]:
                 del copy[t]
+        _narrow(group, base)  # a restore must not price and move the adapters that came since
     _resize_prefetch(module)
 
 
