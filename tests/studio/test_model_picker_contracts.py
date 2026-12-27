@@ -802,7 +802,7 @@ def _menu_guard_truth(src):
 def test_partial_safetensors_download_keeps_delete_menu():
     src = _read("features/hub/catalog/safetensors-download-card.tsx")
     names, shows_menu = _menu_guard_truth(src)
-    for required in ("isDownloaded", "isPartial", "downloading", "localPath"):
+    for required in ("isDownloaded", "isPartial", "localPath"):
         assert required in names, (required, names)
 
     def every(**fixed):
@@ -810,14 +810,17 @@ def test_partial_safetensors_download_keeps_delete_menu():
         for values in itertools.product((False, True), repeat = len(free)):
             yield {**dict(zip(free, values)), **fixed}
 
-    for env in every(isDownloaded = True, localPath = False):
-        assert shows_menu(env), env
-    for env in every(isDownloaded = False, isPartial = True, downloading = False, localPath = False):
-        assert shows_menu(env), env
+    for cached in ("isDownloaded", "isPartial"):
+        for env in every(**{cached: True}, localPath = False):
+            assert shows_menu(env), env
     for env in every(localPath = True):
         assert not shows_menu(env), env
-    for env in every(isDownloaded = False, downloading = True):
-        assert not shows_menu(env), env
+    # The menu stays during a download, so Delete itself has to be blocked then.
+    blocker = re.search(r"const deleteBlocked = deleteBlocker\(\{(.*?)\}\);", src, re.S)
+    assert blocker and re.search(
+        r"\bdownloading: downloading \|\| repoPeerActive\b", blocker.group(1)
+    )
+    assert "deleteBlocked={deleteBlocked}" in src.split("<QuantOptionsMenu", 1)[1].split("/>", 1)[0]
     # All-false also turns off any cache source added later, so the guard may widen.
     assert not shows_menu(dict.fromkeys(names, False)), names
 
