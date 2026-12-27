@@ -53219,6 +53219,20 @@ class LlamaCppBackend:
                                 _mtp_will_engage
                                 and _spill_mtp_below_floor(after, cached = True)
                                 and not _spill_mtp_below_floor(_share_before, cached = True)
+                                # A fast link drafts below that floor too, at this micro-batch only.
+                                and not (
+                                    ub == _QWEN4_MTP_LINK_FLOOR_UBATCH
+                                    and _scratch_cache_type_kv == "q8_0"
+                                    and n_parallel == 1
+                                    and len(_detected_gpus or ()) == 1
+                                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                                    and _qwen4_link_floor_drafts(
+                                        model_path,
+                                        server_caps,
+                                        after,
+                                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                                    )
+                                )
                             )
 
                         def _raise_gates() -> tuple[bool, bool, bool, bool]:
