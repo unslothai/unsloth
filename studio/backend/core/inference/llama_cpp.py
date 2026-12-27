@@ -17751,6 +17751,17 @@ def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str
     )
 
 
+def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LONG_CTX_PICKED)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
+        and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -19049,13 +19060,12 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
-    # With a smaller share of cached experts, prompts copy whole layers. K/V growth takes the share from 25% to 23%.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
         "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
-        value = "0.225",
+        value = "0.10",
         requires = (
             "LLAMA_MOE_PROMPT_CHAIN",
             "LLAMA_MOE_EXPERTS_AT",
@@ -19063,7 +19073,26 @@ _PIN_OPT_INS = (
         ),
         when = _qwen4_q4_k_xl_lending_mtp_prompts,
         host = _x86_64_linux,
-        free_mib = (_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]),
+        free_mib = _KV_LEND_FREE_MIB,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    _PinOptIn(
+        _KV_LEND_KEEP_ENV,
+        "UNSLOTH_KV_LEND_KEEP",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = _KV_LEND_KEEP_SETS[1][1],
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_q4_k_xl_gives_back,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = _KV_LEND_KEEP_SETS[2:],  # the lending row has set the first
+        markers = (_KV_LEND_KEEP_MARKER,),
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
@@ -56640,7 +56669,24 @@ class LlamaCppBackend:
                         and not str(_fit_env.get("LLAMA_ARG_CACHE_RAM") or "").strip()
                     )
                     _cache_fit = None
-                    if _size_prompt_cache or _moe_cache_on_mmap_rocm or _moe_cache_copy_cuda:
+                    # The fit already counts a typed prompt cache: without the peak, parking counts it again.
+                    _price_pinned_parking = (
+                        not _size_prompt_cache
+                        and _parking_planned
+                        and n_parallel > 1
+                        and _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and _moe_prompt_cache_bytes != 0
+                        and not _moe_cache_on_mmap
+                        and _fit_load_mode == self._FIT_LOAD_MODE
+                        and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"
+                    )
+                    if (
+                        _size_prompt_cache
+                        or _moe_cache_on_mmap_rocm
+                        or _moe_cache_copy_cuda
+                        or _price_pinned_parking
+                    ):
                         _cache_fit = dict(_fit_load_mode_kwargs)
                         if not _moe_cache_lazy_table:
                             _cache_fit["host_only_bytes"] += int(
@@ -59772,6 +59818,21 @@ class LlamaCppBackend:
                             "of the routed experts if the GPU driver cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
+                        if (
+                            self._preempt_ram_studio
+                            and self._kv_resident_plan is None
+                            and "--preempt-ram" in cmd
+                            and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"
+                            and (_parking_left := _preempt_mib_at(effective_ctx))
+                            < self._preempt_ram_studio
+                        ):
+                            logger.info(
+                                "Server-side parking: --preempt-ram %d -> %d MiB beside that copy.",
+                                self._preempt_ram_studio,
+                                _parking_left,
+                            )
+                            cmd[cmd.index("--preempt-ram") + 1] = str(_parking_left)
+                            self._preempt_ram_studio = _parking_left or None
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
                 _plain_window = bool(
                     _qwen4_plain_window_enabled(os.environ)
