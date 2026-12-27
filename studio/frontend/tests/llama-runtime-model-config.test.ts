@@ -338,3 +338,24 @@ test("Default reset stays unnamed but persists the explicit runtime marker", asy
   assert.match(page, /retain \? normalized : null/);
   assert.match(page, /const pendingRuntimeReset = /);
 });
+
+test("unread runtime omission is not displayed as an already-selected Default", async () => {
+  const { applySavedSetRuntimeChoice } = await import(
+    "../src/features/model-picker/model-config/saved-run-settings.ts"
+  );
+  const unread = applySavedSetRuntimeChoice(DEFAULT_PER_MODEL_CONFIG, cfg, cfg, false);
+  assert.equal(toApiOverride(unread).llama_runtime_id, undefined);
+  const chooser = readSrc("features/model-picker/components/llama-runtime-choice.tsx");
+  // The Radix picker must have no selected option while the runtime is omitted.
+  // Otherwise selecting the currently displayed Default cannot fire the reset.
+  assert.match(chooser, /const selected = value \?\? "";/);
+  assert.match(chooser, /<Select value=\{selected\} onValueChange=\{select\}/);
+  assert.match(chooser, /<SelectValue placeholder=\{/);
+  assert.match(chooser, /runtimeSwitchNeedsGpuReset\(selected, id, gpuIds, tensorSplit\)/);
+  const { runtimeSwitchNeedsGpuReset } = await import(
+    "../src/features/settings/api/llama-runtime-payload.ts"
+  );
+  assert.equal(runtimeSwitchNeedsGpuReset("", "default", [0], [1]), true);
+  assert.equal(runtimeSwitchNeedsGpuReset("", "default", null, null), false);
+  assert.equal(toApiOverride({ ...unread, llamaRuntimeId: "default" }).llama_runtime_id, "default");
+});

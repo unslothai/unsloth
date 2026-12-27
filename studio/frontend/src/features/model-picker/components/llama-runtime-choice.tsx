@@ -56,7 +56,8 @@ export function LlamaRuntimeChoice({
   const [pendingSwitch, setPendingSwitch] = useState<{
     id: string; previous: string; pin: string; epoch: number;
   } | null>(null);
-  const selected = value ?? "default";
+  // Omission preserves the server choice; it is not confirmation of Default.
+  const selected = value ?? "";
   const pin = JSON.stringify([gpuIds ?? null, tensorSplit ?? null]);
   useEffect(() => { setPendingSwitch(null); }, [selected, pin, disabled]);
   useEffect(() => {
@@ -115,7 +116,7 @@ export function LlamaRuntimeChoice({
       }
     };
   }, []);
-  if (!options && (!value || value === "default")) {
+  if (!options && value === "default") {
     return null;
   }
   const choices = runtimeChoicesForSelection(
@@ -138,7 +139,7 @@ export function LlamaRuntimeChoice({
     pendingSwitch.epoch === getAuthSessionEpoch() && selectable(pendingSwitch.id) && !disabled;
   const select = (id: string) => {
     if (id === selected || !selectable(id) || disabled) return;
-    if (runtimeSwitchNeedsGpuReset(value, id, gpuIds, tensorSplit)) {
+    if (runtimeSwitchNeedsGpuReset(selected, id, gpuIds, tensorSplit)) {
       setPendingSwitch({id, previous: selected, pin, epoch: getAuthSessionEpoch()});
     } else {
       onChange(id, false);
@@ -160,7 +161,7 @@ export function LlamaRuntimeChoice({
             className="max-w-[55%] min-w-0"
             aria-label={t("settings.resources.llamaBackend.runtimes.choice")}
           >
-            <SelectValue />
+            <SelectValue placeholder={t("settings.resources.llamaBackend.runtimes.unspecifiedChoice")} />
           </SelectTrigger>
           <SelectContent>
             {choices.map((row) => (
@@ -175,7 +176,7 @@ export function LlamaRuntimeChoice({
           </SelectContent>
         </Select>
       </div>
-      {unavailable || (error && selected !== "default") ? (
+      {unavailable || (error && selected !== "" && selected !== "default") ? (
         <p role="alert" className="text-ui-11 text-destructive">
           {t("settings.resources.llamaBackend.runtimes.choiceUnavailable")}
         </p>
