@@ -1012,10 +1012,13 @@ def _lists_choice(prompt: str, name: str, text: str) -> bool:
         return False
     # In "A -5" the minus belongs to the value. Only "A - 5" uses a separator.
     dot = r"\.(?!\d)" if name.isdecimal() else r"\."
+    label = rf"(?i:(?:option[ \t]+)?[(\[]?{_re.escape(name)})"
+    separator = rf"(?: *[)\]][.:]?|{dot}|:|[ \t]+-(?=[ \t])|[ \t])"
+    # Match paired markers around the label or its punctuation, leaving "A *5" intact.
     return (
         _re.search(
-            rf"(?m)^[ \t]*(?:[-*][ \t]+)?(?i:(?:option[ \t]+)?[(\[]?{_re.escape(name)})"
-            rf"(?: *[)\]][.:]?|{dot}|:|[ \t]+-(?=[ \t])|[ \t])[ \t]*"
+            r"(?m)^[ \t]*(?:[-*][ \t]+)?(?P<mark>\*{1,3}|_{1,3}|`{1,3}|)"
+            rf"{label}(?:(?P=mark){separator}|{separator}(?P=mark))[ \t]*"
             rf"{_re.escape(text)}[ \t]*\r?$",
             prompt,
         )
@@ -1116,8 +1119,8 @@ def build_prompt_dataset(
         elif pair == _CONTEXT_QA:
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
-            # Use a keyword to invalidate datasets.map rows cached without choice labels.
-            prompt = _with_choices(prompt = prompt, value = example[choice[-1]], kind = choice.labels)
+            # Change the map callback so datasets rebuilds cached rows with duplicated choices.
+            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
