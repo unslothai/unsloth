@@ -53,7 +53,7 @@ export const SCOPE_LABELS = {
 
 export const TOKEN_LIMIT_WARNING = 0.8;
 const DAY_MS = 86_400_000;
-// Earlier than this, one long reply would look like a pace.
+// Before this share of the period, one long reply would look like a pace.
 const PACE_AFTER = 0.1;
 const PACE_STEP_MS = 900_000;
 
@@ -193,7 +193,6 @@ export function amountOf(tokens: number | null, locale: Locale): Amount {
   return { text, unit };
 }
 
-/** null when left empty, NaN when not a positive amount. */
 export function tokensOf({ text, unit }: Amount): number | null {
   if (!text.trim()) return null;
   const tokens = Math.round(

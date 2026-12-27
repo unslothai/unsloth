@@ -8792,7 +8792,7 @@ const GoOnButton: FC<{ retry?: boolean; onClick: () => unknown }> = ({ retry, on
       ) : (
         <QueueResumeIcon className="size-3.5" />
       )}
-      {/* Label is not bare text: that left the icon as last element, losing its margin to the message's reset. */}
+      {/* Not bare text: as the last child, the icon loses its margin to the message's reset. */}
       <span>{t(retry ? "messageActions.retry" : "messageActions.resume")}</span>
     </Button>
   );

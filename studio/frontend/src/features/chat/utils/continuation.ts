@@ -26,7 +26,7 @@ import { providerCompactionPart } from "./provider-compaction.ts";
 /**
  * `context_window`: a `length` cut the same request can never fit into. `empty`: a clean finish
  * that produced nothing, reported as a failure. `quote_cut`: possible mid-quote stop. `repeating`:
- * Studio ended a turn that repeated the same text. `token_limit`: the account's own limit.
+ * Studio ended a turn that repeated the same text.
  */
 export type IncompleteReason =
   | "length"

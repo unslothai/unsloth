@@ -674,7 +674,7 @@ def charge_finished(source: str, usage_line: Optional[str]) -> None:
 
 async def require(source: Optional[str] = None) -> None:
     if not _is_off():
-        # Skip only the redundant route read. Dispatch always rechecks inside BEGIN IMMEDIATE.
+        # Dispatch always rechecks inside BEGIN IMMEDIATE.
         if source == LOCAL and (last := _last_local.pop(_account_key(), None)):
             if last.preflight_until > monotonic():
                 return
@@ -752,7 +752,7 @@ def meters_worker_reply(method, *, in_pieces: bool = False):
             try:
                 for piece in pieces:
                     row, text = piece if isinstance(piece, tuple) else (0, piece)
-                    if hasattr(text, "openai_param"):  # a GenStreamError, also a str
+                    if hasattr(text, "openai_param"):
                         metered.read({"error": str(text)})
                     elif isinstance(text, str):
                         if in_pieces:
