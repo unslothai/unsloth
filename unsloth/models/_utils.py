@@ -12404,6 +12404,7 @@ def _nvfp4_qat_linear_op():
 
     from ..kernels.nvfp4_fused_quant import nvfp4_amax, nvfp4_dequantize_fused, to_nvfp4_fused
 
+    from ..kernels.fast_lora import tokens_mm
     from ..kernels.nvfp4_amax_cache import cached_weight_amax
 
     def quantize(
@@ -12541,7 +12542,7 @@ def _nvfp4_qat_linear_op():
         # A fresh empty per omitted output: custom op outputs must not alias each other.
         grad_x = grad.new_empty(0) if w_dq is None else torch.mm(grad, w_dq)
         w_dq = None  # release the dense weight before the dW GEMM allocates
-        grad_w = grad.new_empty(0) if x_dq is None else torch.mm(grad.t(), x_dq)
+        grad_w = grad.new_empty(0) if x_dq is None else tokens_mm(grad.t(), x_dq)
         return grad_x, grad_w
 
     @backward_op.register_fake

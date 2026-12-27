@@ -424,9 +424,22 @@ _KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
 _KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
 
 
+def _rocm_repaired(version):
+    """AMD repaired it in ROCm 10.1 (HIP 7.16; ROCm 10.0 is HIP 7.15). A wheel without a HIP version names ROCm's own."""
+    try:
+        version = tuple(int(part) for part in str(version).split(".")[:2])
+    except ValueError:
+        return False
+    return (7, 16) <= version < (10, 0) or version >= (10, 1)
+
+
 def _ktail_device_indices():
     """Read once at import: a lazy fill in the traced backward is a graph break."""
-    if _KTAIL_OFF or not is_rocm_torch(torch):
+    if (
+        _KTAIL_OFF
+        or not is_rocm_torch(torch)
+        or _rocm_repaired(torch.version.hip or str(torch.__version__).partition("+rocm")[2])
+    ):
         return frozenset()
     try:
         count = torch.cuda.device_count()
@@ -470,6 +483,22 @@ def _ktail_keep(t, device):
             keep = (torch.arange(_KTAIL) >= (_KTAIL - t)).to(device)
         _KTAIL_KEEP[key] = keep
     return keep
+
+
+def tokens_mm(a, b):
+    """a @ b summed over the tokens, for the weight gradients outside of the functions below. Only sides off _KTAIL fault."""
+    if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
+        return torch.mm(a, b)
+    if a.shape[0] % _KTAIL:
+        a = _spare_rows(a.t()).t()
+    if b.shape[1] % _KTAIL:
+        b = _spare_rows(b)
+    return torch.mm(a, b)
+
+
+def _spare_rows(x):
+    # A copy with memory behind it: the kernel reads up to 126 bytes too far, 64 rows are 128 or more.
+    return torch.cat((x, x.new_zeros((_KTAIL, x.shape[1]))))[: x.shape[0]]
 
 
 def _tokens_addmm_(out, a, b, alpha):

@@ -354,3 +354,97 @@ def test_tail_mask_cached_outside_inference_mode(ktail, monkeypatch):
     assert not keep.is_inference()
     assert keep.sum().item() == 5 and bool(keep[-5:].all())
     assert fast_lora._ktail_keep(5, torch.device("cpu")) is keep
+
+
+# (tokens, rows of a, columns of b, copies): only a side off 64 with a token count off 64 needs memory behind it.
+@pytest.mark.parametrize(
+    "K, M, N, copies",
+    [(77, 8, 128, 1), (77, 128, 8, 1), (77, 8, 30, 2), (77, 64, 128, 0), (128, 8, 30, 0)],
+)
+def test_other_weight_gradients_get_memory_behind_their_inputs(ktail, K, M, N, copies):
+    a, b = torch.randn(K, M).t(), torch.randn(K, N)
+    for force in (True, False):
+        ktail(force)
+        with _Ops() as rec:
+            out = fast_lora.tokens_mm(a, b)
+        assert rec.ops.count("cat") == (copies if force else 0), rec.ops
+        assert _rel(out, a.double() @ b.double()) < 1e-5
+
+
+def test_the_traced_lora_op_and_the_qat_adapter_use_it(ktail, monkeypatch):
+    from unsloth.kernels import utils
+    from unsloth.models import _qat_lora_merged as qat
+
+    if not utils._HAS_LORA_FIRST_OP:
+        pytest.skip("needs torch.library.custom_op")
+    seen, real = [], fast_lora.tokens_mm
+    counted = lambda a, b: seen.append((*a.shape, b.shape[1])) or real(a, b)  # noqa: E731
+    monkeypatch.setattr(fast_lora, "tokens_mm", counted)
+    monkeypatch.setattr(qat, "tokens_mm", counted)
+    X, Wt, XA, Bt = (torch.randn(s) for s in ((77, 128), (128, 192), (77, 8), (8, 192)))
+    grads = []
+    for force in (False, True):
+        ktail(force)
+        Bt_ = Bt.clone().requires_grad_()
+        torch.ops.unsloth.lora_first_addmm(X, Wt, XA, Bt_, 0.5).square().sum().backward()
+        weight, z = torch.randn(192, 8).fill_(0.5).requires_grad_(), XA
+        qat._MergedAdapterGrad.apply(X @ Wt, z, weight, 0.5).square().sum().backward()
+        grads.append((Bt_.grad, weight.grad))
+    assert seen == [(8, 77, 192), (192, 77, 8)] * 2
+    for plain, padded in zip(*grads):
+        assert _rel(padded, plain) < 1e-5
+
+
+def test_the_lora_op_compiles_with_the_copy(ktail):
+    from functorch.compile import make_boxed_func
+    from torch._dynamo.backends.common import aot_autograd
+
+    from unsloth.kernels import utils
+
+    if not utils._HAS_LORA_FIRST_OP:
+        pytest.skip("needs torch.library.custom_op")
+    ktail(True)
+    names = []
+
+    def compiler(graph, inputs):
+        names.extend(str(n.target) for n in graph.graph.nodes)
+        return make_boxed_func(graph.forward)
+
+    X, W, A, B = (torch.randn(s) for s in ((77, 128), (192, 128), (8, 128), (192, 8)))
+    step = lambda B: utils.matmul_lora(X, W, None, A, B, 0.5)  # noqa: E731
+    grads = []
+    for fn in (
+        step,
+        torch.compile(step, backend = aot_autograd(fw_compiler = compiler), fullgraph = True),
+    ):
+        B_ = B.clone().requires_grad_()
+        fn(B_).square().sum().backward()
+        grads.append(B_.grad)
+    assert any("lora_first_addmm" in n for n in names) and any("cat" in n for n in names), names
+    assert _rel(grads[1], grads[0]) < 1e-5
+
+
+# What torch.version.hip and torch.__version__ of AMD's wheels say, and wheels that name no HIP version.
+@pytest.mark.parametrize(
+    "hip, tag, padded",
+    [
+        ("7.2.26015", "7.2", True),
+        ("7.14.60850", "7.14.1", True),
+        ("7.15.26333", "10.0", True),
+        ("7.16.26385", "10.1", False),
+        ("7.17.26434", "10.2", False),
+        (None, "10.0", True),
+        (None, "10.1", False),
+        ("unknown", "10.1", True),
+    ],
+)
+def test_no_padding_from_rocm_10_1(monkeypatch, hip, tag, padded):
+    monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch.version, "__version__", f"2.16.0+rocm{tag}")
+    monkeypatch.setattr(torch, "__version__", f"2.16.0+rocm{tag}")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = "gfx1201")
+    )
+    assert (0 in fast_lora._ktail_device_indices()) is padded

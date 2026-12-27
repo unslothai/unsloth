@@ -2966,12 +2966,14 @@ if _HAS_ADDMM_OP:
                 )
 
             def _lora_first_addmm_backward(ctx, grad):
+                from .fast_lora import tokens_mm
+
                 X, Wt, XA, Bt = ctx.saved_tensors
                 need = ctx.needs_input_grad
                 dX = grad @ Wt.t() if need[0] else None
-                dWt = X.t() @ grad if need[1] else None
+                dWt = tokens_mm(X.t(), grad) if need[1] else None
                 dXA = (grad @ Bt.t()) * ctx.alpha if need[2] else None
-                dBt = (XA.t() @ grad) * ctx.alpha if need[3] else None
+                dBt = tokens_mm(XA.t(), grad) * ctx.alpha if need[3] else None
                 return dX, dWt, dXA, dBt, None
 
             _lora_first_addmm_op.register_autograd(
