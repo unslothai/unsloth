@@ -16969,6 +16969,7 @@ class _PromptFreeFloor(NamedTuple):
     free_mib: tuple
     floor_mib: int
     graph_reserve_mib: Optional[int] = None
+    # (context, micro-batch or None = no flag, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
@@ -28275,6 +28276,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _amd_host_link_gbps(root: str = "/sys/class/drm") -> Optional[float]:
+        # Only for a lone card; under 4 GB is an iGPU.
         def read(path: str) -> str:
             with open(path, encoding = "utf-8") as fh:
                 return fh.read().strip()
