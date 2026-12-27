@@ -6023,8 +6023,9 @@ def _single_file_refusal(
         filename,
         hf_token,
         allow_network,
-        widens_plain_fp8 = _single_file_widens_plain_fp8(fam)
-        and not _single_file_plain_fp8_native(fam),
+        widens_plain_fp8 = lambda: (
+            _single_file_widens_plain_fp8(fam) and not _single_file_plain_fp8_native(fam)
+        ),
     )
 
 
