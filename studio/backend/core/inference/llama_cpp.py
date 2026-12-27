@@ -43266,6 +43266,11 @@ class LlamaCppBackend:
             return links.get(ids[0]) if len(ids) == 1 else None
 
         _env = dict(env)
+        # Auto names no card for the child, so count the detected ones.
+        if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
+            rows = tuple(
+                r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
+            )
         margin = fit_target_margin_in(user_args or (), os.environ)
         if (
             margin is not None

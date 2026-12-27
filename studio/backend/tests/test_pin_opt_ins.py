@@ -3702,3 +3702,30 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     # an older llama.cpp
     (tmp_path / "old").mkdir()
     assert _run(_build(tmp_path / "old", {"libmtmd.so.0": ()}), [*PICTURES, cpu]) == ([], {})
+
+
+@pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])
+def test_two_cards_on_auto_leave_the_projector_to_the_processor(
+    tmp_path, linux, monkeypatch, gpu_backend
+):
+    env = "LLAMA_MMPROJ_VISIT"
+    monkeypatch.setattr(lc.LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, b: gpu_backend)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "gemma4"
+    cmd = [_build(tmp_path, {"libmtmd.so.0": (env,)}), *PICTURES, "--no-mmproj-offload"]
+
+    def value(
+        detected,
+        ids = None,
+        **base,
+    ):
+        backend._detected_gpu_count = detected
+        out = backend._pin_opt_in_spawn_env(cmd, base, ids, cpu_only = False)
+        return (base if out is None else out).get(env)
+
+    assert value(2) is None
+    assert value(2, (0, 1)) is None
+    assert value(1) == value(2, (0,)) == "1"
+    assert value(2, **{env: "1"}) == "1"
+    monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT", "on")
+    assert value(2) == "1"
