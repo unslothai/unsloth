@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import re
@@ -449,6 +439,11 @@ def _reference(config, state):
     return model.eval()
 
 
+def _mlp(layer, x):
+    out = layer.mlp(x)
+    return out[0] if isinstance(out, tuple) else out
+
+
 def _dense_experts(model):
     """Swap packed expert stacks for float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
     for module in model.modules():
@@ -571,8 +566,14 @@ def test_packed_load_matches_the_dense_reference(fixture):
     tmp, paths, config, model, state, tensors, kv = fixture
     packed = _gguf_load(paths)
     census = packed._unsloth_gguf_packed_census
-    assert census["packed_experts"] == 2 * 3 + 1
-    assert type(packed.model.layers[0].mlp.experts.gate_up_proj).__name__ != "GgufExpertParam"
+    assert census["packed_experts"] == 2 * 4
+    # Layer 0 quantizes its gate and up experts differently: one stack, both halves packed.
+    halves = packed.model.layers[0].mlp.experts.gate_up_proj
+    assert gp._type_halves(halves.ggml_type) == (_TYPES["IQ2_XXS"], _TYPES["Q8_0"])
+    assert (
+        census["types"]["IQ2_XXS + Q8_0"] == 1
+        and halves.nbytes < halves._original_shape.numel() * 2
+    )
     assert packed.model.layers[1].mlp.experts.gate_up_proj.packed_format == "gguf"
     assert type(packed.model.layers[0].linear_attn.in_proj_qkv).__name__ == "UnslothGGUFLinear"
     assert type(packed.model.layers[0].linear_attn.out_proj).__name__ == "UnslothGGUFLinear"
@@ -588,7 +589,7 @@ def test_packed_load_matches_the_dense_reference(fixture):
         assert torch.equal(getattr(ngram, buffer), getattr(want_ngram, buffer)), buffer
     got = {}
     for name, module in packed.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             got[name + ".weight"] = module.dequantize_weight(torch.float32)
     for name, value in packed.state_dict().items():
         if name not in got:
@@ -604,10 +605,60 @@ def test_packed_load_matches_the_dense_reference(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-        bf16_experts = packed(input_ids = ids).logits
-        exact = _dense_experts(packed)(input_ids = ids).logits
+        # Compare per layer: over the whole model, 16-bit expert rounding can reroute a token.
+        torch.manual_seed(0)
+        x = torch.randn(2, 16, config.get_text_config().hidden_size)
+        for i, layer in enumerate(packed.model.layers):
+            rounded, full = _mlp(layer, x), _mlp(_dense_experts(layer), x)
+            assert (rounded - full).norm() < 0.02 * full.norm(), i
+        exact = packed(input_ids = ids).logits
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
-    assert (bf16_experts - want).abs().max() < 0.05 * want.abs().max()
+
+
+def test_the_table_of_a_gguf_names_the_rows_of_a_later_batch(fixture, monkeypatch):
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "frozen_table_read_ahead"):
+        pytest.skip(reason = "this unsloth_zoo reads no rows ahead")
+    monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
+    model = _gguf_load(fixture[1])
+    ((_, table),) = fts.iter_frozen_table_modules(model)
+    assert fts.frozen_table_read_ahead(model) is not None
+    seen, gather = [], table.frozen_table_store.gather
+    monkeypatch.setattr(
+        table.frozen_table_store,
+        "gather",
+        lambda ids, **kw: seen.append(ids.clone()) or gather(ids, **kw),
+    )
+    with torch.no_grad():
+        model(input_ids = _ids())
+    assert torch.equal(table._unsloth_ids_of_tokens(_ids()), seen[0])
+
+
+def test_mixed_halves_stay_packed_beside_an_unpacked_stack(fixture, tmp_path):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    # Layer 1's float gate unpacks that layer, so the loader's shared Dequantize op also sees layer 0's halves.
+    gate = "blk.1.ffn_gate_exps.weight"
+    kind, blocks = tensors[gate]
+    dense = state["model.layers.1.mlp.experts.gate_up_proj"]
+    E, N, K = dense.shape
+    floats = _dequant(kind, blocks, (E, N // 2, K)).to(torch.bfloat16)
+    loaded = _gguf_load(_write_split(tmp_path, kv, {**tensors, gate: ("BF16", floats)}))
+    halves, unpacked = (loaded.model.layers[i].mlp.experts.gate_up_proj for i in (0, 1))
+    assert gp._type_halves(halves.ggml_type) == (_TYPES["IQ2_XXS"], _TYPES["Q8_0"])
+    assert torch.equal(
+        halves.dequantize(dtype = torch.float32), state["model.layers.0.mlp.experts.gate_up_proj"]
+    )
+    want = torch.cat([floats.float(), dense[:, N // 2 :]], dim = 1)
+    assert not hasattr(unpacked, "ggml_type") and torch.equal(unpacked.float(), want)
+
+
+def test_layer_bytes_count_the_padding_of_mixed_halves(fixture):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    gate, up = (tensors[f"blk.0.ffn_{leaf}_exps.weight"][1].numel() for leaf in ("gate", "up"))
+    without = gp.gguf_layer_bytes(paths[0])
+    sized = gp.gguf_layer_bytes(paths[0], config)
+    assert gate < up and sized[0] - without[0] == up - gate
 
 
 def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
@@ -621,6 +672,37 @@ def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
         want, got = a(input_ids = ids).logits, b(input_ids = ids).logits
     # Halves of different types were merged as BF16, so the weights differ by BF16 rounding only.
     torch.testing.assert_close(got, want, rtol = 0, atol = 0.05 * float(want.abs().max()))
+    # The LoRA GGUF export targets the fused names, so the load records each fused tensor's halves.
+    assert "fused" not in a._unsloth_gguf_base
+    recorded = b._unsloth_gguf_base["fused"]
+    for i, kind in enumerate(config.layer_types):
+        assert recorded[f"blk.{i}.hc_attn_down_inject.weight"] == [
+            config.hc_lowrank,
+            config.hc_count,
+        ]
+        if kind == "linear_attention":
+            value = config.linear_num_value_heads * config.linear_value_head_dim
+            qkv = 2 * config.linear_num_key_heads * config.linear_key_head_dim + value
+            assert recorded[f"blk.{i}.attn_qkv_gate.weight"] == [qkv, value]
+            assert recorded[f"blk.{i}.ssm_beta_alpha.weight"] == [config.linear_num_value_heads] * 2
+        else:
+            assert f"blk.{i}.attn_qkv_gate.weight" not in recorded
+
+
+def test_fused_tensor_scale_is_applied_to_both_halves(fixture, tmp_path):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    fused = _fuse(tensors, config)
+    layer = config.layer_types.index("linear_attention")
+    scaled = dict(fused)
+    scaled[f"blk.{layer}.ssm_beta_alpha.scale"] = ("F32", torch.tensor([0.5]))
+    want = _gguf_load(_write_split(tmp_path, kv, fused, stem = "plain")).state_dict()
+    got = _gguf_load(_write_split(tmp_path, kv, scaled, stem = "scaled")).state_dict()
+    changed = sorted(name for name in want if not torch.equal(got[name], want[name]))
+    assert len(changed) == 2 and all(
+        f"layers.{layer}.linear_attn." in name for name in changed
+    ), changed
+    for name in changed:
+        torch.testing.assert_close(got[name].float(), 0.5 * want[name].float(), rtol = 0, atol = 0)
 
 
 def test_lora_trains_and_adapter_reloads(fixture):
@@ -639,7 +721,7 @@ def test_lora_trains_and_adapter_reloads(fixture):
     assert any("linear_attn.in_proj_qkv" in n for n in trainable) and any(
         "shared_expert" in n for n in trainable
     )
-    optimizer = torch.optim.SGD(trainable.values(), lr = 0.05)
+    optimizer = torch.optim.SGD(trainable.values(), lr = 0.005)
     ids = _ids()
     losses = []
     for step in range(3):
@@ -809,3 +891,420 @@ _REAL_PLE = [
     "ple_norm_query.weight",
     "ple_value.weight",
 ]
+
+
+def test_config_full_attention_interval_is_optional_like_llama_cpp():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+
+    a = "qwen4exp"
+    metadata = {f"{a}.{k}": v for k, v in _REAL_METADATA.items()}
+    metadata["tokenizer.ggml.tokens"] = 248320
+    metadata["tokenizer.ggml.eos_token_id"] = 248046
+    want = EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ())
+    del metadata[f"{a}.full_attention_interval"]
+    assert EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ()) == want
+
+
+_DENSE_PROBE = r"""
+import json, os, sys
+folder, gguf_file = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+from unsloth.models import gguf_packed as gp
+from test_gguf_packed_qwen4exp import _ids
+
+model, tokenizer = FastLanguageModel.from_pretrained(folder, gguf_file = gguf_file, max_seq_length = 64)
+packed = gp.is_gguf_packed_model(model)
+model = FastLanguageModel.get_peft_model(
+    model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "in_proj_qkv", "out_proj", "down_proj"]
+)
+optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.05)
+ids, losses = _ids(), []
+model.train()
+for _ in range(3):
+    loss = model(input_ids = ids, labels = ids).loss
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none = True)
+    losses.append(float(loss))
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "packed": packed,
+                             "losses": losses}))
+"""
+
+
+def test_dense_request_loads_packed_and_trains(fixture, tmp_path):
+    """Runs on CPU in a subprocess, since the suite spoofs CUDA in-process."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    # A BPE vocabulary the GGUF tokenizer reader accepts: the loader builds the tokenizer too.
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    paths = _write_split(tmp_path, kv, tensors)
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _DENSE_PROBE,
+            str(tmp_path),
+            os.path.basename(paths[0]),
+            os.path.dirname(os.path.abspath(__file__)),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
+    if probe["device_type"] != "cpu":
+        pytest.skip(
+            f"CPU-backend probe; this host selects {probe['device_type']} (GPU path: AMD CI run)"
+        )
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    assert "loading it with gguf_packed = True" in out.stdout
+    assert probe["packed"]
+    losses = probe["losses"]
+    assert all(torch.isfinite(torch.tensor(losses))) and losses[-1] < losses[0], losses
+
+
+def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
+    """Studio reads the tokenizer before the model, outside the packed scope (main: "qwen4exp is not supported yet")."""
+    from transformers import AutoTokenizer
+
+    from unsloth._gguf_load import _drop_tokens_outside_the_gguf, load_gguf_tokenizer_if_missing
+    from unsloth.models import gguf_packed as gp
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    paths = _write_split(tmp_path, kv, tensors)
+    name = os.path.basename(paths[0])
+    tokenizer = load_gguf_tokenizer_if_missing(str(tmp_path), name, local_files_only = True)
+    with gp._extra_gguf_config_archs():
+        packed = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+    packed = _drop_tokens_outside_the_gguf(packed)
+    assert tokenizer.get_vocab() == packed.get_vocab()
+    assert tokenizer("ab a b")["input_ids"] == packed("ab a b")["input_ids"]
+    # No scope leak.
+    with pytest.raises(ValueError, match = "qwen4exp"):
+        AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+
+
+@pytest.mark.parametrize("pre", ["qwen4", "qwen35"])
+def test_tokenizer_splits_like_qwen35(fixture, tmp_path, pre):
+    """transformers' GPT-2 fallback for an unknown `qwen4` pre-tokenizer cut `\\n\\n` in two."""
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:7] = ["a", "\u010a", "\u010a\u010a", "!"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["\u010a \u010a"])
+    kv["tokenizer.ggml.pre"] = ("str", pre)
+    paths = _write_split(tmp_path, kv, tensors)
+    tokenizer = load_gguf_tokenizer_if_missing(
+        str(tmp_path), os.path.basename(paths[0]), local_files_only = True
+    )
+    ids = tokenizer("a!\n\na", add_special_tokens = False)["input_ids"]
+    assert tokenizer.convert_ids_to_tokens(ids) == ["a", "!", "\u010a\u010a", "a"]
+
+
+_RELOAD_PROBE = r"""
+import json, os, sys
+folder, gguf_file, tests, out = sys.argv[1:5]
+sys.path.insert(0, tests)
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+from test_gguf_packed_qwen4exp import _ids
+
+# sdpa: a second GGUF load in one process otherwise picks transformers' hub attention kernel (mask None).
+model, tokenizer = FastLanguageModel.from_pretrained(
+    folder, gguf_file = gguf_file, gguf_packed = True, max_seq_length = 64, attn_implementation = "sdpa"
+)
+model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "out_proj"])
+with torch.no_grad():
+    for name, param in model.named_parameters():
+        if "lora_B" in name:
+            param.normal_(0, 0.05)
+ids = _ids()
+model.eval()
+with torch.no_grad():
+    want = model(input_ids = ids).logits
+model.save_pretrained(out)
+config = json.load(open(os.path.join(out, "unsloth_gguf.json")))
+del model
+reloaded, _ = FastLanguageModel.from_pretrained(out, max_seq_length = 64, attn_implementation = "sdpa")
+reloaded.eval()
+with torch.no_grad():
+    got = reloaded(input_ids = ids).logits
+# Re-saving the reloaded adapter (resumed training) keeps the record.
+reloaded.save_pretrained(out + "_resaved")
+resaved = json.load(open(os.path.join(out + "_resaved", "unsloth_gguf.json")))
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__,
+    "record": [config.get("gguf_file"), config.get("gguf_packed")],
+    "resaved": [resaved.get("gguf_file"), resaved.get("gguf_packed")],
+    # The CPU backend's adapter reload grows the vocabulary by one row (as with an explicit gguf_file): compare the
+    # GGUF's own vocabulary.
+    "peft": hasattr(reloaded, "peft_config"), "max_abs_diff": float((got[..., :want.shape[-1]] - want).abs().max())}))
+"""
+
+
+_FRESH_RESAVE_PROBE = r"""
+import json, os, sys
+import unsloth
+from unsloth import FastLanguageModel
+adapter, out = sys.argv[1:3]
+model, _ = FastLanguageModel.from_pretrained(adapter, max_seq_length = 64, attn_implementation = "sdpa")
+model.save_pretrained(out)
+print("RESAVED " + open(os.path.join(out, "unsloth_gguf.json")).read().replace(chr(10), ""))
+"""
+
+
+def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
+    import json
+    import subprocess
+    from pathlib import Path
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    (tmp_path / "base").mkdir()
+    paths = _write_split(tmp_path / "base", kv, tensors)
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _RELOAD_PROBE,
+            str(tmp_path / "base"),
+            os.path.basename(paths[0]),
+            os.path.dirname(os.path.abspath(__file__)),
+            str(tmp_path / "adapter"),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
+    if probe["device_type"] != "cpu":
+        pytest.skip(
+            f"CPU-backend probe; this host selects {probe['device_type']} (GPU path: AMD CI run)"
+        )
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    assert probe["record"] == [os.path.basename(paths[0]), True]
+    assert probe["resaved"] == probe["record"]
+    assert "was trained on the GGUF" in out.stdout
+    assert probe["peft"]
+    assert probe["max_abs_diff"] == 0.0, probe
+    # A fresh process reloading the adapter keeps it too (GPU loaders bind save_pretrained during the load).
+    fresh = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _FRESH_RESAVE_PROBE,
+            str(tmp_path / "adapter"),
+            str(tmp_path / "fresh"),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    line = next((l for l in fresh.stdout.splitlines() if l.startswith("RESAVED ")), None)
+    assert line is not None, fresh.stdout[-1500:] + fresh.stderr[-3000:]
+    resaved = json.loads(line[8:])
+    assert [resaved["gguf_file"], resaved["gguf_packed"]] == probe["record"]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wide):
+    """Only adapted tensors change, `ssm_out` included (its columns are permuted); `wide` keeps them in 16 bit."""
+    tmp, paths, config, model, state, tensors, kv = fixture
+    import peft
+
+    from unsloth.models import gguf_requant as rq
+    from unsloth.models import gguf_stream_merge as sm
+    from unsloth.models import lora_rounding
+
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
+    torch.manual_seed(3)
+    lora = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "in_proj_qkv",
+            "out_proj",
+            "down_proj",
+        ],
+        init_lora_weights = False,
+    )
+    paths = _write_split(tmp_path, {**kv, "general.file_type": ("u32", 24)}, tensors, "iq1_s")
+    packed = _gguf_load(paths)
+    trained = peft.get_peft_model(packed, lora).eval()
+    permuted = [
+        name
+        for name, layer in sm._lora_layers(trained)
+        if layer.get_base_layer().input_permutation is not None
+    ]
+    assert permuted and all(name.endswith("linear_attn.out_proj") for name in permuted)
+    plan, reason = sm.plan_stream_merge(trained, None, "iq1_s")
+    assert plan is not None, reason
+    out = tmp_path / "merged" / "merged.gguf"
+    out.parent.mkdir()
+    sm.write_stream_merged_gguf(plan, out)
+    merged = dict(_gguf_load([str(out)]).named_modules())
+    names = {name: info["name"] for info, name, *_ in plan["targets"]}
+    for name, layer in sm._lora_layers(trained):
+        base = layer.get_base_layer()
+        delta = sm._lora_delta(layer, list(layer.active_adapters), "cpu")
+        want = base.dequantize_weight(torch.float32) + delta
+        if wide:
+            got = merged[name].weight
+            assert torch.equal(got.float(), want.half().float().to(got.dtype).float()), name
+            continue
+        columns = base.input_permutation
+        if columns is not None:
+            want, delta = want[:, columns], delta[:, columns]
+        assert merged[name].ggml_type == base.ggml_type
+        blocks = lora_rounding.merge_gguf_rows(
+            base.weight_packed, base.ggml_type, delta, names[name]
+        )
+        if lora_rounding.nearest_keeps_gguf(base.weight_packed, base.ggml_type, delta):
+            blocks = rq.quantize_rows(want, base.ggml_type)
+        assert torch.equal(merged[name].weight_packed, blocks), name
+        assert not torch.equal(merged[name].weight_packed, base.weight_packed), name
+
+
+def _same_type_halves(tensors):
+    """Published Qwen4 files keep both halves of `attn_qkv_gate` in one block type; the fixture mixes two."""
+    tensors = dict(tensors)
+    for name, (kind, data) in list(tensors.items()):
+        if name.endswith("attn_gate.weight"):
+            rows, cols = data.shape[0], data.shape[-1] // 34 * 32
+            tensors[name] = ("Q5_K", _packed("Q5_K", rows, cols, seed = 11).reshape(rows, -1))
+    return tensors
+
+
+@pytest.mark.parametrize("wide, one_file", [(False, False), (True, False), (False, True)])
+def test_a_fused_source_merges_like_a_split_one(fixture, tmp_path, monkeypatch, wide, one_file):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    import peft
+
+    from unsloth.models import gguf_stream_merge as sm
+
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
+    kv = {**kv, "general.file_type": ("u32", 24)}
+    tensors = _same_type_halves(tensors)
+    merged, adapted = {}, None
+    for stem, source in (("split", tensors), ("fused", _fuse(tensors, config))):
+        assert ("blk.0.attn_qkv_gate.weight" in source) == (stem == "fused")
+        torch.manual_seed(3)
+        lora = peft.LoraConfig(
+            r = 4,
+            lora_alpha = 8,
+            target_modules = ["q_proj", "v_proj", "in_proj_qkv", "in_proj_z", "out_proj"],
+            init_lora_weights = False,
+        )
+        if one_file:
+            paths = [str(tmp_path / f"{stem}.gguf")]
+            _write_one(paths[0], kv, source, 0, 1, len(source))
+        else:
+            paths = _write_split(tmp_path, kv, source, stem)
+        trained = peft.get_peft_model(_gguf_load(paths), lora).eval()
+        layers = [name for name, _ in sm._lora_layers(trained)]
+        assert adapted in (None, layers) and any(name.endswith("in_proj_z") for name in layers)
+        adapted = layers
+        plan, reason = sm.plan_stream_merge(trained, None, "iq1_s")
+        assert plan is not None, reason
+        assert bool(plan["layout"].get("shards")) == (not one_file)
+        halves = [
+            info for info, *_ in plan["targets"] if info["name"].endswith("attn_qkv_gate.weight")
+        ]
+        assert bool(halves) == (stem == "fused")
+        assert len(plan["targets"]) == len(layers) - len(halves)
+        out = tmp_path / f"{stem}_out" / "merged.gguf"
+        out.parent.mkdir()
+        sm.write_stream_merged_gguf(plan, out)
+        merged[stem] = _gguf_load([str(out)]).state_dict()
+    # Other fused pairs of the fixture mix block types; compare only the adapted layers.
+    prefixes = tuple(name.removeprefix("base_model.model.") + "." for name in adapted)
+    split, fused = (
+        {k: v for k, v in merged[stem].items() if k.startswith(prefixes)}
+        for stem in ("split", "fused")
+    )
+    assert split.keys() == fused.keys() and len(split) >= len(adapted)
+    for name, want in split.items():
+        assert torch.equal(fused[name], want), name
+
+
+def test_one_adapted_half_of_a_fused_tensor_is_named(fixture, tmp_path):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    import peft
+
+    from unsloth.models import gguf_stream_merge as sm
+
+    kv = {**kv, "general.file_type": ("u32", 24)}
+    source = _fuse(_same_type_halves(tensors), config)
+    packed = _gguf_load(_write_split(tmp_path, kv, source, "fused"))
+    trained = peft.get_peft_model(packed, peft.LoraConfig(r = 4, target_modules = ["in_proj_qkv"]))
+    plan, reason = sm.plan_stream_merge(trained, None, "iq1_s")
+    assert plan is None and "attn_qkv_gate" in reason

@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Full (gen 2) GC once the server is idle after a diffusion load or compile, not on a later render (~0.45 s)."""
+"""Full (gen 2) GC once the server is idle after a diffusion load or compile."""
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import threading
 import weakref
-from typing import Any, Callable, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional
 
 SETTLE_GC_ENV = "UNSLOTH_DIFFUSION_SETTLE_GC"
 
@@ -18,14 +20,125 @@ _STATE: list = [False, False]
 _SETTLED_GRAPHS: list = [None]
 _BUSY: list = []
 _logger: list = [None]
-# Lets the response's last bytes flush (a collection holds the GIL) and a follow-up request reach the queue first.
+# A GC holds the GIL: quiet time lets the response flush and a follow-up request arrive first.
 FLUSH_DELAY_S = 0.25
+_WORK: list = [0, 0.0]
+_LIGHT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Called with True when a non-GET request starts, False when one ends.
+_WORK_LISTENERS: list = []
 
 
 def _off() -> bool:
     import gc
     value = (os.environ.get(SETTLE_GC_ENV) or "").strip().lower()
     return value in ("0", "off", "false", "no") or not gc.isenabled()
+
+
+HOLD_GC_ENV = "UNSLOTH_DIFFUSION_HOLD_GC"
+# Raise only the gen-2 GC threshold (3.14.0-3.14.4 ignore it); no gc.freeze(), which pins models in cycles.
+HOLD_THRESHOLD = 1_000_000
+HOLD_LIMIT_S = 300.0
+_HOLD: list = [0, None, None]  # holders, the threshold to give back, the time limit's timer
+_FIRST_RENDER: list = [False]
+
+
+def _hold_off() -> bool:
+    import gc
+    value = (os.environ.get(HOLD_GC_ENV) or "").strip().lower()
+    return value in ("0", "off", "false", "no") or not gc.isenabled()
+
+
+def _give_threshold_back_locked() -> None:
+    import gc
+
+    saved, timer = _HOLD[1:]
+    _HOLD[1:] = None, None
+    if timer is not None:
+        timer.cancel()
+    current = gc.get_threshold()
+    if saved is not None and current[2] == HOLD_THRESHOLD:
+        gc.set_threshold(*current[:2], saved)
+
+
+def _hold_limit(box: list) -> None:
+    with _LOCK:
+        if _HOLD[2] is box[0]:
+            _give_threshold_back_locked()
+
+
+def _start_limit_locked() -> bool:
+    box: list = []
+    try:
+        timer = threading.Timer(HOLD_LIMIT_S, _hold_limit, (box,))
+        timer.daemon = True
+        box.append(timer)
+        timer.start()
+    except Exception:  # noqa: BLE001 - no thread to end it: do not begin
+        return False
+    if _HOLD[2] is not None:
+        _HOLD[2].cancel()
+    _HOLD[2] = timer
+    return True
+
+
+@contextmanager
+def hold_full_gc() -> Iterator[None]:
+    """No automatic full GC in the block or until the idle collection (HOLD_LIMIT_S at most)."""
+    import gc
+
+    with _LOCK:
+        _HOLD[0] += 1
+        current = gc.get_threshold()
+        if _HOLD[0] == 1 and not _hold_off() and current[0]:
+            if _HOLD[1] is not None and current[2] == HOLD_THRESHOLD:
+                _start_limit_locked()
+            elif 0 < current[2] < HOLD_THRESHOLD and _start_limit_locked():
+                _HOLD[1] = current[2]
+                gc.set_threshold(*current[:2], HOLD_THRESHOLD)
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _HOLD[0] -= 1
+            if _HOLD[0] == 0 and _HOLD[1] is not None:
+                if _off():
+                    _give_threshold_back_locked()
+                else:
+                    _STATE[0] = True
+        schedule_settle()
+
+
+def quiet_load_request(begin: Callable) -> Callable:
+    @functools.wraps(begin)
+    def beginning(*args: Any, **kwargs: Any) -> Any:
+        with hold_full_gc():
+            return begin(*args, **kwargs)
+
+    return beginning
+
+
+def quiet_load(load: Callable) -> Callable:
+    @functools.wraps(load)
+    def loading(*args: Any, **kwargs: Any) -> Any:
+        with hold_full_gc():
+            try:
+                return load(*args, **kwargs)
+            finally:
+                _FIRST_RENDER[0] = True
+
+    return loading
+
+
+def quiet_first_render(generate: Callable) -> Callable:
+    @functools.wraps(generate)
+    def rendering(*args: Any, **kwargs: Any) -> Any:
+        if not _FIRST_RENDER[0]:
+            return generate(*args, **kwargs)
+        _FIRST_RENDER[0] = False
+        with hold_full_gc():
+            return generate(*args, **kwargs)
+
+    return rendering
 
 
 def _dynamo_graph_count() -> int:
@@ -37,7 +150,6 @@ def _dynamo_graph_count() -> int:
 
 
 def register_busy(check: Callable[[], bool]) -> None:
-    """A bound method (held weakly) or function returning True while a generation or load runs or waits."""
     ref = weakref.WeakMethod(check) if hasattr(check, "__self__") else (lambda: check)
     with _LOCK:
         _BUSY.append(ref)
@@ -66,7 +178,6 @@ def arm_after_load(logger: Any = None) -> bool:
 
 
 def arm_if_compiled(logger: Any = None) -> bool:
-    """Owe a collection if torch.compile built a graph since the last collection; a no-op until one has run."""
     if _SETTLED_GRAPHS[0] is None or _dynamo_graph_count() == _SETTLED_GRAPHS[0] or _off():
         return False
     with _LOCK:
@@ -88,6 +199,8 @@ def settle_if_idle() -> bool:
     if _off():
         with _LOCK:
             _STATE[0] = False
+            if _HOLD[0] == 0:
+                _give_threshold_back_locked()
         return False
     if _busy():
         return False
@@ -98,6 +211,9 @@ def settle_if_idle() -> bool:
         logger = _logger[0]
     began = time.perf_counter()
     freed = gc.collect()
+    with _LOCK:
+        if _HOLD[0] == 0:
+            _give_threshold_back_locked()
     _SETTLED_GRAPHS[0] = _dynamo_graph_count()
     if logger is not None:
         try:
@@ -111,11 +227,59 @@ def settle_if_idle() -> bool:
     return True
 
 
-def _run() -> None:
+def add_work_listener(listener: Callable[[bool], None]) -> None:
+    with _LOCK:
+        if listener not in _WORK_LISTENERS:
+            _WORK_LISTENERS.append(listener)
+
+
+def work_in_flight() -> int:
+    with _LOCK:
+        return int(_WORK[0])
+
+
+def _notify_work(begin: bool) -> None:
+    for listener in list(_WORK_LISTENERS):
+        try:
+            listener(begin)
+        except Exception:  # noqa: BLE001 - a listener never fails a request
+            pass
+
+
+def _work_begin() -> None:
     import time
+    with _LOCK:
+        _WORK[0] += 1
+        _WORK[1] = time.monotonic()
+    _notify_work(True)
+
+
+def _work_end() -> None:
+    import time
+    with _LOCK:
+        _WORK[0] = max(0, _WORK[0] - 1)
+        _WORK[1] = time.monotonic()
+    _notify_work(False)
+
+
+def _wait_for_quiet() -> None:
+    """A delay timed from the scheduling request is not enough: wait for the last non-GET request."""
+    import time
+
+    if FLUSH_DELAY_S > 0:
+        time.sleep(FLUSH_DELAY_S)
+    while _STATE[0]:
+        with _LOCK:
+            in_flight, last = _WORK[0], _WORK[1]
+        wait = FLUSH_DELAY_S if in_flight else FLUSH_DELAY_S - (time.monotonic() - last)
+        if wait <= 0:
+            return
+        time.sleep(wait)
+
+
+def _run() -> None:
     try:
-        if FLUSH_DELAY_S > 0:
-            time.sleep(FLUSH_DELAY_S)
+        _wait_for_quiet()
         settle_if_idle()
     except Exception:  # noqa: BLE001
         pass
@@ -147,8 +311,13 @@ class HeapSettleMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        work = str(scope.get("method") or "GET").upper() not in _LIGHT_METHODS
+        if work:
+            _work_begin()
         try:
             await self.app(scope, receive, send)
         finally:
+            if work:
+                _work_end()
             if _STATE[0]:
                 schedule_settle()

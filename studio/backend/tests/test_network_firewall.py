@@ -166,6 +166,20 @@ def test_a_save_applies_to_the_next_request(store):
     assert check_url_access("https://example.com/", None)[0] is True
 
 
+def test_a_slow_read_does_not_replace_a_newer_save(store, monkeypatch):
+    read = firewall.get_network_firewall
+
+    def slow_read():
+        old = read()
+        monkeypatch.setattr(firewall, "get_network_firewall", read)
+        firewall.set_network_firewall(blocked_sites = ["example.org"])
+        return old
+
+    monkeypatch.setattr(firewall, "get_network_firewall", slow_read)
+    assert firewall.blocked_domains() == ("example.org",)
+    assert firewall.blocks("example.org")
+
+
 def test_an_unreadable_store_keeps_the_last_known_blocks(store, monkeypatch):
     firewall.set_network_firewall(blocked_sites = ["example.com"])
     assert firewall.blocked_domains() == ("example.com",)
@@ -719,7 +733,7 @@ def test_closing_the_proxy_ends_a_waiting_question(asking):
     from core.inference import sandbox_egress
 
     if sys.platform == "win32":
-        pytest.skip("the egress proxy backs the POSIX sandboxes")
+        pytest.skip(reason = "the egress proxy backs the POSIX sandboxes")
     chat = _Chat(None)
     proxy = sandbox_egress.EgressProxy(gate = _gate(chat))
     answer = []
@@ -993,6 +1007,17 @@ def test_the_proxy_stops_forwarding_once_an_upload_is_refused(asking, monkeypatc
         proxy.close()
         far_end.close()
     assert [q["kind"] for q in chat.questions] == ["upload"]
+
+
+def test_search_blocks_take_precedence_over_ask(asking, monkeypatch):
+    settings = tools.web_search_settings.WebSearchSettings(blocked_sites = ("example.org",))
+    monkeypatch.setattr(tools, "_saved_search_settings", lambda: settings)
+    chat = _Chat("deny")
+    out = tools.execute_tool(
+        "web_search", {"url": "https://docs.example.org/a"}, output_callback = chat
+    )
+    assert "disallows docs.example.org" in out
+    assert not chat.questions
 
 
 def test_opening_a_page_asks_through_the_same_card_and_lists(asking, monkeypatch):
@@ -1357,7 +1382,7 @@ def test_sandboxed_curl_reaches_an_allowed_website_through_the_proxy(asking, mon
     from core.inference import sandbox_egress
 
     if shutil.which("curl") is None:
-        pytest.skip("curl is not installed")
+        pytest.skip(reason = "curl is not installed")
 
     class Hello(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native edit families (Qwen-Image-Edit, FLUX.1-Kontext): asset map, guidance and --ref-image wiring."""
-
 from __future__ import annotations
 
 import base64
@@ -89,7 +87,7 @@ def test_every_qwen_edit_checkpoint_maps_to_vae_encoder_and_projector(repo, file
     specs = SdCppDiffusionBackend(engine = _FakeEngine())._asset_specs(repo, filename, fam)
     assert specs == [
         (repo, filename, "diffusion_model"),
-        # qwen-image's official diffusers VAE, the same one the base family reads.
+        # Qwen edit reads the base qwen-image diffusers VAE.
         ("Qwen/Qwen-Image", "vae/diffusion_pytorch_model.safetensors", "vae"),
         (
             "unsloth/Qwen2.5-VL-7B-Instruct-GGUF",
@@ -112,7 +110,7 @@ def test_kontext_maps_to_the_flux1_assets():
     specs = SdCppDiffusionBackend(engine = _FakeEngine())._asset_specs(
         "unsloth/FLUX.1-Kontext-dev-GGUF", "flux1-kontext-dev-Q4_K_M.gguf", fam
     )
-    # The T5-XXL is BFL's sharded file: the index is the --t5xxl input, its two shards are fetched beside it.
+    # The T5-XXL index is the --t5xxl input; its two shards are fetched beside it.
     assert [k for _r, _f, k in specs] == [
         "diffusion_model",
         "vae",
@@ -127,13 +125,13 @@ def test_kontext_maps_to_the_flux1_assets():
 def test_the_new_companions_stay_fetch_only_and_bases_stay_loadable():
     companions = sd_cpp_companion_only_repo_ids()
     assert "unsloth/qwen2.5-vl-7b-instruct-gguf" in companions
-    # Qwen edit VAE and FLUX.1 VAE/encoders live in real bases, which must not be hidden.
+    # These VAE and encoder repos are real bases, which must not be hidden.
     assert "qwen/qwen-image" not in companions
     assert "black-forest-labs/flux.1-schnell" not in companions
 
 
 def test_inpaint_and_other_layered_variants_are_still_refused():
-    # Qwen-Image-Layered has a family of its own; a layered or inpaint variant of any other family does not.
+    # Qwen-Image-Layered has its own family; other layered or inpaint variants are refused.
     assert detect_family("unsloth/Qwen-Image-Layered-GGUF").name == "qwen-image-layered"
     assert detect_family("someone/FLUX.1-dev-layered-GGUF") is None
     assert detect_family("someone/FLUX.1-dev-inpaint-GGUF") is None
@@ -201,7 +199,7 @@ def test_oneshot_kontext_sends_the_source_as_a_ref_image_at_its_own_size(monkeyp
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--ref-image"] == [
         engine.calls[0][1].ref_images[0]
     ]
-    # Source-sized as on the diffusers engine: 770x500 snaps to 768x496, the requested 1024 is ignored.
+    # Source-sized as on diffusers: 770x500 snaps to 768x496, ignoring the requested 1024.
     assert argv[argv.index("--width") + 1] == "768" and argv[argv.index("--height") + 1] == "496"
     assert seen["ref"].size == (768, 496)
     assert (
@@ -322,7 +320,7 @@ def test_source_size_snaps_like_the_diffusers_engine_and_fits_an_oversized_sourc
             source_sized = True,
         )
         assert (w, h) == _snap_to_multiple(Image.new("RGB", size)).size, size
-    # 4000x3000 exceeds the 2048 side / 2048*2048 pixel bounds: scaled to fit, aspect kept, never refused.
+    # 4000x3000 exceeds the 2048 side and pixel bounds: scaled to fit, never refused.
     w, h, blobs = bk._native_condition_images(
         QWEN_EDIT,
         _png((4000, 3000)),
@@ -342,7 +340,7 @@ def test_source_size_snaps_like_the_diffusers_engine_and_fits_an_oversized_sourc
     "size,expected", [((64, 64), (256, 256)), ((200, 100), (512, 256)), ((100, 300), (256, 768))]
 )
 def test_a_source_below_the_minimum_side_is_scaled_up_not_refused(size, expected):
-    # An edit-only call has no width/height, so a small source is scaled up to the minimum side.
+    # An edit-only call has no width/height, so a small source is scaled up.
     w, h, blobs = bk._native_condition_images(
         QWEN_EDIT,
         _png(size),
@@ -359,7 +357,7 @@ def test_a_source_below_the_minimum_side_is_scaled_up_not_refused(size, expected
 
 
 def test_an_uncached_projector_fails_an_offline_edit_only_load(monkeypatch, tmp_path):
-    # An edit-only family has no workflow without its projector, so a cache-only load must not succeed without it.
+    # An edit-only family cannot work without its projector, so a cache-only load must fail.
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     import utils.hf_xet_fallback as xet
@@ -384,9 +382,6 @@ def test_an_uncached_projector_fails_an_offline_edit_only_load(monkeypatch, tmp_
     ) == {"qwen2vl": str(cached)}
 
 
-# -- multi-image edit -------------------------------------------------------------------------------
-
-
 def test_kontext_still_refuses_extra_images():
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     b._state = _state(KONTEXT, KONTEXT_FILES)
@@ -395,7 +390,7 @@ def test_kontext_still_refuses_extra_images():
 
 
 def test_qwen_edit_sends_every_image_as_a_ref_image_in_order():
-    """sd.cpp's Qwen-Image-Edit conditioner reads each ref image as "Picture N": the source first, then the extras."""
+    """sd.cpp reads ref images as "Picture N": the source must come first."""
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     b._state, server = _server_state(QWEN_EDIT, QWEN_FILES)
     colors = [(200, 10, 10), (10, 200, 10), (10, 10, 200)]
@@ -409,7 +404,6 @@ def test_qwen_edit_sends_every_image_as_a_ref_image_in_order():
         workflow = "edit",
     )
     body = server.payloads[-1]
-    # The output still takes the source's size.
     assert (body["width"], body["height"]) == (768, 496)
     assert len(body["ref_images"]) == 3
     seen = []
@@ -431,7 +425,7 @@ def test_native_status_advertises_a_multi_image_edit_only_for_qwen_edit(monkeypa
 
     assert conditioning_capabilities(QWEN_EDIT, ["edit"])["multi_image_edit"] is True
     assert conditioning_capabilities(QWEN_EDIT, ["edit"])["max_condition_images"] == 3
-    # Not edit-ready (no projector): no edit, so no extra images either.
+    # No projector means no edit.
     assert conditioning_capabilities(QWEN_EDIT, [])["multi_image_edit"] is False
     assert conditioning_capabilities(KONTEXT, ["edit"])["multi_image_edit"] is False
     assert conditioning_capabilities(KONTEXT, ["edit"])["max_condition_images"] == 1

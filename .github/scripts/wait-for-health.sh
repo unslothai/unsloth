@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Poll a booted Unsloth's /api/health until healthy; on timeout print the server log tail.
-# Usage:
-#   wait-for-health.sh --port 18888 [--log logs/studio.log] [--tmp /tmp/health.json]
-# Retries on any not-yet-healthy answer, not only on a refused connection.
 
 set -uo pipefail
 
-# Cold runners with venv warm-up and lazy imports can exceed 60s.
+# Cold runners can exceed 60s.
 TIMEOUT_SECONDS=180
 
 PORT=""
@@ -26,7 +22,7 @@ done
 
 [ -n "$PORT" ] || { echo "wait-for-health.sh: --port is required" >&2; exit 2; }
 
-# Wall-clock deadline and --max-time: a wedged server can hang a probe; counting overruns 180s.
+# A wedged server can hang a probe, hence --max-time.
 deadline=$(( SECONDS + TIMEOUT_SECONDS ))
 while [ "$SECONDS" -lt "$deadline" ]; do
   if curl -fs --connect-timeout 3 --max-time 5 \

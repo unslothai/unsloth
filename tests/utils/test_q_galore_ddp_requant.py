@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Q-GaLore INT8 requantization must keep DP ranks bitwise equal even when their global RNG use differs."""
+"""Q-GaLore INT8 requant must keep DP ranks bitwise equal despite differing global RNG use."""
 
 import importlib.util
 import os
-import socket
 import subprocess
-import sys
 
 import pytest
 import torch
@@ -16,12 +14,6 @@ pytest.importorskip("bitsandbytes")
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _WORKER = os.path.join(os.path.dirname(__file__), "_q_galore_ddp_worker.py")
-
-
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _projector():
@@ -35,7 +27,10 @@ def _projector():
 @pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason = "gloo is required")
 @pytest.mark.parametrize("weight_quant", [False, True])
 def test_replicas_stay_identical(tmp_path, weight_quant):
-    port = str(_free_port())
+    from spawned_exit import rank_command
+    from tests._rendezvous_port import free_port
+
+    port = str(free_port())
     procs = []
     for rank in range(2):
         env = dict(
@@ -49,14 +44,9 @@ def test_replicas_stay_identical(tmp_path, weight_quant):
         )
         procs.append(
             subprocess.Popen(
-                [
-                    sys.executable,
-                    _WORKER,
-                    _ROOT,
-                    str(tmp_path / f"rank{rank}.pt"),
-                    "6",
-                    str(int(weight_quant)),
-                ],
+                rank_command(
+                    _WORKER, _ROOT, str(tmp_path / f"rank{rank}.pt"), "6", str(int(weight_quant))
+                ),
                 env = env,
                 stdout = subprocess.PIPE,
                 stderr = subprocess.STDOUT,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs inside bubblewrap's private network: relays 127.0.0.1:PORT to Studio's proxy socket, then execs the command."""
+"""Runs inside bubblewrap's network: relays 127.0.0.1:PORT to Studio's proxy socket."""
 
 import _signal
 import _socket
@@ -54,7 +54,7 @@ def main(argv):
     listener.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", port))
     listener.listen(64)
-    # Listening before the command starts; the namespace's init kills this child when the command exits.
+    # The namespace's init kills this child when the command exits.
     if os.fork() == 0:
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
@@ -64,7 +64,7 @@ def main(argv):
         finally:
             os._exit(0)
     listener.close()
-    # Python ignores these at startup and exec would pass that on: `yes | head` must still end quietly.
+    # Python ignores these and exec would pass that on.
     for name in ("SIGPIPE", "SIGXFSZ"):
         if hasattr(_signal, name):
             _signal.signal(getattr(_signal, name), _signal.SIG_DFL)

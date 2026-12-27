@@ -117,7 +117,7 @@ def _clean_sites(values: Any, label: str) -> list[str]:
 
     if not isinstance(values, list):
         raise ValueError(f"{label} must be a list.")
-    sites: list[str] = []
+    sites: dict[str, None] = {}
     for item in values:
         text = item.strip() if isinstance(item, str) else ""
         if not text:
@@ -129,11 +129,10 @@ def _clean_sites(values: Any, label: str) -> list[str]:
             raise ValueError(
                 f"{text[:80]!r} is not a website. Use a name like example.com."
             ) from None
-        if site not in sites:
-            sites.append(site)
-    if len(sites) > MAX_SITES:
-        raise ValueError(f"{label}: at most {MAX_SITES} websites.")
-    return sites
+        sites[site] = None
+        if len(sites) > MAX_SITES:
+            raise ValueError(f"{label}: at most {MAX_SITES} websites.")
+    return list(sites)
 
 
 def set_network_firewall(
@@ -173,11 +172,20 @@ def clean_site(host: str) -> str:
     return sites[0]
 
 
-def add_site(kind: str, host: str) -> dict[str, Any]:
+def add_site(
+    kind: str,
+    host: str,
+    *,
+    from_chat: bool = False,
+) -> dict[str, Any]:
     site = clean_site(host)
     other = "blocked_sites" if kind == "allowed_sites" else "allowed_sites"
     with _write_lock:
         current = get_network_firewall()
+        if from_chat and (
+            current["mode"] == "allowlist" or _covers(current["blocked_sites"], site)
+        ):
+            return current
         return set_network_firewall(
             **{
                 kind: [*current[kind], site],
@@ -189,8 +197,9 @@ def add_site(kind: str, host: str) -> dict[str, Any]:
 def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     global _cache
     now = time.monotonic()
-    if _cache is not None and now - _cache[0] < _CACHE_SECONDS:
-        return _cache[1]
+    cached = _cache
+    if cached is not None and now - cached[0] < _CACHE_SECONDS:
+        return cached[1]
     try:
         stored = get_network_firewall()
     except Exception:  # noqa: BLE001 - the tools keep working on the last known settings
@@ -201,11 +210,14 @@ def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
         tuple(stored["allowed_sites"]),
         tuple(stored["blocked_sites"]),
     )
-    _cache = (now, policy)
-    return policy
+    # A save or a newer read may have completed during the database call.
+    with _write_lock:
+        if _cache is cached:
+            _cache = (now, policy)
+        return _cache[1]
 
 
-def _covers(domains: tuple[str, ...], host: str) -> bool:
+def _covers(domains: tuple[str, ...] | list[str], host: str) -> bool:
     return any(host == domain or host.endswith(f".{domain}") for domain in domains)
 
 
@@ -222,7 +234,7 @@ def panel_allowed_domains(chat_domains) -> list[str]:
         both = list(allowed)
     else:
         both = [d for d in chat_domains if _covers(allowed, d)]
-        both += [d for d in allowed if _covers(tuple(chat_domains), d) and d not in both]
+        both += [d for d in allowed if _covers(chat_domains, d) and d not in both]
     # RFC 6761 reserves .invalid, so an empty intersection still opens nothing.
     return both or ["invalid"]
 

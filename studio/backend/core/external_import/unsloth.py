@@ -1,0 +1,428 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Another Unsloth install's chats and projects, merged under fresh ids; a re-import only adds what is new."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import closing
+from functools import partial
+from pathlib import Path, PureWindowsPath
+from typing import Optional
+
+from pydantic import ValidationError
+
+from core import chat_originals
+from core.characters import cards, starters
+from core.characters.chats import CHARACTER_CHAT_SETTINGS
+from core.external_import import (
+    ImportSummary,
+    Source,
+    SourceProject,
+    Transcript,
+    project_id_for,
+    read_only_db,
+    stable_id,
+    table_names,
+    thread_id_for,
+    title_from,
+)
+from loggers import get_logger
+from storage import characters_db, studio_db
+from utils.paths.storage_roots import studio_db_path
+
+logger = get_logger(__name__)
+
+_TABLES = {"chat_threads", "chat_messages", "chat_projects"}
+
+# Mirrors RESTORABLE_SETTING_KEYS in studio-backup-import.ts.
+_RESTORABLE_SETTING_KEYS = frozenset(
+    {
+        "temperature",
+        "topP",
+        "topK",
+        "minP",
+        "minPMode",
+        "repetitionPenalty",
+        "presencePenalty",
+        "seed",
+        "maxTokens",
+        "compare",
+        "reasoningEnabled",
+        "reasoningEffort",
+    }
+)
+
+
+def resolve_db(home: Path) -> Optional[Path]:
+    """``studio.db`` itself, a Studio folder holding it, or the ``.unsloth`` folder above one."""
+    for candidate in (home, home / "studio.db", home / "studio" / "studio.db"):
+        if candidate.is_file() and candidate.name == "studio.db":
+            return candidate
+    return None
+
+
+def is_this_install(db: Path) -> bool:
+    try:
+        return db.resolve() == studio_db_path().resolve()
+    except OSError:
+        return False
+
+
+def candidates() -> list[Path]:
+    roots = [Path.home() / ".unsloth" / "studio"]
+    found = []
+    for root in roots:
+        db = resolve_db(root)
+        if db is not None and not is_this_install(db):
+            found.append(db.parent)
+    return found
+
+
+def _db(home: Path) -> Path:
+    db = resolve_db(home)
+    if db is None:
+        raise FileNotFoundError(f"No Unsloth chats (studio.db) found in {home}.")
+    if is_this_install(db):
+        raise ValueError("That is this install's own folder; pick another Unsloth folder.")
+    return db
+
+
+def list_projects(home: Path) -> list[SourceProject]:
+    db = _db(home)
+    with read_only_db(db) as conn:
+        if not _TABLES <= table_names(conn):
+            return []
+        # Older installs have no memory_mode column; their projects use the default.
+        has_mode = any(
+            row[1] == "memory_mode" for row in conn.execute("PRAGMA table_info(chat_projects)")
+        )
+        mode_column = "memory_mode" if has_mode else "'default' AS memory_mode"
+        projects = {
+            row["id"]: SourceProject(
+                row["id"],
+                str(row["name"] or "Project"),
+                [],
+                instructions = row["instructions"] or "",
+                archived = bool(row["archived"]),
+                memory_mode = row["memory_mode"]
+                if row["memory_mode"] in ("project_only", "off")
+                else "default",
+            )
+            for row in conn.execute(
+                f"SELECT id, name, instructions, archived, {mode_column} FROM chat_projects"
+            )
+        }
+        recents = SourceProject(None, "", [])
+        for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):
+            projects.get(row["project_id"], recents).sessions.append(db / row["id"])
+    return [p for p in (recents, *projects.values()) if p.sessions]
+
+
+def count_sessions(home: Path) -> int:
+    db = resolve_db(home)
+    if db is None or is_this_install(db):
+        return 0
+    with read_only_db(db) as conn:
+        if not _TABLES <= table_names(conn):
+            return 0
+        return conn.execute("SELECT COUNT(*) FROM chat_threads").fetchone()[0]
+
+
+def _mapped(message_id: Optional[str]) -> Optional[str]:
+    return stable_id("unsloth", message_id, length = 16) if message_id else None
+
+
+def _restorable_settings(settings: object) -> Optional[dict]:
+    if not isinstance(settings, dict):
+        return None
+    from routes.chat_history import ChatThreadSettings
+
+    restored = {}
+    for key, value in settings.items():
+        if key not in _RESTORABLE_SETTING_KEYS:
+            continue
+        try:
+            validated = ChatThreadSettings.model_validate({key: value})
+        except ValidationError:
+            continue
+        restored[key] = validated.model_dump(exclude_unset = True)[key]
+    return restored or None
+
+
+def _thread_fields(thread: dict, tools_off: bool) -> dict:
+    fork = thread["forkedFromThreadId"]
+    settings = _restorable_settings(thread["settings"])
+    return {
+        **{k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
+        "pairId": stable_id("unsloth-pair", thread["pairId"]) if thread["pairId"] else None,
+        "forkedFromThreadId": thread_id_for(SOURCE, fork) if fork else None,
+        "forkedFromMessageId": _mapped(thread["forkedFromMessageId"]) if fork else None,
+        "forkBoundaryMessageId": _mapped(thread["forkBoundaryMessageId"]),
+        "forkTitleBase": thread["forkTitleBase"],
+        "settings": {**CHARACTER_CHAT_SETTINGS, **(settings or {})} if tools_off else settings,
+    }
+
+
+def _copy_originals(db: Path, messages: list[dict]) -> None:
+    """Uploaded documents live beside the database by hash; re-saving checks the bytes still match."""
+    source = db.parent / "chat-originals"
+    for message in messages:
+        for attachment in message.get("attachments") or []:
+            sha256 = chat_originals.attachment_sha256(attachment)
+            if not sha256 or chat_originals.path_for(attachment) is not None:
+                continue
+            try:
+                with (source / sha256).open("rb") as handle:
+                    chat_originals.save(
+                        iter(lambda: handle.read(1 << 20), b""), chat_originals.TOOL_ONLY_MAX_BYTES
+                    )
+            except (OSError, chat_originals.TooLarge):
+                continue
+
+
+_CHARACTER_TABLES = {"characters", "chat_cast", "chat_scene", "character_starters", "personas"}
+_DEFINITION = (
+    *cards.EDITABLE_TEXT_FIELDS,
+    *("talkativeness", "alternate_greetings_json", "tags_json"),
+    *("depth_prompt_json", "character_book_json", "extensions_json"),
+)
+
+
+def _without_local_links(character: sqlite3.Row) -> dict:
+    extensions = characters_db._loads(character["extensions_json"], {})
+    extensions = {k: v for k, v in extensions.items() if k not in cards.LOCAL_EXTENSIONS}
+    if isinstance(assistant := extensions.get(cards.ASSISTANT_EXTENSION), dict):
+        assistant.pop("knowledgeBaseId", None)
+    return {**dict(character), "extensions_json": characters_db._dumps(extensions)}
+
+
+def _id_here(character: dict, taken: set[str]) -> Optional[str]:
+    starters.seed_starters()
+    with studio_db.connection() as conn:
+        rows = conn.execute(
+            "SELECT ch.*, s.starter_id FROM characters ch"
+            " LEFT JOIN character_starters s"
+            " ON s.seeded_at = ch.created_at AND ch.updated_at = ch.created_at"
+            " WHERE ch.id = :id OR ch.name = :name OR s.starter_id = :starter_id"
+            " ORDER BY ch.id = :id DESC, ch.rowid",
+            character,
+        ).fetchall()
+    for row in map(_without_local_links, rows):
+        if row["id"] == character["id"]:
+            return row["id"]
+        if row["id"] not in taken and (
+            (row["starter_id"] and row["starter_id"] == character["starter_id"])
+            or all(row[key] == character[key] for key in _DEFINITION)
+        ):
+            return row["id"]
+    return None
+
+
+def _scene(conn: sqlite3.Connection, session_id: str) -> Optional[dict]:
+    if not _CHARACTER_TABLES <= table_names(conn):
+        return None
+    scene = conn.execute("SELECT * FROM chat_scene WHERE thread_id = ?", (session_id,)).fetchone()
+    if scene is None:
+        return None
+    persona = conn.execute("SELECT * FROM personas WHERE id = ?", (scene["persona_id"],)).fetchone()
+    # A starter the user edited is their own character, no longer the built-in one.
+    cast = conn.execute(
+        "SELECT ch.*, c.position, c.muted, s.starter_id FROM chat_cast c"
+        " JOIN characters ch ON ch.id = c.character_id"
+        " LEFT JOIN character_starters s"
+        " ON s.seeded_at = ch.created_at AND ch.updated_at = ch.created_at"
+        " WHERE c.thread_id = ? ORDER BY c.position",
+        (session_id,),
+    ).fetchall()
+    members = [_without_local_links(member) for member in cast]
+    # Two copies of one character stay two members of their group.
+    taken = {member["id"] for member in members}
+    for member in members:
+        member["id_here"] = _id_here(member, taken)
+        taken.add(member["id_here"])
+    return {**dict(scene), "persona": dict(persona) if persona else None, "cast": members}
+
+
+def _copy_row(conn: sqlite3.Connection, table: str, row: dict) -> None:
+    known = {column[1] for column in conn.execute(f"PRAGMA table_info({table})")}
+    row = {key: value for key, value in row.items() if key in known}
+    conn.execute(
+        f"INSERT OR IGNORE INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",
+        list(row.values()),
+    )
+
+
+def _copy_with_picture(conn: sqlite3.Connection, db: Path, table: str, row: dict) -> str:
+    try:
+        picture = cards.checked_avatar((db.parent / table / f"{row['id']}.img").read_bytes())
+        if picture:
+            characters_db.write_avatar(table, row["id"], picture[0])
+    except (OSError, ValueError):
+        picture = None
+    _copy_row(conn, table, {**row, "avatar_type": picture[1] if picture else None})
+    return row["id"]
+
+
+def _persona_here(conn: sqlite3.Connection, db: Path, persona: dict) -> str:
+    here = conn.execute(
+        "SELECT id FROM personas WHERE id = :id OR (name = :name AND description = :description)"
+        " ORDER BY id = :id DESC",
+        persona,
+    ).fetchone()
+    if here:
+        return here["id"]
+    if conn.execute("SELECT 1 FROM personas WHERE is_default = 1").fetchone():
+        persona = {**persona, "is_default": 0}
+    return _copy_with_picture(conn, db, "personas", persona)
+
+
+def _save_scene(db: Path, thread_id: str, scene: dict) -> None:
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        persona_id = _persona_here(conn, db, scene["persona"]) if scene["persona"] else None
+        _copy_row(conn, "chat_scene", {**scene, "thread_id": thread_id, "persona_id": persona_id})
+        for member in scene["cast"]:
+            character_id = member["id_here"] or _copy_with_picture(conn, db, "characters", member)
+            row = {"thread_id": thread_id, "character_id": character_id}
+            _copy_row(conn, "chat_cast", {**member, **row})
+
+
+def _document_here(scope: str, sha256: Optional[str]) -> Optional[str]:
+    from core.rag import ingestion, store
+    try:
+        with closing(ingestion.rag_db.get_connection()) as conn:
+            return store.document_by_hash(conn, scope, sha256)
+    except Exception:
+        logger.warning("external_import_document_lookup_failed", exc_info = True)
+        return None
+
+
+def copy_documents(
+    project: SourceProject,
+    new_project: bool,
+    chats: dict[Path, bool],
+    summary: ImportSummary,
+    indexing: threading.Semaphore,
+) -> None:
+    from core.rag import ingestion, store
+
+    rag = next(iter(chats)).parent.parent / "rag"
+    if not (rag / "rag.db").is_file():
+        return
+    threads = {path: thread_id_for(SOURCE, path.name) for path in chats}
+    scopes = [
+        (store.thread_scope(path.name), store.thread_scope(new), new, None, chats[path])
+        for path, new in threads.items()
+    ]
+    if project.slug is not None:
+        project_id = project_id_for(SOURCE, project.slug)
+        new_scope = store.project_scope(project_id)
+        scopes.append((store.project_scope(project.slug), new_scope, None, project_id, new_project))
+    documents = []
+    try:
+        with read_only_db(rag / "rag.db") as conn:
+            for old_scope, *owner in scopes:
+                rows = conn.execute(
+                    "SELECT * FROM documents WHERE scope = ? ORDER BY created_at", (old_scope,)
+                )
+                documents += [(dict(row), *owner) for row in rows]
+    except OSError:
+        logger.warning("external_import_documents_unreadable", path = str(rag), exc_info = True)
+        if "rag.db" not in summary.missing_documents:
+            summary.missing_documents.append("rag.db")
+        return
+    copies = {}
+    for document, scope, thread_id, project_id, is_new in documents:
+        # The other install does not show a document that failed either.
+        if document.get("linked_folder_id") or document.get("status") == "failed":
+            continue
+        if not is_new:
+            if here := _document_here(scope, document.get("sha256")):
+                copies[document["id"]] = here
+            continue
+        stored = None
+        try:
+            # The path is the other install's, maybe a Windows one; only the name still holds.
+            name = PureWindowsPath(document["stored_path"] or "").name
+            stored = ingestion._copy_upload(str(rag / "uploads" / name))
+            if stored:
+                copies[document["id"]], job_id = ingestion.start_ingestion(
+                    scope,
+                    None,
+                    thread_id,
+                    document["filename"],
+                    stored,
+                    project_id = project_id,
+                    stage_slots = indexing,
+                )
+                summary.indexing_documents[job_id] = document["filename"]
+        except Exception:
+            logger.warning("external_import_document_failed", exc_info = True)
+            ingestion._remove_upload(stored)
+        if document["id"] not in copies:
+            summary.missing_documents.append(document["filename"])
+    for thread_id in threads.values():
+        studio_db.remap_chat_thread_document_ids(thread_id, copies)
+
+
+def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
+    db = path.parent
+    with read_only_db(db) as conn:
+        row = conn.execute("SELECT * FROM chat_threads WHERE id = ?", (session_id,)).fetchone()
+        if row is None:
+            raise OSError(f"chat {session_id} is gone")
+        thread = studio_db._chat_thread_from_row(row)
+        rows = conn.execute(
+            "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at, id", (session_id,)
+        ).fetchall()
+        scene = _scene(conn, session_id)
+    messages = []
+    for row in rows:
+        # A copy belongs to no run of this install, like a fork or a restored backup.
+        data = dict(row)
+        for member in scene["cast"] if scene and data["metadata_json"] else ():
+            data["metadata_json"] = data["metadata_json"].replace(
+                member["id"], member["id_here"] or member["id"]
+            )
+        data["content_json"], data["metadata_json"] = studio_db._detach_research_message_json(
+            data["content_json"], data["metadata_json"]
+        )
+        message = studio_db._chat_message_from_row(data)
+        messages.append(
+            {
+                **message,
+                "id": _mapped(message["id"]),
+                "threadId": thread_id,
+                "parentId": _mapped(message.get("parentId")),
+            }
+        )
+    _copy_originals(db, messages)
+    return Transcript(
+        session_id = session_id,
+        thread_id = thread_id,
+        title = title_from(thread["title"] or "", "Unsloth chat"),
+        created_at_ms = int(thread["createdAt"]),
+        updated_at_ms = max(
+            int(thread["updatedAt"] or 0), messages[-1]["createdAt"] if messages else 0
+        ),
+        messages = messages,
+        thread = _thread_fields(thread, tools_off = scene is not None),
+        by_time = True,
+        on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
+    )
+
+
+SOURCE = Source(
+    key = "unsloth",
+    label = "Unsloth",
+    home_env = ("UNSLOTH_IMPORT_STUDIO_HOME",),
+    default_home = ".unsloth/studio",
+    list_projects = list_projects,
+    read_transcript = read_transcript,
+    count_sessions = count_sessions,
+    session_key = lambda path: path.name,
+    prefix_projects = False,
+    copy_documents = copy_documents,
+)

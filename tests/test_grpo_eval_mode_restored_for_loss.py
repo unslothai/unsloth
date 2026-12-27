@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Asserts model.training is still False at compute_loss, since generation flips eval batches."""
-
 from __future__ import annotations
 
 import ast
@@ -41,21 +39,26 @@ def _load_divisor_helper():
 
 
 def _load_generate_wrapper():
-    return load_rl_wrapper((WRAPPER_NAME,))[WRAPPER_NAME]
+    helpers = ("_park_optimizer_enabled", "_start_rollout_parking", "_end_rollout_parking")
+    return load_rl_wrapper((*helpers, WRAPPER_NAME))[WRAPPER_NAME]
 
 
 class _Model:
-    """Only the surface `_wrap_grpo_generate_and_score` touches."""
-
     def __init__(self, training):
         self.training = training
         self.calls = []
+        self.gradient_checkpointing = True
 
     def for_training(self, use_gradient_checkpointing = True):
         self.calls.append("for_training")
         self.training = True
 
+    def eval(self):
+        self.calls.append("eval")
+        self.training = False
+
     def for_inference(self):
+        self.gradient_checkpointing = False
         self.calls.append("for_inference")
         self.training = False
 
@@ -86,7 +89,6 @@ def _wrapped_trainer_cls(**kwargs):
 
 
 def test_eval_mode_survives_generation_so_the_divisor_is_one():
-    """The property the fix rests on, asserted end to end."""
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert trainer.model.training is False, "generation left the model in training mode"
@@ -101,11 +103,11 @@ def test_training_mode_survives_generation_so_the_window_is_kept():
 
 
 def test_generation_really_does_flip_the_flag_midway():
-    """Guard the guard: if the injection ever stops firing, this file proves nothing."""
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert "for_training" in trainer.model.calls
-    assert trainer.model.calls[-1] == "for_inference"
+    assert trainer.model.training is False
+    assert trainer.model.gradient_checkpointing is True
 
 
 def test_eval_mode_is_restored_even_when_generation_raises():

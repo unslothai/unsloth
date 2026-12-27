@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A generate's prompt upsampler (FLUX.3 Klein, MiniMax-H3-Image) only starts when the whole GGUF fits on the GPU
-beside the loaded image model. With less free memory the old start split the layers onto the CPU, and one caption
-took minutes (H3-Image's thinking Qwen3.5-9B hit the 600 s request timeout on an 8-16 GB card) for a ~7 s render:
-the render now runs the prompt as typed with status "unavailable". A preview, an opt-in env and a card that fits keep
-the old start. No GPU: memory, the binary and Popen are faked."""
-
 from __future__ import annotations
 
 import pytest
 
 from core.inference import flux3_prompt_upsampler as pup
+
+from ._sparse_file import extend_sparse
 
 GIB = 1024**3
 PARTIAL_ENV = "UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD"
@@ -23,7 +19,7 @@ class _Popened(Exception):
 
 @pytest.fixture
 def gpu(monkeypatch, tmp_path):
-    """One CUDA card owned by the image model; ``state["free"]`` MiB free. Popen records argv and raises."""
+    """state["free"] is in MiB; Popen records argv and raises."""
     import torch
 
     from core.inference import llama_cpp, stt_mtmd_sidecar, stt_sidecar
@@ -31,7 +27,7 @@ def gpu(monkeypatch, tmp_path):
 
     model = tmp_path / "Qwen3.5-9B-UD-Q4_K_XL.gguf"
     with open(model, "wb") as fh:
-        fh.truncate(6 * GIB)  # sparse: only its size is read
+        extend_sparse(fh, 6 * GIB)
     state = {"free": 4096, "argv": []}
     monkeypatch.delenv(PARTIAL_ENV, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -126,10 +122,9 @@ def test_generate_runs_the_prompt_as_typed_when_the_upsampler_cannot_fit(gpu, mo
     outcome = pup.enhance_for_generation([prompt], family_name = family, enhance_prompt = None)
     assert outcome.status == pup.STATUS_UNAVAILABLE
     assert outcome.encoded(prompt) == prompt
-    # Never started: no llama-server holding memory beside the render, no minutes of CPU decode.
     assert state["argv"] == []
     assert not sidecar.loaded
-    # The flag is scoped to the generate: a preview afterwards still starts split.
+    # The flag is scoped to the generate.
     with pytest.raises(_Popened):
         sidecar._spawn_server("/x/llama-server", model, None)
 
@@ -154,7 +149,7 @@ def test_generate_still_enhances_when_the_upsampler_fits(gpu, monkeypatch):
     outcome = pup.enhance_for_generation(
         [prompt], family_name = "minimax-h3-image", enhance_prompt = None
     )
-    # Reached the start with every layer on the GPU (the faked Popen then fails the call, as a dead server would).
+    # The faked Popen fails the call, hence FAILED.
     assert _ngl(state["argv"][-1]) == 99
     assert outcome.status == pup.STATUS_FAILED
 
@@ -167,7 +162,6 @@ def test_a_running_split_server_is_not_used_for_a_render(gpu, monkeypatch):
             return None
 
     sidecar = _enhance_setup(monkeypatch, model)
-    # Started split by a preview while memory was short.
     with pytest.raises(_Popened):
         sidecar._spawn_server("/x/llama-server", model, None)
     sidecar._process = _Alive()
@@ -176,7 +170,6 @@ def test_a_running_split_server_is_not_used_for_a_render(gpu, monkeypatch):
     sidecar._split_on_accelerator = True  # what that start records once its server is up
     posted = []
     monkeypatch.setattr(pup, "_post_chat", lambda *a, **k: posted.append(1) or "caption")
-    # A preview uses it.
     assert sidecar.generate({}, binary = "/x/llama-server", model = model, mmproj = None) == "caption"
     sidecar._cancel_idle_locked()
     posted.clear()
@@ -184,7 +177,6 @@ def test_a_running_split_server_is_not_used_for_a_render(gpu, monkeypatch):
     outcome = pup.enhance_for_generation(
         [prompt], family_name = "minimax-h3-image", enhance_prompt = True
     )
-    # A render does not: its prompt runs as typed instead of waiting on a mostly-CPU decode.
     assert outcome.status == pup.STATUS_UNAVAILABLE and posted == []
     sidecar._cancel_idle_locked()
     sidecar._process = None

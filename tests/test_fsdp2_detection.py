@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 detection in every launch mode: `accelerate launch` (ACCELERATE_USE_FSDP + FSDP_VERSION),
-FSDP_VERSION by hand, UNSLOTH_FSDP2=1 under plain torchrun, and a built Accelerator. No GPU."""
-
 from __future__ import annotations
 
 import ast
@@ -41,13 +38,11 @@ def _load_launch():
 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
-    # apply_unsloth_fsdp2_launch_env writes os.environ directly, which monkeypatch does not undo for
-    # keys that were absent; restore the whole environment so nothing leaks into later test files.
+    # The launch env is written to os.environ directly; monkeypatch will not undo new keys.
     saved = dict(os.environ)
     for key in _ENV:
         monkeypatch.delenv(key, raising = False)
-    # These tests cover the accelerate FSDP2 launch; UNSLOTH_FSDP2=1 alone now selects Unsloth's native
-    # fully_shard wrap (test_native_backend_exports_nothing).
+    # UNSLOTH_FSDP2=1 alone selects the native wrap, so force the accelerate backend.
     monkeypatch.setenv("UNSLOTH_FSDP2_BACKEND", "accelerate")
     yield
     os.environ.clear()
@@ -111,7 +106,6 @@ def test_unsloth_fsdp2_exports_the_accelerate_fsdp2_launch(monkeypatch, launch):
     assert os.environ["FSDP_AUTO_WRAP_POLICY"] == "TRANSFORMER_BASED_WRAP"
     assert os.environ["FSDP_STATE_DICT_TYPE"] == "FULL_STATE_DICT"
     assert "FSDP_RESHARD_AFTER_FORWARD" not in os.environ
-    # Idempotent.
     assert launch.apply_unsloth_fsdp2_launch_env() is True
 
 
@@ -180,7 +174,6 @@ def test_conflicting_launches_are_refused(monkeypatch, launch):
 
 
 def test_the_env_becomes_accelerates_fsdp2_plugin(monkeypatch, launch):
-    """What accelerate builds from the exported env: FSDP2, one unit per `_no_split_modules` block."""
     accelerate_utils = pytest.importorskip("accelerate.utils")
     from torch.distributed.fsdp.wrap import transformer_auto_wrap_policy
 
@@ -195,21 +188,33 @@ def test_the_env_becomes_accelerates_fsdp2_plugin(monkeypatch, launch):
     assert "FULL_STATE_DICT" in str(plugin.state_dict_type)
 
 
+def _imports_transformers(node):
+    """Whole module names: `._import_transformers_index` mentions transformers but is stdlib-only."""
+    if isinstance(node, ast.Import):
+        modules = [alias.name for alias in node.names]
+    elif isinstance(node, ast.ImportFrom) and node.level:
+        modules = [f".{node.module}"] if node.module else [f".{a.name}" for a in node.names]
+    elif isinstance(node, ast.ImportFrom):
+        modules = [node.module]
+    else:
+        return False
+    heavy = ("transformers", "accelerate", "unsloth_zoo", ".models")
+    return any(name == x or name.startswith(f"{x}.") for name in modules for x in heavy)
+
+
+def _import_time_nodes(node):
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            yield child
+            yield from _import_time_nodes(child)
+
+
 def test_unsloth_init_applies_the_env_before_transformers():
-    """The call must sit in unsloth/__init__.py ahead of any import that pulls in transformers."""
     source = (_ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
-    call_line = None
-    first_heavy = None
-    for node in tree.body:
-        text = ast.unparse(node)
-        if call_line is None and "_apply_fsdp2_env()" in text:
-            call_line = node.lineno
-        if first_heavy is None and isinstance(node, (ast.Import, ast.ImportFrom)):
-            if any(x in text for x in ("transformers", "accelerate", "unsloth_zoo", ".models")):
-                first_heavy = node.lineno
-    assert call_line is not None
-    assert first_heavy is None or call_line < first_heavy
+    call_line = next(n.lineno for n in tree.body if "_apply_fsdp2_env()" in ast.unparse(n))
+    first_heavy = min(n.lineno for n in _import_time_nodes(tree) if _imports_transformers(n))
+    assert call_line < first_heavy
 
 
 def test_loader_utils_versions(monkeypatch):
@@ -234,7 +239,6 @@ def test_loader_utils_versions(monkeypatch):
     assert loader_utils.fsdp2_keeps_fused_lora() is False
     monkeypatch.delenv("UNSLOTH_FSDP2_FUSED_LORA")
 
-    # UNSLOTH_FSDP2=1 under torchrun, before any env was exported.
     monkeypatch.delenv("ACCELERATE_USE_FSDP")
     monkeypatch.delenv("FSDP_VERSION")
     monkeypatch.setenv("UNSLOTH_FSDP2", "1")
@@ -243,7 +247,6 @@ def test_loader_utils_versions(monkeypatch):
 
 
 def test_a_built_accelerator_is_authoritative(monkeypatch):
-    """An FSDP1 plugin wins over a stale FSDP_VERSION=2 in the env, and vice versa."""
     import types
 
     loader_utils = pytest.importorskip("unsloth.models.loader_utils")
@@ -308,8 +311,7 @@ def test_every_rank_reads_the_same_fsdp2_launch(tmp_path):
 
 
 def test_unsloth_init_installs_the_fsdp2_hooks_without_a_launcher_env():
-    """`Accelerator(fsdp_plugin = FullyShardedDataParallelPlugin(fsdp_version = 2))` in a raw loop
-    sets no env before unsloth is imported, so the install must not be gated on it."""
+    """A raw loop may set no env before importing unsloth, so the install must not be gated on it."""
     import ast
 
     source = (_ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")

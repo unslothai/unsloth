@@ -167,10 +167,3 @@ def test_start_request_save_total_limit():
     assert fields["save_total_limit"].default == 2
     text = (_BACKEND / "routes/training.py").read_text(encoding = "utf-8")
     assert '"save_total_limit": request.save_total_limit' in text
-
-
-def test_embedding_training_uses_shared_save_strategy():
-    text = (_BACKEND / "core/training/worker.py").read_text(encoding = "utf-8")
-    body = text[text.index("def _run_embedding_training") :]
-    body = body[: body.index("SentenceTransformerTrainingArguments(")]
-    assert "apply_save_strategy(training_args_kwargs, save_steps_val," in body

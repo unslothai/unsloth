@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gpt-oss MXFP4 expert biases go to fp32, except experts transformers 4.x dequantized (an fp32 bias broke its bmm)."""
-
 import ast
 from pathlib import Path
 
@@ -26,7 +24,7 @@ def _registered():
 
 
 class _PackedParam(torch.nn.Parameter):
-    """Stands in for Mxfp4ExpertParam."""
+    """Fakes Mxfp4ExpertParam."""
 
 
 def _experts(weight):
@@ -49,7 +47,7 @@ def test_quantized_experts_get_fp32_biases(dense_guard):
     code = _registered()[dense_guard]
     packed = _experts(_PackedParam(torch.zeros(2, 4, dtype = torch.uint8), requires_grad = False))
     assert _run(code, packed) == (torch.float32, torch.float32)
-    # Mxfp4GptOssExperts holds a triton_kernels tensor, not a Parameter.
+    # Mxfp4GptOssExperts: not a Parameter.
     native = _experts(None)
     native.gate_up_proj = object()
     assert _run(code, native) == (torch.float32, torch.float32)
@@ -58,7 +56,7 @@ def test_quantized_experts_get_fp32_biases(dense_guard):
 def test_dense_experts_keep_their_bias_dtype_on_transformers_4():
     dense = _experts(torch.nn.Parameter(torch.zeros(2, 4, dtype = torch.bfloat16)))
     assert _run(_registered()[True], dense) == (torch.bfloat16, torch.bfloat16)
-    # transformers 5.x is unchanged: Unsloth's own MXFP4 forward reads fp32 biases.
+    # MXFP4 forward reads fp32 biases on transformers 5.x.
     dense = _experts(torch.nn.Parameter(torch.zeros(2, 4, dtype = torch.bfloat16)))
     assert _run(_registered()[False], dense) == (torch.float32, torch.float32)
 

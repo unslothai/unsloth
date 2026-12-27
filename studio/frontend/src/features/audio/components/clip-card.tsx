@@ -24,7 +24,8 @@ import {
   CLIPS_TOP_ROW,
 } from "./clips-card";
 import { Waveform, type WaveformControl } from "./waveform";
-import { ArrowUpIcon, PlayIcon } from "lucide-react";
+import { ArrowUpIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 export type ClipSendHandlers = Partial<Record<AudioWorkflowId, () => void>>;
 

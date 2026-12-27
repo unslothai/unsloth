@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads _CastShardsOnWrite from save.py with ast: importing unsloth.save needs a GPU."""
-
 import ast
 from pathlib import Path
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 SAVE_PY = Path(__file__).resolve().parents[2] / "unsloth" / "save.py"
 _SOURCE = SAVE_PY.read_text(encoding = "utf-8")
@@ -111,7 +110,7 @@ def test_opposite_infinities_fall_back_and_still_match():
     assert _same_bytes(out, values.to(dtype = torch.float16))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_cuda_bytes_match_the_host_cast(dtype):
     cast = _cast_to_host()

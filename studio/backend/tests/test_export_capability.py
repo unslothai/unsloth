@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Export is supported only on CUDA, XPU or MLX, and the backend must import without PyTorch."""
-
 import ast
 import builtins
 from pathlib import Path
@@ -34,7 +32,7 @@ def _patch(monkeypatch, *, torch: bool, device, apple: bool):
 
 
 def test_rosetta_export_gives_the_native_arm64_remedy(monkeypatch):
-    # is_apple_silicon() is False in an x86_64 process, so this fell through to no_accelerator.
+    # is_apple_silicon() is False in an x86_64 process.
     _patch(monkeypatch, torch = True, device = hw.DeviceType.CPU, apple = False)
     monkeypatch.setattr(hw, "_running_under_rosetta", lambda: True)
     monkeypatch.setattr(hw.platform, "system", lambda: "Darwin")
@@ -49,9 +47,12 @@ def test_cpu_with_torch_unsupported_no_accelerator(monkeypatch):
     _patch(monkeypatch, torch = True, device = hw.DeviceType.CPU, apple = False)
     # pin the verdict: it is cached module state an earlier test may have faked
     monkeypatch.setattr(hw, "current_chat_only_verdict", lambda: ("no_gpu", None))
+    # Real detection may have set this CPU-training reason.
+    monkeypatch.setattr(hw, "_CPU_TRAINING_REASON", None)
     cap = hw.export_capability()
     assert cap["export_supported"] is False
     assert cap["export_unsupported_reason"] == "no_accelerator"
+    assert cap["adapter_export_supported"] is False
     assert "accelerator" in cap["export_unsupported_message"].lower()
     assert "PyTorch is not installed" not in cap["export_unsupported_message"]
 
@@ -76,7 +77,6 @@ def test_mlx_without_torch_supports_export(monkeypatch):
 
 def test_no_torch_non_apple_reports_pytorch_missing(monkeypatch):
     _patch(monkeypatch, torch = False, device = hw.DeviceType.CPU, apple = False)
-    # pin the verdict: it is cached module state an earlier test may have faked
     monkeypatch.setattr(hw, "current_chat_only_verdict", lambda: ("no_gpu", None))
     cap = hw.export_capability()
     assert cap["export_supported"] is False
@@ -105,8 +105,6 @@ def test_apple_no_torch_install_reports_no_torch(monkeypatch):
 
 
 def test_export_backend_imports_without_torch(monkeypatch):
-    """core/export/export.py must import on a --no-torch host (unsloth/torch blocked) and return a
-    clean 'PyTorch is not installed' message from an export attempt, not crash at import."""
     import importlib
     import sys
 
@@ -147,8 +145,10 @@ def test_main_endpoints_expose_export_capability():
 
 def test_routes_guard_mutating_endpoints():
     r = _src("routes/export.py")
-    assert "async def _ensure_export_supported()" in r
-    assert r.count("await _ensure_export_supported()") >= 5
+    assert "async def _ensure_export_supported(adapter: bool = False)" in r
+    assert r.count("await _ensure_export_supported(") >= 5
+    # Only checkpoint load and LoRA adapter export run on adapter-only (CPU training) hosts.
+    assert r.count("await _ensure_export_supported(adapter = True)") == 2
 
 
 def test_export_methods_check_runtime():
@@ -164,7 +164,6 @@ def test_export_capability_reads_no_torch_helper():
 
 
 def test_a_failed_detection_is_reported_as_such(monkeypatch):
-    """A failed probe must report detection_failed, not no_accelerator, which misdirects the user."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
@@ -178,7 +177,6 @@ def test_a_failed_detection_is_reported_as_such(monkeypatch):
 
 
 def test_a_genuinely_cpu_only_host_still_says_no_accelerator(monkeypatch):
-    """The new branch must not swallow the case it sits in front of."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO resident runtime-quantized video DiT and the local prequant cache (CPU only, tiny random model)."""
-
 from __future__ import annotations
 
 import inspect
@@ -39,6 +37,9 @@ def env(tmp_path, monkeypatch):
     C._HEADER_MEMO.clear()
     getattr(C, "_UNREACHABLE", {}).clear()
     monkeypatch.setattr(C, "_hub_source_stale", lambda shards, logger = None: False)
+    monkeypatch.setattr(
+        C, "_host_memory_bytes", lambda: (1 << 40, 1 << 40)
+    )  # little free RAM skips the write
     yield root
     C.cancel_background_writes(timeout = 10.0)
 
@@ -105,7 +106,7 @@ def _flattenable(scheme: str) -> bool:
 
 @pytest.fixture(scope = "module")
 def scheme() -> str:
-    """int8 (the resident auto pick) where this torchao writes it (>= 0.18, Int8Tensor); else fp8; else skip."""
+    """int8 (resident auto pick) needs torchao >= 0.18 to be written; else fp8; else skip."""
     for candidate in ("int8", "fp8"):
         if _flattenable(candidate):
             return candidate
@@ -168,7 +169,7 @@ def test_the_deferred_resident_write_reads_back_bit_identically(env, tmp_path, s
     assert pending.start() and pending.wait(120)
     path = C.lookup(fam, scheme, base_repo = str(base))
     assert path is not None and Path(path).is_file()
-    # Keyed exactly like the explicit save (same source fingerprint, scheme, filters, toolchain).
+    # Keyed exactly like the explicit save.
     key, _parts = C._key_for(fam, scheme, str(base), "transformer", base_id = str(base))
     assert Path(path).parent.name == key
 
@@ -285,7 +286,7 @@ def test_auto_replays_only_its_own_pick(env, monkeypatch):
 
 @pytest.mark.parametrize("requested", [None, "", " Auto ", "auto"])
 def test_an_unset_request_replays_exactly_like_auto(env, monkeypatch, requested):
-    """The Studio video page omits transformer_quant for the hardware ladder: unset is the default user load."""
+    """The Studio video page omits transformer_quant, so unset is the default user load."""
     _stub_decision(monkeypatch)
     assert _decide(requested = requested) == "int8"
     _stub_decision(monkeypatch, cached = ("int8",), pick = "fp8")
@@ -295,12 +296,11 @@ def test_an_unset_request_replays_exactly_like_auto(env, monkeypatch, requested)
 
 
 def test_the_load_maps_unset_to_auto_before_the_seed_and_the_write():
-    """The write branch and the seed call see ``transformer_quant`` after load_pipeline turned unset into auto."""
     src = inspect.getsource(vid.VideoBackend.load_pipeline)
     mapped = src.index(
         "transformer_quant = video_transformer_quant_request(transformer_quant, speed_mode)"
     )
-    # unset / auto maps to auto, or to dense under Speed "off"; anything else is kept
+    # unset / auto maps to auto, or to dense under Speed "off"
     for unset in (None, "", " Auto "):
         assert vid.video_transformer_quant_request(unset, None) == "auto"
         assert vid.video_transformer_quant_request(unset, " OFF ") == "off"
@@ -382,7 +382,7 @@ def test_the_hosted_seed_wins_and_the_cache_is_only_a_fallback(env, monkeypatch)
 
 
 class _FakeDeviceTensor:
-    """Reports a CUDA device; ``.to('cpu')`` hands back the real host tensor (a CPU-only host has no device)."""
+    """Reports a CUDA device; .to('cpu') returns the real host tensor, so no GPU is needed."""
 
     def __init__(self, t):
         self._t = t
@@ -424,7 +424,7 @@ def test_the_snapshot_moves_every_device_tensor_to_the_host(env, tmp_path, monke
     assert C._defer_blocker(job, host_snapshot = True) is None
     assert all(getattr(t, "device", None).type == "cpu" for t in job.tensors())
     assert torch.equal(job.flat["a"], a) and torch.equal(job.flat["b"], b)
-    # Without host_snapshot a device build is never deferred (the image path's rule, unchanged).
+    # Without host_snapshot a device build is never deferred (the image path's rule).
     job2 = _job(tmp_path, {"a": _FakeDeviceTensor(a)})
     assert "not the host" in C._defer_blocker(job2)
 

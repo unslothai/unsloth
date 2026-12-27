@@ -81,7 +81,7 @@ test("a tool result is normalised the way the whole-chat save normalises it", ()
 test("the reply action saves through this conversion", async () => {
   // thread.tsx cannot be loaded by node, so read the source.
   const src = await readSrcAsync("components/assistant-ui/thread.tsx");
-  const marker = src.indexOf("Save to project sources");
+  const marker = src.indexOf('{t("messageActions.saveToProjectSources")}');
   assert.ok(marker > 0, "the reply action is gone or was renamed");
   const handler = src.slice(
     src.lastIndexOf("<ActionBarMorePrimitive.Item", marker),

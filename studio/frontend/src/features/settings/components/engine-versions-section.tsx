@@ -9,12 +9,13 @@ import { npuEngineVersions, useNpuStatus } from "@/features/npu";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import {
   type ComponentOffer,
+  type LlamaUpdateStatus,
   llamaUpdateOffered,
   useLlamaUpdateCheck,
 } from "@/hooks/use-llama-update-check";
 import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -25,7 +26,11 @@ type EngineRow = {
   offer: ComponentOffer | null;
 };
 
-export function EngineVersionsSection() {
+export function EngineVersionsSection({
+  onStatusChange,
+}: {
+  onStatusChange?: (status: LlamaUpdateStatus | null) => void;
+} = {}) {
   const t = useT();
   const hw = useHardwareInfo();
   const isOwner = useIsAccountOwner();
@@ -33,6 +38,9 @@ export function EngineVersionsSection() {
     onReloadRequired: resyncInferenceStatusAfterServerModelChange,
     passive: true,
   });
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [onStatusChange, status]);
   const [checking, setChecking] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
   const [npuStatus] = useNpuStatus();
@@ -86,7 +94,7 @@ export function EngineVersionsSection() {
     },
     ...npuRows,
   ];
-  // whisper.cpp only reports once the backend knows it, MLX only where installed; an empty row reads as missing.
+  // whisper.cpp and MLX rows stay hidden until known, since an empty row reads as missing.
   const visibleRows = rows.filter(
     (row) =>
       (row.key !== "whisper" || row.offer != null) &&
@@ -94,7 +102,7 @@ export function EngineVersionsSection() {
   );
   const job = status?.job;
   const offered = status != null && llamaUpdateOffered(status);
-  // `supported` is llama.cpp's alone: an audio.cpp update still installs beside a self-managed llama.cpp.
+  // `supported` is llama.cpp's alone: audio.cpp can still update beside a self-managed llama.cpp.
   const unmanaged = status?.supported === false && !offered;
 
   async function handleCheck() {
@@ -180,7 +188,7 @@ export function EngineVersionsSection() {
           >
             {t("settings.about.engines.checkForUpdates")}
           </Button>
-          {/* POST /api/llama/update is owner-only; a managed account can read versions, not install. */}
+          {/* POST /api/llama/update is owner-only. */}
           {isOwner ? (
             <Button
               size="sm"

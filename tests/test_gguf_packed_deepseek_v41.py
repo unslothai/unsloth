@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import os
@@ -134,8 +124,7 @@ def _packed(type_name, rows, cols, seed):
     from unsloth_zoo.gguf_kernels.testing import GGML_BLOCK, SCALE_FIELDS, random_packed
 
     packed = random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
-    # Random blocks decode to std 0.1..25, so fp32 rounding order decided the gradients; a power-of-two shift of the
-    # float16 scales brings std to ~0.05 (the dense reference decodes the same bytes).
+    # Scaling std to ~0.05 stops fp32 rounding deciding gradients.
     std = float(_dequant(type_name, packed, (rows, cols)).std())
     shift = max(0, round(np.log2(std / _WEIGHT_STD)))
     block_bytes = GGML_BLOCK[_TYPES[type_name]][1]
@@ -598,7 +587,7 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
     got = dict(model.named_parameters())
     checked = set()
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             assert torch.equal(
                 module.dequantize_weight(torch.float32), dense[name + ".weight"]
             ), name
@@ -887,3 +876,38 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
         experts += ".experts." in name
         _assert_grad_close(param.grad, want[name], name)
     assert experts == 4 * config.num_hidden_layers
+
+
+def test_config_reads_the_optional_keys_like_llama_cpp():
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())
+    assert want["swiglu_limit"] == config.swiglu_limit
+    del kv["deepseek41.swiglu_clamp_shexp"]
+    assert _deepseek41_config(kv, ()) == want
+    kv["deepseek41.expert_weights_scale"] = 0.0
+    assert _deepseek41_config(kv, ())["routed_scaling_factor"] == 1.0
+
+
+def test_config_rope_scaling_is_optional_like_llama_cpp():
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())["rope_scaling"]
+    for key in ("yarn_beta_fast", "yarn_beta_slow"):
+        del kv[f"deepseek41.rope.scaling.{key}"]
+    assert _deepseek41_config(kv, ())["rope_scaling"] == want
+    for key in ("type", "factor", "original_context_length"):
+        del kv[f"deepseek41.rope.scaling.{key}"]
+    scaling = _deepseek41_config(kv, ())["rope_scaling"]
+    got = DeepseekV41TextConfig(rope_scaling = scaling)
+    assert got.rope_yarn_factor == 1.0 and got.rope_yarn_original_max_position_embeddings == 0
+    kv["deepseek41.rope.scaling.type"] = "none"
+    assert _deepseek41_config(kv, ())["rope_scaling"] == scaling
+    kv["deepseek41.rope.scaling.type"] = "linear"
+    with pytest.raises(NotImplementedError, match = "linear"):
+        _deepseek41_config(kv, ())

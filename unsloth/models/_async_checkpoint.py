@@ -8,6 +8,14 @@ import time
 
 import torch
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 __all__ = [
     "async_checkpoint_enabled",
     "install_async_checkpoint",
@@ -103,7 +111,7 @@ def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup")
             files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
         else:
             continue
-        path = parts[2].strip("/")
+        path = cgroup_path_in_mount(base, parts[2]).strip("/")
         while True:
             directory = os.path.join(base, path) if path else base
             limit = _read_int(os.path.join(directory, files[0]))
@@ -129,7 +137,9 @@ def _sharded(trainer):
         return True
     # Tensor / pipeline / expert parallel trainers replace these per instance.
     for name in ("_save_optimizer_and_scheduler", "save_model", "_save"):
-        if name in trainer.__dict__:
+        if name in trainer.__dict__ and trainer.__dict__[name] is not trainer.__dict__.get(
+            "_unsloth_layout_save"
+        ):
             return True
     model = getattr(trainer, "model", None)
     if not isinstance(model, torch.nn.Module):
@@ -154,10 +164,38 @@ def _sharded(trainer):
     return False
 
 
+def _inner_tensors(tensor):
+    """Inner tensors of a traceable subclass (torchao OptimState4bit / 8bit), else None."""
+    if type(tensor) in (torch.Tensor, torch.nn.Parameter):
+        return None
+    flatten = getattr(tensor, "__tensor_flatten__", None)
+    unflatten = getattr(type(tensor), "__tensor_unflatten__", None)
+    if flatten is None or unflatten is None:
+        return None
+    try:
+        names, context = flatten()
+        return {name: getattr(tensor, name) for name in names}, context
+    except Exception:
+        return None
+
+
 def _host_copy(tensor):
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        # A dense copy would save quantized optimizer state 3-7x larger and resume it as plain fp32.
+        inner, context = inner
+        inner = {name: _host_copy(value) for name, value in inner.items()}
+        return type(tensor).__tensor_unflatten__(inner, context, tensor.size(), tensor.stride())
     out = torch.empty(tensor.shape, dtype = tensor.dtype, device = "cpu")
     out.copy_(tensor.detach())
     return out
+
+
+def _tensor_nbytes(tensor):
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        return sum(_tensor_nbytes(value) for value in inner[0].values())
+    return tensor.numel() * tensor.element_size()
 
 
 def _tensors(obj, found, seen):
@@ -178,14 +216,14 @@ def _snapshot(obj):
     found = {}
     _tensors(obj, found, set())
     memo = {key: _host_copy(tensor) for key, tensor in found.items()}
-    nbytes = sum(t.numel() * t.element_size() for t in memo.values())
+    nbytes = sum(_tensor_nbytes(t) for t in memo.values())
     return copy.deepcopy(obj, memo), nbytes
 
 
 def _nbytes(obj):
     found = {}
     _tensors(obj, found, set())
-    return sum(t.numel() * t.element_size() for t in found.values())
+    return sum(_tensor_nbytes(t) for t in found.values())
 
 
 def _inside(path, directory):
@@ -367,21 +405,43 @@ def _rotate_up_to(trainer, deferral):
             del trainer._sorted_checkpoints
 
 
+def _quarantine(output_dir):
+    """Rename an incomplete checkpoint folder so get_last_checkpoint and checkpoint-* globs skip it."""
+    directory = os.path.normpath(os.fspath(output_dir))
+    if not os.path.isdir(directory):
+        return
+    parent, name = os.path.split(directory)
+    target = os.path.join(parent, f"unsloth-incomplete-{name}")
+    suffix = 1
+    while os.path.exists(target):
+        target = os.path.join(parent, f"unsloth-incomplete-{name}-{suffix}")
+        suffix += 1
+    try:
+        os.replace(directory, target)
+    except OSError:
+        pass  # the write error is the one to report
+
+
 def _writer(trainer, deferral):
     # Keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
     pending = [None, None]
 
     def run():
         start = time.time()
+        complete = False
         try:
             for job in deferral.jobs:
                 job()
             if deferral.state_json is not None:
                 os.replace(*deferral.state_json)
+                complete = True
             if deferral.rotate is not None:
                 _rotate_up_to(trainer, deferral)
         except BaseException as exc:
             pending[1] = exc
+            # Only the rank that owns trainer_state.json renames; a failed rotation leaves a complete folder.
+            if deferral.state_json is not None and not complete:
+                _quarantine(deferral.output_dir)
         finally:
             ASYNC_CHECKPOINT_STATS["write_s"] += time.time() - start
             ASYNC_CHECKPOINT_STATS["last_write_s"] = time.time() - start

@@ -6,9 +6,18 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
-const { browserFile, cachePage, cachedPage, currentEntry, sentPosts, setNativeWebHistory, useBrowserStore } = await import(
-  "../src/features/browser/store.ts"
-);
+const {
+  browserFile,
+  cachePage,
+  cachedPage,
+  currentEntry,
+  reopenedFrom,
+  saveScroll,
+  savedScroll,
+  sentPosts,
+  setNativeWebHistory,
+  useBrowserStore,
+} = await import("../src/features/browser/store.ts");
 
 test("reopening a rewritten file shows its new bytes; an unchanged one keeps its viewer", async () => {
   const store = useBrowserStore.getState();
@@ -115,6 +124,27 @@ test("a reload keeps where the page's router moved it on the same site, and nowh
   store.updateTab(id, { displayUrl: "https://evil.example/" });
   store.reload(id);
   assert.equal(url(), "https://huggingface.co/models?search=qwen");
+});
+
+test("Back returns to where the page's router moved it, not the address it first loaded", () => {
+  const store = useBrowserStore.getState();
+  store.openUrl("https://spa.example/project", { newTab: true });
+  const id = useBrowserStore.getState().activeTabId ?? "";
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === id)!;
+  const url = () => {
+    const entry = currentEntry(tab());
+    return entry.kind === "web" ? entry.url : "";
+  };
+  store.updateTab(id, { displayUrl: "https://spa.example/project/settings" });
+  saveScroll(currentEntry(tab()), { x: 0, y: 900 }, "https://spa.example/project/settings");
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(url(), "https://spa.example/project/settings");
+  assert.deepEqual(savedScroll(currentEntry(tab())), { x: 0, y: 900 });
+  store.updateTab(id, { displayUrl: "https://evil.example/" });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(url(), "https://spa.example/project/settings");
 });
 
 test("a reload at the router's address keeps the pages ahead in Forward", () => {
@@ -347,4 +377,168 @@ test("a file opened at a page asks for it again on every reopen, and a reopen wi
   assert.equal(useBrowserStore.getState().tabs.length, 1);
   store.openFile({ blob: new Blob(["%PDF"]), name: "other.pdf", key: "rag:doc-2" });
   assert.equal(target(), null);
+});
+
+test("Back after a redirect keeps the page it already has, so a saved attachment is not fetched again", () => {
+  const store = useBrowserStore.getState();
+  store.openUrl("https://dl.example/get?id=1", { newTab: true });
+  const id = useBrowserStore.getState().activeTabId ?? "";
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === id)!;
+  const file = { kind: "raw" as const, url: "https://dl.example/files/report.zip", blob: new Blob(["zip"]), contentType: "application/zip", attachment: true };
+  cachePage(currentEntry(tab()), file);
+  store.updateTab(id, { displayUrl: file.url });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(cachedPage(currentEntry(tab())), file);
+
+  store.openUrl("https://spa.example/project", { newTab: true });
+  const spa = useBrowserStore.getState().activeTabId ?? "";
+  const spaTab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === spa)!;
+  cachePage(currentEntry(spaTab()), { kind: "html", url: "https://spa.example/project", base: "https://spa.example/project", refresh: null, html: "x" });
+  store.updateTab(spa, { displayUrl: "https://spa.example/project/settings" });
+  store.navigate(spa, { url: "https://other.example/" });
+  store.goBack(spa);
+  assert.equal(cachedPage(currentEntry(spaTab())), undefined);
+});
+
+test("Back after a jump to an anchor keeps the loaded page, and a routed page keeps the link it came from", () => {
+  const store = useBrowserStore.getState();
+  store.openUrl("https://docs.example/guide", { newTab: true });
+  const id = useBrowserStore.getState().activeTabId ?? "";
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === id)!;
+  const page = { kind: "html" as const, url: "https://docs.example/guide", base: "https://docs.example/guide", refresh: null, html: "x" };
+  const loaded = currentEntry(tab());
+  cachePage(loaded, page);
+  store.updateTab(id, { displayUrl: "https://docs.example/guide#install" });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(currentEntry(tab()), loaded);
+  assert.equal(cachedPage(loaded), page);
+
+  store.navigate(id, { url: "https://spa.example/project", from: "https://docs.example/guide" });
+  store.updateTab(id, { displayUrl: "https://spa.example/project/settings" });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  const back = currentEntry(tab());
+  assert.equal(back.kind === "web" && back.url, "https://spa.example/project/settings");
+  assert.equal(back.kind === "web" && back.from, "https://docs.example/guide");
+});
+
+test("reopening unchanged bytes with a diff adds it to the open tab, keeping its viewer", async () => {
+  const store = useBrowserStore.getState();
+  const entry = () => {
+    const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.openKey === "file:sandbox/edited.py");
+    const shown = tab && currentEntry(tab);
+    return shown?.kind === "file" ? shown : null;
+  };
+  const diff = "@@ -1 +1 @@\n-x = 1\n+x = 2";
+  store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py" });
+  const first = entry()?.fileId;
+  assert.equal(entry()?.diff, undefined);
+  store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py", diff });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(entry()?.fileId, first);
+  assert.equal(entry()?.diff, diff);
+  store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(entry()?.diff, diff);
+});
+
+const state = () => useBrowserStore.getState();
+const active = () => state().tabs.find((tab) => tab.id === state().activeTabId) ?? state().tabs[0];
+const urls = () => state().tabs.map(currentEntry).map((entry) => (entry.kind === "web" ? new URL(entry.url).pathname : entry.kind));
+const closeActive = (forget?: boolean) => state().closeTab(active().id, forget);
+const openPage = (path: string) => state().openUrl(`https://a.example${path}`, { newTab: true });
+const openBytes = (data: BlobPart, key: string) => state().openFile({ blob: new Blob([data]), name: "a.bin", key });
+const shownFile = () => {
+  const entry = currentEntry(active());
+  return entry.kind === "file" ? browserFile(entry.fileId) : undefined;
+};
+function startWith(...paths: string[]) {
+  for (const tab of state().tabs) state().closeTab(tab.id, true);
+  state().forgetClosedTabs();
+  for (const path of paths) openPage(path);
+}
+
+test("a closed tab comes back in its place, muted as it was, with its history and the address it had reached", () => {
+  startWith("/1", "/2", "/3");
+  const { id } = state().tabs[1];
+  state().setMuted(id, true);
+  state().navigate(id, { url: "https://a.example/next" });
+  state().updateTab(id, { displayUrl: "https://a.example/routed" });
+  state().closeTab(id);
+  state().reopenTab();
+  assert.deepEqual([urls(), active().muted, reopenedFrom.get(active().id)], [["/1", "/routed", "/3"], true, id]);
+  state().goBack(active().id);
+  assert.deepEqual(urls(), ["/1", "/2", "/3"]);
+  for (const tab of state().tabs) state().closeTab(tab.id);
+  state().reopenTab();
+  assert.deepEqual([state().open, urls()], [true, ["/3"]]);
+});
+
+test("blank tabs, tabs Unsloth closed, big files and other chats' tabs don't reopen", () => {
+  startWith("/1");
+  state().newTab();
+  closeActive();
+  openPage("/2");
+  closeActive(true);
+  openBytes(new Uint8Array(11 * 1024 * 1024), "chat/big");
+  closeActive();
+  assert.equal(state().closed.length, 0);
+  openPage("/3");
+  closeActive();
+  state().showChat("single:other");
+  state().reopenTab();
+  assert.ok(!urls().includes("/3"));
+});
+
+test("a reopened tab keeps its sites' session, which goes once it can't come back", async () => {
+  const { readPageStorage, writePageStorage } = await import("../src/features/browser/page-storage.ts");
+  const session = (id: string) => readPageStorage("https://a.example", id).session.length;
+  startWith("/1", "/2");
+  const [first, second] = state().tabs.map((tab) => tab.id);
+  for (const id of [first, second]) writePageStorage("https://a.example", id, "session", "user", id);
+  state().closeTab(second);
+  state().reopenTab();
+  assert.deepEqual([session(active().id), session(second)], [1, 0]);
+  state().closeTab(first);
+  assert.equal(session(first), 1);
+  state().forgetClosedTabs();
+  assert.equal(session(first), 0);
+});
+
+test("a closed copy of a file keeps its older bytes when the file is refreshed", async () => {
+  startWith();
+  openBytes("old", "chat/copied");
+  state().duplicateTab(active().id);
+  closeActive();
+  openBytes("new", "chat/copied");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  state().reopenTab();
+  assert.equal(await shownFile()?.text(), "old");
+});
+
+test("a reopened file or pin is that same tab again, never a second one", () => {
+  const openKeyed = () => openBytes("x", "chat/keyed");
+  for (const between of [() => {}, openKeyed]) {
+    startWith();
+    openKeyed();
+    state().navigate(active().id, { url: "https://a.example/" });
+    closeActive();
+    between();
+    state().reopenTab();
+    state().goBack(active().id);
+    const tabs = state().tabs.length;
+    openKeyed();
+    assert.equal(state().tabs.length, tabs);
+  }
+  startWith();
+  const pin = () => state().openPinned("pin-1", "https://pinned.example/", "Pinned");
+  pin();
+  for (const between of [() => {}, pin]) {
+    closeActive();
+    between();
+    state().reopenTab();
+    assert.equal(state().tabs.filter((tab) => tab.pinnedId === "pin-1").length, 1);
+  }
 });

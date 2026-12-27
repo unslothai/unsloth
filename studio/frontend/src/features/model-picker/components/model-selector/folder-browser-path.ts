@@ -12,6 +12,19 @@ export function splitBreadcrumb(path: string): Crumb[] {
     /^[A-Za-z]:[\\/]/.test(path) || /^[A-Za-z]:$/.test(path);
   const isUnc = /^\\\\/.test(path);
   const isWindows = isWindowsDrive || isUnc;
+  if (isUnc) {
+    const [server = "", share = "", ...rest] = path
+      .slice(2)
+      .split(/[\\/]/)
+      .filter(Boolean);
+    let value = `\\\\${server}\\${share}\\`;
+    const crumbs = [{ label: `\\\\${server}\\${share}`, value }];
+    for (const label of rest) {
+      value = joinChild(value, label).replace(/\//g, "\\");
+      crumbs.push({ label, value });
+    }
+    return crumbs;
+  }
   const normalized = isWindows ? path.replace(/\\/g, "/") : path;
   const segments = normalized.split("/");
   const parts: Crumb[] = [];
@@ -82,6 +95,53 @@ export function splitTypedPath(
     return { parent: trimmed.slice(0, cut + 1), leaf };
   }
   return { parent, leaf };
+}
+
+export function typedLookup(
+  current: string,
+  text: string,
+): { parent: string; leaf: string } {
+  const path = resolveTypedPath(current, text);
+  const whole = /[\\/]$/.test(path) || /(^|[\\/])(~|\.\.)$/.test(path);
+  return (!whole && splitTypedPath(path)) || { parent: path, leaf: "" };
+}
+
+export function namedEntry<T extends { name: string }>(
+  entries: readonly T[],
+  name: string,
+): T | undefined {
+  const folded = name.toLowerCase();
+  return (
+    entries.find((entry) => entry.name === name) ??
+    entries.find((entry) => entry.name.toLowerCase() === folded)
+  );
+}
+
+export function completeTyped(
+  text: string,
+  names: readonly string[],
+  windowsServer = false,
+): string {
+  const cut = Math.max(
+    text.lastIndexOf("/"),
+    windowsServer ? text.lastIndexOf("\\") : -1,
+  );
+  const leaf = text.slice(cut + 1);
+  const matches = names.filter((name) =>
+    name.toLowerCase().startsWith(leaf.toLowerCase()),
+  );
+  const first = matches[0];
+  if (!leaf || first === undefined) return text;
+  const separator = windowsServer && text[cut] === "\\" ? "\\" : "/";
+  if (matches.length === 1)
+    return `${text.slice(0, cut + 1)}${first}${separator}`;
+  let end = first.length;
+  for (const name of matches)
+    while (!name.toLowerCase().startsWith(first.slice(0, end).toLowerCase()))
+      end--;
+  return end > leaf.length
+    ? `${text.slice(0, cut + 1)}${first.slice(0, end)}`
+    : text;
 }
 
 export function filterEntries<T extends { name: string }>(

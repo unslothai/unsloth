@@ -1,22 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Under offload, auto uses a cached pre-quantised int8/fp8 checkpoint only for GGUFs less accurate
-than it; never a dense bf16 build; device eligibility is the caller's."""
-
 from __future__ import annotations
 
 import os
 import re
 from typing import Any, Optional
 
-# "0" restores the resident-only swap.
 GGUF_OFFLOAD_PREQUANT_ENV = "UNSLOTH_DIFFUSION_GGUF_OFFLOAD_PREQUANT"
 
-# Widest GGUF auto replaces (Qwen-Image-2.1 LPIPS vs bf16: Q5_K_M 0.077, int8 0.059, Q6_K 0.042, fp8 0.10-0.11).
+# Widest GGUF auto replaces, from LPIPS vs bf16.
 _MAX_REPLACED_GGUF_BITS = {"int8": 5}
 _DEFAULT_MAX_REPLACED_GGUF_BITS = 4
-# Tokens led by their bit width; any other (BF16, F16, F32, unknown) is kept.
+# Any token without a leading bit width (BF16, F16, F32) is kept.
 _GGUF_BITS_RE = re.compile(r"^(?:MXFP|IQ|P?TQ|P?Q)([0-9]+)")
 
 
@@ -41,7 +37,6 @@ def gguf_quant_token(gguf_filename: Optional[str]) -> Optional[str]:
 
 
 def gguf_outranks_scheme(gguf_filename: Optional[str], scheme: Optional[str]) -> bool:
-    """Whether the GGUF is at least as accurate as ``scheme``'s checkpoint; an unknown quant counts as outranking."""
     token = gguf_quant_token(gguf_filename)
     if token is None:
         return True

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -117,8 +117,7 @@ test("restoring a clip restores the text encoder precision it ran with, beside t
     ["int8", "int8"],
     ["nvfp4", "nvfp4"],
     ["off", "none"],
-    // the sidecar records the ENGAGED encoder: null beside model_kind is a dense run (a quantized family default
-    // records its scheme), so restoring pins dense rather than re-running Auto (LTX-2's Auto picks fp8)
+    // null beside model_kind is a dense run, so restore pins dense, not Auto.
     [null, "none"],
   ] as const) {
     const { restore, state } = restoreSettings(helpers);

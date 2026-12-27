@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Counters for how image requests share pipeline calls, reported on status as ``batch_trace``.
-
-Always on and O(1) per request: admissions, the idle direct dispatch, joins, realized call sizes, why a request
-rendered alone, and the rows of every pipe call. Denoiser-level counts (invocations, rows, block executions) need
-forward hooks, so they run only with ``UNSLOTH_STUDIO_IMAGE_BATCH_TRACE=1``: a pipeline that loops over the rows of
-one call shows up there as invocations and block executions that grow with the rows."""
+"""Counters for how image requests share pipeline calls, reported on status as batch_trace."""
 
 from __future__ import annotations
 
@@ -35,7 +30,6 @@ def count(name: str, by: int = 1) -> None:
 
 
 def fallback(reason: str) -> None:
-    """A request that could have shared a call rendered alone, and why."""
     with _LOCK:
         _FALLBACKS[reason] = _FALLBACKS.get(reason, 0) + 1
 
@@ -81,7 +75,6 @@ def _rows_of(args: tuple, kwargs: dict) -> int:
 
 
 def _block_lists(module: Any) -> list:
-    """The repeated-block containers of a denoiser (``transformer_blocks``, ``single_transformer_blocks``, ...)."""
     try:
         import torch.nn as nn
     except Exception:  # noqa: BLE001 - no torch: nothing to hook
@@ -95,7 +88,7 @@ def _block_lists(module: Any) -> list:
 
 @contextmanager
 def denoiser_calls(pipe: Any, rows: int) -> Iterator[None]:
-    """Count this pipe call (always) and, with the trace env set, its denoiser invocations / rows / block runs."""
+    """Denoiser invocation, row and block counts are collected only with the trace env set."""
     pipe_call(rows)
     if not hooks_enabled():
         yield

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Off CUDA the TP / EP row helpers keep index_add_ / index_select: CPU index_put_ accumulate sums in the
-storage dtype (fp16 overflow, bf16 drops small terms) and with parallel atomics (not bitwise repeatable)."""
-
 import pytest
 import torch
 

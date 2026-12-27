@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { en } from "../src/i18n/locales/en.ts";
 
-// agents-tab.tsx imports the chat barrel and cannot be imported here, so assert on source.
+// The chat barrel blocks importing agents-tab.tsx, so read source.
 const TAB = readFileSync(
   fileURLToPath(
     new URL("../src/features/settings/tabs/agents-tab.tsx", import.meta.url),

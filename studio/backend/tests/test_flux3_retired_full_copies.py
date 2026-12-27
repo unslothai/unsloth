@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth/flux-3-image-klein[-base] are retired full copies: a load naming one becomes the pick of the base it copies,
-which Studio fetches through the -FP8 repo."""
-
 import pytest
 
 from core.inference import diffusion_families as df
@@ -54,7 +51,7 @@ def test_a_single_file_pick_of_the_root_bf16_transformer_is_the_pipeline_load():
 
 
 def test_a_downloaded_snapshot_of_a_retired_copy_loads_its_base():
-    # The Hub picker hands a cached repo over as its snapshot path, with the repo as the display id.
+    # The Hub picker passes a cached repo as its snapshot path, with the repo as display id.
     request = DiffusionLoadRequest(
         model_path = "/hf/hub/models--unsloth--flux-3-image-klein-base/snapshots/abc",
         display_repo_id = "unsloth/flux-3-image-klein-base",
@@ -64,7 +61,7 @@ def test_a_downloaded_snapshot_of_a_retired_copy_loads_its_base():
 
 
 def test_a_bare_snapshot_path_of_a_retired_copy_loads_its_base():
-    # An API caller (or a model remembered by an older build) names the cached snapshot alone.
+    # API callers or older builds may name the cached snapshot alone.
     for path in (
         "/hf/hub/models--unsloth--flux-3-image-klein/snapshots/0123abc",
         "C:\\Users\\me\\.cache\\huggingface\\hub\\models--unsloth--flux-3-image-klein\\snapshots\\0123abc\\",
@@ -73,7 +70,6 @@ def test_a_bare_snapshot_path_of_a_retired_copy_loads_its_base():
             DiffusionLoadRequest(model_path = path).model_path
             == "black-forest-labs/flux-3-image-klein"
         )
-    # Another repo's snapshot, or the -FP8 mirror's, is a local load as before.
     for path in (
         "/hf/hub/models--unsloth--flux-3-image-klein-FP8/snapshots/0123abc",
         "/hf/hub/models--unsloth--flux-3-image-klein/blobs/0123abc",
@@ -82,7 +78,6 @@ def test_a_bare_snapshot_path_of_a_retired_copy_loads_its_base():
 
 
 def test_other_picks_are_left_as_named():
-    # Anything that is not the base pipeline or its root transformer keeps naming the copy (it still exists).
     kept = DiffusionLoadRequest(
         model_path = "unsloth/flux-3-image-klein",
         gguf_filename = "model.safetensors",
@@ -98,7 +93,6 @@ def test_other_picks_are_left_as_named():
         text_encoder_file = "unsloth/flux-3-image-klein-FP8/flux-3-image-klein-text_encoder-FP8.safetensors",
     )
     assert with_encoder.model_path == "unsloth/flux-3-image-klein"
-    # Another companion base keeps the single-file build; the base it copies (or the copy itself) does not.
     other_base = DiffusionLoadRequest(
         model_path = "unsloth/flux-3-image-klein",
         gguf_filename = "model.safetensors",

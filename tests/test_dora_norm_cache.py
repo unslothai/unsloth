@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The factored DoRA norm is computed once per optimizer step and reused by every gradient accumulation
-micro-batch and every gradient checkpointing recompute, with the same loss and gradients as recomputing it."""
-
 import importlib.util
 import os
 import sys
@@ -30,6 +27,7 @@ def dora_mod(monkeypatch):
     original = getattr(original, "_unsloth_original", original)
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", original)
     monkeypatch.delenv("UNSLOTH_DORA_FACTORED_NORM", raising = False)
+    monkeypatch.delenv("UNSLOTH_DORA_NORM_CACHE", raising = False)
     spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_cache", _PATH)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -65,6 +63,33 @@ def _model(seed = 0):
     return model
 
 
+def _gpt2():
+    """Conv1D layers, whose weights PEFT transposes."""
+    torch.manual_seed(0)
+    cfg = transformers.GPT2Config(
+        vocab_size = 128,
+        n_embd = 64,
+        n_layer = _LAYERS,
+        n_head = 4,
+        n_positions = 64,
+        resid_pdrop = 0.0,
+        embd_pdrop = 0.0,
+        attn_pdrop = 0.0,
+    )
+    lcfg = LoraConfig(
+        r = 4,
+        use_dora = True,
+        fan_in_fan_out = True,
+        target_modules = ["c_attn", "c_proj", "c_fc"],
+        init_lora_weights = False,
+    )
+    model = get_peft_model(transformers.GPT2LMHeadModel(cfg).to(torch.bfloat16), lcfg)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    model.enable_input_require_grads()
+    model.train()
+    return model
+
+
 def _batches(steps, ga):
     g = torch.Generator().manual_seed(1)
     return [[torch.randint(0, 128, (2, 12), generator = g) for _ in range(ga)] for _ in range(steps)]
@@ -75,9 +100,10 @@ def _train(
     cache,
     steps = 3,
     ga = 4,
+    make = _model,
 ):
     mod._NORM_CACHE = cache
-    model = _model()
+    model = make()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-2)
     losses, grads, norms = [], [], []
@@ -99,7 +125,7 @@ def test_one_norm_per_module_per_step_with_identical_loss_and_grads(dora_mod):
     l0, g0, n0 = _train(mod, cache = False)
     hits = mod.STATS["norm_cached"]
     l1, g1, n1 = _train(mod, cache = True)
-    # GA 4 x (forward + checkpoint recompute) = 8 norms per module per step without the cache, 1 with it.
+    # 4 micro-batches x (forward + recompute) is 8 norms per module uncached, 1 cached.
     assert n0 == [8 * _MODULES] * 3
     assert n1 == [_MODULES] * 3
     assert mod.STATS["norm_cached"] - hits == 3 * 7 * _MODULES
@@ -108,6 +134,14 @@ def test_one_norm_per_module_per_step_with_identical_loss_and_grads(dora_mod):
     for step0, step1 in zip(g0, g1):
         for a, b in zip(step0, step1):
             assert torch.equal(a, b)
+
+
+def test_conv1d_layers_train_with_checkpointing(dora_mod):
+    l0, g0, _ = _train(dora_mod, cache = False, make = _gpt2)
+    l1, g1, _ = _train(dora_mod, cache = True, make = _gpt2)
+    assert all(torch.equal(a, b) for a, b in zip(l0, l1))
+    for step0, step1 in zip(g0, g1):
+        assert all(torch.equal(a, b) for a, b in zip(step0, step1))
 
 
 def _out(model, ids):
@@ -131,9 +165,8 @@ def test_invalidated_by_scaling_load_adapter_merge_and_updates(dora_mod):
     first = _out(model, ids)
     n = mod.STATS["norm"]
     assert torch.equal(_out(model, ids), first)
-    assert mod.STATS["norm"] == n  # cached
+    assert mod.STATS["norm"] == n
 
-    # Scaling change.
     for m in model.modules():
         if hasattr(m, "set_scale") and hasattr(m, "lora_A"):
             m.set_scale("default", 0.5)
@@ -142,7 +175,6 @@ def test_invalidated_by_scaling_load_adapter_merge_and_updates(dora_mod):
     assert torch.equal(out, _uncached(mod, model, ids))
     assert not torch.equal(out, first)
 
-    # Loading adapter weights into the live adapter (in-place copy).
     other = get_peft_model_state_dict(_model(seed = 3))
     set_peft_model_state_dict(model, other)
     n = mod.STATS["norm"]
@@ -150,7 +182,6 @@ def test_invalidated_by_scaling_load_adapter_merge_and_updates(dora_mod):
     assert mod.STATS["norm"] == n + _MODULES
     assert torch.equal(out, _uncached(mod, model, ids))
 
-    # A second adapter and switching between them.
     second = LoraConfig(
         r = 4, lora_alpha = 8, use_dora = True, target_modules = _TARGETS, init_lora_weights = False
     )
@@ -161,7 +192,6 @@ def test_invalidated_by_scaling_load_adapter_merge_and_updates(dora_mod):
     model.set_adapter("default")
     assert torch.equal(_out(model, ids), _uncached(mod, model, ids))
 
-    # Merge then unmerge writes the base weight in place.
     model.base_model.merge_adapter()
     with torch.no_grad():
         for m in model.modules():
@@ -175,7 +205,7 @@ def test_invalidated_by_scaling_load_adapter_merge_and_updates(dora_mod):
     assert mod.STATS["norm"] == n + _MODULES
     assert torch.equal(out, _uncached(mod, model, ids))
 
-    # An optimizer that writes through .data (no _version bump, like fused AdamW) still invalidates.
+    # An optimizer writing through .data, like fused AdamW, bumps no _version.
     class _DataSGD(torch.optim.Optimizer):
         def step(self, closure = None):
             for group in self.param_groups:
@@ -213,6 +243,42 @@ def test_kill_switch(dora_mod, monkeypatch):
     assert off._NORM_CACHE is False
 
 
+def test_cache_disabled_copy_keeps_the_hooked_impl(dora_mod, monkeypatch):
+    """Rebinding the op to an unhooked cache would leave compiled norms stale after .data writes."""
+    mod = dora_mod
+    if not mod._HAS_NORM_OP:
+        pytest.skip(reason = "torch without the cudagraph_unsafe tag registers no op")
+    mod._NORM_CACHE = True
+    ops = torch.ops.unsloth.__dict__
+    monkeypatch.setenv("UNSLOTH_DORA_NORM_CACHE", "0")
+    spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_off_impl", _PATH)
+    off = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(off)
+    assert off._NORM_CACHE is False
+    assert ops["_dora_norm_impl"] is mod._cached_norm
+    torch.manual_seed(0)
+    base = torch.nn.Linear(8, 16, bias = False)
+    lora_a = torch.nn.Parameter(torch.randn(4, 8))
+    lora_b = torch.nn.Parameter(torch.randn(16, 4))
+    torch._dynamo.reset()
+
+    @torch.compile(backend = "eager", fullgraph = True)
+    def norm():
+        return mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.float32)
+
+    before = norm().clone()
+    version = lora_b._version
+    lora_b.data.add_(1.0)  # an optimizer write that keeps the version counter
+    other = torch.nn.Parameter(torch.zeros(1))
+    other.grad = torch.zeros(1)
+    torch.optim.SGD([other], lr = 1.0).step()  # fires the step hooks
+    assert lora_b._version == version
+    after = norm()
+    fresh = mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.float32)
+    assert not torch.equal(after, before)
+    torch.testing.assert_close(after, fresh)
+
+
 @pytest.mark.parametrize("backend", ["eager", "aot_eager"])
 def test_compiled_forward_reads_the_cache(dora_mod, backend):
     mod = dora_mod
@@ -242,7 +308,6 @@ def test_compiled_forward_reads_the_cache(dora_mod, backend):
         assert mod.STATS["norm"] - n == _MODULES
         assert mod.STATS["norm_cached"] - hits == 3 * _MODULES
         assert not counters["recompiles"]
-        # An optimizer step refreshes it without recompiling.
         params = [p for p in model.parameters() if p.requires_grad]
         opt = torch.optim.SGD(params, lr = 1.0)
         for p in params:

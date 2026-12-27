@@ -1,33 +1,7 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""AsyncGRPO rollout process: grade environment-owned rewards inside each rollout task (TRL >= 1.18).
-
-TRL's rollout loop awaits each finished rollout's `environment.get_reward()` one after another, before it admits
-new rollouts, so slow graders run serially and stall generation. Here each rollout task grades its own environment
-right after it finishes generating. The environment stays leased the whole time: TRL returns it to the pool only
-after its loop has read the reward, which is then already there. Sync graders run in TRL's tool pool, as before;
-async graders are bounded by UNSLOTH_ASYNC_GRPO_ENV_REWARD_CONCURRENCY (default: max_concurrent_rollouts).
-
-The loop runs in a process TRL spawns, which does not import Unsloth and must not touch CUDA. The trainer process
-points that spawn at `child_entry` here, which the child imports as the top-level module
-`_unsloth_async_grpo_rollout` (stdlib only at import), patches TRL's loop and then runs TRL's own entry point with
-its original arguments. UNSLOTH_ASYNC_GRPO_CONCURRENT_ENV_REWARDS=0 turns it off. Each rollout graded this way
-counts in the `unsloth/env_rewards_concurrent` metric.
-"""
+"""Runs in a process TRL spawns, which must not import Unsloth or touch CUDA (stdlib only at import)."""
 
 import asyncio
 import functools
@@ -89,8 +63,7 @@ def wrap_generate_loop(original):
         semaphore = asyncio.Semaphore(_limit(self))
         drawn = {"env": None}
 
-        # TRL draws the rollout's environment (from the pool, else the factory), resets it, then calls
-        # generate_one, with no other admission in between: the last environment drawn belongs to that call.
+        # TRL calls generate_one right after drawing its environment: the last one drawn belongs to that call.
         def tracking(pool):
             base = type(pool)
 
@@ -118,7 +91,6 @@ def wrap_generate_loop(original):
         _missing = object()
 
         def restore(env, previous):
-            # Put back exactly what the instance had: its own get_reward override, or nothing (the class method).
             if previous is _missing:
                 env.__dict__.pop("get_reward", None)
             else:
@@ -153,8 +125,7 @@ def wrap_generate_loop(original):
                 return rollout_coro
             get_reward = env.get_reward
             previous = getattr(env, "__dict__", {}).get("get_reward", _missing)
-            # The reward is shadowed on the instance after grading; check that works before grading here,
-            # or TRL would grade it a second time. A __slots__ / frozen environment is graded by TRL as before.
+            # Check that shadowing works before grading, or TRL would grade a __slots__ / frozen environment twice.
             try:
                 env.get_reward = get_reward
                 restore(env, previous)
@@ -190,8 +161,31 @@ def patch_loop_class(loop_cls):
     return True
 
 
+def skip_consumed_loop(loop_cls, skip, **kwargs):
+    """Lives here so the pickled partial never imports Unsloth; skip holds absolute prompt indices."""
+
+    class SkipConsumedLoop(loop_cls):
+        def filter_prompt(self, row_index, row, epoch):
+            if epoch * len(self.dataset) + row_index in self._unsloth_resume_skip:
+                return False
+            return super().filter_prompt(row_index, row, epoch)
+
+    SkipConsumedLoop.__name__ = SkipConsumedLoop.__qualname__ = loop_cls.__name__
+    loop = SkipConsumedLoop(**kwargs)
+    n = len(loop.dataset)
+    skip = set(skip)
+    # TRL raises when filter_prompt rejects a whole epoch, so one prompt of such an epoch is generated.
+    per_epoch = {}
+    for index in skip:
+        per_epoch.setdefault(index // n, []).append(index)
+    for indices in per_epoch.values():
+        if len(indices) >= n:
+            skip.discard(max(indices))
+    loop._unsloth_resume_skip = frozenset(skip)
+    return loop
+
+
 def child_entry(module_name, target, *args):
-    """The rollout process's entry point: patch TRL's loop there, then run TRL's own entry point."""
     if enabled():
         try:
             module = importlib.import_module(module_name)

@@ -7,6 +7,9 @@ import io
 import os
 from dataclasses import dataclass
 
+from core.inference.video_frames import decoded_frames, frame_threads_first
+from utils.code_integrity import refused_library_message
+
 from . import config
 
 _MAX_PIXELS = 40_000_000
@@ -15,6 +18,16 @@ _MAX_PIXELS = 40_000_000
 UNSUPPORTED_MESSAGE = (
     "Images and videos need a multimodal embedding model. Pick EmbeddingGemma 2 "
     "(unsloth/embeddinggemma-2) under Settings > Embedding model, then upload again."
+)
+NO_MEDIA_PATH_MESSAGE = (
+    "Images and videos need either EmbeddingGemma 2 (unsloth/embeddinggemma-2) under "
+    "Settings > Embedding model, or a loaded chat model that can see images to describe them. "
+    "Pick one, then upload again."
+)
+
+DESCRIBE_FAILED_MESSAGE = (
+    "The loaded vision chat model could not describe this image or video, so nothing was "
+    "indexed. Check that the model is still loaded, then upload again."
 )
 
 
@@ -94,20 +107,26 @@ def _open_video(av, path: str):
         demuxers = demuxers[::-1]
     for i, demuxer in enumerate(demuxers):
         try:
-            return av.open(path, format = demuxer, options = {"protocol_whitelist": "file"})
+            return av.open(path, format = demuxer, container_options = {"protocol_whitelist": "file"})
         except av.error.InvalidDataError:
             if i == len(demuxers) - 1:
                 raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
 
 
+@frame_threads_first
 def _video_items(path: str, label: str) -> list[MediaItem]:
     try:
         import av
     except ImportError as exc:
-        raise ValueError("Video indexing needs PyAV; run `unsloth studio update`.") from exc
+        raise ValueError(
+            refused_library_message(exc, "Video indexing")
+            or "Video indexing needs PyAV; run `unsloth studio update`."
+        ) from exc
 
     from PIL import Image
 
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
 
     items: list[MediaItem] = []
@@ -137,7 +156,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             if stream.time_base:
                 container.seek(int((start + t) / stream.time_base), stream = stream, backward = True)
             frame = None
-            for decoded in container.decode(stream):
+            for decoded in decoded_frames(container, stream):
                 frame = decoded
                 if decoded.time is None or decoded.time >= start + t:
                     break
@@ -145,8 +164,11 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                 break
             # Phone clips store portrait as a display matrix that to_image() ignores.
             image = apply_display_rotation(
-                frame.to_image(), display_rotation_degrees(frame, stream), Image
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream),
+                display_rotation_degrees(frame, stream),
+                Image,
             )
+            image = sdr_image(image, stream)
             items.append(MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(image)))
     if not items:
         raise ValueError("No frames could be decoded from the video.")
