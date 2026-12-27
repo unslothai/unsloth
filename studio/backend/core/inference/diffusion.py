@@ -566,11 +566,11 @@ from .diffusion_te_vision import (
     vision_tower_skipped,
 )
 from . import diffusion_lora_files as lora_files
-from . import diffusion_lora_slot as lora_slot
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras, resign_priced_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
+from . import diffusion_lora_slot as lora_slot
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -20361,87 +20361,6 @@ class DiffusionBackend:
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the folded LoRA set was restored", logger)
 
-    def _adjust_baked_loras(
-        self,
-        state: Any,
-        pipe: Any,
-        specs: list[tuple[str, float]],
-        current: tuple,
-        quant_baked: bool,
-        cancel: threading.Event,
-    ) -> None:
-        """Quantized builds bake adapters before quantize_: weights can change (0 = off), new ones need a reload."""
-        if not quant_baked:
-            if not specs:
-                return
-            raise LoraReloadRequiredError(
-                f"This {_quant_build_label(state)} build was loaded without LoRA adapters, and a quantized "
-                "transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
-            )
-        if not specs:
-            names = [n for (n, _p, _w) in current]
-            if any(w != 0 for (_n, _p, w) in current):
-                _refuse_weight_change_on_streamed_graph(state)
-                disabled = tuple((n, p, 0.0) for (n, p, _w) in current)
-                if _remerge_quant_loras(state, pipe, disabled):
-                    return
-                # Pinned scales are read at run time (no recompile or recapture); bypassing all-zero layers takes one recapture.
-                if _set_pinned_lora_scales(pipe, {}):
-                    pipe._unsloth_loras = disabled
-                    if _bypass_zero_baked_loras(pipe, {}):
-                        cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                        invalidate_cfg_replica(pipe, "the LoRA adapters were switched off", logger)
-                    return
-                lora_files.set_adapter_weights(pipe, names, [0.0] * len(names))
-                _bypass_zero_baked_loras(pipe, {})
-                pipe._unsloth_loras = disabled
-                # Adapter scales are Python values read inside the LoRA forward, so a graph bakes them in.
-                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
-            return
-        desired = self._resolve_lora_set(
-            specs,
-            family = getattr(state.family, "name", None),
-            hf_token = state.hf_token,
-            cancel = cancel,
-        )
-        # Match by file: names are deduplicated per resolved set, so a subset can rename an adapter.
-        wanted: dict[str, list[float]] = {}
-        for _n, path, weight in desired:
-            wanted.setdefault(path, []).append(weight)
-        updated = tuple(
-            (name, path, wanted[path].pop(0) if wanted.get(path) else 0.0)
-            for (name, path, _w) in current
-        )
-        if any(wanted.values()):
-            if self._swap_loras(state, pipe, specs, desired, updated, wanted, cancel):
-                return
-            raise LoraReloadRequiredError(
-                f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
-                "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
-            )
-        if updated == current:
-            return
-        weights = {n: w for (n, _p, w) in updated}
-        _refuse_weight_change_on_streamed_graph(state, weights)
-        if _remerge_quant_loras(state, pipe, updated):
-            return
-        if _set_pinned_lora_scales(pipe, weights):
-            pipe._unsloth_loras = updated
-            if _bypass_zero_baked_loras(pipe, weights):
-                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-                invalidate_cfg_replica(pipe, "the LoRA adapters were switched on or off", logger)
-            return
-        lora_files.set_adapter_weights(
-            pipe,
-            [n for (n, _p, _w) in updated],
-            [w for (_n, _p, w) in updated],
-        )
-        _bypass_zero_baked_loras(pipe, weights)
-        pipe._unsloth_loras = updated
-        cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-        invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
-
     def _swap_loras(
         self,
         state: Any,
@@ -20454,7 +20373,8 @@ class DiffusionBackend:
     ) -> bool:
         """LoRAs that run beside quantized weights: each new one takes the tensors of one that leaves. False: reload."""
         if (
-            not lora_slot.enabled()
+            not any(wanted.values())
+            or not lora_slot.enabled()
             or lora_quant_merge.merged(pipe)
             or not _pinned_lora_scales_ready(pipe)
             or lora_files.kron_names(pipe)
@@ -20527,6 +20447,87 @@ class DiffusionBackend:
             if _bypass_zero_baked_loras(pipe, {n: w for (n, _p, w) in pipe._unsloth_loras}):
                 cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+
+    def _adjust_baked_loras(
+        self,
+        state: Any,
+        pipe: Any,
+        specs: list[tuple[str, float]],
+        current: tuple,
+        quant_baked: bool,
+        cancel: threading.Event,
+    ) -> None:
+        """Quantized builds bake adapters before quantize_: weights can change (0 = off), new ones need a reload."""
+        if not quant_baked:
+            if not specs:
+                return
+            raise LoraReloadRequiredError(
+                f"This {_quant_build_label(state)} build was loaded without LoRA adapters, and a quantized "
+                "transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
+            )
+        if not specs:
+            names = [n for (n, _p, _w) in current]
+            if any(w != 0 for (_n, _p, w) in current):
+                _refuse_weight_change_on_streamed_graph(state)
+                disabled = tuple((n, p, 0.0) for (n, p, _w) in current)
+                if _remerge_quant_loras(state, pipe, disabled):
+                    return
+                # Pinned scales are read at run time (no recompile or recapture); bypassing all-zero layers takes one recapture.
+                if _set_pinned_lora_scales(pipe, {}):
+                    pipe._unsloth_loras = disabled
+                    if _bypass_zero_baked_loras(pipe, {}):
+                        cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+                        invalidate_cfg_replica(pipe, "the LoRA adapters were switched off", logger)
+                    return
+                lora_files.set_adapter_weights(pipe, names, [0.0] * len(names))
+                _bypass_zero_baked_loras(pipe, {})
+                pipe._unsloth_loras = disabled
+                # Adapter scales are Python values read inside the LoRA forward, so a graph bakes them in.
+                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+                invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+            return
+        desired = self._resolve_lora_set(
+            specs,
+            family = getattr(state.family, "name", None),
+            hf_token = state.hf_token,
+            cancel = cancel,
+        )
+        # Match by file: names are deduplicated per resolved set, so a subset can rename an adapter.
+        wanted: dict[str, list[float]] = {}
+        for _n, path, weight in desired:
+            wanted.setdefault(path, []).append(weight)
+        updated = tuple(
+            (name, path, wanted[path].pop(0) if wanted.get(path) else 0.0)
+            for (name, path, _w) in current
+        )
+        if self._swap_loras(state, pipe, specs, desired, updated, wanted, cancel):
+            return
+        if any(wanted.values()):
+            raise LoraReloadRequiredError(
+                f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
+                "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
+            )
+        if updated == current:
+            return
+        weights = {n: w for (n, _p, w) in updated}
+        _refuse_weight_change_on_streamed_graph(state, weights)
+        if _remerge_quant_loras(state, pipe, updated):
+            return
+        if _set_pinned_lora_scales(pipe, weights):
+            pipe._unsloth_loras = updated
+            if _bypass_zero_baked_loras(pipe, weights):
+                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+                invalidate_cfg_replica(pipe, "the LoRA adapters were switched on or off", logger)
+            return
+        lora_files.set_adapter_weights(
+            pipe,
+            [n for (n, _p, _w) in updated],
+            [w for (_n, _p, w) in updated],
+        )
+        _bypass_zero_baked_loras(pipe, weights)
+        pipe._unsloth_loras = updated
+        cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+        invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     @staticmethod
     def _reset_step_cache(pipe: Any) -> None:
