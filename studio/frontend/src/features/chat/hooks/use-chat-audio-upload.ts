@@ -57,6 +57,7 @@ export interface UseChatAudioUploadOptions {
   owner: string;
   chatId?: string | null;
   disabled?: boolean;
+  preserveUpload?: boolean;
   readDraft: () => string;
   writeDraft: (value: string) => void;
   focusDraft?: () => void;
@@ -98,6 +99,7 @@ export function useChatAudioUpload({
   owner,
   chatId,
   disabled = false,
+  preserveUpload = false,
   readDraft,
   writeDraft,
   focusDraft,
@@ -172,7 +174,7 @@ export function useChatAudioUpload({
   }, [attachTranscript, clearOperation, focusDraft, onRecordingLost, owner, readDraft, t, writeDraft]);
 
   useLayoutEffect(() => {
-    if (!disabled || recordingRunRef.current) return;
+    if (!disabled || preserveUpload || recordingRunRef.current) return;
     invalidateRefs();
     const invalidatedGeneration = generationRef.current;
     queueMicrotask(() => {
@@ -183,7 +185,7 @@ export function useChatAudioUpload({
       setDialogOpen(false);
       setBusy(false);
     });
-  }, [disabled, invalidateRefs]);
+  }, [disabled, preserveUpload, invalidateRefs]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -413,7 +415,7 @@ export function useChatAudioUpload({
         if (completion === "committed") {
           retainedRef.current = null;
           setRetained(null);
-          requestAnimationFrame(() => focusDraftRef.current?.());
+          if (focusDraftRef.current) requestAnimationFrame(() => focusDraftRef.current?.());
         } else if (completion === "empty") {
           failure = t("settings.voice.dictation.audioUploadNoSpeech");
         } else {

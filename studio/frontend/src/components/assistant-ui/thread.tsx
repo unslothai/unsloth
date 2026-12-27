@@ -2793,7 +2793,18 @@ export const Thread: FC<{
     e.preventDefault();
     attachDropped(files);
   };
+  const paired = useChatRuntimeStore((s) =>
+    !s.threadScopedSettingsPending && s.activeThreadId === threadId,
+  );
+  const pendingDrop = useMemo(() => new Array<File>(), [runtimeThreadId]);
   const attachDropped = (files: File[]) => {
+    if (!detached && useChatSplitStore.getState().split && (!chatActive || !paired)) {
+      pendingDrop.push(...files);
+      return;
+    }
+    addFiles(files);
+  };
+  const addFiles = useCallback((files: File[]) => {
     for (const file of files) {
       aui
         .composer()
@@ -2802,12 +2813,15 @@ export const Thread: FC<{
           // The adapter shows its own toast.
         });
     }
-  };
+  }, [aui]);
   const detached = useInDetachedChat();
   const otherPaneFocused = useChatSplitStore((s) =>
     !detached && s.returnTo !== undefined && s.split?.threadId !== targetThreadId,
   );
   const chatActive = useChatActive() && !otherPaneFocused;
+  useEffect(() => {
+    if (chatActive && paired && pendingDrop.length) addFiles(pendingDrop.splice(0));
+  }, [chatActive, paired, addFiles, pendingDrop]);
   const windowDragging = useWindowFileDrop(
     chatActive && !hideComposer && !detached,
     () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR),
@@ -4116,9 +4130,10 @@ const Composer: FC<{
     owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
+    preserveUpload: inactivePane && !isDictating,
     readDraft: readAudioUploadDraft,
     writeDraft: writeAudioUploadDraft,
-    focusDraft: focusAudioUploadDraft,
+    focusDraft: chatActive ? focusAudioUploadDraft : undefined,
     attachTranscript: attachRecordingTranscript,
     onRecordingLost: draftEmpty ? cancelHeldSend : undefined,
   });
@@ -6859,6 +6874,7 @@ const Composer: FC<{
         </div>
       ) : (
         <ComposerPrimitive.AttachmentDropzone
+          disabled={settingsBlocked}
           className="group/dropzone aui-composer-attachment-dropzone unsloth-composer-surface relative z-10"
           onDragEnterCapture={claimPortaledDrop}
           onDragOverCapture={claimPortaledDrop}

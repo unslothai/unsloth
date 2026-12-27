@@ -979,8 +979,16 @@ export function ThreadDocumentsBar({
   focused?: boolean;
   onIndexingChange?: (active: boolean) => void;
 }) {
-  const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
-  const ragSource = useChatRuntimeStore((s) => s.ragSource);
+  const enabled = useChatRuntimeStore((s) => s.ragEnabled);
+  const source = useChatRuntimeStore((s) => s.ragSource);
+  const paired = useChatRuntimeStore((s) => !s.threadScopedSettingsPending);
+  const previous = useRef({ threadId, enabled, source });
+  useEffect(() => {
+    if (focused && paired) previous.current = { threadId, enabled, source };
+  }, [focused, paired, threadId, enabled, source]);
+  const saved = !focused && previous.current.threadId === threadId ? previous.current : null;
+  const ragEnabled = saved?.enabled ?? enabled;
+  const ragSource = saved?.source ?? source;
   const setRagSource = useChatRuntimeStore((s) => s.setRagSource);
   const setRagEnabled = useChatRuntimeStore((s) => s.setRagEnabled);
   const ragPanelHidden = useChatRuntimeStore((s) => s.ragPanelHidden);

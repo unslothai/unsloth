@@ -347,6 +347,7 @@ import {
   releasePreStreamRunReservation,
   reservePreStreamRun,
 } from "./utils/pre-stream-run-reservation";
+import { consumeQueuedChatRunSettings } from "./utils/queued-chat-run-settings";
 import {
   notifyPromptQueueRunFailed,
   requestTemporaryPromptQueueStop,
@@ -390,6 +391,12 @@ function matchesAccept(file: { name: string; type: string }, accept: string): bo
 
 const UNSUPPORTED_ATTACHMENT_HINT =
   "Attach images, audio, video, PDFs, Office and OpenDocument files, e-books, email, or text and code files.";
+
+function attachmentRunState(threadId?: string | null) {
+  const state = useChatRuntimeStore.getState();
+  const queued = consumeQueuedChatRunSettings(threadId);
+  return threadId && queued ? { ...state, ...queued, activeThreadId: threadId } : state;
+}
 
 class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private readonly delegate: AttachmentAdapter;
@@ -464,7 +471,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
         await this.delegate.send(attachment),
         incognito,
         epoch,
-        pythonToolRunsInStudio(),
+        pythonToolRunsInStudio(attachmentRunState(threadIds[0])),
       );
     } catch (error) {
       toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
@@ -510,6 +517,10 @@ export async function mcpToolOnlyEnabled(state = useChatRuntimeStore.getState())
 
 class VisionImageAdapter implements AttachmentAdapter {
   accept = CHAT_IMAGE_ACCEPT;
+  private readonly threadId: () => string;
+  constructor(threadId: () => string) {
+    this.threadId = threadId;
+  }
   private readonly prepared = new Map<
     string,
     Promise<{ file: File; image: string } | null>
@@ -646,7 +657,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       };
     }
     const { file, image } = result;
-    const current = await mcpToolOnlyEnabled();
+    const current = await mcpToolOnlyEnabled(attachmentRunState(this.threadId()));
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
         current === null
@@ -3313,15 +3324,16 @@ function useStudioRuntimeAdapters(
 
   const dictation = useMemo(() => new StudioDictationAdapter(), []);
   const temporaryEnds = useTemporaryEnds(aui);
+  const owningThreadId = useCallback(() => {
+    const item = aui.threadListItem().getState();
+    return item.remoteId ?? item.id;
+  }, [aui]);
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
-        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter(() => {
-            const item = aui.threadListItem().getState();
-            return item.remoteId ?? item.id;
-          }))
+        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter(owningThreadId))
         : undefined,
-    [aui],
+    [owningThreadId],
   );
   const attachments = useMemo(() => {
     const server = new ServerDocumentAttachmentAdapter();
@@ -3331,7 +3343,7 @@ function useStudioRuntimeAdapters(
     return new DraftScopedAttachmentAdapter(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
-          new VisionImageAdapter(),
+          new VisionImageAdapter(owningThreadId),
           new AudioAttachmentAdapter(),
           // Before document adapters, or first match lets .mkv/.mov fall through.
           new VideoAttachmentAdapter(),
@@ -3380,7 +3392,7 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
+  }, [aui, owningThreadId, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],

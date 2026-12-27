@@ -6041,6 +6041,9 @@ export function ChatPage({
             inert={baseBackgrounded || undefined}
             onFocusCapture={splitShown ? focusMainPane : undefined}
             onPointerDownCapture={splitShown ? focusMainPane : undefined}
+            onDropCapture={splitShown ? (e) => {
+              if (e.dataTransfer.files.length) focusMainPane(e);
+            } : undefined}
             onClickCapture={splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={splitFocused ? blockInactiveAction : undefined}
           >
@@ -6123,6 +6126,9 @@ export function ChatPage({
             inert={!splitShown || undefined}
             onFocusCapture={splitShown ? focusSplitPane : undefined}
             onPointerDownCapture={splitShown ? focusSplitPane : undefined}
+            onDropCapture={splitShown ? (e) => {
+              if (e.dataTransfer.files.length) focusSplitPane();
+            } : undefined}
             onClickCapture={!splitFocused ? blockInactiveAction : undefined}
             onKeyDownCapture={!splitFocused ? blockInactiveAction : undefined}
           >
