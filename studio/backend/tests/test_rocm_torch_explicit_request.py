@@ -142,7 +142,6 @@ def _clean_env(extra: "dict | None" = None) -> dict:
 
 
 def _run_bash(script: str, *, env: "dict | None" = None) -> subprocess.CompletedProcess[str]:
-    # System32 bash is a WSL launcher, and the lifted functions can exceed Windows' argv limit.
     bash = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe" if os.name == "nt" else "bash"
     with tempfile.TemporaryFile() as source:
         source.write(script.encode("utf-8"))

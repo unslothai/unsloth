@@ -2571,12 +2571,10 @@ def _keep_cuda_for_igpu(target: str) -> bool:
     if target not in _SHADOWING_INTEGRATED_GFX or not _rocm_torch_explicitly_requested():
         return False
     names = ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
-    # An AMD-only container can still see the host's NVIDIA cards in /proc.
     if any(os.environ.get(name, "").strip() for name in names) or not _has_usable_nvidia_gpu(
         allow_proc = False
     ):
         return False
-    # Off disk: a ROCm torch that cannot import still needs the ROCm repair.
     if _torch_hip_version_on_disk() or re.search(
         r"\+(rocm|gfx)", _installed_torch_version_label(), re.I
     ):

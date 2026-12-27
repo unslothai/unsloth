@@ -10451,7 +10451,6 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
 
 
 def _rocm_torch_preferred() -> bool:
-    # The installer can decline a forced switch.
     installed = _installed_torch_is_rocm()
     if installed is not None:
         return installed
