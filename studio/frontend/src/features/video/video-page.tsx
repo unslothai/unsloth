@@ -5509,6 +5509,7 @@ function VideoGenerator({
               baked={bakedVideoLoraLabels(status)}
               reloadNeeded={loraReloadNeeded}
               strengthOnly={videoLoraStrengthOnly(loraSelection, status)}
+              suggested={status?.suggested_lora}
               reloadDisabled={busy !== null || !canReapply}
               onReload={handleReapply}
             />

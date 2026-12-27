@@ -3036,6 +3036,13 @@ def _ltx25_refines(fam: Any, kind: Optional[str], loras: Any) -> bool:
     return dev_refine_lora(loras)
 
 
+def _suggested_video_lora(state: Any) -> Optional[str]:
+    if getattr(getattr(state, "family", None), "name", None) != "ltx-2.5":
+        return None
+    from .video_ltx25 import suggested_lora
+    return suggested_lora(state)
+
+
 def _stop_ltx25_encoder(client: Any) -> None:
     if client is None:
         return
@@ -23529,6 +23536,7 @@ class VideoBackend:
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
+            "suggested_lora": _suggested_video_lora(state),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),

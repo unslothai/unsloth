@@ -9263,6 +9263,10 @@ class VideoStatusResponse(BaseModel):
         description = "Ids of the LoRAs in this build that a load can leave out or bring back, in this order, without a "
         "reload; empty when it cannot",
     )
+    suggested_lora: Optional[str] = Field(
+        None,
+        description = "Id of a LoRA that makes this loaded model much faster, null without one or while it holds a LoRA",
+    )
     lora_refusal: Optional[str] = Field(
         None,
         description = "Why a reload of this model with VideoLoadRequest.loras would be refused (GGUF or "

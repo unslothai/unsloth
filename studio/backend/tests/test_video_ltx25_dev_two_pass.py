@@ -336,3 +336,28 @@ def test_the_download_plan_reads_the_name(monkeypatch):
     assert not video_mod._ltx25_refines(fam, "gguf", [])
     assert video_ltx25.stage_steps(30, dev = True) == (30, 0)
     assert video_ltx25.stage_steps(30, dev = True, refine = True) == (30, 3)
+
+
+def test_the_page_names_the_lora_only_where_it_helps(monkeypatch, tmp_path):
+    state = lambda backend: types.SimpleNamespace(  # noqa: E731
+        kind = "gguf", family = _family("ltx-2.5"), pipe = backend._state.pipe
+    )
+    plain = state(_dev(monkeypatch))
+    name = video_ltx25.LTX25_DISTILLED_LORA
+    assert video_ltx25.suggested_lora(plain) == name
+    # What the page adds is what the load refines with.
+    assert video_mod._ltx25_refines(plain.family, "gguf", [(name, 1.0)])
+    held = _write(tmp_path / "ltx-2.5-paper-cut.safetensors", ltx._tiny_ltx25([]).transformer)
+    assert video_ltx25.suggested_lora(state(_dev(monkeypatch, [held]))) is None
+    plain.kind = "pipeline"
+    assert video_ltx25.suggested_lora(plain) is None
+    plain.kind, plain.pipe._unsloth_ltx25_dev = "gguf", False
+    assert video_ltx25.suggested_lora(plain) is None
+    plain.pipe._unsloth_ltx25_dev = True
+    monkeypatch.setenv("UNSLOTH_LTX25_DEV_TWO_STAGE", "0")
+    assert video_ltx25.suggested_lora(plain) is None
+
+
+def test_every_size_of_the_family_halves_to_a_size_the_model_takes():
+    for size in _family("ltx-2.5").resolution_presets:
+        assert all(side // 2 % 32 == 0 for side in size), size

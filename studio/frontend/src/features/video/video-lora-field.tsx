@@ -23,6 +23,7 @@ export function VideoLoraField({
   baked,
   reloadNeeded,
   strengthOnly = false,
+  suggested,
   reloadDisabled,
   onReload,
 }: {
@@ -32,6 +33,7 @@ export function VideoLoraField({
   baked: readonly string[];
   reloadNeeded: boolean;
   strengthOnly?: boolean;
+  suggested?: string | null;
   reloadDisabled: boolean;
   onReload: () => void;
 }) {
@@ -106,6 +108,27 @@ export function VideoLoraField({
             />
           </div>
         ))}
+        {suggested && selection.length === 0 && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+            data-testid="video-suggested-lora"
+          >
+            <span>
+              With Lightricks' distilled LoRA, this full model draws a clip about 4 times as fast: 16
+              instead of 65 minutes at 1280x704 on a Ryzen AI Max. It is an 8.9 GB download, and you
+              accept its terms on Hugging Face first.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="shrink-0 text-xs"
+              onClick={() => onSelectionChange([{ id: suggested, weight: 1 }])}
+            >
+              Add it
+            </Button>
+          </div>
+        )}
         {selection.length < MAX_VIDEO_LORAS && (
           <div className="flex gap-2">
             <LoraAddMenu

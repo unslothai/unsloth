@@ -39,6 +39,7 @@ LTX25_STAGE2_SIGMAS: tuple[float, ...] = (0.85, 0.725, 0.421875)
 # Lightricks' ti2vid_two_stages.py: the full DiT draws at half size, then its distilled LoRA refines unguided.
 LTX25_DEV_STAGE2_SIGMAS: tuple[float, ...] = (0.909375, 0.725, 0.421875)
 DEV_TWO_STAGE_ENV = "UNSLOTH_LTX25_DEV_TWO_STAGE"
+LTX25_DISTILLED_LORA = "Lightricks/LTX-2.5:loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors"
 _DISTILLED_LORA = re.compile(r"(?<![a-z0-9])distill(?:ed)?[-_ ]?lora")
 LTX25_IMAGE_CRF = 18
 LTX25_STAGE1_IMAGE_STRENGTH = 0.7
@@ -235,6 +236,25 @@ def dev_two_pass(pipe: Any) -> bool:
         and getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None) is not None
         and len(getattr(pipe, LORAS_ATTR, ()) or ()) == 1
     )
+
+
+def suggested_lora(state: Any) -> Optional[str]:
+    """The LoRA that lets this loaded dev GGUF draw in two passes, None when it holds a LoRA or cannot."""
+    from .diffusion_layer_split_plan import is_layer_split
+    from .video_lora import held_loras, load_refusal
+
+    pipe, fam = getattr(state, "pipe", None), getattr(state, "family", None)
+    if (
+        getattr(state, "kind", None) != "gguf"
+        or not getattr(pipe, "_unsloth_ltx25_dev", False)
+        or not dev_refine_lora([(LTX25_DISTILLED_LORA, 1.0)])
+        or load_refusal(fam, "gguf", None) is not None
+        or held_loras(pipe)
+        or getattr(getattr(pipe, "transformer", None), "_unsloth_cfg_router", None) is not None
+        or is_layer_split(pipe)
+    ):
+        return None
+    return LTX25_DISTILLED_LORA
 
 
 def ancestral_enabled() -> bool:
