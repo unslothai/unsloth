@@ -50,3 +50,11 @@ test("the agent captures a web page itself while the window is minimised, and th
   page.hidden = true;
   assert.deepEqual((await act("screenshot")).of, ["page"]);
 });
+
+test("a file opened in the tab of a web page is captured in the panel while the window is minimised", async () => {
+  page.hidden = true;
+  const { tabs, activeTabId } = useBrowserStore.getState();
+  const tab = tabs.find(({ id }) => id === activeTabId)!;
+  useBrowserStore.getState().updateTab(tab.id, { history: [{ kind: "file", name: "a.txt", fileId: "none" }], index: 0 } as never);
+  assert.deepEqual((await act("screenshot")).of, ["panel"]);
+});

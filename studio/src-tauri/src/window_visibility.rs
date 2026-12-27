@@ -103,25 +103,18 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Draws the page of a hidden window for a picture (`drawing`), then leaves it as its window is.
+/// Call around each picture of the page: a hidden one is drawn from `begins` until the last ends.
+/// True if it has yet to paint.
 #[cfg(windows)]
-pub fn draw_while_hidden<R: tauri::Runtime>(webview: &tauri::Webview<R>, drawing: bool) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
-    let Ok(window) = webview.window().hwnd() else {
+pub async fn picture<R: tauri::Runtime>(webview: &tauri::Webview<R>, begins: bool) -> bool {
+    let Ok(window) = webview.window().hwnd().map(|window| window.0 as isize) else {
         return false;
     };
-    let window = window.0 as isize;
-    // SAFETY: both only ask about a window, also one that is gone.
-    let shown = move || unsafe { IsWindowVisible(window as _) != 0 && IsIconic(window as _) == 0 };
-    if drawing && shown() {
-        return false;
-    }
-    webview
-        .with_webview(move |platform| {
-            // SAFETY: the live controller, on its own thread.
-            let _ = unsafe { platform.controller().SetIsVisible(drawing || shown()) };
-        })
-        .is_ok()
+    let (sender, drawn) = tokio::sync::oneshot::channel();
+    let asked = webview.with_webview(move |_| {
+        let _ = sender.send(follower::picture(window as _, begins));
+    });
+    asked.is_ok() && drawn.await.unwrap_or(false)
 }
 
 #[cfg(windows)]
@@ -146,7 +139,7 @@ mod follower {
         },
         UI::{
             Input::KeyboardAndMouse::GetFocus,
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW,
                 IsIconic, IsWindowVisible, IsZoomed, KillTimer, SetTimer, GWL_EXSTYLE, GWL_STYLE,
@@ -171,6 +164,7 @@ mod follower {
     struct Follower {
         controller: ICoreWebView2Controller,
         page: Cell<Page>,
+        pictures: Cell<u32>,
         app: AppHandle,
     }
 
@@ -179,6 +173,7 @@ mod follower {
         let follower = Box::into_raw(Box::new(Follower {
             controller,
             page: Cell::new(Page::Starting),
+            pictures: Cell::new(0),
             app,
         }));
         // SAFETY: `follower` lives until WM_NCDESTROY, the last message the window gets.
@@ -190,6 +185,16 @@ mod follower {
             }
             // It may start behind other windows; the first check ends the timer if it is active.
             SetTimer(parent, COVER_TIMER, COVER_CHECK_MS, None);
+        }
+    }
+
+    /// On the window's own thread, like `attach`.
+    pub fn picture(window: HWND, begins: bool) -> bool {
+        let mut follower = 0;
+        // SAFETY: a window that still has the subclass still has its `Follower`.
+        unsafe {
+            GetWindowSubclass(window, Some(window_proc), SUBCLASS_ID, &mut follower) != 0
+                && (*(follower as *const Follower)).picture(begins)
         }
     }
 
@@ -324,6 +329,16 @@ mod follower {
             Some((((height & 0xffff) << 16) | (width & 0xffff)) as LPARAM)
         }
 
+        unsafe fn picture(&self, begins: bool) -> bool {
+            let others = self.pictures.get().saturating_sub(u32::from(!begins));
+            self.pictures.set(others + u32::from(begins));
+            let hidden = self.page.get() == Page::Hidden;
+            if hidden && others == 0 {
+                let _ = self.controller.SetIsVisible(begins);
+            }
+            hidden && begins
+        }
+
         unsafe fn activated(&self, window: HWND, active: bool) {
             if active {
                 self.tell_covered(false);
@@ -376,9 +391,11 @@ mod follower {
                 return;
             }
             let shown = page == Page::Shown;
-            if let Err(error) = self.controller.SetIsVisible(shown) {
+            // Hidden during a picture: the end of the picture hides the page.
+            let drawn = shown || self.pictures.get() > 0;
+            if let Err(error) = self.controller.SetIsVisible(drawn) {
                 self.page.set(was);
-                warn!("Could not tell the page it is shown={shown}: {error}");
+                warn!("Could not tell the page it is shown={drawn}: {error}");
                 return;
             }
             let level = if shown {

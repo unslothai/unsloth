@@ -70,10 +70,7 @@ pub async fn browser_capture<R: Runtime>(
         tokio::time::sleep(SHOW_FOR_CAPTURE_PAINT).await;
     }
     #[cfg(windows)]
-    let drawn_for_shot =
-        tab.is_none() && crate::window_visibility::draw_while_hidden(&target, true);
-    #[cfg(windows)]
-    if drawn_for_shot {
+    if tab.is_none() && crate::window_visibility::picture(&target, true).await {
         tokio::time::sleep(SHOW_FOR_CAPTURE_PAINT).await;
     }
     let captured = target
@@ -84,8 +81,8 @@ pub async fn browser_capture<R: Runtime>(
         Err(error) => Ok(Ok(Err(error))),
     };
     #[cfg(windows)]
-    if drawn_for_shot {
-        crate::window_visibility::draw_while_hidden(&target, false);
+    if tab.is_none() {
+        crate::window_visibility::picture(&target, false).await;
     }
     if let (true, Some(tab)) = (shown_for_shot, tab.as_deref()) {
         end_capture(&views, &target, tab).await;

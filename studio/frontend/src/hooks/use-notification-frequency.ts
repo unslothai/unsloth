@@ -167,18 +167,31 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   return due;
 }
 
-function subscribeVisibility(listener: () => void): () => void {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
+/** A screenshot draws the page of a hidden window for about 0.2 s, which nobody sees. */
+const GLIMPSE_MS = 500;
+
+const pageVisible = () =>
+  typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /** Hidden tabs must not use up quiet periods. */
 export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(
-    subscribeVisibility,
-    () =>
-      typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
+  const [visible, setVisible] = useState(pageVisible);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      clearTimeout(timer);
+      if (pageVisible()) timer = setTimeout(() => setVisible(true), GLIMPSE_MS);
+      else setVisible(false);
+    };
+    changed();
+    document.addEventListener("visibilitychange", changed);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", changed);
+    };
+  }, []);
+  return visible;
 }
 
 export function useNotificationGate(
