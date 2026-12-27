@@ -565,6 +565,7 @@ from .diffusion_te_vision import (
     family_drops_vision_tower,
     vision_tower_skipped,
 )
+from . import diffusion_lora_changes as lora_changes
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -1622,6 +1623,8 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     import torch
 
     lora_files.set_kron_weights(pipe, weights)
+    if lora_changes.held(pipe):
+        invalidate_cfg_replica(pipe, "the LoRA's norm and bias changes got a new strength")
 
     if not _pinned_lora_scales_ready(pipe):
         setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
@@ -2475,6 +2478,7 @@ class _LoadState:
     # Unified memory only: frees the text encoders during each denoise.
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
+    discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
 
 
 @dataclass
@@ -9208,6 +9212,10 @@ class DiffusionBackend:
                     or None
                 )
                 discovered = bool(kwargs["text_encoder_files"])
+                from .same_media_load import encoder_stamps
+
+                # Before the plan and the downloads, so a file replaced during the load counts as changed.
+                discovered_stamps = encoder_stamps(kwargs["text_encoder_files"] or ())
             # Claimed before a byte moves, so the cache-delete guard sees a Hub component repo.
             from .diffusion_comfy_components import hub_repo_ids
 
@@ -9236,6 +9244,7 @@ class DiffusionBackend:
             )
             if discovered and component_overrides is not None:
                 component_overrides.discovered = True
+                component_overrides.discovered_stamps = discovered_stamps
                 component_overrides.te_quant_request = kwargs.get("text_encoder_quant")
             kwargs["_component_overrides"] = component_overrides
             replaced = tuple(component_overrides.components) if component_overrides else ()
@@ -12826,8 +12835,10 @@ class DiffusionBackend:
         text_encoder_quant_requested = text_encoder_quant
         from .diffusion_comfy_components import active_component_overrides
 
+        discovered_encoders = {}
         discovered_components = active_component_overrides()
         if discovered_components is not None and discovered_components.discovered:
+            discovered_encoders = discovered_components.discovered_stamps
             text_encoder_quant_requested = discovered_components.te_quant_request
         text_encoder_quant, text_encoder_quant_auto = resolve_te_quant_request(
             text_encoder_quant, getattr(fam, "te_quant_auto", None)
@@ -17076,6 +17087,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
                             Path(single_file_path).name if single_file_path else None,
@@ -19022,7 +19034,7 @@ class DiffusionBackend:
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
     ) -> Optional[str]:
-        """Pre-download unified-memory refusal; checks total capacity, so a resident model is ignored."""
+        """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
             return None
         declared_files = list(declared_files or ())
@@ -19079,6 +19091,15 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
+        if (
+            message is not None
+            and kind == "gguf"
+            and sys.platform.startswith("linux")
+            and getattr(target, "backend", None) == "rocm"
+        ):
+            # As for video, credit the RAM a model being replaced can give back.
+            from .diffusion_memory import replaceable_ram_mib
+            plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
         if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
         return message
@@ -20258,7 +20279,7 @@ class DiffusionBackend:
                 if not lora_files.kron_only_selection(pipe):
                     cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
                 # The scale mirror skips LoKR buffers, so LoKR or misaligned layers rebuild the replica.
-                kron = lora_files.kron_names(pipe)
+                kron = lora_files.kron_names(pipe) or lora_changes.held(pipe)
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return

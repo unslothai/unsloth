@@ -710,6 +710,7 @@ export const it = {
     sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
     readOnly: "{path} (sola lettura)",
     writable: "{path} (scrivibile)",
+    quoted: "Questa chiamata compare parola per parola in un file, una pagina o un messaggio di questa chat.",
   },
   askUser: {
     label: "Domanda",
@@ -872,7 +873,7 @@ export const it = {
     title: "Composizione dei messaggi",
     draftPreview: "Anteprima formattata durante la digitazione",
     draftPreviewDescription:
-      "Mostra la bozza sopra la casella del messaggio con Markdown, codice e tabelle formattati. Ciò che invii non cambia.",
+      "Mostra la bozza sopra la casella del messaggio con Markdown, codice e tabelle formattati. Ciò che invii non cambia. Anche i messaggi inviati vengono mostrati formattati.",
     richPaste: "Incolla testo formattato",
     richPasteDescription: "Incolla link, tabelle e formattazione come Markdown. {shortcut} incolla testo semplice. Editor di testo formattato completo in arrivo.",
     showContext: "Mostra l’utilizzo della finestra di contesto",
@@ -1347,6 +1348,8 @@ export const it = {
       askChanges: "Chiedi prima delle modifiche",
       askAlways: "Chiedi sempre",
       allowAlways: "Consenti sempre",
+      shareAgents: "Condividi con gli agenti",
+      shareAgentsHint: "Gli agenti collegati tramite MCP, come Claude Code, possono usare questa app senza vederne le credenziali. Non possono eseguire gli strumenti impostati su “Chiedi”.",
       allSettings: "Tutte le impostazioni",
       saveAnyway: "Salva comunque",
       slackAccess: "Autorizzazioni Slack",
@@ -2939,8 +2942,6 @@ export const it = {
           downloading: "Download in corso: {done} di {total}",
           unfinished: "Il download non è stato completato.",
           retry: "Riprova",
-          loadError: "Impossibile caricare l'impostazione di riordino",
-          saveError: "Impossibile salvare l'impostazione di riordino",
         },
       },
       storage: {
@@ -4505,6 +4506,8 @@ export const it = {
         exportModel: "Esporta modello",
         listMedia: "Media salvati",
         voices: "Voci",
+        findAppTools: "Trova strumenti delle app",
+        useAppTool: "Usa app condivise",
         cancel: "Annulla lavoro",
       },
       toolDescriptions: {
@@ -4530,6 +4533,8 @@ export const it = {
         exportModel: "Esportare un modello addestrato, per esempio in GGUF.",
         listMedia: "Sfogliare immagini, audio e video salvati.",
         voices: "Elencare, salvare, rinominare o eliminare voci.",
+        findAppTools: "Vedere cosa possono fare le app condivise con gli agenti.",
+        useAppTool: "Eseguire uno strumento di un'app condivisa con gli agenti.",
         cancel: "Fermare un lavoro in corso, come un addestramento o un'esportazione.",
       },
     },

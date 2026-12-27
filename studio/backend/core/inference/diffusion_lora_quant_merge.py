@@ -93,6 +93,13 @@ def _weight_kind(weight: Any) -> Optional[str]:
     return None
 
 
+def _write(tensor: Any, value: Any) -> None:
+    """A RAM copy made during a render is an inference tensor, read-only outside inference mode."""
+    import torch
+    with torch.inference_mode():
+        tensor.copy_(value)
+
+
 def _tensors(weight: Any, kind: str) -> dict:
     if kind == "dense":
         return {"data": weight.data}
@@ -162,7 +169,7 @@ def _requant_(
     weight = module.weight
     if kind == "dense":
         from .lora_rounding import round_merged
-        weight.data.copy_(round_merged(w, weight.data, weight.dtype, name))
+        _write(weight.data, round_merged(w, weight.data, weight.dtype, name))
         return
     if group:
         from .diffusion_convrot import build_convrot_hadamard
@@ -181,8 +188,8 @@ def _requant_(
     else:
         noise = torch.rand(q.shape, device = q.device, generator = generator)
         codes = torch.floor(q + noise).clamp(-128.0, 127.0).to(torch.int8)
-    weight.qdata.copy_(codes.to(weight.qdata.device))
-    weight.scale.copy_(scale.to(weight.scale))
+    _write(weight.qdata, codes.to(weight.qdata.device))
+    _write(weight.scale, scale.to(weight.scale))
     if kind == "fp8":
         from .diffusion_fp8_triton_gemm import weight_written
         weight_written(weight)
@@ -356,7 +363,7 @@ def _restore(
                 continue
             kind = _weight_kind(entry.module.weight)
             for key, live in _tensors(entry.module.weight, kind).items():
-                live.copy_(entry.backup[key])
+                _write(live, entry.backup[key])
             if kind == "fp8" and index not in merging:
                 from .diffusion_fp8_triton_gemm import weight_written
                 weight_written(entry.module.weight)
@@ -413,7 +420,7 @@ def merge(
                 "diffusion.lora_merge: merge failed, keeping the adapter layers: %s", exc
             )
         return False
-    lora_files.unload_adapters(pipe)
+    lora_files.unload_adapters(pipe, keep_changes = True)
     setattr(
         pipe,
         _MERGED_ATTR,
@@ -421,6 +428,7 @@ def merge(
             "layers": layers,
             "weights": dict(weights),
             "device": device,
+            "denoisers": denoisers,
             "linears": _linears(denoisers),
         },
     )
@@ -507,7 +515,7 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
 def _live_device(state: dict) -> Any:
     for entry in state["layers"]:
         live = next(iter(_tensors(entry.module.weight, _weight_kind(entry.module.weight)).values()))
-        if live.device.type != "meta":
+        if live.device.type not in ("meta", "cpu"):  # a streamed layer lies in RAM
             return live.device
     return state["device"]
 
@@ -516,6 +524,9 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None:
         return False
+    from . import diffusion_lora_changes as lora_changes
+    from .video_lora_diffs import ram_copies
+
     layers = state["layers"]
     device = _live_device(state)
     live = _live(layers, weights)
@@ -532,15 +543,38 @@ def set_weights(pipe: Any, weights: dict) -> bool:
         before, after = codes(_live(layers, old), old), codes(live, weights)
         only = {i for i in {*before, *after} if before.get(i) != after.get(i)}
         live = {i: v for i, v in live.items() if i in only}
+    copies = [ram_copies(d) for d in state["denoisers"]]
     _restore(layers, only, live)
     try:
         _apply(layers, weights, device, live)
+        lora_changes.set_weights(pipe, weights)
     except Exception:
         _restore(layers)
+        _copy_to_ram(layers, copies)
         state["weights"] = {}
+        lora_changes.set_weights(pipe, {})
         raise
+    _copy_to_ram(layers, copies, only)
     state["weights"] = dict(weights)
     return True
+
+
+def _copy_to_ram(
+    layers: list,
+    copies: list,
+    only: Optional[set] = None,
+) -> None:
+    """A large request hooks a resident denoiser to stream it: the next one reads these RAM copies, not the card."""
+    for index, entry in enumerate(layers):
+        if only is not None and index not in only:
+            continue
+        weight = entry.module.weight
+        kind = _weight_kind(weight)
+        for copy in (c for of in copies for c in of(weight) if c is not None):
+            held = _tensors(copy, kind)
+            for key, live in _tensors(weight, kind).items():
+                if held[key].data_ptr() != live.data_ptr():
+                    _write(held[key], live)
 
 
 def _original(entry: _Layer, device: Any) -> bool:
@@ -564,9 +598,17 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None or _linears(denoisers) != state["linears"]:
         return False
+    from . import diffusion_lora_changes as lora_changes
     from . import diffusion_lora_files as lora_files
+    from .diffusion_memory import _offload_groups
 
+    # a large request gave them hooks, which a new adapter would take off and put back
+    if any(map(_offload_groups, denoisers)):
+        return False
     old, device, layers = state["layers"], _live_device(state), []
+    # the old set's norm and bias changes leave with it, and come back when the new set fails
+    lora_changes.set_weights(pipe, {})
+    changes = pipe.__dict__.pop(lora_changes._STATE_ATTR, None)
     try:
         # first: a loader may compare the file with the base weights
         _restore(old, merging = range(len(old)))
@@ -581,12 +623,14 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
             )
         if added and not _host_room(added):
             raise LoraMergeError("no RAM for the original weights of the layers these adapters add")
-        lora_files.unload_adapters(pipe)  # before the merge: their card memory is free again
+        # before the merge: their card memory is free again
+        lora_files.unload_adapters(pipe, keep_changes = True)
         for entry in layers:
             entry.backup = backups.get(id(entry.module)) or {}
             if not entry.backup:
                 _back_up(entry)
         _apply(layers, weights, device, _live(layers, weights))
+        lora_changes.set_weights(pipe, weights)
         merged_now = {id(e.module) for e in layers}
         left = [e for e in old if id(e.module) not in merged_now]
         _restore(left)
@@ -606,13 +650,17 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
                 if getattr(parent, leaf) is not module:
                     setattr(parent, leaf, module)
             _restore([e for e in layers if e.backup])
+            if changes:
+                pipe.__dict__[lora_changes._STATE_ATTR] = changes
             live = _live(old, state["weights"])
             _restore(old, merging = live)
             try:
                 _apply(old, state["weights"], device, live)
+                lora_changes.set_weights(pipe, state["weights"])
             except Exception:  # noqa: BLE001 - the base weights then, never half the layers
                 _restore(old)
                 state["weights"] = {}
+                lora_changes.set_weights(pipe, {})
         raise
     state.update(layers = layers, weights = dict(weights), device = device)
     return True

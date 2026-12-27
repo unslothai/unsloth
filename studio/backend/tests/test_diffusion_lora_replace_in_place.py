@@ -350,6 +350,53 @@ def test_an_offloaded_or_streamed_model_asks_for_the_reload():
     _refused(state, [("y", 1.0)])
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_model_hooked_for_a_large_edit_keeps_its_ram_copies_current(monkeypatch, kind):
+    """The next large edit streams the layers from those copies, and they come back to the card from there."""
+    from core.inference import diffusion_memory
+
+    state = _load(kind, [("x", 1.0), ("y", 0.5)])
+    weights = [layer.weight for layer in state.pipe.transformer.proj.values()]
+
+    def ram_copy(weight):
+        if type(weight.data) is torch.Tensor:
+            with torch.inference_mode():
+                return weight.data.clone()
+        names, context = weight.__tensor_flatten__()
+        with torch.inference_mode():  # made during a render
+            parts = {name: getattr(weight, name).clone() for name in names}
+        return type(weight).__tensor_unflatten__(parts, context, weight.size(), weight.stride())
+
+    held = {w: ram_copy(w) for w in weights}
+    group = types.SimpleNamespace(cpu_param_dict = held)
+    monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [group])
+
+    def current():
+        return all(
+            torch.equal(live, qm._tensors(held[w], qm._weight_kind(w))[key])
+            for w in weights
+            for key, live in qm._tensors(w, qm._weight_kind(w)).items()
+        )
+
+    for loras in ([("x", 0.3), ("y", 0.5)], [("y", 0.5)], []):
+        before = _snapshot(state)
+        _apply(state, loras)
+        assert current() and not _same(_codes(state), before)
+    _refused(state, [("wide", 1.0)])
+    real, calls = qm._requant_, []
+
+    def requant(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("CUDA out of memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(qm, "_requant_", requant)
+    with pytest.raises(ValueError, match = "the adapters are off"):
+        _apply(state, [("x", 1.0), ("y", 1.0)])
+    assert current() and _same(_codes(state), _plain(kind))
+
+
 def test_no_room_for_more_originals_asks_for_the_reload(monkeypatch):
     from core.inference import diffusion_memory
 
