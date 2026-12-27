@@ -3816,7 +3816,10 @@ def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
     dit = file_mib(getattr(files, "diffusion_model", None))
     weights = dit + file_mib(getattr(files, "vae", None))
     free = _igpu_reserved_free_mib(row, reserved)
-    fits = bool(dit) and weights + _IGPU_RESIDENT_ROOM_MIB <= free
+    spare = _offload_host_spare_mib(files)
+    if not dit or spare is None or spare + weights < 0:
+        return False  # the text encoder does not fit the RAM
+    fits = weights + _IGPU_RESIDENT_ROOM_MIB <= free
     logger.info(
         "sd_cpp.placement: %s MiB of weights %s the %s MiB free in the GPU's own %s MiB",
         weights,
@@ -4805,14 +4808,7 @@ class SdCppDiffusionBackend:
                     placed = "cpu"
                 if placed == "cpu":
                     return placed, ()
-                if unmeasured and _offload_would_exhaust_host_ram(
-                    files,
-                    klass,
-                    sd_cpp_listed_device(binary)[1] if binary else None,
-                    gpu_ordinal,
-                ):
-                    unmeasured = False
-                elif (
+                if (
                     unmeasured
                     and klass == "vulkan"
                     and not cpu_offload
@@ -4821,6 +4817,13 @@ class SdCppDiffusionBackend:
                 ):
                     # The encoder keeps its place: on the GPU it changes the picture.
                     return placed, _SHARED_GPU_FLAGS
+                if unmeasured and _offload_would_exhaust_host_ram(
+                    files,
+                    klass,
+                    sd_cpp_listed_device(binary)[1] if binary else None,
+                    gpu_ordinal,
+                ):
+                    unmeasured = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
                 return placed, tuple(
                     _offload_vae_flags(

@@ -219,6 +219,13 @@ def test_a_model_stays_in_the_memory_the_chip_has_for_itself(shared_pc, system):
     assert flags == ("--clip-on-cpu", "--params-backend", "te=cpu")
 
 
+@pytest.mark.parametrize("missing, fits", [(4_897, True), (4_898, False)])
+def test_the_text_encoder_has_to_fit_the_ram(shared_pc, missing, fits):
+    # Short by the weights that stay on the GPU: there is room for the encoder alone.
+    flags, _ = shared_pc(96, spare_mib = -missing)
+    assert (flags == bk._SHARED_GPU_FLAGS) is fits
+
+
 def test_an_engine_without_the_flag_keeps_the_offload(shared_pc, monkeypatch):
     monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: False)
     flags, _ = shared_pc(96)
