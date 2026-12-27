@@ -6713,7 +6713,6 @@ class _AsAutoPlan(Exception):
         )
         if same and same_kv and not kept:
             return
-        # Auto has another K/V type: what does it do with this one, when nothing else is left to try?
         typed_kv = () if same_kv or self.now.keep_kv else (self.now._replace(keep_kv = True),)
         if self.now.keep_kv or (typed_kv and auto.ctx < ctx):
             raise self.again(tries = (*typed_kv, *rest))
@@ -18428,7 +18427,6 @@ _PROMPT_FREE_FLOORS = (
         pinned = True,
         fit_target = 608,
     ),
-    # 8-bit K/V picked by the user.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
