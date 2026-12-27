@@ -179,11 +179,10 @@ def test_matches_one_process_and_resumes(work, mode, layout, world, family, accu
         assert "ep" not in layout or r["experts"]
         assert r["loss"] == pytest.approx(one["loss"], abs = 5e-3)
         assert r["norm"][:1] == pytest.approx(one["norm"][:1], rel = 2e-2)
+    name = f"{family}-{mode}-{layout}"
+    cut = "cp" in layout  # shards of a sequence add up in another order
     for r, before in zip(resumed, ranks):
-        assert r["loss"][-2:] == before["loss"][-2:] and r["norm"][-2:] == before["norm"][-2:]
-    name, cut = (
-        f"{family}-{mode}-{layout}",
-        "cp" in layout,
-    )  # shards of a sequence add up in another order
+        norm = pytest.approx(before["norm"][-2:], rel = 1e-6) if cut else before["norm"][-2:]
+        assert r["loss"][-2:] == before["loss"][-2:] and r["norm"][-2:] == norm
     assert _far(work, f"{family}-{mode}-one", name) < (0.15 if cut else 0.1)
     assert _far(work, name, f"{name}-again") <= (1e-7 if cut else 0.0)
