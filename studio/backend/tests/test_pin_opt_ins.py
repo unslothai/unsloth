@@ -41,7 +41,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 26,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 27,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -4452,6 +4452,51 @@ def test_a_16gb_rtx50_lends_its_chat_memory(tmp_path, linux, monkeypatch):
 def test_other_launches_do_not_lend_like_a_16gb_rtx50(tmp_path, linux, monkeypatch, case):
     env, argv = _lend_16(tmp_path, monkeypatch, **case)
     assert MISS not in env and argv is None
+
+
+def _room_16(
+    tmp_path,
+    monkeypatch,
+    *kv,
+    link = PCIE_4_X8,
+    sm = 120,
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    (at := tmp_path / f"room{len([*tmp_path.iterdir()])}").mkdir()
+    binary, args, free = _build(at, GRAPH_LIBS), [*_qwen4(*Q4_16), *kv], (Q4_16[1],)
+    card = {"arch": "qwen4exp", "gpu_free_mib": free, "link_gbps": link, "cuda_sm": sm}
+    env = _run(binary, args, env = dict(PARTIAL), **card)[1]
+    out = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", free) or args
+    return env.get(POOL), env.get(GRAPHS), out[out.index("--fit-target") + 1]
+
+
+def test_8_bit_kv_lends_like_auto(tmp_path, linux, monkeypatch):
+    env, argv = _lend_16(tmp_path, monkeypatch, [*_from_ram("1024"), *LEND_16, *Q8])
+    assert env == {**LEND_16_ENV, **LEND_16_PROMPTS} and argv[-3:] == DRAFTER_ON_GPU
+    assert _room_16(tmp_path, monkeypatch, *Q8) == ("288", "224", "608")
+    assert _room_16(tmp_path, monkeypatch, *Q8, link = PCIE_5_X8) == ("288", "224", "608")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"sm": 89},
+        {"kv": ("q8_0", "f16")},
+        {"kv": ("q5_1", "q5_1")},
+        {"kv": ("q4_0", "q4_0")},
+        {"kv": ("bf16", "bf16")},
+        {"off": True},
+    ],
+)
+def test_other_kv_types_and_cards_keep_their_room(tmp_path, linux, monkeypatch, case):
+    k, v = case.get("kv", ("q8_0", "q8_0"))
+    card = {name: case[name] for name in ("sm",) if name in case}
+    if "off" in case:
+        monkeypatch.setenv("UNSLOTH_QWEN4_16GB_LEND", "off")
+    typed = ["--cache-type-k", k, "--cache-type-v", v]
+    assert _room_16(tmp_path, monkeypatch, *typed, **card) == ("192", None, "512")
+    # With f16 every 16 GB card has the larger room.
+    assert _room_16(tmp_path, monkeypatch, **card) == ("288", "224", "608")
 
 
 @pytest.mark.parametrize(
