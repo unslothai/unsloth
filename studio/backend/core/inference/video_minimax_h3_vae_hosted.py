@@ -166,6 +166,14 @@ def check_h3_hosted_vae(path: str) -> None:
         raise ValueError(f"'{os.path.basename(path)}' is not the expected MiniMax-H3 video VAE")
 
 
+def _reader(path: str) -> dict[str, str]:
+    from safetensors import safe_open
+    from .safetensors_pread import _backend_for, _supports_backend
+
+    pread = _supports_backend(safe_open) and _backend_for(path, diffusers = True) == "pread"
+    return {"backend": "pread"} if pread else {}
+
+
 def load_h3_hosted_vae(
     path: str,
     config: dict,
@@ -177,14 +185,12 @@ def load_h3_hosted_vae(
     from diffusers import AutoencoderKLMiniMaxH3
     from safetensors import safe_open
 
-    from .safetensors_pread import open_options
-
     with init_empty_weights():
         vae = AutoencoderKLMiniMaxH3.from_config(config)
     heads = int(vae.config.decoder_num_attention_heads)
     pinned = set(getattr(type(vae), "_keep_in_fp32_modules", None) or ())
     state = {}
-    with safe_open(path, framework = "pt", **open_options(path)) as stored:
+    with safe_open(path, framework = "pt", **_reader(path)) as stored:
         for native in stored.keys():
             for key, parts in h3_native_vae_parts(
                 {native: stored.get_tensor(native)}, heads

@@ -102,6 +102,8 @@ RAW_READINGS = {
     "diffusion_device.py": 1,
     "diffusion_gc_budget.py": 1,
     "diffusion_int8_cutlass.py": 1,
+    # These two do decide, but every stored kernel choice is keyed on their code (_RACE_SOURCES, _STEP_SOURCES).
+    "diffusion_int8_gemm.py": 2,
     "diffusion_lora_fast.py": 1,
     "diffusion_memory.py": 2,
     "diffusion_minimax_h3_image.py": 1,

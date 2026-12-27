@@ -7,6 +7,8 @@ import sys
 import torch
 import torch.nn as nn
 
+from core.inference.diffusion_fp8_unit_scale import unit_scale
+
 _E4M3 = torch.float8_e4m3fn
 _E4M3_MAX = float(torch.finfo(_E4M3).max)
 _EPS = 1e-12
@@ -28,10 +30,12 @@ def _quantize_weight(w, rows = 2048):
     return q, s
 
 
-def _unit_scaled_mm(a, b):
-    one = torch.ones(
-        (), device = a.device, dtype = torch.float32
-    )  # a fresh scalar: a buffer view fails to lower
+def _unit_scaled_mm(
+    a,
+    b,
+    one = None,
+):
+    one = unit_scale(a) if one is None else one
     out = torch._scaled_mm(a, b, scale_a = one, scale_b = one, out_dtype = torch.bfloat16)
     return out[0] if isinstance(out, tuple) else out  # torch < 2.5 also returned amax
 
@@ -211,11 +215,12 @@ class _FrozenFp8MM(torch.autograd.Function):
         q,
         s_row,
         out_dtype,
+        one,
         swapped = False,
     ):
         xq, sx = _rowwise_quant(x2d)
-        y = (_unit_scaled_mm(xq, q.t()).float() * (sx * s_row)).to(out_dtype)
-        ctx.save_for_backward(q, s_row)
+        y = (_unit_scaled_mm(xq, q.t(), one).float() * (sx * s_row)).to(out_dtype)
+        ctx.save_for_backward(q, s_row, one)
         ctx.x_dtype = x2d.dtype
         ctx.swapped = swapped
         return y
@@ -223,8 +228,8 @@ class _FrozenFp8MM(torch.autograd.Function):
     @staticmethod
     def backward(ctx, gy):
         if not ctx.needs_input_grad[0]:
-            return None, None, None, None, None
-        q, s_row = ctx.saved_tensors
+            return None, None, None, None, None, None
+        q, s_row, one = ctx.saved_tensors
         # _scaled_mm needs a row-major mat1; a transposed upstream op can hand back a column-major grad_y.
         gy = gy.contiguous()
         # The weight scale is on grad_y @ W's reduction dim, so it folds into grad_y; mat2 must be column-major.
@@ -233,8 +238,8 @@ class _FrozenFp8MM(torch.autograd.Function):
             op = _grad_input_mm_uncached if ctx.swapped else _grad_input_mm
             gx = op(gq, q).float() * sg
         else:
-            gx = _unit_scaled_mm(gq, q.t().contiguous().t()).float() * sg
-        return gx.to(ctx.x_dtype), None, None, None, None
+            gx = _unit_scaled_mm(gq, q.t().contiguous().t(), one).float() * sg
+        return gx.to(ctx.x_dtype), None, None, None, None, None
 
 
 class FrozenFp8Linear(nn.Module):
@@ -248,6 +253,8 @@ class FrozenFp8Linear(nn.Module):
         q, s = pre if pre is not None else _quantize_weight(linear.weight.detach())
         self.register_buffer("weight", q)
         self.register_buffer("weight_scale", s.reshape(1, out_f).contiguous())
+        # A graph input: a constant made inside the compiled graph would be a fresh scalar each step.
+        self.register_buffer("unit_scale", unit_scale(q), persistent = False)
         self.bias = (
             None if linear.bias is None else nn.Parameter(linear.bias.detach(), requires_grad = False)
         )
@@ -261,6 +268,7 @@ class FrozenFp8Linear(nn.Module):
             self.weight,
             self.weight_scale,
             x.dtype,
+            self.unit_scale,
             # Set by diffusion_block_swap when the weight streams through a ring slot.
             bool(getattr(self, "_studio_swapped_weight", False)),
         )

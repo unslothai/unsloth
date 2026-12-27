@@ -59,7 +59,7 @@ def test_four_klein_pictures_on_a_mac_are_four_calls_with_the_pixels_of_single_o
     )
     with finished_images.collecting(finished):
         got = _render(engine, seed = 7, batch_size = 4)
-    # Each picture is handed out right after its own steps, the first after a quarter of the work.
+    # Each picture is handed out right after its own steps, the first at a quarter.
     assert shown[:3] == [(1, STEPS), (2, 2 * STEPS), (3, 3 * STEPS)]
     assert rows == [1] * (4 * STEPS)
     want = [_render(engine, seed = seed)[0] for seed in (7, 8, 9, 10)]

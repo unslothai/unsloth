@@ -3511,6 +3511,8 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
+      /** The call stands word for word in a text of the chat: only a press on this card answers it. */
+      quoted?: boolean;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
@@ -3784,6 +3786,7 @@ type ChatRuntimeStore = {
     toolName?: string,
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
+    quoted?: boolean,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
@@ -7481,6 +7484,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     toolName,
     sandboxPaths,
     mcpConnection,
+    quoted,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7496,6 +7500,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           toolName,
           sandboxPaths,
           mcpConnection,
+          quoted,
         },
       },
     })),

@@ -57,6 +57,17 @@ def reader_mode() -> str:
     return "auto"
 
 
+def shared_memory_backend() -> dict[str, str]:
+    """DGX Spark (Linux): a copy from a freshly mapped file runs at 0.12 GB/s; pread reads at 3.9. Slower on Windows."""
+    from .host_pinning import cuda_is_integrated
+
+    if reader_mode() == "mmap" or sys.platform != "linux" or not cuda_is_integrated():
+        return {}
+    from safetensors import safe_open
+
+    return {"backend": "pread"} if _supports_backend(safe_open) else {}
+
+
 def pread_wanted(integrated_cuda: bool = False) -> bool:
     mode = reader_mode()
     if mode != "auto":
@@ -240,14 +251,6 @@ def _backend_for(filename: Any, diffusers: bool = False) -> Optional[str]:
         if to is not None and dominant in ("bfloat16", "float16", "float32") and dominant != to:
             return "pread"
     return None
-
-
-def open_options(path: Any) -> dict[str, str]:
-    """For a direct ``safe_open``, which the patched loaders do not cover."""
-    from safetensors import safe_open
-
-    pread = _supports_backend(safe_open) and _backend_for(path, diffusers = True) == "pread"
-    return {"backend": "pread"} if pread else {}
 
 
 def _core_pread_below(safe_open: Any) -> bool:

@@ -546,6 +546,7 @@ from routes import (
     external_import_router,
     inference_router,
     inference_studio_router,
+    mcp_agent_apps_router,
     mcp_servers_router,
     mcp_servers_public_router,
     openai_fine_tuning_router,
@@ -595,6 +596,7 @@ from routes.network_settings import router as network_settings_router
 from routes.settings import router as settings_router
 from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
+from routes.backup import router as backup_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -1187,6 +1189,9 @@ async def lifespan(app: FastAPI):
     from core.external_import.sync import sync_loop as external_import_sync_loop
 
     app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
+    from core.backup.jobs import backup_loop
+
+    app.state.backup_task = asyncio.create_task(backup_loop())
 
     # Initialize RSA key pair for API key encryption (external providers).
     _install_key_pair()
@@ -1294,7 +1299,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    for _task_name in ("idle_unload_task", "external_import_sync_task"):
+    for _task_name in ("idle_unload_task", "external_import_sync_task", "backup_task"):
         _idle_task = getattr(app.state, _task_name, None)
         if _idle_task is not None:
             _idle_task.cancel()
@@ -2391,6 +2396,7 @@ app.include_router(web_search_settings_router, prefix = "/api/settings/web-searc
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_agent_apps_router, prefix = "/api/mcp/agent-apps", tags = ["mcp"])
 app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
@@ -2412,6 +2418,7 @@ app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
+app.include_router(backup_router, prefix = "/api/backup", tags = ["backup"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
 app.include_router(training_history_router, prefix = "/api/train", tags = ["training-history"])
 app.include_router(hub_inventory_router, prefix = "/api/hub", tags = ["hub"])

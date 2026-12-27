@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -294,6 +295,7 @@ def test_a_shared_memory_chip_reads_the_hosted_file_into_memory_first(
     if not sp._supports_backend(safetensors.safe_open):
         pytest.skip("installed safetensors has no backend keyword")
     monkeypatch.delenv(sp.PREAD_ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(host_pinning, "cuda_is_integrated", lambda device = None: shared)
     real, seen = safetensors.safe_open, []
 
@@ -305,7 +307,6 @@ def test_a_shared_memory_chip_reads_the_hosted_file_into_memory_first(
     monkeypatch.setattr(safetensors, "safe_open", spy)
     path = tmp_path / "ck.safetensors"
     q, _s = _write_ckpt(path, _Tiny())
-    with sp.shared_memory_loads():
-        m = pq.load_fp8_transformer(_Tiny, _BASE, str(path), "cpu")
+    m = pq.load_fp8_transformer(_Tiny, _BASE, str(path), "cpu")
     assert seen == ["pread" if shared else None]
     assert torch.equal(getattr(m.blk.lin, pq.PREQUANT_ATTR)[0], q)
