@@ -45,6 +45,7 @@ interface NativeIntentState {
   imageDropOwners: Record<string, string>;
   audioDropOwners: Record<string, string>;
   videoDropOwners: Record<string, string>;
+  // By owner: the message box can be replaced while its file is still read.
   readingDrops: Record<string, number>;
   addIntent: (intent: NativeIntent) => void;
   addAttachments: (targetKey: string, intents: NativeIntent[]) => void;

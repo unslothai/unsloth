@@ -3443,6 +3443,7 @@ type NewThreadSwitchState = {
   // Two same-nonce switches can be in flight.
   attempt: number;
   draftAttempt: number;
+  // The draft epoch of the last unsent chat whose files are saved; null for a temporary chat or link.
   plainDraft: number | null;
   draftProject?: string | null;
   savedShown?: boolean;
@@ -3690,6 +3691,7 @@ function ThreadNewChatSwitch({
     const shouldClearAttachments = switchState.hasSwitched && !sameDraft && !returningToOwnChat;
     if (shouldClearAttachments && !(lastDraft && afterSaved)) useChatRuntimeStore.getState().giveUpDraft();
     if (savesFiles && !returningToOwnChat) {
+      // A temporary or saved chat in between leaves the saved copy, which would come back here.
       if (shouldClearAttachments && !sameProject) {
         void keepDraftFiles(composerDraftKey(NEW_CHAT_DRAFT_ID), []);
       }
