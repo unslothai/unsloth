@@ -2,12 +2,20 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { toast } from "@/lib/toast";
 
 import { DOWNLOAD_KIND } from "./constants";
+import { getDownloadTransportCapabilities } from "./api";
 import { downloadDirForRequest } from "./download-location";
-import { downloadManager } from "./download-manager-controller";
+import {
+  downloadManager,
+  jobKeyOf,
+  selectActiveJob,
+  subscribeJobListeners,
+  useDownloadManagerStore,
+} from "./download-manager-controller";
 import {
   scopedDownloadInventoryKind,
   scopedVariant,
@@ -17,6 +25,13 @@ import {
   useStagedDownloadQueues,
 } from "./staged-download-queue";
 import { stagedEntryTransferredBytes } from "./staged-download-progress";
+import {
+  STAGED_PARALLEL,
+  type StagedFailure,
+  StagedRun,
+  stagedEntriesInFlight,
+  stagedEntryKey,
+} from "./staged-run";
 import { useRepoDownload } from "./use-repo-download";
 
 export interface StagedDownloadProgress {
@@ -35,11 +50,22 @@ export interface StagedDownloadEntry {
   downloadDir?: string | null;
 }
 
-function entryKey(entry: StagedDownloadEntry): string {
-  return entry.ggufVariant
-    ? `${entry.repoId}|${entry.ggufVariant}`
-    : `${entry.repoId}|${[...entry.files].sort().join(",")}`;
-}
+const FAILURE_TOASTS: Partial<Record<StagedFailure, () => void>> = {
+  error: () =>
+    toast.error("Could not start the download", {
+      description: "Check the connection, then select the model again.",
+    }),
+  conflict: () =>
+    toast.info("Resume this download from Models", {
+      description:
+        "An earlier partial download used a different transport. Open the Model hub tab to resume or restart it.",
+    }),
+  busy: () =>
+    toast.info("Download already in progress", {
+      description:
+        "Reselect this model once the running download finishes to load it.",
+    }),
+};
 
 export function useStagedDownload({
   scopeId,
@@ -66,65 +92,47 @@ export function useStagedDownload({
     return () => publishStagedQueue(queueOwner, null);
   }, [queueOwner, queue, scopeId, publishQueue]);
 
-  const activeVariant = current
-    ? (current.ggufVariant ?? scopedVariant(scopeId))
-    : null;
-
-  const advance = useCallback(() => {
-    setQueue((rest) => {
-      const remaining = (rest ?? []).slice(1);
-      if (remaining.length > 0) return remaining;
-      return null;
-    });
-  }, []);
-
-  // Scoped picks share the "@scope" variant, so key by entry and generation.
-  const inFlight = useRef<{ key: string; generation: number } | null>(null);
+  const variantOf = useCallback(
+    (entry: StagedDownloadEntry) => entry.ggufVariant ?? scopedVariant(scopeId),
+    [scopeId],
+  );
   const generation = useRef(0);
-  const noticedGeneration = useRef<number | null>(null);
-  const isOurs = (variant: string | null | undefined) =>
-    (variant ?? null) === activeVariant &&
-    current !== null &&
-    inFlight.current !== null &&
-    inFlight.current.key === entryKey(current) &&
-    inFlight.current.generation === generation.current;
-
-  const job = useRepoDownload({
+  const run = useRef<{ generation: number; staged: StagedRun<StagedDownloadEntry> } | null>(null);
+  // One file at a time until the backend says there is no speed limit: it holds per download.
+  const [parallel, setParallel] = useState(1);
+  const staging = queue !== null;
+  useEffect(() => {
+    if (!staging) return;
+    let live = true;
+    void getDownloadTransportCapabilities().then(
+      (caps) => live && setParallel(caps.speed_limited === false ? STAGED_PARALLEL : 1),
+      () => live && setParallel(1),
+    );
+    return () => {
+      live = false;
+    };
+  }, [staging]);
+  const inFlight = useMemo(
+    () => stagedEntriesInFlight(queue ?? [], parallel),
+    [queue, parallel],
+  );
+  // Clears a stale transport conflict of the repo.
+  useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: current?.repoId ?? "__staged_download_idle__",
-    activeVariant,
-    // Listeners are per repo; sibling variants must not advance the queue.
-    onComplete: (variant) => {
-      if (!isOurs(variant)) return;
-      inFlight.current = null;
-      const remaining = (queue ?? []).slice(1);
-      advance();
-      if (remaining.length === 0) onReady();
-    },
-    onError: (variant) => {
-      if (!isOurs(variant)) return;
-      inFlight.current = null;
-      setQueue(null);
-      onCancelled?.();
-    },
-    onCancelled: (variant) => {
-      if (!isOurs(variant)) return;
-      inFlight.current = null;
-      setQueue(null);
-      onCancelled?.();
-    },
+    activeVariant: current ? variantOf(current) : null,
   });
 
+  const onReadyRef = useRef(onReady);
   const onCancelledRef = useRef(onCancelled);
-  onCancelledRef.current = onCancelled;
   const onResetRef = useRef(onReset);
   useEffect(() => {
+    onReadyRef.current = onReady;
+    onCancelledRef.current = onCancelled;
     onResetRef.current = onReset;
   });
+  // Written with every setQueue: two files can finish before the next render.
   const queueRef = useRef(queue);
-  useEffect(() => {
-    queueRef.current = queue;
-  });
   useEffect(
     () =>
       useStagedDownloadQueues.subscribe((state, previous) => {
@@ -137,79 +145,98 @@ export function useStagedDownload({
         }
         queueRef.current = null;
         generation.current += 1;
-        inFlight.current = null;
+        run.current?.staged.close();
+        run.current = null;
         setQueue(null);
         onResetRef.current?.();
       }),
     [],
   );
   useEffect(() => {
-    if (!current) return;
-    let active = true;
-    const started = { key: entryKey(current), generation: generation.current };
-    // Set before the request, so an immediate cancel hits this plan.
-    inFlight.current = started;
-    const laterEntry = noticedGeneration.current === generation.current;
-    noticedGeneration.current = generation.current;
-    void (async () => {
-      const outcome = await downloadManager.requestStart(
-        current.ggufVariant
-          ? {
-              kind: DOWNLOAD_KIND.MODEL,
-              repoId: current.repoId,
-              variant: current.ggufVariant,
-              expectedBytes: current.bytes,
-              skipXetNotice: laterEntry,
-              downloadDir: current.downloadDir,
-            }
-          : {
-              kind: DOWNLOAD_KIND.MODEL,
-              repoId: current.repoId,
-              variant: activeVariant,
-              inventoryKind: scopedDownloadInventoryKind(current.files),
-              expectedBytes: current.bytes,
-              scopeId,
-              files: current.files,
-              checkpoint: current.checkpoint,
-              skipXetNotice: laterEntry,
-              downloadDir: current.downloadDir,
+    if (inFlight.length === 0) return;
+    if (run.current?.generation !== generation.current) {
+      run.current?.staged.close();
+      const staged: StagedRun<StagedDownloadEntry> = new StagedRun({
+        start: (entry, first) =>
+          downloadManager.requestStart({
+            kind: DOWNLOAD_KIND.MODEL,
+            repoId: entry.repoId,
+            variant: variantOf(entry),
+            expectedBytes: entry.bytes,
+            skipXetNotice: !first,
+            downloadDir: entry.downloadDir,
+            ...(entry.ggufVariant
+              ? {}
+              : {
+                  inventoryKind: scopedDownloadInventoryKind(entry.files),
+                  scopeId,
+                  files: entry.files,
+                  checkpoint: entry.checkpoint,
+                }),
+          }),
+        cancel: (entry) =>
+          void downloadManager.cancel(
+            jobKeyOf(DOWNLOAD_KIND.MODEL, entry.repoId, variantOf(entry)),
+          ),
+        isRunning: (entry) =>
+          selectActiveJob(
+            useDownloadManagerStore.getState(),
+            DOWNLOAD_KIND.MODEL,
+            entry.repoId,
+            variantOf(entry),
+          ) !== null,
+        // Listeners are per repo; sibling variants must not advance the queue.
+        subscribe: (entry, handlers) => {
+          const ours = (variant: string | null | undefined) =>
+            (variant ?? null) === variantOf(entry);
+          return subscribeJobListeners(DOWNLOAD_KIND.MODEL, entry.repoId, {
+            onComplete: (variant, bytes) => {
+              if (ours(variant)) handlers.onComplete?.(variant, bytes);
             },
-      );
-      if (!active) return;
-      if (outcome === "started") return;
-      if (inFlight.current === started) inFlight.current = null;
-      if (outcome === "error") {
-        toast.error("Could not start the download", {
-          description: "Check the connection, then select the model again.",
-        });
-      } else if (outcome === "conflict") {
-        toast.info("Resume this download from Models", {
-          description:
-            "An earlier partial download used a different transport. Open the Model hub tab to resume or restart it.",
-        });
-      } else if (outcome === "busy") {
-        toast.info("Download already in progress", {
-          description:
-            "Reselect this model once the running download finishes to load it.",
-        });
-      }
-      setQueue(null);
-      onCancelledRef.current?.();
-    })();
-    return () => {
-      active = false;
-    };
-  }, [current, activeVariant, scopeId]);
+            onError: (variant) => {
+              if (ours(variant)) handlers.onError?.(variant);
+            },
+            onCancelled: (variant) => {
+              if (ours(variant)) handlers.onCancelled?.(variant);
+            },
+          });
+        },
+        onDone: (entry) => {
+          const key = stagedEntryKey(entry);
+          const rest = (queueRef.current ?? []).filter((e) => stagedEntryKey(e) !== key);
+          queueRef.current = rest.length > 0 ? rest : null;
+          setQueue(queueRef.current);
+          if (rest.length === 0) onReadyRef.current();
+        },
+        onStopped: (reason) => {
+          FAILURE_TOASTS[reason]?.();
+          queueRef.current = null;
+          setQueue(null);
+          onCancelledRef.current?.();
+        },
+      });
+      run.current = { generation: generation.current, staged };
+    }
+    run.current.staged.advance(inFlight);
+  }, [inFlight, scopeId, variantOf]);
+  useEffect(
+    () => () => {
+      run.current?.staged.close();
+      run.current = null;
+    },
+    [],
+  );
 
   const stage = useCallback((entries: StagedDownloadEntry[]): number => {
     generation.current += 1;
-    inFlight.current = null;
+    run.current?.staged.close();
+    run.current = null;
     const downloadDir = downloadDirForRequest() ?? null;
-    setQueue(
+    queueRef.current =
       entries.length > 0
         ? entries.map((entry) => ({ downloadDir, ...entry }))
-        : null,
-    );
+        : null;
+    setQueue(queueRef.current);
     setStaged({
       bytes: entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0),
       plan: generation.current,
@@ -218,22 +245,28 @@ export function useStagedDownload({
   }, []);
 
   const remainingBytes = (queue ?? []).reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
-  const [lastMeasured, setLastMeasured] = useState<{
-    entry: StagedDownloadEntry | null;
-    bytes: number;
-  }>({ entry: null, bytes: 0 });
-  const previousBytes = current && lastMeasured.entry === current ? lastMeasured.bytes : 0;
-  const currentBytes = current
-    ? stagedEntryTransferredBytes(current.bytes, job.progress, previousBytes)
-    : 0;
-  if (
-    current &&
-    job.progress &&
-    job.progress.measuredTransfer !== false &&
-    (lastMeasured.entry !== current || lastMeasured.bytes !== currentBytes)
-  ) {
-    setLastMeasured({ entry: current, bytes: currentBytes });
+  const jobs = useDownloadManagerStore(
+    useShallow((state) =>
+      inFlight.map((entry) =>
+        selectActiveJob(state, DOWNLOAD_KIND.MODEL, entry.repoId, variantOf(entry)),
+      ),
+    ),
+  );
+  const [measured, setMeasured] = useState<Record<string, number>>({});
+  const transferred = inFlight.map((entry, i) => {
+    const key = `${staged.plan}|${stagedEntryKey(entry)}`;
+    const job = jobs[i];
+    const bytes = stagedEntryTransferredBytes(entry.bytes, job, measured[key]);
+    return { key, bytes, fresh: job !== null && job.measuredTransfer !== false };
+  });
+  if (transferred.some(({ key, bytes, fresh }) => fresh && measured[key] !== bytes)) {
+    setMeasured(
+      Object.fromEntries(
+        transferred.map(({ key, bytes, fresh }) => [key, fresh ? bytes : (measured[key] ?? 0)]),
+      ),
+    );
   }
+  const currentBytes = transferred.reduce((sum, { bytes }) => sum + bytes, 0);
   const downloadedBytes = queue ? Math.max(0, staged.bytes - remainingBytes) + currentBytes : 0;
   const totalBytes = queue ? staged.bytes : 0;
   const plan = staged.plan;
@@ -242,5 +275,5 @@ export function useStagedDownload({
     [downloadedBytes, totalBytes, plan],
   );
 
-  return { stage, remaining: queue, staging: queue !== null, progress };
+  return { stage, remaining: queue, staging, progress };
 }
