@@ -6446,6 +6446,7 @@ class SdCppDiffusionBackend:
                 real_files = True,
                 family = getattr(state.family, "name", None),
                 kept = copies,
+                flux2_inner_dim = state.flux2_inner_dim,
             )
             return [
                 {"path": f"{stage.name}/{Path(m.path).name}", "multiplier": float(m.weight)}
@@ -6983,6 +6984,7 @@ class SdCppDiffusionBackend:
                     Path(tmpdir) / "loras",
                     family = getattr(state.family, "name", None),
                     kept = state.lora_copies,
+                    flux2_inner_dim = state.flux2_inner_dim,
                 )
                 eff_prompt = diffusion_lora.inject_prompt_tags(prompt, materialized)
                 lora_dir = str(Path(tmpdir) / "loras")
