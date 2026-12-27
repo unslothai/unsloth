@@ -43,7 +43,7 @@ def _packaged_zones() -> str | None:
 
 
 def time_zone_env() -> dict[str, str]:
-    # The Windows C runtime reads "America/Los_Angeles" as UTC.
+    # The Windows CRT reads "America/Los_Angeles" as UTC.
     if sys.platform == "win32":
         return {}
     zone = _REQUESTED.get()

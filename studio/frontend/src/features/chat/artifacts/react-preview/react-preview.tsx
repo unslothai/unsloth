@@ -57,6 +57,7 @@ export function ReactPreview({
   onOutputCountChange,
   onFixWithModel,
   onFrameReady,
+  onUsedChange,
 }: {
   source: string;
   lang: "jsx" | "tsx";
@@ -67,6 +68,7 @@ export function ReactPreview({
   onOutputCountChange?: (counts: { errors: number; total: number }) => void;
   onFixWithModel?: (prompt: string) => void;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
+  onUsedChange?: (used: boolean) => void;
 }) {
   const t = useT();
   const key = `${lang}\u0000${source}`;
@@ -123,6 +125,7 @@ export function ReactPreview({
       onOutputCountChange={onOutputCountChange}
       onFixWithModel={onFixWithModel}
       onFrameReady={onFrameReady}
+      onUsedChange={onUsedChange}
     />
   );
 }

@@ -25,7 +25,7 @@ export function makePinRank(
   return (key) => pinIndex.get(key) ?? Number.MAX_SAFE_INTEGER;
 }
 
-// Hub ids match case-insensitively, but local paths keep their case.
+// Hub ids ignore case, but local paths keep it.
 function foldPinId(id: string, local: boolean): string {
   return local ? id.trim() : id.trim().toLowerCase();
 }
@@ -110,7 +110,7 @@ function writePinned(pinned: string[]): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(pinned));
   } catch {
-    // Ignore unavailable storage; the server copy still has them.
+    // Ignore unavailable storage: the server has them.
   }
 }
 
@@ -125,15 +125,14 @@ function sameOrder(a: readonly string[], b: readonly string[]): boolean {
 interface PinnedModelsState {
   pinned: string[];
   togglePinned: (repoId: string, quant?: string) => void;
-  /** Also drops per-quant pins, which could not be unpinned otherwise. */
+  /** Also drops per-quant pins, else impossible to unpin. */
   unpinRepo: (repoId: string) => void;
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
-  /** Moves a Hub row: its exact pin, else every quant pin covering it. */
   moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
-  /** Idempotent: only the first of drop and dragend decides. */
+  /** Only the first of drop and dragend decides. */
   endPinnedDrag: (commit: boolean) => void;
 }
 
@@ -192,7 +191,7 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const targetIndex = rank(targetId);
       const target = state.pinned[targetIndex];
       if (!from || !target) return state;
-      // A quant left behind would keep the row at its old rank.
+      // A left-behind quant would keep the row's old rank.
       const isMoving = (key: string) =>
         from === fromId ? key === from : pinCoversId([key], fromId);
       if (isMoving(target)) return state;

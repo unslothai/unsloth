@@ -279,7 +279,7 @@ def test_generation_defaults_wan_is_segment_not_substring():
     assert default_video_generation_params("wan2.2-ti2v-5b-Q4_K_M.gguf") == (20, 5.0)
     assert default_video_generation_params(None, "Wan-AI/Wan2.2-T2V-A14B") == (20, 3.5)
     assert default_video_generation_params("ltxv-2.3-distilled") == (8, 1.0)
-    assert default_video_generation_params("Lightricks/LTXV-2.3") == (40, 4.0)
+    assert default_video_generation_params("Lightricks/LTXV-2.3") == (30, 4.0)
 
 
 def test_wan_size_tables_present():

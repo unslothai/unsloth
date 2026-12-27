@@ -8,7 +8,7 @@ import {
 import { CodeMirrorEditor } from '@jupyterlab/codemirror';
 import { INotebookTracker } from '@jupyterlab/notebook';
 
-/** JupyterLab centers tall cells and no setting changes that, so align the cell top to the viewport. */
+/** JupyterLab centers tall cells with no setting for it, so align the cell top. */
 const cellNavPlugin: JupyterFrontEndPlugin<void> = {
   id: 'unsloth-jupyterlab:cell-nav',
   description:

@@ -9,7 +9,6 @@ import {
 import { normalizeChatGenerationChunkPayload } from "./chat-generation-api";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
-// These helpers are API-layer-only, deliberately not in public barrels.
 // eslint-disable-next-line no-restricted-imports
 import {
   abortError,
@@ -85,7 +84,6 @@ export type ChatHistoryUpdatedDetail = {
   coalesce?: boolean;
 };
 
-// Bounds the request so a wedged socket cannot stall readers waiting on the write.
 const THREAD_WRITE_TIMEOUT_MS = 30_000;
 
 export type OwnChatHistoryWrite = {
@@ -128,7 +126,7 @@ function publishOwnChatHistoryWrite(
     try {
       listener(write);
     } catch {
-      // A listener failing must not fail the write that already landed.
+      // A failing listener must not fail the landed write.
     }
   }
 }
@@ -153,7 +151,7 @@ async function threadWriteFetch(
       forgetThreadReads(affected);
     }
   }
-  // AbortSignal.any needs Safari 17.4, so link the signals by hand.
+  // AbortSignal.any needs Safari 17.4: link signals by hand.
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (caller.aborted) abort();
@@ -197,7 +195,7 @@ const NAMES_RATE_LIMIT =
 const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
 
 class ProviderStreamError extends Error {
-  /** Undefined for a used-up quota or terminal error, which no wait clears. */
+  /** Undefined when no wait clears the error. */
   readonly providerStatus: number | undefined;
   readonly retryAfter: string | undefined;
   constructor({ message = "", type, code, retry_after, metadata }: StreamErrorFrame) {
@@ -250,7 +248,7 @@ export class GenerationLengthError extends Error {
   }
 }
 
-/** Use `coalesce` only for per-chunk streaming saves, never for structural changes. */
+/** `coalesce` is only for per-chunk streaming saves, never structural changes. */
 export function notifyChatHistoryUpdated(
   detail: ChatHistoryUpdatedDetail = {},
 ): void {
@@ -387,7 +385,7 @@ export class LoadModelError extends Error {
   }
 }
 
-/** Only the two padded routes may pass `paddedLabel`: truncation is legitimate elsewhere. */
+/** Only the two padded routes may pass `paddedLabel`: elsewhere truncation is valid. */
 async function parseJsonOrThrow<T>(
   response: Response,
   paddedLabel?: string,
@@ -437,7 +435,7 @@ function isApiMonitorEntry(
   return typeof entry?.id === "string" && typeof entry.endpoint === "string";
 }
 
-// Reject truncated 2xx bodies here: callers merge in a React state updater, where a throw replaces the page.
+// Reject truncated 2xx here: callers merge in a React state updater, where a throw replaces the page.
 export async function getApiMonitor(): Promise<ApiMonitorResponse> {
   const response = await authFetch("/api/inference/monitor");
   const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
@@ -477,13 +475,13 @@ export async function deleteApiMonitorEntry(id: string): Promise<void> {
 
 export interface ActiveGenerationsResponse {
   count: number;
-  /** May be shorter than `count` before a first turn's thread id is persisted. */
+  /** May lag `count` until a first turn's thread id persists. */
   thread_ids: string[];
   active?: { thread_id: string | null; kind?: string }[];
   parallel_slots: number;
 }
 
-/** Unlike runningByThreadId, this sees chats after a reload and in other tabs. */
+/** Unlike runningByThreadId, sees chats after a reload and in other tabs. */
 export async function getActiveGenerations(
   model?: string,
 ): Promise<ActiveGenerationsResponse> {
@@ -497,14 +495,13 @@ export async function loadModel(
   options?: {
     signal?: AbortSignal;
     onRequestStart?: () => void;
-    /** Awaited after the token prompt and abort check. */
     beforeRequest?: () => Promise<void>;
-    /** Chat ignores its own loads when reconciling, so name the runtime taking the slot. */
+    /** Chat ignores its own loads on reconcile, so name the slot's new runtime. */
     runtime?: ModelRuntime;
   },
 ): Promise<LoadModelResponse> {
   const preparedToken = await prepareHfTokenForUse(payload.hf_token);
-  // Tagged so auto-load can tell a user cancellation from a backend rejection.
+  // Tagged so auto-load can tell user cancels from backend rejections.
   if (!preparedToken.proceed)
     throw Object.assign(new Error("Model load cancelled."), {
       unslothUserCancelled: true,
@@ -553,7 +550,7 @@ export async function countChatInputTokens(payload: {
   studio_tool_history?: boolean;
   run_tools_locally?: boolean;
   breakdown?: boolean;
-  // `model` is informational: the endpoint counts with whatever is resident.
+  // `model` is informational: the endpoint counts with the resident one.
 }, serializedPayload = JSON.stringify(payload)): Promise<ChatCountTokensResponse> {
   const response = await authFetch("/api/inference/chat/count_tokens", {
     method: "POST",
@@ -613,7 +610,7 @@ export async function fetchGgufStagedMetadata(payload: {
   layerCount: number | null;
   moeLayerCount: number | null;
   isDiffusion: boolean;
-  /** When true, callers picking a GPU split must assume possibly-diffusion. */
+  /** If true, GPU split pickers must assume possible diffusion. */
   diffusionUnknown: boolean;
 }> {
   let nativePathLease: string | null = null;
@@ -691,7 +688,7 @@ export async function resolveToolConfirmation(
   });
   if (response.status === 404) throw new ToolApprovalGoneError();
   const parsed = await parseJsonOrThrow<{ resolved?: boolean; full_access_granted?: boolean }>(response);
-  // An older server may allow this call but ignore the full-access upgrade.
+  // Older servers may ignore the full-access upgrade.
   return getAuthSessionEpoch() === epoch && parsed.resolved === true &&
     (!fullAccess || parsed.full_access_granted === true);
 }
@@ -845,7 +842,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
-  /** Incomplete snapshot: counting it as downloaded makes a click re-download everything. */
+  /** Incomplete: if treated as downloaded, a click re-downloads it all. */
   partial?: boolean;
   partial_resumable?: boolean;
   /** A single-file checkpoint is not a pipeline load unless curated. */
@@ -966,7 +963,7 @@ function noteAdvertisedPatchGuards(data: unknown): void {
 
 let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
 
-/** Concurrent callers share one request only until the current code has run, so none misses its own change. */
+/** Callers share a request only until current code has run: none misses its change. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;
@@ -1064,7 +1061,7 @@ export async function fetchSidebarRows(
     limit: request.limit,
     cursor: request.cursor,
   };
-  // Only when asked for: a server without sleep rejects a field it does not know.
+  // Only when asked: servers without sleep reject unknown fields.
   const sent = request.sleeping ? body : { ...body, sleeping: undefined };
   const response = await authFetch("/api/chat/sidebar/rows", {
     method: "POST",
@@ -1301,7 +1298,7 @@ export interface UpdateChatThreadOptions {
   signal?: AbortSignal;
 }
 
-/** `settings` replaces the whole snapshot; `settingsPatch` applies only the fields it names. */
+/** `settings` replaces the whole snapshot; `settingsPatch` applies only its named fields. */
 export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsPatch?: ThreadRecord["settings"];
   settingsDefaults?: ThreadRecord["settings"];
@@ -1768,7 +1765,7 @@ export async function batchListChatMessages(
 }
 
 export interface ChatSearchMessages {
-  /** Threads still at their known revision are left out. */
+  /** Omits threads still at their known revision. */
   messages: Map<string, MessageRecord[]>;
   revisions: Map<string, string>;
 }
@@ -1831,7 +1828,7 @@ export async function getChatMessage(
   return message;
 }
 
-/** Set by routes/chat_history.py; exposed through CORS in main.py. */
+/** Must match routes/chat_history.py and CORS in main.py. */
 const CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind";
 const CONFLICT_KIND_PROTECTED = "protected";
 const CONFLICT_KIND_MISSING = "missing";
@@ -1872,12 +1869,11 @@ export async function saveChatMessage(
     },
     [message.threadId],
   );
-  // A 409 is a protected message or a thread-id collision; only the header tells.
+  // 409: protected message or thread-id collision; only the header tells.
   if (
     response.status === 409 &&
     response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_PROTECTED
   ) {
-    // Read here: a body is single-use.
     const body = await response.json().catch(() => null);
     throw new ChatMessageProtectedError(
       message.threadId,
@@ -1901,11 +1897,11 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
-    /** Ids left out as already stored; the backend refuses the save if it lacks one. */
+    /** Ids omitted as already stored; the backend refuses the save if it lacks one. */
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
-  // Deletes always echo: publishForkBoundary reads the stored rows back.
+  // Deletes always echo: publishForkBoundary rereads stored rows.
   const skipEcho =
     options.echo === false &&
     options.pruneMissing !== true &&
@@ -2036,7 +2032,7 @@ export async function listChatImportLedger(): Promise<Set<string>> {
 export interface RecordChatImportLedgerResult {
   accepted: number;
   inserted: number;
-  // False on old backends so the caller does not poison the localStorage hint.
+  // False on old backends, to not poison the localStorage hint.
   supported: boolean;
 }
 
@@ -2155,15 +2151,15 @@ export async function listGgufVariants(
 export interface KvCacheEstimate {
   kv_bytes: number | null;
   weights_bytes: number | null;
-  /** Part of weights_bytes but never on the GPU. */
+  /** In weights_bytes but never on the GPU. */
   lookup_table_bytes?: number | null;
   native_context: number | null;
   spec_bytes: number | null;
   n_ctx: number | null;
   projector_bytes: number | null;
-  /** True when a drafter went unpriced, so the total is only a floor. */
+  /** An unpriced drafter makes the total only a floor. */
   spec_unpriced: boolean;
-  /** Host-heap share of kv_bytes; a VRAM figure must subtract it. */
+  /** Host-heap share of kv_bytes; VRAM figures must subtract it. */
   kv_checkpoint_bytes: number | null;
   /** Drafter weights within spec_bytes; auto-fit softening must not cover them. */
   spec_fixed_bytes: number | null;
@@ -2171,9 +2167,9 @@ export interface KvCacheEstimate {
   gpu_bytes: number | null;
   total_bytes: number | null;
   gpu_floor_bytes: number | null;
-  /** False only when the loader is free to shrink context to fit; an inherited LLAMA_ARG_CTX_SIZE is kept. */
+  /** False only if the loader may shrink context; inherited LLAMA_ARG_CTX_SIZE is kept. */
   context_is_pinned: boolean | null;
-  /** An inherited LLAMA_ARG_DEVICE confines the launch to the cards it names. */
+  /** Inherited LLAMA_ARG_DEVICE confines the launch to its named cards. */
   inherited_device_pin: boolean | null;
 }
 
@@ -2216,7 +2212,7 @@ export async function estimateKvCache(
   // Send 1 too: omission means the server's multi-slot default.
   if (nParallel && nParallel > 0) params.set("n_parallel", String(nParallel));
   if (speculativeType) params.set("speculative_type", speculativeType);
-  // Zero is a real choice for both, so do not test truthiness.
+  // Zero is valid for both: no truthiness test.
   if (specDraftNMax != null && specDraftNMax >= 0)
     params.set("spec_draft_n_max", String(specDraftNMax));
   if (specDraftCacheType)
@@ -2372,7 +2368,7 @@ export function createReasoningOnlyLengthCheck({
         sawReasoningContent &&
         !sawAssistantContent
       ) {
-        // Backend substitutes context length for Max Tokens "Max", so equal means unset.
+        // Backend sends Max Tokens "Max" as context length: equal means unset.
         throw new GenerationLengthError(
           providerReportedWindow
             ? "context_window"
@@ -2392,7 +2388,7 @@ export function createReasoningOnlyLengthCheck({
 const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
 const RESUME_WINDOW_MS = 10 * 60_000;
 
-/** Plain-http LAN pages lack randomUUID, as they are not a secure context. */
+/** Plain-http LAN pages lack randomUUID: not secure contexts. */
 export function newResumableStreamId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -2410,7 +2406,7 @@ async function resumeChatStream(
   streamId: string,
   offset: number,
   signal: AbortSignal,
-  // A POST still queued is not reserved yet, so its 404 is not final.
+  // Queued POSTs aren't reserved yet: their 404 isn't final.
   notYetReserved = false,
   deadline = Date.now() + RESUME_WINDOW_MS,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
@@ -2463,7 +2459,7 @@ export async function* streamChatCompletions(
         body: JSON.stringify(payload),
         signal,
       },
-      // A resent POST would start a second generation.
+      // A resent POST starts a second generation.
       streamId ? { retryNetworkErrors: false } : undefined,
     );
 
@@ -2526,7 +2522,7 @@ export async function* streamChatCompletions(
       }
       const { done, value } = chunk;
       if (done) {
-        // A clean close can be a proxy cut; finish_reason also arrives per tool round.
+        // A clean close may be a proxy cut; finish_reason also ends tool rounds.
         const reattached = await reattach();
         if (reattached === true) continue;
         if (!reattached || !sawTerminalSignal) {
@@ -2584,7 +2580,7 @@ export async function* streamChatCompletions(
     }
   } finally {
     signal.removeEventListener("abort", stopStream);
-    // Cancelling after [DONE] can mark a finished request cancelled.
+    // Cancel after [DONE] may mark a finished request cancelled.
     if (!completed) {
       if (!signal.aborted) stopStream();
       try {
@@ -2613,7 +2609,7 @@ export async function completeChat(
     signal: options.signal,
     headers: {
       "Content-Type": "application/json",
-      // A speech model would echo the prompt back as content.
+      // Speech models would echo the prompt as content.
       "X-Unsloth-Require-Text": "1",
       ...chatModelHeader(payload),
     },

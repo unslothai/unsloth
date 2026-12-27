@@ -677,7 +677,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
 
     diffusers = types.ModuleType("diffusers")
     diffusers.GGUFQuantizationConfig = lambda compute_dtype = None: ("quant", compute_dtype)
@@ -1767,6 +1767,21 @@ def test_pipeline_load_uses_logical_identity_for_a_commit_named_snapshot(fake_ru
     assert status["display_repo_id"] == "Lightricks/LTX-2-Distilled"
     assert status["defaults"]["steps"] == 8
     assert status["defaults"]["guidance"] == 1.0
+
+
+def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
+    (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = "ltx-2.3-22b-dev-Q4_K_M.gguf",
+        base_repo = "Lightricks/LTX-2",
+        family_override = "ltx-2",
+    )
+    assert (status["defaults"]["steps"], status["defaults"]["guidance"]) == (30, 4.0)
+    backend.generate(prompt = "a fox in the snow", num_frames = 9)
+    called = backend._state.pipe.last_kwargs
+    assert (called["num_inference_steps"], called["guidance_scale"]) == (30, 4.0)
 
 
 def test_hv15_cancel_unwinds_scheduler_loop(fake_runtime):

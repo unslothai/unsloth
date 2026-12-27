@@ -14,7 +14,7 @@ DEFAULT_MAX_ROWS = 4
 SEAL_TIMEOUT_S = 10.0
 DECODE_LAYER = "video_batch_per_row"
 
-# Wan pipelines: they denoise any batch with one generator per row and no per-row state outside the latents.
+# Wan takes one generator per row and keeps no per-row state outside latents.
 WAN_FAMILIES = frozenset(
     {
         "wan2.2-ti2v-5b",
@@ -23,10 +23,10 @@ WAN_FAMILIES = frozenset(
         "wan2.1-t2v-14b",
     }
 )
-# LTX-2.5's sampler draws each row's renoise from that row's own generator (per_row_noise).
+# LTX-2.5's sampler renoises each row from its own generator (per_row_noise).
 LTX25_FAMILY = "ltx-2.5"
 BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
-# No image encoder here: a row's only image conditioning is its own first-frame latent.
+# No image encoder here: a row's only image conditioning is its first-frame latent.
 FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
 # Opt-in: batched LTX-2.5 image-to-video clips drift from solo renders and have no quality gate.
 LTX25_I2V_ENV = "UNSLOTH_VIDEO_BATCH_LTX25_I2V"
@@ -56,7 +56,7 @@ WAN_AUTO_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
 AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes whose quality gate passed; force runs any size.
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
-# On a streamed load the weight stream dominates, so an eager batch beats one compiled clip at a time.
+# On a streamed load the weight stream dominates, so an eager batch beats compiled clips one by one.
 EAGER_STREAMED_FAMILIES = frozenset({LTX25_FAMILY})
 SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
 SPLIT_ENV = "UNSLOTH_VIDEO_BATCH_SPLIT"
@@ -119,7 +119,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
     if fam.name == LTX25_FAMILY and getattr(
         getattr(state, "pipe", None), "_unsloth_ltx25_dev", False
     ):
-        # Unmeasured: the dev DiT runs CFG plus STG, a different cost and guidance path.
+        # Unmeasured: the dev DiT runs CFG plus STG.
         return "the LTX-2.5 dev DiT renders one clip per denoise"
     if chosen == "auto" and fam.name not in AUTO_FAMILIES:
         return "this family batches only when forced (UNSLOTH_VIDEO_BATCH=force)"
@@ -141,7 +141,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
     auto_eager = eager and fam.name in EAGER_STREAMED_FAMILIES and streamed_load(state)
     for module in _denoisers(pipe):
         why = compiled_denoiser(module)
-        # Wan, forced too: an eager batch loses the compiled fusions and rows drift from solo.
+        # Wan, forced too: an eager batch loses compiled fusions and rows drift from solo.
         if (
             why is not None
             and not resident
@@ -157,7 +157,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
             return f"activation scales come from the whole call ({scaled})"
     noisy = stochastic_sampler(getattr(pipe, "scheduler", None))
     if noisy is not None:
-        # Stepped without a generator, a batch would draw every row's noise from one stream.
+        # Without a generator, a batch would draw all rows' noise from one stream.
         return f"the sampler draws fresh noise every step ({noisy})"
     if chosen == "auto" and not streamed_load(state) and not resident:
         return "only a Low VRAM load is measured faster batched"
@@ -345,7 +345,7 @@ def eager_batch_available() -> bool:
 
 
 def eager_render(pipe: Any, compiled_ready: bool = False):
-    """compiled_ready: compiled blocks replay idle-built graphs; otherwise they run eager."""
+    """compiled_ready: compiled blocks replay idle-built graphs; else they run eager."""
     import contextlib
 
     @contextlib.contextmanager
@@ -438,7 +438,7 @@ def request_decline_reason(
 
 
 def batch_guidance_2(fam: Any, guidance_2: Any) -> Any:
-    """Only a second-expert family reads guidance_2; None elsewhere keeps it from splitting batch keys."""
+    """Only second-expert families read guidance_2; None elsewhere avoids splitting batch keys."""
     return guidance_2 if getattr(fam, "cfg2_kwarg", None) else None
 
 
@@ -475,7 +475,7 @@ def request_key(
 
 
 class BatchDoesNotFit(RuntimeError):
-    """The batch's denoise would not fit beside the load's weights; its clips render one at a time instead."""
+    """The batch's denoise would not fit beside the load's weights, so its clips render one by one."""
 
 
 @dataclass
@@ -491,7 +491,7 @@ class Rider:
     outcome: Optional[dict] = None
     # Set once its clip is being saved: a later Stop cannot discard it.
     closed: bool = False
-    # Its clip and outcome are persisted as this account, not the job's.
+    # Its clip and outcome are saved as this account, not the job's.
     account: Any = None
     recorded: bool = False
     first_frame: Any = None
@@ -564,7 +564,7 @@ def _one_encoder_pass(encode: Any, rows: list) -> Any:
             break
         probe = getattr(fn, "is_cached", None)
         wrapped = getattr(fn, "__wrapped__", None)
-        # Look only behind a wrapper known to pass the call through unchanged (the prompt cache).
+        # Look only behind a wrapper known to pass calls through unchanged (the prompt cache).
         if not callable(probe) or wrapped is None:
             return contextlib.nullcontext()
         probes.append(probe)
@@ -585,7 +585,7 @@ def _one_encoder_pass(encode: Any, rows: list) -> Any:
 
 
 def per_row_encode(pipe: Any):
-    """The text encoder sees one prompt per call, as in a solo render, so embeddings do not drift."""
+    """The text encoder sees one prompt per call, as in solo renders, so embeddings do not drift."""
     import contextlib
 
     @contextlib.contextmanager
@@ -722,7 +722,7 @@ def per_row_first_frame(pipe: Any, images: list):
 
 
 def per_row_ltx25_conditions(runner: Any, images: list):
-    """Gives each row its own prepare_latents call; stock Diffusers shares one condition list and generator[0]."""
+    """One prepare_latents call per row; stock Diffusers shares one condition list and generator[0]."""
     import contextlib
 
     @contextlib.contextmanager

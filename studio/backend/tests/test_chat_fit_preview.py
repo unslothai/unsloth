@@ -53,13 +53,13 @@ def test_chat_fit_prices_one_gpu_and_keeps_profile_preference(monkeypatch, mode,
 
 def test_chat_fit_refuses_to_recommend_while_chat_is_loading(monkeypatch):
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
-    monkeypatch.setattr(gpu_residency, "_free_mib_by_gpu", lambda: (None, "gpu_unknown"))
     monkeypatch.setattr(gpu_residency, "chat_load_in_flight", lambda: True)
 
-    async def estimate(_request, *_args):
-        return EstimateMemoryResponse(available = False, reason = "not_downloaded")
+    def unexpected_probe(*_args):
+        pytest.fail("A preview during a chat load should not inspect models or hardware.")
 
-    monkeypatch.setattr(inference, "estimate_memory", estimate)
+    monkeypatch.setattr(gpu_residency, "_free_mib_by_gpu", unexpected_probe)
+    monkeypatch.setattr(inference, "estimate_memory", unexpected_probe)
     request = ChatFitPreviewRequest(
         model_path = "org/model",
         gguf_variant = "Q4_K_M",

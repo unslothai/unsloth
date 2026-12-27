@@ -137,7 +137,7 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
-  // The grid transition starts after React commits 0fr, so add the backstop margin.
+  // Grid transition starts after React commits 0fr, so add the backstop margin.
   const lockScroll = useCollapseScrollLock(
     collapsibleRef,
     GRID_COLLAPSE_REASONING_ENABLED
@@ -150,7 +150,7 @@ function ReasoningRoot({
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      // Stops native scroll anchoring moving the header as a long transcript opens.
+      // Stops scroll anchoring moving the header as a long transcript opens.
       lockScroll();
       if (!isControlled) {
         setUncontrolledOpen(open);
@@ -255,7 +255,7 @@ function ReasoningContent({
   streaming,
   ...props
 }: ComponentProps<typeof CollapsibleContent> & { streaming?: boolean }) {
-  // Colour and size live on ReasoningText: the folded-round path skips this wrapper.
+  // Colour and size sit on ReasoningText: folded rounds skip this wrapper.
   const shared = cn(
     "aui-reasoning-content relative min-w-0 overflow-hidden supports-[overflow:clip]:overflow-x-visible supports-[overflow:clip]:overflow-y-clip outline-none",
     "group/collapsible-content ease-out",
@@ -398,7 +398,7 @@ function useReasoningTranscriptMode({
   }>({ messageId, active: wantsWindow });
   useEffect(() => {
     if (!session.anchor) return;
-    // First mount only: reopening must not replay the threshold reading position.
+    // First mount only: reopening must not replay the threshold position.
     const timer = setTimeout(
       () => setSession((current) => ({ ...current, anchor: undefined })),
       0,
@@ -507,7 +507,6 @@ function ReasoningTail({
   children,
 }: {
   capped: boolean;
-  /** Uncapped, but keeps the capped spacing so nothing shifts. */
   expanded: boolean;
   streaming: boolean;
   onOverflowChange: (overflowing: boolean) => void;
@@ -664,7 +663,7 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
     (message) => endsFoldedSpan(message.parts, endIndex),
     [endIndex],
   );
-  // Hidden, not unmounted, so text keeps streaming in while the lead is closed.
+  // Hidden, not unmounted, so text keeps streaming while closed.
   return (
     <div
       ref={reasoningContentRef}
@@ -789,7 +788,7 @@ const ReasoningGroupBlock = ({
     }
   }, [isReasoningStreaming]);
 
-  // Adjusted during render so no stale open paints; regenerate reuses this instance.
+  // Set during render so no stale open paints; regenerate reuses this instance.
   const [wasStreaming, setWasStreaming] = useState(isReasoningStreaming);
   if (wasStreaming !== isReasoningStreaming) {
     setWasStreaming(isReasoningStreaming);
@@ -833,7 +832,7 @@ const ReasoningGroupBlock = ({
         : 0,
     [foldLead, endIndex, toolConfirmations],
   );
-  // Folded rounds have no Copy of their own, so the lead's Copy includes them.
+  // The lead's Copy includes folded rounds, which have none.
   const copyEndIndex = useMessageMemo(
     (message) => (foldLead ? foldEnd(message.parts, endIndex) - 1 : endIndex),
     [foldLead, endIndex],

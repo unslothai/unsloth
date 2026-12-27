@@ -74,9 +74,23 @@ EXPORT_PAYLOADS = {
     ("POST", "/api/export/export/gguf"): {"success": True, "message": f"Saved to {OUT}/x"},
 }
 
+APP = {"app_id": "a1", "app": "Chat"}
+APP_PAYLOADS = {
+    ("GET", "/api/mcp/agent-apps/tools"): {
+        "apps": [{**APP, "tools": [], "problem": "Not reachable"}],
+        "tools": [
+            {**APP, "tool": "send", "description": "Send", "input_schema": {}}
+            | {"needs_permission": True}
+        ],
+    },
+    ("POST", "/api/mcp/agent-apps/call"): {"text": "sent", "images": [], "is_error": False},
+}
+
 # tool name -> (fake Studio routes, tool arguments), or a list of them
 CASES: dict[str, Any] = {
     "studio_status": (STATUS_PAYLOADS, {}),
+    "find_app_tools": (APP_PAYLOADS, {"query": "send"}),
+    "use_app_tool": (APP_PAYLOADS, {"app_id": "a1", "tool": "send"}),
     "list_models": [
         (MODELS_PAYLOADS, {"model": "unsloth/Qwen3-0.6B"}),
         (MODELS_PAYLOADS, {"source": "catalog"}),
@@ -150,6 +164,8 @@ MODEL_TEXT = {
     "get_job": {"data_rows"},
     "list_media": {"text"},
     "analyze_audio": {"transcript"},
+    "find_app_tools": {"app_id", "app", "tool", "description"},
+    "use_app_tool": {"text"},
 }
 
 

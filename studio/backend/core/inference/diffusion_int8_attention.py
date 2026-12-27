@@ -51,14 +51,14 @@ INT8_ATTENTION_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL"
 IMPL_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL"
 # 0 adds the sink path's clipped keys back in a separate launch after the kernel.
 RESID_FOLD_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_RESID_FOLD"
-# Head dim 64 is left out because folding makes its nq 2 configs spill registers.
+# Head dim 64 is left out: folding makes its nq 2 configs spill.
 RESID_FOLD_HEAD_DIMS = (128,)
 BACKEND = "unsloth_int8"
 _OP = "unsloth_studio::int8_attention_nhd"
 HEAD_DIMS = (64, 128)
 RACE_MARGIN = 0.98
 RACE_TOKENS = (4096, 1024)
-# Replaces RACE_TOKENS per DiT class: H3 video runs 15k-45k tokens and A100 lost at 4096 but won at 27k.
+# Replaces RACE_TOKENS per DiT class: H3 video runs far longer sequences.
 FAMILY_RACE_TOKENS: dict = {
     "MiniMaxH3Transformer3DModel": (16384, 8192),
 }
@@ -68,7 +68,7 @@ SHARP_GAIN = 5.0
 MIN_SHARP_COSINE = 0.99
 LOG2E = 1.4426950408889634
 
-# Keep one bn per head dim so output does not depend on the card; qkw, pvw and spread move no output bit.
+# One bn per head dim keeps output card-independent; qkw, pvw and spread move no output bit.
 KERNEL_CONFIGS: dict = {
     (7, 5): {
         128: {"bn": 128, "wpc": 8, "nq": 1, "stages": 1, "qreg": 2, "qkw": 1, "pvw": 8},
@@ -148,7 +148,7 @@ ROCM_KERNEL_CONFIGS: dict = {
 }
 ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
-# Reassigned after the aliases: only gfx1201 was measured with the long overrides.
+# Set after the aliases: long overrides were measured only on gfx1201.
 ROCM_KERNEL_CONFIGS["gfx1201"] = {
     128: {
         **ROCM_KERNEL_CONFIGS["gfx1201"][128],
@@ -158,7 +158,7 @@ ROCM_KERNEL_CONFIGS["gfx1201"] = {
         "long_vblk_heads": (56,),
     },
 }
-# Triton stand-in when the CUDA kernel cannot load; sm75 has no entry as Triton cannot compile its int8 dot.
+# Triton stand-in when the CUDA kernel cannot load; no sm75: Triton cannot compile its int8 dot.
 _TRITON_SM80: dict = {
     128: {"bm": 128, "bn": 32, "warps": 4, "stages": 3, "pv": "half_strided", "kscale": "tile"},
     64: {"bm": 64, "bn": 64, "warps": 4, "stages": 2, "pv": "half_strided", "kscale": "tile"},
@@ -175,9 +175,7 @@ TRITON_KERNEL_CONFIGS: dict = {
         64: {"bm": 128, "bn": 64, "warps": 4, "stages": 3, "pv": "half_strided", "kscale": "tile"},
     },
 }
-ROT_GROUP = (
-    128  # channels per Hadamard block of the Q / K rotation (the head dim where that is smaller)
-)
+ROT_GROUP = 128  # channels per Hadamard block of the Q / K rotation (head dim if smaller)
 K_MEAN_STEP = 8
 K_MEAN_KEYS = 512
 V_RANGE_STEP = 1
@@ -187,28 +185,24 @@ _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 _BROKEN: set = set()
 _VERIFIED: set = set()
-# (index, head dim, dtype, impl) whose long variant passed its check; others run the short one
 _LONG_VERIFIED: set = set()
 _LONG_CHECKS: dict = {}
-# (index, head dim, impl) whose long variant failed in a real call
 _LONG_BROKEN: set = set()
-# (index, head dim, dtype, impl) whose block V^T kernel matched the channel-major one bit for bit
+# (index, head dim, dtype, impl) whose block V^T kernel matched the channel-major one bitwise
 _VBLK_VERIFIED: set = set()
 _VBLK_BROKEN: set = set()
-# The extra keys leave a ragged last key tile.
 LONG_PROBE_QUERIES = 1000
 LONG_PROBE_HEADS = 2
 LONG_PROBE_EXTRA = 100
 _LOADED: dict = {}
-# (device index, head dim) -> why the CUDA kernel cannot run there
 _CUDA_FAILED: dict = {}
 STATS = {"int8": 0, "native": 0, "triton": 0}
 _QUERY_FALLBACK: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_int8_query_fallback", default = None
 )
 _OUT_KIND = {"torch.float16": 0, "torch.bfloat16": 1, "torch.float32": 2}
-_KINDS: dict = {}  # filled on first use because torch is imported lazily
-# Persisted verdicts are keyed on the code of PERSIST_ROOTS in these files; sink decisions stay per load.
+_KINDS: dict = {}
+# Persisted verdicts are keyed on PERSIST_ROOTS code in these files; sink decisions stay per load.
 PERSIST_SOURCES = (
     "diffusion_int8_attention.py",
     "diffusion_int8_attention_cuda.py",
@@ -271,7 +265,7 @@ def _dtype_kinds() -> dict:
 
 
 SINK_ORDER_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_SINK_ORDER"
-# Only orderings that move no output bit may be listed here.
+# Only orderings that move no output bit may be listed.
 SINK_ORDER_KEYS = ("flush_tail", "qkw", "pvw", "spread")
 
 
@@ -351,7 +345,7 @@ class Int8Policy:
 
     @property
     def env_force(self) -> bool:
-        """Only the env switch `1` skips the Triton stand-in's race; a per-load "on" does not."""
+        """Only env switch `1` skips the Triton stand-in's race; a per-load "on" does not."""
         return self.request not in ("on", "off") and self.env == "force"
 
     @property
@@ -382,7 +376,6 @@ def env_forced(override: Any = None) -> bool:
 
 
 def impl_setting() -> str:
-    """ROCm always runs Triton, whatever this returns."""
     raw = (os.environ.get(IMPL_ENV) or "auto").strip().lower()
     return raw if raw in ("cuda", "triton") else "auto"
 
@@ -400,7 +393,6 @@ def kernel_config(capability: Any, head_dim: int) -> Optional[dict]:
     return dict(found) if found else None
 
 
-# Smallest sm8x+ opt-in shared memory, used when the device does not report its own.
 _FALLBACK_SHARED_LIMIT = 99 * 1024
 
 
@@ -432,7 +424,6 @@ def nearest_kernel_config(
     return None, None
 
 
-# Read once per device; a replaced torch.cuda.get_device_capability refills the entry.
 _DEVICE_FACTS: dict = {}
 _UNREAD = object()
 
@@ -481,7 +472,6 @@ def _shared_limit(index: int) -> Optional[int]:
 
 
 def _nvrtc_targets(index: int) -> bool:
-    """Read through the module attribute at call time so a profile mock can pin it."""
     facts = _facts(index)
     if facts["nvrtc"] is _UNREAD:
         try:
@@ -493,7 +483,6 @@ def _nvrtc_targets(index: int) -> bool:
 
 
 def cuda_kernel_config(index: int, head_dim: int) -> Optional[dict]:
-    """The kernel is compiled for the card's own arch, so NVRTC must be able to target it."""
     capability = _device_capability(index)
     exact = kernel_config(capability, head_dim)
     if exact is not None:
@@ -622,7 +611,7 @@ def select_config(config: dict, keys: int) -> dict:
 def shared_bytes(head_dim: int, config: dict) -> int:
     bn, wpc, nq = int(config["bn"]), int(config["wpc"]), int(config["nq"])
     stage = bn * (head_dim + 16) + head_dim * (bn + 16)
-    # qreg 2 reads the Q operands from global memory: no Q rows in shared memory
+    # qreg 2 reads Q operands from global memory: no Q rows in shared memory
     q_rows = 0 if int(config.get("qreg", 0)) == 2 else wpc * 16 * nq * (head_dim + 16)
     return int(config["stages"]) * stage + q_rows
 
@@ -632,7 +621,7 @@ def _pad(n: int, multiple: int) -> int:
 
 
 def stats_plan(n_keys: int) -> tuple:
-    """vstep stays 1: a channel with an underestimated V range costs its whole tile resolution."""
+    """vstep stays 1: underestimating a channel's V range costs its whole tile resolution."""
     kstep = max(1, min(K_MEAN_STEP, n_keys // K_MEAN_KEYS))
     vstep = max(1, int(V_RANGE_STEP))
     nvc = max(1, min(V_RANGE_CHUNKS, -(-n_keys // (256 * vstep))))
@@ -660,7 +649,7 @@ class Operands(dict):
 
 
 def _strides_aligned(x: Any) -> bool:
-    """The quantisers' 16-byte loads need this; the caller checks the first row's own alignment."""
+    """The quantisers' 16-byte loads need this; the caller checks data_ptr."""
     size, stride = x.element_size(), x.stride()
     return stride[3] == 1 and all((stride[d] * size) % 16 == 0 for d in range(3) if x.shape[d] > 1)
 
@@ -669,7 +658,7 @@ def _aligned(x: Any) -> Any:
     import torch
     if x.data_ptr() % 16 == 0 and _strides_aligned(x):
         return x
-    # a copy even where the view is already contiguous: a fresh allocation starts aligned
+    # Clone even contiguous views: fresh allocations start aligned.
     return x.clone(memory_format = torch.contiguous_format)
 
 
@@ -773,10 +762,10 @@ def _sink_unsafe() -> set:
     return found
 
 
-# Once a CUDA graph records a sink-route call, routes must not change: the graph replays them.
+# Routes must not change once a CUDA graph records a sink-route call: it replays them.
 _GRAPHED = [False]
 _ROUTES: list = []
-# A prune is read-filter-write: unlocked, a register on another thread could be dropped
+# Unlocked, a prune could drop a register on another thread.
 _ROUTES_LOCK = threading.Lock()
 
 
@@ -834,7 +823,7 @@ def _weak(obj: Any) -> Callable:
 
 
 def _raise_processor_floor(proc: Any, module: Any = None) -> Callable:
-    """Weak refs, since a strong ref in _ROUTES would keep memory alive."""
+    """Weak refs: a strong ref in _ROUTES would keep memory alive."""
     proc_ref, module_ref = _weak(proc), _weak(module) if module is not None else None
 
     def raise_floor(tokens: int) -> bool:
@@ -886,7 +875,6 @@ def _plan_key(
         scale,
         (K_MEAN_STEP, K_MEAN_KEYS, V_RANGE_STEP, V_RANGE_CHUNKS, GRID_LIMIT),
         int(mode),
-        # kernel switches: a plan built before one flips must not keep serving the old kernel
         _kernel_switches(),
     )
 
@@ -922,7 +910,6 @@ def _plan(
         q.shape[1] // DECIDE_BUCKET,
         k.shape[1] // DECIDE_BUCKET,
         int(mode),
-        # a flipped switch must not inherit the old kernel's race verdict
         _kernel_switches(),
     )
     B, Sq, H, D = q.shape
@@ -936,7 +923,7 @@ def _plan(
         if mode != MODE_MAIN
         else (None, None)
     )
-    # log2(e) turns the kernel's 2^x into e^x; the rotation adds sqrt(group) in norm to Q and to K
+    # log2(e) turns the kernel's 2^x into e^x; rotation adds sqrt(group) in norm to Q and to K
     mul = (1.0 / math.sqrt(D) if scale is None else float(scale)) * LOG2E / min(int(ROT_GROUP), D)
     n_qpad = _pad(Sq, 16 * nq * wpc)
     n_kpad = _pad(Sk, bn)
@@ -1065,7 +1052,7 @@ def _plan(
 
 
 def forget_plans() -> None:
-    """An installed processor's own card floor survives this reset, so a card whose race lost stays off."""
+    """Installed processors' own card floors survive this reset, so a card whose race lost stays off."""
     _plans().clear()
     _decisions().clear()
     _sink_unsafe().clear()
@@ -1174,11 +1161,11 @@ def _choose_path(plan: dict, race: Optional[Callable] = None) -> tuple:
         return (True if plan["sinks"] is None else plan["sinks"]), None
     n = plan["calls"]
     plan["calls"] = n + 1
-    # a CUDA graph's side-stream warm-ups throw their outputs away: those calls pin no route
+    # a CUDA graph discards its side-stream warm-up outputs: those calls pin no route
     if _discarded_call():
         plan["discarded"] = plan.get("discarded", 0) + 1
     if plan["sinks"] is None and n >= SINK_DECIDE_AT:
-        # Event waits are prohibited while another thread records a graph: decide on a later call.
+        # Event waits are banned while another thread records a graph: decide on a later call.
         with _outside_capture() as safe:
             if safe:
                 seen = False
@@ -1192,21 +1179,19 @@ def _choose_path(plan: dict, race: Optional[Callable] = None) -> tuple:
                 key = plan["decision"] + (seen,) if "decision" in plan else None
                 known = _decisions().get(key) if key is not None else None
                 if not seen:
-                    plan["sinks"] = (
-                        False  # the same bits as the sink path a graph may have recorded
-                    )
+                    plan["sinks"] = False  # same bits as the sink path a graph may have recorded
                 elif _GRAPHED[0]:
                     plan["sinks"] = True
                 else:
                     fresh = key is not None and known is None
-                    # never persisted: the race checks accuracy on this model's own inputs (_pick_path)
+                    # never persisted: the race checks accuracy on this model's inputs
                     verdict = known if known is not None else (True if race is None else race())
                     if fresh:
                         _decisions()[key] = verdict
                         if not math.isfinite((plan.get("sink_error") or {}).get("sinks", 0.0)):
                             _sink_unsafe().add(key)
                     if verdict == "native" and fresh and _routes_used(plan):
-                        # moving the routes would put another plan's used INT8 calls on torch's attention next render
+                        # moving routes would change another plan's used INT8 calls next render
                         verdict = True
                     if verdict is not True and plan.get("live_seen") and key not in _sink_unsafe():
                         # A used render clipped V: keep the path for the load unless accuracy rejected it.
@@ -1234,7 +1219,7 @@ def _sink_race(
     import torch
 
     stream = _raw_stream(index)
-    # Fallback cards check every call for non-finite inputs, so the INT8 arms must pay that here too.
+    # Fallback cards check every call for non-finite inputs, so INT8 arms must too.
     guarded = _fallback_card(index, int(q.shape[-1]), "cuda")
 
     def kernels(sinks: bool) -> Callable:
@@ -1333,12 +1318,11 @@ def _discarded_call() -> bool:
 
 
 def _used_calls(plan: dict) -> int:
-    """Excludes calls a CUDA graph threw away as side-stream warm-ups."""
     return plan.get("calls", 0) - plan.get("discarded", 0)
 
 
 def _routes_used(plan: dict) -> bool:
-    """Whether another plan on this card and head dim ran a used call: moving its routes would change that output."""
+    """Whether another plan on this card and head dim ran a used call: moving its routes changes its output."""
     try:
         dim = plan["shape"][4]
     except Exception:  # noqa: BLE001 - a plan without its shape moves no route
@@ -1389,7 +1373,7 @@ def quantise(
         dtype = v.dtype,
         config = plan["config"],
         sinks = sinks,
-        inputs = (q, k, v),  # kept alive until the launches that read them are done
+        inputs = (q, k, v),  # kept alive until the launches reading them are done
     )
 
 
@@ -1480,7 +1464,7 @@ def takes_int8(proc: Any, query: Any) -> bool:
 
 
 def _call_route(q: Any, k: Any, v: Any) -> tuple:
-    """Card floors are never applied here, so the accuracy probe and races always test the kernel itself."""
+    """Card floors are not applied: accuracy probe and races must test the kernel itself."""
     import torch
 
     if not (q.is_cuda and k.is_cuda and v.is_cuda) or not (q.device == k.device == v.device):
@@ -1521,7 +1505,6 @@ def _verified(
     v: Any,
     impl: Optional[str] = None,
 ) -> bool:
-    """A check passed in one dtype or by one implementation says nothing about another."""
     index = _device_index(q.device)
     impl = impl or implementation(index, int(q.shape[-1]))
     return impl is not None and _verified_at(index, q, k, v, impl)
@@ -1539,7 +1522,6 @@ def _long_ready(index: int, head_dim: int, impl: Optional[str], q: Any, k: Any, 
 
 
 def _for_heads(config: dict, heads: int) -> dict:
-    """Drops the long variant when the config's long_heads lists only other head counts."""
     listed = config.get("long_heads")
     return config if not listed or int(heads) in listed else select_config(config, 0)
 
@@ -1552,7 +1534,7 @@ def _uses_long(config: Optional[dict], keys: int) -> bool:
 def _vblk_applies(
     config: Optional[dict], index: int, impl: Optional[str], q: Any, k: Any, v: Any
 ) -> bool:
-    """Block-by-block V^T: only Triton long calls at a listed head count, once long variant and layout passed checks."""
+    """Block V^T: only Triton long calls at a listed head count, once long variant and layout passed checks."""
     heads = (config or {}).get("long_vblk_heads")
     if impl != "triton" or not heads or int(q.shape[2]) not in heads or not vblk_enabled():
         return False
@@ -1586,7 +1568,7 @@ def _run(
         from . import diffusion_int8_attention_triton as triton_kernel
         if _vblk_applies(config, index, impl, q, k, v):
             config = {**config, "vblk": 1}
-        # The launches run under q's card here, so the module's own same-card check is skipped.
+        # q's card is current here, so the module's same-card check is skipped.
         with torch.no_grad(), torch.cuda.device(q.device):
             return triton_kernel._int8_attention(q, k, v, config, scale = scale)
     with torch.no_grad():
@@ -1601,7 +1583,7 @@ def int8_attention(
     config: Optional[dict] = None,
     mode: int = MODE_MAIN,
 ) -> Any:
-    """softmax(q k^T * scale) v on [B, S, H, D] in V's dtype; raises where unsupported_reason gives a reason."""
+    """softmax(q k^T * scale) v on [B, S, H, D] in V's dtype; raises if unsupported_reason gives one."""
     import torch
 
     reason = unsupported_reason(q, k, v)
@@ -1618,7 +1600,6 @@ def int8_attention(
 
 
 def _fallback_card(index: int, head_dim: int, impl: Optional[str]) -> bool:
-    """Whether the CUDA kernel serves this card through the nearest-family config, without a measured entry."""
     return impl == "cuda" and kernel_config(_device_capability(index), head_dim) is None
 
 
@@ -1670,7 +1651,6 @@ def int8_attention_impl(
     *,
     fallback: Optional[Callable] = None,
 ) -> Any:
-    """Runs the kernel where it can, else 16-bit attention (fallback() if given), in V's dtype with autocast off."""
     import torch
 
     reason, index, impl, config = _call_route(q, k, v)
@@ -1703,14 +1683,12 @@ def int8_attention_impl(
         except Exception as exc:  # noqa: BLE001 -- a JIT / launch failure keeps native attention on this card
             head_dim = int(q.shape[-1])
             if _vblk_applies(config, index, impl, q, k, v):
-                # Only the block V^T layout is dropped: the verified long kernel stays.
                 _VBLK_BROKEN.add((index, head_dim, impl))
                 _log().warning(
                     "diffusion.int8_attention: long kernel with block V^T failed, channel-major V^T from here on: %s",
                     exc,
                 )
             elif _uses_long(config, k.shape[1]) and _long_ready(index, head_dim, impl, q, k, v):
-                # Only the long variant is dropped: the verified short kernel keeps every call.
                 _LONG_BROKEN.add((index, head_dim, impl))
                 _log().warning(
                     "diffusion.int8_attention: long-sequence kernel failed, the short one runs long calls from here on: %s",
@@ -1758,7 +1736,6 @@ def int8_attention_call(
     v: Any,
     mode: int = MODE_MAIN,
 ) -> Any:
-    """Custom op under compile, tracing, tensor subclasses, dispatch modes or functorch; else calls the body directly."""
     import torch
 
     if (
@@ -1783,19 +1760,19 @@ def _log() -> Any:
 def int8_attention_op() -> Any:
     import torch
 
-    # explicit schema: the annotations here are strings
+    # explicit schema: annotations here are strings
     @torch.library.custom_op(
         _OP, mutates_args = (), schema = "(Tensor q, Tensor k, Tensor v) -> Tensor"
     )
     def int8_attention_nhd(q, k, v):
-        # Inductor asserts the fake's strides, and native attention can return a permuted layout.
+        # Inductor asserts the fake's strides, and native attention can permute the layout.
         return int8_attention_impl(q, k, v).contiguous()
 
     @int8_attention_nhd.register_fake
     def _(q, k, v):
         return v.new_empty(q.shape)
 
-    # A separate op for the sink routes, so the main one keeps its schema and its graphs.
+    # Separate op for sink routes, so the main one keeps its schema and graphs.
     @torch.library.custom_op(
         _OP + "_sinks", mutates_args = (), schema = "(Tensor q, Tensor k, Tensor v, int mode) -> Tensor"
     )
@@ -1850,7 +1827,7 @@ def accuracy(got: Any, ref: Any) -> dict:
 
 
 def _median_ms(fns: dict, rounds: int = 5) -> dict:
-    """Median CUDA-event ms per callable, interleaved; these sinkless probes count toward no plan."""
+    """Median CUDA-event ms; these sinkless probes count toward no plan."""
     import torch
 
     _RACE.path = False
@@ -1882,7 +1859,6 @@ def _race_ms(fns: dict, burst: bool = True) -> dict:
 
 
 def _implausible(ms: dict) -> bool:
-    """Whether a loss at the large race size comes from the card's clocks, not the kernel."""
     rows = [ms.get(tokens) for tokens in RACE_TOKENS]
     if not all(isinstance(row, dict) and {"int8", "incumbent"} <= set(row) for row in rows):
         return False
@@ -1896,7 +1872,7 @@ def _implausible(ms: dict) -> bool:
 
 
 def _long_aligned_keys(config: dict) -> int:
-    """First long key count with a full last key tile: EVEN_K (a constexpr) makes it its own Triton binary."""
+    """First long key count with a full last key tile, its own Triton binary (EVEN_K)."""
     long_keys = int(config["long_keys"])
     bn = int(select_config(config, long_keys)["bn"])
     return -(-long_keys // bn) * bn
@@ -1909,7 +1885,7 @@ def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, fo
     q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
     q = q[:, :LONG_PROBE_QUERIES]
     out = int8_attention(q, k, v, config = config)
-    # The EVEN_K binary needs its own accuracy check: comparing layouts misses an error common to both.
+    # The EVEN_K binary needs its own check: comparing layouts misses shared errors.
     acc = accuracy(out, reference_attention(q, k, v)) if bool(torch.isfinite(out).all()) else None
     sharp = int8_attention(q * SHARP_GAIN, k * SHARP_GAIN, v, config = config)
     sharp_cos = (
@@ -1959,7 +1935,6 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
             out = int8_attention(q, k, v, config = config)
             acc = accuracy(out, reference_attention(q, k, v))
             if impl == "triton" and config.get("long_vblk_heads") and vblk_enabled():
-                # the block V^T layout runs only where it equals the channel-major long kernel bit for bit
                 try:
                     found["vblk_equal"] = bool(
                         torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
@@ -2035,7 +2010,7 @@ def _prebuild(
     timed: bool,
     stop: Any = None,
 ) -> None:
-    """Triton compiles outside the GIL, so threads help; a kernel that fails to build here is judged by the check."""
+    """Triton compiles outside the GIL, so threads help; the check judges a kernel that fails to build here."""
     from .diffusion_native_w8a8_rdna import parallel_build_workers
 
     if not _is_rocm() or parallel_build_workers() < 2:
@@ -2146,7 +2121,7 @@ def _check(
             "int8": lambda: int8_attention(q, k, v),
         }
 
-    # Both sizes are built up front: building between timings lets the card's clocks drop.
+    # Build both sizes up front: building between timings lets the card's clocks drop.
     fns = {
         tokens: arms(*probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens))
         for tokens in RACE_TOKENS
@@ -2504,7 +2479,6 @@ def _secondary_races(
                 found = verdict(dev, dtype, heads, head_dim, fn, name, timed = True, impl_only = impl)
                 minimum = found.get("min_tokens") if found.get("ok") else None
         except torch.OutOfMemoryError as exc:
-            # Out of memory declines this card only.
             found, minimum = {"ok": False, "impl": impl, "error": f"out of memory: {exc}"}, None
         report[(card, heads, head_dim, name)] = found
         out[card] = None if minimum is None else int(minimum)
@@ -2572,7 +2546,7 @@ def _install(
     int8_attention_op()
     engaged = 0
     report: dict = {}
-    # Probe every card before changing any processor: if one raises, the caller's 0 must mean nothing runs INT8.
+    # Probe every card before changing any processor: after a raise nothing may run INT8.
     pending: list = []
     for m in candidates:
         proc = m.processor
@@ -2609,7 +2583,7 @@ def _install(
             pending.append((m, found.get("impl"), int(minimum), False, cards))
             continue
         found = verdict(dev, dtype, heads, head_dim, fn, name, timed = not force)
-        # a Triton stand-in races even when requested by name (only the env switch or IMPL=triton skip it)
+        # a Triton stand-in races even if requested by name (only the env switch or IMPL=triton skip it)
         stand_in = (
             found.get("impl") == "triton"
             and not env_force
@@ -2629,7 +2603,6 @@ def _install(
             continue
         else:
             minimum = int(found["min_tokens"])
-        # A layer split or CFG replica runs this processor on the selection's other cards too.
         cards = _secondary_races(
             index,
             transformer,
@@ -2705,7 +2678,6 @@ def install_requested(
     logger: Any = None,
     policy: Any = None,
 ) -> int:
-    """Engages when requested by name or forced; the accuracy check still gates it."""
     import torch
 
     setting = mode(policy)
@@ -2793,7 +2765,7 @@ def install_auto(
                 "error": "CUDA kernel only",
             }, None
         found, minimum = dispatch._card_floor(dev, dt, heads, head_dim, fn, name, False, False)
-        # A CUDA kernel that failed in the check falls back to Triton in the verdict.
+        # The verdict falls back to Triton when a CUDA kernel failed the check.
         if cuda_only and found.get("impl") != "cuda":
             return {**found, "ok": False, "error": "CUDA kernel only"}, None
         return found, minimum
@@ -2840,7 +2812,6 @@ def install_family_auto(
                 "impl": implementation(_device_index(dev), head_dim),
                 "error": "CUDA kernel only",
             }, None
-        # the accuracy check alone: the family's own race below replaces the RACE_TOKENS one
         found = verdict(dev, dt, heads, head_dim, fn, name, timed = False, impl_only = "cuda")
         if not found.get("ok"):
             return found, None
@@ -2887,7 +2858,7 @@ def _routed(dit: Any) -> list:
         from .diffusion_int8_attention_dispatch import Int8Route, _dit_modules
     except Exception:  # noqa: BLE001
         return []
-    # Includes blocks of a denoiser split over two cards, outside modules(); each block counts once.
+    # Includes blocks of a denoiser split over two cards, outside modules(); each counts once.
     return [
         b
         for m in _dit_modules(dit, first_card_only = True)
@@ -2958,7 +2929,6 @@ def annotate_resolved(resolved: Any, policy: Any, pipe: Any) -> Any:
 
 
 def _give_back_unengaged(transformer: Any) -> None:
-    """Restores the stock processor so the module matches base; it is not raced again."""
     for m in int8_processors(transformer):
         proc = m.processor
         stock = getattr(proc, "_unsloth_stock", None)
@@ -2992,12 +2962,12 @@ def int8_attention_count(transformer: Any) -> int:
     )
 
 
-# The backend a strided install raced (None: native), kept on the pipeline.
+# The backend a strided install raced (None: native).
 INCUMBENT_ATTR = "_unsloth_int8_incumbent"
 
 
 def live_backend(pipe: Any, engaged: Any) -> Any:
-    """The incumbent is reported once a sink race dropped every routed module."""
+    """Reports the incumbent once a sink race dropped every routed module."""
     if engaged != BACKEND or pipe is None or not hasattr(pipe, INCUMBENT_ATTR):
         return engaged
     dits = [getattr(pipe, name, None) for name in ("transformer", "transformer_2")]
