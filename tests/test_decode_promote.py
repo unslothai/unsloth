@@ -950,6 +950,90 @@ def test_all_layers_return_when_a_smaller_generate_follows_a_large_one(
     assert sw.lifted is back and sw._experts is (None if back else reader)
 
 
+class _CountingSwapper(_ExpertSwapper):
+    """12 layers of 0.5 GiB on a card with 8 GiB free: they fit beside one row (1 GiB of KV), not beside four."""
+
+    fragmented = False
+
+    def __init__(self):
+        super().__init__(layers = 12)
+        self.copied = 0
+
+    def lift(self, budgets):
+        if self.fragmented:
+            self.copied += self.per
+            return 0, 0
+        host, nbytes = super().lift(budgets)
+        self.copied += nbytes
+        return host, nbytes
+
+    def lift_experts(self, budgets):
+        made = super().lift_experts(budgets)
+        if made:
+            rows = types.SimpleNamespace(numel = lambda: 5 * GIB // 24, itemsize = 1)
+            layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
+            self._experts.layers, self._experts.scratch_stacks = [[layer]] * 12, {"cuda": 1}
+        return made
+
+    def usable(self, *args):
+        return int((2 if self.lifted else 5 if self._experts else 7) * GIB)
+
+
+@pytest.fixture
+def alternating(mod, monkeypatch):
+    """run(rows, seconds): one generate; copying all layers takes 1 s."""
+    sw, clock = _CountingSwapper(), [0.0]
+    monkeypatch.setattr(mod, "_usable_bytes", sw.usable)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda model, rows, tokens: rows * GIB)
+    now = lambda: clock[0] + sw.copied / (6 * GIB)
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = now))
+    model, lasts = _Model(sw), [0.0]
+
+    def generate(self, *args, **kwargs):
+        clock[0] += lasts[0]
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+
+    def run(rows, seconds = 0.5):
+        lasts[0] = seconds
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 32)
+        return sw.lifted and all(sw.card)
+
+    run.sw, run.model = sw, model
+    return run
+
+
+def test_alternating_large_and_small_generates_copy_the_layers_once(alternating):
+    assert [alternating(rows) for rows in (4, 1) * 5] == [False, True] + [False] * 8
+    assert alternating.sw.copied == 6 * GIB
+
+
+def test_all_layers_stay_for_the_small_generates_after_a_return(alternating):
+    assert [alternating(rows) for rows in (4, 1, 1, 1, 1)] == [False] + [True] * 4
+    assert alternating.sw.copied == 6 * GIB
+
+
+def test_layers_return_again_once_small_generates_pay_for_the_copy(alternating):
+    for rows in (4, 1, 4):
+        alternating(rows)
+    # 5 s through the reader pay for a copy of 1 s; a large generate starts the count again.
+    assert [alternating(1, 3.0), alternating(4), alternating(1, 3.0)] == [False] * 3
+    assert [alternating(1, 3.0), alternating(1), alternating(1)] == [False, True, True]
+    assert alternating.sw.copied == 12 * GIB
+
+
+def test_a_return_that_fails_is_not_tried_at_every_generate(alternating):
+    alternating(4)
+    alternating.sw.fragmented = True
+    first = alternating.sw._experts
+    alternating(1)
+    second = alternating.sw._experts
+    assert second is not None and second is not first
+    alternating(1)
+    assert alternating.sw._experts is second
+
+
 def test_a_generate_that_runs_out_of_memory_beside_the_experts_runs_again_without_them(mod):
     sw = _ExpertSwapper(layers = 12)
     model, seen = _Model(sw), []
