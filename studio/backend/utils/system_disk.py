@@ -16,12 +16,7 @@ _FIRST_WAIT_S = 0.5
 
 
 def system_disk_path() -> str:
-    """Path to stat for the System Disk card.
-
-    On immutable/atomic Linux (OSTree, Bazzite, Fedora Silverblue, etc.), `/` is a tiny
-    read-only image mount (e.g. 0.04 GB / 100% full). Fall back to a writable user path
-    (`$HOME`, `/var/home`, `/var`) so the card reports real usable space.
-    """
+    """Stat path for the System Disk card; `/` is read-only on immutable Linux."""
     root = os.path.abspath(os.sep)
     if not sys.platform.startswith("linux"):
         return root

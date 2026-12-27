@@ -274,7 +274,5 @@ def test_system_disk_path_keeps_root_off_linux(monkeypatch):
 
 
 def test_models_disk_dedupes_against_fallback_system_disk(second_drive, monkeypatch):
-    # On immutable Linux where system_disk_path() falls back to the writable drive,
-    # an HF cache on that same drive must not produce a duplicate models_disk card.
     monkeypatch.setattr(system_disk, "system_disk_path", lambda: str(second_drive))
     assert system_disk.models_disk_usage(second_drive / "hf" / "hub") is None
