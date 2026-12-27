@@ -2753,6 +2753,10 @@ export const Thread: FC<{
     return () => el.removeEventListener("scroll", onScroll);
   }, [viewportEl, applySpacerPx]);
 
+  useLayoutEffect(() => () => {
+    const rewrite = usePromptEnhanceRun.getState();
+    if (rewrite.owner === runtimeThreadId) rewrite.leave?.();
+  }, [runtimeThreadId]);
   const replySettings = useBoundRun(threadId);
   useAuiEvent("thread.runEnd", replySettings.release);
   useAuiEvent("thread.runStart", () => {

@@ -41,7 +41,7 @@ test("Send waits for a slow restored file until it shows in the composer", async
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => (refs[at++] ??= { current: value }) },
-    "../utils/draft-files": { ...store, draftFiles: async () => { reads++; return [slow, stuck, refused]; }, draftFilesRead: () => false },
+    "../utils/draft-files": { ...store, draftFiles: async () => { reads++; return [slow, stuck, refused]; }, draftFilesRead: () => true, hasDraftFiles: () => true },
     "../utils/composer-draft": { saveDraftFiles: async () => {} },
     "../utils/pasted-text": { draftPasteOf },
   });
@@ -52,8 +52,10 @@ test("Send waits for a slow restored file until it shows in the composer", async
   };
   render(true);
   await new Promise(setImmediate);
+  assert.equal(gate.at(-1), true, "a send waits even before the first read");
   assert.equal(reads, 0, "do not classify a draft with the other pane’s settings");
   render();
+  assert.equal(gate.at(-1), true, "a cached file still has to enter the composer");
   await new Promise(setImmediate);
   t.mock.timers.tick(10_000);
   assert.equal(gate.at(-1), true, "both files are still being read");
@@ -66,6 +68,34 @@ test("Send waits for a slow restored file until it shows in the composer", async
   attachments.pop();
   render();
   assert.equal(gate.at(-1), false, "removing the chip does not lock Send again");
+});
+
+test("reopening a cached composer drops files removed in the other pane, not new additions", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const old = file("old.txt"), fresh = file("fresh.txt");
+  const attachments = [{ id: "old", file: old }];
+  const composer = {
+    getState: () => ({ isEditing: true, attachments }),
+    attachment: ({ id }: { id: string }) => ({
+      remove: async () => { attachments.splice(attachments.findIndex((a) => a.id === id), 1); },
+    }),
+  };
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (current: unknown) => ({ current }) },
+    "../utils/draft-files": store,
+    "../utils/composer-draft": { saveDraftFiles },
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  const mount = () => useDraftFiles("cached", "scope", "old", () => {}, () => {});
+  mount();
+  await new Promise(setImmediate);
+  assert.deepEqual(await draftFiles("cached"), [old]);
+  await keepDraftFiles("cached", []);
+  mount();
+  attachments.push({ id: "new", file: fresh });
+  await new Promise(setImmediate);
+  assert.deepEqual(await draftFiles("cached"), [fresh]);
 });
 
 test("files the composer refuses when two messages are put back stay in the draft", async () => {
