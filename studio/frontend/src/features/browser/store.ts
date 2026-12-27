@@ -506,7 +506,6 @@ async function releaseUnsavedChat(chat: string): Promise<void> {
   for (const tab of tabs) if ((tab.keptFor ?? tab.chat) === chat) updateTab(tab.id, { typedAt: undefined });
 }
 
-/** Puts a kept page back into its chat, as the last tab. */
 function takeBack(tabs: BrowserTab[], is: (tab: BrowserTab) => boolean): BrowserTab[] {
   const kept = tabs.find((tab) => tab.keptFor !== undefined && is(tab));
   return kept ? [...tabs.filter((tab) => tab !== kept), { ...kept, chat: kept.keptFor!, keptFor: undefined }] : tabs;

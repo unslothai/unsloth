@@ -36,7 +36,6 @@ const switchChat = new Function(
   "browserChatRef", "shownChatKey", "useBrowserStore", "unsavedChatKey", "activeThreadId", "chatKeyOfThread", "view", "projectBrowserBaseline",
   chatPage.slice(from, chatPage.indexOf("}, [shownChatKey]);", from)),
 );
-/** What the chat page does when it shows `next` after `previous`. */
 const show = (previous: string, next: string) =>
   switchChat({ current: previous }, next, useBrowserStore, null, next.slice("single:".length), (id: string) => `single:${id}`, { mode: "single" }, null);
 
@@ -325,7 +324,6 @@ function shell(now: () => number) {
     async play() { this.paused = false; }
     pause() { this.paused = true; }
     load() { this.paused = true; }
-    /** What the browser does with `autoplay` once the sound is there. */
     loaded() {
       this.paused = false;
       this.dispatchEvent(new Event("play"));

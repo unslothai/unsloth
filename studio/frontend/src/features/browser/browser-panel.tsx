@@ -2775,7 +2775,6 @@ function panelTabs(state: { tabs: BrowserTab[]; chat: string }, open: boolean): 
   return state.tabs.filter((tab) => (tab.chat === state.chat ? open : tab.typedAt !== undefined));
 }
 
-/** What the limits count: web pages, and used pages from chat. */
 const runsPage = (tab: BrowserTab) => currentEntry(tab).kind === "web" || tab.typedAt !== undefined;
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
