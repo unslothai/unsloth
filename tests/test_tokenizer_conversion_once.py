@@ -172,3 +172,15 @@ def test_the_tokenizer_of_the_caller_is_still_copied(repo):
     tokenizer = PreTrainedTokenizerFast(tokenizer_object = mine)
     tokenizer.add_tokens(["<new>"])
     assert mine.token_to_id("<new>") is None and isinstance(mine, Tokenizer)
+
+
+def test_a_loaded_tokenizer_is_not_copied(repo, monkeypatch):
+    pytest.importorskip("transformers.tokenization_utils_tokenizers")
+    handed = []
+    monkeypatch.setattr(
+        conversion._Unshared,
+        "__deepcopy__",
+        lambda self, memo: handed.append(self.tokenizer) or self.tokenizer,
+    )
+    first, second = _load(repo), _load(repo)
+    assert [first._tokenizer is handed[0], second._tokenizer is handed[1]] == [True, True]
