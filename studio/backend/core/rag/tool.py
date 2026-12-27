@@ -120,7 +120,7 @@ _LATER_TURN_HOLDS = (
 CONVERSATION_RECALL_HEADER = (
     "These are earlier turns of THIS conversation, quoted verbatim and listed oldest "
     "first. The turn number is each one's position in the conversation; they are not "
-    f"consecutive. {_LATER_TURN_HOLDS}"
+    "consecutive."
 )
 
 
@@ -209,7 +209,7 @@ def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
     body = "\n\n".join(blocks)
     if len(sources) < 2:
         return body
-    # Said once more behind them: small models forget it over the passages and tell the old value.
+    # Behind them: small models forget it over the passages and tell the old value.
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}\n\n{_LATER_TURN_HOLDS}"
 
 

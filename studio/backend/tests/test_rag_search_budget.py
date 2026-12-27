@@ -164,42 +164,6 @@ def test_a_quoted_message_that_looks_like_a_source_map_is_left_alone(tail):
     assert RagSearchProgress().annotate("search_conversation", result) == result
 
 
-def test_a_search_of_short_turns_is_not_cut_by_the_size_of_a_full_chunk(monkeypatch):
-    from core.inference import tools
-    from core.rag import config, conversation_archive
-
-    asked = []
-
-    def recall(
-        _thread_id,
-        _query,
-        *,
-        top_k,
-        branch_messages = None,
-    ):
-        asked.append(top_k)
-        return "turn " * 100 * top_k, []
-
-    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
-    monkeypatch.setattr(conversation_archive, "has_archive", lambda _thread_id: True)
-    monkeypatch.setattr(conversation_archive, "recall", recall)
-    monkeypatch.setattr(config, "CONVERSATION_ARCHIVE_TOP_K", 4)
-    scope = {"thread_id": "t", "budget_tokens": config.CHUNK_TOKENS}
-    count = lambda text: len(text.split())
-
-    tools._search_conversation({"query": "the key"}, {**scope, "token_counter": count})
-    assert asked == [4]
-    asked.clear()
-    # What does not fit is measured, and fewer turns are shown.
-    tools._search_conversation(
-        {"query": "the key"}, {**scope, "budget_tokens": 250, "token_counter": count}
-    )
-    assert asked == [4, 3, 2]
-    asked.clear()
-    tools._search_conversation({"query": "the key"}, scope)
-    assert asked == [1]
-
-
 def test_a_search_that_is_cut_to_the_room_embeds_its_query_once(monkeypatch):
     from core.inference import tools
     from core.rag import conversation_archive, embeddings, retrieval

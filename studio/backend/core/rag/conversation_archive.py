@@ -2958,6 +2958,8 @@ def _candidates(
         held = hits.setdefault(hit.chunk_id, hit)
         if held.dense_score is None:
             held.dense_score = hit.dense_score
+        if held.lexical_score is None:
+            held.lexical_score = hit.lexical_score
     return list(hits.values())[:fetch]
 
 
@@ -2994,6 +2996,20 @@ def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch,
             if len(found) == most:
                 break
     return found
+
+
+def _no_longer_than(plain: list, hits: list, rows: dict) -> list:
+    """What of ``hits`` fits where words alone would show ``plain``; the best match always stays."""
+
+    def size(some: list) -> int:
+        return len(tool.format_conversation_recall(rows, some)[0])
+
+    room = size(plain)
+    kept = [max(hits, key = lambda hit: hit.dense_score or 0.0)]
+    for hit in hits:
+        if hit not in kept and size([*kept, hit]) <= room:
+            kept.append(hit)
+    return [hit for hit in hits if hit in kept]
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
@@ -3558,7 +3574,7 @@ def _recall(
                 continue
             rows = store.chunks_by_id(conn, [hit.chunk_id for hit in candidates])
             if not transcript:
-                hits = candidates[:limit]
+                found, hits = candidates, candidates[:limit]
                 break
             hits = [
                 hit
@@ -3577,13 +3593,14 @@ def _recall(
                 )
             # An abandoned branch can outrank the live one, so widen the fetch.
             if len(hits) >= limit or exhausted or fetch >= _BRANCH_FILTER_MAX_CANDIDATES:
-                hits = hits[:limit]
+                found, hits = hits, hits[:limit]
                 break
             fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
         if not hits:
             return None
-        if limit > 2 and merge_rows is None and not by_words:
-            after = _what_came_after(
+        if merge_rows is None and not by_words:
+            plain = sorted(found, key = lambda hit: hit.lexical_score is None)[:limit]
+            after = limit > 2 and _what_came_after(
                 conn,
                 scope,
                 query,
@@ -3592,10 +3609,12 @@ def _recall(
                 on_branch,
                 min(_LATER_TURNS, limit - 2),
             )
-            for hit in hits:
-                after.pop(hit.chunk_id, None)
-            hits = hits[: limit + 1 - len(after)] + [hit for hit, _ in after.values()]
-            rows.update((chunk_id, row) for chunk_id, (_, row) in after.items())
+            if after:
+                for hit in hits:
+                    after.pop(hit.chunk_id, None)
+                hits = hits[: limit + 1 - len(after)] + [hit for hit, _ in after.values()]
+                rows.update((chunk_id, row) for chunk_id, (_, row) in after.items())
+            hits = _no_longer_than(plain, hits, rows)
         if config.CONVERSATION_RECALL_ORDER == "chronological":
             # Keep rank: rounded scores tie, so the merge refill would take the oldest.
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}

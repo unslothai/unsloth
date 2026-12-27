@@ -119,7 +119,7 @@ def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
         fitted, truncation, _ = ri._fit_external_context(chat, _payload(THREAD))
         assert truncation["fits"]
         sent.append((fitted, truncation["dropped_messages"]))
-        reply = {"role": "assistant", "content": f"answer {turn} " + "word " * 60}
+        reply = {"role": "assistant", "content": f"answer {turn} " + "word " * 120}
         ask = {"role": "user", "content": f"And what about the ward on floor {turn}?"}
         for offset, message in enumerate((reply, ask)):
             studio_db.upsert_chat_message(

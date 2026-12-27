@@ -17259,9 +17259,6 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
             affordable = 0
         if affordable <= 0 or int(budget) <= _TOOL_MESSAGE_FRAMING_TOKENS:
             return "There is no room left in this context to search earlier conversation."
-        if scope.get("token_counter") is not None:
-            # Most turns are far shorter than a full chunk; what is found is measured below.
-            affordable = _MAX_CONVERSATION_SEARCH_TOP_K
         top_k = (
             min(default_k, _MAX_CONVERSATION_SEARCH_TOP_K, affordable)
             if top_k is None

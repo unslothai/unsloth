@@ -1336,7 +1336,7 @@ def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
     for turn in range(12):
         chat = [
             *chat,
-            {"role": "assistant", "content": f"Answer {turn}. " + "word " * 60},
+            {"role": "assistant", "content": f"Answer {turn}. " + "word " * 150},
             {"role": "user", "content": f"What else did the report say, part {turn}?"},
         ]
         _, summaries, [body] = _bodies(

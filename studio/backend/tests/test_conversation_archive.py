@@ -5906,7 +5906,11 @@ def _meaning(monkeypatch, *groups):
 
 def _talk(n):
     for index in range(n):
-        _archive(_turn(f"What does a bridge cost in town {index}?", f"Town {index} paid a lot."))
+        _archive(
+            _turn(
+                f"What does a bridge cost in town {index}?", f"Town {index} paid a lot for its own."
+            )
+        )
 
 
 def test_a_fact_in_other_words_gets_a_place_beside_turns_that_share_a_word(conn, monkeypatch):
@@ -5944,11 +5948,38 @@ def test_the_later_statement_about_the_same_thing_comes_with_the_older_one(conn,
     _archive(_turn("The drill man wrote again: 410 euros it is.", "Changed."))
     asked = "How much does repairing my teeth cost?"
 
-    text, sources = conversation_archive.recall(THREAD, asked, top_k = 4)
+    text, _ = conversation_archive.recall(THREAD, asked, top_k = 4)
     assert "340 euros" in text and "410 euros" in text
-    assert len(sources) == 5
     # With little room it stays at the best matches.
     assert len(conversation_archive.recall(THREAD, asked, top_k = 2)[1]) == 2
+
+
+def test_turns_by_meaning_take_no_more_room_than_the_words_would(conn, monkeypatch):
+    embeddings = _meaning(monkeypatch, ("dentist", "teeth", "drill"))
+    real = embeddings.encode
+
+    def encode(texts, **kwargs):
+        out = real(texts, **kwargs)
+        for text, vector in zip(texts, out):
+            if "drill" in text:
+                vector[:2] = [0.8, 0.6]
+        return out
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    fact = "My dentist wants 340 euros for the crown."
+    _archive(_turn(fact, "Noted."))
+    _archive(_turn("The drill hums.", "A long story about a drill. " * 40))
+    _talk(30)
+    asked = "How much does repairing my teeth cost in this town?"
+
+    monkeypatch.setattr(conversation_archive, "_asks_by_words", lambda *_a: True)
+    words = conversation_archive.recall(THREAD, asked, top_k = 4, forced = True)
+    monkeypatch.setattr(conversation_archive, "_asks_by_words", lambda *_a: False)
+    found = conversation_archive.recall(THREAD, asked, top_k = 4, forced = True)
+
+    assert fact in found[0] and fact not in words[0]
+    assert "long story" not in found[0]
+    assert len(found[0]) <= len(words[0])
 
 
 def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(conn, monkeypatch):
