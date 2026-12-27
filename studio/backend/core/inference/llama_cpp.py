@@ -16576,6 +16576,12 @@ class _PromptFreeFloor(NamedTuple):
     fit_target: Optional[int] = None
     beside: Optional[str] = None
     cuda_sms: frozenset = frozenset()
+    hip_archs: frozenset = frozenset()  # set: a ROCm row
+
+
+# Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up. The same
+# limits kept only 13 MiB (Q4) and 15 MiB (IQ3) of 16 GB on b13683-mix-5be9c23, which lacks it.
+_HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 
 
 def _prompt_free_floor_launch(
@@ -16600,8 +16606,10 @@ def _prompt_free_floor_launch(
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
         drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+        have = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+        low, high = ctx if isinstance(ctx, tuple) else (ctx, ctx)
         if (
-            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
+            not (have.isdigit() and low <= int(have) <= high)
             or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
             or _effective_main_cache_types(cmd, env) != (kv, kv)
             or drafts != ({spec} if spec else set())
@@ -16610,13 +16618,21 @@ def _prompt_free_floor_launch(
             return False
     if row.fit_target:
         target = _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"}))
-        if target not in ("512", str(row.fit_target)):
+        # 992 and 1120: what a ROCm launch that lends K/V has already.
+        lends = ("992", "1120") if row.hip_archs else ()
+        if target not in ("512", str(row.fit_target), *lends):
             return False
         if not fit_is_effectively_on(cmd, env):
             return False
         # An older build gets a higher target below: not the launch that was measured.
-        if any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
+        if not row.hip_archs and any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
             return False
+    if row.hip_archs:
+        lib_dir = _llama_lib_dir(cmd[0])
+        return all(
+            _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], name)
+            for name in (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV)
+        )
     return row.graph_reserve_mib is None or _lib_reads_env(
         _llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV
     )
@@ -17597,6 +17613,29 @@ _PROMPT_FREE_FLOORS = (
             (_KV_LEND_FREE_MIB_16, 320),
         )
     ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        416,
+        416,
+        launch = (32768, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 864,
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Two chats, the context depends on the RAM. The driver uses up to 242 MiB of what llama.cpp counts as free, so
+    # 384 left 198 MiB. A group that 544 refuses gives back the drafter's idle buffer: 353 MiB.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_16,
+        544,
+        384,
+        launch = ((131072, 196608), 1024, "q8_0", "draft-mtp"),
+        fit_target = 1184,
+        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
 )
 
 
@@ -17605,6 +17644,7 @@ def _prompt_free_floor_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
+    rocm: bool = False,
 ) -> Optional[list[str]]:
     switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
     if switch == "off" or len(free_mib or ()) != 1:
@@ -17612,6 +17652,7 @@ def _prompt_free_floor_argv(
     for row in _PROMPT_FREE_FLOORS:
         if (
             row.fit_target
+            and rocm == bool(row.hip_archs)
             and arch in row.archs
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
@@ -17913,6 +17954,8 @@ _PIN_OPT_INS = (
             else (),
             cuda_sms = row.cuda_sms,
             markers = (row.beside.encode(),) if row.beside else (),
+            hip_archs = row.hip_archs,
+            backends = frozenset({"rocm" if row.hip_archs else "cuda"}),
         )
         for row in _PROMPT_FREE_FLOORS
     ),
@@ -43440,8 +43483,12 @@ class LlamaCppBackend:
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
-            raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
-                cmd, env, arch
+            raised = (
+                _prompt_free_floor_argv(
+                    cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None), rocm = True
+                )
+                or _rocm_lend_fit_target_argv(cmd, env, arch)
+                or _gemma_rocm_fit_target_argv(cmd, env, arch)
             )
         if raised is None:
             return cmd
@@ -75921,6 +75968,9 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
+_binary_scan.register(
+    _GGML_GPU_LIB_GLOBS["hip"], *map(_env_marker, (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV))
+)
 _binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_RE)
 _binary_scan.register(
     ("libggml-vulkan.so",),

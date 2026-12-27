@@ -596,3 +596,37 @@ def test_qwen36_keeps_a_users_fit_target(tmp_path):
     for id_, (row, *_) in H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0].items():
         assert H.flag(row["argv"], "--fit-target") != "704", id_
         assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" not in row["env_added"], id_
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
+    switch, wait = "UNSLOTH_MOE_PROMPT_FREE_FLOOR", {"lib_names": ("GGML_HIP_FREE_WAIT_MS",)}
+    r9700 = {"card": "AMD Radeon AI PRO R9700"}
+    small = {**r9700, "free_mib": 11704, "total_mib": 12272}
+    # card, RAM: --fit-target today and new, floor of the prompt groups, room for graphs
+    want = {
+        "v12|g4|r64|small": (small, "512", "864", "416", "416"),
+        "v16|g4|r64|r9700": (r9700, "1120", "1184", "544", "384"),
+        "v16|g4|r32|rx9060": ({"card": "AMD Radeon RX 9060 XT"}, "1120", "1184", "544", "384"),
+        "v16|g4|r64|rx7800": ({"card": "AMD Radeon RX 7800 XT"}, "1120", "1120", None, None),
+    }
+    profiles, ids = {**H.PROFILES}, {}
+    for key, (card, *_) in want.items():
+        name = key.split("|")[-1]
+        arms = {
+            "new": {**card, **wait},
+            "off": {**card, **wait, "env": {switch: "0"}},
+            "user": {**card, **wait, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+        }
+        for arm, profile in arms.items():
+            profiles[name + arm] = profile
+            ids[key, arm] = f"rocm-linux|qwen4_35b_a3b_q4kxl|{key}{arm}"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(list(ids.values()), {}, release)], profiles)[0]
+    limits = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
+    for key, (_, today, target, *room) in want.items():
+        rows = {arm: plans[ids[key, arm]][0] for arm in ("new", "off", "user")}
+        got = {arm: H.flag(row["argv"], "--fit-target") for arm, row in rows.items()}
+        assert (got["new"], got["off"]) == (target, today), key
+        assert [rows["new"]["env_added"].get(x) for x in limits] == room, key
+        assert not any(x in rows[arm]["env_added"] for x in limits for arm in ("off", "user")), key
