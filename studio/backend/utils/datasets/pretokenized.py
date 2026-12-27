@@ -405,12 +405,11 @@ def prepare_pretokenized_dataset(
                     out[c][i] = v
             return out
 
-        features = None
-        kind = dataset.features["seq_lengths"] if "seq_lengths" in columns else None
-        if getattr(kind, "length", -1) != -1:
-            # Dropping a document changes the list size. cast_column aborts here on datasets 3.
-            features = dataset.features.copy()
-            features["seq_lengths"] = type(kind)(kind.feature)
+        # A fixed-size list cannot get shorter. cast_column aborts here on datasets 3.
+        fixed = [c for c in columns if getattr(dataset.features[c], "length", -1) != -1]
+        features = dataset.features.copy() if fixed else None
+        for c in fixed:
+            features[c] = type(features[c])(features[c].feature)
         fmt = dataset.format
         dataset = _restore_format(
             dataset.with_format(None).map(

@@ -761,7 +761,9 @@ def test_prepare_leaves_a_non_list_seq_lengths_column_alone(streaming, mask, len
     assert row["seq_lengths"] == lengths
 
 
-def test_prepare_shortens_fixed_size_packed_lengths_after_the_first_batch():
+@pytest.mark.parametrize("width", [-1, 6])
+@pytest.mark.parametrize("fixed_lengths", [False, True])
+def test_prepare_shortens_fixed_size_columns_after_the_first_batch(width, fixed_lengths):
     from datasets import Features, Sequence, Value
 
     count = 1001  # one more row than a map batch
@@ -772,14 +774,15 @@ def test_prepare_shortens_fixed_size_packed_lengths_after_the_first_batch():
     }
     features = Features(
         {
-            "input_ids": Sequence(Value("int32")),
-            "attention_mask": Sequence(Value("int8")),
-            "seq_lengths": Sequence(Value("int64"), length = 2),
+            "input_ids": Sequence(Value("int32"), length = width),
+            "attention_mask": Sequence(Value("int8"), length = width),
+            "seq_lengths": Sequence(Value("int64"), length = 2 if fixed_lengths else -1),
         }
     )
     ds = Dataset.from_dict(rows, features = features).with_format("numpy")
     out = prepare_pretokenized_dataset(ds, max_seq_length = 5)
     assert out.format["type"] == "numpy"
+    assert out.with_format(None)["input_ids"][-1] == [5, 6]
     assert out.with_format(None)["seq_lengths"][:] == [[3, 2]] * (count - 1) + [[2]]
 
 
