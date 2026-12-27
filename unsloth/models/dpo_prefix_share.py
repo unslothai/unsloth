@@ -133,6 +133,8 @@ def _text_config(causal_lm):
 def _layer_params(causal_lm) -> Optional[int]:
     """Weights one decoder layer multiplies each token by (attention + gated MLP), from the config."""
     config = _text_config(causal_lm)
+    if config is None:
+        config = getattr(causal_lm, "config", None)
     try:
         hidden = int(config.hidden_size)
         heads = int(config.num_attention_heads)
