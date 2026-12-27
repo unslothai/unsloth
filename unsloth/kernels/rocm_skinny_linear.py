@@ -345,7 +345,7 @@ def skinny_linear(
     if out is not None and tuple(out.shape) != (M, N):
         raise ValueError(f"skinny_linear: out must be [{M}, {N}]")
     if A is not None and out is not None and out.numel() and B.numel():
-        # The reduce launch reads B while it writes out: an out sharing B's bytes reads a copy.
+        # The reduce launch reads B while writing out, so copy B if their bytes overlap.
         b_start, o_start = B.data_ptr(), out.data_ptr()
         b_end = (
             b_start
@@ -380,7 +380,7 @@ def _launch(
     block_r = max(16, triton.next_power_of_2(R)) if has_lora else 16
     if not has_lora:
         A = B = W
-    # Every split covers whole BLOCK_K steps; the last split's tail is masked.
+    # Splits cover whole BLOCK_K steps; the last one's tail is masked.
     k_per_split = triton.cdiv(triton.cdiv(K, sk), bk) * bk
     sk = triton.cdiv(K, k_per_split)
     # On gfx1151, adding the LoRA term in the reduce kernel is slower below padded rank 64.
@@ -431,7 +431,7 @@ def _launch(
     )
     if sk > 1:
         reduce_n = 32 if lora_in_reduce else 128
-        # A sum-only reduce gets fixed LoRA arguments, so ranks and B layouts share one compiled variant.
+        # A sum-only reduce gets fixed LoRA arguments, so ranks and B layouts share one variant.
         _splitk_reduce_kernel[(triton.cdiv(N, reduce_n),)](
             partials,
             B if lora_in_reduce else partials,
@@ -456,7 +456,7 @@ def _launch(
 
 
 _INT32 = 2**31
-# Device indexes whose kernel failed to compile: they keep the BLAS path.
+# Devices whose kernel failed to compile: they use BLAS.
 _BROKEN = set()
 _DEVICE_ERRORS = tuple(
     e for e in (torch.OutOfMemoryError, getattr(torch, "AcceleratorError", None)) if e is not None
@@ -541,7 +541,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
     grad = torch.is_grad_enabled()
     if grad and (X.requires_grad or W.requires_grad):
         return None
-    # Function / dispatch modes and JIT traces would never see the raw-pointer write.
+    # Function / dispatch modes and JIT traces cannot see the raw-pointer write.
     if (
         getattr(_forward_ad, "_current_level", -1) >= 0
         or _functorch_active()
@@ -613,7 +613,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         o_span = (bsz - 1) * os0 + (N - 1) * os1 + 1
         if o_span >= _INT32:
             return None
-        # The kernel reads operands while it writes out, so reject any byte range overlap.
+        # The kernel reads operands while it writes out, so reject any byte overlap.
         size = X.element_size()
         o_start = out.data_ptr()
         o_end = o_start + o_span * size
@@ -633,7 +633,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         if not _compile_failure(error):
             # OOM goes to the caller's recovery; after other device errors the device state may be bad.
             raise
-        # A compile failure happens before out is written, so falling back to BLAS is safe.
+        # A compile failure happens before out is written, so BLAS fallback is safe.
         _BROKEN.add(device.index)
         _warn_broken(error)
         return None

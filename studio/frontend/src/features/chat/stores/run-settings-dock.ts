@@ -19,7 +19,7 @@ export function claimRunSettingsDock(slot: HTMLElement): () => void {
   };
 }
 
-/** A move rebuilds the panel: a closed one moves only if its slot is gone. */
+/** A move rebuilds the panel */
 export function runSettingsPlace<T>(
   open: boolean,
   placed: T | null,

@@ -12,7 +12,7 @@ import type { FC } from "react";
 export const VoiceShortcuts: FC = () => {
   const aui = useAui();
   const t = useT();
-  // False for chats mounted behind Compare or off-route.
+  // False behind Compare or off-route.
   const active = useChatShortcutsActive();
 
   useShortcut(
@@ -39,7 +39,7 @@ export const VoiceShortcuts: FC = () => {
       try {
         thread.message({ id: last.id }).speak();
       } catch {
-        // No speech adapter, or message gone.
+        // No adapter/message.
       }
     },
     { enabled: active },

@@ -23,7 +23,7 @@ export function recordModelLoaded(id: string): ModelLoadTimes {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // ignore full / disabled storage
+    // ignore
   }
   return next;
 }

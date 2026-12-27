@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -412,6 +413,7 @@ def test_offloading_can_read_the_routed_experts(checkpoint):
 
 def _expert_step(
     experts,
+    wanted = (True, True),
     dtype = torch.float32,
     tokens = 48,
 ):
@@ -420,10 +422,10 @@ def _expert_step(
     x = (
         (3 * torch.randn(tokens, experts.hidden_dim, generator = generator))
         .to(dtype)
-        .requires_grad_()
+        .requires_grad_(wanted[0])
     )
     index = torch.rand(tokens, experts.num_experts, generator = generator).topk(3, dim = -1)[1]
-    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_()
+    weights = torch.rand(tokens, 3, generator = generator).add(0.1).requires_grad_(wanted[1])
     out = experts(x, index, weights)
     out.backward(torch.randn(out.shape, generator = generator).to(dtype))
     return out.detach(), x.grad, weights.grad
@@ -452,6 +454,53 @@ def test_frozen_experts_run_as_one_step_with_the_same_gradients(checkpoint, monk
     assert modeling.NEMOCHONK_STATS["experts_whole"] == whole + 1
     for a, b in zip(got, want):
         assert (a - b).norm() <= 1e-6 * b.norm()
+
+
+@pytest.mark.parametrize("wanted", [(True, False), (False, True)])
+def test_frozen_experts_give_one_gradient_alone(checkpoint, wanted):
+    from unsloth.models.nemochonk import modeling
+
+    experts = next(
+        m for m in load(checkpoint[1]).modules() if isinstance(m, modeling.NemoChonkExperts)
+    )
+    want = _expert_step(experts)[1:]
+    got = _expert_step(experts, wanted)[1:]
+    for a, b, on in zip(got, want, wanted):
+        assert torch.equal(a, b) if on else a is None
+
+
+def test_the_backward_kernel_also_gives_each_rows_product(tmp_path):
+    pytest.importorskip("triton")
+    script = tmp_path / "interpret.py"
+    script.write_text(_INTERPRETED)
+    env = {
+        **os.environ,
+        "TRITON_INTERPRET": "1",
+        "UNSLOTH_ALLOW_CPU": "1",
+        "PYTHONPATH": os.pathsep.join(p for p in sys.path if p),
+    }
+    done = subprocess.run(
+        [sys.executable, str(script)], env = env, capture_output = True, text = True, timeout = 600
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+
+
+_INTERPRETED = """
+import contextlib
+import types
+import torch
+import triton.language as tl
+from unsloth.models.nemochonk import frozen_experts as fe
+torch.cuda.device = lambda *a, **k: contextlib.nullcontext()
+fe.libdevice = types.SimpleNamespace(tanh = lambda x: 1 - 2 / (tl.exp(2 * x) + 1))  # the interpreter has no libdevice
+torch.manual_seed(0)
+for rows, n in ((3, 64), (2, 100), (1, 5000)):
+    x, dy = (torch.randn(rows, n) * 20).half(), torch.randn(rows, n).half()
+    dx, dot = fe._launch_dot(x, dy, 16.0)
+    a = fe._forward_reference(x, 16.0)
+    assert torch.allclose(dx.float(), fe._backward_reference(dy, x, 16.0).float(), rtol = 2e-3, atol = 1e-6), n
+    assert torch.allclose(dot, (a.float() * dy.float()).sum(-1), rtol = 1e-4), n
+"""
 
 
 class _HostRam:

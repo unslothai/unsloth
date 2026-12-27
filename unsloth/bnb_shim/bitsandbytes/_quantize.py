@@ -183,7 +183,7 @@ def _code_4bit(scaled, quant_type):
     return table[bucket] | sign
 
 
-# Torch path elements per chunk, bounding float32 temporaries.
+# Elements per chunk, bounding float32 temporaries.
 _TORCH_CHUNK = 1 << 24
 
 
@@ -347,7 +347,7 @@ def _dequantize_4bit_pairs(
         return _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype, reuse)
     pairs = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
     out = torch.empty(packed.numel() * 2, dtype = dtype, device = packed.device)
-    # int64: on a CPU the lookup converts int32 indices first, one thread at a time. On a GPU the memory counts.
+    # CPU: int64, as the lookup converts int32 indices on one thread first. GPU: int32 for memory.
     index = torch.int64 if packed.device.type == "cpu" else torch.int32
     half = blocksize // 2
     whole = packed.numel() // half
@@ -376,8 +376,9 @@ def dequantize_4bit_blockwise(
     code = None,
     reuse = False,
 ):
-    """absmax already dequantized to fp32. `code` overrides the built-in table. reuse: on a CPU the result lives in this
-    thread's buffer until its next decode; paging in a fresh one took longer than the decode."""
+    """absmax already dequantized to fp32. reuse: on a CPU the result lives in this thread's buffer
+    until its next decode; paging in a fresh one took longer than the decode.
+    """
     n = math.prod(shape)
     if code is None:
         code = NF4_CODE if quant_type == "nf4" else FP4_CODE
@@ -411,7 +412,7 @@ def light():
 
 
 def kernel_module(name):
-    """unsloth/kernels/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process, it
+    """unsloth/kernels/<name>.py. With UNSLOTH_BNB_SHIM_LIGHT=1 and no Unsloth in the process,
     loads under its own package: `import unsloth` patches transformers, which Studio's image
     pipelines must not get.
     """
