@@ -1527,25 +1527,28 @@ def media_embedding_possible(model_name: str | None = None) -> bool:
 
 
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    from core.inference import usage_cap
     from .media import MediaEmbeddingUnsupported
 
     name = model_name or config.effective_embedding_model()
     if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
         raise MediaEmbeddingUnsupported()
-    backend = _get_backend(model_name)
-    if not _is_llama_backend(backend):
-        raise MediaEmbeddingUnsupported()
-    try:
-        vectors = backend.encode_media(images, model_name = model_name)
-    except RuntimeError:
-        if not getattr(backend, "_closed", False):
-            raise
-        replacement = _get_backend(model_name)
-        if replacement is backend or not _is_llama_backend(replacement):
-            raise
-        backend = replacement
-        vectors = backend.encode_media(images, model_name = model_name)
-    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
+    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": images}) if images else nullcontext()
+    with meter:
+        backend = _get_backend(model_name)
+        if not _is_llama_backend(backend):
+            raise MediaEmbeddingUnsupported()
+        try:
+            vectors = backend.encode_media(images, model_name = model_name)
+        except RuntimeError:
+            if not getattr(backend, "_closed", False):
+                raise
+            replacement = _get_backend(model_name)
+            if replacement is backend or not _is_llama_backend(replacement):
+                raise
+            backend = replacement
+            vectors = backend.encode_media(images, model_name = model_name)
+        return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
 _CHEAP_LOAD_FREE_MIB = 4096

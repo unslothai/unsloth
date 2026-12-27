@@ -388,6 +388,8 @@ def _rough_tokens(value: Any) -> int:
     if isinstance(value, (list, tuple)):
         if value and type(value[0]) is int:
             return len(value)
+        if value and isinstance(value[0], bytes):
+            return len(value) * _MEDIA_TOKENS
         return sum(_MESSAGE_TOKENS + _rough_tokens(item) for item in value)
     return 0
 

@@ -61,6 +61,26 @@ def test_decisions_charge_the_report_or_estimate_the_questions(kind, upstream, m
 
 
 @pytest.mark.usefixtures("fresh")
+def test_media_ingestion_stops_between_embedding_batches(monkeypatch):
+    from core.rag import ingestion
+    from .test_rag_media_sources import _fake_backend
+
+    backend, posted, _ = _fake_backend(monkeypatch, mmproj = "p.gguf")
+    monkeypatch.setattr(backend, "_watch_projector", lambda: None)
+    monkeypatch.setattr(rag, "_get_backend", lambda _: backend)
+    monkeypatch.setattr(rag, "_backend_choice", lambda *a: "llama-server")
+    monkeypatch.setattr(rag.config, "EMBED_MEDIA_BATCH", 2)
+    try:
+        limit(separate = True, local_cap = 1500)
+        with pytest.raises(usage_cap.TokenLimitReached):
+            ingestion.embed_media([b"a", b"b", b"c"], "vision")
+        assert len(posted) == 1 and len(posted[0][1]["content"]) == 2
+        assert used("local") == 2000
+    finally:
+        backend._shutdown()
+
+
+@pytest.mark.usefixtures("fresh")
 @pytest.mark.parametrize("kind", ["studio", "gguf", "connection"])
 def test_embeddings_charge_the_serving_model_once(studio_embedder, kind):
     resident = kind == "gguf"
