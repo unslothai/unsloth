@@ -153,7 +153,6 @@ def start_backup():
     return {"started": True}
 
 
-# Before "/{name}", which would take it for a file name.
 @router.delete("/pending-restore", status_code = 204)
 def cancel_pending_restore():
     with _backup_errors():

@@ -66,8 +66,10 @@ def install_id() -> str:
     return update(install_id = uuid.uuid4().hex)["install_id"]
 
 
-def folder_in_use(settings: dict) -> Path:
+def folder_in_use(settings: Optional[dict] = None) -> Path:
     """Creates only the default: remaking a chosen folder would write under an unplugged drive."""
+    if settings is None:
+        settings = load()
     if not settings["folder"]:
         folder = default_folder()
         folder.mkdir(mode = 0o700, parents = True, exist_ok = True)
@@ -139,7 +141,6 @@ def next_backup_at(settings: dict, now: Optional[float] = None) -> Optional[floa
         return None
     now = time.time() if now is None else now
     last, tried = settings["last_automatic_at"], settings["last_attempt_at"]
-    # A time in the future is from a clock that was wrong, and would hold backups off until then.
     due = now if last is None or last > now else last + settings["interval_hours"] * 3600
     if tried is not None and tried <= now and (last is None or tried > last):
         due = max(due, tried + RETRY_SECONDS)
@@ -159,12 +160,13 @@ def iso(moment: Optional[float]) -> Optional[str]:
 
 
 def public(settings: dict) -> dict:
+    default = str(default_folder())
     return {
         "enabled": settings["enabled"],
         "interval_hours": settings["interval_hours"],
         "keep": settings["keep"],
-        "folder": settings["folder"] or str(default_folder()),
-        "default_folder": str(default_folder()),
+        "folder": settings["folder"] or default,
+        "default_folder": default,
         "include_media": settings["include_media"],
         "last_backup_at": iso(settings["last_backup_at"]),
         "last_error": settings["last_error"],

@@ -35,7 +35,6 @@ _LOCK_TIMEOUT_SECONDS = 120
 _FAILED = "The backup could not be restored, so your data was left as it was."
 
 _LOCATIONS_SETTING = "library.locations"
-# These describe this computer, or who may reach it, so a restore keeps the current values.
 KEPT_SETTINGS = (
     "backup",
     "projects_home",
@@ -197,18 +196,15 @@ def stage(
             progress = progress,
             cancelled = cancelled,
         )
-        restored = [
-            None,
-            *(a for a in manifest.accounts if (staged / contents.ACCOUNTS / a).is_dir()),
-        ]
-        for account_id in restored:
+        restored = [a for a in manifest.accounts if (staged / contents.ACCOUNTS / a).is_dir()]
+        for account_id in (None, *restored):
             prefix = contents.account_prefix(account_id)
-            if (staged / prefix / "studio.db").is_file():
-                archive.check_database(staged / prefix / "studio.db")
-            if (staged / prefix / "rag" / "rag.db").is_file():
-                _point_documents_here(
-                    staged / prefix / "rag" / "rag.db", root / prefix / "rag" / "uploads"
-                )
+            database = staged / prefix / "studio.db"
+            rag = staged / prefix / "rag" / "rag.db"
+            if database.is_file():
+                archive.check_database(database)
+            if rag.is_file():
+                _point_documents_here(rag, root / prefix / "rag" / "uploads")
         if os.name != "nt":
             for directory, _, _ in os.walk(staged, topdown = False):
                 _sync_folder(Path(directory))
@@ -220,7 +216,7 @@ def stage(
                 "name": path.name,
                 "token": token,
                 "includes_media": manifest.includes_media,
-                "accounts": [account_id for account_id in restored if account_id],
+                "accounts": restored,
             },
         )
     except BaseException:
@@ -241,7 +237,6 @@ def _current_settings(database: Path) -> dict[str, tuple]:
                 keys,
             ).fetchall()
     except sqlite3.Error as exc:
-        # A damaged database is a reason to restore, not to refuse to.
         logger.warning("restore.current_settings_unreadable", error = str(exc))
         return {}
     return {row[0]: row for row in rows}
@@ -276,7 +271,6 @@ def _keep_current_settings(current: Path, staged: Path, includes_media: bool) ->
 
 
 def _fold_log(database: Path) -> None:
-    """Leaves one file to move, so a swap cut short cannot part a database from its log."""
     if not database.is_file():
         return
     try:
@@ -294,7 +288,6 @@ def _with_sidecars(name: str) -> tuple[str, ...]:
 
 
 def _move(source: Path, target: Path) -> None:
-    """Never onto something: a rename would replace a file without a word."""
     if os.path.lexists(target):
         raise FileExistsError(f"{target} is in the way")
     target.parent.mkdir(parents = True, exist_ok = True)
@@ -374,16 +367,18 @@ class _Swap:
     def forward(self) -> None:
         self._save(attempts = self.marker.get("attempts", 0) + 1)
         self.kept.mkdir(mode = 0o700, exist_ok = True)
-        # One item missing from staging means every old one was kept already: that comes first.
         if all(os.path.lexists(self.staged / name) for name in self.marker["new"]):
             for name in self.marker["old"]:
                 if os.path.lexists(self.root / name) and not os.path.lexists(self.kept / name):
                     _move(self.root / name, self.kept / name)
             self._sync()
-        for name in self.marker["new"]:
-            if os.path.lexists(self.staged / name):
-                self._set_aside(name, old_may_remain = False)
-                _move(self.staged / name, self.root / name)
+        self._install(self.staged, self.marker["new"], old_may_remain = False)
+
+    def _install(self, source: Path, names: list[str], *, old_may_remain: bool) -> None:
+        for name in names:
+            if os.path.lexists(source / name):
+                self._set_aside(name, old_may_remain = old_may_remain)
+                _move(source / name, self.root / name)
         self._sync()
 
     def _try_save(self, **changes) -> None:
@@ -403,11 +398,7 @@ class _Swap:
                     _move(self.root / name, self.staged / name)
         self._sync()
         self._try_save(new = [])
-        for name in self.marker["old"]:
-            if os.path.lexists(self.kept / name):
-                self._set_aside(name, old_may_remain = True)
-                _move(self.kept / name, self.root / name)
-        self._sync()
+        self._install(self.kept, self.marker["old"], old_may_remain = True)
         _remove_empty(self.kept)
 
 
@@ -431,7 +422,6 @@ def _finish(root: Path, marker: dict, error: Optional[str]) -> dict:
         _write_json(root / FOLDER / _RESULT, result)
     except OSError as exc:
         logger.warning("restore.result_not_saved", error = str(exc))
-    # The marker before the staged files: without it they are only leftovers.
     (root / FOLDER / _MARKER).unlink(missing_ok = True)
     _remove_staging(root)
     return result

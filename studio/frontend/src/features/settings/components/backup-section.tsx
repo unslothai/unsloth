@@ -44,12 +44,6 @@ import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
 const POLL_MS = 1000;
-const KEEP_CHOICES = [3, 7, 14, 30];
-const INTERVALS = {
-  "24": "settings.data.backup.daily",
-  "72": "settings.data.backup.every3Days",
-  "168": "settings.data.backup.weekly",
-} as const;
 
 type Pending = { action: "restore" | "delete"; name: string };
 
@@ -82,15 +76,10 @@ export function BackupSection(): ReactElement | null {
   useEffect(() => {
     if (!working) return;
     const timer = window.setInterval(() => {
-      backupStatus("").then(
-        (next) => {
-          setStatus(next);
-          if (next.state === "idle" || next.state === "error") {
-            refresh(next).catch(() => undefined);
-          }
-        },
-        () => undefined,
-      );
+      backupStatus("").then((next) => {
+        setStatus(next);
+        if (next.state === "idle" || next.state === "error") return refresh(next);
+      }).catch(() => undefined);
     }, POLL_MS);
     return () => window.clearInterval(timer);
   }, [working, refresh]);
@@ -114,19 +103,42 @@ export function BackupSection(): ReactElement | null {
   const save = (changes: Parameters<typeof saveBackupSettings>[0]) =>
     attempt(async () => setSettings(await saveBackupSettings(changes, fallback)));
   const confirm = (target: Pending) =>
-    attempt(async () => {
-      if (target.action === "delete") {
-        await deleteBackup(target.name, fallback);
-        return;
-      }
+    attempt(() => {
+      if (target.action === "delete") return deleteBackup(target.name, fallback);
       setStatus({ state: "checking", progress: 0, error: null });
-      await restoreBackup(target.name, fallback);
+      return restoreBackup(target.name, fallback);
     });
 
   const locked = busy || working;
   const percent = Math.round((status.progress ?? 0) * 100);
   const problem = status.error ?? settings.last_error;
   const restored = list.last_restore;
+  const deleting = pending?.action === "delete";
+  const restoreLabel = t("settings.data.backup.restore");
+  const deleteLabel = t("common.delete");
+  const button = { size: "sm", variant: "outline", disabled: locked } as const;
+  const automatic = t("settings.data.backup.automatic");
+
+  const selectRow = (
+    label: string,
+    description: string,
+    value: string | number,
+    options: [string | number, string | number][],
+    change: (next: string) => void,
+  ) => (
+    <SettingsRow label={label} description={description}>
+      <Select value={String(value)} disabled={locked} onValueChange={change}>
+        <SelectTrigger size="sm" aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {options.map(([id, text]) => (
+            <SelectItem key={id} value={String(id)}>{text}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SettingsRow>
+  );
 
   return (
     <SettingsSection title={t("settings.data.backup.sectionTitle")}>
@@ -139,9 +151,8 @@ export function BackupSection(): ReactElement | null {
           </span>
           <div className="flex items-center gap-2">
             <Button
+              {...button}
               variant="ghost"
-              size="sm"
-              disabled={locked}
               onClick={() => void attempt(() => cancelRestore(fallback))}
             >
               {t("settings.data.backup.cancelRestore")}
@@ -154,11 +165,7 @@ export function BackupSection(): ReactElement | null {
           </div>
         </output>
       ) : restored ? (
-        <p
-          className={
-            restored.ok ? "py-2 text-xs text-muted-foreground" : "py-2 text-xs text-destructive"
-          }
-        >
+        <p className={restored.ok ? "py-2 text-xs text-muted-foreground" : "py-2 text-xs text-destructive"}>
           {restored.ok
             ? t("settings.data.backup.restored", {
                 name: restored.name ?? "",
@@ -180,9 +187,7 @@ export function BackupSection(): ReactElement | null {
         }
       >
         <Button
-          variant="outline"
-          size="sm"
-          disabled={locked}
+          {...button}
           onClick={() =>
             void attempt(async () => {
               await startBackup(fallback);
@@ -197,59 +202,27 @@ export function BackupSection(): ReactElement | null {
               : t("settings.data.backup.makeAction")}
         </Button>
       </SettingsRow>
-      <SettingsRow
-        label={t("settings.data.backup.schedule")}
-        description={t("settings.data.backup.scheduleDescription")}
-      >
-        <Select
-          value={settings.enabled ? String(settings.interval_hours) : "off"}
-          disabled={locked}
-          onValueChange={(next) =>
-            void save(
-              next === "off"
-                ? { enabled: false }
-                : { enabled: true, interval_hours: Number(next) },
-            )
-          }
-        >
-          <SelectTrigger size="sm" aria-label={t("settings.data.backup.schedule")}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            <SelectItem value="off">{t("settings.data.backup.off")}</SelectItem>
-            {Object.entries(INTERVALS).map(([hours, key]) => (
-              <SelectItem key={hours} value={hours}>
-                {t(key)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </SettingsRow>
-      {settings.enabled ? (
-        <SettingsRow
-          label={t("settings.data.backup.keep")}
-          description={t("settings.data.backup.keepDescription")}
-        >
-          <Select
-            value={String(settings.keep)}
-            disabled={locked}
-            onValueChange={(next) => void save({ keep: Number(next) })}
-          >
-            <SelectTrigger size="sm" aria-label={t("settings.data.backup.keep")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              {[...new Set([...KEEP_CHOICES, settings.keep])]
-                .sort((a, b) => a - b)
-                .map((count) => (
-                  <SelectItem key={count} value={String(count)}>
-                    {count}
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-      ) : null}
+      {selectRow(
+        t("settings.data.backup.schedule"),
+        t("settings.data.backup.scheduleDescription"),
+        settings.enabled ? settings.interval_hours : "off",
+        [
+          ["off", t("settings.data.backup.off")],
+          [24, t("settings.data.backup.daily")],
+          [72, t("settings.data.backup.every3Days")],
+          [168, t("settings.data.backup.weekly")],
+        ],
+        (next) => void save(
+          next === "off" ? { enabled: false } : { enabled: true, interval_hours: Number(next) },
+        ),
+      )}
+      {settings.enabled && selectRow(
+        t("settings.data.backup.keep"),
+        t("settings.data.backup.keepDescription"),
+        settings.keep,
+        [...new Set([3, 7, 14, 30, settings.keep])].sort((a, b) => a - b).map((n) => [n, n]),
+        (next) => void save({ keep: Number(next) }),
+      )}
       <SettingsRow
         label={t("settings.data.backup.media")}
         description={t("settings.data.backup.mediaDescription")}
@@ -266,22 +239,12 @@ export function BackupSection(): ReactElement | null {
         description={<span className="break-all">{settings.folder}</span>}
       >
         <div className="flex max-w-full items-center gap-2">
-          {settings.folder === settings.default_folder ? null : (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={locked}
-              onClick={() => void save({ folder: null })}
-            >
+          {settings.folder !== settings.default_folder && (
+            <Button {...button} onClick={() => void save({ folder: null })}>
               {t("settings.resources.storage.resetAction")}
             </Button>
           )}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={locked}
-            onClick={() => setChoosingFolder(true)}
-          >
+          <Button {...button} onClick={() => setChoosingFolder(true)}>
             {t("settings.resources.storage.changeAction")}
           </Button>
         </div>
@@ -290,7 +253,7 @@ export function BackupSection(): ReactElement | null {
         label={t("settings.data.backup.list")}
         description={t("settings.data.backup.listDescription")}
       >
-        <Button variant="outline" size="sm" disabled={locked} onClick={() => void attempt()}>
+        <Button {...button} onClick={() => void attempt()}>
           {t("settings.resources.storage.refreshAction")}
         </Button>
       </SettingsRow>
@@ -315,39 +278,28 @@ export function BackupSection(): ReactElement | null {
                     {made}
                   </span>
                   <span
-                    className={
-                      backup.problem
-                        ? "text-xs text-destructive"
-                        : "text-xs text-muted-foreground"
-                    }
+                    className={backup.problem ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
                   >
-                    {backup.problem ??
-                      [
-                        formatBytes(backup.size_bytes),
-                        backup.automatic ? t("settings.data.backup.automatic") : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                    {backup.problem ?? [formatBytes(backup.size_bytes), backup.automatic && automatic]
+                      .filter(Boolean).join(" · ")}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button
-                    variant="outline"
-                    size="sm"
+                    {...button}
                     disabled={locked || !backup.restorable}
-                    aria-label={`${t("settings.data.backup.restore")}: ${made}`}
+                    aria-label={`${restoreLabel}: ${made}`}
                     onClick={() => setPending({ action: "restore", name: backup.name })}
                   >
-                    {t("settings.data.backup.restore")}
+                    {restoreLabel}
                   </Button>
                   <Button
+                    {...button}
                     variant="ghost"
-                    size="sm"
-                    disabled={locked}
-                    aria-label={`${t("common.delete")}: ${made}`}
+                    aria-label={`${deleteLabel}: ${made}`}
                     onClick={() => setPending({ action: "delete", name: backup.name })}
                   >
-                    {t("common.delete")}
+                    {deleteLabel}
                   </Button>
                 </div>
               </li>
@@ -367,30 +319,22 @@ export function BackupSection(): ReactElement | null {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t(
-                pending?.action === "delete"
-                  ? "settings.data.backup.deleteTitle"
-                  : "settings.data.backup.restoreTitle",
-              )}
+              {deleting ? t("settings.data.backup.deleteTitle") : t("settings.data.backup.restoreTitle")}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t(
-                pending?.action === "delete"
-                  ? "settings.data.backup.deleteDescription"
-                  : "settings.data.backup.restoreDescription",
-              )}
+              {deleting
+                ? t("settings.data.backup.deleteDescription")
+                : t("settings.data.backup.restoreDescription")}
               <span className="mt-2 block break-all">{pending?.name}</span>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              variant={pending?.action === "delete" ? "destructive" : "default"}
+              variant={deleting ? "destructive" : "default"}
               onClick={() => pending && void confirm(pending)}
             >
-              {t(
-                pending?.action === "delete" ? "common.delete" : "settings.data.backup.restore",
-              )}
+              {deleting ? deleteLabel : restoreLabel}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

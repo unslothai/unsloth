@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Iterator, Optional
 
 from core.backup import (
     BackupBusy,
@@ -34,7 +34,6 @@ from utils.paths.storage_roots import studio_root
 logger = get_logger(__name__)
 
 _LOCK_NAME = ".backup.lock"
-_FIRST_CHECK_DELAY_SECONDS = 60
 _CHECK_INTERVAL_SECONDS = 60
 _BUSY = "A backup or restore is already running. Try again when it is done."
 
@@ -171,7 +170,6 @@ def run_if_due() -> bool:
     except BackupBusy:
         return False
     try:
-        # A second server can finish a backup before we acquire the lock.
         due = backup_settings.is_due(backup_settings.load())
     except BaseException:
         _release()
@@ -198,18 +196,18 @@ def _inspect(path: Path, info: os.stat_result) -> "archive.Manifest | str":
     return _inspected[key]
 
 
-def _files(folder: Path) -> list[tuple[Path, os.stat_result]]:
-    found = []
+def _regular_file(path: Path) -> Optional[os.stat_result]:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) else None
+
+
+def _files(folder: Path) -> Iterator[tuple[Path, os.stat_result]]:
     for path in folder.iterdir():
-        if not archive.is_backup_name(path.name):
-            continue
-        try:
-            info = path.lstat()
-        except OSError:
-            continue
-        if stat.S_ISREG(info.st_mode):
-            found.append((path, info))
-    return found
+        if archive.is_backup_name(path.name) and (info := _regular_file(path)):
+            yield path, info
 
 
 def _age(manifest: "archive.Manifest") -> float:
@@ -218,7 +216,7 @@ def _age(manifest: "archive.Manifest") -> float:
 
 
 def list_backups() -> list[dict]:
-    files = _files(backup_settings.folder_in_use(backup_settings.load()))
+    files = _files(backup_settings.folder_in_use())
     rows = []
     for path, info in files:
         found = _inspect(path, info)
@@ -268,12 +266,9 @@ def prune(
 
 def _existing(name: str) -> Path:
     if archive.is_backup_name(name):
-        path = backup_settings.folder_in_use(backup_settings.load()) / name
-        try:
-            if stat.S_ISREG(path.lstat().st_mode):
-                return path
-        except OSError:
-            pass
+        path = backup_settings.folder_in_use() / name
+        if _regular_file(path):
+            return path
     raise BackupNotFound("That backup no longer exists.")
 
 
@@ -319,12 +314,11 @@ atexit.register(stop)
 
 async def backup_loop() -> None:
     try:
-        await asyncio.sleep(_FIRST_CHECK_DELAY_SECONDS)
         while True:
+            await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
             try:
                 await asyncio.to_thread(run_as, OWNER, run_if_due)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("backup.schedule_failed", error = str(exc))
-            await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
     finally:
         _cancelled.set()

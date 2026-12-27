@@ -181,7 +181,13 @@ def test_nothing_that_signs_in_is_in_a_backup(root):
         (root / "library" / "link").symlink_to(outside)
     names = zipfile.ZipFile(_back_up(root)).namelist()
     assert names == ["studio.db", "manifest.json"]
-    assert not set(contents.EXCLUDED) & set(contents.item_names(True))
+    excluded = (
+        "auth mcp-oauth-tokens security outputs exports runs loras controlnets embeddings "
+        "upscale_models cache compiled_cache search_thumbs data-designer logs run sandbox "
+        "orphaned-projects tool-output-records bin share python unsloth_studio llama.cpp "
+        "audio.cpp engines backups"
+    ).split()
+    assert set(contents.item_names(True)).isdisjoint([*excluded, "project folders"])
 
 
 @pytest.mark.parametrize("action", ["upload", "edit", "remove"])

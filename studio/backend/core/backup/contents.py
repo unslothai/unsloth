@@ -32,37 +32,7 @@ FOLDERS = (
 MEDIA_FOLDERS = ("images", "videos", "audio")
 DATABASES = ("studio.db", "rag/rag.db", "file_history/index.sqlite")
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
-
-EXCLUDED = {
-    "auth": "signs people in, and holds the key saved credentials are encrypted with",
-    "mcp-oauth-tokens": "signs in to connected services",
-    "security": "approvals given on this computer",
-    "outputs": "training outputs, large",
-    "exports": "exported models, large",
-    "runs": "training logs",
-    "loras": "models, can be downloaded again",
-    "controlnets": "models, can be downloaded again",
-    "embeddings": "models, can be downloaded again",
-    "upscale_models": "models, can be downloaded again",
-    "cache": "rebuilt when needed",
-    "compiled_cache": "rebuilt when needed",
-    "search_thumbs": "rebuilt when needed",
-    "data-designer": "rebuilt when needed",
-    "logs": "not user data",
-    "run": "state of the running process",
-    "sandbox": "working files of tools, can be any size",
-    "orphaned-projects": "describes project folders, which are not in a backup",
-    "tool-output-records": "describes sandbox files, which are not in a backup",
-    "bin": "installed programs",
-    "share": "installed programs",
-    "python": "installed programs",
-    "unsloth_studio": "installed programs",
-    "llama.cpp": "installed programs",
-    "audio.cpp": "installed programs",
-    "engines": "installed programs",
-    "backups": "the backups themselves",
-    "project folders": "live outside the studio root and can be any size",
-}
+_SIDECARS = {db + suffix for db in DATABASES for suffix in SQLITE_SIDECARS}
 
 ACCOUNTS = "accounts"
 _ACCOUNT_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
@@ -121,7 +91,7 @@ def is_allowed(name: str, include_media: bool) -> bool:
     account_id, inner = split_account(name)
     if account_id is not None and not is_account_id(account_id):
         return False
-    if any(inner == f"{db}{suffix}" for db in DATABASES for suffix in SQLITE_SIDECARS):
+    if inner in _SIDECARS:
         return False
     if inner in FILES:
         return True
@@ -178,7 +148,7 @@ def _walk(folder: Path, name: str) -> Iterator[Source]:
                 yield from _walk(Path(entry.path), child)
         elif stat.S_ISREG(info.st_mode) and not _is_clutter(entry.name):
             inner = split_account(child)[1]
-            if any(inner == f"{db}{suffix}" for db in DATABASES for suffix in SQLITE_SIDECARS):
+            if inner in _SIDECARS:
                 continue
             if not is_plain_name(child):
                 logger.warning("backup.file_skipped", name = repr(child))
@@ -193,11 +163,6 @@ def _is_junction(entry: os.DirEntry) -> bool:
     return bool(check and check())
 
 
-def _inside(path: Path, folder: Path) -> bool:
-    from utils.paths.path_utils import is_path_within
-    return is_path_within(path, folder)
-
-
 def collect(
     root: Path,
     account_ids: list[str],
@@ -205,17 +170,19 @@ def collect(
     *,
     library_only: bool = False,
 ) -> list[Source]:
+    from utils.paths.path_utils import is_path_within
+
     moved = owner_folders(include_media)
     names = ("library",) if library_only else item_names(include_media)
     found: list[Source] = []
     for account_id in (None, *account_ids):
         prefix = account_prefix(account_id)
-        workspace = root / prefix if prefix else root
+        workspace = root / prefix
         for name in names:
             path = workspace / name
             if account_id is None:
                 path = moved.get(name, path)
-            elif not _inside(path, workspace):
+            elif not is_path_within(path, workspace):
                 continue
             if name not in FILES:
                 found.extend(_walk(path, prefix + name))

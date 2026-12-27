@@ -15,11 +15,11 @@ import time
 import uuid
 import zipfile
 import zlib
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import BinaryIO, Callable, Iterable, Optional
 
 from core.backup import BackupCancelled, BackupError, contents
 from loggers import get_logger
@@ -109,10 +109,6 @@ def copy_database(source: Path, target: Path) -> None:
             copy.execute("PRAGMA journal_mode=DELETE")
 
 
-def _partial_name(name: str, install_id: str) -> str:
-    return f".{name}.{install_id[:12]}.partial"
-
-
 def sweep_leftovers(root: Path, folder: Path, install_id: str) -> None:
     shutil.rmtree(root / WORK_FOLDER, ignore_errors = True)
     try:
@@ -143,6 +139,39 @@ def _zip_info(source: contents.Source) -> zipfile.ZipInfo:
     return info
 
 
+@dataclass
+class _Transfer:
+    total: int
+    progress: Progress
+    cancelled: Callable[[], bool]
+    done: int = 0
+
+    def checkpoint(self) -> None:
+        if self.cancelled():
+            raise BackupCancelled
+        self.progress(min(self.done / self.total, 0.99))
+
+    def copy(
+        self,
+        source: BinaryIO,
+        target: Optional[BinaryIO],
+        limit: Optional[int] = None,
+    ) -> tuple[int, str]:
+        digest, size = hashlib.sha256(), 0
+        while chunk := source.read(_CHUNK):
+            if self.cancelled():
+                raise BackupCancelled
+            size += len(chunk)
+            if limit is not None and size > limit:
+                raise BackupError(DAMAGED)
+            digest.update(chunk)
+            if target is not None:
+                target.write(chunk)
+            self.done += len(chunk)
+            self.progress(min(self.done / self.total, 0.99))
+        return size, digest.hexdigest()
+
+
 def create(
     *,
     root: Path,
@@ -161,17 +190,10 @@ def create(
     require_free_space([(folder, total), (root, largest_copy)])
 
     name = _free_name(folder)
-    partial = folder / _partial_name(name, install_id)
+    partial = folder / f".{name}.{install_id[:12]}.partial"
     work = root / WORK_FOLDER / uuid.uuid4().hex
     entries: list[dict] = []
-    done = 0
-
-    def _step(size: int) -> None:
-        nonlocal done
-        if cancelled():
-            raise BackupCancelled
-        done += size
-        progress(min(done / total, 0.99))
+    transfer = _Transfer(total, progress, cancelled)
 
     try:
         work.mkdir(parents = True, mode = 0o700)
@@ -181,7 +203,7 @@ def create(
         with os.fdopen(handle, "w+b") as output:
             with zipfile.ZipFile(output, "w", allowZip64 = True) as archive:
                 for source in sources:
-                    _step(0)
+                    transfer.checkpoint()
                     path = source.path
                     if source.database:
                         path = work / uuid.uuid4().hex
@@ -191,23 +213,17 @@ def create(
                     except FileNotFoundError:
                         continue
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
-                        digest, size = hashlib.sha256(), 0
-                        while chunk := handle_in.read(_CHUNK):
-                            out.write(chunk)
-                            digest.update(chunk)
-                            size += len(chunk)
-                            _step(len(chunk))
+                        size, digest = transfer.copy(handle_in, out)
                     entries.append(
                         {
                             "path": source.name,
                             "size": size,
-                            "sha256": digest.hexdigest(),
+                            "sha256": digest,
                             "mtime_ns": source.mtime_ns,
                         }
                     )
                     if source.database:
                         path.unlink()
-                # The SQLite snapshot and Library files are copied at different times.
                 library = [
                     s for s in sources if contents.split_account(s.name)[1].startswith("library/")
                 ]
@@ -231,7 +247,7 @@ def create(
                 )
             output.flush()
             os.fsync(output.fileno())
-        _step(0)
+        transfer.checkpoint()
         final = folder / name
         if os.path.lexists(final):
             final = folder / _free_name(folder)
@@ -319,7 +335,7 @@ def _checked_members(archive: zipfile.ZipFile) -> tuple[Manifest, dict[str, zipf
     manifest = _parse_manifest(raw)
     if len(manifest.entries) != len(members):
         raise BackupError(DAMAGED)
-    accounts = set(manifest.accounts)
+    accounts = {None, *manifest.accounts}
     for entry in manifest.entries:
         info = members.get(entry.name)
         if info is None or info.file_size != entry.size:
@@ -328,36 +344,31 @@ def _checked_members(archive: zipfile.ZipFile) -> tuple[Manifest, dict[str, zipf
             raise BackupError(
                 "This backup holds files that do not belong in one, so it was not used."
             )
-        if contents.split_account(entry.name)[0] not in (None, *accounts):
+        if contents.split_account(entry.name)[0] not in accounts:
             raise BackupError(DAMAGED)
     if "studio.db" not in members:
         raise BackupError(DAMAGED)
     return manifest, members
 
 
-class _Opened:
-    def __init__(self, path: Path):
-        self._path = path
-
-    def __enter__(self) -> zipfile.ZipFile:
+@contextmanager
+def _opened(path: Path):
+    try:
+        archive = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, ValueError, NotImplementedError):
+        raise BackupError(DAMAGED) from None
+    except OSError as exc:
+        raise BackupError("This backup could not be opened.") from exc
+    with archive:
         try:
-            self._archive = zipfile.ZipFile(self._path)
-        except (zipfile.BadZipFile, ValueError, NotImplementedError):
-            raise BackupError(DAMAGED) from None
-        except OSError as exc:
-            raise BackupError("This backup could not be opened.") from exc
-        return self._archive
-
-    def __exit__(self, _kind, error, _trace) -> bool:
-        self._archive.close()
-        if isinstance(error, (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError)):
-            raise BackupError(DAMAGED) from error
-        return False
+            yield archive, *_checked_members(archive)
+        except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
+            raise BackupError(DAMAGED) from exc
 
 
 def inspect(path: Path) -> Manifest:
-    with _Opened(path) as archive:
-        return _checked_members(archive)[0]
+    with _opened(path) as (_, manifest, _):
+        return manifest
 
 
 def extract(
@@ -369,50 +380,33 @@ def extract(
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Manifest:
     known = {None, *known_accounts}
-    with _Opened(path) as archive:
-        manifest, members = _checked_members(archive)
+    with _opened(path) as (archive, manifest, members):
         required = sum(
             entry.size
             for entry in manifest.entries
             if contents.split_account(entry.name)[0] in known
         )
         require_free_space([(target, required)])
-        total, done = manifest.total_bytes or 1, 0
+        transfer = _Transfer(manifest.total_bytes or 1, progress, cancelled)
         for entry in manifest.entries:
             account_id, _ = contents.split_account(entry.name)
             place = target / entry.name if account_id in known else None
-            output = None
+            destination = nullcontext()
             if place is not None:
                 try:
                     place.parent.mkdir(parents = True, exist_ok = True)
-                    # Exclusive: two names can be one file on a disk that ignores case.
-                    output = open(place, "xb")
+                    destination = open(place, "xb")
                 except (FileExistsError, NotADirectoryError, IsADirectoryError):
                     raise BackupError(
                         "This backup holds two files whose names are the same on this computer."
                     ) from None
-            try:
-                digest, size = hashlib.sha256(), 0
+            with destination as output:
                 with archive.open(members[entry.name]) as handle:
-                    while chunk := handle.read(_CHUNK):
-                        if cancelled():
-                            raise BackupCancelled
-                        size += len(chunk)
-                        if size > entry.size:
-                            raise BackupError(DAMAGED)
-                        digest.update(chunk)
-                        if output is not None:
-                            output.write(chunk)
-                        done += len(chunk)
-                        progress(min(done / total, 0.99))
-                if size != entry.size or digest.hexdigest() != entry.sha256:
-                    raise BackupError(DAMAGED)
+                    if transfer.copy(handle, output, entry.size) != (entry.size, entry.sha256):
+                        raise BackupError(DAMAGED)
                 if output is not None:
                     output.flush()
                     os.fsync(output.fileno())
-            finally:
-                if output is not None:
-                    output.close()
             if place is not None:
                 try:
                     os.utime(place, ns = (entry.mtime_ns, entry.mtime_ns))
