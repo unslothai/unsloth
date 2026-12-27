@@ -24,7 +24,6 @@ export const TRAIN_TOOL = {
   dataTour: "create-train",
 } satisfies CreateTool;
 
-/** Why this install cannot train, or undefined while it can or is not known yet. */
 export function useTrainBlocked(): string | undefined {
   return usePlatformStore((s) => {
     if (!s.isTrainUnavailable() || s.capabilitiesUnknown()) return undefined;
@@ -48,10 +47,9 @@ const SURFACE =
   "create-pane bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
 
 export const TOOL_RAIL_PANE =
-  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
-/** Beside the pictures from a 1024px window up, over them in a smaller one. */
+  "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1))]";
 export const TOOL_RAIL_OVER =
-  "-mt-(--create-top) [--wall-rail:0px] @[44rem]:lg:tool-rail:[--wall-rail:calc(64px*var(--ui-space-scale,1))] @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1))]";
+  "-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1))]";
 
 function ToolButtons({
   tools,
@@ -83,7 +81,10 @@ function ToolButtons({
           "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           on
             ? "bg-foreground text-background"
-            : "text-muted-foreground hover:bg-wash-8 hover:text-foreground",
+            : cn(
+                "hover:bg-wash-8 hover:text-foreground",
+                rail ? "text-foreground" : "text-muted-foreground",
+              ),
           tool.blocked &&
             "opacity-40 hover:bg-transparent hover:text-muted-foreground",
           rail
@@ -110,52 +111,21 @@ function ToolButtons({
   return (
     <>
       {tools.map((tool) => button(tool, () => onPick(tool.id)))}
-      {apart && !rail && (
+      {apart && (
         <>
           <span
             aria-hidden={true}
-            className="mx-0.5 h-4.5 w-px shrink-0 bg-border"
+            className={cn(
+              "shrink-0",
+              rail
+                ? "mx-2.5 my-0.5 h-px bg-wash-8"
+                : "mx-0.5 h-4.5 w-px bg-border",
+            )}
           />
           {button(apart, apart.onOpen)}
         </>
       )}
     </>
-  );
-}
-
-/** Train in the page's top bar, where the side menu shows; elsewhere the tool strip has it. */
-export function TrainButton({
-  label,
-  icon,
-  blocked,
-  dataTour,
-  onOpen,
-}: NonNullable<ToolList["apart"]>) {
-  return (
-    <span className="relative hidden size-[calc(34px*var(--ui-space-scale,1))] shrink-0 @[44rem]/page:tool-rail:block">
-      <button
-        type="button"
-        data-tour={dataTour}
-        aria-disabled={blocked ? true : undefined}
-        title={blocked}
-        onClick={() =>
-          blocked ? toast.info(blocked, { id: "create-tool" }) : onOpen()
-        }
-        className={cn(
-          "create-train group/train absolute inset-y-0 right-0 flex cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] focus-visible:ring-2 focus-visible:ring-ring",
-          blocked
-            ? "text-muted-foreground/50"
-            : "text-muted-foreground hover:text-foreground",
-        )}
-      >
-        <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,padding,opacity] duration-200 ease-out group-hover/train:max-w-24 group-hover/train:pl-3.5 group-hover/train:opacity-100 group-focus-visible/train:max-w-24 group-focus-visible/train:pl-3.5 group-focus-visible/train:opacity-100 motion-reduce:transition-none">
-          {label}
-        </span>
-        <span className="grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 place-items-center">
-          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
-        </span>
-      </button>
-    </span>
   );
 }
 
@@ -171,8 +141,15 @@ export function ToolRail({
   floating?: boolean;
 }) {
   return (
-    <div className="create-rail-clear pointer-events-none absolute top-(--create-top) left-(--create-edge) z-30 hidden items-center py-2 @[44rem]:tool-rail:flex">
-      <div className="flex h-[min(100%,calc(304px*var(--ui-space-scale,1)))] items-start">
+    <div
+      className={cn(
+        "create-rail-clear pointer-events-none absolute top-(--create-top) z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
+        floating
+          ? "left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))]"
+          : "left-(--create-edge)",
+      )}
+    >
+      <div className="flex h-[min(100%,calc(353px*var(--ui-space-scale,1)))] items-start">
         <div
           role="toolbar"
           aria-orientation="vertical"

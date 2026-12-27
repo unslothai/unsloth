@@ -18,5 +18,4 @@ export function useOverPictures(active: boolean): void {
   }, [active]);
 }
 
-// Moving between pages can show the next before the last one hides.
 const owners = new Set<symbol>();

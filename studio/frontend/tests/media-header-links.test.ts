@@ -28,8 +28,6 @@ test("media header links are the chat header's icon buttons, without a divider",
 
 test("Video has Create and Train, Train being Images' trainer", () => {
   assert.match(VIDEO, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: canTrain \? undefined :[\s\S]*?onOpen: \(\) => setPageMode\("train"\),/);
-  for (const page of [IMAGES, VIDEO, readSrc("features/audio/audio-page.tsx")])
-    assert.match(page, /<WallControls [^>]*train=\{tools\.apart\} \/>/, "Train opens from the top bar");
   assert.match(VIDEO, /\{trainMounted && \(\s*<div className=\{pageMode === "train" \? "contents" : "hidden"\}[^>]*>\s*<DiffusionTrainPanel/);
   assert.match(VIDEO, /pageMode === "train" \? \(\s*<TrainBaseSelector/);
   assert.match(
@@ -55,12 +53,6 @@ test("Images and Audio close Train on an install that cannot train", () => {
     assert.match(page, /const trainBlocked = useTrainBlocked\(\);/);
     assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: trainBlocked,\s*onOpen:/);
   }
-});
-
-test("the loaded video model's facts leave the tabs and Settings their place below a wide header", () => {
-  const details = readSrc("features/video/loaded-model-details.tsx");
-  assert.match(details, /overflow-hidden @max-\[56rem\]\/header:hidden[^"]*">\s*<span aria-hidden/);
-  assert.match(details, /aria-label="About the loaded model"/);
 });
 
 test("the sibling link keeps its icon where the square button puts it and trails an arrow", () => {

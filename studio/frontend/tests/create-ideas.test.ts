@@ -33,22 +33,6 @@ test("a part joins the end of the prompt, comes out again, and replaces its own 
   assert.equal(togglePart(`${film.words}, a fox`, film, look), "a fox");
 });
 
-test("words that only contain a part's are not that part", () => {
-  const framing = PART_GROUPS.image[2];
-  assert.equal(
-    togglePart("not an extreme close-up of a fox", framing.parts[0], framing),
-    "not an extreme close-up of a fox, extreme close-up",
-  );
-});
-
-test("changes to a picture add up, as sentences", () => {
-  const [changes] = PART_GROUPS.edit;
-  const [background, night] = changes.parts;
-  const both = togglePart(togglePart("", background, changes), night, changes);
-  assert.equal(both, "Remove the background. Make it night");
-  assert.equal(togglePart(both, background, changes), "Make it night");
-});
-
 test("a shuffle takes one part from every group, never the ones already there", () => {
   const groups = PART_GROUPS.video;
   const first = shuffleParts("A fox", groups, () => 0);

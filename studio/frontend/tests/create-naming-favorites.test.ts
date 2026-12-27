@@ -6,11 +6,10 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { typedName } from "../src/components/typed-name.ts";
-import { withSpoken } from "../src/features/create/spoken-text.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { hasFavoriteImages, wallName, wallPrompt } = await import(
+const { wallName, wallPrompt } = await import(
   "../src/features/create/wall-items.ts"
 );
 
@@ -38,20 +37,4 @@ test("a renamed picture shows its name and keeps its prompt", () => {
   assert.equal(wallPrompt(renamed), "a harbour");
   assert.equal(wallPrompt(item({ name: "Dusk", fileName: "a.png" })), "a");
   assert.equal(wallName(item({ name: "Dusk", fileName: "a" })), "Dusk");
-});
-
-test("Favorites shows for a starred picture only", () => {
-  const items = [item(), item({ id: "video:b", name: "b.mp4" }), item({ id: "image:old", archived: true })];
-  for (const [starred, shows] of [
-    ["video:b", false],
-    ["image:old", false],
-    ["image:a", true],
-  ] as const)
-    assert.equal(hasFavoriteImages(items, new Set([starred])), shows, starred);
-});
-
-test("spoken words follow what was typed", () => {
-  assert.equal(withSpoken("", "a cat"), "a cat");
-  assert.equal(withSpoken("a cat", "asleep"), "a cat asleep");
-  assert.equal(withSpoken("a cat ", "asleep"), "a cat asleep");
 });

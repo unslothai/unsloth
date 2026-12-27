@@ -11,7 +11,6 @@ from typing import Callable, Optional
 
 from .family_name_match import _LOCAL_PATH, _WEIGHT_FILE_SUFFIXES, model_identity
 
-# First match wins.
 FAST_NAMES: dict[str, tuple[tuple[str, int], ...]] = {
     "image": (
         ("schnell", 4),

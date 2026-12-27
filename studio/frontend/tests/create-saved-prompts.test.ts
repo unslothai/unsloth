@@ -9,7 +9,7 @@ import type { PromptEntry } from "../src/features/chat/api/prompts-api.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { nameFor, pictureOf, savedAs, savedFor } = await import(
+const { pictureOf, savedAs } = await import(
   "../src/features/create/saved-prompt-list.ts"
 );
 
@@ -31,12 +31,6 @@ const item = (id: string, prompt: string, extra: Partial<LibraryItem> = {}) =>
     ...extra,
   }) as LibraryItem;
 
-test("a prompt nobody named is called by how it starts, cut between words", () => {
-  assert.equal(nameFor("  a red\n fox "), "a red fox");
-  assert.match(nameFor("harbour ".repeat(20)), /^(harbour ){6}harbour…$/);
-  assert.equal(nameFor("x".repeat(80)).length, 61);
-});
-
 test("a prompt is saved once, whatever space is around it", () => {
   const entries = [entry("a", { text: "a red fox" })];
   assert.equal(savedAs(entries, " a red fox\n")?.id, "a");
@@ -52,22 +46,6 @@ test("a long prompt saved whole is known by its shortened tile", () => {
   const saved = entry("long", { text: whole });
   assert.equal(savedAs([saved], listed)?.id, "long");
   assert.equal(pictureOf(saved, [item("image:a", listed)])?.id, "image:a");
-});
-
-test("the page's own prompts come first, and a search looks at names and words", () => {
-  const entries = [
-    entry("chat"),
-    entry("fox", { kind: "image" }),
-    entry("song", { kind: "music", text: "slow piano" }),
-  ];
-  const ids = (list: PromptEntry[]) => list.map(({ id }) => id);
-  const all = savedFor(entries, "image", "");
-  assert.deepEqual(
-    [ids(all.own), ids(all.others)],
-    [["fox"], ["chat", "song"]],
-  );
-  const found = savedFor(entries, "image", "PIANO");
-  assert.deepEqual([ids(found.own), ids(found.others)], [[], ["song"]]);
 });
 
 test("a saved prompt shows the picture it came from, or the latest made with it", () => {

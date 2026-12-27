@@ -56,7 +56,6 @@ export function askForCloudVideo(models: readonly ConnectedVideoModel[]) {
   else toast.info("Select a cloud model first");
 }
 
-/** Without `onLocal` only connected models are offered, for a computer that cannot make video itself. */
 function VideoRunOnSelect({
   models,
   hosted,
@@ -125,7 +124,6 @@ function VideoRunOnSelect({
   );
 }
 
-/** The prompt bar's model button on a computer that cannot make video itself. */
 export function CloudVideoPicker({
   models,
   hosted,

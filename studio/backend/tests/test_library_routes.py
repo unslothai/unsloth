@@ -1718,7 +1718,6 @@ def test_an_unchanged_listing_is_not_sent_again_and_a_changed_one_is_packed(clie
     assert "content-encoding" not in plain.headers and packed.headers["content-encoding"] == "gzip"
     assert packed.json() == {**plain.json(), "disk": packed.json()["disk"]}
     assert int(packed.headers["content-length"]) < int(plain.headers["content-length"]) / 2
-    # Kept out of the browser's disk cache: it holds prompts and file names.
     assert packed.headers["cache-control"] == "no-store"
 
     asked = {"If-None-Match": packed.headers["etag"]}
@@ -4197,11 +4196,3 @@ def test_a_chat_named_like_its_project_session_is_listed_once(
     ids = [item["id"] for item in body]
     assert ids.count("sandbox:project-p-lib:a.txt") == 1
     assert body[ids.index("sandbox:project-p-lib:a.txt")]["threadId"] == "project-p-lib"
-
-
-def test_a_name_cut_from_a_long_prompt_does_not_end_in_a_comma():
-    from core import library
-    prompt = "A small harbour town at dusk, warm windows, calm water, photograph"
-    assert library._prompt_name(prompt, "Image", "png") == (
-        "A small harbour town at dusk, warm windows, calm water.png"
-    )

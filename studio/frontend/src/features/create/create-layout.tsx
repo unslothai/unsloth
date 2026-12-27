@@ -3,6 +3,7 @@
 
 import {
   Album02Icon,
+  ArrowExpand01Icon,
   AiMagicIcon,
   Cancel01Icon,
   Edit03Icon,
@@ -24,9 +25,10 @@ import {
   useState,
 } from "react";
 
-import { StripMenu } from "@/components/gallery-strip-parts";
+import { MenuIcon, StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { Slider } from "@/components/ui/slider";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import { useSidebar } from "@/components/ui/sidebar";
@@ -60,7 +62,7 @@ import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
-import { type ToolList, TrainButton } from "./create-tools";
+import type { ToolList } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
 import {
@@ -71,9 +73,9 @@ import {
 } from "./wall-items";
 
 const ORIGINS = [
-  { value: "all", label: "Created and edited", icon: ImageIcon },
-  { value: "created", label: "Created from a prompt", icon: AiMagicIcon },
-  { value: "edits", label: "Edits", icon: Edit03Icon },
+  { value: "all", label: "All", icon: ImageIcon },
+  { value: "created", label: "New", icon: AiMagicIcon },
+  { value: "edits", label: "Edited", icon: Edit03Icon },
 ] as const;
 const AUDIO_ORIGINS: {
   value: WallOrigin;
@@ -96,13 +98,11 @@ const AUDIO_ORIGINS: {
     icon: audioWorkflowTab(value).icon,
   })),
 ];
-const ORIGIN_NAMES: Partial<Record<WallOrigin, string>> = {
-  created: "From a prompt",
-  ...Object.fromEntries(
-    [...ORIGINS, ...AUDIO_ORIGINS]
-      .filter(({ value }) => value !== "all" && value !== "created")
-      .map(({ value, label }) => [value, label]),
-  ),
+const originName = (origin: WallOrigin, noun: string) => {
+  const picture = ORIGINS.find(({ value }) => value === origin);
+  return picture
+    ? `${picture.label} ${noun}`
+    : AUDIO_ORIGINS.find(({ value }) => value === origin)?.label;
 };
 
 export const COMPOSER_MODEL =
@@ -175,7 +175,6 @@ function MediaSwitch({
   }, [favorites, any, setFavorites]);
   const current = kind === "images" && favorites ? "favorites" : kind;
   const nav = useRef<HTMLElement>(null);
-  // On a narrow phone the tabs scroll, and the open one can start out of view.
   useEffect(() => {
     const row = nav.current;
     const tab = row?.querySelector<HTMLElement>("[aria-current=page]");
@@ -272,7 +271,11 @@ function WallFilter({ kind }: { kind: MediaRailKind }) {
     originOn(s.everything ? null : WALL[kind], s.origin),
   );
   const showNew = useCreateView((s) => s.showNew);
-  const shown = [starred && "Favorites", ORIGIN_NAMES[origin]].filter(Boolean);
+  const noun = useCreateView((s) => (s.everything ? "media" : "images"));
+  const shown = [
+    starred && "Favorites",
+    origin !== "all" && originName(origin, noun),
+  ].filter(Boolean);
   if (shown.length === 0) return null;
   return (
     <button
@@ -294,12 +297,16 @@ function WallFilter({ kind }: { kind: MediaRailKind }) {
 const HEADER_CIRCLE =
   "grid size-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-expanded:text-foreground aria-pressed:text-foreground";
 
+const TOOL_MENU_SHOWN = "not (pointer: coarse), (max-height: 30rem)";
+
 function WallMenu({ kind }: { kind: MediaRailKind }) {
   const {
     origin: asked,
     setOrigin,
     stacked,
     setStacked,
+    fullWidth,
+    setFullWidth,
     starred,
     setStarred,
     everything,
@@ -307,6 +314,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setPicked,
     favorites,
   } = useCreateView();
+  const { isMobile } = useSidebar();
   const tab = favorites && kind === "images";
   const origin = originOn(everything && !tab ? null : WALL[kind], asked);
   const shelf = SHELF[kind];
@@ -321,7 +329,10 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       filter={origin}
       filters={
         kind === "images" || everything
-          ? ORIGINS
+          ? ORIGINS.map((entry) => ({
+              ...entry,
+              label: `${entry.label} ${everything && !tab ? "media" : "images"}`,
+            }))
           : kind === "audio"
             ? AUDIO_ORIGINS
             : []
@@ -368,6 +379,15 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       buttonClassName={HEADER_CIRCLE}
     >
       <TileSize />
+      {kind !== "audio" && !isMobile && matchMedia(TOOL_MENU_SHOWN).matches && (
+        <DropdownMenuCheckboxItem
+          checked={fullWidth}
+          onCheckedChange={(on) => setFullWidth(on === true)}
+        >
+          <MenuIcon icon={ArrowExpand01Icon} />
+          Full width
+        </DropdownMenuCheckboxItem>
+      )}
     </StripMenu>
   );
 }
@@ -412,19 +432,16 @@ export function WallControls({
   kind,
   wall = true,
   settings = true,
-  train,
 }: {
   kind: MediaRailKind;
   wall?: boolean;
   settings?: boolean;
-  train?: ToolList["apart"];
 }) {
   const open = useCreateView((s) => s.panelOpen);
   return (
     <>
-      {wall ? <WallFilter kind={kind} /> : NO_BUTTON}
-      {train && <TrainButton {...train} />}
-      {wall && <WallMenu kind={kind} />}
+      {wall && <WallFilter kind={kind} />}
+      {wall ? <WallMenu kind={kind} /> : NO_BUTTON}
       {settings ? !open && <SettingsButton /> : NO_BUTTON}
     </>
   );
@@ -738,13 +755,13 @@ export function RatioTiles({
   );
 }
 
+export const TOOL_STAGE_PANE = "[--dock-rail:0px]";
 export const TOOL_STRIP_PANE =
-  "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
+  "[--dock-rail:0px] @[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
 export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(--create-panel-pad) pr-[calc(var(--create-panel-pad)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
-// Below this the panel lies over the page (@max-[56rem]).
 const OVER_REM = 56;
 
 export function CreatePanel({
@@ -757,7 +774,6 @@ export function CreatePanel({
 }: {
   kind: MediaRailKind;
   title: string;
-  /** Opens the API examples for this page's model. */
   onApi?: () => void;
   children: ReactNode;
   tour?: string;
@@ -783,7 +799,6 @@ export function CreatePanel({
       );
       const covers = row.clientWidth < OVER_REM * rem;
       setOver(covers);
-      // Left open on the last visit, it would hide the page it belongs to.
       if (!measured.current && row.clientWidth > 0) {
         measured.current = true;
         if (covers) setOpen(false);
@@ -815,7 +830,6 @@ export function CreatePanel({
     return () => {
       for (const element of behind) element.removeAttribute("inert");
       const now = document.activeElement;
-      // A hidden element can still hold the focus here.
       if (now !== document.body && !panel.contains(now)) return;
       const back =
         from instanceof HTMLElement && from.isConnected && from !== document.body

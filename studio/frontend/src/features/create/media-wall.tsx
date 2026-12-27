@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  type CSSProperties,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
@@ -69,7 +70,6 @@ import {
 import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
-import { StopRing } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
 import {
   ExampleEntries,
@@ -127,6 +127,7 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
+  steps?: readonly [done: number, total: number];
   preview?: string;
 }
 
@@ -156,31 +157,45 @@ function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
+  const { progress, steps, preview, label } = tile;
+  const count =
+    steps?.[0] ??
+    (progress !== null && progress < 1 ? Math.round(progress * 100) : null);
   return (
     <div
       data-testid="wall-pending"
-      className="create-pop create-develop absolute inset-0 overflow-hidden rounded-[14px]"
+      className="create-pop create-develop @container/tile absolute inset-0 overflow-hidden rounded-[14px]"
     >
-      {tile.preview && (
+      {preview && (
         <img
-          src={tile.preview}
+          src={preview}
           alt=""
-          style={previewBlur(tile.progress, 10)}
+          style={previewBlur(progress, 10)}
           className="size-full scale-105 object-cover transition-[filter] duration-500"
         />
       )}
-      {/* At the top: the tool menu floats over the lower left of the first tile. */}
       <div
-        className={cn(
-          "absolute inset-x-4 top-3.5 flex items-start gap-2 text-ui-12 font-medium",
-          tile.preview
-            ? "text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]"
-            : "text-foreground",
-        )}
+        data-over={preview ? "" : undefined}
+        className="create-count absolute inset-0 flex items-end justify-end px-4 py-3"
       >
-        <StopRing progress={tile.progress} square={false} />
-        <span className="line-clamp-4 min-w-0 leading-snug tabular-nums">
-          {tile.label}
+        <span className="sr-only">{label}</span>
+        <span
+          aria-hidden={true}
+          className={cn(
+            "shimmer shimmer-spread-70 min-w-0 truncate motion-reduce:animate-none",
+            count !== null ? "font-heading" : "text-ui-14 font-medium",
+          )}
+        >
+          {count !== null ? (
+            <span
+              data-count=""
+              style={{ "--count": count } as CSSProperties}
+            >
+              <small>{steps ? `/${steps[1]}` : "%"}</small>
+            </span>
+          ) : (
+            label.split(" • ")[0]
+          )}
         </span>
       </div>
       {onOpen && (
@@ -188,6 +203,7 @@ function PendingTile({
           type="button"
           data-open=""
           aria-label="Watch it being made"
+          title={label}
           onClick={onOpen}
           className="absolute inset-0 cursor-zoom-in rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
@@ -349,7 +365,6 @@ function openOnRightClick(
   event: MouseEvent<HTMLElement>,
   setMenuOpen: (open: boolean) => void,
 ) {
-  // Not from the portalled menu or its dialogs, which bubble here too.
   if (!event.currentTarget.contains(event.target as Node)) return;
   event.preventDefault();
   const show = () => setMenuOpen(true);
@@ -772,8 +787,6 @@ export function MediaWall({
   );
 
   const lastRunning = useRef(running);
-  // The items there when the running one was opened: the next new one is it.
-  // Once that is here, `last` stays up under it until it has drawn.
   const [watched, setWatched] = useState<{
     known?: ReadonlySet<string>;
     last?: WallPending;
@@ -804,7 +817,6 @@ export function MediaWall({
     },
     [kind, setViewing],
   );
-  // A run of several keeps its tile while each one lands.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when the items change
   useEffect(() => land(false), [all, land]);
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
@@ -877,7 +889,6 @@ export function MediaWall({
   const order = useMemo(() => items.map(({ id }) => id), [items]);
   useEffect(() => {
     if (!active) return;
-    // Nothing left to pick from: the bar goes too.
     const now =
       picked.on && order.length === 0 ? NO_SELECTION : kept(picked, order);
     if (now !== picked) setPicked(now);

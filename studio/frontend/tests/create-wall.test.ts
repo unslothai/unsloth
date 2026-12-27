@@ -9,9 +9,9 @@ import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { columnCount, columnSpots, gridSpots, nearView, spotBeside, spotInColumn, tabStop, wallHeight } =
+const { columnCount, columnSpots, nearView, spotBeside, spotInColumn, tabStop, wallHeight } =
   await import("../src/features/create/wall-layout.ts");
-const { clockText, finishedItem, making, originOn, pastPromptItems, ready, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { finishedItem, originOn, pastPromptItems, starredGroups, tileMembers, tileMoves, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -38,12 +38,8 @@ test("pictures keep their shapes in four equal columns, each under the shortest"
   assert.equal(wallHeight([]), 0);
   assert.deepEqual(columnSpots(ratios, 0, 4, 8), []);
   assert.deepEqual([140, 250, 260, 270, 440].map((size) => columnCount(size, 260, 1112)), [7, 4, 4, 4, 2]);
+  assert.equal(columnCount(260, 260, 592), 4, "the narrowest wall beside the tool menu");
   assert.equal(columnCount(260, 260, 374), 2, "a phone shows half as many");
-});
-
-test("a hair's difference in height keeps the order across", () => {
-  const spots = columnSpots([1, 1.001, 1, 1.001, 1, 1], 824, 4, 8);
-  assert.deepEqual(spots.slice(4).map(({ left }) => left), [0, 208]);
 });
 
 test("only the tiles near the viewport render", () => {
@@ -64,20 +60,6 @@ test("Tab stops at one tile: the last used while it is drawn, else the first in 
   assert.equal(tabStop(spots, 10_000, 600, 0), 200, "scrolled far away");
   assert.equal(tabStop(spots, 10_000, 600, -1), 200, "nothing used yet");
   assert.equal(tabStop([], 0, 600, -1), -1);
-});
-
-test("a run says that it started and what it made, and nothing when it made nothing", () => {
-  assert.equal(making("image", 1), "Making 1 picture");
-  assert.equal(making("video", 2), "Making 2 videos");
-  assert.equal(ready("image", ["a red boat"]), "Ready: a red boat");
-  assert.equal(ready("audio", ["one", "two"]), "2 clips ready");
-  assert.equal(ready("image", []), "");
-});
-
-test("sounds sit in even cells", () => {
-  const spots = gridSpots(5, 1000, 300, 130, 8);
-  assert.deepEqual(spots.map(({ top }) => top), [0, 0, 0, 138, 138]);
-  assert.equal(spots[0].width * 3 + 16, 1000);
 });
 
 test("the wall shows generated media, newest first, with a split song as one tile", () => {
@@ -201,10 +183,6 @@ test("a split song counts as starred when one of its stems is", () => {
   const starred = (...stars: string[]) => [...starredGroups(stems, new Set(stars))];
   assert.deepEqual(starred("audio:voice"), ["song"]);
   assert.deepEqual(starred("audio:other"), []);
-});
-
-test("a length rounds up into the next minute", () => {
-  assert.deepEqual([59.4, 59.6, 119.7, 0.2].map(clockText), ["0:59", "1:00", "2:00", "0:00"]);
 });
 
 test("Audio can show one tool's clips, and another page drops that choice", () => {

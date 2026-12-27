@@ -203,7 +203,7 @@ export function PictureStrip({
   }, [active, current]);
   if (stacks.length === 0 && offered.length === 0) return null;
   return (
-    <div className="pointer-events-none absolute inset-y-(--create-top) right-(--create-edge) z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="create-rail-clear pointer-events-none absolute top-(--create-top) [--tall:637px] right-(--create-edge) z-20 hidden items-center py-2 @[44rem]:flex">
       <div
         ref={ref}
         role="toolbar"

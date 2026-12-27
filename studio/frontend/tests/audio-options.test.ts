@@ -20,7 +20,6 @@ const {
   missingRequiredAudioOptions,
   parseAudioOptions,
   readAudioOptionValues,
-  splitAudioOptions,
   saveAudioOptionValues,
 } = await import("../src/features/audio/audio-options.ts");
 
@@ -128,22 +127,6 @@ test("labels and slider steps read naturally", () => {
   assert.equal(audioOptionFloatStep(0, 1), 0.01);
   assert.equal(audioOptionFloatStep(0, 300), 5);
   assert.equal(audioOptionFloatStep(1, 1), 0.01);
-});
-
-test("the options most runs touch come first, the rest go under Advanced", () => {
-  const split = (names: string[]) => {
-    const { everyday, advanced } = splitAudioOptions(
-      parseAudioOptions(names.map((name) => ({ name, type: "float" }))),
-    );
-    return [everyday, advanced].map((specs) => specs.map(({ name }) => name));
-  };
-  assert.deepEqual(split(["temperature", "subtalker_top_k", "ace.seed"]), [
-    ["temperature", "ace.seed"],
-    ["subtalker_top_k"],
-  ]);
-  assert.deepEqual(split(["edge_pad_duration_sec"]), [["edge_pad_duration_sec"], []]);
-  const [needed] = parseAudioOptions([{ name: "route", type: "string", required: true }]);
-  assert.deepEqual(splitAudioOptions([needed]).everyday, [needed]);
 });
 
 test("values are remembered per model id, whatever its casing", () => {

@@ -36,7 +36,6 @@ test("a focus with no change reads no list again, and another account never gets
   assert.equal(await getLibrary(), first);
   list = { items: [{ id: "a" }, { id: "b" }], folders: [] };
   assert.equal((await getLibrary()).items.length, 2);
-  // The storage view needs the free space of now.
   await getLibrary({ whole: true });
   epoch = 2;
   await getLibrary();

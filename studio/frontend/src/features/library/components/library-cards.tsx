@@ -56,10 +56,8 @@ function cardIconClass(item: LibraryItem): string {
   return kind === "audio" || kind === "code" || kind === "web" ? LARGE_CARD_ICON_CLASS : CARD_ICON_CLASS;
 }
 
-// Uploads list no size, so theirs is kept once a picture has loaded.
 const loadedRatios = new Map<string, number>();
 
-/** Width over height of an item's card, as far as it is known. */
 export function cardRatio(item: LibraryItem): number {
   if (!hasThumbnail(item) || fileKind(item) !== "image") return 1;
   const { width, height } = item.media ?? {};
@@ -373,7 +371,6 @@ function useCardColumns(container: RefObject<HTMLDivElement | null>, pictures = 
   return useColumnCount(container, minWidth, max, gap, wideMinWidth);
 }
 
-// Only how heights compare matters, so any real card's width and gap will do.
 const USUAL_CARD = { width: 250, gap: 20 };
 
 export function Masonry<T>({
@@ -387,14 +384,12 @@ export function Masonry<T>({
   getKey: (item: T) => string;
   render: (item: T, index: number) => ReactNode;
   ratio?: (item: T) => number;
-  /** Only pictures: larger and closer together, as on the Images page. */
   pictures?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const columns = useCardColumns(container, pictures);
   const square = useLibrarySettingsStore((s) => s.imageLayout === "square");
   const keys = items.map(getKey).join("\n");
-  // Kept while a picture loads: a card that changes column is built anew.
   const spots = useMemo(
     () =>
       intoColumns(

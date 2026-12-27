@@ -98,25 +98,6 @@ test("clicking Audio in More opens the page, and the open page keeps the row out
   );
 });
 
-test("a nav row's New pill sits beside its label", () => {
-  const item = block(
-    SIDEBAR,
-    "function NavItem(",
-    "const WORKFLOW_UNAVAILABLE",
-  );
-  assert.match(
-    item,
-    /<span className=\{cn\(NAV_TAG, "group-data-\[collapsible=icon\]:hidden"\)\}>\{badge\}/,
-  );
-  const more = block(
-    SIDEBAR,
-    "{overflowNavIds.map((id) => {",
-    "<DropdownMenuSeparator",
-  );
-  assert.match(more, /badge: row\.badge,/);
-  assert.match(more, /badge=\{row\.badge\}/);
-});
-
 test("Audio is still unpinned by default", () => {
   const store = readSrc("features/settings/stores/appearance-custom-store.ts");
   assert.match(

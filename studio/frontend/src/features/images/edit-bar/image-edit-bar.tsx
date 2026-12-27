@@ -251,6 +251,7 @@ function ModelMenu({
 }) {
   const t = useT();
   const openedAt = useRef(0);
+  const choosing = !model && known;
   useEffect(() => {
     if (open) openedAt.current = performance.now();
   }, [open]);
@@ -273,20 +274,28 @@ function ModelMenu({
           type="button"
           aria-label={t("imageEdit.model")}
           title={model ? `${model.label}${model.detail ? ` · ${model.detail}` : ""}` : undefined}
-          className="flex h-9 min-w-0 max-w-56 shrink cursor-pointer items-center gap-2 rounded-full px-3 text-ui-13 outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-8 max-sm:max-w-28"
+          className={cn(
+            "flex h-9 min-w-0 max-w-56 cursor-pointer items-center gap-2 rounded-full text-ui-13 outline-none transition focus-visible:ring-2 focus-visible:ring-ring",
+            choosing
+              ? "shrink-0 bg-foreground pr-3 pl-3.5 text-background hover:opacity-90"
+              : "shrink px-3 text-black hover:bg-wash-8 aria-expanded:bg-wash-8 max-sm:max-w-28 dark:text-foreground",
+          )}
         >
           {model?.kind === "loaded" && (
             <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-3.5 shrink-0 text-emerald-500 max-sm:hidden" />
           )}
-          <span className="truncate font-heading font-medium leading-tight text-black dark:text-foreground">
+          {model?.kind === "connected" && (
+            <ApiProviderLogo providerType={model.source.provider_type} providerId={model.source.provider_id} className="size-3.5 shrink-0" />
+          )}
+          <span className="translate-y-px truncate font-heading font-medium leading-tight">
             {model?.label ?? (known ? t("imageEdit.pickModel") : t("imageEdit.model"))}
           </span>
           {!model && (
-            <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+            <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} className="size-4 shrink-0" />
           )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" sideOffset={8} className="unsloth-plus-menu sidebar-row-menu w-72" onKeyDownCapture={ignoreEarly} onClickCapture={ignoreEarly}>
+      <DropdownMenuContent align="end" side="top" sideOffset={8} className={cn("unsloth-plus-menu sidebar-row-menu", choosing && groups.length === 0 ? "w-80" : "w-max min-w-72 max-w-[min(24rem,calc(100vw-1rem))]")} onKeyDownCapture={ignoreEarly} onClickCapture={ignoreEarly}>
         <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={onPick}>
           {groups.map((group) => (
             <div key={group.label}>
@@ -306,13 +315,18 @@ function ModelMenu({
             </div>
           ))}
         </DropdownMenuRadioGroup>
-        {groups.length === 0 && (
-          <>
-            <p className="px-3 py-2 text-sm text-muted-foreground">{known ? (needs ?? t("imageEdit.noModels")) : t("common.loading")}</p>
-            {known && <EditModelOfferCard onGet={onGet} />}
-          </>
+        {groups.length === 0 &&
+          (known ? (
+            <EditModelOfferCard title={needs ?? t("imageEdit.noModels")} onGet={onGet} />
+          ) : (
+            <p className="px-3 py-2 text-sm text-muted-foreground">{t("common.loading")}</p>
+          ))}
+        {onOpenEditor && groups.length === 0 && known && (
+          <DropdownMenuItem onClick={onOpenEditor} className="justify-center text-ui-12! text-muted-foreground!">
+            {t("imageEdit.moreModels")}
+          </DropdownMenuItem>
         )}
-        {onOpenEditor && (
+        {onOpenEditor && !(groups.length === 0 && known) && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onOpenEditor}>

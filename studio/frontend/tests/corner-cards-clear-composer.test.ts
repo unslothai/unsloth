@@ -158,7 +158,6 @@ test("each menu of the Create prompt bar moves the corner cards out of its way",
   assert.match(readSrc("features/create/composer.tsx"), /<ClearCornerCards of="\.create-popover" \/>/);
 });
 
-// Measured with Ideas open: at 1024 x 768 the card would stand from 23 to 170, over the page's search field.
 for (const [width, height, left, top, waits] of [
   [1024, 768, 544, 178, true],
   [1440, 900, 742, 310, false],

@@ -6,7 +6,6 @@ import { MediaViewer } from "@/components/media-viewer";
 import { StopRing } from "./composer";
 import type { WallPending } from "./media-wall";
 
-/** An empty picture of the run's shape, so the viewer sizes it like the finished one. */
 const blank = (ratio: number) =>
   `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(ratio * 1000)}" height="1000"/>`)}`;
 

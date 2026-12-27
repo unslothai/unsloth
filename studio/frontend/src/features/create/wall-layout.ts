@@ -3,7 +3,6 @@
 
 import { intoColumns, tileRatio } from "@/lib/masonry";
 
-/** Where one tile sits on the wall. */
 export interface WallSpot {
   left: number;
   top: number;
@@ -12,9 +11,8 @@ export interface WallSpot {
 }
 
 const DEFAULT_COLUMNS = 4;
-const NARROW = 600;
+const NARROW = 560;
 
-/** Four across until the size is changed, and half of that on a phone. */
 export function columnCount(
   size: number,
   usual: number,
@@ -24,7 +22,6 @@ export function columnCount(
   return Math.max(1, Math.round(width < NARROW ? count / 2 : count));
 }
 
-/** Equal columns, each tile in its own shape under the shortest one so far. */
 export function columnSpots(
   ratios: readonly number[],
   width: number,
@@ -63,7 +60,6 @@ export function gridSpots(
 export const wallHeight = (spots: readonly WallSpot[]) =>
   spots.reduce((end, { top, height }) => Math.max(end, top + height), 0);
 
-/** The next tile up or down the column. */
 export function spotInColumn(
   spots: readonly WallSpot[],
   index: number,
@@ -75,7 +71,6 @@ export function spotInColumn(
   return null;
 }
 
-/** The tile most level with this one in the next column over. */
 export function spotBeside(
   spots: readonly WallSpot[],
   index: number,
@@ -101,7 +96,6 @@ export const nearView = (
   viewport: number,
 ) => top + height >= scrollTop - viewport && top <= scrollTop + viewport * 2;
 
-/** The one tile Tab stops at: the last used while it is drawn, else the first in view. */
 export function tabStop(
   spots: readonly WallSpot[],
   scrollTop: number,

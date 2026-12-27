@@ -193,7 +193,7 @@ const CARDS: Record<
     ],
     scene: (
       <Scene kind="images" prompt="A red fox in a sunny forest">
-        <span className="flex min-w-0 flex-1 gap-1.5">
+        <span className="ms-9.5 flex min-w-0 flex-1 gap-1.5">
           <Picture src={cloud} className="flex-[6]" />
           <Picture src={poppy} className="flex-[3]" />
           <Picture src={fox} className="flex-[4]" />
@@ -211,7 +211,7 @@ const CARDS: Record<
     ],
     scene: (
       <Scene kind="video" prompt="A sea turtle glides over a coral reef">
-        <span className="relative min-w-0 flex-1">
+        <span className="relative ms-9.5 min-w-0 flex-1">
           <Picture src={turtle} className="w-full" />
           <Play className="absolute inset-0 m-auto size-9 bg-black/50 text-white" />
           <span className="absolute end-3 bottom-2.5 text-white tabular-nums [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]">

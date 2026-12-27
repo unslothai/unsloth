@@ -113,7 +113,6 @@ export function useEditModels(busy: boolean) {
   const host = useHostClass();
   const dense = useDenseQuantSchemes();
   const slow = useSlowMediaRows();
-  // The names the Images prompt bar shows.
   const nameOf = useCallback(
     (repo: string) => curatedDisplayNameFor(repo, catalog, host, dense, slow) ?? modelDisplayName(repo),
     [catalog, host, dense, slow],

@@ -31,7 +31,6 @@ export type ImageDownloadChoice = ImageDownloadPlan & { upgrade: boolean };
 
 export type ImageDownloadRequest = ImageDownloadPlan & {
   model: string;
-  /** The repository, where `model` is a name for people. */
   repoId?: string;
   noun?: "images" | "videos";
   getUpgrade?: () => Promise<ImageDownloadPlan>;
