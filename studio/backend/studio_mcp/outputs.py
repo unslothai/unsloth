@@ -130,6 +130,12 @@ class ChatSlot(ToolOutput):
     multi_model_mode: Optional[RouteText] = None
 
 
+class ImageLora(ToolOutput):
+    id: str
+    weight: Optional[float] = None
+    trigger: Optional[RouteText] = None
+
+
 class ImageSlot(ToolOutput):
     loaded: bool = False
     model: Optional[RouteText] = None
@@ -140,6 +146,7 @@ class ImageSlot(ToolOutput):
     # Caps init_image and reference_images combined.
     max_condition_images: Optional[int] = None
     reference_resolutions: list[StrictInt] = []
+    loras: list[ImageLora] = []
     prompt_hint: Optional[RouteText] = None
     generating: bool = False
     placement: Optional[Placement] = None
