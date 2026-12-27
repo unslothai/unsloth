@@ -1793,6 +1793,77 @@ def test_a_held_install_lock_reports_busy(monkeypatch, tmp_path, capsys):
     assert "another audio.cpp install is running" in capsys.readouterr().err
 
 
+def _windows_refuses_the_new_tree(monkeypatch, times):
+    waits, left = [], [times]
+
+    class FakeOs:
+        name = "nt"
+
+        @staticmethod
+        def replace(src, dst):
+            if Path(src).name == "tree" and left[0]:
+                left[0] -= 1
+                refused = PermissionError(13, "Access is denied", str(src))
+                refused.winerror = 5
+                raise refused
+            return os.replace(src, dst)
+
+        def __getattr__(self, item):
+            return getattr(os, item)
+
+    # The installer's own renames and the shared helper's.
+    for module in (M, M.core):
+        monkeypatch.setattr(module, "os", FakeOs())
+    monkeypatch.setattr(M.core.time, "sleep", waits.append)
+    return waits
+
+
+def _main_install(monkeypatch, tmp_path, release, *args):
+    bundle = release["assets"][0]["name"]
+    monkeypatch.setattr(M, "resolve", lambda *a: (FORK, release, bundle))
+    _stub_install_io(monkeypatch)
+    root = tmp_path / "audio.cpp"
+    return M.main(["--install-dir", str(root), "--accelerator", "cpu", *args])
+
+
+def test_a_new_runtime_is_installed_although_windows_first_refuses_it(monkeypatch, tmp_path):
+    release = _release(tmp_path, CPU_ZIP)
+    waits = _windows_refuses_the_new_tree(monkeypatch, 2)
+    assert _main_install(monkeypatch, tmp_path, release) == M.EXIT_OK
+    root = tmp_path / "audio.cpp"
+    assert M._intact_install(root, M.read_install_record(root))
+    assert waits == [0.25, 0.5]
+
+
+def test_a_refused_first_install_is_a_failure_and_not_in_use(monkeypatch, tmp_path, capsys):
+    release = _release(tmp_path, CPU_ZIP)
+    waits = _windows_refuses_the_new_tree(monkeypatch, 99)
+    assert _main_install(monkeypatch, tmp_path, release) == M.EXIT_FAILED
+    said = capsys.readouterr()
+    assert "could not be installed" in said.err and "unsloth studio update" in said.err
+    assert "in use" not in said.err and "keeping" not in said.out
+    assert not (tmp_path / "audio.cpp").exists()
+    assert 0 < sum(waits) < 10
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_a_refused_update_keeps_the_runtime_and_names_a_running_server(
+    monkeypatch, tmp_path, capsys, running
+):
+    _install(monkeypatch, tmp_path, _release(tmp_path, OLDER_ZIP, tag = OLDER_TAG))
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    capsys.readouterr()
+    _windows_refuses_the_new_tree(monkeypatch, 99)
+    monkeypatch.setattr(M, "_tree_in_use", lambda target: running)
+    code = _main_install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), "--force")
+    said = capsys.readouterr()
+    assert _tree_digest(root) == before
+    assert code == (M.EXIT_BUSY if running else M.EXIT_FAILED)
+    assert ("is in use" in said.err) is running
+    assert ("keeping the installed runtime" in said.out) is not running
+
+
 def test_downloads_are_retried(monkeypatch, tmp_path):
     import io
     import urllib.error
