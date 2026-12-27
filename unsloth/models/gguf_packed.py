@@ -250,6 +250,28 @@ IN_RECORDED_STEP = [False]
 
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
+# Radeon chips where prompts and evaluation of GGUF models were timed.
+_TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
+
+
+@functools.cache
+def _timed_radeon(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
+
+
+def _inference_ops(device):
+    return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
+
+
+@functools.cache
+def _eval_joins_lora(device):
+    """Whether outside training the LoRA joins the base product before it is rounded."""
+    switch = os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower()
+    return switch not in ("0", "false", "no", "off") and _timed_radeon(device)
+
 
 def _token_in_one_launch(module, x, bias):
     """One token per row without LoRA on a Radeon, read from the packed blocks. None: the caller's own path."""
@@ -301,7 +323,16 @@ def _cached_matmul(
     compiling = torch.compiler.is_compiling()
     # Eager inference (generate) skips the cached op.
     if not compiling and torch.is_inference_mode_enabled():
-        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+        return _packed_matmul(
+            x,
+            packed,
+            ggml_type,
+            shape,
+            inverse,
+            bias,
+            transposed,
+            _inference_ops(packed.device),
+        )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     x2 = x.reshape(-1, x.shape[-1])
@@ -315,8 +346,12 @@ def _cached_matmul(
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     compiling = torch.compiler.is_compiling()
-    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
+    if not _gguf_route(packed):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    if not compiling and torch.is_inference_mode_enabled():
+        return _effective_weight(
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+        )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
         return torch.ops.unsloth.gguf_cached_dense(*args)
@@ -842,9 +877,12 @@ class UnslothGGUFLinear(nn.Linear):
         if (
             not self.training
             and x.is_cuda
-            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+            and (
+                (_ON_ROCM and (_compiling() or not _eval_joins_lora(x.device)))
+                or not getattr(gguf_ops(), "fused_bias_per_value", True)
+            )
         ):
-            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1155,12 +1193,28 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`."""
-        if not self.module.training:
+        joins = (
+            not self.module.training
+            and not (torch.is_grad_enabled() or _compiling())
+            and W is not None
+            and not _is_transposed(W)
+            and _eval_joins_lora(X.device)
+        )
+        if not self.module.training and not joins:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
-        if W is not None and _is_transposed(W):
+        if joins:
+            weight = _cached_weight(
+                self.packed,
+                self.ggml_type,
+                self.shape,
+                X.dtype,
+                self.module._inverse_permutation(),
+                _rows(X),
+            )
+            result = delta.addmm_(X, weight.t())
+        elif W is not None and _is_transposed(W):
             result = self.dgrad_accum(X, W.t(), delta)
         else:
             result = GgufPackedState.matmul(self, X, W, delta = delta)

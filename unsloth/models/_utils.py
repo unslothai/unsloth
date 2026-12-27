@@ -18916,6 +18916,27 @@ def _raise_if_no_lora_targets_left(
         )
 
 
+def counted_processes(trainer):
+    """Factor for a loss divided by the Trainer's token count. Transformers >= 5.19 counts a batch that tensor parallel
+    ranks share once; older ones do so only with a parallelism_config (accelerate >= 1.10)."""
+    accelerator = getattr(trainer, "accelerator", None)
+    name, names = "_get_num_items_in_batch", ()
+    for counter in (
+        getattr(trainer, name, None),
+        *(vars(c).get(name) for c in type(trainer).__mro__),
+    ):
+        if counter is not None:
+            names = getattr(getattr(inspect.unwrap(counter), "__code__", None), "co_names", ())
+            if name not in names:
+                break
+    tp_size = 1
+    if "get_tp_size" in names:
+        tp_size = trainer.get_tp_size()
+    elif "non_data_parallel_size" in names:
+        tp_size = getattr(getattr(accelerator, "parallelism_config", None), "tp_size", 1)
+    return int(getattr(accelerator, "num_processes", 1) or 1) // max(int(tp_size or 1), 1)
+
+
 def _model_ties_embeddings(model):
     return bool(getattr(getattr(model, "config", None), "tie_word_embeddings", False))
 
