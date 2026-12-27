@@ -832,6 +832,17 @@ def mapped_upload(
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
 
 
+def move_pipeline(
+    pipe: Any,
+    device: Any,
+    logger: Any = None,
+) -> None:
+    components = getattr(pipe, "components", None)
+    modules = list(components.values()) if isinstance(components, dict) else []
+    with mapped_upload(modules, device, logger = logger):
+        pipe.to(device)
+
+
 def _all_in_page_table(tensors: Sequence[Any]) -> list[bool]:
     page = os.sysconf("SC_PAGE_SIZE")
     fd = os.open("/proc/self/pagemap", os.O_RDONLY)
