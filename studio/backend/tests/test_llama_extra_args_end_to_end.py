@@ -55,6 +55,7 @@ def test_all_gpu_layers_reach_the_auto_launcher_verbatim(tmp_path):
 @pytest.mark.parametrize("value", ["auto", "-1"])
 def test_auto_gpu_layers_give_the_launch_without_them(tmp_path, value):
     from core.inference.llama_server_args import last_flag_text
+
     cmd = _cmd(tmp_path, extra_args = ["-ngl", value])
 
     assert _stable(cmd) == _stable(_cmd(tmp_path, extra_args = []))
