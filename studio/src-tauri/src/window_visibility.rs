@@ -388,7 +388,6 @@ mod follower {
                 return;
             }
             let shown = page == Page::Shown;
-            // Hidden during a picture: the end of the picture hides the page.
             let drawn = shown || self.pictures.get() > 0;
             if let Err(error) = self.controller.SetIsVisible(drawn) {
                 self.page.set(was);

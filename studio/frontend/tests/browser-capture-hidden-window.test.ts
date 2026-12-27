@@ -79,6 +79,5 @@ test("a window on screen is captured after its frames, once the overlays are gon
   let looks = 0;
   page.querySelectorAll = () => (looks++ < 3 ? [{ getBoundingClientRect: () => box }] : []);
   assert.equal(await shoot(2000), "taken");
-  // Three covered looks, two frames to settle, two with the toolbars hidden.
   assert.equal(asked, 7);
 });

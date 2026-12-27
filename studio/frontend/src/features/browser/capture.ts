@@ -189,7 +189,6 @@ function painted(): Promise<void> {
       resolve();
       return;
     }
-    // The window can be hidden while it waits.
     const timer = setTimeout(resolve, UNPAINTED_MS);
     requestAnimationFrame(() => {
       clearTimeout(timer);
