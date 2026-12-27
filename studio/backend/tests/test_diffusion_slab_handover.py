@@ -11,6 +11,7 @@ import pytest
 import torch as real_torch
 from core.inference import diffusion_memory as dm
 from core.inference import diffusion_pinned_arena as arena_mod
+from core.inference.llama_cpp import LlamaCppBackend
 
 from .test_diffusion_backend import (  # noqa: F401 - fixture
     _FakePipeline,
@@ -24,7 +25,9 @@ SLAB = 1 << 16
 
 @pytest.fixture
 def driver(monkeypatch):
-    calls = types.SimpleNamespace(locked = [], unlocked = [], zeroed = [], free_mib = 40 << 10)
+    calls = types.SimpleNamespace(
+        locked = [], unlocked = [], zeroed = [], free_mib = 40 << 10, total_mib = 64 << 10
+    )
 
     class Cudart:
         def cudaHostRegister(self, ptr, size, flags):
@@ -43,7 +46,10 @@ def driver(monkeypatch):
     monkeypatch.delenv(dm.REGISTERED_SLAB_ENV, raising = False)
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: True)
     monkeypatch.setattr(dm, "_SPARE_MIN_BYTES", SLAB, raising = False)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda *a, **k: calls.free_mib)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: calls.free_mib)
+    )
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: calls.total_mib)
     monkeypatch.setattr(dm, "consume_cuda_error", lambda: None, raising = False)
     # the tests of a load swap in a torch without these
     for name in ("from_numpy", "uint8"):
@@ -130,15 +136,54 @@ def test_unload_alone_keeps_nothing(two_loads, driver, tmp_path):
     assert len(driver.unlocked) == 6
 
 
-def test_kept_slabs_count_as_room_to_page_lock(driver, monkeypatch):
-    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 64 << 10)
-    monkeypatch.setattr(dm, "_pin_available_mib", lambda mib: mib)
+def _waiting(monkeypatch, mib):
+    monkeypatch.setattr(dm, "_SPARE_SLABS", [types.SimpleNamespace(_size = mib << 20)])
+
+
+def test_waiting_slabs_count_as_free_ram_once(driver, monkeypatch):
+    from core.inference.diffusion_small_host import host_ram_mib
+
     monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: False)
     monkeypatch.setattr(sys, "platform", "linux")
-    before = dm._pin_budget_mib()
-    monkeypatch.setattr(dm, "_SPARE_SLABS", [types.SimpleNamespace(_size = 3 << 30)])
-    assert dm._pin_budget_mib() == before + 3072
+    plan = types.SimpleNamespace(estimates = {"replaced_ram_mib": 5000})
+
+    def readings():
+        return (
+            dm._available_system_memory_mib(),
+            dm._allocatable_host_memory_mib(),
+            host_ram_mib()[1],
+            dm._pin_budget_mib(),
+            dm._linux_ram_for_download_mib(plan),
+        )
+
+    for limit in (None, 60 << 10):
+        monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: limit)
+        monkeypatch.setattr(dm, "_system_memory_mib", lambda: (64 << 10, driver.free_mib))
+        monkeypatch.setattr(
+            "utils.host_memory.credited_cgroup_headroom_mib", lambda: driver.free_mib
+        )
+        driver.free_mib = 40 << 10
+        dm._SPARE_SLABS.clear()
+        given_back = readings()
+        driver.free_mib -= 3072
+        _waiting(monkeypatch, 3072)
+        # the replaced RAM of the last one has the waiting slabs already
+        assert readings() == (*given_back[:4], given_back[4] - 3072)
+        assert dm._SPARE_SLABS
     dm._SPARE_SLABS.clear()
+
+
+def test_waiting_slabs_go_back_when_ram_runs_low(driver, monkeypatch):
+    driver.free_mib = 23 << 10
+    _waiting(monkeypatch, 3072)
+    assert dm._available_system_memory_mib() == (26 << 10)
+    assert not dm._SPARE_SLABS
+
+
+def test_a_tenth_of_the_ram_waits_at_most(two_loads, driver):
+    driver.total_mib = 2  # room for three slabs
+    two_loads()
+    assert len(driver.locked) == 6 + 2
 
 
 def test_only_an_equal_slab_of_the_same_card_is_taken(driver):

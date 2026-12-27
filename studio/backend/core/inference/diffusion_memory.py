@@ -2018,12 +2018,20 @@ def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
 
 
 def _available_system_memory_mib() -> Optional[int]:
+    """Counts the slabs that wait for the next model as free."""
     from utils import host_memory
+
     try:
         from core.inference.llama_cpp import LlamaCppBackend
-        return LlamaCppBackend._available_system_memory_mib()
+        free = LlamaCppBackend._available_system_memory_mib()
     except Exception:  # noqa: BLE001 - the shared reader still applies the cgroup cap
-        return host_memory.usable_mib(_system_memory_mib()[1], _cgroup_available_memory_mib())
+        free = host_memory.usable_mib(_system_memory_mib()[1], _cgroup_available_memory_mib())
+    if free is None or not _SPARE_SLABS:
+        return free
+    waiting = _spare_slab_mib()
+    if free < _SPARE_FREE_MIB:
+        _SPARE_SLABS.clear()
+    return int(free) + waiting
 
 
 def _allocatable_host_memory_mib(keep_mib: int = 0) -> Optional[int]:
@@ -3815,10 +3823,11 @@ _LINUX_BEFORE_DOWNLOAD_SLACK_MIB = 1024
 
 def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
     """RAM free once this load replaced the models loaded now; None when the caller could not tell."""
+    waiting = _spare_slab_mib()  # also in the replaced RAM
     free, replaced = _available_system_memory_mib(), plan.estimates.get("replaced_ram_mib")
     if free is None or replaced is None:
         return None
-    return int(free) + int(replaced) + _LINUX_BEFORE_DOWNLOAD_SLACK_MIB
+    return int(free) - waiting + int(replaced) + _LINUX_BEFORE_DOWNLOAD_SLACK_MIB
 
 
 def replaceable_ram_mib(memory: Any) -> Optional[int]:
@@ -10216,7 +10225,7 @@ def _pin_budget_mib(
     available = _available_system_memory_mib()
     if total is None or available is None:
         return None
-    available = _pin_available_mib(int(available)) + reclaimable_mib + _spare_slab_mib()
+    available = _pin_available_mib(int(available)) + reclaimable_mib
     reserve = _pin_reserve_mib(int(total))
     if sys.platform == "win32":
         # Pinned pages are charged to the commit limit, which physical availability does not show (#13432).
@@ -10254,7 +10263,7 @@ def _pin_available_mib(available_mib: int) -> int:
         if headroom is None:
             return available_mib
         headroom = min(int(headroom), int(limit))
-        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom))
+        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom)) + _spare_slab_mib()
     except Exception:  # noqa: BLE001 - the uncredited reading still stands
         return available_mib
 
@@ -11552,9 +11561,9 @@ def _locked_host_mib() -> int:
 # "0": a model that replaces another page-locks all its slabs anew.
 SLAB_HANDOVER_ENV = "UNSLOTH_DIFFUSION_SLAB_HANDOVER"
 _SPARE_MIN_BYTES = 256 << 20
-# Free RAM left beside the kept slabs, so the next load plans as if they had been given back.
+# With less free RAM beside them the waiting slabs go back.
 _SPARE_FREE_MIB = 24 << 10
-_KEEP_SLABS = [False]
+_KEEP_SLABS = [0]  # bytes that may wait
 # Finalizers append here on any thread: single list calls only, never a lock.
 _SPARE_SLABS: list = []
 
@@ -11564,11 +11573,15 @@ def _spare_slab_mib() -> int:
 
 
 def _keep_as_spare(buffer: Any) -> bool:
-    if not _KEEP_SLABS[0] or buffer._size < _SPARE_MIN_BYTES:
+    if buffer._size < _SPARE_MIN_BYTES:
+        return False
+    if sum(slab._size for slab in list(_SPARE_SLABS)) + buffer._size > _KEEP_SLABS[0]:
         return False
     spare = object.__new__(type(buffer))  # a finalized object is never finalized again
     spare.__dict__.update(buffer.__dict__)
     _SPARE_SLABS.append(spare)
+    if not _KEEP_SLABS[0]:  # the teardown ended on another thread meanwhile
+        _SPARE_SLABS.clear()
     return True
 
 
@@ -11590,11 +11603,13 @@ def keep_slabs(wanted: bool, logger: Any) -> Iterator[None]:
     if wanted and _REGISTERED_HOST_BYTES and not _env_off(SLAB_HANDOVER_ENV):
         goes_back = sum(n for n in list(_REGISTERED_HOST_BYTES.values()) if n < _SPARE_MIN_BYTES)
         free = _available_system_memory_mib() or 0
-        _KEEP_SLABS[0] = free + (goes_back >> 20) >= _SPARE_FREE_MIB
+        if free + (goes_back >> 20) >= _SPARE_FREE_MIB:
+            # The share that load decisions leave free: a load that takes no slab still fits.
+            _KEEP_SLABS[0] = ((_host_ram_capacity_mib() or 0) << 20) // 10
     try:
         yield
     finally:
-        _KEEP_SLABS[0] = False
+        _KEEP_SLABS[0] = 0
         kept = _spare_slab_mib()
         if kept:
             logger.info(
