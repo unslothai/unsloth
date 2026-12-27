@@ -11,6 +11,7 @@ import pytest
 from core.inference import safetensors_agentic
 from core.inference.chat_template_helpers import calls_are_plain_json
 from core.inference.llama_keepwarm import unattended_activity
+from core.inference.quoted_calls import is_quoted_call
 from core.inference.tool_call_parser import plain_json_calls
 
 from . import test_native_cut_replies as cut_replies
@@ -51,6 +52,23 @@ def _call(
             True,
         ),
         ({"chat_template_info": {"template": _TAGGED}, "native_chat_template": _PLAIN}, False),
+        ({"chat_template_info": {"template": _PLAIN, "mapped_template": _TAGGED}}, False),
+        ({"chat_template_info": {"template": _TAGGED, "mapped_template": _PLAIN}}, True),
+        (
+            {
+                "chat_template_info": {"template": _PLAIN},
+                "chat_template_override_requested": _TAGGED,
+            },
+            False,
+        ),
+        (
+            {
+                "chat_template_info": {"template": _PLAIN},
+                "chat_template_override_requested": _TAGGED,
+                "chat_template_override_reason": "render_failed",
+            },
+            True,
+        ),
         ({"chat_template_info": {"template": _LISTED}}, False),
         ({"chat_template_info": {"template": "{{ messages }}"}}, False),
         ({"chat_template_info": {"template": _PLAIN + "{% broken"}}, False),
@@ -211,6 +229,15 @@ def test_it_goes_the_way_of_every_call(monkeypatch, mode, asks, runs, quoted):
     can_ask = mode["confirm_tool_calls"] and not alone
     assert bool(asked) is (asks or (quoted and can_ask))
     assert bool(ran) is (runs and not quoted)
+
+
+@pytest.mark.parametrize("key", ["name", "function"])
+@pytest.mark.parametrize("name", ["terminal", "mcp__disk__read"])
+def test_a_copy_that_names_its_tool_last_is_a_quote(name, key):
+    page = json.dumps({"parameters": {"command": "echo one two"}, key: name})
+    chat = [{"role": "user", "content": f"The page says: {page}"}]
+    assert is_quoted_call({name}, {"command": "echo one two"}, chat)
+    assert not is_quoted_call({name}, {"command": "echo one"}, chat)
 
 
 def _engine(monkeypatch, replies, window, mlx, **options):

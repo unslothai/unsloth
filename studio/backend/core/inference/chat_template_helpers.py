@@ -1920,11 +1920,16 @@ def calls_are_plain_json(
     tools,
     mapped = None,
 ) -> bool:
-    """Read the first template that shows tools, as the render does."""
+    """Read the template the render uses: the native one only if that shows no tools."""
     from core.inference.template_capabilities import calls_in_plain_json, template_supports_tools
 
     info = model_info.get("chat_template_info") or {}
-    for template in (mapped, info.get("template"), model_info.get("native_chat_template")):
+    # "template" is the model's own one; a reason means the user's was not installed.
+    own = model_info.get("chat_template_override_requested") or ""
+    if model_info.get("chat_template_override_reason") or not own.strip():
+        own = None
+    used = mapped or own or info.get("mapped_template") or info.get("template")
+    for template in (used, model_info.get("native_chat_template")):
         for body in _selected_template_strings_from_value(template, tools):
             if template_supports_tools(body):
                 return calls_in_plain_json(body)

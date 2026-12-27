@@ -4412,7 +4412,6 @@ class InferenceOrchestrator:
 
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
-            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             split_reasoning_content = replays_reasoning_content(
                 _model_info.get("tokenizer"), _model_info, tools, _mapped_tpl
             ),
@@ -4423,6 +4422,8 @@ class InferenceOrchestrator:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,
