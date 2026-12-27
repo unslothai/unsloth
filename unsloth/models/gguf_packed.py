@@ -235,6 +235,20 @@ def _packed_matmul(
 ):
     ops = ops or gguf_ops()
     if inverse is None:
+        if not torch.compiler.is_compiling():
+            window = _dequant_cache._WINDOW_GGUF
+            if (
+                window is not None
+                and x.dtype == _compute_dtype(x)
+                and (bias is None or x.dim() == 2)
+            ):
+                weight = window.weight(x, packed, ggml_type, shape, ops)
+                if weight is not None:
+                    if transposed:
+                        return x @ weight
+                    return torch.nn.functional.linear(
+                        x, weight, None if bias is None else bias.to(x.dtype)
+                    )
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
