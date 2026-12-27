@@ -3083,8 +3083,6 @@ export const zhCN = {
           downloading: "正在下载：{done} / {total}",
           unfinished: "下载未完成。",
           retry: "重试",
-          loadError: "无法加载重新排序设置",
-          saveError: "无法保存重新排序设置",
         },
       },
       storage: {

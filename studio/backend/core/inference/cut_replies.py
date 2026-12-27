@@ -246,9 +246,7 @@ class CutReplies:
         runs: Optional[int] = None,
         bare: Optional[Callable[[str], Optional[list[str]]]] = None,
     ) -> bool:
-        """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart;
-        runs: how many calls of one reply run; with it, calls_in takes whole = True to leave out a half-written call;
-        bare, only where Studio runs the calls: the whole calls of a text that is only calls without a marker."""
+        """True if the next request resumes text (with thought: only after notes). tools in ends may run ended at a restart; runs: calls that run per reply; bare: a text of whole calls without a marker, where Studio runs them."""
         self.drops_last, self.unrun = False, []
         if self._refused:
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0
@@ -310,7 +308,7 @@ class CutReplies:
                     stats.update(truncated = False, finish_reason = "tool_calls")
                     self.was_cut, self.stopped = True, 0
                     return self._ended(spent)
-        # A list whose rest cannot run (the whole calls are all a reply may run) or only repeats calls ends here.
+        # A list whose rest cannot run or only repeats calls ends here.
         written_calls = bare(said) if bare and runs else None
         if len(written_calls or ()) < _LIST:
             written_calls = None

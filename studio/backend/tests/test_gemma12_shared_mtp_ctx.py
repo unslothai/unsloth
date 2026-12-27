@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Gemma-4-12B on 12 GB cards: the drafter is priced at the one row per slot that it is started with."""
+"""Gemma-4-12B on 12 GB: the drafter costs one row per slot."""
 
 from pathlib import Path
 import sys
@@ -17,7 +17,7 @@ for p in (HERE, HERE.parent):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import _launch_plan_harness as h  # noqa: E402
+import _launch_plan_harness as h
 
 
 def test_resident_gemma12_draft_price(tmp_path):
@@ -47,7 +47,7 @@ def test_resident_gemma12_draft_price(tmp_path):
     )
     for name, cid in ids.items():
         before, after = off[cid][2], on[cid][2]
-        # "arc": with a full context Vulkan takes several hundred MiB more than planned.
+        # "arc": Vulkan needs hundreds of MiB more.
         if name not in ("auto12", "two", "windows"):
             assert after == before
             continue

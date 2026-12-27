@@ -3164,8 +3164,6 @@ export const fr = {
           downloading: "Téléchargement : {done} sur {total}",
           unfinished: "Le téléchargement n'est pas allé au bout.",
           retry: "Réessayer",
-          loadError: "Impossible de charger le réglage de reclassement",
-          saveError: "Impossible d'enregistrer le réglage de reclassement",
         },
       },
       storage: {

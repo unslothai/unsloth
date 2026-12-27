@@ -3341,8 +3341,6 @@ export const vi = {
           downloading: "Đang tải xuống: {done} / {total}",
           unfinished: "Tải xuống chưa hoàn tất.",
           retry: "Thử lại",
-          loadError: "Không thể tải cài đặt xếp hạng lại",
-          saveError: "Không thể lưu cài đặt xếp hạng lại",
         },
       },
       storage: {

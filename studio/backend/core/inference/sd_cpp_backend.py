@@ -3743,11 +3743,20 @@ def _offload_on_apple_metal(klass: Optional[str]) -> bool:
 
 
 VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
+_IGPU_SMALL_SHARE_MIB = 8192
+# Left free beside the weights: a 2048 px picture took up to 10.5 GB with a decode in one piece.
+_IGPU_RESIDENT_ROOM_MIB = 12288
+# A GPU encoder changes the picture; a 2048 px decode in one piece took 6 GB of the RAM left to Windows.
+_IGPU_RESIDENT_FLAGS = (
+    *_SHARED_GPU_FLAGS,
+    sd_cpp_args_mod.LEGACY_DIFFUSION_FA,
+    "--vae-tiling",
+    "--vae-tile-size",
+    str(sd_cpp_args_mod.GPU_VAE_TILE_SIZES[0]),
+)
 
 
-def _vulkan_card_free_mib(
-    binary: Optional[str], files: Any
-) -> "tuple[Optional[int], Optional[int]]":
+def _vulkan_card_row(binary: Optional[str]) -> Optional[dict]:
     """Only for a load without a device pin: it reads sd.cpp's default card."""
     if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
         "0",
@@ -3755,20 +3764,83 @@ def _vulkan_card_free_mib(
         "false",
         "no",
     ):
-        return None, None
+        return None
     try:
         from core.inference.llama_cpp import LlamaCppBackend
         rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
     except Exception as exc:  # noqa: BLE001 -- a failed reading keeps the CPU VAE
         logger.debug("sd_cpp.vae_gpu: Vulkan card unreadable: %s", exc)
-        return None, None
+        return None
     row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
-    if row is None or not row.get("free_mib"):
+    return row if row is not None and row.get("free_mib") else None
+
+
+def _igpu_reserved_mib() -> int:
+    try:
+        if sys.platform == "win32":
+            from core.inference.llama_cpp import LlamaCppBackend
+            size = LlamaCppBackend._igpu_dedicated_memory_bytes(ordinals_are_vulkan = True)
+        else:
+            from core.inference.video_minimax_h3 import amdgpu_vram_reading
+            size = amdgpu_vram_reading()[1]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("sd_cpp.placement: reserved GPU memory unreadable: %s", exc)
+        return 0
+    mib = int(size or 0) >> 20
+    return mib if mib > _IGPU_SMALL_SHARE_MIB else 0
+
+
+def _igpu_reserved_free_mib(row: dict, reserved: int) -> int:
+    """The driver's figures add the shared RAM; all use is taken to be in the reserved part."""
+    shared = max(0, int(row.get("total_mib") or 0) - reserved)
+    return max(0, min(reserved, int(row["free_mib"]) - shared))
+
+
+def _vulkan_card_free_mib(
+    binary: Optional[str], files: Any
+) -> "tuple[Optional[int], Optional[int]]":
+    row = _vulkan_card_row(binary)
+    if row is None:
         return None, None
     if not row.get("is_igpu"):
         return int(row["free_mib"]), int(row.get("total_mib") or 0) or None
     spare = _offload_host_spare_mib(files)
     return (None, None) if spare is None else (min(int(row["free_mib"]), max(0, spare)), None)
+
+
+def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
+    from core.inference.diffusion_memory import _user_budget_reserve_mib
+    from core.inference.sd_cpp_multigpu import file_mib
+    from core.inference.video_minimax_h3 import vulkan_device_is_amd
+
+    reserved = _igpu_reserved_mib()
+    if not reserved or not sd_cpp_args_mod.gpu_vae_tile_size(reserved, 0):
+        return False
+    row = _vulkan_card_row(binary)
+    # On Linux the reserved memory can be a Radeon's beside the Intel GPU sd.cpp uses.
+    if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
+        return False
+    if (
+        _user_budget_reserve_mib(reserved) > 0
+        or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
+        or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary)
+    ):
+        return False
+    dit = file_mib(getattr(files, "diffusion_model", None))
+    weights = dit + file_mib(getattr(files, "vae", None))
+    free = _igpu_reserved_free_mib(row, reserved)
+    spare = _offload_host_spare_mib(files)
+    if not dit or spare is None or spare + weights < 0:
+        return False
+    fits = weights + _IGPU_RESIDENT_ROOM_MIB <= free
+    logger.info(
+        "sd_cpp.placement: %s MiB of weights %s the %s MiB free in the GPU's own %s MiB",
+        weights,
+        "stay in" if fits else "do not fit",
+        free,
+        reserved,
+    )
+    return fits
 
 
 def _offload_card_limit_mib(
@@ -3890,13 +3962,20 @@ def _cpu_backend_offload(
 def _steps_only_on_card(state: Any) -> Any:
     """For a lost Vulkan device: same object unless an offload load also encoded or decoded on the card."""
     flags = list(getattr(state, "offload_flags", ()) or ())
+    resident = tuple(flags[: len(_SHARED_GPU_FLAGS)]) == _SHARED_GPU_FLAGS
     if (
         getattr(state, "device", None) != "vulkan"
-        or not {"--offload-to-cpu", "--vae-tile-size"} <= set(flags)
+        or not (resident or "--offload-to-cpu" in flags)
+        or "--vae-tile-size" not in flags
         or {"--vae-on-cpu", "--backend"} & set(flags)
     ):
         return state
     files, binary = state.files, getattr(state.server, "binary", None)
+    if resident:
+        at = flags.index("--vae-tile-size")
+        size = _cpu_vae_tile_size(files, binary, getattr(state.family, "name", None))
+        flags[at : at + 2] = ["--vae-tile-size", str(int(size))] if size else []
+        return replace(state, offload_flags = (*flags, "--vae-on-cpu"))
     moved = _cpu_backend_offload(flags, files, binary, getattr(state.family, "name", None))
     if "--mmap" in flags:
         moved.append("--mmap")
@@ -4749,6 +4828,14 @@ class SdCppDiffusionBackend:
                     placed = "cpu"
                 if placed == "cpu":
                     return placed, ()
+                if (
+                    unmeasured
+                    and klass == "vulkan"
+                    and not cpu_offload
+                    and (memory_mode or "").strip().lower() in ("", "auto")
+                    and _igpu_reserved_holds_model(files, binary)
+                ):
+                    return placed, _IGPU_RESIDENT_FLAGS
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
