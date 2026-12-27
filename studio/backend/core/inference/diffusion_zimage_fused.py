@@ -88,6 +88,9 @@ def _qkv_intact(attn: Any) -> Any:
 
 def _swapped_rotated(lin: Any) -> bool:
     from . import diffusion_int8_gemm as gemm
+
+    if gemm.rdna_native_rotated(lin):
+        return True  # Radeon: its INT8 Linears are not swapped
     rec = gemm._swapped_rec(lin)
     return rec is not None and bool(rec[2])
 
@@ -450,12 +453,13 @@ def install_modules(
 
     import torch
 
-    from .diffusion_int8_fused import resident_cuda_cards
+    from .diffusion_int8_fused import resident_cuda_cards, weights_may_be_replaced
 
     cls = importlib.import_module(_MODULE).ZSingleStreamAttnProcessor
     cards = resident_cuda_cards(root)  # one card, or each card of a layer split
     if not cards:
         return result
+    fuse_qkv = fuse_qkv and weights_may_be_replaced(root)
     with _LOCK:
         for index in cards:
             if index in _FUSION:

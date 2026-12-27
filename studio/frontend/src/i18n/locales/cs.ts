@@ -3325,6 +3325,7 @@ export const cs = {
         moreModels: "Další modely",
         pinMoreModels: "Připnout další modely",
         defaultTag: "Výchozí",
+        multilingualTag: "Vícejazyčný · Přesnější",
         localModel: "Místní model",
         switched: "Embeddingový model nastaven na {model}",
         switchedNeedsDownload: "Model {model} ještě není stažený",
@@ -3344,6 +3345,19 @@ export const cs = {
         deviceGpu: "GPU",
         deviceLocked: "Nastaveno pomocí {name}.",
         deviceSaveError: "Zařízení pro embedding se nepodařilo změnit",
+        rerank: {
+          label: "Přeřadit výsledky",
+          description:
+            "Druhý malý model seřadí nejlepší shody na začátek, než je chat přečte.",
+          hint:
+            "Nejvíc pomáhá, když soubory nejsou v angličtině nebo když mnoho pasáží říká téměř totéž. Ke každé otázce přidá asi sekundu na GPU a asi 10 sekund na CPU. Načte se při hledání v dokumentech a po několika minutách nečinnosti se uvolní.",
+          downloadSize: "Po zapnutí stáhne {size}",
+          downloading: "Stahování: {done} z {total}",
+          unfinished: "Stahování se nedokončilo.",
+          retry: "Zkusit znovu",
+          loadError: "Nastavení přeřazování se nepodařilo načíst",
+          saveError: "Nastavení přeřazování se nepodařilo uložit",
+        },
       },
       storage: {
         sectionTitle: "Úložiště",
@@ -9180,6 +9194,7 @@ export const cs = {
       mlxHint: "Počet odpovědí chatu, které tento model dekóduje najednou (--parallel). Ponecháte-li prázdné, použije se výchozí hodnota. Odpovědi sdílející dekódování skončí společně dříve, ale každá drží v paměti vlastní kontext, dokud běží, a nic počet nesnižuje, aby se vešel – zvyšujte ho jen tehdy, máte-li paměť.",
       label: "Paralelní sloty",
       aria: "Paralelní dekódovací sloty",
+      inUse: "používá se {value}",
     },
     speculative: {
       label: "Spekulativní dekódování",

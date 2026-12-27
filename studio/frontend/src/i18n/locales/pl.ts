@@ -3341,6 +3341,7 @@ export const pl = {
         moreModels: "Więcej modeli",
         pinMoreModels: "Przypnij więcej modeli",
         defaultTag: "Domyślny",
+        multilingualTag: "Wielojęzyczny · Dokładniejszy",
         localModel: "Model lokalny",
         switched: "Ustawiono model osadzeń: {model}",
         switchedNeedsDownload: "Model {model} nie został jeszcze pobrany",
@@ -3360,6 +3361,19 @@ export const pl = {
         deviceGpu: "GPU",
         deviceLocked: "Ustawione przez {name}.",
         deviceSaveError: "Nie udało się zmienić urządzenia osadzeń",
+        rerank: {
+          label: "Zmieniaj kolejność wyników",
+          description:
+            "Drugi mały model ustawia najlepsze trafienia na początku, zanim przeczyta je czat.",
+          hint:
+            "Pomaga najbardziej, gdy pliki nie są po angielsku lub wiele fragmentów mówi prawie to samo. Wydłuża każde pytanie o około sekundę na GPU i około 10 sekund na CPU. Ładuje się przy przeszukiwaniu dokumentów i zwalnia pamięć po kilku minutach bezczynności.",
+          downloadSize: "Po włączeniu pobiera {size}",
+          downloading: "Pobieranie: {done} z {total}",
+          unfinished: "Pobieranie nie zostało ukończone.",
+          retry: "Spróbuj ponownie",
+          loadError: "Nie udało się wczytać ustawienia kolejności wyników",
+          saveError: "Nie udało się zapisać ustawienia kolejności wyników",
+        },
       },
       storage: {
         sectionTitle: "Miejsce na dysku",
@@ -9218,6 +9232,7 @@ export const pl = {
       mlxHint: "Liczba odpowiedzi czatu dekodowanych przez ten model jednocześnie (--parallel). Pozostaw puste, aby użyć wartości domyślnej. Odpowiedzi dzielące dekodowanie kończą się razem szybciej, ale każda trzyma w pamięci własny kontekst przez cały czas działania i nic nie zmniejsza tej liczby, aby się zmieściła — zwiększaj ją tylko, jeśli jest dość pamięci.",
       label: "Sloty równoległe",
       aria: "Równoległe sloty dekodowania",
+      inUse: "używane {value}",
     },
     speculative: {
       label: "Dekodowanie spekulatywne",

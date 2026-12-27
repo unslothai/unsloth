@@ -20,7 +20,7 @@ export const OWNER_BROWSER_ACCOUNT = "unsloth";
 export const APPEARANCE_KEY = "unsloth_appearance_customization";
 
 const CHAT_PREFERENCES_KEY = "unsloth_chat_preferences";
-// Never keep credentials, drafts or chat content here.
+// No credentials, drafts or chat content here.
 const ACCOUNT_CHAT_PREFERENCES_PREFIX = "unsloth.account-chat-preferences.v1:";
 
 function chatPreferencesKey(account: MarkedAccount): string {
@@ -87,7 +87,7 @@ export const DRAFT_FILES_DATABASE = "unsloth-chat-draft-files";
 export const SIDE_CHATS_DATABASE = "unsloth-side-chats";
 
 export const ACCOUNT_DATABASES = [
-  // Legacy store: its one-shot import would leak threads into the next account.
+  // Legacy store: its one-shot import would leak threads to the next account.
   "unsloth-chat",
   DRAFT_FILES_DATABASE,
   SIDE_CHATS_DATABASE,
@@ -102,7 +102,7 @@ export type BrowserAccount = { username: string; accountId?: string | null };
 
 const ACCOUNT_ID_MARKER_PREFIX = "account:";
 
-/** Must match `auth/storage.py`: casefolded `[a-z0-9_-]{3,32}`. */
+/** Must match auth/storage.py: casefolded [a-z0-9_-]{3,32}. */
 export function normalizeAccountUsername(username: string): string {
   return username.trim().toLowerCase();
 }
@@ -227,7 +227,7 @@ function clearAccountSessionStorage(browser: AccountTransitionBrowser): void {
       storage.removeItem(key);
     }
   } catch {
-    // Unreadable session storage never fails a sign-in.
+    // Unreadable sessionStorage never fails sign-in.
   }
 }
 
@@ -249,13 +249,13 @@ function deleteAccountDatabase(
   });
 }
 
-/** Run before publishing tokens; only a failed clear fails the switch; the marker goes last. */
+/** Run before publishing tokens; only a failed clear fails the switch; marker last. */
 export async function transitionBrowserAccount(
   account: BrowserAccount | string,
   postAuthRoute: string,
   commitSession: () => void,
   browser: AccountTransitionBrowser = window,
-  // Must close open pages and keep them closed, so none writes old data back.
+  // Must close pages and keep them closed, so none writes old data back.
   clearSiteData: () => Promise<void> = clearNativeBrowsingData,
 ): Promise<boolean> {
   const marker = browserAccountMarker(account);
@@ -266,7 +266,7 @@ export async function transitionBrowserAccount(
   const next = parseAccountMarker(marker);
   const changed = !isSameAccount(previous, next);
   if (changed) {
-    // First, since it can fail and must leave this account's data intact.
+    // First: if it fails, this account's data must stay intact.
     await clearSiteData();
     const keys = Array.from({ length: storage.length }, (_, index) =>
       storage.key(index),
@@ -294,7 +294,7 @@ export async function transitionBrowserAccount(
       ),
     );
   }
-  // Fence before tokens so peers send nothing under the new credentials.
+  // Fence before tokens so peers send nothing under new credentials.
   if (changed) storage.setItem(BROWSER_ACCOUNT_FENCE_KEY, marker);
   commitSession();
   if (storage.getItem(BROWSER_ACCOUNT_KEY) !== marker)

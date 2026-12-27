@@ -3136,6 +3136,7 @@ export const de = {
         moreModels: "Weitere Modelle",
         pinMoreModels: "Weitere Modelle anheften",
         defaultTag: "Standard",
+        multilingualTag: "Mehrsprachig · Genauer",
         localModel: "Lokales Modell",
         switched: "Embedding-Modell auf {model} gesetzt",
         switchedNeedsDownload: "{model} ist noch nicht heruntergeladen",
@@ -3153,6 +3154,21 @@ export const de = {
         deviceGpu: "GPU",
         deviceLocked: "Festgelegt durch {name}.",
         deviceSaveError: "Das Embedding-Gerät konnte nicht geändert werden",
+        rerank: {
+          label: "Ergebnisse neu sortieren",
+          description:
+            "Ein zweites kleines Modell stellt die besten Treffer nach vorn, bevor der Chat sie liest.",
+          hint:
+            "Hilft am meisten, wenn die Dateien nicht auf Englisch sind oder viele Passagen fast dasselbe sagen. Kostet pro Frage etwa eine Sekunde auf der GPU und etwa 10 Sekunden auf der CPU. Es wird beim Durchsuchen von Dokumenten geladen und nach einigen Minuten Leerlauf entladen.",
+          downloadSize: "Lädt beim Einschalten {size} herunter",
+          downloading: "Wird heruntergeladen: {done} von {total}",
+          unfinished: "Der Download wurde nicht abgeschlossen.",
+          retry: "Erneut versuchen",
+          loadError:
+            "Die Einstellung zum Neusortieren konnte nicht geladen werden",
+          saveError:
+            "Die Einstellung zum Neusortieren konnte nicht gespeichert werden",
+        },
       },
       storage: {
         sectionTitle: "Speicher",
@@ -8860,6 +8876,7 @@ export const de = {
       mlxHint: "Chat-Antworten, die dieses Modell gleichzeitig dekodiert (--parallel). Leer lassen für den Standard. Antworten, die sich eine Dekodierung teilen, sind gemeinsam schneller fertig, aber jede hält ihren eigenen Kontext im Speicher, solange sie läuft, und nichts verringert die Anzahl passend – erhöhe sie nur, wenn genug Speicher da ist.",
       label: "Parallele Slots",
       aria: "Parallele Dekodier-Slots",
+      inUse: "{value} in Verwendung",
     },
     speculative: {
       label: "Spekulative Dekodierung",

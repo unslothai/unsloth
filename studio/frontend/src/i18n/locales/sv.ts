@@ -3246,6 +3246,7 @@ export const sv = {
         moreModels: "Fler modeller",
         pinMoreModels: "Fäst fler modeller",
         defaultTag: "Standard",
+        multilingualTag: "Flerspråkig · Mer exakt",
         localModel: "Lokal modell",
         switched: "Inbäddningsmodellen är nu {model}",
         switchedNeedsDownload: "{model} är inte nedladdad än",
@@ -3263,6 +3264,20 @@ export const sv = {
         deviceGpu: "GPU",
         deviceLocked: "Anges av {name}.",
         deviceSaveError: "Det gick inte att ändra enheten för inbäddning",
+        rerank: {
+          label: "Rangordna om resultat",
+          description:
+            "En andra liten modell sätter de bästa träffarna först innan chatten läser dem.",
+          hint:
+            "Hjälper mest när filerna inte är på engelska eller många avsnitt säger nästan samma sak. Lägger till ungefär en sekund per fråga på en GPU och ungefär 10 sekunder på en CPU. Modellen laddas när du söker i dokument och frigörs efter några minuters inaktivitet.",
+          downloadSize: "Laddar ner {size} när det slås på",
+          downloading: "Laddar ner: {done} av {total}",
+          unfinished: "Nedladdningen slutfördes inte.",
+          retry: "Försök igen",
+          loadError:
+            "Det gick inte att läsa in inställningen för omrangordning",
+          saveError: "Det gick inte att spara inställningen för omrangordning",
+        },
       },
       storage: {
         sectionTitle: "Lagring",
@@ -9006,6 +9021,7 @@ export const sv = {
       mlxHint: "Antal chattsvar som den här modellen avkodar samtidigt (--parallel). Lämna tomt för standard. Svar som delar en avkodning blir klara snabbare tillsammans, men vart och ett håller sin egen kontext i minnet så länge det körs, och inget minskar antalet så att det får plats — höj det bara om minnet finns.",
       label: "Parallella platser",
       aria: "Parallella avkodningsplatser",
+      inUse: "{value} används",
     },
     speculative: {
       label: "Spekulativ avkodning",

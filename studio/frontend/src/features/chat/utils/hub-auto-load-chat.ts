@@ -4,7 +4,6 @@
 import type { ChatSearch } from "../chat-search";
 import { normalizeModelRef } from "../lib/training-compare-handoff.ts";
 
-/** Keyed by route: open thread clears when Chat hides. */
 export function hubAutoLoadChatKey(
   search: ChatSearch,
   drafts: { implicitKey: string | null; projectNonce: string },

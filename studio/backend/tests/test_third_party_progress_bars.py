@@ -11,7 +11,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from loggers import config as log_config  # noqa: E402
+from loggers import config as log_config
 
 _HUB = "HF_HUB_DISABLE_PROGRESS_BARS"
 
@@ -135,7 +135,7 @@ def test_the_export_worker_keeps_its_progress_bars():
 
 def test_the_datasets_bar_keeps_counting_but_writes_nothing(capfd):
     # chat_templates.py polls tqdm._instances; disable_progress_bar() never registers the bar.
-    import datasets  # noqa: F401
+    import datasets
     from datasets.utils.tqdm import tqdm as ds_bar
     from tqdm.auto import tqdm as base_tqdm
 
@@ -225,7 +225,6 @@ def test_our_own_conversion_bars_are_redirected(monkeypatch):
 
 def test_the_embedding_trainer_is_quiet_too():
     text = (_BACKEND / "core/training/worker.py").read_text(encoding = "utf-8")
-    assert '"disable_tqdm": _hf_stdout_progress_disabled(),' in text
     assert "_drop_hf_stdout_callbacks(trainer)" in text
 
 

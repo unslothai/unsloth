@@ -3311,6 +3311,7 @@ export const vi = {
         moreModels: "Thêm mô hình",
         pinMoreModels: "Ghim thêm mô hình",
         defaultTag: "Mặc định",
+        multilingualTag: "Đa ngôn ngữ · Chính xác hơn",
         localModel: "Mô hình cục bộ",
         switched: "Đã đặt mô hình nhúng thành {model}",
         switchedNeedsDownload: "{model} chưa được tải xuống",
@@ -3330,6 +3331,19 @@ export const vi = {
         deviceGpu: "GPU",
         deviceLocked: "Được đặt bởi {name}.",
         deviceSaveError: "Không thể thay đổi thiết bị nhúng",
+        rerank: {
+          label: "Xếp hạng lại kết quả",
+          description:
+            "Một mô hình nhỏ thứ hai đưa các kết quả khớp nhất lên đầu trước khi cuộc trò chuyện đọc chúng.",
+          hint:
+            "Hữu ích nhất khi tệp của bạn không phải tiếng Anh hoặc nhiều đoạn nói gần như cùng một điều. Mỗi câu hỏi lâu hơn khoảng một giây trên GPU và khoảng 10 giây trên CPU. Mô hình được nạp khi bạn tìm kiếm tài liệu và được giải phóng sau vài phút không dùng.",
+          downloadSize: "Tải xuống {size} khi bật",
+          downloading: "Đang tải xuống: {done} / {total}",
+          unfinished: "Tải xuống chưa hoàn tất.",
+          retry: "Thử lại",
+          loadError: "Không thể tải cài đặt xếp hạng lại",
+          saveError: "Không thể lưu cài đặt xếp hạng lại",
+        },
       },
       storage: {
         sectionTitle: "Lưu trữ",
@@ -9159,6 +9173,7 @@ export const vi = {
       mlxHint: "Số câu trả lời mà mô hình này giải mã cùng lúc (--parallel). Để trống để dùng mặc định. Các câu trả lời giải mã chung sẽ cùng xong sớm hơn, nhưng mỗi câu giữ ngữ cảnh riêng trong bộ nhớ suốt thời gian chạy, và không có gì tự giảm con số này cho vừa — chỉ tăng khi đủ bộ nhớ.",
       label: "Slot song song",
       aria: "Slot giải mã song song",
+      inUse: "đang dùng {value}",
     },
     speculative: {
       label: "Giải mã suy đoán",

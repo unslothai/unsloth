@@ -3169,6 +3169,7 @@ export const zhTW = {
         moreModels: "更多模型",
         pinMoreModels: "釘選更多模型",
         defaultTag: "預設",
+        multilingualTag: "多語言 · 更準確",
         localModel: "本機模型",
         switched: "嵌入模型已設為 {model}",
         switchedNeedsDownload: "{model} 尚未下載",
@@ -3188,6 +3189,18 @@ export const zhTW = {
         deviceGpu: "GPU",
         deviceLocked: "由 {name} 設定。",
         deviceSaveError: "無法變更嵌入裝置",
+        rerank: {
+          label: "重新排序結果",
+          description: "第二個小型模型會在聊天讀取之前，將最相符的結果排在最前面。",
+          hint:
+            "當檔案不是英文，或許多段落內容幾乎相同時，幫助最大。每個問題在 GPU 上約增加 1 秒，在 CPU 上約增加 10 秒。它會在搜尋文件時載入，閒置幾分鐘後卸載。",
+          downloadSize: "開啟時會下載 {size}",
+          downloading: "正在下載：{done} / {total}",
+          unfinished: "下載未完成。",
+          retry: "重試",
+          loadError: "無法載入重新排序設定",
+          saveError: "無法儲存重新排序設定",
+        },
       },
       storage: {
         sectionTitle: "儲存空間",
@@ -8762,6 +8775,7 @@ export const zhTW = {
       mlxHint: "此模型同時解碼的聊天回覆數（--parallel）。留空則使用預設值。共用解碼的回覆會一起更快完成，但每個回覆在執行期間都會在記憶體中保留自己的上下文，且不會自動減少數量以放得下——只有在記憶體足夠時才調高。",
       label: "平行槽位",
       aria: "平行解碼槽位",
+      inUse: "正在使用 {value}",
     },
     speculative: {
       label: "推測解碼",

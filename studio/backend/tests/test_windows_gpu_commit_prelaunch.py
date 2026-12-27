@@ -109,7 +109,7 @@ class TestPreLaunchWarning:
         assert _notice(_backend(), 22 * _MIB) is None
 
     def test_room_left_means_no_warning(self, windows):
-        # Fully resident: 10 GiB on the GPU and nothing private, so the boundary is exact.
+        # Fully resident: 10 GiB on the GPU, nothing private.
         backend, gpus = _backend(model_gb = 8.0), [(0, 31 * _MIB)]
         room = 10 * _MIB + llama_cpp_module._WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
         assert _notice(backend, room, gpus = gpus) is None
@@ -377,7 +377,8 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
         env = None,
         **kwargs,
     ):
-        seen["cmd"] = list(cmd)
+        # The first plan starts; a later one is only compared.
+        seen.setdefault("cmd", list(cmd))
         seen["binary"] = kwargs.get("binary")
         return warning
 
@@ -506,7 +507,7 @@ def test_every_nvidia_probe_path_applies_the_commit_cap():
 
 
 def test_shipped_threshold_and_cap_reserve_are_1_gib():
-    # The fixture above patches only the notice threshold; read the shipped values from the source.
+    # The fixture above patches the notice threshold: read the source.
     src = Path(llama_cpp_module.__file__).read_text(encoding = "utf-8")
     assert "\n_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024\n" in src
     assert llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB == 1024

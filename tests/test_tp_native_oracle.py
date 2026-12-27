@@ -56,9 +56,7 @@ MISTRAL = "hf-internal-testing/tiny-random-MistralForCausalLM"
 PHI3 = "trl-internal-testing/tiny-Phi3ForCausalLM-3"
 QWEN2 = "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5-Coder"
 STABLELM = "hf-internal-testing/tiny-random-StableLmForCausalLM"  # no transformers TP plan
-OLMO2 = "hf-internal-testing/tiny-random-Olmo2ForCausalLM"
 QWEN3_MOE = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
-DEEPSEEK_V3 = "trl-internal-testing/tiny-DeepseekV3ForCausalLM"
 
 ARCHS = {
     "llama": (LLAMA, {}),
@@ -393,15 +391,16 @@ def test_unknown_module_inside_region_is_refused():
     with pytest.raises(ValueError, match = "no rule for 'model.layers.1.mlp.gate_scale'"):
         tpn.derive_tp_plan(model, 2)
     model = build(LLAMA, lora = False)
-    model.model.layers[0].self_attn.sinks = torch.nn.Parameter(torch.zeros(4))
-    with pytest.raises(ValueError, match = "owns the parameter 'sinks'"):
+    model.model.layers[0].self_attn.gate = torch.nn.Parameter(torch.zeros(4))
+    with pytest.raises(ValueError, match = "owns the parameter 'gate'"):
         tpn.derive_tp_plan(model, 2)
 
 
-def test_mla_config_refused():
+def test_unknown_latent_layout_refused():
     model = build(LLAMA, lora = False)
-    tpn._text_config(model).kv_lora_rank = 16
-    with pytest.raises(ValueError, match = "latent attention"):
+    attention = model.model.layers[0].self_attn
+    attention.kv_b_proj = torch.nn.Linear(4, 4)
+    with pytest.raises(ValueError, match = "latent attention layout"):
         tpn.derive_tp_plan(model, 2)
 
 
@@ -437,8 +436,6 @@ def test_shard_slice_unpermute_round_trip():
             "num_key_value_heads = 6 .* fused into",
         ),
         (MISTRAL, {}, 2, "intermediate_size = 37"),
-        (OLMO2, {}, 2, "normalizes .* features, not one head"),
-        (DEEPSEEK_V3, {}, 2, "latent attention"),
     ],
 )
 def test_refusals_plan(repo, overrides, tp, match):

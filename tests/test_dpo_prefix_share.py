@@ -686,8 +686,7 @@ def _checked_shared_forward(
     rounding = 0.0,
     faint_leak = 0.0,
 ):
-    """The first shared batch of a small decoder whose last token is off by a fixed amount, as from another kernel, or
-    by what the first answer says."""
+    """A decoder whose last logits are off."""
     for name, value in (("TOKR", "1.0"), ("MIN_SAVED", "0"), ("VERIFY", "1")):
         monkeypatch.setenv(f"UNSLOTH_DPO_PREFIX_SHARE_{name}", value)
     rng = random.Random(7)

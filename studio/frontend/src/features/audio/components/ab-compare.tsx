@@ -83,7 +83,6 @@ export function ABCompare({
   const [mediaDuration, setMediaDuration] = useState<
     Partial<Record<ABSide, number>>
   >({});
-  // Media events during a side switch are not the user's.
   const pendingRef = useRef<ABState | null>(null);
   const originalBarsSrc = original.fileUrl ?? original.src;
   const editedBarsSrc = edited.fileUrl ?? edited.src;
@@ -103,7 +102,7 @@ export function ABCompare({
   const bars = barsSrc ? (peaks[barsSrc] ?? null) : null;
   const src = current.src;
 
-  // A late object URL for the Original must not reset the player.
+  // A late Original object URL must not reset playback.
   const originalKey = original.fileUrl ?? original.src;
   const editedKey = edited.fileUrl ?? edited.src;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the clip keys are the trigger, not inputs.

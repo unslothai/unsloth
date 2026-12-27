@@ -775,7 +775,6 @@ def _windows_creation_time(identity: "Optional[str]") -> "Optional[int]":
 
 
 def _windows_identity_of_handle(kernel32, handle) -> "Optional[str]":
-    """None means not proven, never a match."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -1249,7 +1248,7 @@ def _windows_terminate_validated_tree(pid: int, identity: "Optional[str]" = None
     if identity is not None and not _provably_the_same(pid, identity):
         return False
     descendants, known = _windows_collect_descendants_known(pid, identity)
-    # Kill the root right after the snapshot so it cannot spawn during slow taskkills.
+    # Kill the root first so it cannot spawn during slow taskkills.
     if _signalable(pid) and _pid_alive(pid):
         try:
             _windows_terminate_pid(pid, identity if identity is not None else _pid_identity(pid))
@@ -1414,7 +1413,7 @@ def _identity_or_none(pid) -> "Optional[str]":
 
 def _pid_alive(pid: int) -> bool:
     if _is_windows():
-        # Not os.kill(pid, 0): on Windows that is TerminateProcess and kills the process.
+        # On Windows os.kill(pid, 0) is TerminateProcess and kills the process.
         try:
             import ctypes
             from ctypes import wintypes
@@ -1675,7 +1674,7 @@ def terminate_pid(
             tree_stands = not _windows_terminate_validated_tree(pid, identity)
         else:
             _posix_terminate(pid, timeout)
-            # A dead leader loses getpgid, so the recorded group is the only handle left.
+            # getpgid fails for a dead leader; only the recorded group remains.
             if _group_has_members(pgid):
                 _reap_orphaned_group(pgid, pid, timeout)
     except Exception:  # noqa: BLE001 - best effort, like the rest of this
@@ -1744,7 +1743,7 @@ def _reap_one_record(path, timeout: float) -> "tuple[list[int], bool]":
     for entry in children if isinstance(children, list) else []:
         pid = entry.get("pid") if isinstance(entry, dict) else None
         if not _signalable(pid):
-            # Old records can name pid 1, and signalling it kills all the user's processes.
+            # Old records can name pid 1; signalling it kills all the user's processes.
             continue
         if not _pid_alive(pid) or _pid_is_zombie(pid):
             pgid = entry.get("pgid")
@@ -1887,7 +1886,6 @@ def _windows_terminate_tree(pid: int) -> bool:
             timeout = 15,
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        # 128 means already gone.
         if completed.returncode in (0, 128):
             return True
     except (OSError, subprocess.SubprocessError):
@@ -1914,7 +1912,7 @@ def _posix_terminate(pid: int, timeout: float = 5.0) -> None:
         group_leader = os.getpgid(pid) == pid
     except Exception:
         pass
-    # A non-leader's children are out of killpg's reach; collect them while the parent lives.
+    # killpg misses a non-leader's children; collect them while the parent lives.
     descendants = [] if group_leader else collect_descendants(pid)
     try:
         _posix_terminate_one(pid, group_leader, timeout)

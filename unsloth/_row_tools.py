@@ -266,8 +266,7 @@ def grpo_chat_template(
     prompts,
     index = None,
 ):
-    """`apply_chat_template` for these prompts, each with its own row's tools and template options.
-    `index` names the row when the caller renders the batch prompt by prompt."""
+    """`apply_chat_template` with each row's tools and options; `index` names the row when rendering one by one."""
     render = trainer.processing_class.apply_chat_template
     settings = _row_settings(trainer, prompts)
     if settings is None:

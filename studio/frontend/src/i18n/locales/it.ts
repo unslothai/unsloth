@@ -2911,6 +2911,7 @@ export const it = {
         moreModels: "Altri modelli",
         pinMoreModels: "Fissa altri modelli",
         defaultTag: "Predefinito",
+        multilingualTag: "Multilingue · Più preciso",
         localModel: "Modello locale",
         switched: "Modello di embedding impostato su {model}",
         switchedNeedsDownload: "{model} non è ancora scaricato",
@@ -2928,6 +2929,19 @@ export const it = {
         deviceGpu: "GPU",
         deviceLocked: "Impostato da {name}.",
         deviceSaveError: "Impossibile cambiare il dispositivo di embedding",
+        rerank: {
+          label: "Riordina i risultati",
+          description:
+            "Un secondo piccolo modello mette in cima i risultati migliori prima che la chat li legga.",
+          hint:
+            "Aiuta soprattutto quando i file non sono in inglese o molti passaggi dicono quasi la stessa cosa. Aggiunge circa un secondo a ogni domanda su GPU e circa 10 secondi su CPU. Si carica quando cerchi nei documenti e si scarica dalla memoria dopo qualche minuto di inattività.",
+          downloadSize: "Scarica {size} all'attivazione",
+          downloading: "Download in corso: {done} di {total}",
+          unfinished: "Il download non è stato completato.",
+          retry: "Riprova",
+          loadError: "Impossibile caricare l'impostazione di riordino",
+          saveError: "Impossibile salvare l'impostazione di riordino",
+        },
       },
       storage: {
         sectionTitle: "Archiviazione",
@@ -8844,6 +8858,7 @@ export const it = {
       mlxHint: "Risposte della chat che questo modello decodifica contemporaneamente (--parallel). Lascia vuoto per il predefinito. Le risposte che condividono una decodifica finiscono prima insieme, ma ognuna tiene in memoria il proprio contesto finché è in esecuzione, e nulla riduce il numero per farlo entrare: aumentalo solo se la memoria c'è.",
       label: "Slot paralleli",
       aria: "Slot di decodifica paralleli",
+      inUse: "{value} in uso",
     },
     speculative: {
       label: "Decodifica speculativa",

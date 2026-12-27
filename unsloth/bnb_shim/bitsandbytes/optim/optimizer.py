@@ -5,6 +5,7 @@
 
 import os
 import struct
+import sys
 import weakref
 from collections import abc as container_abcs, defaultdict
 from copy import deepcopy
@@ -28,7 +29,6 @@ __all__ = [
     "Optimizer1State",
     "Optimizer2State",
     "Optimizer8bit",
-    "torch_optimizer_fallback",
 ]
 
 
@@ -161,9 +161,7 @@ def _triton_kernels(device):
         try:
             if not _triton_version_ok():
                 raise RuntimeError(f"needs Triton >= {_MIN_TRITON[0]}.{_MIN_TRITON[1]}")
-            from unsloth.kernels import adam8bit_blockwise
-
-            _KERNELS["module"] = adam8bit_blockwise
+            _KERNELS["module"] = F._Q.kernel_module("adam8bit_blockwise")
             _KERNELS["ok"] = True
         except Exception as error:
             _KERNELS["ok"] = False
@@ -182,8 +180,7 @@ def _lion_ademamix_kernels(device):
         if torch.compiler.is_compiling():
             return None
         try:
-            from unsloth.kernels import lion_ademamix_8bit
-            _KERNELS["lion_ademamix"] = lion_ademamix_8bit
+            _KERNELS["lion_ademamix"] = F._Q.kernel_module("lion_ademamix_8bit")
         except Exception as error:
             _KERNELS["ok"] = False
             print(
@@ -1403,7 +1400,7 @@ class Optimizer2State(Optimizer8bit):
         if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW / AdEMAMix only, not "
-                f"`{optimizer_name}`. Install bitsandbytes for it."
+                f"`{optimizer_name}`. {F.USE_PACKAGE}"
             )
         if capturable and optimizer_name != "adam":
             raise ValueError("Unsloth: capturable=True is supported for Adam / AdamW only")
@@ -1686,7 +1683,7 @@ class Optimizer1State(Optimizer8bit):
         if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Lion as its one-state optimizer, not "
-                f"`{optimizer_name}`. Install bitsandbytes for it."
+                f"`{optimizer_name}`. {F.USE_PACKAGE}"
             )
         if not 0.0 <= lr:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -1740,6 +1737,8 @@ class Optimizer1State(Optimizer8bit):
                 self.fill_qmap()
             self.name2qmap["dynamic"] = self.name2qmap["dynamic"].to(p.device)
             state["state1"] = self.get_state_buffer(p, dtype = torch.uint8)
+            if _v_floor_of(p):
+                state["state1"].fill_(127)  # own_8bit._lion_init_state
             state["qmap1"] = self.name2qmap["dynamic"]
             n = p.numel()
             blocks = (n // 256) + bool(n % 256)
@@ -1827,7 +1826,7 @@ def _refuse_unsupported(
         raise ValueError(
             "Unsloth: skip_zeros needs the bitsandbytes package; the stand-in supports "
             "skip_zeros=False, percentile_clipping only for Adam / AdamW without capturable=True, and "
-            "max_unorm for those, LAMB and LARS (also as a per-parameter override)."
+            f"max_unorm for those, LAMB and LARS (also as a per-parameter override). {F.USE_PACKAGE}"
         )
 
 
@@ -1929,92 +1928,4 @@ def _clipped_adam_step(p, grad, state, config, step, lr, eight, kernels):
         update_scale = update_scale,
         round_g = gnorm_scale is not None,
         decay_before = decay_before,
-    )
-
-
-_NOTICED = set()
-_BNB_ONLY = (
-    "optim_bits",
-    "args",
-    "min_8bit_size",
-    "percentile_clipping",
-    "block_wise",
-    "is_paged",
-    "max_unorm",
-    "skip_zeros",
-)
-# Keys only bitsandbytes optimizer state has: such a checkpoint cannot resume a torch optimizer.
-_BNB_STATE_KEYS = ("state1", "state2", "qmap1", "qmap2", "absmax1", "absmax2")
-
-
-def _materialize(params):
-    """Lists every generator, so each is consumed exactly once."""
-    out = []
-    for item in params:
-        if isinstance(item, dict):
-            group = dict(item)
-            group_params = group.get("params", ())
-            if isinstance(group_params, torch.Tensor):
-                group_params = [group_params]
-            group["params"] = list(group_params)
-            out.append(group)
-        else:
-            out.append(item)
-    return out
-
-
-def _parameters(params):
-    for item in params:
-        if isinstance(item, dict):
-            yield from item["params"]
-        else:
-            yield item
-
-
-def _refuse_bnb_state(optimizer, state_dict):
-    for state in (state_dict.get("state") or {}).values():
-        if isinstance(state, dict) and any(key in state for key in _BNB_STATE_KEYS):
-            raise RuntimeError(
-                "Unsloth: this optimizer checkpoint holds bitsandbytes 8-bit state, which the "
-                "bitsandbytes stand-in's torch optimizer cannot resume. Resume with bitsandbytes "
-                "installed, or start the optimizer fresh."
-            )
-
-
-def torch_optimizer_fallback(name, base):
-    """A `base` subclass whose construction returns a plain `base`, ignoring bitsandbytes-only arguments."""
-
-    def __new__(cls, params, *args, **kwargs):
-        for key in _BNB_ONLY:
-            kwargs.pop(key, None)
-        params = _materialize([params] if isinstance(params, torch.Tensor) else params)
-        if any(
-            getattr(p, "dtype", None) is torch.float16 and p.requires_grad
-            for p in _parameters(params)
-        ):
-            # bitsandbytes keeps fp32 math for fp16 weights; torch state in fp16 overflows.
-            raise RuntimeError(
-                f"Unsloth: `{name}` without bitsandbytes runs torch.optim.{base.__name__}, which "
-                "cannot step float16 parameters safely. Train float32 / bfloat16 parameters, "
-                "or install bitsandbytes."
-            )
-        if name not in _NOTICED:
-            _NOTICED.add(name)
-            # print, not warnings.warn: training scripts commonly silence warnings.
-            print(
-                f"Unsloth: bitsandbytes is unavailable, so `{name}` runs torch.optim."
-                f"{base.__name__} with full precision optimizer states (more memory than 8-bit "
-                "states, same update rule). Install bitsandbytes for 8-bit optimizers."
-            )
-        optimizer = base(params, *args, **kwargs)
-        hook = getattr(optimizer, "register_load_state_dict_pre_hook", None)
-        if hook is not None:
-            hook(_refuse_bnb_state)
-        return optimizer
-
-    # A torch.optim subclass, because transformers >= 5 calls anything else a factory; __init__ here never runs.
-    return type(
-        name,
-        (base,),
-        {"__new__": __new__, "__module__": "bitsandbytes.optim", "__qualname__": name},
     )
