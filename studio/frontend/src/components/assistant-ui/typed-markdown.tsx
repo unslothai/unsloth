@@ -37,13 +37,12 @@ const PLUGINS = {
 
 const DRAFT_COMPONENTS: Components = {
   a: ({ children }) => <span className="text-primary underline">{children}</span>,
-  // Never fetched: typing or sending an address must not contact it.
+  // Never fetched: typing an address must not contact it.
   img: ({ alt }) => <span className="text-muted-foreground">[{alt || "image"}]</span>,
   table: StaticMarkdownTable,
 };
 const SENT_COMPONENTS: Components = {
   ...DRAFT_COMPONENTS,
-  // The rest carries the ids and labels of a footnote's links.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   a: ({ href, children, node: _node, className, ...props }) => (
     <a
