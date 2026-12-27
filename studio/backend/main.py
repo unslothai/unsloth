@@ -934,7 +934,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
-        from core.inference import temporary_media
+        from core.inference import image_gallery, temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -943,6 +943,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                 return
             run_as(account, chat_originals.sweep, True)
             run_as(account, temporary_media.sweep)
+            run_as(account, image_gallery.sweep_uploads)
     except Exception:  # noqa: BLE001
         pass
 

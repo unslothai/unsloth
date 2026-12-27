@@ -688,6 +688,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;
   studio_tool_history?: boolean;

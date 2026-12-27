@@ -25,7 +25,12 @@ from core.inference.mcp_images import (
     mark_as_taken,
     split_images as split_mcp_images,
 )
-from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
+from core.inference.media_chat_tools import (
+    ANSWER_QUESTION,
+    CANNOT_EDIT,
+    MEDIA_CHAT_TOOLS,
+    PICTURE_CHAT_TOOLS,
+)
 from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
@@ -929,6 +934,8 @@ def status_for_tool(tool_name: str, arguments: Mapping[str, Any]) -> str:
     if tool_name == "view_image":
         return "Viewing image: " + str(arguments.get("path") or "")[:80]
     if tool_name in MEDIA_CHAT_TOOLS:
+        if tool_name == "edit_picture":
+            return "Editing picture: " + str(arguments.get("prompt") or "")[:60]
         kind = "image" if tool_name == "generate_image" else "video"
         return f"Generating {kind}: " + str(arguments.get("prompt") or "")[:60]
     if tool_name == "edit_file":
@@ -1014,6 +1021,8 @@ def awaiting_approval_status(tool_name: str) -> str:
         return "Waiting for approval: command"
     if tool_name == "edit_file":
         return "Waiting for approval: file edit"
+    if tool_name in PICTURE_CHAT_TOOLS:
+        return "Waiting for approval: image"
     if tool_name == COMPUTER_TOOL_NAME:
         return "Waiting for approval: computer use"
     mcp = mcp_display_parts(tool_name)
@@ -1190,7 +1199,7 @@ _FILE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"edit_file"} | MEDIA_CHAT_TOOLS
 _MCP_TOOL_PREFIX = "mcp__"
 
 # Only these emit an image envelope or source map; elsewhere a trailing one is content.
-_IMAGE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"code_execution", "generate_image"}
+_IMAGE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"code_execution", "generate_image", "edit_picture"}
 _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
@@ -1574,6 +1583,8 @@ class ToolLoopController:
         self._mcp_found: set[str] | None = None
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
+        # Not offered again in this reply; a call already made beside the refused one still runs.
+        self._withdrawn_tools: set[str] = set()
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
         self._unsent: set[str] = set()
@@ -1636,6 +1647,25 @@ class ToolLoopController:
             in self._allowed_tool_names
             for call in tool_calls or ()
         )
+
+    def is_answer_sign(self, name: Any) -> bool:
+        return (
+            ANSWER_QUESTION in self._allowed_tool_names - self._client_tool_names
+            and self.resolved_tool_name(name) == ANSWER_QUESTION
+        )
+
+    def take_answer_sign(self, tool_calls: list | None) -> tuple[list, bool]:
+        """The calls without answer_question, and whether it was the only one: then the same messages are sent again."""
+        kept = [
+            call
+            for call in tool_calls or ()
+            if not self.is_answer_sign((call.get("function") or {}).get("name"))
+        ]
+        if len(kept) == len(tool_calls or ()):
+            return tool_calls or [], False
+        # Beside another call the user wants both, so that call runs and its tools stay.
+        self._withdrawn_tools |= {ANSWER_QUESTION} | (set() if kept else PICTURE_CHAT_TOOLS)
+        return kept, not kept
 
     def _may_have_changed(self, tool_name: str, key: str) -> bool:
         return (
@@ -1775,7 +1805,8 @@ class ToolLoopController:
 
     def has_active_tools(self) -> bool:
         return not self._force_final_answer and any(
-            _tool_name_from_schema(tool) not in self._completed_one_shot_tools
+            _tool_name_from_schema(tool)
+            not in self._completed_one_shot_tools | self._withdrawn_tools
             for tool in self._tools
         )
 
@@ -1791,7 +1822,7 @@ class ToolLoopController:
             tools = tools + [specs[name] for name in deferred if name in specs]
         for tool in tools:
             name = _tool_name_from_schema(tool)
-            if name in self._completed_one_shot_tools:
+            if name in self._completed_one_shot_tools or name in self._withdrawn_tools:
                 continue
             active.append(_copy_schema(tool))
         return active
@@ -1978,6 +2009,8 @@ class ToolLoopController:
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
         result_text = valid_unicode(result if isinstance(result, str) else str(result))
         failed = is_tool_error(result_text)
+        if decision.tool_name in MEDIA_CHAT_TOOLS and result_text == CANNOT_EDIT:
+            self._withdrawn_tools |= PICTURE_CHAT_TOOLS | {ANSWER_QUESTION}
         self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
@@ -2187,7 +2220,8 @@ class ToolLoopController:
         names = [
             name
             for tool in self._tools
-            if (name := _tool_name_from_schema(tool)) and name not in self._completed_one_shot_tools
+            if (name := _tool_name_from_schema(tool))
+            and name not in self._completed_one_shot_tools | self._withdrawn_tools
         ]
         if not names or self._wrong_name_replies >= _MAX_WRONG_NAME_REPLIES:
             self._force_final_answer = True

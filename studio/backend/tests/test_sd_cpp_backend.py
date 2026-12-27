@@ -2568,10 +2568,111 @@ def test_generate_treats_zero_strength_controlnet_as_disabled(cn_strength):
     assert len(out["images"]) == 1
 
 
-def test_generate_rejects_image_conditioned_on_native_engine():
+def test_generate_rejects_image_conditioned_on_the_one_shot_engine():
     b = _loaded_backend(engine = _FakeEngine())
-    with pytest.raises(ValueError, match = "not yet supported on the native"):
+    with pytest.raises(ValueError, match = "not available for 'z-image' on the native"):
         b.generate(prompt = "x", steps = 4, seed = 1, init_image = "data:image/png;base64,AAAA")
+
+
+def _data_url(image):
+    import base64
+    import io
+
+    buf = io.BytesIO()
+    image.save(buf, format = "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+_RED = _data_url(Image.new("RGB", (512, 384), "red"))
+
+
+class _RedrawServer(_FakeServer):
+    _img_gen_features = {"init_image": True, "mask_image": True, "preview": True}
+
+    def img_gen_accepts(self, features):
+        return all(self._img_gen_features.get(f) for f in features)
+
+    def img_gen(
+        self,
+        payload,
+        *,
+        on_preview = None,
+        **_kw,
+    ):
+        import base64
+
+        self.payloads.append(payload)
+        _kw["on_step"]("  7/13 - 1.00s/it")
+        if on_preview is not None:
+            on_preview({"step": 1, "pass": 0, "b64_json": "QUJD"})
+            self.seen = self.backend.generate_progress()
+        blue = Image.new("RGB", (payload["width"], payload["height"]), (0, 0, 255))
+        return [base64.b64decode(_data_url(blue).split(",")[1])]
+
+
+def _redraw_backend(family = "z-image"):
+    b = _loaded_backend(family)
+    server = _RedrawServer("/x/sd-server")
+    server.backend = b
+    b._state = bk.replace(b._state, mode = "server", server = server)
+    return b, server
+
+
+def test_native_redraw_workflows_follow_the_family_and_the_server():
+    redraw = ["img2img", "upscale", "inpaint", "outpaint"]
+    b, server = _redraw_backend()
+    assert b.status()["workflows"] == ["txt2img", *redraw]
+    server._img_gen_features = {"preview": True}
+    assert b.status()["workflows"] == ["txt2img"]
+    assert "img2img" not in _redraw_backend("krea-2")[0].status()["workflows"]
+
+
+def test_native_transform_takes_the_source_shape_and_the_strength():
+    b, server = _redraw_backend()
+    out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.4)
+    sent = server.payloads[-1]
+    assert (sent["width"], sent["height"], sent["strength"]) == (512, 384, 0.4)
+    assert sent["init_image"].startswith("data:image/png;base64,") and "mask_image" not in sent
+    assert out["workflow"] == "img2img"
+    b.generate(prompt = "x", steps = 20, seed = 1, init_image = _RED, strength = 0.6)
+    assert (server.seen["step"], server.seen["total_steps"]) == (7, 13)
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (1024, 768)
+
+
+def test_native_inpaint_restores_everything_outside_the_mask():
+    mask = Image.new("L", (512, 384), 0)
+    mask.paste(255, (0, 0, 200, 384))
+    b, _server = _redraw_backend()
+    out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    picture = out["images"][0]
+    assert out["workflow"] == "inpaint"
+    assert picture.getpixel((199, 100)) == (0, 0, 255)
+    assert picture.getpixel((200, 100)) == (255, 0, 0)
+
+
+def test_native_extend_fades_into_the_kept_picture():
+    mask = Image.new("L", (512, 384), 255)
+    mask.paste(0, (128, 0, 384, 384))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    out = b.generate(**job, extending = True)
+    reds = [out["images"][0].getpixel((x, 192))[0] for x in range(80, 170)]
+    assert reds == sorted(reds) and len(set(reds)) > 20
+    assert (reds[0], out["images"][0].getpixel((256, 192))) == (0, (255, 0, 0))
+    assert "mask_blur" not in out
+    hard = b.generate(**job)["images"][0]
+    assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
+
+
+def test_native_live_preview_reaches_progress_and_can_be_turned_off():
+    b, server = _redraw_backend()
+    size = dict(width = 256, height = 256)
+    b.generate(prompt = "x", **size, steps = 4, seed = 1)
+    assert server.payloads[-1]["preview"] == "proj"
+    assert server.seen["preview"] == "data:image/png;base64,QUJD"
+    b.generate(prompt = "x", **size, steps = 4, seed = 1, live_preview = False)
+    assert "preview" not in server.payloads[-1]
 
 
 def test_status_native_reports_supports_controlnet_false():
