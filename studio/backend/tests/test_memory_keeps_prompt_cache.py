@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A fact saved in one chat leaves the system prompt of every other chat as it was (#27151)."""
 
 import json
 import sys
@@ -62,15 +61,12 @@ def test_a_fact_saved_in_another_chat_keeps_this_system_prompt(studio):
     chat_memory.update(None, "editor", "You prefer Neovim.", 0)
     before = _system_prompt("chat-a")
     assert "Neovim" in before
-    # Chat B's turn reads memory before its tool loop saves the new fact.
     saving_chat = _system_prompt("chat-b")
 
     _save_from("chat-b", "units", "You use metric units.")
 
     assert _system_prompt("chat-a") == before
-    # The chat that saved it keeps its own prompt too; the tool result already told the model.
     assert _system_prompt("chat-b") == saving_chat
-    # A chat that starts now sees every saved fact.
     studio_db.upsert_chat_thread(
         {
             "id": "chat-c",
@@ -195,7 +191,6 @@ def test_a_smaller_window_takes_a_snapshot_that_fits(studio):
     assert wide["omitted"] == 0
     narrow = chat_memory.context("chat-a", 4096, persist = True)
     assert len(narrow["text"].encode()) <= 4096 // 16 and narrow["omitted"] > 0
-    # More room again: the facts left out come back.
     assert chat_memory.context("chat-a", 131072)["omitted"] == 0
 
 

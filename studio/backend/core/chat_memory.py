@@ -117,7 +117,6 @@ def _save_snapshot(thread_id, snapshot):
         )
         conn.commit()
     except sqlite3.Error:
-        # A chat that is not saved keeps no snapshot; its memory is read fresh.
         pass
     finally:
         conn.close()
